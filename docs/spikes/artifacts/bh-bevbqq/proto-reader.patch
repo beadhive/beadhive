@@ -1,0 +1,395 @@
+diff --git a/proto-reader/Cargo.toml b/proto-reader/Cargo.toml
+new file mode 100644
+index 000000000..e6cc28432
+--- /dev/null
++++ b/proto-reader/Cargo.toml
+@@ -0,0 +1,16 @@
++# bh-bevbqq THROWAWAY prototype. Not a workspace member, not product code, never shipped.
++# Build offline into a scratch target dir:
++#   CARGO_TARGET_DIR=<scratch> cargo build --offline --release --manifest-path <this file>
++[package]
++name = "bvq-proto-reader"
++version = "0.0.0"
++edition = "2021"
++publish = false
++
++# Opt out of the repository's workspace (crates/beadhive is its only member).
++[workspace]
++
++[dependencies]
++rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
++serde_json = { version = "1", features = ["preserve_order"] }
++sha2 = "0.10.9"
+diff --git a/proto-reader/src/main.rs b/proto-reader/src/main.rs
+new file mode 100644
+index 000000000..5a0debc10
+--- /dev/null
++++ b/proto-reader/src/main.rs
+@@ -0,0 +1,367 @@
++//! bh-bevbqq THROWAWAY prototype (not product code): the two native halves the spike times.
++//!
++//! `get STAMP KEY` is option (b): answer `config get KEY` from a Python-written, digest-stamped
++//! effective-config entry, or exit 3 ("delegate") naming the first input that does not match.
++//! It reads only; it never writes an entry, a floor or anything else.
++//!
++//! `live-io SOCKET FLOOR` is the I/O floor of options (a) and (c): the two hq-service reads over
++//! a unix socket (`GET /authority`, `GET /config`), the envelope binding and documents digest,
++//! and the restore-floor custody step Python runs on every live read (flock, read, write a temp
++//! file, fsync, rename, fsync the directory). It does NOT parse `fleet.yaml`, merge, validate or
++//! verify a signature: those are the expensive-to-port parts and are not timed here.
++//!
++//! `code-identity PKG_DIR PURELIB` recomputes Python's `_code_identity` (the cache's `code` key)
++//! to show native can match it byte for byte, and how long the walk takes.
++//!
++//! Output is key names, verdict words, digests of planted or source-tree inputs and microseconds.
++
++use std::io::{Read, Write};
++use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++use std::os::unix::net::UnixStream;
++use std::path::{Path, PathBuf};
++use std::process::ExitCode;
++use std::time::{Instant, SystemTime, UNIX_EPOCH};
++
++use serde_json::Value;
++use sha2::{Digest, Sha256};
++
++const SCHEMA: &str = "native-effective/1";
++const MAX_WINDOW_S: f64 = 300.0;
++/// The `BH_*` names this prototype runs with (the shipped list is `native/env.rs:25`).
++const ALLOWED_BH: [&str; 3] = ["BH_HOME", "BH_CONFIG", "BH_HQ"];
++/// The environment values that select which files are read (hashed into the entry's key).
++const PATH_VARS: [&str; 4] = ["BH_HOME", "BH_CONFIG", "BH_HQ", "HOME"];
++
++fn hex(bytes: &[u8]) -> String {
++    let mut out = String::with_capacity(bytes.len() * 2);
++    for b in bytes {
++        out.push_str(&format!("{b:02x}"));
++    }
++    out
++}
++
++fn sha256(bytes: &[u8]) -> String {
++    hex(&Sha256::digest(bytes))
++}
++
++/// `path`'s bytes iff it is a regular file of this uid with no group/world bits, opened without
++/// following a final symlink and checked on the descriptor (Python's `_owner_only_bytes`).
++fn owner_only(path: &Path) -> Option<Vec<u8>> {
++    let mut file = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
++        .open(path)
++        .ok()?;
++    let meta = file.metadata().ok()?;
++    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::getuid().as_raw()
++    {
++        return None;
++    }
++    let mut bytes = Vec::new();
++    file.read_to_end(&mut bytes).ok()?;
++    Some(bytes)
++}
++
++fn env_digest() -> String {
++    let mut text = String::new();
++    for name in PATH_VARS {
++        match std::env::var(name) {
++            Ok(value) => text.push_str(&format!("{name}={value}\n")),
++            Err(_) => text.push_str(&format!("{name}\n")),
++        }
++    }
++    sha256(text.as_bytes())
++}
++
++fn home() -> Option<PathBuf> {
++    match std::env::var("BH_HOME") {
++        Ok(v) if !v.is_empty() => Some(PathBuf::from(v)),
++        _ => std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".beadhive")),
++    }
++}
++
++/// The payload identity the shim already trusts: the `.bh-stamp` `hash=` line (`src/stamp.rs`).
++fn stamp_hash(stamp: &Path) -> Option<String> {
++    let text = std::fs::read_to_string(stamp).ok()?;
++    text.lines()
++        .find_map(|l| l.strip_prefix("hash=sha256:"))
++        .map(str::to_string)
++}
++
++fn now() -> f64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|d| d.as_secs_f64())
++        .unwrap_or(0.0)
++}
++
++fn answer(stamp: &Path, key: &str) -> Result<(Vec<String>, String), &'static str> {
++    for (name, _) in std::env::vars_os() {
++        let name = name.to_string_lossy();
++        if name.starts_with("BH_") && !ALLOWED_BH.contains(&name.as_ref()) {
++            return Err("a BH_* variable outside the allow-list");
++        }
++    }
++    let record = stamp_hash(stamp).ok_or("no payload stamp")?;
++    let home = home().ok_or("no home")?;
++    let name = &sha256(format!("{SCHEMA}|{record}|{}", env_digest()).as_bytes())[..32];
++    let path = home
++        .join("state")
++        .join("hq-effective-config")
++        .join(format!("native-{name}.json"));
++    let raw = owner_only(&path).ok_or("no owner-only entry")?;
++    let entry: Value = serde_json::from_slice(&raw).map_err(|_| "an entry that does not parse")?;
++    let field = |k: &str| entry.get(k).ok_or("an entry missing a field");
++    if field("schema")?.as_str() != Some(SCHEMA) {
++        return Err("another entry schema");
++    }
++    if field("payload_record_sha256")?.as_str() != Some(record.as_str()) {
++        return Err("another payload release");
++    }
++    if field("env_sha256")?.as_str() != Some(env_digest().as_str()) {
++        return Err("another environment");
++    }
++    if field("editable")?.as_bool() != Some(false) {
++        return Err("an editable payload");
++    }
++    for input in field("inputs")?.as_array().ok_or("inputs is not a list")? {
++        let path = Path::new(input.get("path").and_then(Value::as_str).ok_or("bad input")?);
++        let owner = input.get("owner_only").and_then(Value::as_bool).unwrap_or(false);
++        let want = input.get("sha256").ok_or("bad input")?;
++        let got = if owner {
++            match owner_only(path) {
++                Some(bytes) => Value::from(sha256(&bytes)),
++                None if path.symlink_metadata().is_err() => Value::Null,
++                None => return Err("an input that is not owner-only"),
++            }
++        } else {
++            match std::fs::read(path) {
++                Ok(bytes) => Value::from(sha256(&bytes)),
++                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) => Value::Null,
++                Err(_) => return Err("an input the reader cannot read"),
++            }
++        };
++        if &got != want {
++            return Err("an input digest changed");
++        }
++    }
++    let fetched = field("fetched_at")?.as_f64().ok_or("bad fetched_at")?;
++    let until = field("valid_until")?.as_f64().ok_or("bad valid_until")?;
++    let t = now();
++    if until - fetched > MAX_WINDOW_S || !(fetched <= t && t < until) {
++        return Err("outside the snapshot's validity window");
++    }
++    let payload = field("payload")?.as_str().ok_or("bad payload")?;
++    if field("payload_sha256")?.as_str() != Some(sha256(payload.as_bytes()).as_str()) {
++        return Err("a payload digest mismatch");
++    }
++    let config: Value = serde_json::from_str(payload).map_err(|_| "a payload that does not parse")?;
++    let mut node = &config;
++    for part in key.split('.') {
++        node = node.get(part).ok_or("a key the payload does not hold")?;
++    }
++    let value = match node {
++        Value::Number(n) => n.to_string(),
++        Value::String(s) => s.clone(),
++        Value::Bool(b) => b.to_string(),
++        _ => return Err("a value shape this prototype does not print"),
++    };
++    let stderr = field("stderr")?
++        .as_array()
++        .ok_or("bad stderr")?
++        .iter()
++        .map(|l| l.as_str().map(str::to_string).ok_or("bad stderr"))
++        .collect::<Result<Vec<_>, _>>()?;
++    Ok((stderr, value))
++}
++
++fn get(stamp: &Path, key: &str) -> ExitCode {
++    match answer(stamp, key) {
++        Ok((stderr, value)) => {
++            let mut err = std::io::stderr().lock();
++            for line in stderr {
++                let _ = writeln!(err, "{line}");
++            }
++            let _ = err.flush();
++            println!("{value}");
++            ExitCode::SUCCESS
++        }
++        Err(reason) => {
++            eprintln!("delegate: {reason}");
++            ExitCode::from(3)
++        }
++    }
++}
++
++fn http_get(socket: &Path, path: &str) -> Result<Value, String> {
++    let mut stream = UnixStream::connect(socket).map_err(|e| e.kind().to_string())?;
++    write!(
++        stream,
++        "GET /hq/lifecycle/v0{path} HTTP/1.1\r\nHost: hq\r\nConnection: close\r\nX-Beadhive-Deadline-Ms: 30000\r\n\r\n"
++    )
++    .map_err(|e| e.kind().to_string())?;
++    let mut raw = Vec::new();
++    stream.read_to_end(&mut raw).map_err(|e| e.kind().to_string())?;
++    let split = raw
++        .windows(4)
++        .position(|w| w == b"\r\n\r\n")
++        .ok_or("no header end")?;
++    if !raw.starts_with(b"HTTP/1.1 200") && !raw.starts_with(b"HTTP/1.0 200") {
++        return Err("non-200".into());
++    }
++    serde_json::from_slice(&raw[split + 4..]).map_err(|_| "body is not JSON".to_string())
++}
++
++fn documents_digest(docs: &[Value]) -> Option<String> {
++    let mut h = Sha256::new();
++    for doc in docs {
++        let p = doc.get("path")?.as_str()?.as_bytes();
++        let c = doc.get("content")?.as_str()?.as_bytes();
++        h.update((p.len() as u32).to_be_bytes());
++        h.update(p);
++        h.update((c.len() as u64).to_be_bytes());
++        h.update(c);
++    }
++    Some(hex(&h.finalize()))
++}
++
++fn live_io(socket: &Path, floor: &Path) -> Result<Vec<(&'static str, u128)>, String> {
++    let mut phases = Vec::new();
++    let t = Instant::now();
++    let authority = http_get(socket, "/authority")?;
++    phases.push(("get_authority_us", t.elapsed().as_micros()));
++    let t = Instant::now();
++    let config = http_get(socket, "/config")?;
++    phases.push(("get_config_us", t.elapsed().as_micros()));
++    let t = Instant::now();
++    if config.get("authority") != Some(&authority) {
++        return Err("config not bound to the authority".into());
++    }
++    let docs = config.get("documents").and_then(Value::as_array).ok_or("no documents")?;
++    if documents_digest(docs).as_deref() != config.get("documents_sha256").and_then(Value::as_str) {
++        return Err("documents digest mismatch".into());
++    }
++    let head = authority.get("head").and_then(Value::as_str).ok_or("no head")?.to_string();
++    let seq = authority
++        .pointer("/record/revision")
++        .and_then(Value::as_i64)
++        .ok_or("no revision")?;
++    phases.push(("bind_and_digest_us", t.elapsed().as_micros()));
++    let t = Instant::now();
++    let lock_path = floor.with_extension("json.lock");
++    let lock = std::fs::OpenOptions::new()
++        .append(true)
++        .read(true)
++        .create(true)
++        .open(&lock_path)
++        .map_err(|e| e.kind().to_string())?;
++    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
++        .map_err(|e| e.to_string())?;
++    let prior: Value = serde_json::from_slice(&owner_only(floor).ok_or("floor custody")?)
++        .map_err(|_| "floor does not parse".to_string())?;
++    let prior_seq = prior.get("sequence").and_then(Value::as_i64).ok_or("floor sequence")?;
++    let prior_head = prior.get("head").and_then(Value::as_str).ok_or("floor head")?;
++    if seq < prior_seq || head != prior_head {
++        return Err("floor would need the history walk (not prototyped)".into());
++    }
++    let body = serde_json::json!({"backend": prior["backend"], "generation": prior["generation"],
++        "head": head, "sequence": seq});
++    let tmp = floor.with_extension(format!("json.{}.tmp", std::process::id()));
++    {
++        let mut f = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .mode(0o600)
++            .open(&tmp)
++            .map_err(|e| e.kind().to_string())?;
++        f.write_all(body.to_string().as_bytes()).map_err(|e| e.kind().to_string())?;
++        f.sync_all().map_err(|e| e.kind().to_string())?;
++    }
++    std::fs::rename(&tmp, floor).map_err(|e| e.kind().to_string())?;
++    std::fs::File::open(floor.parent().ok_or("no parent")?)
++        .and_then(|d| d.sync_all())
++        .map_err(|e| e.kind().to_string())?;
++    drop(lock);
++    phases.push(("floor_custody_us", t.elapsed().as_micros()));
++    Ok(phases)
++}
++
++/// `config_store._code_identity` recomputed natively: every `.py` file under `root` (not
++/// following directory symlinks, skipping `__pycache__`) as `path:size:mtime_ns`, plus the
++/// resolved purelib directory's `path:mtime_ns`, sorted, joined with `|`, sha256.
++fn code_identity(root: &Path, purelib: &Path) -> std::io::Result<(String, usize)> {
++    let root = std::fs::canonicalize(root)?;
++    let mut parts = vec![root.to_string_lossy().into_owned()];
++    let mut pending = vec![root];
++    let mut files = 0;
++    while let Some(dir) = pending.pop() {
++        for item in std::fs::read_dir(&dir)? {
++            let item = item?;
++            let kind = item.file_type()?;
++            let name = item.file_name();
++            let path = item.path();
++            if kind.is_dir() {
++                if name != "__pycache__" {
++                    pending.push(path);
++                }
++            } else if name.to_string_lossy().ends_with(".py") {
++                let meta = std::fs::symlink_metadata(&path)?;
++                let mtime_ns = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
++                parts.push(format!("{}:{}:{}", path.to_string_lossy(), meta.size(), mtime_ns));
++                files += 1;
++            }
++        }
++    }
++    let purelib = std::fs::canonicalize(purelib)?;
++    let meta = std::fs::metadata(&purelib)?;
++    let mtime_ns = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
++    parts.push(format!("{}:{}", purelib.to_string_lossy(), mtime_ns));
++    parts.sort();
++    Ok((sha256(parts.join("|").as_bytes()), files))
++}
++
++fn main() -> ExitCode {
++    let args: Vec<String> = std::env::args().collect();
++    match args.get(1).map(String::as_str) {
++        Some("get") if args.len() == 4 => get(Path::new(&args[2]), &args[3]),
++        Some("live-io") if args.len() == 4 => {
++            let t = Instant::now();
++            match live_io(Path::new(&args[2]), Path::new(&args[3])) {
++                Ok(phases) => {
++                    let mut out = serde_json::Map::new();
++                    for (k, v) in phases {
++                        out.insert(k.into(), Value::from(v as u64));
++                    }
++                    out.insert("total_us".into(), Value::from(t.elapsed().as_micros() as u64));
++                    println!("{}", Value::Object(out));
++                    ExitCode::SUCCESS
++                }
++                Err(reason) => {
++                    eprintln!("live-io failed: {reason}");
++                    ExitCode::from(1)
++                }
++            }
++        }
++        Some("code-identity") if args.len() == 4 => {
++            let t = Instant::now();
++            match code_identity(Path::new(&args[2]), Path::new(&args[3])) {
++                Ok((digest, files)) => {
++                    println!(
++                        "{}",
++                        serde_json::json!({"code": digest, "py_files": files,
++                            "elapsed_us": t.elapsed().as_micros() as u64})
++                    );
++                    ExitCode::SUCCESS
++                }
++                Err(e) => {
++                    eprintln!("code-identity failed: {}", e.kind());
++                    ExitCode::from(1)
++                }
++            }
++        }
++        _ => {
++            eprintln!("usage: bvq-proto-reader get STAMP KEY | live-io SOCKET FLOOR | code-identity PKG_DIR PURELIB");
++            ExitCode::from(2)
++        }
++    }
++}
