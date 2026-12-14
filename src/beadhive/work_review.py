@@ -103,7 +103,7 @@ class _RouteSession:
             manager = bd_cli.review_session(self._main)
             session = manager.__enter__()
         else:  # the API session is held: the command's own bead/config reads ride it (bh-6jtufc)
-            self._reads = beads_routing.bind_reads(self._main, session)
+            self._reads = beads_routing.bind_session(self._main, session)
             self._reads.__enter__()
         self._active = manager
         return session
