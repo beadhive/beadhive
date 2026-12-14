@@ -1579,7 +1579,18 @@
               "repository": "",
               "shards": {}
             },
+            "validation_routing": {
+              "advisory_shadow": true,
+              "backends": [],
+              "cooldown_s": 600.0,
+              "enabled": false,
+              "fnox_config": "",
+              "health_ttl_s": 60.0,
+              "retry_unknown": 1,
+              "unhealthy_after": 3
+            },
             "validation_slots": 1,
+            "validation_trust": {},
             "validation_uv_reclaim": {
               "enabled": true,
               "extra_packages": [],
