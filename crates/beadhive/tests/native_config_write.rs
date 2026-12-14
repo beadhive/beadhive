@@ -94,6 +94,31 @@ const fn delegated(
 /// `set` cases that must be answered natively.
 fn set_cases() -> Vec<Case> {
     vec![
+        // bh-8snmro: each native variable set, the write the same as the payload's.
+        seated(
+            "seat-dev-set",
+            true,
+            &[("BH_DEV", "dev/x")],
+            &["config", "set", "work.max_commits", "9"],
+        ),
+        seated(
+            "seat-dev-unset",
+            true,
+            &[("BH_DEV", "cust/x")],
+            &["config", "unset", "work.max_commits"],
+        ),
+        seated(
+            "seat-debug-set",
+            true,
+            &[("BH_DEBUG", "1")],
+            &["config", "set", "passthrough.bd_enabled", "false"],
+        ),
+        seated(
+            "seat-bd-pass-set",
+            true,
+            &[("BH_BD_PASS_ENABLED", "0")],
+            &["config", "set", "passthrough.bd_enabled", "false"],
+        ),
         // set: every value kind, plain and busy documents
         native(
             "set-bool-true",
@@ -427,9 +452,22 @@ fn more_delegated_cases() -> Vec<Case> {
             config: PLAIN,
             args: &["config", "set", "work.max_commits", "9"],
             native: false,
-            env: &[("BH_DEV", "dev/x")],
+            env: &[("BH_GIT_PASS_ENABLED", "0")],
             switch: Switch::Absent,
         },
+        // bh-8snmro: a controller seat's host write is the payload's refusal.
+        seated(
+            "controller-seat-set",
+            false,
+            &[("BH_DEV", "ctrl/watch")],
+            &["config", "set", "work.max_commits", "9"],
+        ),
+        seated(
+            "controller-seat-unset",
+            false,
+            &[("BH_DEV", "ctrl/watch")],
+            &["config", "unset", "work.max_commits"],
+        ),
         // The operator's 2026-12-06 comment: the host-config freeze while a release switch is
         // unconfirmed (tests/test_host_runtime_freeze.py). The shim never decides it: a
         // regular switch.json, and a dangling link where the file should be, both delegate.
@@ -454,6 +492,24 @@ fn more_delegated_cases() -> Vec<Case> {
             &["config", "unset", "passthrough.bd_enabled"],
         ),
     ]
+}
+
+/// A case run with more variables set (bh-8snmro: the native variables `BH_DEV`,
+/// `BH_BD_PASS_ENABLED` and `BH_DEBUG`).
+const fn seated(
+    name: &'static str,
+    native: bool,
+    env: &'static [(&'static str, &'static str)],
+    args: &'static [&'static str],
+) -> Case {
+    Case {
+        name,
+        config: PLAIN,
+        args,
+        native,
+        env,
+        switch: Switch::Absent,
+    }
 }
 
 const fn switched(name: &'static str, switch: Switch, args: &'static [&'static str]) -> Case {

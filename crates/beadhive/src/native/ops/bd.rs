@@ -20,11 +20,13 @@
 //!   `BH_SKIP_SETUP_CHECK` is truthy (`_env_flag`: `1`/`true`/`yes`/`on` after `strip`
 //!   and `lower`) or the setup cache (`<home>/setup-state.json`) is a JSON object whose
 //!   `setup` is `true`. Anything else delegates: the payload's refusal is its own text.
-//! - **The passthrough switch** (`config.bd_pass_enabled`): the host document's
-//!   `passthrough.bd_enabled` must be `true`. The environment overrides
-//!   (`BH_BD_PASS_ENABLED`, `BH_DEBUG`) are not native variables, so the loader has
-//!   already delegated when one is set. Disabled delegates: the refusal names the switch
-//!   in the payload's wording, which only a literal could reproduce here.
+//! - **The passthrough switch** (`config.bd_pass_enabled`, `config._pass_enabled`): on
+//!   when `BH_DEBUG` is a true token; else `BH_BD_PASS_ENABLED`, when set, decides (a
+//!   true token on, any other value off); else the host document's
+//!   `passthrough.bd_enabled`; else off. Both variables are read as `_env_flag` reads
+//!   them, and a value Python would lower-case differently delegates (bh-8snmro).
+//!   Disabled delegates: the refusal names the switch in the payload's wording, which
+//!   only a literal could reproduce here.
 //! - **Hive routing** (`route.targets`): only the current-directory mode is native. The
 //!   root routing options (`--all`/`-a`, `--hive`) are root options, which the recogniser
 //!   never accepts ([`crate::native::argv`]), so a routed invocation delegates. The
@@ -311,7 +313,7 @@ fn prepare(args: &[String], ctx: &Context) -> Result<(), &'static str> {
     read_verb(args)?;
     let host = config::load(&ctx.env)?;
     setup_gate_passes(&ctx.env, &host)?;
-    if !passthrough_enabled(&host) {
+    if !passthrough_enabled(&ctx.env, &host)? {
         return Err("the bd passthrough is disabled (the payload's refusal is its own text)");
     }
     workspace_given(&ctx.env)?;
@@ -398,14 +400,22 @@ fn setup_complete(bytes: &[u8]) -> bool {
         == Some(Value::Bool(true))
 }
 
-/// `config.bd_pass_enabled` with no environment override: `passthrough.bd_enabled`,
-/// default off (the subset admits only a boolean there).
-fn passthrough_enabled(host: &HostConfig) -> bool {
-    host.doc
+/// `config.bd_pass_enabled`: a true `BH_DEBUG` forces it on, then a set
+/// `BH_BD_PASS_ENABLED` decides, then `passthrough.bd_enabled` (the subset admits only a
+/// boolean there), default off.
+fn passthrough_enabled(env: &Env, host: &HostConfig) -> Result<bool, &'static str> {
+    if env_flag(env, "BH_DEBUG")? == Some(true) {
+        return Ok(true);
+    }
+    if let Some(on) = env_flag(env, "BH_BD_PASS_ENABLED")? {
+        return Ok(on);
+    }
+    Ok(host
+        .doc
         .get("passthrough")
         .and_then(|section| section.get("bd_enabled"))
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(false))
 }
 
 /// `run.child_env` leaves a non-blank `GIT_WORKSPACE` alone; a blank one makes the
@@ -1040,11 +1050,56 @@ mod tests {
     #[test]
     fn the_passthrough_switch_is_off_unless_set_true() {
         let root = PathBuf::from("/x");
-        let on = |doc: Value| passthrough_enabled(&host(&root, doc));
+        let on = |doc: Value| passthrough_enabled(&env(&[]), &host(&root, doc)).unwrap();
         assert!(on(json!({"passthrough": {"bd_enabled": true}})));
         assert!(!on(json!({"passthrough": {"bd_enabled": false}})));
         assert!(!on(json!({"passthrough": {"git_enabled": true}})));
         assert!(!on(json!({})));
+    }
+
+    /// `config._pass_enabled`'s precedence, one row per environment (bh-8snmro): a true
+    /// `BH_DEBUG` above all, then a set `BH_BD_PASS_ENABLED`, then the document.
+    #[test]
+    fn the_environment_overrides_the_switch_as_the_payload_does() {
+        type Row = (&'static [(&'static str, &'static str)], bool, bool);
+        let root = PathBuf::from("/x");
+        let on_doc = json!({"passthrough": {"bd_enabled": true}});
+        let off_doc = json!({"passthrough": {"bd_enabled": false}});
+        let switch = |pairs: &[(&str, &str)], doc: &Value| {
+            passthrough_enabled(&env(pairs), &host(&root, doc.clone()))
+        };
+        let rows: [Row; 13] = [
+            // (environment, answer over an off document, answer over an on document)
+            (&[], false, true),
+            (&[("BH_DEBUG", "1")], true, true),
+            (&[("BH_DEBUG", " Yes ")], true, true),
+            (&[("BH_DEBUG", "0")], false, true),
+            (&[("BH_DEBUG", "")], false, true),
+            (&[("BH_BD_PASS_ENABLED", "1")], true, true),
+            (&[("BH_BD_PASS_ENABLED", "on")], true, true),
+            (&[("BH_BD_PASS_ENABLED", "0")], false, false),
+            (&[("BH_BD_PASS_ENABLED", "maybe")], false, false),
+            (&[("BH_BD_PASS_ENABLED", "")], false, true),
+            (
+                &[("BH_DEBUG", "1"), ("BH_BD_PASS_ENABLED", "0")],
+                true,
+                true,
+            ),
+            (
+                &[("BH_DEBUG", "0"), ("BH_BD_PASS_ENABLED", "1")],
+                true,
+                true,
+            ),
+            (&[("BH_DEV", "dev/x")], false, true),
+        ];
+        for (pairs, off, on) in rows {
+            assert_eq!(switch(pairs, &off_doc), Ok(off), "{pairs:?} over off");
+            assert_eq!(switch(pairs, &on_doc), Ok(on), "{pairs:?} over on");
+        }
+        // A value Python would lower-case differently is Python's to read.
+        for name in ["BH_DEBUG", "BH_BD_PASS_ENABLED"] {
+            assert!(switch(&[(name, "\u{130}")], &on_doc).is_err(), "{name}");
+        }
     }
 
     #[test]

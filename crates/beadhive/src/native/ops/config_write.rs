@@ -32,6 +32,11 @@
 //!   the file atomically with its mode kept, and drops the shared effective-config cache
 //!   (`<home>/state/hq-effective-config/*.json`) as `save_host` does.
 //!
+//! - **Who.** The payload's host save refuses a controller seat
+//!   (`config_store.guard_hq_registry_controller`: `$BH_DEV` starting with `ctrl/` is
+//!   read-only over the registry), so a `BH_DEV` naming one delegates, as does one that
+//!   is not UTF-8; any other seat writes as no seat does (bh-8snmro).
+//!
 //! Python's `unset` of a key whose parent exists but which is itself missing refuses with
 //! `✗ <key> is not set`; that is answered here. A missing parent adds a did-you-mean
 //! suggestion from the schema's key list, which the shim does not carry: delegated.
@@ -106,6 +111,7 @@ fn commit(request: &Request<'_>, ctx: &Context, paths: &config::Paths) -> Result
 
 /// One planning pass: the loader's decision, the edit, the checks, the output.
 fn plan(request: &Request<'_>, env: &Env) -> Result<(config::Paths, Plan), Refusal> {
+    not_a_controller(env)?;
     let host = config::load(env)?;
     let paths = host.paths.clone();
     if switch_in_flight(&paths.home)? {
@@ -166,6 +172,23 @@ fn plan(request: &Request<'_>, env: &Env) -> Result<(config::Paths, Plan), Refus
     let text = edit::apply(&old_text, &edit::Change::Unset { path: &parts })?;
     verify(&text, &doc)?;
     Ok((paths, Plan::Write { text, stdout }))
+}
+
+/// The seat prefix `guard.is_controller` refuses a host write for.
+const CONTROLLER_PREFIX: &str = "ctrl/";
+
+/// `config_store.guard_hq_registry_controller`: the actor is `$BH_DEV` (empty is unset;
+/// the `BH_CREW` and `WS_*` fallbacks never reach a native port), and a controller seat's
+/// write is the payload's refusal.
+fn not_a_controller(env: &Env) -> Result<(), Refusal> {
+    let actor = env
+        .text("BH_DEV")
+        .map_err(|()| "a BH_DEV that is not UTF-8")?
+        .unwrap_or_default();
+    if actor.starts_with(CONTROLLER_PREFIX) {
+        return Err("a controller seat in BH_DEV (the payload refuses its host write)");
+    }
+    Ok(())
 }
 
 /// `--scope` absent or `host`: the host document. Anything else (`fleet`, or a value
@@ -641,6 +664,46 @@ mod tests {
         std::os::unix::fs::symlink(root.join("real.yaml"), root.join("bh/config.yaml")).unwrap();
         assert!(matches!(run(&req, &ctx), Handled::Delegate(_)));
         assert_eq!(fs::read_to_string(root.join("real.yaml")).unwrap(), DOC);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_controller_seat_delegates_and_any_other_seat_writes() {
+        // bh-8snmro: `BH_DEV` is a native variable; only the payload's controller refusal
+        // depends on it.
+        let (root, mut ctx) = world("seat", DOC);
+        let base = [
+            ("HOME", root.join("home").display().to_string()),
+            ("BH_HOME", root.join("bh").display().to_string()),
+        ];
+        let with = |seat: &str| {
+            let mut pairs: Vec<(&str, &str)> = base.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            pairs.push(("BH_DEV", seat));
+            Env::of(&pairs)
+        };
+        for seat in ["ctrl/watch", "ctrl/"] {
+            ctx.env = with(seat);
+            let req = set("work.max_commits", "9", false, "");
+            assert!(matches!(run(&req, &ctx), Handled::Delegate(_)), "{seat}");
+            let req = Request::Unset {
+                key: "work.max_commits",
+                scope: "",
+            };
+            assert!(matches!(run(&req, &ctx), Handled::Delegate(_)), "{seat}");
+            assert_eq!(
+                fs::read_to_string(root.join("bh/config.yaml")).unwrap(),
+                DOC
+            );
+        }
+        for seat in ["dev/x", "cust/x", " ctrl/x", "CTRL/x", ""] {
+            ctx.env = with(seat);
+            let (out, err, code) = done(run(&set("work.max_commits", "9", false, ""), &ctx));
+            assert_eq!(
+                (out.as_str(), err.as_str(), code),
+                ("✓ work.max_commits = 9\n", "", 0)
+            );
+            fs::write(root.join("bh/config.yaml"), DOC).unwrap();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

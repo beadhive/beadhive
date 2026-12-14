@@ -13,6 +13,11 @@
 //!   and without one, the native bd sees no such descriptor.
 //! - Interrupts: a SIGTERM or SIGINT aimed at the shim alone never leaves bd running.
 //!
+//! - The switch's variables (bh-8snmro): with `BH_BD_PASS_ENABLED`, `BH_DEBUG` or
+//!   `BH_DEV` set, the shim answers exactly as the payload does (run through
+//!   `tests/fixtures/config_parity.py` in the same world), or delegates where the payload
+//!   refuses.
+//!
 //! Before `bd` is native-owned (its ownership commit) every case must delegate.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -46,12 +51,16 @@ struct World {
 
 impl World {
     fn new(name: &str) -> Self {
+        Self::with_host(name, HOST)
+    }
+
+    fn with_host(name: &str, host: &str) -> Self {
         let root = std::env::temp_dir().join(format!("bh-native-bd-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for dir in ["bh", "home", "bin", "cwd"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        support::writing(|| fs::write(root.join("bh/config.yaml"), HOST)).unwrap();
+        support::writing(|| fs::write(root.join("bh/config.yaml"), host)).unwrap();
         support::write_script(&root.join("bin/bd"), FAKE_BD);
         // The forward-marker probe runs git; nothing else on PATH (so no uv, no payload).
         let git = which("git");
@@ -76,6 +85,19 @@ impl World {
             .stderr(Stdio::piped())
             .args(args);
         cmd
+    }
+
+    /// The environment [`World::command`] gives a child, as pairs.
+    fn env(&self) -> Vec<(String, String)> {
+        let path = |dir: &str| self.root.join(dir).display().to_string();
+        vec![
+            ("PATH".into(), path("bin")),
+            ("HOME".into(), path("home")),
+            ("BH_HOME".into(), path("bh")),
+            ("BH_SKIP_SETUP_CHECK".into(), "1".into()),
+            ("GIT_WORKSPACE".into(), path("cwd")),
+            ("LANG".into(), "C.UTF-8".into()),
+        ]
     }
 
     fn spawn(&self, program: &Path, args: &[&str]) -> Child {
@@ -315,4 +337,197 @@ fn a_signal_ignored_on_entry_stays_ignored() {
     with_blocked_bd("ignored", Some("trap '' INT"), |shim, bd| {
         ended_by_itself(&interrupt(shim, bd, Signal::INT, true));
     });
+}
+
+/// One case of the switch's variables: the host document's `passthrough.bd_enabled`, the
+/// variables set, and whether the shim answers (the payload runs bd) or delegates (the
+/// payload refuses).
+struct SwitchCase {
+    name: &'static str,
+    enabled: bool,
+    env: &'static [(&'static str, &'static str)],
+    native: bool,
+}
+
+const fn case(
+    name: &'static str,
+    enabled: bool,
+    env: &'static [(&'static str, &'static str)],
+    native: bool,
+) -> SwitchCase {
+    SwitchCase {
+        name,
+        enabled,
+        env,
+        native,
+    }
+}
+
+fn switch_cases() -> Vec<SwitchCase> {
+    vec![
+        case("off", false, &[], false),
+        case("on", true, &[], true),
+        case(
+            "pass-enabled-over-off",
+            false,
+            &[("BH_BD_PASS_ENABLED", "1")],
+            true,
+        ),
+        case(
+            "pass-disabled-over-on",
+            true,
+            &[("BH_BD_PASS_ENABLED", "0")],
+            false,
+        ),
+        case(
+            "pass-word-over-off",
+            false,
+            &[("BH_BD_PASS_ENABLED", " Yes ")],
+            true,
+        ),
+        case(
+            "pass-junk-over-on",
+            true,
+            &[("BH_BD_PASS_ENABLED", "maybe")],
+            false,
+        ),
+        case("debug-over-off", false, &[("BH_DEBUG", "1")], true),
+        case("debug-false-over-off", false, &[("BH_DEBUG", "0")], false),
+        case(
+            "debug-over-pass-disabled",
+            false,
+            &[("BH_DEBUG", "on"), ("BH_BD_PASS_ENABLED", "0")],
+            true,
+        ),
+        case("dev-seat", true, &[("BH_DEV", "dev/x")], true),
+        case("controller-seat", true, &[("BH_DEV", "ctrl/watch")], true),
+        case("dev-seat-over-off", false, &[("BH_DEV", "dev/x")], false),
+    ]
+}
+
+fn checkout_root() -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    let is_workspace = manifest.contains("[workspace]") && manifest.contains("crates/beadhive");
+    is_workspace.then(|| root.canonicalize().unwrap())
+}
+
+/// `bh bd show 9` on the payload, one run per world, each with exactly that world's
+/// environment: `(stdout, stderr, exit)` in case order.
+fn payload_runs(
+    root: &Path,
+    worlds: &[(World, Vec<(String, String)>)],
+) -> Vec<(String, String, i32)> {
+    let spec: Vec<serde_json::Value> = worlds
+        .iter()
+        .map(|(world, env)| {
+            serde_json::json!({
+                "args": ["bd", "show", "9"],
+                "env": env.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+                "cwd": world.root.join("cwd").display().to_string(),
+            })
+        })
+        .collect();
+    let base = std::env::temp_dir().join(format!("bh-native-bd-switch-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let spec_path = base.join("cases.json");
+    support::writing(|| fs::write(&spec_path, serde_json::to_string(&spec).unwrap())).unwrap();
+    let out = support::spawning(|| {
+        Command::new("uv")
+            .args(["run", "--locked", "--offline", "python"])
+            .arg(root.join("crates/beadhive/tests/fixtures/config_parity.py"))
+            .arg(&spec_path)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .output()
+    })
+    .unwrap_or_else(|err| {
+        panic!("cannot start uv ({err}): the parity check cannot run, which fails")
+    });
+    let _ = fs::remove_dir_all(&base);
+    assert!(
+        out.status.success(),
+        "the payload helper failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        results.len(),
+        worlds.len(),
+        "the helper answered a different number of cases"
+    );
+    results
+        .iter()
+        .map(|r| {
+            (
+                r["stdout"].as_str().unwrap().to_string(),
+                r["stderr"].as_str().unwrap().to_string(),
+                i32::try_from(r["code"].as_i64().unwrap()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_switch_variables_answer_as_the_payload_does_or_delegate_where_it_refuses() {
+    let Some(root) = checkout_root() else {
+        eprintln!("SKIPPED: not in a repository checkout; the payload parity runs from the workspace only");
+        return;
+    };
+    let cases = switch_cases();
+    let worlds: Vec<(World, Vec<(String, String)>)> = cases
+        .iter()
+        .map(|case| {
+            let host = format!(
+                "schema_version: 1\npassthrough:\n  bd_enabled: {}\n",
+                case.enabled
+            );
+            let world = World::with_host(&format!("switch-{}", case.name), &host);
+            let mut env = world.env();
+            env.extend(
+                case.env
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+            );
+            (world, env)
+        })
+        .collect();
+    let python = payload_runs(&root, &worlds);
+    let mut problems = Vec::new();
+    for ((case, (world, _)), py) in cases.iter().zip(&worlds).zip(&python) {
+        let mut cmd = world.command(bh(), &["bd", "show", "9"]);
+        cmd.envs(case.env.iter().copied()).stdin(Stdio::null());
+        let child = support::spawning(|| cmd.spawn()).unwrap();
+        let rs = finish(child, String::new());
+        let name = case.name;
+        if !owned() || !case.native {
+            if !rs.delegated() {
+                problems.push(format!(
+                    "{name}: expected a delegation, got {:?}",
+                    rs.stdout
+                ));
+            }
+            if case.native == (py.2 != 0) {
+                problems.push(format!(
+                    "{name}: the payload's answer is not the expected kind: {py:?}"
+                ));
+            }
+            continue;
+        }
+        let got = (
+            rs.stdout.clone(),
+            rs.stderr.clone(),
+            rs.status.code().unwrap_or(-1),
+        );
+        if &got != py {
+            problems.push(format!("{name}: native {got:?} != python {py:?}"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
 }
