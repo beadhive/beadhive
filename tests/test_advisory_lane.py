@@ -96,7 +96,7 @@ def test_kick_off_enabled_pushes_once_records_the_run_and_does_not_wait(tmp_path
     assert spy.calls == 1 and result.warnings == ()
     run = result.run
     assert run is not None and run.state == "queued" and not run.ingested
-    assert run.ref.ref == f"refs/heads/validate/bh-x1-{COMMIT[:12]}"
+    assert run.ref.ref == f"refs/heads/bh/validate/bh-x1-{COMMIT[:12]}"
     assert [(item.key, item.shards) for item in run.keys] == [("unit", 1), ("stateful", 2)]
     # Not waited for: the fake's run has not even been created yet.
     assert fake.poll(run.ref).state == "queued" and fake.poll(run.ref).run.run_id is None
@@ -327,13 +327,16 @@ def _prune_world(tmp_path, **overrides):
     fake = FakeRemoteBackend(
         workdir=tmp_path / "fake", repository=REPOSITORY, clock=lambda: clock["now"]
     )
-    stale = "refs/heads/validate/bh-old-aaaaaaaaaaaa"
-    fresh = "refs/heads/validate/bh-new-bbbbbbbbbbbb"
+    stale = "refs/heads/bh/validate/bh-old-aaaaaaaaaaaa"
+    fresh = "refs/heads/bh/validate/bh-new-bbbbbbbbbbbb"
     outside = [
         "refs/heads/main",
         "refs/heads/wt/bead/bh-x",
         "refs/tags/v1",
-        "refs/heads/validated/x",
+        "refs/heads/bh/validated/x",
+        # Legacy-base refs the one-window sweep must never take (not an exact lane name).
+        "refs/heads/validate/free-form",
+        "refs/heads/validate/shadow/bh-s-dddddddddddd",
     ]
     fake.remote_refs[stale] = T0 - 8 * DAY
     fake.remote_refs[fresh] = T0 - DAY
@@ -356,6 +359,31 @@ def test_prune_deletes_only_expired_validate_refs_and_never_one_outside_the_pref
     result = _prune(tmp_path, clock, fake)
     assert "pruned 1" in result.lines[0] and not result.warnings
     assert set(fake.remote_refs) == {fresh, *outside}
+
+
+def test_the_legacy_sweep_runs_for_one_prune_window_after_the_first_prune_then_stops(tmp_path):
+    """bh-am7yv4: refs the lane pushed under the legacy base before the upgrade are swept by
+    the automatic prune for ``prune_after_days`` after its first run, then never again."""
+    clock, fake, stale, fresh, outside = _prune_world(tmp_path)
+    stranded = "refs/heads/validate/bh-legacy-cccccccccccc"
+    fake.remote_refs[stranded] = T0 - DAY  # young: the sweep does not wait for it to expire
+    result = _prune(tmp_path, clock, fake)
+    assert "pruned 2" in result.lines[0] and fake.legacy_sweeps == 1
+    assert set(fake.remote_refs) == {fresh, *outside}
+    assert (tmp_path / "runs" / advisory_lane.LEGACY_SWEEP_STAMP).is_file()
+    # Still inside the window (6 days after the first prune): a late legacy ref is swept.
+    late = "refs/heads/validate/bh-late-dddddddddddd"
+    fake.remote_refs[late] = T0 + 5 * DAY
+    clock["now"] = T0 + 6 * DAY
+    _prune(tmp_path, clock, fake)
+    assert late not in fake.remote_refs and fake.legacy_sweeps == 2
+    # Past the window: the sweep stops; the expiry prune of the base carries on.
+    after = "refs/heads/validate/bh-after-eeeeeeeeeeee"
+    fake.remote_refs[after] = T0 + 6 * DAY
+    clock["now"] = T0 + 7 * DAY
+    _prune(tmp_path, clock, fake)
+    assert after in fake.remote_refs and fake.legacy_sweeps == 2 and fake.prune_calls == 3
+    assert set(outside) <= set(fake.remote_refs)
 
 
 def test_a_second_prune_within_a_day_is_a_no_op_and_the_next_day_runs(tmp_path):

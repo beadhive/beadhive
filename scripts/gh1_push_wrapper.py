@@ -5,8 +5,10 @@ There is no `bh` verb that drives a phase-2 dispatch outside a gate: the router 
 `bh work submit` / `merge`.  GH1 needs one run dispatched by hand with signing on, so this is the
 same client the router uses (``RoutedGhActionsBackend.submit`` for a ``main-with-input`` entry):
 it builds W (C plus the request file, message ``[skip ci]``), verifies W against C, and pushes
-exactly one ref, ``refs/heads/validate/<bead>-<first 12 hex of C>``.  It prints the run
-reference as JSON (``ref``, ``head_sha`` = W, ``commit`` = C, ``tree``) and dispatches nothing.
+exactly one ref, ``<ref base><bead>-<first 12 hex of C>`` (default base
+``refs/heads/bh/validate/``, the ``work.validation_remote.ref_base`` default; ``--ref-base``
+names another, under the same hard limits).  It prints the run reference as JSON (``ref``,
+``head_sha`` = W, ``commit`` = C, ``tree``) and dispatches nothing.
 
     uv run python scripts/gh1_push_wrapper.py --repository beadhive/beadhive --bead bh-6l46wa \\
         --commit "$(git rev-parse HEAD)" --key docs
@@ -24,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from beadhive.modules.config.contracts import GhActionsRoutingBackend
+from beadhive.modules.config.contracts import REMOTE_VALIDATION_REF_BASE, GhActionsRoutingBackend
 from beadhive.modules.work.application.remote_backend_routed import (
     EntryPushConfig,
     RoutedGhActionsBackend,
@@ -48,6 +50,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--key", action="append", default=[], help="attest key (repeatable)")
     parser.add_argument("--repo", type=Path, default=Path("."), help="local clone holding C")
     parser.add_argument("--remote", help="push target (default: github.com/<repository>)")
+    parser.add_argument(
+        "--ref-base",
+        default=REMOTE_VALIDATION_REF_BASE,
+        help=f"validate-ref base the ref is pushed under (default {REMOTE_VALIDATION_REF_BASE})",
+    )
     args = parser.parse_args(argv)
     try:
         commit = _git(args.repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
@@ -57,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             type="gh-actions",
             repository=args.repository,
             dispatch="main-with-input",
+            ref_base=args.ref_base,
         )
         request = RemoteRequest(
             tree=tree,

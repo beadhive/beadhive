@@ -32,6 +32,7 @@ from beadhive.modules.work.contracts.remote_backend import (
     RunStatus,
 )
 from beadhive.modules.work.domain.remote_validation import (
+    LEGACY_REF_PREFIX,
     REQUEST_PATH,
     KeyRequest,
     RemoteRequest,
@@ -47,10 +48,16 @@ FIXED_NOW = "2026-12-13T00:00:00+00:00"
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
 
+#: The recorded runs predate bh-am7yv4's default base: they replay under the base they used,
+#: which a configured ``ref_base`` reproduces.
+RECORDED_REF_BASE = LEGACY_REF_PREFIX
+
+
 def _config(fixture) -> RemoteValidationConfig:
     request = fixture.request
     return RemoteValidationConfig(
         enabled=True,
+        ref_base=RECORDED_REF_BASE,
         repository=fixture.ref["repository"],
         keys=[item["key"] for item in request["keys"]],
         shards={item["key"]: item["shards"] for item in request["keys"] if item["shards"] > 1},
@@ -75,7 +82,7 @@ class _RecordedPush:
 class _Harness:
     """A conformance-kit harness over one recorded run: ``advance`` serves its next step."""
 
-    ref_prefix = "refs/heads/validate/"
+    ref_prefix = RECORDED_REF_BASE
 
     def __init__(self, name: str, workdir: Path, *, recorded_push: bool = False, **replay):
         fixture = load_fixture(name)
@@ -689,7 +696,7 @@ def test_submit_pushes_the_wrapper_and_delete_removes_the_ref(tmp_path, monkeypa
         config, repo=repo, workdir=tmp_path / "dl", remote=str(bare), gh=None, clock=lambda: NOW
     )
     ref = backend.submit(request)
-    assert ref.ref == f"refs/heads/validate/bh-x1-{request.commit[:12]}"
+    assert ref.ref == f"refs/heads/bh/validate/bh-x1-{request.commit[:12]}"
     assert _git(bare, "rev-parse", ref.ref) == ref.head_sha
     assert (
         parse_request(json.loads(_git(bare, "show", f"{ref.head_sha}:{REQUEST_PATH}"))) == request

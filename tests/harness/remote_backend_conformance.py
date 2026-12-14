@@ -133,7 +133,8 @@ def submit_names_the_request(harness: BackendHarness) -> None:
     ref = harness.backend.submit(request)
     assert isinstance(ref, RunRef)
     assert ref.backend == harness.backend.name
-    assert ref.ref == validate_ref_name(request.bead, request.commit, prefix=harness.ref_prefix)
+    prefix = harness.ref_prefix
+    assert ref.ref == validate_ref_name(request.bead, request.commit, prefix=prefix, base=prefix)
     assert ref.tree == request.tree and ref.bead == request.bead
     # head_sha is the wrapper W (the request file on top of C); commit is the candidate C.
     assert ref.commit == request.commit

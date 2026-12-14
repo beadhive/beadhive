@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ..contracts import HIVE_PLUGINS_HINT, SCHEMA_VERSION, BeadhiveConfig
+from ..contracts import DUMP_OMIT_DERIVED, HIVE_PLUGINS_HINT, SCHEMA_VERSION, BeadhiveConfig
 from ..domain.runtime_names import RUNTIME_NAME_SYNTAX_HINT
 from .partition import FLEET, is_host_overridable, partition_of
 
@@ -161,7 +161,12 @@ def ensure_supported_schema_version(document: Mapping[str, Any], layer: SourceLa
 
 
 def _defaults() -> dict[str, Any]:
-    return _PureBeadhiveConfig().model_dump(mode="python", by_alias=True)
+    """The default layer.  A value a section DERIVES from its other fields (the validate-ref
+    ``ref_base`` / ``ref_prefix``, bh-am7yv4) is left out, so a later layer that sets the field
+    it derives from moves it instead of meeting a pinned default."""
+    return _PureBeadhiveConfig().model_dump(
+        mode="python", by_alias=True, context={DUMP_OMIT_DERIVED: True}
+    )
 
 
 def _dotted_prefixes(path: str) -> Iterator[str]:

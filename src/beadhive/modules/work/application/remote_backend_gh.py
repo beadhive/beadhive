@@ -347,12 +347,19 @@ class GhActionsBackend:
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None
 
-    def prune(self) -> list[str]:
+    def prune(self, *, legacy: bool = False) -> list[str]:
         """Delete the remote's expired validate refs (``remote_push.prune_validate_refs``): only
-        refs under the configured validate prefix, older than ``prune_after_days``."""
+        refs under the configured validate prefix, older than ``prune_after_days``.  ``legacy``
+        also sweeps the lane's wrappers left under the legacy base (the one-window migration,
+        ``remote_push.sweep_legacy_refs``)."""
         try:
             return remote_push.prune_validate_refs(
-                self.config, repo=self.repo, remote=self.remote, runner=self.git, clock=self.clock
+                self.config,
+                repo=self.repo,
+                remote=self.remote,
+                runner=self.git,
+                clock=self.clock,
+                legacy=legacy,
             )
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None

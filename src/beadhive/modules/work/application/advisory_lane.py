@@ -47,6 +47,7 @@ __all__ = [
     "SubmittedRun",
     "backend_for",
     "failure_text",
+    "LEGACY_SWEEP_STAMP",
     "PRUNE_STAMP",
     "kick_off",
     "key_line",
@@ -220,11 +221,13 @@ def kick_off(
     backend: Callable[[], RemoteBackend],
     now: Callable[[], str] = _now,
     also_record: Sequence[str] = (),
+    integration_branch: str = "main",
 ) -> LaneResult:
     """Start the advisory run for ``bead``'s submitted ``commit`` (tree ``tree``); never wait.
 
     ``also_record`` names further beads the same run is recorded under: a batch submit pushes
     one validate ref (named for its first member) and records it for every member.
+    ``integration_branch`` is the hive's own, which the effective ``ref_base`` must clear.
 
     Disabled: returns an empty result having built no backend and called nothing.  An enabled
     section with problems, a request that does not validate, a backend or push failure, or a
@@ -232,7 +235,7 @@ def kick_off(
     disabled lane never constructs one."""
     if not config.enabled:
         return LaneResult()
-    problems = config.problems()
+    problems = config.problems(integration_branch=integration_branch)
     if problems:
         return LaneResult(warnings=(_not_started("; ".join(problems)),))
     if runs_dir is None:
@@ -269,6 +272,10 @@ def kick_off(
 
 #: The stamp file (in the runs directory) recording when this host last pruned the remote.
 PRUNE_STAMP = "prune.stamp"
+#: The stamp file recording when this host's one-window legacy sweep began (bh-am7yv4): the
+#: automatic prune also deletes the lane's wrappers under the legacy base ``refs/heads/validate/``
+#: until ``prune_after_days`` after this moment, then never again.
+LEGACY_SWEEP_STAMP = "legacy-sweep.stamp"
 
 
 def _utcnow() -> datetime:
@@ -286,21 +293,47 @@ def _stamp_age_ok(stamp: Path, *, now: datetime, interval: timedelta) -> bool:
     return now - last >= interval
 
 
+def _legacy_window_open(stamp: Path, *, now: datetime, window: timedelta) -> bool:
+    """Whether the one-window legacy sweep still runs: its stamp (written at the first prune
+    that reads it, so the window starts at the first prune after the upgrade) is younger than
+    ``window``.  An unreadable stamp restarts the window; one that cannot be written closes it,
+    so a host that cannot record the window never sweeps unbounded."""
+    try:
+        began = datetime.fromisoformat(stamp.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        try:
+            stamp.write_text(now.isoformat() + "\n", encoding="utf-8")
+        except OSError:
+            return False
+        return True
+    if began.tzinfo is None:
+        began = began.replace(tzinfo=UTC)
+    return now - began < window
+
+
 def prune_if_due(
     config: RemoteValidationConfig,
     *,
     runs_dir: Path | None,
     backend: Callable[[], RemoteBackend],
     now: Callable[[], datetime] = _utcnow,
+    integration_branch: str = "main",
 ) -> LaneResult:
     """Prune expired validate refs from the remote, at most once per ``prune_interval_hours``.
 
     The stamp (:data:`PRUNE_STAMP` in ``runs_dir``) is written BEFORE the prune is attempted, so
     a failing remote is retried at the next interval, not at every submit; when it cannot be
     written nothing is pruned.  Only the backend's own validate prefix is ever deleted from
-    (``remote_push.prune_validate_refs``).  Never raises: a failure is a warning in the result.
-    Disabled, no ``runs_dir``, a backend without ``prune`` or a recent stamp: a no-op."""
-    if not config.enabled or runs_dir is None or config.problems():
+    (``remote_push.prune_validate_refs``), plus, for one ``prune_after_days`` window after the
+    first prune that keeps :data:`LEGACY_SWEEP_STAMP`, the lane's own wrappers under the legacy
+    base (``remote_push.sweep_legacy_refs``, bh-am7yv4).  Never raises: a failure is a warning in
+    the result.  Disabled, no ``runs_dir``, a backend without ``prune`` or a recent stamp: a
+    no-op, and so is a section with problems against the hive's ``integration_branch``."""
+    if (
+        not config.enabled
+        or runs_dir is None
+        or config.problems(integration_branch=integration_branch)
+    ):
         return LaneResult()
     stamp = runs_dir / PRUNE_STAMP
     moment = now()
@@ -313,7 +346,12 @@ def prune_if_due(
             return LaneResult()
         runs_dir.mkdir(parents=True, exist_ok=True)
         stamp.write_text(moment.isoformat() + "\n", encoding="utf-8")
-        gone = prune()
+        legacy = _legacy_window_open(
+            runs_dir / LEGACY_SWEEP_STAMP,
+            now=moment,
+            window=timedelta(days=config.prune_after_days),
+        )
+        gone = prune(legacy=True) if legacy else prune()
     except Exception as exc:  # noqa: BLE001 -- advisory: a prune failure is a warning
         return LaneResult(
             warnings=(

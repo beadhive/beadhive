@@ -328,7 +328,9 @@ def gate_router(
         dict(_work(entry).get(routing_config.REMOTE_KEY) or {}),
     )
     problems = table.problems(
-        validation_remote_enabled=remote.get("enabled") is True, catalog=list(catalog)
+        validation_remote_enabled=remote.get("enabled") is True,
+        catalog=list(catalog),
+        integration_branch=routing_config.integration_branch_of(_work(cfg), _work(entry)),
     )
     if problems:
         return RoutingRefused(tuple(problems))
