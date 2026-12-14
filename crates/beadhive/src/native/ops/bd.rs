@@ -27,14 +27,12 @@
 //!   them, and a value Python would lower-case differently delegates (bh-8snmro).
 //!   Disabled delegates: the refusal names the switch in the payload's wording, which
 //!   only a literal could reproduce here.
-//! - **Hive routing** (`route.targets`): only the current-directory mode is native. The
-//!   root routing options (`--all`/`-a`, `--hive`) are root options, which the recogniser
-//!   never accepts ([`crate::native::argv`]), so a routed invocation delegates. The
-//!   routed payload loads the effective config, prints a `=== <hive> ===` frame per
-//!   target and then invalidates the metadata cache with a background reload thread whose
-//!   writes race process exit; that last effect cannot be reproduced exactly, so routing
-//!   stays Python's. (`bh bd list --all` is bd's own `list --all`, not routing: it is
-//!   native.)
+//! - **Hive routing** (`route.targets`): without a root routing option, the current
+//!   directory, below. `bh --hive <hive> bd ...` and `bh -a bd ...` (the recogniser reads
+//!   one routing option in front of `bd`, [`crate::native::argv::routing`]) are the
+//!   routed passthrough, [`route`]: a frame per hive, bd in each checkout, a summary, and
+//!   the payload's metadata-cache invalidation. (`bh bd list --all` is bd's own `list
+//!   --all`, not routing; `-r` is bd's `--reverse`, never a hive.)
 //! - **The guards** (`route.reject_inline_flags`, `guard.guard_bd`,
 //!   `guard.bd_write_refusal`, `bd.wisp_cleanup_refusal`,
 //!   `engine._replica_ident_refusal`): for an allow-listed read each one returns without
