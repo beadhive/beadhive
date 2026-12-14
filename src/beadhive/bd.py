@@ -297,6 +297,12 @@ def states_for(ids, dim, cwd) -> dict[str, str]:
     if not query_ids:
         return values
 
+    reads = bound_reads(cwd)
+    served = getattr(reads, "states_for", None)
+    if served is not None:  # an open 1.4 session: ``batchGet``, else NotServed and ``bd`` answers
+        with contextlib.suppress(NotServed):
+            return served(requested, dim)
+
     rows = json(
         [
             "list",
