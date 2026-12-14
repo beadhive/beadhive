@@ -849,6 +849,30 @@ def test_a_phase2_run_is_polled_as_the_dispatched_workflow_dispatch_run(tmp_path
         backend.poll(found)
 
 
+def test_the_production_routed_backend_bounds_git_and_a_hang_is_a_failed_result(
+    tmp_path, monkeypatch
+):
+    """bh-og176l bounds every lane git call; the routed construction seam gets the same runner
+    (push/fetch on the longer bound), so a hung push is exit 124, never a raised timeout."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+    from beadhive.modules.work.application.remote_backend_routed import routed_gh_backend
+
+    seen = []
+
+    def hang(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    entry = GhActionsRoutingBackend(name="gh-x", type="gh-actions", repository=REPOSITORY)
+    backend = routed_gh_backend(
+        entry, repo=tmp_path, workdir=tmp_path / "dl", integration_branch="main"
+    )
+    monkeypatch.setattr(subprocess, "run", hang)
+    out = [backend.git(["push", "r"], cwd=tmp_path), backend.git(["ls-remote"], cwd=tmp_path)]
+    assert [r.returncode for r in out] == [124, 124]
+    assert seen == [remote_push.DEFAULT_PUSH_TIMEOUT, remote_push.DEFAULT_GIT_TIMEOUT]
+
+
 @pytest.mark.parametrize(("accepted", "unobserved"), [(True, True), (False, False)])
 def test_a_phase2_dispatch_whose_run_is_not_found_is_unobserved_only_if_accepted(
     tmp_path, accepted, unobserved

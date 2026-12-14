@@ -57,7 +57,13 @@ from .remote_backend_gh import (
     GhActionsBackend,
     dispatch_main_with_input,
 )
-from .remote_push import PHASE2_WRAPPER_SUBJECT, WRAPPER_SUBJECT, RemotePushError, redact
+from .remote_push import (
+    PHASE2_WRAPPER_SUBJECT,
+    WRAPPER_SUBJECT,
+    RemotePushError,
+    bounded_git_runner,
+    redact,
+)
 
 __all__ = [
     "ATTESTATION_ARTIFACT",
@@ -283,10 +289,15 @@ def routed_gh_backend(
     workdir: Path,
     integration_branch: str,
 ) -> RoutedGhActionsBackend:
-    """The production backend for ``entry`` (the composition's one construction seam)."""
+    """The production backend for ``entry`` (the composition's one construction seam).
+
+    Every git call is bounded like the advisory lane's (bh-og176l): the default timeouts, with
+    the longer one for push and fetch, and a timeout is a failed result, never an exception.
+    ``gh`` keeps ``run_gh``'s own default bound."""
     return RoutedGhActionsBackend(
         config=EntryPushConfig(entry),
         repo=repo,
         workdir=workdir,
+        git=bounded_git_runner(),
         integration_branch=integration_branch,
     )
