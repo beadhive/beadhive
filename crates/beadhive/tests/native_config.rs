@@ -375,7 +375,8 @@ fn bh_environment_overrides_resolve_as_python_does() {
     for (name, value) in [
         ("WS_HOME", "/tmp"),
         ("bh_config", "/tmp/x.yaml"),
-        ("BH_DEBUG", "1"),
+        ("bh_debug", "1"),
+        ("WS_DEV", "dev/x"),
         ("BH_HQ_AUTHORITY_MODE", "trusted"),
         ("BH_WORK__MAX_COMMITS", "7"),
         ("PYTHONWARNINGS", "error"),
@@ -386,6 +387,29 @@ fn bh_environment_overrides_resolve_as_python_does() {
                 &[(name, Some(value))],
             ),
             name,
+        );
+    }
+}
+
+/// The seat's own variables are native (bh-8snmro): `config get` reads none of them, so
+/// each set answers as it does unset.
+#[test]
+fn the_seat_variables_answer_natively() {
+    let w = World::new("seat-env");
+    for (name, value) in [
+        ("BH_DEV", "dev/x"),
+        ("BH_DEV", "ctrl/watch"),
+        ("BH_BD_PASS_ENABLED", "1"),
+        ("BH_DEBUG", "1"),
+    ] {
+        answered(
+            &w.run(
+                &["config", "get", "work.max_commits"],
+                &[(name, Some(value))],
+            ),
+            "4\n",
+            "",
+            0,
         );
     }
 }
