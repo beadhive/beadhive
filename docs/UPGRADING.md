@@ -5,6 +5,292 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## Prepared: bd 1.3.4 → 1.4.0 — the store migration (not run)
+
+**Status: prepared, not run, not released.** Production stays on bd 1.3.4 until the operator's GO
+on `bh-sdm68x`. This section is the runbook for that day. It was rehearsed on copies of all 39
+databases of the factory's shared server
+([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)); the test lane is
+[bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Never run any step below on a live store
+before that GO.
+
+**Read this first:**
+
+- The store migration is **one-way** (schema v66 → v74, `bd migrate schema`). bd 1.3.4 refuses
+  a migrated store (`schema version mismatch: database is at v74, binary knows up to v66`), so
+  every `bd`, `bd serve` and Gas City that touches a store moves together.
+- **One migrator per hive.** For each hive, exactly one clone migrates and pushes: the hive's
+  writer (a cut-over hive's `bh_writer.frame`, a legacy hive's lease holder). Every other clone
+  adopts. Two clones that both migrate fork the schema, and bd cannot merge them afterwards.
+- **Adopt with the old bd.** bd 1.4.0 cannot adopt an existing unmigrated database: its
+  `bd dolt pull` stops at the remote-migrate gate and `bd bootstrap` does nothing
+  (`"action": "none"`). bd 1.3.4's `bd dolt pull` of the migrated remote fast-forwards the clone
+  to v74. So an adopter pulls with the old bd **after** its migrator has pushed, then switches.
+- **Commit working sets first.** 17 of the 39 rehearsed databases had uncommitted `issues` rows
+  and bd 1.4.0 refused to migrate them until `bd dolt commit` ran with the old bd.
+- **Gas City 1.5.2 first.** gc 1.5.1 cannot open a v74 store. Upgrade every gc to 1.5.2 before
+  bd 1.4.0 reaches any `PATH` a city uses.
+- **No push until verified.** Up to a database's first push of the migrated schema, rollback is
+  local (restore the cold copy). After it, every clone of that hive is affected.
+
+Hosts: **the factory** (x86_64 Linux; the shared Dolt server with 39 databases, one
+`bd serve` per hive, the `gascity-trial` city), **xeno-mac** (macOS arm64; writer of
+`bh-infra`), and **the frames** (clones only). Each step says where it runs. The HQ SQL server
+that hq-service reads holds hq-service's own tables, not a bd store, and is not touched; check
+that its database has no `schema_migrations` table. The factory's `hq` database on the shared
+server is the HQ hive's bd store and is migrated like any other.
+
+### Phase 0 — the day before (no downtime)
+
+1. **The pin change** (every host installs it later): the
+   [pin checklist](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md#pin-checklist-for-cutover-day-not-applied),
+   items 1-12 and 16-18, as one change, green with `just test-bd-next all all 4 test` and
+   `just test-bd-next fence-canary`, landed and released. Items 9 (the fence classification of
+   the four new versioned tables) and 17 (`bh hive migrate-storage` on 1.4.0) need their own
+   decisions first. Items 13-15 are the host steps below. Installing that release on a host
+   **is** the bd upgrade; do not install it anywhere before Phase 2.
+2. **Gas City 1.5.2** on every host with a city (factory: `/data/bees/beadhive/gascity-trial`,
+   whose `path/bd` links `~/.local/bin/bd`; `~/scratch/gc-sandbox`): stop the city (`gc stop`
+   in the city; it also stops the city's Dolt server) and the machine-wide supervisor
+   (`gc supervisor stop`), install gc 1.5.2, and start neither until Phase 2 is done. Check:
+   `gc version` prints `1.5.2`. Builds of gc `main` from 2026-10-07 to 2026-11-18 run
+   `bd migrate schema` at every `gc start`; none may run where bd 1.4.0 is on `PATH`.
+3. **Dolt at least 2.6** on every host: `dolt version` (the factory and its pin: 2.7.7). For each
+   running `dolt sql-server`, `readlink -f /proc/<pid>/exe` (macOS: `ps -o comm= -p <pid>`)
+   must be a 2.6+ binary.
+4. **The environment check, on every host.** None of these may be set anywhere a `bd` runs:
+   `BEADS_DOLT_SERVER_PORT` and `BEADS_DOLT_PORT` (bd 1.4.0 reads either as "an external
+   server, never start one"), `BD_ALLOW_MIGRATE`, `BD_ALLOW_REMOTE_MIGRATE` (either lets the
+   first 1.4.0 command migrate without asking) and `BD_IGNORE_SCHEMA_SKEW` (lets bd 1.3.4 open a
+   migrated store). Print names, never values:
+
+   ```sh
+   VARS='BEADS_DOLT_SERVER_PORT|BEADS_DOLT_PORT|BD_ALLOW_MIGRATE|BD_ALLOW_REMOTE_MIGRATE|BD_IGNORE_SCHEMA_SKEW'
+   env | cut -d= -f1 | grep -E "^($VARS)$"
+   grep -l -E "$VARS" ~/.bashrc ~/.profile ~/.bash_profile ~/.zshrc ~/.zshenv \
+       ~/.config/environment.d/* /etc/environment /etc/profile.d/* 2>/dev/null
+   # Linux: units and drop-ins, and every running bd
+   grep -rl -E "$VARS" /etc/systemd/system ~/.config/systemd 2>/dev/null
+   for p in $(pgrep -x bd); do tr '\0' '\n' < /proc/$p/environ | cut -d= -f1 \
+       | grep -E "^($VARS)$" | sed "s/^/pid $p: /"; done
+   # macOS: launchd
+   for v in BEADS_DOLT_SERVER_PORT BEADS_DOLT_PORT BD_ALLOW_MIGRATE BD_ALLOW_REMOTE_MIGRATE \
+       BD_IGNORE_SCHEMA_SKEW; do [ -n "$(launchctl getenv $v)" ] && echo "launchd: $v"; done
+   grep -l -E "$VARS" ~/Library/LaunchAgents/*.plist 2>/dev/null
+   ```
+
+   Every command must print nothing. The factory printed nothing on 2026-12-14.
+5. **Inventory, on every host.** Record, for the rollback and the order:
+   - the hives: `bh host beads status --all`;
+   - every store server: `ps -eww -o pid=,args= | grep -E '[d]olt sql-server'`, and for each
+     `readlink /proc/<pid>/cwd` or its `--config` file's `data_dir` (the factory: the shared
+     server `beadhive-dolt-hive`, data dir `/data/bees/beads/shared-server/dolt`, also reachable
+     as `~/.beads/shared-server/dolt`; homelab's own server; the city's server);
+   - every bd proxy: `ps -eww -o pid=,args= | grep -E '[b]d db-proxy-child'` (the factory ran a
+     bd **1.3.0** proxy on 2026-12-14: it must be stopped with the rest);
+   - the databases: `ls /data/bees/beads/shared-server/dolt` (directories other than `.dolt*`);
+   - the old bd's store path, kept for Phase 3 after the upgrade has moved `bd`:
+     `readlink -f "$(command -v bd)" | tee ~/bd-1.3.4-path` (factory:
+     `/nix/store/ks17wgh76kx9h7yl1pqqh42f8jk8ic1l-beads-1.3.4/bin/bd`).
+6. **The migrator of each hive.** In each hive checkout:
+   `bd -C <checkout> sql --json 'SELECT frame FROM bh_writer WHERE id = 1'` and
+   `bd -C <checkout> sql --json 'SELECT frame FROM bh_local_ident WHERE id = 1'`. Equal: this host migrates
+   that hive. A hive without `bh_writer` is legacy: its migrator is the host holding its lease
+   (`bh host lease` on each host). Databases with no hive checkout on any host (on the factory:
+   `beads_global`, `_HUB_ISSUES_NO_IDS`, `rst`, `bex`, `unp`, `exh`, `fork_beads`, `jsmd`, `jsmm`
+   as of 2026-11-29) are migrated by the host that serves them. Write the table down.
+7. **Disk.** The cold backup needs the databases' size (7.4 GB on the factory, without
+   `.dolt/tmp` and `.dolt_dropped_databases`) on a disk that keeps 10 GB free afterwards:
+   `df -h /data /home/bees`. On 2026-12-14 `/data` had 18 GB free and `/` 27 GB: back up to `/`.
+   Reclaiming `.dolt/tmp` (14.9 GB) or the dropped databases (17.6 GB) is a separate operator
+   decision.
+8. **Optional restore-attested snapshots with the old bd** (outside `.beads`), for hives whose
+   writer is this host: `bh backup snapshot --hive <hive>` (and `bh backup snapshot --hq`). Each
+   leaves a restored scratch copy in `.dolt_dropped_databases` on the server's disk (2.5 GB for
+   `bh`): check `/data` first. The cold copy in Phase 1 is the rollback this runbook relies on.
+
+### Phase 1 — the window opens: quiesce and back up (old bd)
+
+Steps 1 to 3 on every host (any order), then step 4 on every host, then step 5. Step 4 must not
+start anywhere before every migrator finished step 3.
+
+1. **Stop everything that writes.** Loops and seats (`systemctl list-units 'bh-loop-*'`, then
+   `sudo -n systemctl stop` each), agents, `bh work` sessions, and the city (Phase 0 step 2). Then every
+   `bd serve`: `bh host beads disable --hive <hive>` where the host daemon supervises it,
+   otherwise `bh host beads stop --hive <hive>`. Check: `bh host beads status --all` shows no
+   `running`. Stop each bd proxy from Phase 0 step 5 by its pid (`kill -TERM <pid>`; `kill -0 <pid>`
+   must then fail).
+2. **Commit each working set with the old bd**, migrators only, after looking at it. In each hive
+   checkout this host migrates:
+
+   ```sh
+   bd -C <checkout> sql --json 'SELECT table_name, staged, status FROM dolt_status'
+   bd -C <checkout> dolt commit -m 'pre bd 1.4.0 migration: commit the working set'
+   ```
+
+   Uncommitted `issues`, `labels` or `dependencies` rows are someone's write that was never
+   committed; committing publishes it at the next push. An adopter clone (not the migrator) with
+   a dirty working set of bd tables: stop and find out why before going on.
+3. **Publish with the old bd**, migrators only: `bh bd dolt push` in each hive checkout (bh lets
+   it through for the writer only; [BEADS-SYNC.md](BEADS-SYNC.md)). The `bh` store's push runs a
+   whole-store `dolt fsck` of 7 to 10 minutes: run it with `BEADS_FSCK_TIMEOUT=15m`.
+4. **Pull with the old bd**, adopters only (every clone that is not its hive's migrator):
+   `bh bd dolt pull` in each hive checkout. The clone must then have no commit of its own ahead
+   of the remote.
+5. **Cold backup**, every host that serves a store. Stop the server, copy, restart nothing yet.
+   On the factory:
+
+   ```sh
+   sudo -n systemctl stop beadhive-dolt-hive-watchdog.timer beadhive-dolt-hive
+   systemctl show -p MainPID --value beadhive-dolt-hive        # must print 0
+   STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+   BK=/home/bees/backups/bd-1.4.0-premigrate-$STAMP
+   SRV=/data/bees/beads/shared-server/dolt
+   mkdir -p "$BK"
+   cd "$SRV" && for d in */ .doltcfg; do cp -a "$d" "$BK/"; done
+   mkdir -p "$BK/.dolt" && find .dolt -maxdepth 1 -mindepth 1 ! -name tmp -exec cp -a {} "$BK/.dolt/" \;
+   ls "$SRV" > "$BK/source.list"; du -sb "$BK"
+   ```
+
+   Leave the copy unchanged. On a host whose stores live under each hive's `.beads` (a
+   per-hive server), stop that server (`kill -TERM <pid>`) and copy its data directory the same
+   way. The rehearsal measured 3.2-3.5 s/GB on one disk.
+
+### Phase 2 — migrators: upgrade, migrate, verify (no push yet)
+
+On each migrator host (the factory, then xeno-mac for `bh-infra`; the order between them does
+not matter, they migrate different hives):
+
+1. **Upgrade every bd on the host together**: install the release from Phase 0 step 1 (on a Nix
+   host `nix profile upgrade <name>`, or remove and add `github:beadhive/beadhive/<tag>#default`,
+   as in [Move a host to 2.7.7](#move-a-host-to-277)). Check: `bd version` prints `1.4.0`,
+   `dolt version` 2.6 or later, `gc version` `1.5.2` where a city exists, and no other `bd`
+   earlier on `PATH` (`type -a bd`).
+2. **Start the store server.** Factory:
+   `sudo -n systemctl start beadhive-dolt-hive beadhive-dolt-hive-watchdog.timer`; check
+   `systemctl is-active beadhive-dolt-hive` and `ss -ltn 'sport = :3308'` (one `LISTEN`). Keep
+   every hive this host does not migrate (on the factory, `bh-infra`) stopped until its Phase 3:
+   bd 1.4.0 refuses to open it until then.
+3. **Migrate each database this host migrates, one at a time**, from its hive checkout:
+
+   ```sh
+   bd -C <checkout> migrate schema --json   # expect the remote-migrate gate on a remote-backed hive
+   bd -C <checkout> migrate schema --force --json   # only the designated migrator, only once
+   ```
+
+   The first command refuses on a remote-backed database (that is the gate:
+   `refusing to auto-apply 8 pending schema migrations to a remote-backed database`); `--force`
+   is the migrator's confirmation (bd's own documented option; the rehearsal removed the copy's
+   remote instead and did not run `--force`). A database with no checkout gets a migration
+   workspace:
+   a directory with `.beads/metadata.json` = `{"backend": "dolt", "database": "dolt",
+   "dolt_mode": "server", "dolt_database": "<db>", "dolt_server_host": "127.0.0.1"}`,
+   `.beads/dolt-server.port` = the server's port, and `.beads/config.yaml` =
+   `dolt: {auto-start: false}` (the rehearsal's `workspace()`), then `bd -C <dir> migrate schema
+   …` as above. Expect about 16-24 s per database with 39 on the factory's server, about 12
+   minutes for all of them. A refusal naming `dirty tables` means Phase 1 step 2 was skipped
+   for it.
+4. **Verify each database** (from its checkout, bd 1.4.0):
+
+   ```sh
+   bd -C <checkout> migrate schema --json          # "status": "current", a no-op
+   bd -C <checkout> sql --json 'SELECT MAX(version) FROM schema_migrations'   # 74
+   bd -C <checkout> recompute-blocked --json
+   bd -C <checkout> count --json                   # equals the Phase 0 count
+   bd -C <checkout> doctor --json                  # read the checks: no "error" status
+   ```
+
+   bd doctor exits 1 on warnings alone, so read its checks rather than its exit code. On a
+   cut-over hive also check the fence (44 triggers, unchanged):
+
+   ```sh
+   bd -C <checkout> sql --json \
+       "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = DATABASE()"
+   ```
+
+   **If any check fails, stop and roll back (below); nothing has been pushed.**
+5. **Publish the migrated schema**, now: `bh bd dolt push` in each migrated checkout (again
+   `BEADS_FSCK_TIMEOUT=15m` for `bh`). After this the database's rollback involves its remote.
+6. **Git hooks**, in each hive checkout (once per clone; the hooks live in the clone's git
+   directory): `bd -C <checkout> migrate hooks --dry-run` shows what bd 1.4.0 would change in
+   hooks an older bd installed, then `bd -C <checkout> hooks install` (marker-managed sections;
+   content outside bd's markers, such as lefthook's, is kept). Not rehearsed: the rehearsal's
+   workspaces were not git checkouts. Read the dry run before installing in a lefthook repo.
+7. **Start the services**: `bh host beads enable --hive <hive>` (or `start`), the city
+   (`gc supervisor start`, then `gc start`; gc 1.5.2 refuses an unmigrated store and prints the
+   `bd migrate schema` command it wants: do not run that on an adopter), the loops and seats.
+8. **Verify each hive**: `bh hive ready -v` in its checkout; one read and one write:
+
+   ```sh
+   bh bd count --json
+   bh bd create 'bd 1.4.0 migration probe' -t task --json   # note the id
+   bh bd close <id> --reason 'bd 1.4.0 migration probe'
+   ```
+
+   and `bh host beads status --all` shows every `bd serve` `running`. `bh doctor` takes about
+   30 minutes on the factory: start it in the background.
+
+### Phase 3 — adopters: pull with the old bd, then upgrade
+
+On every host for every hive it does not migrate (xeno-mac for the factory's hives, the factory
+for `bh-infra`, every frame), **after that hive's migrator finished Phase 2 step 5**:
+
+1. **Pull the migrated schema with the old bd** (from Phase 0 step 5), in each hive checkout:
+
+   ```sh
+   OLD_BD=$(cat ~/bd-1.3.4-path)
+   "$OLD_BD" -C <checkout> dolt pull
+   "$OLD_BD" -C <checkout> count --json   # now refused: "database is at v74" (expected)
+   ```
+
+   On a host that has not upgraded yet this is the ordinary `bh bd dolt pull`. On a host that
+   has (the factory, for `bh-infra`), use the stored path: the Nix store keeps the 1.3.4 binary
+   until the profile generation that holds it is garbage-collected. Never run `bd migrate` on an
+   adopter, and never `bd bootstrap` (it does nothing on an existing database).
+2. **Upgrade bd** on the host (Phase 2 step 1), if not done.
+3. **Verify** as in Phase 2 step 4, minus the migration, then the hooks and the services
+   (Phase 2 steps 6 to 8).
+
+Frames that are being retired can be retired instead.
+
+### Rollback
+
+**Before a database's first migrated push** (Phase 2 step 5): local only.
+
+1. Stop its writers and `bd serve` (Phase 1 step 1), and the store server (Phase 1 step 5).
+2. Move the migrated database aside (do not delete it) and copy the cold copy back:
+   `mv "$SRV/<db>" "$SRV/<db>.migrated-$STAMP" && cp -a "$BK/<db>" "$SRV/<db>"`.
+3. Go back to bd 1.3.4: `nix profile rollback` (the whole toolchain goes back), or re-add the
+   previous release; check `bd version` prints `1.3.4`. gc 1.5.2 works with bd 1.3.x and can
+   stay.
+4. Start the server and the services; check `bd count --json` equals the Phase 0 count and
+   `SELECT MAX(version) FROM schema_migrations` is 66.
+
+The rehearsal replayed steps 1, 2 and 4 on `hq` and `hl` (about 5 s each).
+
+**After the push**: the remote holds v74. Restoring one clone is not enough: its next pull
+fast-forwards to v74 again. Rolling back then means restoring every clone of that hive and
+force-pushing the restored head over the remote, which discards every write made after the
+migration. That is an operator decision; prefer fixing forward.
+
+**Never** set `BD_IGNORE_SCHEMA_SKEW` to make bd 1.3.4 open a migrated store, and never let a
+1.3.x bd write one.
+
+### Timing (factory, estimated from the rehearsal)
+
+About 50-65 minutes of downtime: 12 minutes of migration, 2 minutes of cold copy, and 20 to 30
+minutes of pushes (two pushes of `bh`, each with its whole-store fsck). The breakdown is in the
+[rehearsal report](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md#the-full-window-estimated).
+
+### What changes for users after the migration
+
+- `bd ready` (and so `bh work ready`) no longer lists a bead with an unsatisfied `external:`
+  dependency; claim and close refuse it too.
+- A read can write: bd 1.4.0 reopens a deferred bead whose `defer_until` has passed (a
+  `bd: wake N expired defer(s)` commit).
+- bd's refusal wording changed for metadata, heartbeat and external dependencies
+  ([bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md)); match exit codes or JSON, not text.
+
 ## 0.44.1 → 0.44.2 — a frame rebind keeps the frame's principal (needs hq-service v0.1.9)
 
 **Read this first:**
