@@ -207,6 +207,22 @@ def test_unknown_operation_and_mismatched_args_refused(tmp_path):
         record(tmp_path, fake(), args=["config", "get"])
 
 
+def test_root_routing_options_may_lead_the_command_path(tmp_path):
+    # bh-huzz9g: `bh --hive fx bd ...` / `bh -a bd ...` record under the operation they name.
+    for n, args in enumerate(
+        (
+            ["--hive", "fx", "config", "path"],
+            ["--hive=fx", "config", "path"],
+            ["-a", "config", "path"],
+            ["--all", "config", "path"],
+        )
+    ):
+        record(tmp_path, fake(), name=f"routed-{n}", args=args)
+    for args in (["--hive"], ["--version", "config", "path"], ["--hive", "fx", "config"]):
+        with pytest.raises(oc.UnknownOperation):
+            record(tmp_path, fake(), name="bad", args=args)
+
+
 def test_extension_points_normalizer_and_effects_dumper(tmp_path):
     record(
         tmp_path,
@@ -487,6 +503,10 @@ NORMALIZER_CASES = {
         (f"{WT}/src/a.py:12: error", "<WORKTREE>/src/a.py:12: error"),
         ("cd '/x/worktrees/gh/o/r/bh-7fq9mp.1/x'", "cd '<WORKTREE>/x'"),
     ],
+    "hive-path": [
+        ("=== fx  /tmp/c/0001/world/workspace/github/fixorg/fixhive ===", "=== fx  <HIVE> ==="),
+        ("  skip: no checkout at /w/workspace/g/o/r\n", "  skip: no checkout at <HIVE>\n"),
+    ],
 }
 
 # Per-normalizer must-not-touch text: bead ids, content digests, uuids, dates, non-bh dirs,
@@ -519,6 +539,7 @@ ORDINARY_TEXT = [
     "~/.beadhive/worktrees/x/y/bh-1 $HOME/worktrees/x/y/z/bh-1 /a/myworktrees/b/c/d/bh-1\n",
     "file:///x/worktrees/a/b/c/bh-1 /repo/docs/worktrees/README.md worktrees/a/b/c/bh-1\n",
     "/repo/worktrees/notes/bh-7fq9mp\n",
+    "/w/workspace/g/o/r/src/a.py /w/workspace/g/o ~/workspace/g/o/r /a/myworkspace/g/o/r\n",
     "ghijklmnopqrstuvghijklmnopqrstuv is 32 letters, no digit\n",
 ]
 
@@ -557,6 +578,7 @@ def test_registry_is_closed_read_only_and_names_match():
         "revision-hash",
         "bd-revision",
         "worktree-path",
+        "hive-path",
     }
     with pytest.raises(TypeError):
         on.REGISTRY["extra"] = on.REGISTRY["lease"]  # type: ignore[index]
@@ -575,6 +597,7 @@ GOLDEN_FINGERPRINTS = {
     "revision-hash": ("b28250c86d22f6f873bd985c55ba87a3aaa0aa54c2d09a0caa17d0b58e891c01"),
     "timestamp": ("872d216ac27f96fa091b04cefdb43e41f0b2bb39a7eecc341fbea98fbf586e0d"),
     "worktree-path": ("2c429347b385c90f12263d0e910423d4e0cd8ef86cb519177f7e933bfd1ee752"),
+    "hive-path": ("befef2f71f83633ad4c473ff1c6d9db4623d6a4aabd4e5c52331bc57494b9680"),
 }
 
 

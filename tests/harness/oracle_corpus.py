@@ -504,6 +504,13 @@ _SET = {**_CFG, "effects": "config-bytes", "mutates": True}
 _PASS = {"bd_passthrough": True}
 _REFUSE = {"refusal": True}
 _REFUSE_SET = {**_CFG, "effects": "config-bytes", **_REFUSE}  # the file must stay untouched
+_HIVE = ("hive-path",)
+_ROUTED = {"cwd": "world", "normalizers": _HIVE}  # a routed bd: frames name the hive's checkout
+_FLEET = {**_ROUTED, "template": "hive-fx-fleet"}
+_FLEET_REV = {**_FLEET, "normalizers": (*_HIVE, *_REV)}  # `bd show --json` carries a revision
+_ROUTED_REFUSE = {**_ROUTED, **_REFUSE}
+_TEXT = {"expect_json": False}  # `--json` with frames around bd's JSON: not one document
+_TRIPLET = "github/fixorg/fixhive"
 
 CASES: tuple[CaseSpec, ...] = (
     # --- hive context: the SessionStart hook output (G2) is JSON and non-empty in a hive --------
@@ -532,6 +539,21 @@ CASES: tuple[CaseSpec, ...] = (
     _c("bd", "search-bad-flag", "bd", "search", "Fixture", "--bogus", **_PASS),
     # bh's own refusal text (not bd's): the host config has passthrough.bd_enabled off
     _c("bd", "passthrough-disabled", "bd", "show", "fx-aaa", **_CFG, **_REFUSE),
+    # --- bd: hive routing through the root options (bh-huzz9g), run from OUTSIDE the hive -------
+    _c("bd", "routed-show", "--hive", "fx", "bd", "show", "fx-aaa", **_ROUTED),
+    _c("bd", "routed-list-json", "--hive=fx", "bd", "list", "--json", **_ROUTED, **_TEXT),
+    _c("bd", "routed-by-triplet", "--hive", _TRIPLET, "bd", "search", "Fixture", **_ROUTED),
+    _c("bd", "routed-comments", "--hive", "fixhive", "bd", "comments", "fx-aaa", **_ROUTED),
+    _c("bd", "routed-not-found", "--hive", "fx", "bd", "show", "fx-nope", **_ROUTED, **_PASS),
+    _c("bd", "all-list", "-a", "bd", "list", **_ROUTED),
+    _c("bd", "all-in-the-hive", "--all", "bd", "list", "--status", "closed", normalizers=_HIVE),
+    # two registered hives, one without a checkout: a frame each, a skip line, a summary
+    _c("bd", "all-fleet", "--all", "bd", "list", **_FLEET),
+    _c("bd", "all-fleet-json", "-a", "bd", "show", "fx-aaa", "--json", **_FLEET_REV, **_TEXT),
+    # the payload's refusals: an unknown hive, a routing option after `bd`
+    _c("bd", "routed-unknown-hive", "--hive", "nope", "bd", "show", "fx-aaa", **_ROUTED_REFUSE),
+    _c("bd", "routed-unknown-triplet", "--hive", "github/o/nope", "bd", "list", **_ROUTED_REFUSE),
+    _c("bd", "routing-flag-after-bd", "bd", "--hive", "fx", "show", "fx-aaa", **_REFUSE),
     # --- work issue / list / ready: bd passthrough with first-class names -----------------------
     _c("work.issue", "show", "work", "issue", "fx-aaa"),
     _c("work.issue", "show-json", "work", "issue", "fx-aaa", "--json", normalizers=_REV),
@@ -543,6 +565,8 @@ CASES: tuple[CaseSpec, ...] = (
     _c("work.list", "list-json", "work", "list", "--json"),
     _c("work.list", "list-status-open", "work", "list", "--status", "open"),
     _c("work.list", "bad-status", "work", "list", "--status", "bogus", **_PASS),
+    # the root callback refuses hive routing on any verb but `bd` / `git` (bh-huzz9g)
+    _c("work.list", "routing-refused", "--hive", "fx", "work", "list", **_REFUSE),
     _c("work.ready", "ready", "work", "ready"),
     _c("work.ready", "ready-json", "work", "ready", "--json"),
     _c("work.ready", "bad-flag", "work", "ready", "--bogus", **_PASS),

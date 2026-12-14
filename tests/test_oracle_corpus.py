@@ -61,6 +61,11 @@ REFUSALS = {
     ("worktree.path", "no-managed-worktree"): (1, "✗ no managed worktree: "),
     ("work.issue", "usage-error-no-id"): (2, "Usage: bh work issue"),
     ("bd", "passthrough-disabled"): (1, "✗ `bh bd` passthrough is disabled"),
+    # hive routing (bh-huzz9g): the registry's miss, an option after `bd`, another verb
+    ("bd", "routed-unknown-hive"): (1, "✗ no hive matching 'nope' (hive_match=flexible)\n"),
+    ("bd", "routed-unknown-triplet"): (1, "✗ no hive matching 'github/o/nope'"),
+    ("bd", "routing-flag-after-bd"): (1, "✗ routing flags go before the subcommand"),
+    ("work.list", "routing-refused"): (1, "✗ -a/--all and --hive only apply to `bh bd`"),
 }
 
 
