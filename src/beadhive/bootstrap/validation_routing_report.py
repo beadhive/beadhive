@@ -43,7 +43,8 @@ __all__ = [
     "shadow_for_root",
 ]
 
-#: The identity a phase-2 verdict names today (``bootstrap.remote_validation`` default).
+#: The identity a phase-1 (``validate.yml``) verdict names: ``bootstrap.remote_validation``'s
+#: default.  The phase-2 workflow passes the entry's name instead (bh-gbbdbz).
 _VERDICT_BACKEND = "gh-actions"
 
 
@@ -111,12 +112,12 @@ def _table_warnings(routing: ValidationRoutingConfig) -> list[str]:
     for entry in routing.enabled_backends():
         if not isinstance(entry, GhActionsRoutingBackend):
             continue
-        if entry.dispatch == "main-with-input" and entry.name != _VERDICT_BACKEND:
+        if entry.dispatch == "candidate-ref" and entry.name != _VERDICT_BACKEND:
             found.append(
-                f"entry {entry.name!r} is main-with-input but not named {_VERDICT_BACKEND!r}: "
-                f"the phase-2 workflow's v1 shard verdicts name backend {_VERDICT_BACKEND!r}, so "
-                "the router's identity check refuses them and the key runs locally (fails closed) "
-                "until validate-dispatch.yml passes --backend to its verdict steps"
+                f"entry {entry.name!r} is candidate-ref but not named {_VERDICT_BACKEND!r}: "
+                f"the phase-1 workflow's v1 shard verdicts name backend {_VERDICT_BACKEND!r}, so "
+                "the router's identity check refuses them and the key runs locally (fails closed); "
+                "only validate-dispatch.yml (main-with-input) passes the entry name as --backend"
             )
         if entry.token_ref is not None:
             found.append(

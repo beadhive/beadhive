@@ -5,11 +5,16 @@ driven by a ``work.validation_routing`` entry instead of the ``work.validation_r
 
 * **Its name is the entry's.**  Every :class:`RunRef` it returns carries the routing entry's
   name in ``backend``, which is what the route ledger keys on and what the trust seam's
-  producer cross-check compares (routing ADR D8).  A v1 shard verdict names the backend TYPE
-  (``gh-actions``), so a fetched verdict passes the identity check only when the entry is
-  named ``gh-actions`` -- the name routing ADR D1's migration gives it.  Any other name fails
-  closed: its verdicts are refused, the key's outcome is ``unknown`` and a ``local`` entry
-  decides it.
+  producer cross-check compares (routing ADR D8).  The phase-2 workflow writes every shard
+  verdict and collect document with ``--backend <entry name>`` (bh-gbbdbz), so a fetched
+  verdict of any entry name passes the identity check.  The phase-1 workflow (``validate.yml``)
+  still names the backend TYPE (``gh-actions``): a ``candidate-ref`` entry of any other name
+  fails closed there (its verdicts are refused, the key's outcome is ``unknown`` and a
+  ``local`` entry decides it).
+* **Gate and shadow refs are apart.**  A gate request is pushed under the entry's
+  ``ref_prefix``; an advisory shadow (:meth:`submit_shadow`) under ``<ref_prefix>shadow/``, and
+  its phase-2 dispatch says ``purpose=shadow``, which keys the workflow's concurrency group.  A
+  gate run and a shadow of one candidate never overwrite or cancel each other (bh-gbbdbz).
 * **``dispatch: candidate-ref``** (phase 1) is the landed push-triggered lane, unchanged: push
   the wrapper W, find the ``push`` run of the entry's ``workflow_name`` on the validate ref.
 * **``dispatch: main-with-input``** (phase 2) pushes W with :data:`PHASE2_WRAPPER_SUBJECT`
@@ -41,7 +46,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from beadhive.modules.config.contracts import GhActionsRoutingBackend
+from beadhive.modules.config.contracts import (
+    VALIDATION_SHADOW_REF_DIR,
+    GhActionsRoutingBackend,
+)
 
 from ..contracts.remote_backend import (
     RemoteBackendError,
@@ -50,6 +58,7 @@ from ..contracts.remote_backend import (
     RunRef,
 )
 from ..domain.remote_validation import RemoteRequest
+from . import remote_push
 from .remote_backend_gh import (
     DISPATCH_WORKFLOW,
     DISPATCH_WORKFLOW_NAME,
@@ -85,10 +94,13 @@ _PHASE1_WORKFLOW_NAME = "validate"
 class EntryPushConfig:
     """The section shape ``remote_push`` reads (``enabled``, ``backend``, ``repository``,
     ``ref_prefix``, ``problems()``), taken from one routing entry.  ``backend`` is the entry's
-    NAME, so the pushed request's :class:`RunRef` names the entry."""
+    NAME, so the pushed request's :class:`RunRef` names the entry.  ``purpose`` picks the ref
+    namespace: the entry's ``ref_prefix`` for a ``gate`` request, ``<ref_prefix>shadow/`` for a
+    ``shadow`` one."""
 
     entry: GhActionsRoutingBackend
     enabled: bool = True
+    purpose: str = "gate"
 
     @property
     def backend(self) -> str:
@@ -100,6 +112,8 @@ class EntryPushConfig:
 
     @property
     def ref_prefix(self) -> str:
+        if self.purpose == "shadow":
+            return self.entry.ref_prefix + VALIDATION_SHADOW_REF_DIR
         return self.entry.ref_prefix
 
     def problems(self) -> list[str]:
@@ -157,17 +171,45 @@ class RoutedGhActionsBackend(GhActionsBackend):
     # -- the port --------------------------------------------------------------------------
 
     def submit(self, request: RemoteRequest) -> RunRef:
+        """Push a GATE request's W under the entry's ``ref_prefix``."""
+        return self._submit(request, "gate")
+
+    def submit_shadow(self, request: RemoteRequest) -> RunRef:
+        """Push an advisory SHADOW request's W under ``<ref_prefix>shadow/``, so it never moves
+        or deletes the validate ref of a gate request of the same candidate."""
+        return self._submit(request, "shadow")
+
+    def _purpose_config(self, purpose: str) -> EntryPushConfig:
+        return EntryPushConfig(self.entry, enabled=self.config.enabled, purpose=purpose)
+
+    def _submit(self, request: RemoteRequest, purpose: str) -> RunRef:
         if not isinstance(request, RemoteRequest):
             raise TypeError("submit takes a RemoteRequest")
         try:
             return self.push(  # type: ignore[call-arg]
-                self.config,
+                self._purpose_config(purpose),
                 repo=self.repo,
                 request=request,
                 remote=self.remote,
                 runner=self.git,
                 clock=self.clock,
                 subject=self.wrapper_subject,
+            )
+        except RemotePushError as exc:
+            raise RemoteBackendError(str(exc)) from None
+
+    def delete(self, ref: RunRef) -> None:
+        """Delete ``ref``'s validate ref, under the namespace its purpose was pushed to."""
+        shadow = self._purpose_config("shadow")
+        purpose = "shadow" if ref.ref.startswith(shadow.ref_prefix) else "gate"
+        self._check(ref)
+        try:
+            remote_push.delete_validate_ref(
+                self._purpose_config(purpose),
+                repo=self.repo,
+                ref=ref.ref,
+                remote=self.remote,
+                runner=self.git,
             )
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None
@@ -189,8 +231,11 @@ class RoutedGhActionsBackend(GhActionsBackend):
 
     # -- phase 2 ---------------------------------------------------------------------------
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool) -> RunRef:
-        """Dispatch the phase-2 workflow for ``ref``'s pushed W; return ``ref`` with its run."""
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
+        """Dispatch the phase-2 workflow for ``ref``'s pushed W; return ``ref`` with its run.
+
+        ``purpose`` is the request's (``gate`` or ``shadow``): it keys the run's concurrency
+        group, so a shadow never cancels a gate run of the same bead, nor the reverse."""
         if not self.dispatched:
             raise RemoteBackendError(f"{self.name} is not a main-with-input entry")
         accepted: list[bool] = []
@@ -207,6 +252,7 @@ class RoutedGhActionsBackend(GhActionsBackend):
                 corr=corr,
                 backend=self.name,
                 sign=sign,
+                purpose=purpose,
                 branch=self.integration_branch,
                 gh=gh,
                 workflow=self.workflow_file,

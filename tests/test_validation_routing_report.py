@@ -147,7 +147,21 @@ def test_a_refusal_is_listed_as_a_problem_not_a_note():
     assert data["configured"] is True
 
 
-def test_a_main_with_input_entry_not_named_gh_actions_is_flagged_as_failing_closed():
+def test_a_candidate_ref_entry_not_named_gh_actions_is_flagged_as_failing_closed():
+    work = {
+        "validation_routing": {
+            "enabled": True,
+            "backends": [_gh("gh-one"), _local()],
+        }
+    }
+    (scope,) = _routing_report(_cfg(work), {})["scopes"]
+    (warning,) = scope["warnings"]
+    assert "'gh-one'" in warning and "not named 'gh-actions'" in warning
+    assert "runs locally (fails closed)" in warning and "--backend" in warning
+
+
+def test_a_main_with_input_entry_of_any_name_is_not_flagged():
+    """bh-gbbdbz: validate-dispatch.yml writes every verdict with the entry's name."""
     work = {
         "validation_routing": {
             "enabled": True,
@@ -155,9 +169,7 @@ def test_a_main_with_input_entry_not_named_gh_actions_is_flagged_as_failing_clos
         }
     }
     (scope,) = _routing_report(_cfg(work), {})["scopes"]
-    (warning,) = scope["warnings"]
-    assert "'gh-one'" in warning and "not named 'gh-actions'" in warning
-    assert "runs locally (fails closed)" in warning and "--backend" in warning
+    assert scope["warnings"] == []
 
 
 def test_a_token_ref_is_flagged_as_unhealthy_because_fnox_is_not_wired():

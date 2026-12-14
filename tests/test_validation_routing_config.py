@@ -634,8 +634,9 @@ def test_problems_refuses_shards_outside_accepts_keys():
 
 
 def test_problems_refuses_gh_actions_max_parallel_above_twenty_per_owner():
+    b = _gh("b", max_parallel=9, ref_prefix="refs/heads/validate/b/")
     section = ValidationRoutingConfig.model_validate(
-        _routing(_gh("a", max_parallel=12), _gh("b", max_parallel=9), _local())
+        _routing(_gh("a", max_parallel=12), b, _local())
     )
     (problem,) = section.problems()
     assert "owner 'example' sum max_parallel to 21" in problem and "account-wide 20" in problem
@@ -649,6 +650,31 @@ def test_problems_refuses_gh_actions_max_parallel_above_twenty_per_owner():
         _routing(_gh("a", max_parallel=12), disabled, _local())
     )
     assert section.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("second", "shared"),
+    [
+        ({}, "refs/heads/validate/"),  # both at the default prefix
+        ({"ref_prefix": "refs/heads/validate/shadow/"}, "refs/heads/validate/shadow/"),
+        ({"ref_prefix": "refs/heads/validate/b/"}, None),
+        ({"repository": "example/other"}, None),  # another repository: other refs
+        ({"enabled": False}, None),  # a disabled entry pushes nothing
+    ],
+)
+def test_problems_refuses_two_entries_that_would_push_the_same_validate_refs(second, shared):
+    """bh-gbbdbz: gate refs live under ``ref_prefix`` and shadow refs under
+    ``<ref_prefix>shadow/``; two enabled entries on one repository may share neither."""
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh("a", max_parallel=5), _gh("b", max_parallel=5, **second), _local())
+    )
+    found = section.problems()
+    if shared is None:
+        assert found == []
+        return
+    (problem,) = found
+    assert f"entries 'a' and 'b' both push validate refs under {shared}" in problem
+    assert "give each its own ref_prefix" in problem
 
 
 def test_problems_refuses_a_token_ref_with_no_fnox_config():

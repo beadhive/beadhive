@@ -40,6 +40,10 @@ was stopped. The gate never waits on that copy.
   preflight).
 - Enabling `work.validation_routing` and `work.validation_remote` in the same hive is refused:
   two sources of truth for one remote.
+- A remote entry pushes each gate request's wrapper under its `ref_prefix` and each advisory
+  shadow's under `<ref_prefix>shadow/`. Two enabled `gh-actions` entries on one repository must
+  use different `ref_prefix` values, so that neither can overwrite the other's refs. If they do
+  not, the table is refused.
 
 ## Configuration
 
@@ -102,7 +106,7 @@ is silent when nothing is configured. It shows:
 - every **inert note**: a trust name no routing entry of that hive carries, and an `accept`-mode
   remote entry in a hive whose `work.landing` is `pr` or whose `work.validation` is `loose`
   (operator decision OD1: inert, not refused);
-- two warnings: a `main-with-input` entry not named `gh-actions` (known limit 1 below) and an
+- two warnings: a `candidate-ref` entry not named `gh-actions` (known limit 1 below) and an
   entry with a `token_ref` (known limit 5);
 - the shadow agreement report of each hive that has trust reports.
 
@@ -173,23 +177,26 @@ operator's call (the [accept runbook](runbooks/validation-accept.md) suggests on
 
 These are properties of the code as it stands. None is hidden by the report.
 
-1. **Only an entry named `gh-actions` passes the identity check.** The phase-2 workflow's shard
-   and collect verdict steps do not pass `--backend`, so a v1 verdict names backend `gh-actions`.
-   The router compares that with the entry that dispatched the run. A `main-with-input` entry
-   with any other name has its verdicts refused, the key's outcome is unknown, and the key runs
-   locally (fails closed). Fixing it means editing `validate-dispatch.yml` to pass `--backend`,
-   which is inside the validator digest, so the digest changes and the allow-list needs a new
-   entry (see the [allow-list runbook](runbooks/validator-digest-allow-list.md)). Until then, name
-   the entry `gh-actions`. `bh doctor` warns when one is not.
+1. **A phase-1 entry must be named `gh-actions`.** The phase-1 workflow (`validate.yml`, a
+   `candidate-ref` entry) writes its verdicts with backend `gh-actions`. The router compares that
+   name with the entry that sent the request. If a `candidate-ref` entry has any other name, its
+   verdicts are refused and the key runs locally (fails closed). `bh doctor` warns about such an
+   entry. The phase-2 workflow (`validate-dispatch.yml`) passes the entry's name as `--backend`
+   to its verdict and collect steps, so a `main-with-input` entry can have any name. That needs
+   the workflow on the default branch to include the change. Its validator digest changed with
+   it (see the [allow-list runbook](runbooks/validator-digest-allow-list.md)).
 2. **Phase-2 wrapper pushes carry `[skip ci]`.** The pushed wrapper commit's message says
    `[skip ci]` so the push does not also start the phase-1 `validate` workflow and run the
    request twice.
-3. **A shadow and a gate for the same bead share a concurrency group.** The phase-2 workflow's
-   group is `bh-validate-dispatch-<bead>` with `cancel-in-progress`, so a second dispatch for a
-   bead cancels the first. The router therefore does not send a shadow to a `main-with-input`
-   entry while the ledger holds a gate request for the same bead on a `main-with-input` entry,
-   open or released. Two other dispatches for one bead can still cancel each other; a shadow of a
-   tree already in flight on that entry is not sent twice.
+3. **Gate runs and shadows are kept apart.** A shadow's wrapper goes under
+   `<ref_prefix>shadow/`, and its phase-2 dispatch sends `purpose=shadow`. The phase-2 workflow's
+   concurrency group is `bh-validate-dispatch-<purpose>-<entry>-<bead>` with
+   `cancel-in-progress`. A gate run and a shadow of one bead therefore never cancel or overwrite
+   each other, and neither do one bead's gate runs on two entries. A newer dispatch with the
+   same bead, entry and purpose still replaces the older one. A gate dispatch does not send
+   `purpose`; the input defaults to `gate`, so an older workflow still accepts it. An older
+   workflow refuses a shadow dispatch, and that shadow is not sent. A shadow of a tree already
+   in flight on that entry is not sent twice.
 4. **Trust is global-layer only.** `work.validation_trust` in a hive or host layer is refused.
    The trusted root is `<bh home>/validation/trusted-roots/<sha256>.jsonl` on each host that
    verifies, and is installed by the operator.

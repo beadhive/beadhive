@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from beadhive.modules.config.contracts import VALIDATION_SHADOW_REF_DIR
+
 from ..contracts.remote_backend import (
     Conclusion,
     RemoteBackendError,
@@ -117,6 +119,14 @@ class FakeRemoteBackend:
     # -- the port ---------------------------------------------------------------------------
 
     def submit(self, request: RemoteRequest) -> RunRef:
+        return self._submit(request, self.ref_prefix)
+
+    def submit_shadow(self, request: RemoteRequest) -> RunRef:
+        """``submit`` for an advisory shadow: its ref is under ``<ref_prefix>shadow/``, as the
+        routed gh-actions backend's is, so it never shares a ref with a gate request."""
+        return self._submit(request, self.ref_prefix + VALIDATION_SHADOW_REF_DIR)
+
+    def _submit(self, request: RemoteRequest, prefix: str) -> RunRef:
         if not isinstance(request, RemoteRequest):
             raise TypeError("submit takes a RemoteRequest")
         head = hashlib.sha1(
@@ -125,7 +135,7 @@ class FakeRemoteBackend:
         ref = RunRef(
             backend=self.name,
             repository=self.repository,
-            ref=validate_ref_name(request.bead, request.commit, prefix=self.ref_prefix),
+            ref=validate_ref_name(request.bead, request.commit, prefix=prefix),
             head_sha=head,
             commit=request.commit,
             tree=request.tree,
