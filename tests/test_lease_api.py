@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from beadhive import coordination, dispatch_state, lease_api
+from beadhive import coordination, dispatch_state
 from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 from beadhive_core import DISPATCH_CAPABILITIES
 
@@ -117,7 +117,7 @@ MAIN = Path("/fake/main")
 def test_heartbeat_goes_over_http_on_a_1_4_server(monkeypatch, bd_calls):
     fixture = FakeService(v14=True)
     _serve(monkeypatch, fixture)
-    result = lease_api.heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x")
+    result = dispatch_state.lease_heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x")
     assert result.ok
     assert fixture.requests == [("POST", "/v0/beads/issues/bx-1:heartbeat", {"actor": "dev/x"})]
     assert bd_calls == []
@@ -126,7 +126,9 @@ def test_heartbeat_goes_over_http_on_a_1_4_server(monkeypatch, bd_calls):
 def test_reclaim_goes_over_http_on_a_1_4_server(monkeypatch, bd_calls):
     fixture = FakeService(v14=True)
     _serve(monkeypatch, fixture)
-    result = lease_api.reclaim(MAIN, ENTRY, exclude_label=["dispatch-owner:gc"], actor="loop")
+    result = dispatch_state.lease_reclaim(
+        MAIN, ENTRY, exclude_label=["dispatch-owner:gc"], actor="loop"
+    )
     assert (result.ok, result.reclaimed_ids, result.count) == (True, ("bx-1",), 1)
     assert result.reclaimed[0].previous_owner == "gone"
     assert fixture.requests == [
@@ -142,8 +144,10 @@ def test_reclaim_goes_over_http_on_a_1_4_server(monkeypatch, bd_calls):
 def test_a_1_3_server_takes_the_cli_path_and_sends_nothing(monkeypatch, bd_calls):
     fixture = FakeService(v14=False)
     _serve(monkeypatch, fixture)
-    assert lease_api.heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x").ok
-    result = lease_api.reclaim(MAIN, ENTRY, ids=["bx-1"], assignee=["gone"], actor="loop")
+    assert dispatch_state.lease_heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x").ok
+    result = dispatch_state.lease_reclaim(
+        MAIN, ENTRY, ids=["bx-1"], assignee=["gone"], actor="loop"
+    )
     assert result.reclaimed_ids == ("bx-1",)
     assert fixture.requests == []
     assert [c[0] for c in bd_calls] == ["heartbeat", "reclaim"]
@@ -152,7 +156,7 @@ def test_a_1_3_server_takes_the_cli_path_and_sends_nothing(monkeypatch, bd_calls
 
 def test_a_refused_heartbeat_is_a_failed_result_not_a_bd_retry(monkeypatch, bd_calls):
     _serve(monkeypatch, FakeService(v14=True, heartbeat_status=409))
-    result = lease_api.heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x")
+    result = dispatch_state.lease_heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x")
     assert not result.ok and "not_holder" in result.error
     assert bd_calls == []
 
@@ -160,15 +164,15 @@ def test_a_refused_heartbeat_is_a_failed_result_not_a_bd_retry(monkeypatch, bd_c
 def test_a_lost_write_response_is_never_replayed_through_bd(monkeypatch, bd_calls):
     fixture = FakeService(v14=True, lose_response=True)
     _serve(monkeypatch, fixture)
-    assert not lease_api.heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x").ok
-    assert not lease_api.reclaim(MAIN, ENTRY, actor="loop").ok
+    assert not dispatch_state.lease_heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x").ok
+    assert not dispatch_state.lease_reclaim(MAIN, ENTRY, actor="loop").ok
     assert bd_calls == []
 
 
 def test_older_than_and_no_service_take_the_cli_path(monkeypatch, bd_calls):
     fixture = FakeService(v14=True)
     _serve(monkeypatch, fixture)
-    lease_api.reclaim(MAIN, ENTRY, older_than="1h", actor="loop")
+    dispatch_state.lease_reclaim(MAIN, ENTRY, older_than="1h", actor="loop")
     assert fixture.requests == [] and bd_calls[-1][2]["older_than"] == "1h"
 
     def absent(_main, _entry):
@@ -177,5 +181,5 @@ def test_older_than_and_no_service_take_the_cli_path(monkeypatch, bd_calls):
         raise ServiceUnavailable("no", state="absent", start_command="x")
 
     monkeypatch.setattr(dispatch_state, "session_factory", absent)
-    assert lease_api.heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x").ok
+    assert dispatch_state.lease_heartbeat(MAIN, ENTRY, "bx-1", actor="dev/x").ok
     assert bd_calls[-1][0] == "heartbeat"
