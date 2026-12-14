@@ -40,7 +40,7 @@ shrink the store.
 
 ### E1. Push path table
 
-All paths end in `Engine.push_state` (`Engine.push_state`, `src/beadhive/engine.py:978`), which runs `bd dolt push`
+All paths end in `Engine.push_state` (`src/beadhive/engine.py:978`), which runs `bd dolt push`
 through `_state_call`. fsck runs inside bd on every CLI-routed push (see E3).
 
 | Caller | file:line | Sync or detached |
@@ -114,7 +114,7 @@ covers background pushes; sync-mode pushes are not logged here, so this is a low
   The SQL route cannot emit it. The factory is therefore on the CLI route with fsck.
 - I did not run `BD_DEBUG=1` / `logRouteDecision` on the copy (it would need a `bd` against a
   scratch server, out of scope for this timing pass). The route is established from code + config
-  + the log error text, not from a debug trace.
+  and the log error text, not from a debug trace.
 - `prePushFSCK` is identical in 1.3.4 and 1.4.0 and has no skip flag; only `BEADS_FSCK_TIMEOUT`
   (default 30 s) bounds it (planner-supplied facts, consistent with the above).
 
@@ -139,7 +139,8 @@ fsck alone. At 469 s the default 620 s allowance leaves about 150 s of headroom.
 ## Verdict — **GO**
 
 - Every bead-state push on the factory takes the CLI route and pays a whole-store `dolt fsck` of
-  about 8 min wall (469 s measured on a copy under load; 293 s earlier) and about 8 min CPU, one core, 1 GB RSS.
+  about 8 min wall (469 s measured on a copy under load; 293 s earlier) and about 8 min CPU,
+  one core, 1 GB RSS.
 - The only automatic lifecycle pushes are submit, assign, finish/merge publish; they are detached
   and coalesced when `work.state_push: background` is set (it is in use, per the log). All other
   callers are synchronous and uncoordinated.
@@ -156,6 +157,6 @@ fsck alone. At 469 s the default 620 s allowance leaves about 150 s of headroom.
    submit/finish), or move the remote route to SQL `CALL DOLT_PUSH`. The last drops the corruption
    guard fsck exists to give, so it needs an operator decision.
 3. Put the sync callers (`bh sync`, `bh report`, `work close`) behind the same per-store `flock`
-   as the background child, so two seats cannot run concurrent fscks (about 1 core and 1 GB each for 5-8
-   min).
+   as the background child, so two seats cannot run concurrent fscks (about 1 core and 1 GB each
+   for 5-8 min).
 4. Log sync-mode pushes to `state-push.log` too, so frequency is not a lower bound.
