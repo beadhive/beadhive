@@ -5130,6 +5130,20 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "gh_timeout_seconds": {
+          "default": 120,
+          "description": "Seconds each gh call of the lane (run list, run view, run download) may take before it is abandoned. A timeout is a warning; the run stays pending for the next poll.",
+          "minimum": 1,
+          "title": "Gh Timeout Seconds",
+          "type": "integer"
+        },
+        "git_timeout_seconds": {
+          "default": 60,
+          "description": "Seconds each git call of the lane (rev-parse, ls-remote, ...) may take before it is abandoned. A timeout is a warning; the run stays pending for the next poll.",
+          "minimum": 1,
+          "title": "Git Timeout Seconds",
+          "type": "integer"
+        },
         "keys": {
           "description": "Attest keys to run remotely, in order. An enabled section without any starts no run (submit warns).",
           "items": {
@@ -5151,6 +5165,20 @@
           "description": "Days a validate ref is kept before it is pruned.",
           "minimum": 1,
           "title": "Prune After Days",
+          "type": "integer"
+        },
+        "prune_interval_hours": {
+          "default": 24,
+          "description": "Hours between the lane's automatic prune of expired validate refs (after a successful submit push); one prune per host per interval, kept by a stamp file. Only refs under the validate prefix are ever deleted; a failure is a warning.",
+          "minimum": 1,
+          "title": "Prune Interval Hours",
+          "type": "integer"
+        },
+        "push_timeout_seconds": {
+          "default": 300,
+          "description": "Seconds a git push or fetch of the lane may take before it is abandoned (a transfer needs longer than a local git call). A timeout is a warning.",
+          "minimum": 1,
+          "title": "Push Timeout Seconds",
           "type": "integer"
         },
         "ref_prefix": {
