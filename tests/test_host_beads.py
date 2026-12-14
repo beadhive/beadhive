@@ -11,10 +11,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import select
 import shutil
 import signal
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -430,16 +430,16 @@ def test_supervision_loop_retries_after_intent_directory_io_failure(tmp_path, mo
     assert "Cannot reconcile Beads supervision intents" in caplog.text
 
 
-def _pid_alive(pid: int) -> bool:
+def _wait_exited(pid: int, timeout: float) -> bool:
+    """Block on the pid's pidfd (readable at exit, so no polling sleep) for a non-child process."""
     try:
-        os.kill(pid, 0)
+        fd = os.pidfd_open(pid)
     except ProcessLookupError:
-        return False
+        return True
     try:
-        # A zombie still answers kill(0); it is dead for our purposes.
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        return False
+        return bool(select.select([fd], [], [], timeout)[0])
+    finally:
+        os.close(fd)
 
 
 def _reap_own_child(pid_file: Path) -> None:
@@ -455,13 +455,9 @@ def _reap_own_child(pid_file: Path) -> None:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         return
-    deadline = time.monotonic() + 5
-    while _pid_alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.02)
-    if _pid_alive(pid):
+    if not _wait_exited(pid, 5):
         os.kill(pid, signal.SIGKILL)
-        time.sleep(0.1)
-    assert not _pid_alive(pid), f"stand-in child {pid} left running"
+    assert _wait_exited(pid, 5), f"stand-in child {pid} left running"
 
 
 def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
