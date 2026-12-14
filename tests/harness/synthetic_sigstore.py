@@ -74,6 +74,26 @@ def production_claims(
     }
 
 
+@dataclass(frozen=True)
+class LeafShape:
+    """How ``build`` shapes the leaf: Fulcio's by default, one property off to test a refusal.
+
+    ``not_before`` / ``not_after`` are offsets from the signing time; ``usages`` the extended
+    key usages; ``ca`` marks the leaf a CA; ``sct`` embeds the SCT; ``extra_sans`` adds URI
+    SANs after the identity.
+    """
+
+    not_before: dt.timedelta = dt.timedelta(minutes=-1)
+    not_after: dt.timedelta = dt.timedelta(minutes=9)
+    usages: tuple = (ExtendedKeyUsageOID.CODE_SIGNING,)
+    ca: bool = False
+    sct: bool = True
+    extra_sans: tuple[str, ...] = ()
+
+
+FULCIO_LEAF = LeafShape()
+
+
 def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode()
 
@@ -202,15 +222,18 @@ class Sigstore:
 
     # ---- the leaf ----------------------------------------------------------------------------
 
-    def _leaf_builder(self, leaf_key, claims: dict[str, str]) -> x509.CertificateBuilder:
+    def _leaf_builder(
+        self, leaf_key, claims: dict[str, str], shape: LeafShape
+    ) -> x509.CertificateBuilder:
+        sans = [x509.UniformResourceIdentifier(uri) for uri in (claims["san"], *shape.extra_sans)]
         builder = (
             x509.CertificateBuilder()
             .subject_name(x509.Name([]))
             .issuer_name(self.intermediate.subject)
             .public_key(leaf_key.public_key())
             .serial_number(0x5EED)
-            .not_valid_before(self.signed_at - dt.timedelta(minutes=1))
-            .not_valid_after(self.signed_at + dt.timedelta(minutes=9))
+            .not_valid_before(self.signed_at + shape.not_before)
+            .not_valid_after(self.signed_at + shape.not_after)
             .add_extension(
                 x509.KeyUsage(
                     digital_signature=True,
@@ -225,20 +248,19 @@ class Sigstore:
                 ),
                 critical=True,
             )
-            .add_extension(
-                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CODE_SIGNING]), critical=False
-            )
+            .add_extension(x509.ExtendedKeyUsage(list(shape.usages)), critical=False)
             .add_extension(
                 x509.AuthorityKeyIdentifier.from_issuer_public_key(
                     self.intermediate_key.public_key()
                 ),
                 critical=False,
             )
-            .add_extension(
-                x509.SubjectAlternativeName([x509.UniformResourceIdentifier(claims["san"])]),
-                critical=True,
-            )
+            .add_extension(x509.SubjectAlternativeName(sans), critical=True)
         )
+        if shape.ca:
+            builder = builder.add_extension(
+                x509.BasicConstraints(ca=True, path_length=None), critical=True
+            )
         for name, oid in CLAIM_OIDS.items():
             if claims.get(name) is not None:
                 builder = builder.add_extension(
@@ -278,8 +300,12 @@ class Sigstore:
         tls_list = len(tls_list).to_bytes(2, "big") + tls_list
         return b"\x04" + _der_length(len(tls_list)) + tls_list
 
-    def leaf(self, leaf_key, claims: dict[str, str]) -> x509.Certificate:
-        builder = self._leaf_builder(leaf_key, claims)
+    def leaf(
+        self, leaf_key, claims: dict[str, str], shape: LeafShape = FULCIO_LEAF
+    ) -> x509.Certificate:
+        builder = self._leaf_builder(leaf_key, claims, shape)
+        if not shape.sct:
+            return builder.sign(self.intermediate_key, hashes.SHA384())
         precert = builder.sign(self.intermediate_key, hashes.SHA384())
         return builder.add_extension(
             x509.UnrecognizedExtension(
@@ -296,15 +322,18 @@ class Sigstore:
         claims: dict[str, str],
         *,
         predicate_type: str = "https://slsa.dev/provenance/v1",
+        payload_type: str = "application/vnd.in-toto+json",
         envelope_key=None,
+        leaf_shape: LeafShape = FULCIO_LEAF,
     ) -> bytes:
         """The v0.3 bundle signing ``subject`` under a leaf with ``claims``.
 
         ``envelope_key`` signs the DSSE envelope instead of the leaf's own key (everything
         else, the log entry included, stays consistent): the ``signature`` failure.
+        ``payload_type`` and ``leaf_shape`` change one property with every signature valid.
         """
         leaf_key = ec.generate_private_key(ec.SECP256R1())
-        leaf = self.leaf(leaf_key, claims)
+        leaf = self.leaf(leaf_key, claims, leaf_shape)
         statement = {
             "_type": "https://in-toto.io/Statement/v1",
             "subject": [
@@ -317,12 +346,12 @@ class Sigstore:
             "predicate": {"buildDefinition": {}, "runDetails": {}},
         }
         payload = json.dumps(statement, separators=(",", ":")).encode()
-        payload_type = b"application/vnd.in-toto+json"
-        pae = b"DSSEv1 %d %s %d %s" % (len(payload_type), payload_type, len(payload), payload)
+        encoded_type = payload_type.encode()
+        pae = b"DSSEv1 %d %s %d %s" % (len(encoded_type), encoded_type, len(payload), payload)
         signature = (envelope_key or leaf_key).sign(pae, ec.ECDSA(hashes.SHA256()))
         envelope = {
             "payload": _b64(payload),
-            "payloadType": payload_type.decode(),
+            "payloadType": payload_type,
             "signatures": [{"sig": _b64(signature)}],
         }
         body = json.dumps(

@@ -4,13 +4,14 @@ Three layers of evidence, all offline:
 
 * **E12, real material**: beadhive's own signed verdict from run 49051258569
   (``tests/fixtures/remote_attestation_e12``), verified by the adapter's own cryptography
-  against the spike's pinned trusted root.  The genuine case passes the production pin set
-  filled with that run's own values; the production values (``@refs/heads/main``,
-  ``workflow_dispatch``) refuse it, as E12 B3 found; every tampering fails with its own reason.
+  against the spike's pinned trusted root.  E12 was a ``push`` on ``spike/gha-probe``, so the
+  genuine case passes a pin set of every section 5 pin holding that run's own values, while the
+  production values from config (``@refs/heads/main``, ``workflow_dispatch``) refuse it, as E12
+  B3 found; every tampering fails with its own reason, and no malformed variant raises.
 * **A planted Sigstore** (``harness.synthetic_sigstore``): the production-shaped positive (a
   phase-2 ``workflow_dispatch`` on ``main``, pins read from ``ValidationTrustConfig``) through
-  real cryptography end to end, and one broken property at a time with every other signature
-  still valid.
+  real cryptography end to end, and one broken property at a time (the leaf's validity, usage,
+  SCT and SANs, the payload type) with every other signature still valid.
 * **The validator** in throwaway git repositories: another tree, another workflow blob, an
   unknown validator digest, an unreachable commit and a missing commit each fail closed.
 
@@ -31,6 +32,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from beadhive.modules.config.contracts import ValidationTrustConfig
 from beadhive.modules.work.application import keyless_verifier as adapter_module
@@ -59,7 +61,7 @@ from beadhive.modules.work.domain.keyless_policy import (
     Refusal,
 )
 from beadhive.modules.work.domain.validator_digest import validator_paths
-from harness.synthetic_sigstore import SIGNED_AT, Sigstore, production_claims
+from harness.synthetic_sigstore import SIGNED_AT, LeafShape, Sigstore, production_claims
 
 E12 = Path(__file__).resolve().parent / "fixtures" / "remote_attestation_e12"
 E12_DIGESTS = {
@@ -166,7 +168,7 @@ def _e12_verifier(pins: KeylessPins | None = None, *, root: bytes | None = None,
 
 
 def _e12_signed(verifier, *, attestation=None, bundle=None, now=None, max_age=DAY):
-    return verifier.verify_signed(
+    return verifier._verify_signed(
         attestation=_e12("verdict.json") if attestation is None else attestation,
         bundle=_e12("verdict.sigstore.jsonl") if bundle is None else bundle,
         now=now or E12_SIGNED_AT + dt.timedelta(hours=1),
@@ -203,7 +205,7 @@ def test_e12_bundle_verifies_offline_against_the_pinned_root():
     ]
 
 
-def test_e12_genuine_passes_the_production_pin_set():
+def test_e12_genuine_passes_the_pin_set_holding_its_own_values():
     verified = _e12_signed(_e12_verifier())
     assert isinstance(verified, sigstore_offline.VerifiedBundle)
     assert verified.claims.build_signer_digest == E12_COMMIT
@@ -418,6 +420,179 @@ def test_e12_freshness_allows_small_skew_and_the_ttl_edge():
         _e12_signed(verifier, now=E12_SIGNED_AT - dt.timedelta(minutes=4)), Refusal
     )
     assert not isinstance(_e12_signed(verifier, now=E12_SIGNED_AT + DAY), Refusal)
+
+
+# ---- E12, malformed: the verifier never raises on bad material -------------------------------
+
+#: Values of the wrong type or out of range, each put in place of every node in turn.
+JUNK = (None, True, 10**20, -1, "²", "x", "1" * 5000, [], {}, ["x"], [{}])
+
+
+def _e12_request(bundle: bytes) -> VerificationRequest:
+    return VerificationRequest(
+        attestation=_e12("verdict.json"),
+        bundle=bundle,
+        tree="b431eaaa898b728e7cf1972b49902d03d82e1330",
+        key="hq-storage",
+        cmd_hash="a00230144882db2d",
+        now=E12_SIGNED_AT + dt.timedelta(hours=1),
+        max_age=DAY,
+    )
+
+
+def _never_raises(verifier, bundle: bytes) -> list:
+    """Both entry points on ``bundle``; a raise fails the test here, not in the caller."""
+    return [_e12_signed(verifier, bundle=bundle), verifier.verify(_e12_request(bundle))]
+
+
+def _nodes(value, path=()):
+    """Every node of a JSON value (containers too) as a key/index path."""
+    if path:
+        yield path
+    items = value.items() if isinstance(value, dict) else enumerate(value)
+    if isinstance(value, dict | list):
+        for key, child in items:
+            yield from _nodes(child, (*path, key))
+
+
+def _replaced(document, path, junk):
+    document = copy.deepcopy(document)
+    target = document
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = junk
+    return document
+
+
+def _set_entry(**fields):
+    return lambda b: _entry(b).update(fields)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [
+        (_set_entry(integratedTime=10**20), "tlog-entry"),
+        (_set_entry(integratedTime="²"), "tlog-entry"),
+        (_set_entry(integratedTime="1" * 5000), "tlog-entry"),
+        (_set_entry(integratedTime=-1), "tlog-entry"),
+        (_set_entry(logIndex=str(1 << 64)), "tlog-entry"),
+        (_set_entry(logId="x"), "tlog-entry"),
+        (_set_entry(kindVersion="dsse"), "tlog-entry"),
+        (_set_entry(inclusionPromise=["x"]), "tlog-promise"),
+        (lambda b: _entry(b)["inclusionProof"].update(checkpoint="x"), "tlog-checkpoint"),
+        (lambda b: _entry(b)["inclusionProof"].update(treeSize="²"), "tlog-inclusion"),
+        (lambda b: b["dsseEnvelope"].update(signatures=[]), "bundle-malformed"),
+        (lambda b: b["dsseEnvelope"].update(signatures=["x"]), "bundle-malformed"),
+        (
+            lambda b: b["dsseEnvelope"].update(signatures=b["dsseEnvelope"]["signatures"] * 2),
+            "bundle-malformed",
+        ),
+        (lambda b: b["verificationMaterial"].update(tlogEntries=["x"]), "tlog-entry"),
+    ],
+    ids=[
+        "time-overflow",
+        "time-non-ascii-digit",
+        "time-overlong",
+        "time-negative",
+        "index-beyond-int64",
+        "log-id-string",
+        "kind-version-string",
+        "promise-list",
+        "checkpoint-string",
+        "tree-size-non-ascii-digit",
+        "no-signature",
+        "signature-string",
+        "two-signatures",
+        "entry-string",
+    ],
+)
+def test_e12_malformed_bundle_refuses_and_never_raises(mutate, reason):
+    for result in _never_raises(_e12_verifier(), _e12_bundle(mutate)):
+        assert _reason(result) == reason
+
+
+def test_e12_every_node_replaced_by_junk_refuses_and_never_raises():
+    # The verifier reads every node of the E12 bundle but the empty timestampVerificationData
+    # (a Rekor v1 entry's time is the log's), so every other replacement must refuse.
+    bundle = json.loads(_e12("verdict.sigstore.jsonl"))
+    verifier = _e12_verifier()
+    passed = []
+    for path in _nodes(bundle):
+        for junk in JUNK:
+            data = (json.dumps(_replaced(bundle, path, junk)) + "\n").encode()
+            result = _e12_signed(verifier, bundle=data)
+            if "timestampVerificationData" in path:
+                assert isinstance(result, Refusal | sigstore_offline.VerifiedBundle)
+            elif not isinstance(result, Refusal):
+                passed.append((path, junk))
+    assert not passed
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"[" * 100_000 + b"]" * 100_000, b"\xff\xfe", b"null", b'"x"', b"{}" * 2, b""],
+    ids=["deep", "not-utf8", "null", "string", "two-documents", "empty"],
+)
+def test_e12_unreadable_bundle_refuses_and_never_raises(data):
+    for result in _never_raises(_e12_verifier(), data):
+        assert _reason(result) == "bundle-malformed"
+
+
+def _e12_root(mutate) -> bytes:
+    """The E12 trusted root with its first document (public-good Sigstore) mutated."""
+    documents = [json.loads(line) for line in _e12("trusted_root.jsonl").decode().splitlines()]
+    mutate(documents[0])
+    return ("\n".join(json.dumps(document) for document in documents) + "\n").encode()
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["tlogs"][0].update(logId="x"),
+        lambda d: d["ctlogs"][0].update(publicKey="x"),
+        lambda d: d["certificateAuthorities"][0].update(certChain="x"),
+        lambda d: d["certificateAuthorities"][0].update(certChain={"certificates": ["x"]}),
+        lambda d: d.update(certificateAuthorities=7),
+        lambda d: d["certificateAuthorities"][0]["validFor"].update(start="²"),
+    ],
+    ids=[
+        "log-id-string",
+        "public-key-string",
+        "chain-string",
+        "certificate-string",
+        "authorities-number",
+        "valid-for",
+    ],
+)
+def test_e12_malformed_trusted_root_refuses_and_never_raises(mutate):
+    root = _e12_root(mutate)
+    verifier = _e12_verifier(
+        _e12_pins(trusted_root_sha256=hashlib.sha256(root).hexdigest()), root=root
+    )
+    for result in _never_raises(verifier, _e12("verdict.sigstore.jsonl")):
+        assert _reason(result) == "trusted-root-malformed"
+
+
+def test_e12_trusted_root_nodes_replaced_by_junk_never_raise():
+    # Not every trusted-root field is read (baseUrl, keyDetails, ...), so some replacements
+    # still verify; none may raise.
+    documents = [json.loads(line) for line in _e12("trusted_root.jsonl").decode().splitlines()]
+    for path in _nodes(documents):
+        for junk in (None, "x"):
+            root = ("\n".join(json.dumps(d) for d in _replaced(documents, path, junk))).encode()
+            pins = _e12_pins(trusted_root_sha256=hashlib.sha256(root).hexdigest())
+            result = _e12_signed(_e12_verifier(pins, root=root))
+            assert isinstance(result, Refusal | sigstore_offline.VerifiedBundle)
+
+
+def test_an_unanticipated_error_is_a_refusal_that_echoes_nothing():
+    def broken(bundle, root):
+        raise RuntimeError("planted-dummy-detail")
+
+    verifier = _e12_verifier(bundle_verifier=broken)
+    for result in _never_raises(verifier, _e12("verdict.sigstore.jsonl")):
+        assert _reason(result) == "bundle-malformed"
+        assert "planted" not in result.detail
 
 
 # ---- the validator repository ----------------------------------------------------------------
@@ -874,6 +1049,128 @@ def test_unset_pins_refuse_every_verification(repo):
     assert _reason(result) == "pins-incomplete"
 
 
+@pytest.mark.parametrize(
+    ("build", "reason"),
+    [
+        (
+            {"leaf_shape": LeafShape(not_before=-2 * DAY, not_after=-DAY)},
+            "certificate-chain",
+        ),
+        (
+            {"leaf_shape": LeafShape(not_before=DAY, not_after=2 * DAY)},
+            "certificate-chain",
+        ),
+        (
+            {"leaf_shape": LeafShape(usages=(ExtendedKeyUsageOID.SERVER_AUTH,))},
+            "certificate-usage",
+        ),
+        ({"leaf_shape": LeafShape(ca=True)}, "certificate-usage"),
+        ({"leaf_shape": LeafShape(sct=False)}, "certificate-sct"),
+        (
+            {"leaf_shape": LeafShape(extra_sans=("https://example.invalid/planted",))},
+            "certificate-claims",
+        ),
+        ({"payload_type": "application/json"}, "statement"),
+    ],
+    ids=["expired", "not-yet-valid", "server-auth", "ca", "no-sct", "two-sans", "payload-type"],
+)
+def test_a_planted_leaf_or_envelope_off_by_one_property_fails_closed(sigstore, repo, build, reason):
+    path, commits = repo
+    result = _run(
+        sigstore, path, _attestation(path, commits["v1"]), signer_commit=commits["v1"], **build
+    )
+    assert _reason(result) == reason
+
+
+def test_a_validator_commit_without_the_validator_fails_closed(sigstore, repo):
+    # ValidatorDigestError: the commit is on main, but the validator's files are not in it.
+    path, commits = repo
+    _git(path, "rm", "-q", WORKFLOW)
+    bare = _commit(path, "validator removed")
+    attestation = _attestation(path, commits["v1"], workflow__sha=bare)
+    result = _run(
+        sigstore, path, attestation, signer_commit=bare, digests=[_digest(path, commits["v1"])]
+    )
+    assert _reason(result) == "validator-digest-mismatch"
+    assert "cannot be digested" in result.detail
+
+
+def test_a_signer_digest_that_is_not_an_object_id_never_reaches_git(repo):
+    path, _commits = repo
+    calls = []
+
+    def git(args, cwd):
+        calls.append(args)
+        return 0, b""
+
+    verifier = KeylessVerifier(
+        backend=BACKEND,
+        pins=_e12_pins(),
+        trusted_root=b"",
+        validator_digests=(),
+        repo=path,
+        integration_branch="main",
+        git=git,
+    )
+    with pytest.raises(keyless_policy.VerificationRefusal) as refused:
+        verifier._check_validator("--output=/dev/null", {})
+    assert refused.value.refusal.reason == "certificate-claims"
+    assert calls == []
+
+
+def test_the_verifier_git_never_fetches_prompts_or_replaces(monkeypatch, repo):
+    path, commits = repo
+    assert KeylessVerifier.__init__.__kwdefaults__["git"] is adapter_module.run_local_git
+    code, out = adapter_module.run_local_git(["rev-parse", "main"], path)
+    assert (code, out.decode().strip()) == (0, commits["v2"])
+
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(adapter_module.subprocess, "run", run)
+    adapter_module.run_local_git(["cat-file", "-e", commits["v1"]], path)
+    env = seen["env"]
+    assert env["GIT_NO_LAZY_FETCH"] == "1"
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_NO_REPLACE_OBJECTS"] == "1"
+    assert seen["stdin"] is subprocess.DEVNULL
+
+    def missing(argv, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(adapter_module.subprocess, "run", missing)
+    assert adapter_module.run_local_git(["status"], path) == (127, b"")
+
+
+@pytest.mark.parametrize(
+    ("config", "trusted_root", "reason"),
+    [
+        (
+            ValidationTrustConfig.model_construct(type="gitea-act"),
+            b"{}",
+            "pins-incomplete",
+        ),
+        (None, "{}", "trusted-root-malformed"),
+        (None, None, "trusted-root-malformed"),
+    ],
+    ids=["other-type", "text-root", "no-root"],
+)
+def test_from_trust_config_refuses_another_type_or_a_non_bytes_root(
+    repo, config, trusted_root, reason
+):
+    path, _commits = repo
+    if config is None:
+        config = _config(path, b"{}", [])
+    verifier = KeylessVerifier.from_trust_config(
+        BACKEND, config, trusted_root=trusted_root, repo=path, integration_branch="main"
+    )
+    assert isinstance(verifier, RefusingVerifier)
+    assert verifier.refusal.reason == reason
+
+
 # ---- the pure parts --------------------------------------------------------------------------
 
 
@@ -938,7 +1235,7 @@ def test_keyless_pins_refuses_each_unset_config_pin(missing):
         keyless_pins(ValidationTrustConfig(type="gh-actions", pins=pins))
 
 
-def test_every_refusal_reason_is_reachable_by_name():
+def test_refusal_reasons_are_unique_and_closed():
     assert len(set(REFUSAL_REASONS)) == len(REFUSAL_REASONS)
     with pytest.raises(ValueError):
         Refusal("made-up", "detail")
