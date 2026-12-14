@@ -545,13 +545,16 @@ def test_the_attestation_cli_writes_one_signed_subject_per_key(
     argv = ["attestation", "--request", str(tmp_path / "request.json"), "--repo", str(repo)]
     argv += ["--artifacts", str(artifacts), "--commit", candidate, "--wrapper", wrapper]
     argv += ["--corr", CORR, "--backend", "gh-fast", "--out", str(out)]
+    argv += ["--not-applicable-keys", "architecture-contracts docs rust unit"]
     assert writer.main(argv) == 0, capsys.readouterr().err
     expected = validator_digest(validator_commit, workflow=WORKFLOW_PATH, repo=repo)
+    fences = {"docs": "not-applicable", "stateful": "fenced"}  # the validator's cap (bh-08gx1e)
     for key in ("docs", "stateful"):
         attestation = signed.parse_remote_attestation(
             json.loads((out / f"attestation-{key}.json").read_text())
         )
         assert attestation["outcome"] == "pass", attestation["problems"]
+        assert attestation["fence"]["state"] == fences[key]
         assert attestation["candidate"] == {"commit": candidate, "tree": tree}
         assert attestation["validator"] == expected.to_json()
         assert attestation["workflow"]["sha"] == validator_commit
@@ -571,11 +574,47 @@ def test_the_attestation_cli_writes_one_signed_subject_per_key(
         ({**FENCED, "state": "unfenced"}, "unfenced"),  # the port's own state is honoured
         ({**FENCED, "state": "mixed"}, "unfenced"),
         ({k: v for k, v in FENCED.items() if k != "state"}, "unfenced"),
-        ({**FENCED, "state": "not-applicable"}, "not-applicable"),
+        # Only the validator's list makes a key not-applicable, never a proof (bh-08gx1e).
+        ({**FENCED, "state": "not-applicable"}, "unfenced"),
     ],
 )
 def test_the_shard_fence_follows_the_proof_state(proof, state):
     assert cli.fence_from_proof(proof)["state"] == state
+    assert cli.fence_from_proof(proof, not_applicable=True)["state"] == "not-applicable"
+
+
+def _forged_shard(tmp_path, request, key, index, count, fence: dict) -> tuple[bytes, dict]:
+    """A shard whose v2 verdict carries *fence* verbatim: what a candidate that controls its own
+    job could upload (bh-qpxui E10 row 2)."""
+    data, reports = _shard(tmp_path, request, key, index, count)
+    document = json.loads(data)
+    document["fence"] = fence
+    return signed.verdict_v2_text(signed.parse_remote_verdict_v2(document)).encode(), reports
+
+
+def test_a_fenced_claim_for_a_key_the_validator_runs_unfenced_is_capped(tmp_path):
+    """bh-08gx1e: the docs key runs on the bare runner, so its job could claim anything."""
+    shards = {1: _forged_shard(tmp_path, REQUEST, "docs", 1, 1, cli.fence_from_proof(FENCED))}
+    capped = _attest(tmp_path, REQUEST, DOCS, shards, fence_not_applicable=True)
+    assert capped["fence"] == {
+        "state": "not-applicable",
+        "mechanisms": [],
+        "shards": [{"index": 1, "state": "not-applicable", "mechanism": None}],
+    }
+    # The same shard for a key the validator fences keeps its proven state.
+    kept = _attest(tmp_path, REQUEST, DOCS, shards)
+    assert kept["fence"]["state"] == "fenced"
+
+
+def test_a_not_applicable_claim_for_a_key_the_validator_fences_is_unfenced(tmp_path):
+    forged = cli.fence_from_proof(None, not_applicable=True)
+    shards = {
+        1: _forged_shard(tmp_path, REQUEST, "stateful", 1, 2, forged),
+        2: _forged_shard(tmp_path, REQUEST, "stateful", 2, 2, forged),
+    }
+    attestation = _attest(tmp_path, REQUEST, STATEFUL, shards, _collect(REQUEST, "stateful", 2, 6))
+    assert attestation["fence"]["state"] == "unfenced"
+    assert {s["state"] for s in attestation["fence"]["shards"]} == {"unfenced"}
 
 
 def test_a_planted_unfenced_shard_makes_the_aggregate_mixed(tmp_path):
