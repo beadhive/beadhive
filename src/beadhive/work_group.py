@@ -443,6 +443,7 @@ def _validate_group_checkout(
         phase=phase,
         legacy_cmd=command,
         repo_path=str(repo_path),
+        target_ref=target_ref,
         runner=CheckoutKeyRunner(
             worktree,
             entry,

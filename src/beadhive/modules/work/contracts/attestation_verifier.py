@@ -94,7 +94,8 @@ class VerifiedAttestation:
     signer's Fulcio claims; ``validator`` the digest recomputed from local git at
     ``buildSignerDigest``.  ``signature_format``, ``bundle_sha256``, ``rekor_log_index``,
     ``trusted_root_sha256`` and ``signed_at`` fill the record's ``signature`` object;
-    ``verifier`` and ``pins_digest`` its ``verification`` object.
+    ``verifier``, ``verifier_version`` and ``pins_digest`` its ``verification`` object
+    (``verifier_version`` is the version of the code that verified, not a record schema).
     """
 
     attestation: Mapping
@@ -107,6 +108,7 @@ class VerifiedAttestation:
     pins_digest: str
     verifier: str
     signature_format: str = "sigstore-bundle"
+    verifier_version: str = ""
 
     @property
     def verified(self) -> bool:

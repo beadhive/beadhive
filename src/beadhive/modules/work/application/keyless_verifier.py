@@ -36,7 +36,9 @@ error no step anticipated) is a ``bundle-malformed`` refusal whose detail never 
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -70,6 +72,7 @@ from .validator_digest import GitRunner, validator_digest
 
 __all__ = [
     "VERIFIER_NAME",
+    "verifier_version",
     "BundleVerifier",
     "KeylessVerifier",
     "keyless_pins",
@@ -78,6 +81,17 @@ __all__ = [
 
 #: The ``verification.verifier`` name an attested record carries.
 VERIFIER_NAME = "beadhive.sigstore-keyless/v1"
+
+
+@functools.cache
+def verifier_version() -> str:
+    """The ``verification.verifier_version`` an attested record carries: the version of the
+    installed ``beadhive`` distribution whose code verified (``unknown`` when unresolvable)."""
+    try:
+        return importlib.metadata.version("beadhive")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
 
 #: Verifies a bundle against a parsed trusted root (``sigstore_offline.verify_bundle``).
 BundleVerifier = Callable[[bytes, TrustedRoot], VerifiedBundle]
@@ -250,6 +264,7 @@ class KeylessVerifier:
             trusted_root_sha256=self.pins.trusted_root_sha256,
             pins_digest=self.pins.digest(),
             verifier=VERIFIER_NAME,
+            verifier_version=verifier_version(),
         )
 
     def _git_rc(self, args: Sequence[str]) -> int:

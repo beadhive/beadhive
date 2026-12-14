@@ -2,7 +2,10 @@
 
 One pin per caller: ``check`` / ``review`` / ``submit`` (single and ``--group``) pass their own
 branch; the standalone merge, the batch merge, union, ``postland`` and ``finish`` (molecule) pass
-the base they land or validate on.  ``target_ref`` also reaches the exact-tree reuse lookup.
+the base they land or validate on; ``push-main`` and ``release`` pass the integration branch.
+Each pin holds twice under the selective evaluator: the ``target_ref`` ``selective_validation.run``
+itself receives (the boundary read filter's input) and the one its key runner hands
+``clean_checkout``.  ``target_ref`` also reaches the exact-tree reuse lookup.
 Doubles only: no checkout runs, no config is read.
 """
 
@@ -31,6 +34,8 @@ class _Spy:
 
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        #: The ``target_ref`` each ``selective_validation.run`` call itself received.
+        self.run_refs: list[str | None] = []
 
     def clean_checkout(self, entry, ref, cmd, **kwargs):
         self.calls.append({"ref": ref, **kwargs})
@@ -41,10 +46,17 @@ class _Spy:
 
 
 def _selective(spy: _Spy, configured: bool):
-    def run(entry, cfg, *, runner, **_kw):
+    def run(entry, cfg, *, runner, target_ref=None, **_kw):
+        spy.run_refs.append(target_ref)
         return runner("key-cmd")
 
     return SimpleNamespace(configured=lambda *_a: configured, run=run)
+
+
+def _assert_run_refs(spy: _Spy, configured: bool, expected: str) -> None:
+    """Under the selective evaluator, ``run()`` itself got ``expected`` (not only its runner);
+    on the legacy arm ``run()`` is never called."""
+    assert spy.run_refs == ([expected] if configured else [])
 
 
 def _api(spy: _Spy, configured: bool):
@@ -76,6 +88,7 @@ def test_standalone_merge_passes_its_base(configured):
     spy = _Spy()
     work_merge._postland_bead_rc(_api(spy, configured), {}, {}, "/m", BASE, "pre", "bh-x", False)
     assert [c["target_ref"] for c in spy.calls] == [BASE]
+    _assert_run_refs(spy, configured, BASE)
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -84,6 +97,7 @@ def test_postland_passes_its_base(configured):
     api = _api(spy, configured)
     work_merge._postland_molecule_rc(api, {}, {}, BASE, "conservative", False, "bh-e", "mol")
     assert [c["target_ref"] for c in spy.calls] == [BASE]
+    _assert_run_refs(spy, configured, BASE)
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -94,6 +108,7 @@ def test_finish_molecule_validation_passes_the_base_it_lands_on(configured):
         api, {}, "wt/bead/epic/bh-e", {}, "relaxed", target_ref="main"
     )
     assert [c["target_ref"] for c in spy.calls] == ["main"]
+    _assert_run_refs(spy, configured, "main")
 
 
 def test_union_passes_its_base():
@@ -101,6 +116,7 @@ def test_union_passes_its_base():
     validate = work_merge._union_key_validator(_api(spy, True), {}, {})
     validate("pre", "head", BASE)
     assert [c["target_ref"] for c in spy.calls] == [BASE]
+    _assert_run_refs(spy, True, BASE)
 
 
 def test_union_command_tier_passes_its_base(monkeypatch):
@@ -129,6 +145,7 @@ def test_batch_path_passes_its_target(monkeypatch, phase, target, configured):
         {}, {}, "h", "b", Path("/"), phase=phase, reuse=phase == "merge", target_ref=target
     )
     assert rc == 0 and [c["target_ref"] for c in spy.calls] == [target]
+    _assert_run_refs(spy, configured, target)
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -140,6 +157,7 @@ def test_submit_passes_its_own_branch(monkeypatch, configured):
     monkeypatch.setattr(work_submission.validation_bypass, "enabled", lambda *a: False)
     work_submission.impl__validate_submit_checkout(api, {}, BRANCH, {}, bead="bh-x")
     assert [c["target_ref"] for c in spy.calls] == [BRANCH]
+    _assert_run_refs(spy, configured, BRANCH)
 
 
 def test_review_passes_its_own_branch(monkeypatch):
@@ -174,6 +192,7 @@ def test_review_passes_its_own_branch(monkeypatch):
         monkeypatch.setattr(work_show.worktree, "locate", spy.locate)
         work_show._legacy_review("bh-x", True, False, True, ["log"], "")
         assert [c["target_ref"] for c in spy.calls] == [BRANCH]
+        _assert_run_refs(spy, configured, BRANCH)
 
 
 def test_target_ref_reaches_the_exact_tree_reuse_lookup(monkeypatch):
@@ -217,6 +236,9 @@ def test_check_passes_its_own_branch_or_the_batch_branch(monkeypatch, tmp_path, 
     monkeypatch.setattr(work_submission.work_backup, "checkpoint_worktree", lambda **k: None)
     work_submission._impl_check_unadmitted(api, "bh-x", "hive")
     assert [c["target_ref"] for c in spy.calls] == [expected]
+    assert [c.kwargs["target_ref"] for c in api.selective_validation.run.call_args_list] == [
+        expected
+    ]
 
 
 def test_finish_passes_the_base_it_lands_on_to_the_molecule_validation():
@@ -247,3 +269,28 @@ def test_the_work_facade_forwards_target_ref(monkeypatch):
     )
     work._validate_molecule_checkout({}, "mol", {}, "relaxed", None, target_ref="main")
     assert seen["args"][-1] == "main"
+
+
+@pytest.mark.parametrize(
+    "module,function",
+    [("prepush", "run_missing_keys"), ("release", None)],
+)
+def test_push_main_and_release_pass_the_integration_branch(module, function):
+    """``push-main`` and ``release`` validate a tree on the integration branch: each
+    ``selective_validation.run`` call there names it explicitly (the ``finish`` column, which
+    ``None`` would also give -- explicit, not a behaviour change)."""
+    import ast
+    import importlib
+    import inspect
+
+    mod = importlib.import_module(f"beadhive.{module}")
+    source = inspect.getsource(getattr(mod, function) if function else mod)
+    calls = [
+        n
+        for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "selective_validation.run"
+    ]
+    assert calls
+    for call in calls:
+        (kw,) = [k for k in call.keywords if k.arg == "target_ref"]
+        assert ast.unparse(kw.value) == "config.integration_branch(cfg, entry)"

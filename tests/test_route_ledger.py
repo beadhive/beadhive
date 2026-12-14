@@ -22,6 +22,7 @@ from beadhive.modules.work.application.route_ledger import (
     current_owner,
     owner_verifiable,
     producer_problem,
+    run_binding_problem,
 )
 from beadhive.modules.work.application.validation_routing import (
     Durations,
@@ -494,10 +495,44 @@ def attest(ledger, policy, entry, result, routed="gh", typ="gh-actions"):
 
 def test_a_matching_producer_reaches_the_verifier(ledger, fake):
     entry = submit(fake, ledger)
+    entry = ledger.update_ref(entry, entry.ref.with_run(9, 1))
     policy = Counts()
     producer = {"backend": "gh", "type": "gh-actions"}
     decision = attest(ledger, policy, entry, result_for(entry, {"producer": producer}))
     assert isinstance(decision, Accepted) and policy.attested == 1
+
+
+# --- run binding (bh-1f99cy): the signed result's run is the ledger's run --------------------
+
+
+@pytest.mark.parametrize(
+    "ledger_run,result_run,why",
+    [
+        (None, (9, 1), "never recorded the run"),
+        ((9, 1), (10, 1), "not the route ledger's run 9 attempt 1"),
+        ((9, 2), (9, 1), "not the route ledger's run 9 attempt 2"),
+    ],
+)
+def test_a_signed_result_of_another_run_is_refused_before_the_verifier(
+    ledger, fake, ledger_run, result_run, why
+):
+    entry = submit(fake, ledger)
+    if ledger_run is not None:
+        entry = ledger.update_ref(entry, entry.ref.with_run(*ledger_run))
+    policy = Counts()
+    producer = {"backend": "gh", "type": "gh-actions"}
+    result = RemoteResult(
+        ref=entry.ref.with_run(*result_run), verdicts=(), attestation={"producer": producer}
+    )
+    decision = attest(ledger, policy, entry, result)
+    assert isinstance(decision, Advisory) and "identity refused" in decision.reason
+    assert why in decision.reason and policy.attested == 0
+
+
+def test_run_binding_problem_is_none_for_the_same_run(ledger, fake):
+    entry = submit(fake, ledger)
+    entry = ledger.update_ref(entry, entry.ref.with_run(9, 1))
+    assert run_binding_problem(entry, entry.ref) is None
 
 
 @pytest.mark.parametrize(
