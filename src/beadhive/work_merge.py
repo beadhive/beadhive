@@ -681,7 +681,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
         f"{policy['configured_max_commits']})"
     )
     api._guard_signed_history(entry, mol_branch, base, cfg)
-    _warn_advisory(api, entry, mol_branch)
+    _warn_advisory(api, cfg, entry, main, epic, mol_branch)
     mode = api.config.validation_mode(cfg, entry)
     override = None
     if override_reason:
@@ -790,10 +790,12 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     _durable_push(api, cfg, main, f"finish {epic}")
 
 
-def _warn_advisory(api, entry, branch):
-    """Finish preflight: warn about non-green advisory remote runs; never refuse (bh-euyxw3)."""
-    for line in api.work_show.advisory_warnings(entry, branch):
-        api.typer.echo(line, err=True)
+def _warn_advisory(api, cfg, entry, main, epic, branch):
+    """Finish preflight: print the advisory state of the molecule's beads and container tip;
+    red or missing results are warnings (key + run URL) on stderr. Never refuses (bh-euyxw3,
+    bh-8uqmq8): finish runs its own molecule profile whatever the remote lane says."""
+    for line in api.work_show.advisory_finish_lines(cfg, entry, main, epic, branch):
+        api.typer.echo(line, err=line.startswith("⚠"))
 
 
 def impl_finish(api, epic, hive, override_validation="", override_actor=""):
