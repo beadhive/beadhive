@@ -38,7 +38,6 @@ modules = [
     "tests/test_cli_fastpath_bd.py",
     "tests/test_cli_fastpath_work.py",
     "tests/test_cli_plugin_mounts.py",
-    "tests/test_config_store_binding.py",
     "tests/test_dolt_globals_watchdog_int.py",
     "tests/test_dolt_server_sweep.py",
     "tests/test_duration_order.py",
