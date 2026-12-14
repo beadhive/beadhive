@@ -5844,6 +5844,42 @@
       "title": "ValidationBrokerRootConfig",
       "type": "object"
     },
+    "ValidationDiskConfig": {
+      "additionalProperties": false,
+      "description": "Free-disk admission floor for validation runs (bh-0mif2a).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Refuse to start a run when a filesystem it writes is below its floor.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "floor": {
+          "default": "10G",
+          "description": "Minimum free space on each filesystem a run writes (worktree root, uv cache, BH_HOME, TMPDIR): bytes, K/M/G/T, or a percentage of that filesystem; 0 or none disables. Below it the run is refused, exit 2. BH_VALIDATION_DISK_FLOOR overrides it per invocation.",
+          "title": "Floor",
+          "type": "string"
+        },
+        "floors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-target floor overriding `floor`; keys: worktree, uv_cache, bh_home, tmpdir.",
+          "title": "Floors",
+          "type": "object"
+        },
+        "paths": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-target path overriding where that filesystem is measured; same keys as `floors`.",
+          "title": "Paths",
+          "type": "object"
+        }
+      },
+      "title": "ValidationDiskConfig",
+      "type": "object"
+    },
     "ValidationMemoryConfig": {
       "additionalProperties": false,
       "description": "Memory bounds and memory-aware admission for validation subprocesses (bh-jg7fy).",
@@ -5934,6 +5970,49 @@
         }
       },
       "title": "ValidationPriorityConfig",
+      "type": "object"
+    },
+    "ValidationUvReclaimConfig": {
+      "additionalProperties": false,
+      "description": "Reclaim per-tree workspace-package builds from the uv cache (bh-kybeap).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Run `uv cache clean <workspace packages>` when the uv cache disk runs low.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "extra_packages": {
+          "description": "Package names cleaned in addition to those derived from the uv workspace.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Extra Packages",
+          "type": "array"
+        },
+        "quiesce_locks": {
+          "description": "Lane lock files that must all be free, like the host validation slots, before a reclaim; each is held exclusively for the clean and a held one defers it. BH_VALIDATION_UV_RECLAIM_LOCKS adds more per invocation (os.pathsep-separated).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Quiesce Locks",
+          "type": "array"
+        },
+        "timeout_seconds": {
+          "default": 600,
+          "description": "Longest to wait on uv's cache lock (uv waits politely; never --force).",
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "trigger_free": {
+          "default": "30G",
+          "description": "Reclaim at admission when the uv cache filesystem has less free space than this (bytes, K/M/G/T or a percentage); 0 or none never reclaims. BH_VALIDATION_UV_RECLAIM=0 disables it per invocation.",
+          "title": "Trigger Free",
+          "type": "string"
+        }
+      },
+      "title": "ValidationUvReclaimConfig",
       "type": "object"
     },
     "WorkConfig": {
@@ -6132,6 +6211,10 @@
           "title": "Validation Bypass",
           "type": "boolean"
         },
+        "validation_disk": {
+          "$ref": "#/$defs/ValidationDiskConfig",
+          "description": "Host free-disk floor for validation runs: refuse to start (exit 2) when the worktree root, uv cache, BH_HOME or TMPDIR filesystem is below it."
+        },
         "validation_memory": {
           "$ref": "#/$defs/ValidationMemoryConfig",
           "description": "Host memory policy for validation children: MemoryHigh/MemoryMax in the user systemd scope and a MemAvailable admission floor."
@@ -6160,6 +6243,10 @@
           "minimum": 0,
           "title": "Validation Slots",
           "type": "integer"
+        },
+        "validation_uv_reclaim": {
+          "$ref": "#/$defs/ValidationUvReclaimConfig",
+          "description": "Host reclaim of per-tree workspace-package builds from the uv cache when its filesystem runs low (names derived from the uv workspace members)."
         }
       },
       "title": "WorkConfig",

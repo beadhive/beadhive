@@ -32,6 +32,10 @@ env:
   BH_TEST_TIMEOUT_SECONDS: "10800"
   # Quiet, repeatable output for every step (the key's own environment is set by the runner script).
   NO_COLOR: "1"
+  # Never reclaim the uv cache on a runner (bh-55z75u.3): the job is single-use, and a clean racing
+  # the suite's own uv users breaks them. The runner script strips CI/GITHUB_ACTIONS from the key's
+  # environment, so this explicit switch is what reaches admission; BH_ passes the fence.
+  BH_VALIDATION_UV_RECLAIM: "0"
 
 jobs:
   plan:
