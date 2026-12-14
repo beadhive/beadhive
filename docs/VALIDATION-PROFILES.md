@@ -37,3 +37,38 @@ the two aliases, and the push hook's `gate_cmd` in one reviewed change. Run
 `just check-attest-catalog`. No Pants execution is required. Removing Pants from the tree does not
 delete any Pants cache bytes already on a host; cache size may stay large until an operator
 deliberately reclaims it.
+
+## The advisory remote lane (GitHub Actions)
+
+Beside the local profile, a hive can opt in to an **advisory** remote lane: the attest keys
+listed in [`work.validation_remote`](CONFIGURATION.md#work-validation-remote) run again on
+GitHub-hosted runners against the bead's exact submitted commit. It is off by default. The
+lane never satisfies, carries or refuses a gate: `bh work submit` and `bh work finish` still
+run their own local validation for their phase and decide on that alone.
+
+- **Submit.** After the local keys pass and the review gate is open, `bh work submit` pushes one
+  validate ref for the submitted commit and returns without waiting for the run. It prints
+  `· advisory lane: pushed refs/heads/validate/<bead>-<sha12> ...` and records the run under the
+  hive's git-private `validation/advisory-runs/<bead>.json`. A push or network failure is one
+  `⚠ advisory lane not started: ...` warning; the submit still succeeds. With the lane off,
+  submit is unchanged and makes no remote call. `bh work submit --group` does the same once for
+  the shared batch commit: one validate ref, named for the first member, and the run recorded
+  under every member, so `bh work show` and finish find it for each of them.
+- **`bh work show <bead>`.** Polls the recorded run once (it never sleeps), stores its verdicts
+  as advisory records once it has completed, and lists one line per configured key with the run
+  URL: `PASS`, `FAIL`, `ERROR` or `VACUOUS` from the results, `PENDING` while the run is still
+  going, `MISSING` when the run completed without a result for that key. Red and missing keys are
+  `⚠` warnings. Without a recorded run, it lists the stored results for the branch tip's exact
+  tree.
+- **`bh work finish <epic>`.** Before it validates, finish prints the advisory state of every
+  bead in the molecule and of the container tip, the same way. A red or missing result is a
+  `⚠` warning naming the key and the run URL; a bead with no recorded run, or a container tip
+  with no result for its exact tree, is one `MISSING` warning. Finish then proceeds as before.
+
+The lane only ever pushes refs under `refs/heads/validate/` (one `validate/<bead>-<sha12>` per
+submitted commit, force-updated on resubmit). They are never merged and never opened as pull
+requests. A ref older than `prune_after_days` (7) is due for deletion by
+`remote_push.prune_validate_refs`; submit, show and finish do not prune. Every push goes
+through the one choke point in `beadhive.modules.work.application.remote_push`, which refuses
+any other destination before git runs. Auth is whatever `git` and `gh` already have; no token
+is read or printed.
