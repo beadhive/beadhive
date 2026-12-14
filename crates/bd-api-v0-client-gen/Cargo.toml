@@ -1,0 +1,29 @@
+[package]
+name = "bd-api-v0-client-gen"
+description = "Regenerates crates/bd-api-v0-client from the pinned bd /v0 OpenAPI spec with progenitor, or checks it for drift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Repository tooling (`just bd-api-v0-client-check`, `just bd-api-v0-client-regen`); never shipped.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# progenitor's generator library: the bh-n0tooh spike proved progenitor 0.17.0 on this spec, and
+# 0.17.0 resolves progenitor-impl 0.17.1. The library is used directly (no `generate_api!`
+# macro, no `progenitor` facade). Pinned EXACTLY with prettyplease: the drift check compares
+# bytes, so a generator or printer upgrade is a deliberate regeneration.
+progenitor-impl = "=0.17.1"
+openapiv3 = "2.2.0"
+# The schema a typify conversion matches (`format: date-time` -> jiff); progenitor-impl's version.
+schemars = "0.8.22"
+prettyplease = "=0.2.37"
+# progenitor emits a proc-macro2 token stream; prettyplease prints a syn 2 file.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing"] }
+# The spec's YAML is deserialized straight into openapiv3's types (the workspace's YAML reader).
+serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
+sha2 = "0.10.9"

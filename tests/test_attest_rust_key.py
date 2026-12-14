@@ -20,7 +20,7 @@ ROOT = Path(__file__).parents[1]
 JUSTFILE = ROOT / "justfile"
 RUST_ENV = ROOT / "scripts" / "rust-env.sh"
 MIB = 1024 * 1024
-LEAVES = ("rust-fmt-check", "rust-lint", "rust-test", "rust-deny")
+LEAVES = ("rust-fmt-check", "rust-lint", "rust-test", "bd-api-v0-client-check", "rust-deny")
 
 needs_just = pytest.mark.skipif(shutil.which("just") is None, reason="just is not installed")
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
@@ -95,6 +95,7 @@ def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Pat
         "+nightly-2026-08-01 fmt --all -- --check",
         "clippy --workspace --all-targets -- -D warnings",
         "test --workspace",
+        "run --locked -q -p bd-api-v0-client-gen",
         "deny --version",
         "deny check",
     ]

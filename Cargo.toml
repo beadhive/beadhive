@@ -5,7 +5,7 @@
 [workspace]
 # `crates/beadhive` is the placeholder that M1b (bh-42b8ob) grows into the `beadhive` crate, the
 # `bh` binary. `beadhive` is the ONLY crates.io name this repo publishes (ADR amendment A3).
-members = ["crates/beadhive"]
+members = ["crates/bd-api-v0-client", "crates/bd-api-v0-client-gen", "crates/beadhive"]
 resolver = "2"
 
 [workspace.package]
