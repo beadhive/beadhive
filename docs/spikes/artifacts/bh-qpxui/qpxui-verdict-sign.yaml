@@ -1,0 +1,188 @@
+# THROWAWAY spike workflow (bh-qpxui). It lives here, under docs/spikes/artifacts/, and is copied
+# to .github/workflows/qpxui-verdict-sign.yaml ONLY on the scratch branch spike/gha-probe. It must
+# never land on main.
+#
+# This copy is contents: read EVERYWHERE and cannot sign as written. The operator's phase-B grant
+# (2026-12-13) let the spike-branch copy add the signing permissions on the aggregate job only;
+# that delta exists only on spike/gha-probe and is described in prose in
+# docs/spikes/bh-qpxui-remote-verdict-signing.md ("Phase B grant").
+#
+# Question: can a remote verdict carry a signed trust claim bound to tree, key and workflow
+# identity? Shape under test:
+#   resolve   -> validates the candidate sha; runs nothing from it.
+#   shard     -> runs the candidate's key. Candidate code executes here, so this job has NO
+#                id-token and only contents: read. It can only produce data.
+#   aggregate -> NEVER checks out or executes the candidate. It checks out the workflow's own
+#                commit for its scripts, fetches candidate objects only to resolve the tree,
+#                reads shard artifacts as untrusted data, writes verdict.json, and signs it with
+#                attest-build-provenance (verdict.json as the subject). Only this job may mint
+#                an OIDC token.
+# Results are ADVISORY: a remote verdict satisfies no gate.
+#
+# On a PUBLIC repo the signature goes through Sigstore public good: the Fulcio certificate (repo,
+# workflow path and ref, commit, run id, runner environment) is written to the public Rekor log,
+# and the attestation is stored in the repo's attestations API. That is a permanent public record.
+#
+# The shard job reuses bh-q442v's probe scripts (present on spike/gha-probe); it only reads them.
+name: qpxui-verdict-sign (bh-qpxui spike, throwaway)
+
+on:
+  push:
+    branches: [spike/gha-probe]
+    # Only this workflow and its own artifacts re-run it, not other beads' pushes to the branch.
+    paths:
+      - .github/workflows/qpxui-verdict-sign.yaml
+      - docs/spikes/artifacts/bh-qpxui/**
+  # Production shape (not exercised on the scratch branch, which is not the default branch):
+  # dispatched on the DEFAULT branch with the candidate as an input, so the validator that signs
+  # is the default branch's copy and a candidate cannot rewrite it. Dispatch needs write access.
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 40-hex commit sha to validate (must be fetchable from this repo)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  KEY: hq-storage
+  KEY_COMMAND: just attest-hq-storage
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.pick.outputs.candidate }}
+    steps:
+      - id: pick
+        env:
+          # Inputs reach the shell through env, never through ${{ }} in the script body.
+          CANDIDATE_INPUT: ${{ inputs.candidate }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          candidate="${CANDIDATE_INPUT:-$EVENT_SHA}"
+          if ! [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "candidate is not a 40-hex sha" >&2
+            exit 1
+          fi
+          echo "candidate=$candidate" >>"$GITHUB_OUTPUT"
+
+  shard:
+    needs: resolve
+    name: shard ${{ matrix.shard }} (candidate code, no id-token)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Inherits the top-level contents: read. Deliberately no id-token and no attestations.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.resolve.outputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: install pinned toolchain (bh-q442v script)
+        run: docs/spikes/artifacts/bh-q442v/install_toolchain.py
+      - name: pin git (bh-q442v script)
+        run: docs/spikes/artifacts/bh-q442v/pin_git.py
+      - name: uv sync (same cache pin and warm-up as bh-q442v's probe)
+        run: |
+          export UV_CACHE_DIR="$HOME/.cache/uv"
+          echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
+          uv sync --locked
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv"
+          uv sync --locked --all-packages --all-groups -q
+          uv sync --locked --inexact --no-default-groups --package beadhive-package-template -q
+      - name: enable the fence (bh-q442v script)
+        run: |
+          docs/spikes/artifacts/bh-q442v/fence.py sysctl
+          echo "BH_GRANT_CPUS=$(nproc)" >>"$GITHUB_ENV"
+      - name: run the key (bh-q442v script)
+        id: key
+        continue-on-error: true
+        run: docs/spikes/artifacts/bh-q442v/run_key.py "$KEY"
+      - name: package shard output (data only)
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out="$RUNNER_TEMP/shard"
+          mkdir -p "$out/reports"
+          cp "$RUNNER_TEMP"/bh-q442v/reports-"$KEY"/*.xml "$out/reports/" 2>/dev/null || true
+          python3 - "$RUNNER_TEMP/bh-q442v/$KEY.result.json" "$out/shard.json" <<'PY'
+          import json, os, sys
+          try:
+              result = json.load(open(sys.argv[1]))
+          except OSError:
+              result = {"rc": 1, "fence_state": "unknown", "fence_mechanism": "unknown"}
+          claims = {k: result.get(k) for k in ("rc", "fence_state", "fence_mechanism")}
+          claims["image_os"] = os.environ.get("ImageOS")
+          claims["image_version"] = os.environ.get("ImageVersion")
+          json.dump(claims, open(sys.argv[2], "w"))
+          PY
+          cat "$out/shard.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: shard-${{ env.KEY }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/
+          if-no-files-found: error
+          retention-days: 7
+
+  aggregate:
+    needs: [resolve, shard]
+    if: ${{ !cancelled() }}
+    name: aggregate + sign (never runs candidate code)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The ONLY job meant to sign. Here it stays read-only; the spike-branch copy alone carries the
+    # granted signing permissions (see the doc's "Phase B grant" section).
+    permissions:
+      contents: read
+    steps:
+      - name: check out the WORKFLOW's own commit (trusted scripts), not the candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: fetch candidate objects only (no checkout, nothing executed)
+        env:
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+        run: git fetch --no-tags --depth=1 origin "$CANDIDATE"
+      # No actions/cache here or anywhere in this workflow: a shard running candidate code could
+      # write cache entries in this ref's scope, and a restore would hand them to this job.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: shard-*
+          path: ${{ runner.temp }}/shards
+      - name: write verdict.json
+        env:
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+        run: |
+          python3 -I docs/spikes/artifacts/bh-qpxui/write_verdict.py \
+            --shards "$RUNNER_TEMP/shards" --candidate "$CANDIDATE" \
+            --key "$KEY" --command "$KEY_COMMAND" --backend gh-actions \
+            --out-dir "$RUNNER_TEMP/verdict" --expect-shards 1
+          cat "$RUNNER_TEMP/verdict/verdict.json"
+      - name: sign the verdict (Sigstore keyless via this job's OIDC token)
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/verdict/verdict.json
+      - name: collect verdict + bundle for offline verification
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "$RUNNER_TEMP/verdict/verdict.sigstore.jsonl"
+          sha256sum "$RUNNER_TEMP"/verdict/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-verdict
+          path: ${{ runner.temp }}/verdict/
+          if-no-files-found: error
+          retention-days: 14

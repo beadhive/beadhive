@@ -1,0 +1,225 @@
+# THROWAWAY spike workflow (bh-dv4eo). It lives here, under docs/spikes/artifacts/, and is copied
+# to .github/workflows/dv4eo-roundtrip.yaml ONLY on the scratch branch spike/gha-probe. It must
+# never land on main.
+#
+# Question: what does a function-in / verdict-out round trip to GitHub Actions cost per attest key,
+# cold, warm (actions/cache for the toolchain downloads, the git 2.55.0 build, the uv cache and the
+# Rust toolchain + target) and sharded (pytest-split + xdist inside each shard)?
+# Results are ADVISORY. No repo secrets; the default token is read-only and is not persisted into
+# the checkout. Every job uploads a small verdict JSON (verdict-<label>) and, separately, its JUnit
+# reports and log (junit-<label>), so a client can fetch the verdicts without the reports.
+name: dv4eo-roundtrip (bh-dv4eo spike, throwaway)
+# The correlation id rides in the run name, so a client that dispatched can find its run with
+# `gh run list --json displayTitle`. A push run has no inputs and is named by its commit.
+run-name: dv4eo ${{ inputs.corr || github.sha }} ${{ inputs.mode || 'cold' }}
+
+on:
+  push:
+    branches: [spike/gha-probe]
+    paths:
+      - docs/spikes/artifacts/bh-dv4eo/**
+      - .github/workflows/dv4eo-roundtrip.yaml
+  workflow_dispatch:
+    inputs:
+      corr:
+        description: correlation id (echoed in the run name and every verdict)
+        required: true
+        type: string
+      mode:
+        description: cold (restore no cache) or warm (restore every cache)
+        type: choice
+        options: [cold, warm]
+        default: warm
+      keys:
+        description: space-separated attest keys to run unsharded
+        type: string
+        default: docs unit stateful root-composition integration architecture-contracts packages bd-cli hq-storage rust demos
+      shards:
+        description: 'sharded keys, e.g. "stateful:4,8 integration:4" (each set adds a collect job)'
+        type: string
+        default: ''
+      max_parallel:
+        description: strategy.max-parallel for the key matrix
+        type: string
+        default: '20'
+      sha:
+        description: commit to check out and validate (empty = the dispatched ref's head)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per correlation id: re-dispatching the same id supersedes the older run.
+  group: dv4eo-${{ inputs.corr || github.sha }}
+  cancel-in-progress: true
+
+env:
+  DV4EO_MODE: ${{ inputs.mode || 'cold' }}
+  DV4EO_CORR: ${{ inputs.corr || github.sha }}
+  DV4EO_CACHE: /opt/bh-dv4eo/cache
+  # The watchdog limit only; the job's own limit is timeout-minutes below.
+  BH_TEST_TIMEOUT_SECONDS: "10800"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      max_parallel: ${{ steps.plan.outputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: docs/spikes/artifacts/bh-dv4eo
+      - id: plan
+        env:
+          PLAN_KEYS: ${{ inputs.keys || 'docs unit stateful root-composition integration architecture-contracts packages bd-cli hq-storage rust demos' }}
+          PLAN_SHARDS: ${{ inputs.shards || '' }}
+          PLAN_MAX_PARALLEL: ${{ inputs.max_parallel || '20' }}
+        run: python3 docs/spikes/artifacts/bh-dv4eo/plan.py
+
+  key:
+    needs: plan
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: prepare the cache root (outside $HOME, visible read-only inside the fence)
+        run: |
+          sudo mkdir -p /opt/bh-dv4eo
+          sudo chown "$(id -u):$(id -g)" /opt/bh-dv4eo
+          mkdir -p "$DV4EO_CACHE"
+          echo "nproc=$(nproc) image=${ImageOS:-?}/${ImageVersion:-?} arch=$RUNNER_ARCH"
+          grep -m1 'model name' /proc/cpuinfo || lscpu | grep -m1 'Model name' || true
+
+      # Warm mode restores; cold mode restores nothing. cache-hit is 'true' only on an exact key.
+      - id: r_tools
+        if: env.DV4EO_MODE == 'warm'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /opt/bh-dv4eo/cache/dl
+            /opt/bh-dv4eo/cache/deb
+            /opt/bh-dv4eo/cache/npm
+          key: dv4eo-v1-tools-${{ runner.arch }}-${{ hashFiles('docs/spikes/artifacts/bh-dv4eo/setup_runner.py') }}
+      - id: r_git
+        if: env.DV4EO_MODE == 'warm'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /opt/bh-dv4eo/cache/git-stage
+          key: dv4eo-v1-git-2.55.0-${{ runner.arch }}-ubuntu24
+      - id: r_uv
+        if: env.DV4EO_MODE == 'warm'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/uv
+          key: dv4eo-v1-uv-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+      - id: r_rust
+        if: env.DV4EO_MODE == 'warm' && matrix.key == 'rust'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: dv4eo-v1-rust-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'rustfmt-nightly.toml') }}
+
+      - name: install pinned toolchain (+ git 2.55.0, bubblewrap)
+        env:
+          DV4EO_HIT_TOOLS: ${{ steps.r_tools.outputs.cache-hit }}
+          DV4EO_HIT_GIT: ${{ steps.r_git.outputs.cache-hit }}
+          DV4EO_HIT_RUST: ${{ steps.r_rust.outputs.cache-hit }}
+        run: docs/spikes/artifacts/bh-dv4eo/setup_runner.py ${{ matrix.key == 'rust' && '--rust' || '' }}
+      - name: uv sync (venv + offline cache for the --offline package legs)
+        run: |
+          # One uv cache for the job (bh-q442v E5b): hermetic.sh would otherwise pick the empty
+          # managed cache on the same device as .venv.
+          export UV_CACHE_DIR="$HOME/.cache/uv"
+          echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
+          uv sync --locked
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv"
+          uv sync --locked --all-packages --all-groups -q
+          uv sync --locked --inexact --no-default-groups --package beadhive-package-template -q
+          unset UV_PROJECT_ENVIRONMENT
+          du -sh "$(uv cache dir)" .venv
+      - name: enable the fence (bh-q442v fence.py, sysctl)
+        run: |
+          docs/spikes/artifacts/bh-q442v/fence.py sysctl
+          echo "BH_GRANT_CPUS=$(nproc)" >>"$GITHUB_ENV"
+
+      # Cold mode seeds the caches from ONE job each, right after setup (before the key runs, so
+      # nothing a test writes is cached). A save onto an existing key is a warning, not a failure.
+      - if: env.DV4EO_MODE == 'cold' && matrix.key == 'docs'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            /opt/bh-dv4eo/cache/dl
+            /opt/bh-dv4eo/cache/deb
+            /opt/bh-dv4eo/cache/npm
+          key: dv4eo-v1-tools-${{ runner.arch }}-${{ hashFiles('docs/spikes/artifacts/bh-dv4eo/setup_runner.py') }}
+      - if: env.DV4EO_MODE == 'cold' && matrix.key == 'docs'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /opt/bh-dv4eo/cache/git-stage
+          key: dv4eo-v1-git-2.55.0-${{ runner.arch }}-ubuntu24
+      - if: env.DV4EO_MODE == 'cold' && matrix.key == 'docs'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/uv
+          key: dv4eo-v1-uv-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+
+      - name: run ${{ matrix.label }}
+        env:
+          DV4EO_HIT_TOOLS: ${{ steps.r_tools.outputs.cache-hit }}
+          DV4EO_HIT_GIT: ${{ steps.r_git.outputs.cache-hit }}
+          DV4EO_HIT_UV: ${{ steps.r_uv.outputs.cache-hit }}
+          DV4EO_HIT_RUST: ${{ steps.r_rust.outputs.cache-hit }}
+          DV4EO_LABEL: ${{ matrix.slug }}
+        run: docs/spikes/artifacts/bh-dv4eo/run_key.py ${{ matrix.key }} ${{ matrix.shards }} ${{ matrix.group }} ${{ matrix.mode }}
+
+      # The Rust cache needs the built target/, so it is saved after the key.
+      - if: env.DV4EO_MODE == 'cold' && matrix.key == 'rust' && always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: dv4eo-v1-rust-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'rustfmt-nightly.toml') }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: verdict-${{ matrix.slug }}
+          path: ${{ runner.temp }}/dv4eo/verdict.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: junit-${{ matrix.slug }}
+          path: |
+            ${{ runner.temp }}/dv4eo/reports/
+            ${{ runner.temp }}/dv4eo/key.log
+            ${{ runner.temp }}/dv4eo/junit-keys.txt.gz
+          if-no-files-found: warn
+          retention-days: 7
