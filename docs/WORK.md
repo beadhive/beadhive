@@ -310,6 +310,11 @@ work:
     admission_floor: "10%"        # wait until MemAvailable >= this; 0/none disables
     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits indefinitely
     admission_poll_seconds: 5
+  validation_disk:                # refuse to start when a filesystem a run writes is short of space
+    enabled: true
+    floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR
+    floors: {}                    # per-target override: worktree|uv_cache|bh_home|tmpdir
+    paths: {}                     # per-target path to measure instead of the default
   validation_broker:              # opt-in validation broker engine (bh-qrixp); slots = today
     engine: slots                 # slots | local; BH_VALIDATION_BROKER_ENGINE overrides it
     budget:                       # local only: the most it grants at once
@@ -404,6 +409,17 @@ the retryable exit 75. Every run manifest records `memory`: the applied bounds a
 `BH_VALIDATION_MEMORY_FLOOR=0` skips only the floor. Without a user systemd manager or a delegated
 cgroup v2 memory controller, the bounds are skipped and the manifest's `memory.note` says why; the
 floor still applies wherever `/proc/meminfo` exists.
+
+`work.validation_disk` is host-owned (bh-0mif2a). A full disk turns a green gate into a mid-run
+ENOSPC, so admission (`host_slot`) checks free space on every filesystem a run writes: the
+worktree root, the uv cache (`UV_CACHE_DIR`, else uv's platform cache; workspace-package wheels
+are built there), `BH_HOME`, and `TMPDIR`. Each must have at least `floor` free (default `10G`;
+bytes, K/M/G/T or a percentage of the filesystem). `floors` overrides the floor per target and
+`paths` relocates the measured path (keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`). Below a
+floor the run is refused before it starts or queues, exit 2, naming the target, path and free
+space and pointing at the uv workspace builds as the usual reclaimable item; nothing is deleted.
+`BH_VALIDATION_DISK_FLOOR` overrides the floor for one invocation (`0` skips the check), and
+`enabled: false` turns it off. The record is on the permit as `disk`.
 
 `work.validation_broker` is opt-in (bh-qrixp, the [validation broker
 ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,
