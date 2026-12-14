@@ -235,7 +235,11 @@ def test_finish_warns_on_a_red_and_a_missing_result_and_still_lands(hive, fakebd
     [red] = [row for row in warnings if row.startswith("⚠ advisory stateful: FAIL")]
     assert url in red and f"[{first}]" in red and "red: 2" in red
     assert any(row.startswith(f"⚠ advisory [{second}]: MISSING") for row in warnings)
-    assert any("[container tip" in row and "MISSING" in row for row in warnings)
+    # The container tip was never pushed: that is the normal case, an info line and no warning.
+    assert not any("container tip" in row for row in warnings)
+    [tip] = [row for row in captured.out.splitlines() if "container tip" in row]
+    assert tip.startswith("· ") and "not sent to the advisory lane" in tip
+    assert "MISSING" not in tip
     assert not any(bid in captured.out + captured.err for bid in infra)
     assert f"  advisory unit: PASS (0 failed, 0 errors, 0 skipped of 1) — {url} [{first}]" in (
         captured.out
@@ -246,3 +250,34 @@ def test_finish_warns_on_a_red_and_a_missing_result_and_still_lands(hive, fakebd
         _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip()
         == "chore(merge): molecule mr-9"
     )
+
+
+def test_finish_warns_on_a_red_container_tip_run_and_still_lands(
+    hive, fakebd, lane, monkeypatch, capsys
+):
+    _lane_molecule(hive, fakebd)
+    real = validation_records.advisory_records
+    url = "https://example.invalid/runs/42"
+
+    def records(hive_dir, **kw):
+        if kw.get("tree") and "bead" not in kw:
+            return [
+                {
+                    "key": "unit",
+                    "tree": kw["tree"],
+                    "shard": {"index": 1, "count": 1},
+                    "outcome": "fail",
+                    "run_url": url,
+                }
+            ]
+        return real(hive_dir, **kw)
+
+    monkeypatch.setattr(validation_records, "advisory_records", records)
+    capsys.readouterr()
+
+    work.finish(epic="mr-9", hive="myrepo")
+
+    captured = capsys.readouterr()
+    [tip] = [row for row in captured.err.splitlines() if "container tip" in row]
+    assert tip.startswith("⚠ advisory unit: FAIL") and url in tip
+    assert fakebd.beads["mr-9"]["status"] == "closed"
