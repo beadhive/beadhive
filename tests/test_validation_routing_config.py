@@ -1,0 +1,623 @@
+"""`work.validation_routing` and `work.validation_trust` (bh-nr83ti): the routing ADR's D1 and D3
+and the trust ADR's section 8, as config.
+
+One test per refusal: every refusal of trust ADR section 8 and routing ADR D3, each asserting the
+message names the field and the rule. Offline, clock-free, no git, network or hive. Every
+credential-shaped value here is a planted dummy.
+"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from beadhive import config_store
+from beadhive.config_partition import host_override_value_allowed, partition_of
+from beadhive.config_validate import (
+    validate_config,
+    validation_routing_notes,
+    validation_routing_problems,
+)
+from beadhive.fleet_reader_guard import KEY_MIN_READER
+from beadhive.modules.config import contracts as config_contracts
+from beadhive.modules.config.application import validation_routing as checks
+from beadhive.modules.config.contracts import (
+    GhActionsRoutingBackend,
+    LocalRoutingBackend,
+    ValidationRoutingConfig,
+    ValidationTrustConfig,
+    WorkConfig,
+)
+
+#: Planted dummies only: never a real token, digest, identity or repository id.
+DIGEST = "a" * 64
+IDENTITY = "https://github.com/example/example/.github/workflows/verdict.yml@refs/heads/main"
+SEED_IDENTITY = "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/main"
+DUMMY_TOKEN = "ghp_" + "Z" * 36
+
+
+def _gh(name: str = "gh-actions", **fields) -> dict:
+    return {"name": name, "type": "gh-actions", "repository": "example/example", **fields}
+
+
+def _local(name: str = "factory-local-any", **fields) -> dict:
+    return {"name": name, "type": "local", **fields}
+
+
+def _routing(*backends: dict, **fields) -> dict:
+    return {"enabled": True, "backends": list(backends), **fields}
+
+
+def _trust(**fields) -> dict:
+    return {"type": "gh-actions", **fields}
+
+
+def _refused(model, data: dict) -> str:
+    with pytest.raises(ValidationError) as caught:
+        model.model_validate(data)
+    return str(caught.value)
+
+
+def _findings(global_work: dict, hive_work: dict | None = None, **kw) -> checks.RoutingFindings:
+    return checks.check_scope(global_work, hive_work, **kw)
+
+
+# ---- defaults: off, and existing configs load unchanged --------------------------------------
+
+
+def test_defaults_are_routing_disabled_and_no_trust():
+    work = WorkConfig()
+    assert work.validation_routing.enabled is False
+    assert work.validation_routing.backends == []
+    assert work.validation_routing.problems() == []
+    assert work.validation_trust == {}
+    entry = ValidationTrustConfig.model_validate(_trust())
+    assert entry.mode == "off" and entry.accept_at == [] and entry.accept_keys == []
+    assert entry.validator_digests == [] and entry.problems("gh-actions") == []
+    assert not entry.accepts_at("submit")
+
+
+def test_routing_defaults_match_the_adr():
+    section = ValidationRoutingConfig()
+    assert (section.advisory_shadow, section.retry_unknown, section.unhealthy_after) == (
+        True,
+        1,
+        3,
+    )
+    assert (section.health_ttl_s, section.cooldown_s, section.fnox_config) == (60, 600, "")
+    entry = GhActionsRoutingBackend.model_validate(_gh())
+    assert entry.dispatch == "candidate-ref" == entry.dispatch_shape
+    assert entry.workflow == ".github/workflows/validate.yml"
+    assert (entry.workflow_name, entry.max_parallel, entry.timeout_seconds) == (
+        "validate",
+        17,
+        3600,
+    )
+    assert (entry.ref_prefix, entry.prune_after_days) == ("refs/heads/validate/", 7)
+    assert entry.token_ref is None and entry.runner_labels == [] and entry.shards == {}
+    assert entry.accepts.keys is None and entry.accepts.unknown_duration == "skip"
+    local = LocalRoutingBackend.model_validate(_local())
+    assert local.max_queued is None and local.dispatch_shape == "in-process"
+    assert not local.is_remote and entry.is_remote
+
+
+def test_an_existing_config_loads_unchanged():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {
+            "validation": "relaxed",
+            "validation_remote": {"enabled": True, "repository": "example/example", "keys": ["a"]},
+        },
+        "managed_repos": [{"repo": "example", "prefix": "ex", "work": {"validation": "loose"}}],
+    }
+    assert validate_config(cfg) == []
+    assert validation_routing_problems(cfg) == []
+    assert validation_routing_notes(cfg) == []
+    dumped = WorkConfig.model_validate(cfg["work"]).model_dump()
+    assert dumped["validation_routing"]["enabled"] is False
+    assert dumped["validation_trust"] == {}
+
+
+def test_a_complete_routing_and_trust_config_validates_with_no_findings():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {
+            "validation_routing": _routing(
+                _local("factory-local", accepts={"max_expected_s": 120}),
+                _gh(
+                    dispatch="main-with-input",
+                    shards={"stateful": 4},
+                    accepts={"keys": ["stateful", "docs"]},
+                    token_ref="fnox:github/VALIDATE_TOKEN",
+                    timeout="45m",
+                    runner_labels=["ubuntu-24.04"],
+                ),
+                _local(),
+                fnox_config="/etc/beadhive/fnox.toml",
+            ),
+            "validation_trust": {
+                "gh-actions": _trust(
+                    mode="accept",
+                    accept_at=["submit", "merge"],
+                    accept_keys=["docs"],
+                    validator_digests=[DIGEST],
+                    pins={
+                        "repository_id": 1,
+                        "identity": IDENTITY,
+                        "source_ref": "refs/heads/main",
+                        "trusted_root_sha256": DIGEST,
+                        "seed_identity": SEED_IDENTITY,
+                    },
+                )
+            },
+        },
+    }
+    assert validate_config(cfg) == []
+    assert validation_routing_problems(cfg) == []
+    assert validation_routing_notes(cfg) == []
+
+
+# ---- trust ADR section 8: refusals -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("column", ["molecule", "union", "postland", "finish", "deploy"])
+def test_trust_refuses_a_column_outside_submit_and_merge(column):
+    message = _refused(ValidationTrustConfig, _trust(accept_at=["submit", column]))
+    assert "accept_at" in message and "['submit', 'merge']" in message and column in message
+
+
+def test_trust_refuses_local_as_a_type():
+    message = _refused(ValidationTrustConfig, _trust(type="local"))
+    assert "type local is refused" in message and "may not have one" in message
+
+
+def test_trust_refuses_seed_identity_equal_to_identity():
+    entry = ValidationTrustConfig.model_validate(
+        _trust(pins={"identity": IDENTITY, "seed_identity": IDENTITY})
+    )
+    (problem,) = entry.problems("gh-actions")
+    assert "work.validation_trust.gh-actions.pins.seed_identity equals pins.identity" in problem
+    assert "condition 9" in problem
+
+
+def test_trust_refuses_accept_mode_with_empty_validator_digests():
+    entry = ValidationTrustConfig.model_validate(_trust(mode="accept", accept_at=["submit"]))
+    (problem,) = entry.problems("gh-actions")
+    assert "work.validation_trust.gh-actions.validator_digests is empty with mode accept" in problem
+    shadow = ValidationTrustConfig.model_validate(_trust(mode="shadow"))
+    assert shadow.problems("gh-actions") == []  # an empty allow-list allows shadow
+
+
+def test_trust_set_in_a_hive_layer_is_refused_loudly():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "managed_repos": [
+            {
+                "repo": "example",
+                "prefix": "ex",
+                "work": {"validation_trust": {"gh-actions": _trust()}},
+            }
+        ],
+    }
+    assert validate_config(cfg) == []  # schema-valid: the refusal is the layer rule
+    (problem,) = validation_routing_problems(cfg)
+    assert problem["level"] == "error"
+    assert "managed_repos[0] (ex)" in problem["message"]
+    assert "work.validation_trust is set in a per-hive layer" in problem["message"]
+    assert "global layer only" in problem["message"]
+
+
+def test_trust_set_in_the_host_layer_is_refused_loudly():
+    host = {"work": {"validation_trust": {"gh-actions": {"type": "gh-actions", "mode": "accept"}}}}
+    violations = config_store.fleet_override_violations(host)
+    assert violations == [
+        "work.validation_trust.gh-actions.type",
+        "work.validation_trust.gh-actions.mode",
+    ]
+    assert partition_of("work.validation_trust") == "fleet"
+
+
+def test_trust_refuses_gitea_act_with_the_deferral_message():
+    message = _refused(ValidationTrustConfig, _trust(type="gitea-act"))
+    assert "'gitea-act' is refused" in message and "deferred to a later molecule" in message
+
+
+def test_trust_refuses_a_malformed_validator_digest_and_entry_name():
+    assert "64 lowercase hex" in _refused(
+        ValidationTrustConfig, _trust(validator_digests=["not-a-digest"])
+    )
+    message = _refused(WorkConfig, {"validation_trust": {"bad name": _trust()}})
+    assert "work.validation_trust entry names" in message
+
+
+def test_trust_reads_a_yaml_1_1_off_as_off():
+    assert ValidationTrustConfig.model_validate(_trust(mode=False)).mode == "off"
+    assert "mode" in _refused(ValidationTrustConfig, _trust(mode=True))
+
+
+def test_trust_accepts_at_needs_accept_mode():
+    entry = ValidationTrustConfig.model_validate(
+        _trust(mode="shadow", accept_at=["submit"], validator_digests=[DIGEST])
+    )
+    assert not entry.accepts_at("submit")
+    accept = entry.model_copy(update={"mode": "accept"})
+    assert accept.accepts_at("submit") and not accept.accepts_at("merge")
+
+
+# ---- trust: per-hive checks on the effective config ------------------------------------------
+
+
+def test_a_trust_name_matching_a_routed_entry_of_another_type_is_refused():
+    work = {
+        "validation_routing": _routing(_local("factory-local")),
+        "validation_trust": {"factory-local": _trust()},
+    }
+    (problem,) = _findings(work).problems
+    assert "work.validation_trust.factory-local.type is 'gh-actions'" in problem
+    assert "routes 'factory-local' as type 'local'" in problem and "re-approved" in problem
+
+
+def test_an_unmatched_trust_name_is_inert_with_a_doctor_note_and_no_refusal():
+    work = {
+        "validation_routing": _routing(_local()),
+        "validation_trust": {"gh-actions": _trust(mode="shadow")},
+    }
+    found = _findings(work)
+    assert found.problems == ()
+    (note,) = found.notes
+    assert "work.validation_trust.gh-actions is inert here" in note and "never consulted" in note
+
+
+def test_a_hive_narrows_trust_by_leaving_the_entry_out_of_its_backends():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {
+            "validation_routing": _routing(_gh(), _local()),
+            "validation_trust": {"gh-actions": _trust(mode="shadow")},
+        },
+        "managed_repos": [
+            {
+                "repo": "narrow",
+                "prefix": "nw",
+                "work": {"validation_routing": {"backends": [_local()]}},
+            }
+        ],
+    }
+    assert validation_routing_problems(cfg) == []
+    (note,) = validation_routing_notes(cfg)
+    assert note.startswith("`managed_repos[0] (nw)`:") and "gh-actions is inert here" in note
+
+
+@pytest.mark.parametrize(
+    ("setting", "reason"),
+    [
+        ({"validation": "loose"}, "work.validation is loose"),
+        ({"landing": "pr"}, "work.landing is pr"),
+    ],
+)
+def test_od1_an_accept_mode_remote_entry_in_a_loose_or_pr_hive_is_inert_not_refused(
+    setting, reason
+):
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {
+            "validation_routing": _routing(_gh(dispatch="main-with-input"), _local()),
+            "validation_trust": {
+                "gh-actions": _trust(
+                    mode="accept",
+                    accept_at=["submit"],
+                    accept_keys=["docs"],
+                    validator_digests=[DIGEST],
+                )
+            },
+        },
+        "managed_repos": [{"repo": "lax", "prefix": "lx", "work": setting}],
+    }
+    assert validate_config(cfg) == []  # it loads
+    assert validation_routing_problems(cfg) == []  # no condition-13 refusal (OD1 = A)
+    (note,) = validation_routing_notes(cfg)
+    assert note.startswith("`managed_repos[0] (lx)`:")
+    assert "work.validation_trust.gh-actions (mode accept) is inert here" in note
+    assert reason in note and "OD1 = A" in note
+
+
+def test_od1_has_no_note_for_a_non_accept_entry_or_a_relaxed_local_hive():
+    work = {
+        "validation": "loose",
+        "validation_routing": _routing(_gh(), _local()),
+        "validation_trust": {"gh-actions": _trust(mode="shadow")},
+    }
+    assert _findings(work) == checks.RoutingFindings()
+    work["validation"] = "relaxed"
+    work["validation_trust"]["gh-actions"] = _trust(mode="accept", validator_digests=[DIGEST])
+    assert _findings(work) == checks.RoutingFindings()
+
+
+def test_routing_off_has_no_per_hive_trust_findings():
+    work = {
+        "validation_routing": {"backends": [_local("factory-local")]},
+        "validation_trust": {"factory-local": _trust(), "elsewhere": _trust()},
+    }
+    assert _findings(work) == checks.RoutingFindings()
+
+
+# ---- routing ADR D3: load-time refusals -------------------------------------------------------
+
+
+def test_routing_refuses_gitea_act_with_the_deferral_message():
+    message = _refused(ValidationRoutingConfig, _routing(_gh(type="gitea-act"), _local()))
+    assert "work.validation_routing.backends[0].type 'gitea-act' is refused" in message
+    assert "deferred to a later molecule" in message
+
+
+@pytest.mark.parametrize("kind", ["hyperqueue", "k8s-kueue"])
+def test_routing_refuses_a_reserved_type_as_not_implemented(kind):
+    message = _refused(ValidationRoutingConfig, _routing(_local(), {"name": "x", "type": kind}))
+    assert f"backends[1].type '{kind}' is refused" in message and "not implemented" in message
+
+
+def test_routing_refuses_an_unknown_type():
+    message = _refused(ValidationRoutingConfig, _routing({"name": "x", "type": "buildkite"}))
+    assert "backends[0].type must be one of ['local', 'gh-actions']" in message
+
+
+def test_routing_refuses_repeated_names():
+    message = _refused(ValidationRoutingConfig, _routing(_local("a"), _gh("a")))
+    assert "work.validation_routing.backends names must be unique: ['a']" in message
+
+
+def test_routing_refuses_a_bad_name():
+    assert "backends[].name must match" in _refused(ValidationRoutingConfig, _routing(_local("-x")))
+
+
+def test_routing_refuses_host_brake_in_v1():
+    message = _refused(ValidationRoutingConfig, _routing(_local(accepts={"host_brake": ["green"]})))
+    assert "accepts.host_brake is not implemented in v1" in message and "bh-6a76l.3" in message
+
+
+def test_routing_refuses_an_empty_accepts_keys():
+    message = _refused(ValidationRoutingConfig, _routing(_local(accepts={"keys": []})))
+    assert "accepts.keys must not be empty" in message
+
+
+def test_routing_refuses_shards_on_a_local_entry():
+    message = _refused(ValidationRoutingConfig, _routing(_local(shards={"stateful": 4})))
+    assert "shards is refused on a local routing entry" in message
+
+
+@pytest.mark.parametrize(
+    "prefix", ["refs/bh/validate/", "refs/heads/validate", "refs/heads/main/", "refs/heads/x/"]
+)
+def test_routing_refuses_a_ref_prefix_outside_refs_heads_validate(prefix):
+    message = _refused(ValidationRoutingConfig, _routing(_gh(ref_prefix=prefix)))
+    assert "backends[].ref_prefix must be refs/heads/validate/" in message
+
+
+def test_routing_accepts_a_validate_sub_prefix():
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh(ref_prefix="refs/heads/validate/gh/"))
+    )
+    assert section.backends[0].ref_prefix == "refs/heads/validate/gh/"
+
+
+def test_routing_refuses_a_malformed_token_ref_without_echoing_it():
+    message = _refused(ValidationRoutingConfig, _routing(_gh(token_ref=DUMMY_TOKEN)))
+    assert "backends[].token_ref must be fnox:<profile>/<KEY>" in message
+    assert DUMMY_TOKEN not in message
+    hyphen_key = _refused(
+        ValidationRoutingConfig, _routing(_gh(token_ref="fnox:gh/validate-token"))
+    )
+    assert "token_ref must be fnox:<profile>/<KEY>" in hyphen_key
+
+
+def test_no_routing_field_takes_a_credential_shaped_value():
+    for field, value in (
+        ("workflow", f"x/{DUMMY_TOKEN}.yml"),
+        ("workflow_name", DUMMY_TOKEN),
+        ("runner_labels", [DUMMY_TOKEN]),
+    ):
+        message = _refused(ValidationRoutingConfig, _routing(_gh(**{field: value})))
+        assert f"backends[].{field} holds a value shaped like a credential" in message
+        assert DUMMY_TOKEN not in message
+    through_root = _refused(
+        config_contracts.BeadhiveConfig,
+        {"work": {"validation_routing": _routing(_gh(workflow_name=DUMMY_TOKEN))}},
+    )
+    assert DUMMY_TOKEN not in through_root
+
+
+def test_routing_refuses_a_missing_repository_and_a_bad_one():
+    entry = _gh()
+    del entry["repository"]
+    assert "repository" in _refused(ValidationRoutingConfig, _routing(entry))
+    assert "repository must be owner/name" in _refused(
+        ValidationRoutingConfig, _routing(_gh(repository="example"))
+    )
+
+
+@pytest.mark.parametrize("timeout", ["0m", "10", "1d", -5, 0, True])
+def test_routing_refuses_a_bad_timeout(timeout):
+    assert "duration" in _refused(ValidationRoutingConfig, _routing(_gh(timeout=timeout)))
+
+
+def test_routing_timeout_forms():
+    assert GhActionsRoutingBackend.model_validate(_gh(timeout=90)).timeout_seconds == 90
+    assert GhActionsRoutingBackend.model_validate(_gh(timeout="2h")).timeout_seconds == 7200
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("max_parallel", 21), ("max_parallel", 0), ("shards", {"stateful": 33})],
+)
+def test_routing_refuses_out_of_bounds_remote_fields(field, value):
+    assert field in _refused(ValidationRoutingConfig, _routing(_gh(**{field: value})))
+
+
+def test_routing_refuses_a_relative_fnox_config():
+    message = _refused(ValidationRoutingConfig, {"fnox_config": "fnox.toml"})
+    assert "work.validation_routing.fnox_config must be an absolute path" in message
+
+
+def test_routing_refuses_a_workflow_outside_the_repository():
+    message = _refused(ValidationRoutingConfig, _routing(_gh(workflow="../validate.yml")))
+    assert "backends[].workflow must be a repository-relative path" in message
+
+
+# ---- routing ADR D3: problems() on the effective section --------------------------------------
+
+
+def test_problems_refuses_enabled_with_no_enabled_backend():
+    section = ValidationRoutingConfig.model_validate(_routing(_local(enabled=False)))
+    assert section.problems() == [
+        "work.validation_routing.enabled is true but no backend entry is enabled"
+    ]
+    assert ValidationRoutingConfig.model_validate({"enabled": True}).problems() == [
+        "work.validation_routing.enabled is true but no backend entry is enabled"
+    ]
+
+
+def test_problems_refuses_validation_remote_also_enabled():
+    section = ValidationRoutingConfig.model_validate(_routing(_local()))
+    (problem,) = section.problems(validation_remote_enabled=True)
+    assert "work.validation_routing and work.validation_remote are both enabled" in problem
+    work = {
+        "validation_remote": {"enabled": True, "repository": "example/example", "keys": ["a"]},
+        "validation_routing": _routing(_local()),
+    }
+    assert "both enabled" in _findings(work).problems[0]
+
+
+def test_problems_refuses_shards_outside_accepts_keys():
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh(accepts={"keys": ["docs"]}, shards={"stateful": 4}), _local())
+    )
+    (problem,) = section.problems()
+    assert "entry 'gh-actions': shards names key(s) not in accepts.keys: ['stateful']" in problem
+
+
+def test_problems_refuses_gh_actions_max_parallel_above_twenty_per_owner():
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh("a", max_parallel=12), _gh("b", max_parallel=9), _local())
+    )
+    (problem,) = section.problems()
+    assert "owner 'example' sum max_parallel to 21" in problem and "account-wide 20" in problem
+    other_owner = _gh("b", max_parallel=9, repository="other/example")
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh("a", max_parallel=12), other_owner, _local())
+    )
+    assert section.problems() == []
+    disabled = _gh("b", max_parallel=9, enabled=False)
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh("a", max_parallel=12), disabled, _local())
+    )
+    assert section.problems() == []
+
+
+def test_problems_refuses_a_token_ref_with_no_fnox_config():
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh(token_ref="fnox:github/VALIDATE_TOKEN"), _local())
+    )
+    (problem,) = section.problems()
+    assert "token_ref is set but this host has no work.validation_routing.fnox_config" in problem
+    assert "VALIDATE_TOKEN" not in problem
+
+
+def test_problems_refuses_accepts_keys_outside_the_hive_catalog():
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh(accepts={"keys": ["docs", "nope"]}), _local())
+    )
+    (problem,) = section.problems(catalog=["docs", "unit"])
+    assert "accepts.keys names key(s) not in this hive's attest catalog: ['nope']" in problem
+    assert section.problems() == []  # no catalog, no catalog check
+
+
+def test_problems_is_empty_when_routing_is_off():
+    section = ValidationRoutingConfig.model_validate(
+        {"backends": [_gh(token_ref="fnox:github/VALIDATE_TOKEN")]}
+    )
+    assert section.problems(validation_remote_enabled=True) == []
+
+
+# ---- D1: layering, and the fleet/host partition ----------------------------------------------
+
+
+def test_hive_routing_merges_field_by_field_and_backends_replace_whole():
+    global_work = {"validation_routing": {"backends": [_gh(), _local()], "retry_unknown": 2}}
+    hive_work = {"validation_routing": {"enabled": True, "backends": [_local("only")]}}
+    effective = checks.effective_routing(global_work, hive_work)
+    assert effective.enabled is True and effective.retry_unknown == 2
+    assert [entry.name for entry in effective.backends] == ["only"]
+    inherited = checks.effective_routing(global_work, {"validation_routing": {"enabled": True}})
+    assert [entry.name for entry in inherited.backends] == ["gh-actions", "factory-local-any"]
+
+
+def test_a_host_may_only_turn_routing_off_and_set_its_fnox_config():
+    assert host_override_value_allowed("work.validation_routing.enabled", False)
+    assert not host_override_value_allowed("work.validation_routing.enabled", True)
+    assert partition_of("work.validation_routing.fnox_config") == "host"
+    assert partition_of("work.validation_routing.backends") == "fleet"
+    assert (
+        config_store.fleet_override_violations(
+            {"work": {"validation_routing": {"enabled": False, "fnox_config": "/etc/fnox.toml"}}}
+        )
+        == []
+    )
+    assert config_store.fleet_override_violations(
+        {"work": {"validation_routing": {"enabled": True, "retry_unknown": 0}}}
+    ) == ["work.validation_routing.enabled", "work.validation_routing.retry_unknown"]
+    assert config_store.fleet_override_violations(
+        {"work": {"validation_routing": {"backends": [_local()]}}}
+    ) == ["work.validation_routing.backends"]
+
+
+def test_the_reader_guard_knows_both_new_fleet_keys():
+    assert KEY_MIN_READER["work.validation_routing"] == "0.49.0"
+    assert KEY_MIN_READER["work.validation_trust"] == "0.49.0"
+
+
+def test_trust_problems_surface_through_config_validate_at_the_global_scope():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {"validation_trust": {"gh-actions": _trust(mode="accept")}},
+        "managed_repos": [{"repo": "example", "prefix": "ex"}],
+    }
+    (problem,) = validation_routing_problems(cfg)  # reported once, not once per hive
+    assert problem["message"].startswith("`work`: work.validation_trust.gh-actions.validator")
+
+
+def test_the_catalog_check_uses_each_hives_attest_keys():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {"validation_routing": _routing(_gh(accepts={"keys": ["docs"]}), _local())},
+        "managed_repos": [
+            {
+                "repo": "example",
+                "prefix": "ex",
+                "work": {"attest": {"keys": [{"name": "unit", "cmd": "just attest-unit"}]}},
+            }
+        ],
+    }
+    (problem,) = validation_routing_problems(cfg)
+    assert problem["message"].startswith("`managed_repos[0] (ex)`:")
+    assert "not in this hive's attest catalog: ['docs']" in problem["message"]
+
+
+# ---- runner_labels against the workflow's pinned runs-on --------------------------------------
+
+
+def test_runner_labels_are_checked_against_the_workflows_runs_on():
+    workflow = """
+name: validate
+on: push
+jobs:
+  key:
+    runs-on: ubuntu-24.04
+  collect:
+    runs-on: [ubuntu-24.04, "${{ matrix.os }}"]
+"""
+    pinned = checks.runner_labels(workflow)
+    assert pinned == {"ubuntu-24.04"}
+    entry = GhActionsRoutingBackend.model_validate(_gh(runner_labels=["ubuntu-latest"]))
+    (problem,) = entry.runner_label_problems(sorted(pinned))
+    assert "runner label 'ubuntu-latest' is not a runs-on label" in problem
+    assert GhActionsRoutingBackend.model_validate(_gh()).runner_label_problems([]) == []

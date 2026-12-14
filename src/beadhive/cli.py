@@ -4307,7 +4307,11 @@ def _run_config_validate(fix: bool) -> None:
             raise typer.Exit(1)
         return
 
-    problems = cv.validate_config(cfg) + cv.plugin_settings_problems(cfg)
+    problems = (
+        cv.validate_config(cfg)
+        + cv.plugin_settings_problems(cfg)
+        + cv.validation_routing_problems(cfg)
+    )
     if rejection is not None:
         problems.append(config._problem("error", rejection))
     if not problems:

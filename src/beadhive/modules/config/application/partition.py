@@ -18,6 +18,9 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "work.validation_priority",
         "work.validation_memory",
         "work.validation_broker",
+        # The host's fnox config path resolves every routing token_ref (routing ADR D1, D9); the
+        # rest of `work.validation_routing` is fleet-owned and a host may only turn it off.
+        "work.validation_routing.fnox_config",
         "work.dispatch.max_beads_per_session",
         "work.dispatch.auto_budget",
         "beads",
@@ -133,7 +136,20 @@ FLEET_HOST_OVERRIDE_ALLOWLIST: frozenset[str] = frozenset(
     # local); beadhive.integration_mode refuses a loosening value, so any value may sit.
     # The host value merges into cfg unchecked: only integration_mode.for_entry enforces
     # tighten-only, so consumers read the mode through it, never cfg["work"]["integration"].
-    {"worktrees.ephemeral", "hive.write_policy", "work.integration.mode"}
+    # `work.validation_routing.enabled` takes `false` only (routing ADR D1): a host may switch
+    # routing off, never on, and never add, remove or reorder a backend. No trust key is here:
+    # `work.validation_trust` is global-only (trust ADR section 8).
+    {
+        "worktrees.ephemeral",
+        "hive.write_policy",
+        "work.integration.mode",
+        "work.validation_routing.enabled",
+    }
+)
+
+#: Allow-listed fleet keys a host may only set to ``false`` (a one-way escape hatch).
+HOST_OVERRIDE_FALSE_ONLY: frozenset[str] = frozenset(
+    {"worktrees.ephemeral", "work.validation_routing.enabled"}
 )
 
 assert HOST_PREFIXES.isdisjoint(FLEET_PREFIXES), (
@@ -177,11 +193,13 @@ def host_override_value_allowed(path: str, value: object) -> bool:
     ``worktrees.ephemeral`` is a one-way escape hatch: a host may retain
     persistent worktrees when the fleet default is ephemeral, but may not make
     itself more ephemeral than a fleet that requires persistence.
+    ``work.validation_routing.enabled`` likewise: a host may switch routing off,
+    never on (routing ADR D1).
     """
 
     if not is_host_overridable(path):
         return False
-    return path != "worktrees.ephemeral" or value is False
+    return path not in HOST_OVERRIDE_FALSE_ONLY or value is False
 
 
 def schema_leaf_paths() -> list[str]:
@@ -214,6 +232,7 @@ __all__ = (
     "FLEET_PREFIXES",
     "HOST",
     "HOST_KEYS",
+    "HOST_OVERRIDE_FALSE_ONLY",
     "HOST_PREFIXES",
     "host_override_value_allowed",
     "is_host_overridable",

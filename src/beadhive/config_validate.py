@@ -19,7 +19,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from pydantic import ValidationError
 
 from .config import _problem
-from .modules.config.application import plugin_settings
+from .modules.config.application import plugin_settings, validation_routing
+from .modules.config.application.validation_routing import RoutingFindings
 from .modules.config.contracts import SCHEMA_VERSION, BeadhiveConfig
 from .modules.config.domain.runtime_names import validate_runtime_name
 
@@ -183,6 +184,54 @@ def plugin_settings_problems(cfg) -> list[dict]:
     Separate from :func:`validate_config` on purpose: the frame heartbeat reports that verdict,
     and a plugin's own check must not decide a frame's eligibility."""
     return [_problem("error", row.render()) for row in plugin_settings.check_config(cfg)]
+
+
+def _routing_scopes(cfg) -> list[tuple[str, RoutingFindings]]:
+    """Routing/trust findings for the global scope, then each hive's effective config, each
+    hive keeping only what the global scope does not already report."""
+    from .config_work_settings import attest_config
+
+    raw = dict(cfg) if isinstance(cfg, Mapping) else {}
+    global_work = raw.get("work") if isinstance(raw.get("work"), Mapping) else {}
+    scopes = [("work", validation_routing.check_scope(global_work, None))]
+    seen_problems, seen_notes = set(scopes[0][1].problems), set(scopes[0][1].notes)
+    for i, entry in enumerate(raw.get("managed_repos") or []):
+        if not isinstance(entry, Mapping):
+            continue
+        hive_work = entry.get("work") if isinstance(entry.get("work"), Mapping) else {}
+        catalog = [key.name for key in attest_config(raw, entry).keys] or None
+        found = validation_routing.check_scope(global_work, hive_work, catalog=catalog)
+        label = entry.get("prefix") or entry.get("repo") or str(i)
+        scopes.append(
+            (
+                f"managed_repos[{i}] ({label})",
+                RoutingFindings(
+                    problems=tuple(p for p in found.problems if p not in seen_problems),
+                    notes=tuple(n for n in found.notes if n not in seen_notes),
+                ),
+            )
+        )
+    return scopes
+
+
+def validation_routing_problems(cfg) -> list[dict]:
+    """Errors from `work.validation_routing` / `work.validation_trust` on the effective config
+    of the global scope and of every hive (routing ADR D3, trust ADR section 8).
+
+    Separate from :func:`validate_config` on purpose: these are refused at use (the router and
+    the trust seam re-check them), and a routing misconfiguration must not decide a frame's
+    heartbeat eligibility."""
+    return [
+        _problem("error", f"`{scope}`: {problem}")
+        for scope, found in _routing_scopes(cfg)
+        for problem in found.problems
+    ]
+
+
+def validation_routing_notes(cfg) -> list[str]:
+    """The doctor-note hook: trust entries inert in some scope (an unrouted trust name, or an
+    ``accept``-mode remote entry in a ``pr`` or ``loose`` hive, OD1 = A). Never a refusal."""
+    return [f"`{scope}`: {note}" for scope, found in _routing_scopes(cfg) for note in found.notes]
 
 
 def validate_config(cfg) -> list[dict]:
