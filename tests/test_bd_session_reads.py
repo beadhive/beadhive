@@ -116,6 +116,22 @@ class Service:
                 500,
                 json={"status": 500, "title": "x", "code": "internal", "request_id": "r"},
             )
+        if path == "/v0/beads/issues:batchGet":
+            ids = list(dict.fromkeys(json.loads(request.content)["ids"]))
+            known = [self.issues[i] for i in ids if i in self.issues]
+            return httpx.Response(
+                200,
+                json={
+                    "issues": [
+                        {
+                            **{k: v for k, v in row.items() if k != "comments_omitted"},
+                            "revision": "0",
+                        }
+                        for row in known
+                    ],
+                    "missing": [i for i in ids if i not in self.issues],
+                },
+            )
         if path == "/v0/beads/issues":
             parent = request.url.params.get("parent")
             show_all = request.url.params.get("all") == "true"
@@ -522,3 +538,88 @@ def test_a_binding_is_not_served_to_another_thread_even_with_a_copied_context(tm
         worker.start()
         worker.join()
     assert seen == [None]
+
+
+# ---- batchGet-served states_for (bh-abz2dd) ---------------------------------------------------
+
+BATCH_CAPABILITIES = [*ALL_CAPABILITIES, "issues.batchGet"]
+
+
+def _molecule(service: Service, members: int) -> list[str]:
+    ids = [f"mr-1.{n}" for n in range(1, members + 1)]
+    for n, bead in enumerate(ids):
+        service.issues[bead] = _row(
+            bead, labels=["review:pending" if n % 2 else "review:approved", f"batch:g{n}"]
+        )
+    return ids
+
+
+def _bd_states(recorded, issues: dict[str, dict[str, Any]], asked: list[str]):
+    """The ``bd list --id`` fallback answer for ``asked`` (what the CLI route returns)."""
+    rows = [{"id": i, "labels": issues[i]["labels"]} for i in asked if i in issues]
+    return recorded({"list": rows})
+
+
+def test_states_for_is_one_batch_get_and_equals_the_per_bead_reads(tmp_path, no_bd):
+    service = Service(BATCH_CAPABILITIES)
+    ids = _molecule(service, 6)
+    with service.session() as session, beads_routing.bind_reads(tmp_path, session):
+        before = {
+            b: next(
+                (
+                    x.partition(":")[2]
+                    for x in bd.show(b, tmp_path)["labels"]
+                    if x.startswith("review:")
+                ),
+                "",
+            )
+            for b in ids
+        }
+        per_bead_requests = len(service.paths())
+        service.requests.clear()
+        after = bd.states_for([*ids, ids[0], "mr-404"], "review", tmp_path)
+    assert after == {**before, "mr-404": ""}  # duplicates collapse, a missing id is ""
+    assert list(after)[: len(ids)] == ids  # first-request order
+    assert service.paths() == ["/v0/beads/issues:batchGet"]
+    assert per_bead_requests == len(ids) and len(service.paths()) < per_bead_requests
+
+
+def test_states_for_over_a_session_equals_the_bd_route_byte_for_byte(tmp_path, service, recorded):
+    batch = Service(BATCH_CAPABILITIES)
+    ids = _molecule(batch, 5)
+    runner = _bd_states(recorded, batch.issues, [*ids, "mr-404"])
+    fallback = bd.states_for([*ids, "mr-404"], "review", tmp_path)
+    assert runner.calls  # no session bound: bd answered
+    with batch.session() as session, beads_routing.bind_reads(tmp_path, session):
+        bound = bd.states_for([*ids, "mr-404"], "review", tmp_path)
+    assert bound == fallback and list(bound) == list(fallback)
+
+
+def test_states_for_without_the_capability_asks_bd_and_sends_nothing(tmp_path, recorded):
+    old = Service(ALL_CAPABILITIES)  # a 1.3.x server: no issues.batchGet
+    ids = _molecule(old, 3)
+    runner = _bd_states(recorded, old.issues, ids)
+    with old.session() as session, beads_routing.bind_reads(tmp_path, session):
+        got = bd.states_for(ids, "review", tmp_path)
+    assert runner.calls and old.paths() == []
+    assert got == {i: old.issues[i]["labels"][0].partition(":")[2] for i in ids}
+
+
+def test_states_for_splits_at_the_batch_cap(tmp_path, no_bd, monkeypatch):
+    import beadhive_beads_client as client
+
+    service = Service(BATCH_CAPABILITIES)
+    ids = _molecule(service, 5)
+    monkeypatch.setattr(client, "BATCH_GET_MAX_IDS", 2)
+    with service.session() as session, beads_routing.bind_reads(tmp_path, session):
+        got = bd.states_for(ids, "review", tmp_path)
+    assert service.paths() == ["/v0/beads/issues:batchGet"] * 3
+    assert list(got) == ids and all(got.values())
+
+
+def test_states_for_failed_batch_get_is_blank_and_never_replayed_through_bd(tmp_path, no_bd):
+    service = Service(BATCH_CAPABILITIES)
+    ids = _molecule(service, 2)
+    service.fail.add("/v0/beads/issues:batchGet")
+    with service.session() as session, beads_routing.bind_reads(tmp_path, session):
+        assert bd.states_for(ids, "review", tmp_path) == {i: "" for i in ids}

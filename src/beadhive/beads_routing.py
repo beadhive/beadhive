@@ -293,6 +293,39 @@ class SessionBeadReads:
             self._failed("work.issue.get", exc)
             return None
 
+    def states_for(self, ids: Sequence[str], dim: str) -> dict[str, str]:
+        """State ``dim`` for every requested id from ``batchGet`` calls (``issues.batchGet``, bd
+        1.4): one request per :data:`BATCH_GET_MAX_IDS` ids instead of one per bead.
+
+        Same answer as :func:`beadhive.bd.states_for`'s ``bd list --id`` read: first-request
+        order, duplicates collapsed, and a missing id, a read that failed once sent, or an unset
+        dimension is ``""``. Only labels are read, which is exactly the hydration ``batchGet``
+        returns. A server without the capability raises :class:`beadhive.bd.NotServed` before
+        anything is sent, and ``bd`` answers."""
+        self._require("issues.batchGet")
+        client = importlib.import_module("beadhive_beads_client")
+        requested = list(dict.fromkeys(str(bead_id) for bead_id in ids))
+        values = {bead_id: "" for bead_id in requested}
+        query_ids = [bead_id for bead_id in requested if bead_id]
+        prefix = f"{dim}:"
+        cap = client.BATCH_GET_MAX_IDS
+        try:
+            for start in range(0, len(query_ids), cap):
+                result = self._call("work.issue.batch-get", query_ids[start : start + cap])
+                for issue in result.issues:
+                    bead_id = str(issue.id)
+                    if bead_id not in values:
+                        continue
+                    labels = issue.labels if isinstance(issue.labels, list) else []
+                    for label in labels:
+                        if str(label).startswith(prefix):
+                            values[bead_id] = str(label)[len(prefix) :]
+                            break
+        except _read_failures() as exc:
+            self._failed("work.issue.batch-get", exc)
+            return {bead_id: "" for bead_id in requested}
+        return values
+
     def child_rows(
         self, parent: str, extra: Sequence[str], *, include_closed: bool
     ) -> list[dict] | None:
