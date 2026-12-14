@@ -76,7 +76,7 @@ def _warn(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def resolve(configured: str | None = None) -> Resolution:
+def resolve(configured: str | None = None, *, quiet: bool = False) -> Resolution:
     """The ONE resolver: ``$BH_HQ_AUTHORITY_MODE`` > deprecated ``BH_HQ_AUTHORITY_ENFORCE`` >
     *configured* (the frame-local ``hq.authority_mode`` from host config, or the operator
     settings file) > ``inherit``.
@@ -85,6 +85,9 @@ def resolve(configured: str | None = None) -> Resolution:
     operator-authorised read (:func:`fleet_default`, bh-taa04.3): ``trusted`` resolves with
     source ``"fleet"``, anything else is ``signed``. An explicit ``signed``/``trusted`` pin
     always wins. An invalid mode value fails closed to ``signed`` with one error line.
+
+    *quiet* resolves without printing the deprecation warning or the error line (nor marking
+    them printed): for a caller that only describes what startup prints.
     """
     global _deprecation_emitted
     raw = os.environ.get(MODE_ENV, "").strip()
@@ -96,7 +99,7 @@ def resolve(configured: str | None = None) -> Resolution:
                 f"{ENFORCE_ENV} must be 'true' or 'false' (got {legacy[:32]!r})"
             )
         if legacy == "false":
-            if not _deprecation_emitted:
+            if not quiet and not _deprecation_emitted:
                 _deprecation_emitted = True
                 _warn(f"warning: {DEPRECATION}")
             return Resolution("trusted", "enforce-env")
@@ -107,7 +110,7 @@ def resolve(configured: str | None = None) -> Resolution:
             return Resolution("trusted", "fleet")
         return Resolution("signed", "default" if not raw else source)
     if raw not in MODES:
-        if raw not in _invalid_emitted:
+        if not quiet and raw not in _invalid_emitted:
             _invalid_emitted.add(raw)
             where = MODE_ENV if source == "env" else "hq.authority_mode"
             _warn(
@@ -163,6 +166,14 @@ def operator_settings(path):
         yield
     finally:
         _settings_override = previous
+
+
+def settings_file() -> str | None:
+    """The operator settings file this process resolves ``hq.authority_mode`` from, if any: the
+    in-process ``--operator-settings`` override (:func:`operator_settings`), else a non-empty
+    ``$BH_HQ_OPERATOR_SETTINGS``. Its CONTENT sets the mode, which no environment digest
+    carries, so the cross-process config entry marks itself stale under one."""
+    return _settings_path() or None
 
 
 def _settings_path() -> str:
@@ -621,6 +632,24 @@ def status() -> str:
     return "enabled" if enforced() else "disabled"
 
 
+def _banner_text(resolved: Resolution) -> str:
+    return BANNER if resolved.source == "enforce-env" else TRUSTED_BANNER
+
+
+def banner_lines() -> list[str]:
+    """The stderr lines a CLI startup prints for this process's authority mode, in order and
+    without printing them: none when ``signed``; the banner when ``trusted``, after the
+    deprecation warning when the deprecated enforce switch set it. Recorded in the
+    cross-process effective-config entry (``config_store.SHARED_EFFECTIVE_SCHEMA_DOC``).
+    Prints nothing itself: the deprecation warning stays startup's to print, once."""
+    resolved = resolve(_configured_mode(), quiet=True)
+    if resolved.mode == "signed":
+        return []
+    if resolved.source == "enforce-env":
+        return [f"warning: {DEPRECATION}", _banner_text(resolved)]
+    return [_banner_text(resolved)]
+
+
 def emit_banner(stream=None) -> bool:
     """Print the trusted banner once per process; return whether enforcement is disabled."""
     global _banner_emitted
@@ -629,7 +658,7 @@ def emit_banner(stream=None) -> bool:
         return False
     if not _banner_emitted:
         _banner_emitted = True
-        text = BANNER if resolved.source == "enforce-env" else TRUSTED_BANNER
+        text = _banner_text(resolved)
         # Flushed so the warning always precedes the command's own output, whatever else
         # this process has (or has not) already written to stderr.
         print(text, file=stream if stream is not None else sys.stderr, flush=True)

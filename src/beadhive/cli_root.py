@@ -414,6 +414,9 @@ def _root(
     _warn_literal_violations_best_effort(ctx)
     _warn_retired_orca_worktrees_best_effort(ctx)
     _warn_unpublished_state_best_effort(ctx)
+    # Startup's config diagnostics have run: the cross-process entry this process served or
+    # wrote records them, so a native reader never answers without them (bh-dxg2hd).
+    config.note_startup_nudges()
     # ``host daemon serve`` owns a daemon-scoped provider for its entire outer lifespan.  Defer
     # generic CLI telemetry through the nested host/daemon callbacks so that supported entrypoint
     # does not consume the process-global SDK first.  Every other command still initializes the

@@ -293,6 +293,25 @@ def test_banner_is_emitted_once_per_process(monkeypatch, capsys):
     assert capsys.readouterr().err.count("DISABLED") == 1
 
 
+def test_banner_lines_name_what_startup_prints_without_printing(monkeypatch, capsys):
+    """The cross-process effective-config entry records these lines (bh-dxg2hd). Describing
+    them prints nothing, the deprecation warning included, and leaves it startup's to print."""
+    monkeypatch.setattr(hq_authority_enforce, "_deprecation_emitted", False)
+    monkeypatch.setenv(hq_authority_enforce.MODE_ENV, "signed")
+    assert hq_authority_enforce.banner_lines() == []
+    monkeypatch.setenv(hq_authority_enforce.MODE_ENV, "trusted")
+    assert hq_authority_enforce.banner_lines() == [hq_authority_enforce.TRUSTED_BANNER]
+    monkeypatch.delenv(hq_authority_enforce.MODE_ENV)
+    monkeypatch.setenv(ENV, "false")
+    assert hq_authority_enforce.banner_lines() == [
+        f"warning: {hq_authority_enforce.DEPRECATION}",
+        hq_authority_enforce.BANNER,
+    ]
+    assert capsys.readouterr().err == ""
+    assert not hq_authority_enforce._banner_emitted
+    assert not hq_authority_enforce._deprecation_emitted
+
+
 def test_doctor_warns_only_when_disabled(monkeypatch, tmp_path):
     def warnings():
         return doctor._data_warnings({}, tmp_path, [], set(), set(), set(), set())
