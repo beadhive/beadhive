@@ -1243,6 +1243,41 @@ verified read of the committed snapshot per process, as before.
 A byte-identical HOST file is also schema-checked once per installed code instead of once per
 command. `BH_HQ_CONFIG_CACHE=off` turns both off.
 
+#### Schema 2: the fields a native reader re-checks {#config-cache-schema-2}
+
+From bh-dxg2hd the entry is schema 2. Besides Python's own fields it records what a native `bh`
+command needs to answer from the entry without starting Python (M4 tier 1, option (b) of
+[the native fleet options spike](spikes/bh-bevbqq-native-fleet-options.md)). The exact contract
+is `SHARED_EFFECTIVE_SCHEMA_DOC` in `src/beadhive/config_store.py`. The native fields are:
+
+- `host_sha256`, the digest of the HOST file's bytes (stricter than the parsed mapping);
+- `env_sha256`, the digest of the variables that select the files, resolve the route and the
+  authority mode, or turn reuse off: `BH_HOME`, `WS_HOME`, `BH_CONFIG`, `WS_CONFIG`, `BH_HQ`,
+  `WS_HQ`, `HOME`, `BH_HQ_ROUTE`, `BH_HQ_AUTHORITY_MODE`, `BH_HQ_AUTHORITY_ENFORCE`,
+  `BH_HQ_OPERATOR_SETTINGS` and `BH_HQ_CONFIG_CACHE` (an entry written under
+  `BH_HQ_AUTHORITY_MODE=trusted` never matches a reader without it). It covers the operator
+  settings file's path, not its content, so an entry written under that file is `stale`;
+- `inputs`, the digest (or absence) of each learned fleet state file: the authority mode, the
+  trust profile and the admission policy;
+- `editable`, whether the payload runs from a checkout rather than an installed distribution;
+- `stderr`, the authority banner startup prints, and only that: the reader handles the
+  unpublished-state line and the pending `~/.ws` home migration itself;
+- `nudges`, the count of config diagnostics the writing process emitted: `null` (a miss) until
+  its CLI root records the true count, `0` included;
+- `stale`, set when a native input moved between the digests taken before the live read and
+  after it, when the HOST bytes no longer parse to the mapping the payload came from, or when
+  an operator settings file (a non-empty `BH_HQ_OPERATOR_SETTINGS`, or an operator verb's
+  `--operator-settings`) resolved the authority mode: that file's `hq.authority_mode` sets the
+  mode, and no digest a reader re-checks carries it.
+
+Python's reader ignores the native fields. A native reader refuses outright, reading no entry,
+when `BH_HQ_CONFIG_CACHE` is off (stripped and case-insensitive `0`, `off`, `false` or `no`), as
+Python then reads live. Otherwise it answers only from an owner-only entry in an owner-only
+(`0700`) directory that is not stale, records `0` nudges, is on `hq.route: api` and matches
+every digest now. As before, `signed` mode writes and reads no entry, an input of Python's own
+key that moves under the read writes no entry, and a prune or drop removes the whole file. The
+per-code HOST verdict file (`host-*.json`) stays schema 1.
+
 ### Batch bead sync {#hive-sync}
 
 `hive.sync.*` (`bh-midl0`; fleet default, per-hive override) gives the host daemon a sync loop.
