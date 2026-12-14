@@ -66,6 +66,7 @@ from .validation_routing import Observation
 
 __all__ = [
     "BREAKER_FILE",
+    "CancelState",
     "HealthCache",
     "LedgerEntry",
     "Outcome",
@@ -181,6 +182,9 @@ class LedgerEntry:
     ``state`` is ``open`` (its owner is running it) or ``released`` (the gate stopped waiting:
     timeout, run not found, fail-fast; the run is kept only to cancel and ingest it).
     ``cancel`` records what happened to a gate run an orphan pass or a release stopped.
+    ``corr`` is the correlation id a ``main-with-input`` request was dispatched with (the trust
+    seam binds the signed ``request.corr`` to it) and ``boundary`` the gate's column; both are
+    optional (``None`` for a request that has neither), added by bh-71xzhx.
     """
 
     job: str
@@ -194,6 +198,8 @@ class LedgerEntry:
     state: Literal["open", "released"] = "open"
     reason: str = ""
     cancel: CancelState = "none"
+    corr: str | None = None
+    boundary: str | None = None
 
     @property
     def name(self) -> str:
@@ -212,6 +218,8 @@ class LedgerEntry:
             "state": self.state,
             "reason": self.reason,
             "cancel": self.cancel,
+            "corr": self.corr,
+            "boundary": self.boundary,
         }
 
     @classmethod
@@ -222,6 +230,9 @@ class LedgerEntry:
         if purpose not in ("gate", "shadow") or state not in ("open", "released"):
             raise ValueError("malformed ledger entry")
         if cancel not in ("none", "cancelled", "abandoned"):
+            raise ValueError("malformed ledger entry")
+        corr, boundary = data.get("corr"), data.get("boundary")
+        if not isinstance(corr, str | None) or not isinstance(boundary, str | None):
             raise ValueError("malformed ledger entry")
         return cls(
             job=str(data["job"]),
@@ -235,6 +246,8 @@ class LedgerEntry:
             state=state,
             reason=str(data["reason"]),
             cancel=cancel,
+            corr=corr,
+            boundary=boundary,
         )
 
 
@@ -346,9 +359,18 @@ class RouteLedger:
         return f"{ref.bead}-{ref.head_sha[:12]}-{purpose}"
 
     def open(
-        self, ref: RunRef, *, type: str, purpose: Purpose, keys: Iterable[str], jobs: int
+        self,
+        ref: RunRef,
+        *,
+        type: str,
+        purpose: Purpose,
+        keys: Iterable[str],
+        jobs: int,
+        corr: str | None = None,
+        boundary: str | None = None,
     ) -> LedgerEntry:
-        """Record a request just submitted (the requesting process is its owner)."""
+        """Record a request just submitted (the requesting process is its owner).  ``corr`` and
+        ``boundary`` are kept for a later ingest (see :class:`LedgerEntry`)."""
         if jobs < 1:
             raise ValueError("a ledger entry charges at least one job")
         entry = LedgerEntry(
@@ -360,13 +382,18 @@ class RouteLedger:
             keys=tuple(keys),
             jobs=jobs,
             opened_at=self._now(),
+            corr=corr,
+            boundary=boundary,
         )
         with self._locked():
             self._write(self._path(entry.name, entry.job), entry.to_json())
         return entry
 
     def entries(self, name: str | None = None) -> list[LedgerEntry]:
-        """Every readable entry (optionally one backend's), oldest first."""
+        """Every readable entry (optionally one backend's), oldest first.  Reading never
+        creates the ledger: with no ledger directory there is nothing in flight."""
+        if not self.root.is_dir():
+            return []
         with self._locked():
             found = [e for p in self._files() if (e := self._read(p)) is not None]
         found = [e for e in found if name is None or e.name == name]
@@ -507,6 +534,8 @@ class RouteLedger:
         for the next pass.  An entry older than ``max_age_s`` whose backend is gone or whose
         run never terminates is dropped, so the ledger cannot leak."""
         results: list[Reclaimed] = []
+        if not self.root.is_dir():
+            return results  # no ledger yet: nothing to reclaim, and nothing is created
         with self._locked():
             files = self._files()
         for path in files:

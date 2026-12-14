@@ -100,6 +100,28 @@ def git_env(monkeypatch):
         monkeypatch.setenv(f"GIT_{who}_DATE", "2026-12-14T00:00:00+00:00")
 
 
+class _OfflineBackend:
+    """A routed remote that is never healthy: these tests route ``gh-phase2`` (the trust seam
+    needs a routed entry), and since bh-71xzhx an enabled routing section places the gate's
+    keys.  Offline, every key runs locally and no shadow is sent, so nothing here reaches a
+    network and each gate is the one these tests were written against."""
+
+    def __init__(self, entry, **_kwargs) -> None:
+        self.name = entry.name
+
+    def probe(self) -> str:
+        return "offline in tests"
+
+
+@pytest.fixture(autouse=True)
+def _routed_remotes_offline(monkeypatch):
+    from beadhive import selective_validation
+    from beadhive.bootstrap import validation_routing
+
+    monkeypatch.setattr(validation_routing, "backend_for", _OfflineBackend)
+    monkeypatch.setattr(selective_validation, "_host_work", lambda: None)
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True

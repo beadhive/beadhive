@@ -91,6 +91,7 @@ __all__ = [
     "RemoteBackendError",
     "RemoteCancelUnsupported",
     "RemoteRunNotComplete",
+    "RemoteRunUnobserved",
     "RemoteVerdict",
     "RunRef",
     "RunState",
@@ -121,6 +122,14 @@ class RemoteRunNotComplete(RemoteBackendError):
 
 class RemoteCancelUnsupported(RemoteBackendError):
     """This backend cannot cancel a run; the caller abandons it instead (routing ADR D2)."""
+
+
+class RemoteRunUnobserved(RemoteBackendError):
+    """A dispatch was ACCEPTED but its run could not be found or verified (bh-71xzhx).
+
+    Unobserved is not proof that nothing ran: the run may still appear and fail.  The router
+    treats it as a post-execution 75 (routing ADR D7) -- never retried on another remote; the
+    route ledger keeps the request so a later pass can ingest the run as advisory."""
 
 
 @dataclass(frozen=True)
