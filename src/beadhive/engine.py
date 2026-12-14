@@ -1015,8 +1015,9 @@ class BdEngine:
         skipped = _forward_noop(cwd, ["dolt", "push"])
         if skipped is not None:
             return skipped
-        # One push_state per store at a time on this host, whatever the caller (bh-8jvrue); the
-        # fence_data mover and `bh bd dolt push` bypass it (see state_push). The lock is
+        # One push per store at a time on this host, whatever the caller (bh-8jvrue); the
+        # fence_data engines' pushes and `bh bd dolt push` take the same lock (bh-x1g80e.3, see
+        # state_push), re-entering it here for the open-policy publish. The lock is
         # keyed by the store (shared-server data dir + database), not the clone, and held around
         # the whole push, open-policy publish included. Unconditional: two concurrent pushes of
         # one store race on the remote's manifest and each pays a whole-store fsck. Every push
@@ -1869,7 +1870,19 @@ class BdEngine:
         if strategy:
             cmd += ["--strategy", strategy]
         cmd += ["--json"]
-        res = self.invoke(cmd, cwd=cwd, capture=True, timeout=timeout)
+        # `bd federation sync` pushes this store to each peer remote, so it holds the per-store
+        # push lock Engine.push_state and the passthrough `bh bd federation sync` hold
+        # (bh-x1g80e.3). Resolved at the call: `state_push` imports this module.
+        state_push = importlib.import_module("beadhive.state_push")
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                return SyncOutcome(
+                    ok=False,
+                    error=f"cannot take this store's push lock, so the sync did not run: {exc}",
+                )
+            res = self.invoke(cmd, cwd=cwd, capture=True, timeout=timeout)
         if res.returncode == 124:
             return SyncOutcome(ok=False, error="timeout")
         try:

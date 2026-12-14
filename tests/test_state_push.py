@@ -592,13 +592,20 @@ _E6_PUSH_STATE_CALLERS = {
     "work.py",  # submit, assign, finish (_durable_push), non-writer merge publish
     "work_close.py",  # bh work close
 }
-# Raw `dolt push` argvs outside Engine.push_state, each with the reason it is not a state push
-# of the E6 table.
-_RAW_DOLT_PUSH_ALLOWED = {
-    "engine.py": "Engine.push_state itself (and its forwarded/open-policy result shapes)",
-    "fence_data.py": "fence cut-over / writer adopt data mover; open-policy publish reaches it "
-    "only from inside Engine.push_state",
+# Every raw push site in src/: a `["dolt", "push", ...]` argv (or `x("dolt", "push", ...)` call),
+# a `_dolt("push", ...)` CLI call, or a `CALL DOLT_PUSH(` statement, keyed by file and enclosing
+# function, with how the per-store lock covers it (bh-x1g80e.3). A new site fails here until it
+# is classified.
+_RAW_PUSH_SITES = {
+    ("engine.py", "BdEngine._push_state_locked"): "runs only under push_state's store_lock",
+    ("fence_data.py", "DoltCliEngine.push"): "with self._push_lock(): C5 / R4 / adopt step 2",
+    ("fence_data.py", "DoltCliEngine.push_branch"): "with self._push_lock(): orphan divert",
+    ("fence_data.py", "BdServerEngine.push"): "with self._push_lock(): C5 / R4 / adopt step 2 / "
+    "open-policy frame publish",
+    ("fence_data.py", "BdServerEngine.push_branch"): "with self._push_lock(): orphan divert",
 }
+#: The context managers that hold the per-store `running` lock.
+_LOCK_CALLS = {"_push_lock", "store_lock", "identity_lock"}
 
 
 def _src() -> Path:
@@ -608,32 +615,139 @@ def _src() -> Path:
 def _sources():
     for path in sorted(_src().rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if "push" in text:  # parse only modules that could push
+        if "push" in text or "PUSH" in text:  # parse only modules that could push
             yield path, ast.parse(text, filename=str(path))
 
 
-def _dolt_push_literal(node) -> bool:
-    if not isinstance(node, ast.List | ast.Tuple) or len(node.elts) < 2:
-        return False
-    head = node.elts[:2]
-    return all(isinstance(e, ast.Constant) for e in head) and [e.value for e in head] == [
-        "dolt",
-        "push",
+def _constant_words(nodes) -> list:
+    """The string value of each node, ``None`` for anything not a string constant."""
+    return [
+        n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None for n in nodes
     ]
+
+
+def _has_dolt_push_pair(words) -> bool:
+    """Whether ``"dolt", "push"`` appear as a contiguous pair anywhere in ``words``."""
+    return any(a == "dolt" and b == "push" for a, b in zip(words, words[1:], strict=False))
+
+
+def _dolt_push_literal(node) -> bool:
+    """A list or tuple literal carrying a contiguous ``"dolt", "push"`` pair anywhere, so
+    ``["bd", "-C", hive, "dolt", "push"]`` counts as well as ``["dolt", "push", ...]``."""
+    return isinstance(node, ast.List | ast.Tuple) and _has_dolt_push_pair(
+        _constant_words(node.elts)
+    )
+
+
+def _call_name(call) -> str:
+    func = call.func if isinstance(call, ast.Call) else None
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
+def _result_shape(node, parents) -> bool:
+    """Whether ``node`` is the ``args`` of a ``CompletedProcess(...)`` result: it describes a
+    push (a refusal or a skip), it runs none."""
+    parent = parents.get(node)
+    if isinstance(parent, ast.keyword) and parent.arg == "args":
+        parent = parents.get(parent)
+    elif not (isinstance(parent, ast.Call) and parent.args[:1] == [node]):
+        return False
+    return isinstance(parent, ast.Call) and _call_name(parent) == "CompletedProcess"
+
+
+def _push_site(node, parents) -> bool:
+    """Whether ``node`` issues a push (not one that only classifies or describes an argv)."""
+    if _dolt_push_literal(node):
+        parent = parents.get(node)
+        if isinstance(parent, ast.Compare):  # `pos[:2] == ["dolt", "push"]` classifies
+            return False
+        if _result_shape(node, parents):  # `CompletedProcess(args=["bd", "dolt", "push"], ...)`
+            return False
+        # `_forward_noop(cwd, ["dolt", "push"])` asks whether a forwarded checkout skips it
+        return not (isinstance(parent, ast.Call) and _call_name(parent) == "_forward_noop")
+    if isinstance(node, ast.Call) and node.args:
+        words = _constant_words(node.args)
+        if _has_dolt_push_pair(words):  # `x("dolt", "push")`, `x("bd", "-C", h, "dolt", "push")`
+            return _call_name(node) != "CompletedProcess"
+        return _call_name(node) == "_dolt" and words[0] == "push"
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return "DOLT_PUSH(" in node.value.upper() and not isinstance(parents.get(node), ast.Expr)
+    return False
+
+
+def _enclosing(node, parents) -> tuple[str, list[ast.AST]]:
+    names, chain = [], []
+    while node in parents:
+        node = parents[node]
+        chain.append(node)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.append(node.name)
+    return ".".join(reversed(names)), chain
+
+
+def _under_lock(chain) -> bool:
+    for node in chain:
+        if isinstance(node, ast.With):
+            for item in node.items:
+                call = item.context_expr
+                func = call.func if isinstance(call, ast.Call) else None
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in _LOCK_CALLS:
+                    return True
+    return False
+
+
+def _tree_push_sites(tree):
+    """``(enclosing function, under the lock)`` for every push site in one parsed module."""
+    parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    for node in ast.walk(tree):
+        if _push_site(node, parents):
+            where, chain = _enclosing(node, parents)
+            yield where, _under_lock(chain)
+
+
+def _raw_push_sites():
+    for path, tree in _sources():
+        rel = path.relative_to(_src()).as_posix()
+        for where, locked in _tree_push_sites(tree):
+            yield (rel, where), locked
+
+
+@pytest.mark.parametrize(
+    ("source", "sites"),
+    [
+        # a push argv whose `dolt push` pair is not at the head still counts (bh-x1g80e.3)
+        ('def f(h):\n    run(["bd", "-C", h, "dolt", "push"])\n', [("f", False)]),
+        (
+            'def f(h):\n    run(("bd", "--actor", "a", "dolt", "push", "--remote", "o"))\n',
+            [("f", False)],
+        ),
+        ('def f(h, flags):\n    run(["bd", *flags, "dolt", "push"])\n', [("f", False)]),
+        ('def f(h):\n    run("bd", "-C", h, "dolt", "push")\n', [("f", False)]),
+        ("def f(h):\n    q.execute(\"call dolt_push('origin')\")\n", [("f", False)]),
+        (
+            "def f(h):\n    with state_push.store_lock(h):\n"
+            '        run(["bd", "-C", h, "dolt", "push"])\n',
+            [("f", True)],
+        ),
+        # what only describes or classifies a push is no site
+        ('def f():\n    return CompletedProcess(args=["bd", "dolt", "push"], returncode=1)\n', []),
+        ('def f():\n    return subprocess.CompletedProcess(["bd", "dolt", "push"], 1)\n', []),
+        ('def f(pos):\n    return pos[:2] == ["dolt", "push"]\n', []),
+        ('def f(cwd):\n    return _forward_noop(cwd, ["dolt", "push"])\n', []),
+        ('def f(h):\n    run(["bd", "-C", h, "dolt", "pull"])\n', []),
+        ('def f(h):\n    run(["bd", "comments", "add", "x", "dolt push"])\n', []),
+    ],
+)
+def test_the_sweep_finds_a_push_wherever_its_argv_puts_dolt_push(source, sites):
+    assert list(_tree_push_sites(ast.parse(source))) == sites
 
 
 @pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_every_e6_push_caller_goes_through_the_locked_engine_push():
-    callers, raw = set(), set()
+    callers = set()
     for path, tree in _sources():
         rel = path.relative_to(_src()).as_posix()
-        # `pos[:2] == ["dolt", "push"]` classifies an argv; it does not build one
-        compared = {
-            id(operand)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Compare)
-            for operand in (node.left, *node.comparators)
-        }
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
@@ -641,11 +755,33 @@ def test_every_e6_push_caller_goes_through_the_locked_engine_push():
                 and node.func.attr == "push_state"
             ):
                 callers.add(rel)
-            if _dolt_push_literal(node) and id(node) not in compared:
-                raw.add(rel)
 
     assert callers == _E6_PUSH_STATE_CALLERS
-    assert raw <= set(_RAW_DOLT_PUSH_ALLOWED), sorted(raw - set(_RAW_DOLT_PUSH_ALLOWED))
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
+def test_every_raw_push_site_is_classified_and_held_under_the_store_lock():
+    """Every raw push in src/ is a known site, and every one outside ``Engine.push_state`` sits
+    lexically inside a ``with`` that holds the per-store lock (bh-x1g80e.3)."""
+    sites = dict(_raw_push_sites())
+
+    assert set(sites) == set(_RAW_PUSH_SITES), sorted(set(sites) ^ set(_RAW_PUSH_SITES))
+    unlocked = [
+        site
+        for site, locked in sites.items()
+        if not locked and site != ("engine.py", "BdEngine._push_state_locked")
+    ]
+    assert unlocked == []
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/bd.py"])
+def test_the_bd_passthrough_holds_the_store_lock_around_a_dolt_push():
+    tree = ast.parse((_src() / "bd.py").read_text(encoding="utf-8"))
+    [run_one] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_one"]
+    body = ast.unparse(run_one)
+
+    assert "_is_store_publish(args)" in body
+    assert "state_push.store_lock(cwd)" in body
 
 
 @pytest.mark.reads_repo(paths=["src/beadhive/engine.py"])

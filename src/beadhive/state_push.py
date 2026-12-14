@@ -19,23 +19,30 @@ change. On the factory's ~4 GB `bh` store that is about 5 minutes of one core pe
   while at most one more waits, so a burst of verbs costs at most two pushes rather than one
   per verb. When the child cannot start, the verb says so and pushes inline instead.
 
-Every bead-state push that goes through ``Engine.push_state`` is serialized per store on this
-host (bh-8jvrue). ``Engine.push_state`` holds ``running`` (:func:`store_lock`) around the whole
-push, so the inline callers (``finish``, ``close``, ``report``, ``bh sync``, the hq paths,
-onboard, public and fence publish), the ``hive.sync`` loop and this child never run two
-``bd dolt push`` runs of one store at once. The lock is keyed by the STORE, not the hive clone:
-the shared-server data directory plus the database name (:func:`store_identity`), so two clones
-or worktrees of one hive share it and two hives on one server do not. Concurrent pushes of one
-store race on the remote's manifest (an S3 remote without conditional writes keeps the last
-writer) and each runs its own whole-store ``dolt fsck``. The lock is unconditional: no config
-turns it off.
+Every push of a bead store that bh issues is serialized per store on this host (bh-8jvrue,
+bh-x1g80e.3), through one ``running`` lock per store. ``Engine.push_state`` holds it
+(:func:`store_lock`) around the whole push, so the inline callers (``finish``, ``close``,
+``report``, ``bh sync``, the hq paths, onboard, public and fence publish), the ``hive.sync`` loop
+and this child never run two ``bd dolt push`` runs of one store at once. The ``fence_data``
+engines take the same lock (:func:`identity_lock`) around each of their own pushes, whatever
+branch or ref they target, because the remote manifest is per database: cut-over step C5,
+rollback step R4, writer adopt step 2, the orphan divert and the open-policy frame publish (which
+runs inside ``Engine.push_state``'s hold and re-enters it). The operator passthroughs that can
+push the store (``bh bd dolt push``, ``bh bd federation sync``, ``bh bd sql`` running
+``DOLT_PUSH``) take it too. The lock is keyed by the STORE, not the hive clone: the
+shared-server data directory plus the database name (:func:`store_identity`; for the embedded
+CLI engine, which holds the database directory itself, :func:`database_identity` of it), so two
+clones or worktrees of one hive share it and two hives on one server do not. Concurrent pushes
+of one store race on the remote's manifest (an S3 remote without conditional writes keeps the
+last writer) and each runs its own whole-store ``dolt fsck``. The lock is unconditional: no
+config turns it off.
 
-Two limits, both known and not yet closed:
+Limits, both known:
 
-* Pushes that do not go through ``Engine.push_state`` take no lock: the ``fence_data`` data
-  mover's own ``dolt push`` / ``DOLT_PUSH`` (cut-over step C5, rollback step R4, writer adopt
-  step 2 via ``writer_adopt``) and the operator passthrough ``bh bd dolt push``. A follow-up
-  puts the fence_data pushes under the same lock before the coalescing pusher lands.
+* Pushes bh does not issue take no lock: a ``bd dolt push`` run outside bh, and bd's own
+  ``dolt.auto-push`` (which bh hives must not enable). Only ``Engine.push_state`` pushes are
+  logged (:func:`record`); the fence_data and passthrough pushes hold the lock but write no
+  push-log line.
 * The lock files live under ``<bh home>/run/state-push`` (:func:`lock_dir`), so the exclusion
   holds only among processes that share one bh home (``BH_HOME``). Every bh process of one
   host user does by default; two pushers of one store with different ``BH_HOME`` values do not
@@ -48,8 +55,8 @@ exits. Holding ``pending``, it blocks on ``running``, then releases ``pending`` 
 pushes, so any later writer that finds ``pending`` taken knows the holder's push is still ahead
 of it. An inline caller never stands down: it returns only once its own push has run.
 
-Every push, inline or not, appends one outcome line to the same log (:func:`record`), so the
-log counts pushes rather than only the background ones.
+Every ``Engine.push_state`` push, inline or not, appends one outcome line to the same log
+(:func:`record`), so the log counts those pushes rather than only the background ones.
 """
 
 from __future__ import annotations
@@ -105,16 +112,28 @@ def store_identity(cwd) -> str:
     hives on one server. ``cwd=None`` means the process cwd, as for the bd child. A pure path
     derivation: it never starts a server or opens the store."""
     hive = Path.cwd() if cwd is None else Path(cwd)
-    path = store_locator.database_dir(hive)
+    return database_identity(store_locator.database_dir(hive))
+
+
+def database_identity(database_dir) -> str:
+    """The store identity of a Dolt database directory already known by path (the fence_data
+    CLI engine holds ``<store dir>/<database>`` itself, not the hive): the same normalisation
+    :func:`store_identity` applies, so both name one store the same way."""
+    path = Path(database_dir)
     try:
         return str(path.resolve())
     except (OSError, RuntimeError):
         return str(path.absolute())
 
 
+def identity_key(identity: str) -> str:
+    """A stable lock name for a store identity (see :func:`store_identity`)."""
+    return hashlib.sha256(identity.encode()).hexdigest()[:16]
+
+
 def store_key(cwd) -> str:
     """A stable per-store lock name, from :func:`store_identity` (not the clone path)."""
-    return hashlib.sha256(store_identity(cwd).encode()).hexdigest()[:16]
+    return identity_key(store_identity(cwd))
 
 
 def worker_argv(main, actor: str, message: str) -> list[str]:
@@ -241,7 +260,19 @@ def store_lock(cwd, *, locks: Path | None = None) -> contextlib.AbstractContextM
     yields the seconds it waited. Re-entrant per thread. The lock is a ``flock``, so it dies
     with its descriptor and a killed pusher never wedges the next one. Raises ``OSError`` when
     the lock file cannot be opened."""
-    return _hold_running(_running_path(locks or lock_dir(), store_key(cwd)), _say_waiting)
+    return identity_lock(store_identity(cwd), locks=locks)
+
+
+def identity_lock(
+    identity: str, *, locks: Path | None = None
+) -> contextlib.AbstractContextManager[float]:
+    """:func:`store_lock` for a store named by its identity rather than by a hive directory.
+
+    The fence_data engines push through this (their CLI engine knows the database directory,
+    not the hive): the same ``running`` file :func:`store_lock` takes for that store, so it is
+    one lock, and re-entrant with it (an open-policy publish pushes from inside
+    ``Engine.push_state``'s hold)."""
+    return _hold_running(_running_path(locks or lock_dir(), identity_key(identity)), _say_waiting)
 
 
 def run_coalesced(locks: Path, key: str, push: Callable[[], int]) -> str:
