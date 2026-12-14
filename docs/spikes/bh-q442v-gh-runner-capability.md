@@ -292,7 +292,7 @@ warmed explicitly, because it is outside `uv sync --all-packages`.
 *Root cause:* the cache choice is by device (`cache_locality.py:383`), not by warmth, so an
 empty managed cache beats a warm one on a single-disk host.
 
-**E5c.** **`architecture-contracts` reads live host config.** **Open.**
+**E5c.** **`architecture-contracts` reads live host config.** **Fixed** (bh-dyl0ba, after this record).
 `scripts/check_native_impact_map.py:135-140` calls `config.load()` and
 `registry.current_hive()`. On a runner the first raises
 `FileNotFoundError: bh config not found at /home/runner/.beadhive/config.yaml`. A scratch
@@ -304,6 +304,13 @@ config, not only on the tree. The other 19 leaves pass on the runner
 (`architecture-contracts-residual`).
 *Root cause:* `check_native_impact_map.py:136-137` reads the operator's live config and hive
 registry instead of an input that is part of the tree.
+*Fixed after this record* (bh-dyl0ba, `26a49ca94`, `41a7c4ff7`, `fada74567`; verified in
+bh-whwszb): the check reads the committed snapshot `docs/design/attest-catalog-snapshot-v1.json`
+and compares it with the tracked catalog only. `scripts/generate_attest_catalog_snapshot.py`
+(`--write`, `--compare-live`) is the one live-config reader, and no attest key runs it.
+`just attest-architecture-contracts` gives the same result with an empty `BH_HOME` and no
+registered hive as with the factory's config, and the GitHub lane's `architecture-contracts`
+job is green (run 49403431752, 2026-12-14).
 
 **E5d.** **The oracle corpus pins the host's git version.** With the image's git 2.56.1,
 `test_every_case_records_the_tool_versions_it_was_recorded_with` (stateful) and
@@ -547,7 +554,7 @@ workaround unnecessary.
 | 3 | `TMPDIR` outside `$HOME` | `test_internal_default_derives_from_bh_home_not_tilde` fails (E5e) | the test asserts `tmp_path` is not under `Path.home()` (`tests/test_workspace_root.py:97`) | worked around (`TMPDIR=/tmp/...`) |
 | 4 | a short `TMPDIR` (unix socket path ≤ 108 bytes) | 93 integration errors, `Git broker failed to start`, socket path 123 bytes (E5e) | the broker socket sits under the pytest tmp tree (`scripts/hermetic.sh:70`; `tests/test_hq_authority_backend.py:137`, `:177-180`) with no length check | worked around (short `TMPDIR`) |
 | 5 | the recording host's git version | 2 oracle-corpus tests refuse on git 2.56.1 (E5d) | each case records `git --version` and refuses a difference (`tests/harness/oracle_corpus.py:103`, `:450-456`) | worked around (git 2.55.0 source build) |
-| 6 | live operator config and a registered hive | `architecture-contracts` rc 1 (E5c) | `scripts/check_native_impact_map.py:136-137` reads `config.load()` and the hive registry; `scripts/check_attest_catalog.py:102-111` fails closed on an empty live catalog | **open** |
+| 6 | live operator config and a registered hive | `architecture-contracts` rc 1 (E5c) | `scripts/check_native_impact_map.py:136-137` reads `config.load()` and the hive registry; `scripts/check_attest_catalog.py:102-111` fails closed on an empty live catalog | **fixed** (bh-dyl0ba: committed snapshot, E5c) |
 | 7 | ≥ 12-16 CPUs | 2 root-composition tests get budget 4.0 (E5g) | `resolve_broker` caps at `os.cpu_count` (`src/beadhive/validation_broker_engine.py:108`, `:146-150`); the tests' injected `cpu_count` does not reach it (`:341`) | **open** |
 | 8 | jq not in `/usr/bin` | stateful 1-2 (E5f) | the test hides jq with `PATH=<stub>:/usr/bin:/bin` (`tests/test_osv_license_gate.py:214-226`); the image's jq is `/usr/bin/jq` | **open** |
 | 9 | an OpenSSH without DSA | stateful 3 (E5f) | the test requires `ssh -Q key` ⊆ `_KEY_TYPES` (`tests/unit/modules/config/test_document_validation.py:408-414`); `src/beadhive/signer_policy.py:32-43` has no DSA | **open** |
