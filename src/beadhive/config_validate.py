@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from .config import _problem
 from .modules.config.application import plugin_settings, validation_routing
 from .modules.config.application.validation_routing import RoutingFindings
-from .modules.config.contracts import SCHEMA_VERSION, BeadhiveConfig
+from .modules.config.contracts import SCHEMA_VERSION, BeadhiveConfig, routing_name_is_safe
 from .modules.config.domain.runtime_names import validate_runtime_name
 
 # Structurally-renamed config keys pydantic now rejects (extra="forbid" → extra_forbidden):
@@ -78,21 +78,47 @@ def renamed_keys_present(cfg) -> list[tuple[str, str]]:
     return present
 
 
-def _string_leaves(node, prefix: str = "") -> Iterator[tuple[str, str]]:
-    """Yield ``(dotted_key, value)`` for every string leaf in a nested config mapping/list."""
+#: The config path whose child keys are trust entry names (global ``work`` and each
+#: ``managed_repos[i].work``). A name there may be credential-shaped, so no message prints it.
+_TRUST_PARENT = ("work", "validation_trust")
+
+
+def _is_trust_name(parents: Sequence[object]) -> bool:
+    """Whether the key below ``parents`` is a `work.validation_trust` entry name."""
+    return tuple(parents[-2:]) == _TRUST_PARENT
+
+
+def _shown(part: object, parents: Sequence[object]) -> str:
+    """``part`` as a message may print it: a trust entry name that fails
+    ``routing_name_is_safe`` becomes ``<name>`` (trust ADR D3: no message echoes a value that
+    could be a secret, and a schema error location is a message too)."""
+    if _is_trust_name(parents) and not routing_name_is_safe(part):
+        return "<name>"
+    return str(part)
+
+
+def _string_leaves(
+    node, prefix: str = "", parents: tuple[object, ...] = ()
+) -> Iterator[tuple[str, str]]:
+    """Yield ``(dotted_key, value)`` for every string leaf in a nested config mapping/list.
+
+    A credential-shaped trust entry name prints as ``<name>`` in ``dotted_key``."""
     if isinstance(node, Mapping):
         for key, value in node.items():
-            dotted = f"{prefix}.{key}" if prefix else str(key)
-            yield from _string_leaves(value, dotted)
+            shown = _shown(key, parents)
+            dotted = f"{prefix}.{shown}" if prefix else shown
+            yield from _string_leaves(value, dotted, (*parents, key))
     elif isinstance(node, Sequence) and not isinstance(node, (str, bytes)):
         for i, value in enumerate(node):
-            yield from _string_leaves(value, f"{prefix}[{i}]")
+            yield from _string_leaves(value, f"{prefix}[{i}]", (*parents, i))
     elif isinstance(node, str):
         yield prefix, node
 
 
 def _dotted(loc) -> str:
-    return ".".join(str(part) for part in loc)
+    """A pydantic error location as a dotted key, a credential-shaped trust entry name (under
+    `work.validation_trust` or `managed_repos[i].work.validation_trust`) shown as ``<name>``."""
+    return ".".join(_shown(part, loc[:i]) for i, part in enumerate(loc))
 
 
 def _attest_disable_problems(validated: BeadhiveConfig) -> list[dict]:

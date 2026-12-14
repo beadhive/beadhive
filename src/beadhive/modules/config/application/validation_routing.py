@@ -218,7 +218,9 @@ def check_scope(
     A section that does not validate is reported by schema validation, not here, so its
     findings are skipped rather than guessed. That includes a trust section with a
     credential-shaped or rule-breaking entry name: trust is then None, so no finding formats
-    the name."""
+    the name. One bad name suppresses the findings of every valid entry beside it too; that
+    loses nothing, because the bad name is already a schema error that rejects the config
+    (printed as ``<name>``), and the valid entries' findings return once it is fixed."""
     from pydantic import ValidationError
 
     problems = trust_layer_problems(hive_work)

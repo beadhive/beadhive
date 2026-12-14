@@ -466,6 +466,29 @@ def test_a_credential_shaped_trust_entry_name_is_refused_without_echo():
     assert DUMMY_TOKEN not in message
 
 
+DUMMY_GITLAB_TOKEN = "glpat-" + "Y" * 20
+
+
+@pytest.mark.parametrize("bad_name", [DUMMY_TOKEN, DUMMY_GITLAB_TOKEN])
+def test_validate_config_never_prints_a_credential_shaped_trust_name_in_a_schema_error(bad_name):
+    # The entry body is invalid too (a bad enum, an unknown key, an old-home value), so pydantic
+    # reports errors located *under* the name, in the global section and in a managed repo's.
+    body = {"type": "gh-actions", "mode": "sometimes", "bogus": "~/.ws/x"}
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {"validation_trust": {bad_name: body}},
+        "managed_repos": [
+            {"repo": "example", "prefix": "ex", "work": {"validation_trust": {bad_name: body}}},
+        ],
+    }
+    messages = [p["message"] for p in validate_config(cfg)]
+    for where in ("work.validation_trust", "managed_repos.0.work.validation_trust"):
+        assert any(f"`{where}.<name>.mode`" in m for m in messages), messages
+        assert any(f"`{where}.<name>.bogus`" in m for m in messages), messages
+    assert any("`work.validation_trust.<name>.bogus` points under" in m for m in messages)
+    assert not any(bad_name in m for m in messages)
+
+
 @pytest.mark.parametrize("bad_name", [DUMMY_TOKEN, "-" + DUMMY_TOKEN])
 def test_a_credential_shaped_trust_entry_name_never_reaches_a_routing_finding(bad_name):
     # Mode accept with no digests, unrouted, in a loose hive: every path that could name the
