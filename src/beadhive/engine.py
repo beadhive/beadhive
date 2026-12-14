@@ -10,6 +10,7 @@ selects a thin implementation, not a plugin framework.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import os
@@ -995,6 +996,39 @@ class BdEngine:
         skipped = _forward_noop(cwd, ["dolt", "push"])
         if skipped is not None:
             return skipped
+        # One push_state per store at a time on this host, whatever the caller (bh-8jvrue); the
+        # fence_data mover and `bh bd dolt push` bypass it (see state_push). The lock is
+        # keyed by the store (shared-server data dir + database), not the clone, and held around
+        # the whole push, open-policy publish included. Unconditional: two concurrent pushes of
+        # one store race on the remote's manifest and each pays a whole-store fsck. Every push
+        # it covers is logged to the one push log. `state_push` is resolved at the call, as the
+        # fence modules below are: it imports this module.
+        state_push = importlib.import_module("beadhive.state_push")
+        with contextlib.ExitStack() as held:
+            try:
+                waited = held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                return subprocess.CompletedProcess(
+                    args=["bd", "dolt", "push"],
+                    returncode=1,
+                    stdout="",
+                    stderr=f"cannot take this store's push lock, so the push did not run: {exc}",
+                )
+            started = time.monotonic()
+            result = self._push_state_locked(
+                cwd,
+                actor,
+                message,
+                remote=remote,
+                force=force,
+                extra_env=extra_env,
+                commit=commit,
+            )
+        state_push.record(cwd, message, result, elapsed=time.monotonic() - started, waited=waited)
+        return result
+
+    def _push_state_locked(self, cwd, actor, message, *, remote, force, extra_env, commit):
+        """:meth:`push_state` once this store's push lock is held."""
         diverted = self._open_policy_push(cwd, actor, message, commit=commit)
         if diverted is not None:
             return diverted
