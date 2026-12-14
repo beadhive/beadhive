@@ -92,6 +92,18 @@ def test_run_blocks_never_interpolate_contexts() -> None:
 
 
 @reads_workflow
+def test_runners_never_reclaim_the_uv_cache() -> None:
+    """bh-55z75u.3: the uv reclaim is off on a runner, set by the workflow AND its setup action
+    (the runner script strips CI/GITHUB_ACTIONS from the key, so CI detection cannot see it)."""
+    assert _workflow()["env"]["BH_VALIDATION_UV_RECLAIM"] == "0"
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    runs = "\n".join(step.get("run", "") for step in action["runs"]["steps"])
+    assert 'echo "BH_VALIDATION_UV_RECLAIM=0" >>"$GITHUB_ENV"' in runs
+    env = runner.key_environment({"BH_VALIDATION_UV_RECLAIM": "0", "CI": "true"}, "/tmp/t")
+    assert env["BH_VALIDATION_UV_RECLAIM"] == "0"
+
+
+@reads_workflow
 def test_key_jobs_use_the_contract_matrix_and_plan_outputs() -> None:
     jobs = _workflow()["jobs"]
     shard = jobs["shard"]

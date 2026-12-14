@@ -26,7 +26,7 @@ def is_host_overridable(path: str) -> bool:
 def host_override_value_allowed(path: str, value: object) -> bool:
     if not is_host_overridable(path):
         return False
-    return path != "worktrees.ephemeral" or value is False
+    return path not in _policy.HOST_OVERRIDE_FALSE_ONLY or value is False
 
 
 def schema_leaf_paths() -> list[str]:

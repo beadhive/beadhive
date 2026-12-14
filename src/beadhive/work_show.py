@@ -230,7 +230,9 @@ def _refreshed_run(lane, entry, main, bead: str):
         return advisory_lane.refresh(
             run,
             backend=_lane_backend(lane, main, Path(scratch)),
-            store=functools.partial(validation_records.ingest_advisory, hive),
+            store=functools.partial(
+                validation_records.ingest_advisory, hive, backend_name=run.ref.backend
+            ),
             runs_dir=runs_dir,
             name=bead,
         )
@@ -549,10 +551,13 @@ def _legacy_review(
                 phase="review",
                 legacy_cmd=cmd,
                 repo_path=str(worktree.clone_for_branch(entry, branch)),
-                runner=CheckoutKeyRunner(worktree, entry, branch, reuse=not fresh),
+                target_ref=branch,
+                runner=CheckoutKeyRunner(
+                    worktree, entry, branch, reuse=not fresh, target_ref=branch
+                ),
             )
         else:
-            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh)
+            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh, target_ref=branch)
         if getattr(rc, "bypassed", False):
             typer.echo("— validate BYPASSED")
         else:

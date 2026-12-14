@@ -86,6 +86,14 @@ def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BH_CONFORMANCE_RETRY_DELAY", "0")
 
 
+@pytest.fixture(autouse=True)
+def _uv_reclaim_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test, and no child a test starts, runs a real ``uv cache clean`` from admission
+    (bh-55z75u.3): a clean racing the suite's own uv users breaks them. Tests of the reclaim
+    remove this and inject a runner, a scratch cache and a scratch slot root."""
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
+
+
 @pytest.fixture
 def tmp_cwd(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """Make the test's ``tmp_path`` the process cwd (bh-xma5bg) and return it.

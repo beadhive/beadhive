@@ -402,6 +402,19 @@ The same port admits other build graphs without changing gate consumers:
 
 These are mapping sketches, not claims that Turborepo or Bazel adapters are implemented.
 
+## Remote verdicts and routing
+
+By default a remote run of a key is advisory and never replaces the local run. A hive can opt in
+to `work.validation_routing`, which places gate keys on named backends, and to
+`work.validation_trust`, which decides what a remote verdict counts for. An accepted remote key
+leaves no local `runs/`, `verdicts/` or `carried/` record; its proof is an attested record kept
+beside them and re-verified at every use, including when a later gate reuses the exact tree.
+A remote result that is
+red, unknown, unsigned or fails any check never counts and never blocks: the key runs locally.
+`shadow` records the verdict with every check's result while the local run still happens, and
+`bh doctor` reports per key how the remote and the executed local results agree. Rollback is
+`mode: off`, or routing `enabled: false`. Details: [VALIDATION-ROUTING.md](VALIDATION-ROUTING.md).
+
 ## Fail-closed rules
 
 Every backend follows the same rules:

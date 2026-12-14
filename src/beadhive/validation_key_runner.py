@@ -243,6 +243,7 @@ class CheckoutKeyRunner:
         *,
         refuse: str | None = None,
         setup_runner: SetupRunner = subprocess_setup,
+        target_ref: str | None = None,
         **clean_checkout_kwargs,
     ) -> None:
         self.worktree = worktree
@@ -251,6 +252,9 @@ class CheckoutKeyRunner:
         self.refuse = refuse
         self.setup_runner = setup_runner
         self.kwargs = clean_checkout_kwargs
+        #: The ref the validated tree lands on or belongs to (trust ADR section 6), passed
+        #: explicitly by the caller and handed to ``clean_checkout`` beside ``kwargs``.
+        self.target_ref = target_ref
 
     def __call__(self, cmd: str) -> int:
         return self.run_key(cmd, None)
@@ -259,6 +263,8 @@ class CheckoutKeyRunner:
         if self.refuse is not None and cmd.strip() == self.refuse.strip():
             return 1
         extra = {"shared": shared} if shared is not None else {}
+        if self.target_ref:
+            extra["target_ref"] = self.target_ref
         return self.worktree.clean_checkout(self.entry, self.ref, cmd, **self.kwargs, **extra)
 
     # ---- side by side (engine local) -----------------------------------------------------

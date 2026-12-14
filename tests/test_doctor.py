@@ -1365,6 +1365,7 @@ _DOCTOR_SECTIONS = {
     "link_coverage",
     "writer_fence",
     "forward",
+    "validation_routing",
     "warnings",
     "timings",
 }

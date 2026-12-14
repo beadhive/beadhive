@@ -830,6 +830,27 @@
         "target": "beadhive.config.load_host"
       },
       {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 54,
+        "path": "tests/test_gh1_verify_script.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.home",
+        "kind": "direct-facade",
+        "line": 55,
+        "path": "tests/test_gh1_verify_script.py",
+        "target": "beadhive.config.home"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 59,
+        "path": "tests/test_gh1_verify_script.py",
+        "target": "beadhive.config.load"
+      },
+      {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
         "line": 32,
@@ -2412,6 +2433,20 @@
         "target": "beadhive.validation_ledger.config.load"
       },
       {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "direct-facade",
+        "line": 234,
+        "path": "tests/test_validation_routing_report.py",
+        "target": "beadhive.config.load_host"
+      },
+      {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "direct-facade",
+        "line": 246,
+        "path": "tests/test_validation_routing_report.py",
+        "target": "beadhive.config.load_host"
+      },
+      {
         "facade_target": "beadhive.config.work_identity",
         "kind": "direct-facade",
         "line": 1227,
@@ -3402,6 +3437,7 @@
       "tests/test_fleet_membership_e2e_int.py",
       "tests/test_frame_bridge_daemon.py",
       "tests/test_frame_eligibility.py",
+      "tests/test_gh1_verify_script.py",
       "tests/test_git_identity.py",
       "tests/test_gitworkspace_plugin.py",
       "tests/test_gitworkspace_seed.py",
@@ -3527,6 +3563,7 @@
       "tests/test_trust_profiles.py",
       "tests/test_two_store_e2e_int.py",
       "tests/test_validation_bypass.py",
+      "tests/test_validation_routing_report.py",
       "tests/test_work.py",
       "tests/test_work_container_refresh_int.py",
       "tests/test_work_next.py",

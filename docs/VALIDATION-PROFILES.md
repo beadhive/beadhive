@@ -86,3 +86,15 @@ it deletes only expired refs under `refs/heads/validate/` and prints the ones it
 ```sh
 uv run python -c 'from pathlib import Path; from beadhive.modules.config.contracts import RemoteValidationConfig as C; from beadhive.modules.work.application import remote_push as rp; print(rp.prune_validate_refs(C(enabled=True, repository="OWNER/NAME", keys=["unit"]), repo=Path("."), runner=rp.bounded_git_runner()))'
 ```
+
+## Routed remote validation (opt-in, beyond the advisory lane)
+
+The advisory lane above never counts. `work.validation_routing` places each key a gate still has
+to run on a named backend, and `work.validation_trust` can let a **verified, signed** remote
+verdict satisfy a `submit` or `merge` gate for a key you list: `shadow` first (verify and
+record, never count), then `accept`. Both are off by default and `work.validation_remote` keeps
+working, but the two cannot be enabled together in one hive. Profiles are unaffected: routing
+places the keys a profile selects, it does not change which keys the profile selects, and it
+applies only under `work.gate.model: keys`. See [VALIDATION-ROUTING.md](VALIDATION-ROUTING.md)
+for what counts, the shadow agreement report in `bh doctor`, and the known limits, and the
+[runbooks](runbooks/validation-shadow.md) for each step.

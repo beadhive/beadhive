@@ -1690,6 +1690,47 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
+
+Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
+the run writes to has less free space than its floor. The checked targets are `worktree` (the
+worktrees root), `uv_cache` (`UV_CACHE_DIR`, else uv's platform cache dir), `bh_home` (`BH_HOME`)
+and `tmpdir` (`TMPDIR`, often RAM). The error names each short target, its path and its free space.
+Nothing is deleted.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_disk.enabled` | `true` | `false` turns the check off. |
+| `work.validation_disk.floor` | `10G` | Minimum free space per target: bytes, `K`/`M`/`G`/`T`, or a percentage of that filesystem; `0` or `none` disables. `BH_VALIDATION_DISK_FLOOR` overrides it for one invocation (`0` skips the check). |
+| `work.validation_disk.floors` | `{}` | Per-target floor overriding `floor`; keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`. |
+| `work.validation_disk.paths` | `{}` | Per-target path to measure instead of the default; same keys. |
+
+## `work.validation_uv_reclaim` — uv cache workspace-build reclaim {#work-validation-uv-reclaim}
+
+Host-owned (bh-kybeap). Each worktree builds its own workspace-package wheels into the uv cache
+and `uv cache prune` never reclaims them. When the uv cache filesystem has less than
+`trigger_free` free, admission runs `uv cache clean <names>` for the repo's own workspace
+packages only, then applies the `work.validation_disk` floor. The names are derived from
+`[tool.uv.workspace].members` plus the root project; third-party wheels and build backends are
+kept, and live `.venv` directories keep their hard-linked copies. uv waits on its own cache lock;
+`--force` is never used.
+
+The clean runs only on a quiet host (bh-55z75u.3), because `uv cache clean` racing another uv user
+of the cache breaks it: every host validation slot lock and every `quiesce_locks` file is taken
+exclusively and non-blocking and held for the clean, and on Linux no other `uv`/`uvx` process of
+the same user may be running. A held lock or a running uv process defers the reclaim with one log
+line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held by the run's own
+launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
+the `validate` and `validate-dispatch` workflows set `BH_VALIDATION_UV_RECLAIM=0`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
+| `work.validation_uv_reclaim.trigger_free` | `30G` | Reclaim when the uv cache filesystem has less free space; bytes, `K`/`M`/`G`/`T` or a percentage; `0`/`none` never reclaims. |
+| `work.validation_uv_reclaim.timeout_seconds` | `600` | Longest to wait on uv's cache lock. |
+| `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
+| `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
@@ -1773,6 +1814,71 @@ list the remaining keys longest-first (`root-composition`, the small keys, `demo
 matrix runs longest-first: keys with the most shards go first, then the rest in `keys` order,
 then the `collect` jobs, so a `max_parallel` below the job count holds back the short jobs, not
 the critical path.
+
+## `work.validation_routing` and `work.validation_trust` — routed remote validation (opt-in) {#work-validation-routing}
+
+Off by default; off is today's behaviour byte for byte. Routing places each attest key a gate
+still has to run on a named backend (`local`, or `gh-actions`); trust decides what a remote
+verdict counts for. Overview, definitions and known limits:
+[VALIDATION-ROUTING.md](VALIDATION-ROUTING.md); runbooks in [docs/runbooks](runbooks/). Both keys
+need readers on 0.49.0 or newer. They supersede [`work.validation_remote`](#work-validation-remote),
+which keeps working; both enabled in one hive is refused
+([migration](runbooks/validation-routing-migration.md)). Routing applies only under
+`work.gate.model: keys`.
+
+**Layering.** `work.validation_routing` is per hive or global; a hive's section merges over the
+global one field by field, but a list **replaces** the lower layer's list whole, so `backends`
+comes complete from the most specific layer that sets it. A host (`host.yaml`) may only set
+`enabled: false` and `fnox_config`. `work.validation_trust` is read from the **global layer
+only**: a per-hive or host value is refused, and a hive narrows trust by leaving the entry out of
+its own `backends`.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.validation_routing.enabled` | `false` | bool | Opt in. A host may only turn it off. Rollback: `false`. |
+| `work.validation_routing.backends` | `[]` | list of entries (below), priority order | The first enabled entry that accepts a key, is healthy and has capacity takes it. A trailing `local` entry is the catch-all every gated key needs. Names are unique. |
+| `work.validation_routing.advisory_shadow` | `true` | bool | Send an advisory copy of a gate key to the first remote entry the trust seam stopped. The gate never waits on it. |
+| `work.validation_routing.retry_unknown` | `1` | `0`..`3` | Retries per key per gate of a pre-execution exit 75. |
+| `work.validation_routing.health_ttl_s` | `60` | seconds, above 0 | How long a backend health probe is cached. |
+| `work.validation_routing.unhealthy_after` | `3` | int, 1 or more | Consecutive exit-75 results from one remote entry before cooldown. |
+| `work.validation_routing.cooldown_s` | `600` | seconds, above 0 | How long a remote entry stays unhealthy after the breaker trips. |
+| `work.validation_routing.fnox_config` | `""` | absolute path | This host's fnox config, resolving `token_ref`. Host-local. A `token_ref` entry currently probes unhealthy: fnox resolution is not wired for routed entries yet. |
+
+Each `backends` entry:
+
+| Field | Default | Effect |
+|---|---|---|
+| `name` | required | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Trust and verdict provenance are keyed by it. Name a `gh-actions` entry `gh-actions` (see the overview, known limit 1). |
+| `type` | required | `local` or `gh-actions`. |
+| `enabled` | `true` | Skip the entry without deleting it. |
+| `accepts.keys` | every key | Allow-list of attest key names; must exist in the hive's catalog; empty is refused. |
+| `accepts.max_expected_s` / `accepts.unknown_duration` | absent / `skip` | Match only keys whose expected wall is at most this; `unknown_duration` sets how a key with no expected wall is treated. |
+| `max_queued` (`local`) | absent | At capacity while the engine's queued count is at least this. |
+| `repository` (`gh-actions`) | required | `owner/name` of the repository whose workflow runs the keys. |
+| `dispatch` (`gh-actions`) | `candidate-ref` | `candidate-ref` (phase 1, push-triggered, advisory at every column) or `main-with-input` (phase 2, dispatched on the integration branch; the only shape that can count). |
+| `workflow`, `workflow_name` (`gh-actions`) | `.github/workflows/validate.yml`, `validate` | A `main-with-input` entry at these defaults uses `validate-dispatch.yml` / `validate-dispatch`. |
+| `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. |
+| `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
+| `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/validate/`, `7` | As `work.validation_remote`. |
+| `runner_labels`, `timeout`, `token_ref` (`gh-actions`) | `[]`, `60m`, absent | Labels checked against the workflow's `runs-on`; run deadline; `fnox:<profile>/<KEY>`, never a literal secret. |
+
+Each `work.validation_trust.<entry name>` (global layer only; one per routing entry name, `type`
+equal to the routing entry's):
+
+| Field | Default | Effect |
+|---|---|---|
+| `type` | required | `gh-actions`. `local` is refused: a local entry counts at every column with no trust entry. |
+| `mode` | `off` | `off` (today's behaviour), `shadow` (verify and record, never count) or `accept` (may satisfy `accept_at`). Rollback: `off`. |
+| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`. Any other is refused. |
+| `accept_keys` | `[]` | Keys whose verdicts may count. Empty counts none. |
+| `max_age` | global TTL | ISO-8601 duration; may only shorten the TTL. |
+| `fence_mechanisms`, `fence_exempt_keys` | `[]` | Mechanisms that count as fenced; keys with no fenced leg. |
+| `validator_digests` | `[]` | Allow-listed validator digests (64 lowercase hex). Empty refuses `accept` ([runbook](runbooks/validator-digest-allow-list.md)). |
+| `pins.identity`, `pins.source_ref`, `pins.repository_id`, `pins.trusted_root_sha256`, `pins.trigger` | unset, unset, unset, unset, `workflow_dispatch` | The verifier's exact pins. Every one is required to verify. The trusted root is the file `<bh home>/validation/trusted-roots/<sha256>.jsonl`, installed by the operator. |
+| `pins.seed_identity` | `""` | The cache-seeding workflow's identity, never equal to `identity`. |
+
+`bh doctor` shows each hive's effective table, every inert note and the shadow agreement report
+(`validation_routing` in `bh doctor --json`).
 
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
