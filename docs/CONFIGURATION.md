@@ -1719,7 +1719,7 @@ exclusively and non-blocking and held for the clean, and on Linux no other `uv`/
 the same user may be running. A held lock or a running uv process defers the reclaim with one log
 line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held by the run's own
 launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
-the validate workflow sets `BH_VALIDATION_UV_RECLAIM=0`.
+the `validate` and `validate-dispatch` workflows set `BH_VALIDATION_UV_RECLAIM=0`.
 
 | Key | Default | Meaning |
 |---|---|---|

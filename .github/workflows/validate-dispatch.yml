@@ -72,6 +72,9 @@ env:
   # The watchdog limit only; each job's own limit is timeout-minutes.
   BH_TEST_TIMEOUT_SECONDS: "10800"
   NO_COLOR: "1"
+  # Never reclaim the uv cache on a runner (bh-55z75u.3), as validate.yml; the setup action also
+  # sets it. The runner script strips CI/GITHUB_ACTIONS from the key's environment.
+  BH_VALIDATION_UV_RECLAIM: "0"
 
 jobs:
   plan:
