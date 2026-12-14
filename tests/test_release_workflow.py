@@ -534,6 +534,13 @@ def test_the_installer_must_pin_every_archive_and_the_release_carries_them() -> 
     assert "beadhive-*.tar.xz) entries=$((entries + 1)) ;;" in pinned
 
 
+def test_dist_builds_bh_alone_not_the_whole_workspace() -> None:
+    """The publish=false bd-api-v0-client crates share the workspace; a `--workspace` build would
+    unify their reqwest/rustls features into the shipped `bh` (bh-euz8ao). `precise-builds`
+    makes `dist build` compile each released package with `-p` instead."""
+    assert _dist_config()["precise-builds"] is True
+
+
 def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:
     import subprocess
 

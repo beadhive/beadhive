@@ -258,6 +258,7 @@ attest-rust:
     just rust-fmt-check
     just rust-lint
     just rust-test
+    just bd-api-v0-client-check
     just rust-deny
 
 # Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
@@ -302,6 +303,23 @@ rust-deny:
     "$deny" --version
     "$deny" check
 
+# The generated bd /v0 Rust client's drift check (bh-euz8ao), a leaf of the rust key: the Rust
+# analogue of beads-client-check's regenerate.py. crates/bd-api-v0-client-gen checks the pinned
+# spec's sha256, regenerates in memory with progenitor and compares the bytes with the checked-in
+# crates/bd-api-v0-client/src/generated.rs. `--locked`: the generator's own versions are part of
+# the output. `just bd-api-v0-client-regen` rewrites the file after a spec or generator change.
+bd-api-v0-client-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen
+
+bd-api-v0-client-regen:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen -- --write
+
 rust-build:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -321,7 +339,7 @@ rust-package:
     python3 scripts/sync-crate-vendor.py --check
     cargo package -p beadhive --locked
 
-rust-check: rust-fmt-check rust-lint rust-test rust-deny
+rust-check: rust-fmt-check rust-lint rust-test bd-api-v0-client-check rust-deny
 
 # sccache hit rate, or why the cache is off.
 rust-cache-stats:
