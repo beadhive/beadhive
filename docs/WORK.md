@@ -320,6 +320,7 @@ work:
     trigger_free: "30G"           # run at admission below this free space on the uv cache disk
     timeout_seconds: 600          # uv cache lock wait
     extra_packages: []
+    quiesce_locks: []             # lane lock files that must be free for the clean
   validation_broker:              # opt-in validation broker engine (bh-qrixp); slots = today
     engine: slots                 # slots | local; BH_VALIDATION_BROKER_ENGINE overrides it
     budget:                       # local only: the most it grants at once
@@ -434,7 +435,10 @@ it runs `uv cache clean <names>` for the workspace packages only (names derived 
 build backends; live `.venv` directories keep their hard-linked copies. uv's own cache lock is
 awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's `disk` record as
 `uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it. Chosen over building with caching disabled,
-which would also refetch every third-party wheel.
+which would also refetch every third-party wheel. The clean runs only on a quiet host
+(bh-55z75u.3): it takes every host validation slot and every `quiesce_locks` file exclusively for
+the clean, and on Linux needs no other `uv`/`uvx` process of the user running; otherwise it is
+deferred with one log line. It never runs on CI (`CI` or `GITHUB_ACTIONS` set).
 
 `work.validation_broker` is opt-in (bh-qrixp, the [validation broker
 ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,

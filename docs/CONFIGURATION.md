@@ -1713,12 +1713,21 @@ packages only, then applies the `work.validation_disk` floor. The names are deri
 kept, and live `.venv` directories keep their hard-linked copies. uv waits on its own cache lock;
 `--force` is never used.
 
+The clean runs only on a quiet host (bh-55z75u.3), because `uv cache clean` racing another uv user
+of the cache breaks it: every host validation slot lock and every `quiesce_locks` file is taken
+exclusively and non-blocking and held for the clean, and on Linux no other `uv`/`uvx` process of
+the same user may be running. A held lock or a running uv process defers the reclaim with one log
+line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held by the run's own
+launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
+the validate workflow sets `BH_VALIDATION_UV_RECLAIM=0`.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
 | `work.validation_uv_reclaim.trigger_free` | `30G` | Reclaim when the uv cache filesystem has less free space; bytes, `K`/`M`/`G`/`T` or a percentage; `0`/`none` never reclaims. |
 | `work.validation_uv_reclaim.timeout_seconds` | `600` | Longest to wait on uv's cache lock. |
 | `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
+| `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
 
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 

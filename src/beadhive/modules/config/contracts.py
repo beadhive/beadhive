@@ -1084,6 +1084,14 @@ class ValidationUvReclaimConfig(_Section):
         default_factory=list,
         description="Package names cleaned in addition to those derived from the uv workspace.",
     )
+    quiesce_locks: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Lane lock files that must all be free, like the host validation slots, before a "
+            "reclaim; each is held exclusively for the clean and a held one defers it. "
+            "BH_VALIDATION_UV_RECLAIM_LOCKS adds more per invocation (os.pathsep-separated)."
+        ),
+    )
 
     @field_validator("trigger_free", mode="before")
     @classmethod
