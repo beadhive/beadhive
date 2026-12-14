@@ -154,14 +154,51 @@ local case falls out for free.
   lands. `submit` and `finish` request an immediate flush, the pusher's interval defaults to
   10 minutes (configurable), and release and push-main always flush first. Residual risk,
   accepted: losing the frame's disk before a flush loses those commits; claims rewind and the
-  work is resumable from its backup. The single pusher that carries this contract
-  (`bh-kptl2v`) is opt-in and off by default; until it is on, `submit` and `finish` keep
-  today's best-effort push (inline, or `submit`'s detached child under
-  `work.state_push: background`). `bh work close --await-sync` asks the daemon for a flush and
-  waits for the push that started after the close. Every
+  work is resumable from its backup. The single pusher that carries this contract,
+  `hive.sync.single_pusher` (`bh-kptl2v`), is opt-in and off by default; while it is off,
+  `submit` and `finish` keep today's best-effort push (inline, or `submit`'s detached child
+  under `work.state_push: background`) and `auto_push.interval` defaults to `5m`.
+  `bh work close --await-sync` asks the daemon for a flush and waits for the push that started
+  after the close. Every
   background push and pull records a typed outcome in `$BH_HOME/state/hive-sync.json`;
   `bh doctor` (write policy section) shows pending commits, the last push, the last error and
   the next retry per hive.
+- **The `hive.sync` loop as the single pusher (`hive.sync.single_pusher`, bh-kptl2v; opt-in,
+  default off).** With the key on for a hive, the host daemon's `hive.sync` loop is the ONE
+  pusher of that hive's store on this host. The lifecycle verbs (`submit`, `assign`, `finish`,
+  `close`, `bh hive sync`, the non-writer merge publish) commit locally (`bd dolt commit`), push
+  the work backup where they did before, mark the store unpushed and return: no push and no
+  child process, so `finish` no longer pays a 7-10 minute fsck inline. `submit`, `finish`,
+  `bh hive sync` and a durable or `--await-sync` `close` also request an immediate flush (the
+  loop pushes at its next 5-second poll); the others ride the timer (`auto_push.interval`, `10m`
+  when unset) or `auto_push.max_pending`, so N verbs inside one interval produce one push. A
+  failed push backs off within
+  `auto_push.retry_backoff` and is retried while anything is pending. Explicit flushes request a
+  push and wait for the first one that STARTED after the request; a failed push or none within
+  the timeout is reported and exits 1:
+  - `bh hive flush [HIVE] [--wait] [--timeout S]` (default timeout 1800 s), the operator verb;
+  - `bh hive sync --push` (the default pull-then-push only requests one);
+  - `just push` and `just release`, through `bh hive flush --wait`, before git connects;
+  - `bh host retire` and `bh host lease release` (`--all` too), before the lease is yielded: once
+    it is gone this host no longer pushes the hive, so a failed flush keeps the lease.
+
+  Until the push lands, `bh doctor`, `bh hive ready` and the verb banner report the store as
+  `flush pending` from its oldest unpushed commit (markers at
+  `$BH_HOME/run/state-push/<store key>.flush.json`, keyed like the push lock and cleared by the
+  next successful push of the store, whoever runs it). `bh report` keeps its inline push: it
+  pushes only an uncloned hive's hub cache, which no pusher serves; so do `bh hive sync` legs
+  with `--remote`, `--force` or an HQ-declared remote, and any checkout the loop does not serve
+  (not a registered hive, or no checkout on this host). With the key off nothing changes: every
+  verb pushes as before, under the lock below.
+
+  The pusher is the host daemon (`bh host daemon serve`), so it must be running. The daemon starts its
+  `hive.sync` loop only when some registered hive has `hive.sync` on at start: after turning the
+  key on for the first hive of a host, restart the daemon. A host that stops being the hive's
+  writer (a deposed writer) keeps its unpushed commits: its loop records the push as `skipped`,
+  an explicit flush fails at once with that reason (`bh hive flush --wait` exits 1) and the store
+  stays `flush pending` until it is published from the writer side. The loop serves its hives one
+  at a time, so one hive's push (7-10 minutes of fsck on the factory's store) delays the timer
+  and flush pushes of every other pusher hive on that host by as much.
 - **One push per store at a time on a host (bh-8jvrue, bh-x1g80e.3).** Every push of a bead
   store that bh issues holds one `flock` for that store around the whole push. `Engine.push_state`
   takes it for the bead-state pushes of bh's verbs and loops: inline verbs (`finish`, `close`,

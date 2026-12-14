@@ -10,6 +10,12 @@ auto-push on, the host daemon publishes it on its next flush. Three ways the sta
   pushes synchronously instead.
 * otherwise: nothing more; the next flush (or durable verb) carries it.
 
+With ``hive.sync.single_pusher`` on (bh-kptl2v) a close never pushes: it commits locally and
+hands the state to the pusher (:func:`beadhive.state_pusher.hand_off`), asking for an immediate
+flush when ``close`` is durable or ``--await-sync`` waits for one. A checkout the loop does not
+serve (unregistered, or no checkout of the hive here) is not handed off: it pushes inline as
+above, as if the key were off and auto-push with it.
+
 A failed or timed-out wait exits 1 with the last recorded error; the close itself stands.
 """
 
@@ -21,7 +27,16 @@ from typing import Any
 
 import typer
 
-from . import bd, bd_cli, hive_sync_settings, hive_sync_state, identity, otel, registry
+from . import (
+    bd,
+    bd_cli,
+    hive_sync_settings,
+    hive_sync_state,
+    identity,
+    otel,
+    registry,
+    state_pusher,
+)
 from .config_consumer_ports import work_settings as config
 
 DEFAULT_AWAIT_TIMEOUT_S = 600
@@ -62,8 +77,22 @@ def close(
         raise typer.Exit(res.returncode)
     typer.echo(f"✓ closed {bead}")
     settings = hive_sync_settings.for_entry(entry, cfg)
-    if hive_sync_settings.durable("close", settings) or (await_sync and not settings.push_enabled):
-        why = "durable verb" if hive_sync_settings.durable("close", settings) else "no auto-push"
+    durable = hive_sync_settings.durable("close", settings)
+    handed_off = settings.single_pusher and state_pusher.hand_off(
+        cfg,
+        hive_dir,
+        actor,
+        f"close {bead}",
+        entry=entry,
+        immediate=durable or await_sync,
+        now=now,
+        state_path=state_path,
+    )
+    # The key on for a checkout no hive.sync loop serves (hand_off says False): no pusher and no
+    # flush to wait for, so it pushes inline as with the key off and no auto-push.
+    loop_pushes = settings.push_enabled and (handed_off or not settings.single_pusher)
+    if not handed_off and (durable or (await_sync and not loop_pushes)):
+        why = "durable verb" if durable else "no auto-push"
         ok, error = push(cfg, hive_dir, actor, f"close {bead}")
         if not ok:
             typer.echo(f"⚠ state push failed ({why}): {error}", err=True)

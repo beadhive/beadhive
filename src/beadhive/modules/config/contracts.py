@@ -2591,8 +2591,8 @@ def _readiness_switch(value):
 #: DECISION bh-8v5mxc): a durable verb returns once its state is committed locally, its work
 #: backup is pushed (partitioning ADR condition 18's ordering, unchanged) and a flush is
 #: requested; it is published when the pusher's next push lands, which ``--await-sync`` waits
-#: for. These two request an immediate flush. The single pusher (bh-kptl2v) is opt-in and off by
-#: default; until it is on they keep today's best-effort push.
+#: for. These two request an immediate flush. The single pusher (``hive.sync.single_pusher``,
+#: bh-kptl2v) is opt-in and off by default; while it is off they keep today's best-effort push.
 SYNC_REQUIRED_DURABLE_VERBS: tuple[str, ...] = ("submit", "finish")
 #: The verbs that consult ``hive.sync.durable_verbs``.
 SYNC_DURABLE_VERB_CHOICES: tuple[str, ...] = ("submit", "finish", "close")
@@ -2690,10 +2690,15 @@ class HiveSyncAutoPush(_Section):
     interval: str = Field(
         "5m",
         description="Timer between pushes while anything is pending (`30s`/`5m`/`2h` or "
-        "ISO-8601). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
+        "ISO-8601). Default `5m`; left unset on a hive with `hive.sync.single_pusher` on, it is "
+        "`10m` (DECISION bh-8v5mxc). PROVISIONAL default until the push-cadence spike "
+        "bh-infra-b7at reports.",
     )
     max_pending: int = Field(
-        50, ge=1, description="Push early once this many local commits are pending."
+        50,
+        ge=1,
+        description="Push early once this many local commits are pending (a burst does not "
+        "wait for the timer).",
     )
     retry_backoff: str = Field(
         "30s..10m",
@@ -2749,6 +2754,20 @@ class HiveSyncConfig(_Section):
     auto_pull: HiveSyncAutoPull = Field(
         default_factory=HiveSyncAutoPull, description="The host daemon's periodic pull."
     )
+    single_pusher: bool = Field(
+        False,
+        description="Make the host daemon's hive.sync loop the ONE pusher of this hive's store "
+        "on this host (bh-kptl2v, opt-in; the daemon must be running, and restarted if no hive "
+        "had hive.sync on when it started). Lifecycle verbs (`submit`, `assign`, `finish`, "
+        "`close`, `bh hive sync`, the non-writer merge publish) commit locally, push the work "
+        "backup as before and return without pushing; `submit`, `finish`, `bh hive sync` and a "
+        "durable or `--await-sync` `close` request an immediate flush. `bh report` keeps its "
+        "inline push, as does a checkout that is not a registered hive. The loop pushes on "
+        "`auto_push.interval` (`10m` when unset), early after `auto_push.max_pending` commits, "
+        "and at once for a flush. Explicit flushes wait for the push: `bh hive flush --wait`, "
+        "`bh hive sync --push`, `just push` / `just release`, host retire and `bh host lease "
+        "release`. Off: verbs push as before.",
+    )
     unpublished_after: str | None = Field(
         None,
         description="How long bead state may stay unpublished before every verb prints a "
@@ -2763,8 +2782,8 @@ class HiveSyncConfig(_Section):
         "required and request an immediate flush. Contract (bh-8v5mxc): a durable verb returns "
         "once its state is committed locally, its work backup is pushed (condition 18 ordering) "
         "and a flush is requested; it is published when the pusher's next push lands, which "
-        "`--await-sync` waits for. The pusher is opt-in; until it is on these verbs push as "
-        "before. Other verbs may pass `--await-sync`.",
+        "`--await-sync` waits for. The pusher is `single_pusher`, opt-in; while it is off these "
+        "verbs push as before. Other verbs may pass `--await-sync`.",
     )
 
     @field_validator("auto_commit", mode="before")
@@ -2828,6 +2847,9 @@ class HiveSyncOverride(_Section):
     )
     auto_pull: HiveSyncAutoPullOverride | None = Field(
         None, description="This hive's `auto_pull` keys."
+    )
+    single_pusher: bool | None = Field(
+        None, description="This hive's `single_pusher` (the hive.sync loop as its one pusher)."
     )
     durable_verbs: list[str] | None = Field(
         None, description="This hive's `durable_verbs` (must keep `submit` and `finish`)."

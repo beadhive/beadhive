@@ -508,7 +508,9 @@ def test_submit_and_finish_are_always_durable():
 
 def test_finish_pushes_state_synchronously():
     pushed = []
-    api = SimpleNamespace(_push_state=lambda cfg, main, actor, message: pushed.append(message))
+    api = SimpleNamespace(
+        _push_state=lambda cfg, main, actor, message, **_kw: pushed.append(message)
+    )
     work_merge._durable_push(api, {}, Path("/hive"), "finish fx-epic")
     assert pushed == ["finish fx-epic"]
 
@@ -521,7 +523,10 @@ def test_submit_still_pushes_state_synchronously():
     source = inspect.getsource(work_submission)
     # main's submit passes the hive entry (bh-ez4hp4): only an operator's explicit
     # `work.state_push: background` hands the push to a detached child; unset, it is inline.
-    assert 'api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry)' in source
+    assert (
+        'api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry, immediate=True)'
+        in source
+    )
 
 
 def _close_world(monkeypatch, tmp_path, *, sync=None):

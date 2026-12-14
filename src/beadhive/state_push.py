@@ -57,6 +57,15 @@ of it. An inline caller never stands down: it returns only once its own push has
 
 Every ``Engine.push_state`` push, inline or not, appends one outcome line to the same log
 (:func:`record`), so the log counts those pushes rather than only the background ones.
+
+With ``hive.sync.single_pusher`` on (bh-kptl2v, :mod:`beadhive.state_pusher`) a verb that only
+commits leaves an *unpushed* marker for its store next to the lock files,
+``<bh home>/run/state-push/<store key>.flush.json`` (:func:`note_unpushed`): the time of the
+oldest commit no push has carried yet and of the newest. A successful push of the store clears
+it (:func:`record` → :func:`settle_unpushed`) when it started after the newest; otherwise it keeps
+the marker from the push's start. The markers are what
+:mod:`beadhive.state_unpublished` reports as ``flush pending``. With the key off no marker is ever
+written, so :func:`record` finds none and does nothing more.
 """
 
 from __future__ import annotations
@@ -66,6 +75,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -299,6 +309,79 @@ def run_coalesced(locks: Path, key: str, push: Callable[[], int]) -> str:
             os.close(pending)
 
 
+FLUSH_SUFFIX = ".flush.json"
+
+
+def _wall() -> float:
+    """Epoch seconds, as ``hive_sync_state`` stamps flush requests."""
+    return datetime.datetime.now(datetime.UTC).timestamp()
+
+
+def flush_marker(key: str, *, locks: Path | None = None) -> Path:
+    """The unpushed marker of the store named by lock key ``key`` (see :func:`note_unpushed`)."""
+    return (locks or lock_dir()) / f"{key}{FLUSH_SUFFIX}"
+
+
+@contextlib.contextmanager
+def _marker_held(path: Path) -> Iterator[None]:
+    fd = _open_lock(path.with_name(path.name.removesuffix(FLUSH_SUFFIX) + ".flush.lock"))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _read_marker(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_marker(path: Path, data: dict) -> None:
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def note_unpushed(cwd, *, hive: str = "", now: float | None = None, locks: Path | None = None):
+    """Record that ``cwd``'s store holds a commit no push has carried yet; return its time.
+
+    Keeps the OLDEST such time (``since``, what ``flush pending`` reports) and the NEWEST
+    (``last``, which decides whether a push carried them all). Raises ``OSError`` when the
+    marker cannot be written."""
+    at = _wall() if now is None else now
+    path = flush_marker(store_key(cwd), locks=locks)
+    with _marker_held(path):
+        data = _read_marker(path)
+        since = data.get("since")
+        merged = {
+            "since": at if since is None else min(float(since), at),
+            "last": max(float(data.get("last") or 0.0), at),
+            "hive": hive or str(data.get("hive") or ""),
+        }
+        _write_marker(path, merged)
+    return at
+
+
+def settle_unpushed(key: str, started: float, *, locks: Path | None = None) -> None:
+    """A push of the store ``key`` that STARTED at ``started`` succeeded (or found nothing to
+    push): drop the marker when every commit it records was made before that, else keep it from
+    ``started`` (later commits may have missed the push). A no-op without a marker."""
+    path = flush_marker(key, locks=locks)
+    if not path.exists():
+        return
+    with _marker_held(path):
+        data = _read_marker(path)
+        if not data or float(data.get("last") or 0.0) <= started:
+            path.unlink(missing_ok=True)
+            return
+        data["since"] = max(float(data.get("since") or started), started)
+        _write_marker(path, data)
+
+
 def _stamp() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
 
@@ -326,6 +409,11 @@ def record(cwd, message: str, result, *, elapsed: float, waited: float) -> None:
             sink.write(line + "\n")
     except (OSError, RuntimeError, ValueError):
         pass
+    if getattr(result, "returncode", 1) == 0:
+        try:
+            settle_unpushed(store_key(cwd), _wall() - elapsed)
+        except (OSError, RuntimeError, ValueError):
+            pass
 
 
 def _push_once(main: str, actor: str, message: str) -> int:

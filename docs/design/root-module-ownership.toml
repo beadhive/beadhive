@@ -395,6 +395,7 @@ paths = [
   "src/beadhive/source_descriptors.py",
   "src/beadhive/state.py",
   "src/beadhive/state_push.py",
+  "src/beadhive/state_pusher.py",
   "src/beadhive/state_services.py",
   "src/beadhive/state_stream.py",
   "src/beadhive/state_stream_epic_schedule.py",

@@ -1263,8 +1263,12 @@ With the defaults nothing changes: `auto_commit` is `on`, and `auto_push.enabled
   added). Under the durability contract amended 2026-12-14 (DECISION `bh-8v5mxc`), a durable verb
   returns once its state is committed locally, its work backup is pushed (partitioning ADR
   condition 18's ordering, unchanged) and a flush is requested; it is published when the pusher's
-  next push lands. `submit` and `finish` request an immediate flush. The single pusher
-  (`bh-kptl2v`) is opt-in and off by default; until it is on they keep today's best-effort push.
+  next push lands. `submit` and `finish` request an immediate flush. The single pusher is
+  `hive.sync.single_pusher` (`bh-kptl2v`), opt-in and off by default; while it is off they keep
+  today's best-effort push. With it on, the daemon pushes on `auto_push.interval` (`10m` when
+  unset), early after `max_pending` commits and at once for a flush; `bh hive flush --wait`,
+  `bh hive sync --push`, `just push` / `just release`, host retire and `bh host lease release`
+  wait for that push. See [BEADS-SYNC](BEADS-SYNC.md).
   `bh work close --await-sync` waits for the daemon's flush that publishes the close.
   Details: [CONFIGURATION](CONFIGURATION.md), `hive.sync.durable_verbs`.
 
