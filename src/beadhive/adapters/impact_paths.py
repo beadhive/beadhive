@@ -105,6 +105,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_dispatch_state.py",
+        "tests/test_engine.py",  # the bd serve supervisor's auto-push override (bh-0j84u0)
         "tests/test_intake_api_store.py",
         "tests/test_intake_api_store_real_service.py",
         "tests/test_plan.py",
