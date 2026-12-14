@@ -455,9 +455,17 @@ def test_a_key_with_no_fenced_leg_records_not_applicable(
     assert set(proof["checks"].values()) == {None}  # the stale "fenced" leftover is gone
 
 
-def test_not_applicable_keys_are_the_documented_unfenced_set() -> None:
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_not_applicable_keys_are_the_documented_unfenced_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Only docs, unit, architecture-contracts and rust have no fenced leg (trust ADR 7)."""
-    keys = re.findall(r"^attest-([a-z-]+):", Path("justfile").read_text(encoding="utf-8"), re.M)
+    # A dry run only expands recipes, so a copy of the justfile in a scratch cwd is enough;
+    # `just` then never starts in the checkout.
+    text = Path("justfile").read_text(encoding="utf-8")
+    (tmp_path / "justfile").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
     unfenced = {
         key
         for key in keys
