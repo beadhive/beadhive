@@ -288,9 +288,11 @@ def _hold_running(
         waited = time.monotonic() - started
         with _HOLDS_GUARD:
             _HOLDS[identity] = _Hold(waited, None if whole_process else threading.get_ident())
+        _note_holder(fd)
         try:
             yield waited
         finally:
+            _clear_holder(fd)
             with _HOLDS_GUARD:
                 _HOLDS.pop(identity, None)
     finally:
@@ -344,6 +346,189 @@ def run_coalesced(locks: Path, key: str, push: Callable[[], int]) -> str:
     finally:
         if pending >= 0:
             os.close(pending)
+
+
+# --- a wedged push lock (bh-hm1jnw) --------------------------------------------------------------
+#
+# The outer holder of a ``running`` lock writes ``{"pid", "since"}`` into the lock file once it
+# holds it and empties the file before it lets go, so a diagnostic can name the holder and how long
+# it has held the store without touching the lock. A record left by a killed holder names a pid
+# that no longer holds the lock, and is ignored.
+
+
+def _note_holder(fd: int) -> None:
+    record = json.dumps({"pid": os.getpid(), "since": _wall()}, sort_keys=True) + "\n"
+    try:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, record.encode(), 0)
+    except OSError:
+        pass  # best effort: the record only feeds the wedged-lock diagnostic
+
+
+def _clear_holder(fd: int) -> None:
+    try:
+        os.ftruncate(fd, 0)
+    except OSError:
+        pass
+
+
+def _holder_record(path: Path) -> tuple[int, float] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "null")
+        return int(data["pid"]), float(data["since"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def push_timeout(environ=None) -> float:
+    """The longest a push of any store may run before its own bounded wait ends it: the
+    transfer allowance :func:`engine.transfer_timeout` gives the largest store (an explicit
+    ``BEADS_FSCK_TIMEOUT``, else the fsck cap), plus the transfer margin."""
+    env = os.environ if environ is None else environ
+    fsck = engine.parse_duration(env.get(engine.FSCK_ENV))
+    if fsck is None:
+        cap = engine.parse_duration(env.get(engine.CAP_ENV))
+        fsck = max(float(engine.FSCK_TIMEOUT), engine.MAX_FSCK_TIMEOUT if cap is None else cap)
+    return max(engine.STATE_TIMEOUT, fsck + engine.TRANSFER_MARGIN)
+
+
+def _flock_holders(path: Path) -> set[int] | None:
+    """The pids holding a ``flock`` on ``path`` per ``/proc/locks`` (Linux), else ``None``
+    when this host has no such table. Waiters (``->`` lines) are not holders."""
+    try:
+        info = path.stat()
+        table = Path("/proc/locks").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+    holders = set()
+    for row in table.splitlines():
+        fields = row.split()
+        if len(fields) < 6 or fields[1] != "FLOCK":
+            continue  # a waiter (`->`) or another lock kind
+        if fields[5] == device:
+            holders.add(int(fields[4]))
+    return holders
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)  # signal 0: an existence probe, nothing is delivered
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _holds(path: Path, pid: int) -> bool:
+    holders = _flock_holders(path)
+    return pid in holders if holders is not None else _alive(pid)
+
+
+def _process_table() -> list[tuple[int, int, str]] | None:
+    """``(pid, ppid, command name)`` for every process, from ``/proc`` or else ``ps``; ``None``
+    when neither answers."""
+    rows = []
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat = Path(entry.path, "stat").read_text(encoding="utf-8")
+            except OSError:
+                continue  # exited while we looked
+            name = stat[stat.index("(") + 1 : stat.rindex(")")]
+            ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
+            rows.append((int(entry.name), ppid, name))
+        return rows
+    except (OSError, ValueError):
+        pass
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv
+            ["ps", "-A", "-o", "pid=,ppid=,comm="],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=engine.STATE_TIMEOUT,
+        ).stdout
+        for line in out.splitlines():
+            pid, ppid, name = line.split(None, 2)
+            rows.append((int(pid), int(ppid), Path(name.strip()).name))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return rows
+
+
+def _has_push_child(pid: int) -> bool:
+    """Whether ``pid`` has a ``bd`` or ``dolt`` process below it, i.e. a push is running. An
+    unreadable process table answers ``True``: a lock whose push cannot be ruled out is never
+    reported as wedged."""
+    table = _process_table()
+    if table is None:
+        return True
+    children: dict[int, list[tuple[int, str]]] = {}
+    for child, parent, name in table:
+        children.setdefault(parent, []).append((child, name))
+    todo, seen = [pid], {pid}
+    while todo:
+        for child, name in children.get(todo.pop(), []):
+            if name in ("bd", "dolt"):
+                return True
+            if child not in seen:
+                seen.add(child)
+                todo.append(child)
+    return False
+
+
+@dataclasses.dataclass(frozen=True)
+class WedgedLock:
+    """A ``running`` lock held past the push timeout by a process running no ``bd``/``dolt``."""
+
+    store: str
+    pid: int
+    held_for: float
+    path: Path
+
+    def line(self) -> str:
+        return (
+            f"wedged push lock: pid {self.pid} has held the push lock of store {self.store} "
+            f"for {self.held_for:.0f}s with no bd/dolt child, so no push of that store can run "
+            f"({self.path}); bh does not kill it"
+        )
+
+
+def wedged_locks(
+    locks: Path | None = None,
+    *,
+    now: float | None = None,
+    timeout: float | None = None,
+    holds: Callable[[Path, int], bool] = _holds,
+    has_push_child: Callable[[int], bool] = _has_push_child,
+) -> list[WedgedLock]:
+    """Every ``running`` lock under ``locks`` (default :func:`lock_dir`) whose holder has held it
+    longer than :func:`push_timeout` and runs no ``bd``/``dolt``: a push that will never finish
+    and that every later push of the store queues behind. Report only: it reads the lock files'
+    holder records, the lock table and the process table, and never takes, breaks or kills
+    anything."""
+    directory = locks or lock_dir()
+    at = _wall() if now is None else now
+    limit = push_timeout() if timeout is None else timeout
+    try:
+        paths = sorted(directory.glob("*.running.lock"))
+    except OSError:
+        return []
+    found = []
+    for path in paths:
+        record = _holder_record(path)
+        if record is None:
+            continue
+        pid, since = record
+        if at - since <= limit or not holds(path, pid) or has_push_child(pid):
+            continue
+        store = path.name.removesuffix(".running.lock")
+        found.append(WedgedLock(store, pid, at - since, path))
+    return found
 
 
 FLUSH_SUFFIX = ".flush.json"

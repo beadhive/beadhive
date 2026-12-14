@@ -3795,6 +3795,29 @@ def _stale_process_warnings() -> list[str]:
     return process_versions.stale_warnings()
 
 
+def _wedged_push_lock_warnings(cfg) -> list[str]:
+    """One warning per store whose push lock is held past the push timeout by a process with no
+    bd/dolt child (bh-hm1jnw): every later push of that store queues behind it. Names the
+    holder's pid; reports only, never kills or breaks the lock."""
+    try:
+        from . import state_push
+
+        wedged = state_push.wedged_locks()
+    except Exception:  # a warning source must never take doctor down
+        return []
+    if not wedged:
+        return []
+    names: dict[str, str] = {}
+    for e in registry.hives(cfg):
+        try:
+            names[state_push.store_key(registry.hive_dir(e))] = (
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+            )
+        except Exception:
+            continue
+    return [f"{names[w.store]}: {w.line()}" if w.store in names else w.line() for w in wedged]
+
+
 def _adopted_unit_warnings() -> list[str]:
     """One warning when this host adopted the release pointer but its daemon unit no longer
     runs the launcher (an older bh's ``bh host daemon install`` overwrote it; bh-2x5kma), or
@@ -3921,6 +3944,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
         + _timed(timings, "stale_processes", _stale_process_warnings)
         + _timed(timings, "adopted_unit", _adopted_unit_warnings)
+        + _timed(timings, "wedged_push_locks", _wedged_push_lock_warnings, cfg)
     )
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
