@@ -1,0 +1,273 @@
+"""The trust seam's edge: build a hive's policy from config, and the boundary read filter.
+
+``modules.work.application.trust_policy.ConfiguredTrustPolicy`` is the seam; it reads nothing
+itself.  This module is where it meets the world (trust ADR sections 5, 6 and 8):
+
+* **Config, global layer only.**  :func:`trust_inputs` reads ``work.validation_trust`` from the
+  loaded config's GLOBAL ``work`` mapping (``config.load()``: the fleet layer, with host
+  overrides of the trust section already refused at load), never from a per-hive entry and
+  never from the process environment: ``BeadhiveConfig``'s ``BH_WORK__…`` settings layer is not
+  consulted, so ``BH_WORK__VALIDATION_TRUST`` cannot make a remote verdict count.  A per-hive
+  trust value, an invalid trust or routing section, or a trust name routed with another type is
+  a refusal that turns every remote entry off for that hive (fail closed).
+* **The hive's own settings** (:class:`HiveTrustSettings`: integration branch, effective
+  ``work.landing`` / ``work.validation``, the verdict TTL, the repository, its validation root
+  and the ``bh`` home) are read by the caller (``selective_validation.hive_trust_settings``),
+  so this module imports no legacy module.
+* **Trusted root.**  The pinned ``trusted_root.jsonl`` is installed by the operator, content
+  addressed, at ``<bh home>/validation/trusted-roots/<sha256>.jsonl``
+  (:func:`trusted_root_path`).  A missing file fails every verification; a file whose digest is
+  not the pin is the verifier's ``trusted-root-pin`` refusal.  Refreshing it is a config change
+  (a new pin), never automatic.
+* **The attested store** is the hive's ``<git-private>/validation``
+  (``application.attested_store``); :func:`trust_policy_for_hive` records through it.
+* **The boundary read filter** (:func:`reuse_filter`): at ``selective_validation``'s exact-tree
+  reuse seam, an attested record counts for key K only at the column ``landing_boundary``
+  computes from the caller's explicit ``target_ref``, only for a routed entry whose trust entry
+  accepts that column and key, and only after re-verification at use.  With no ``accept``-mode
+  trust entry listing that column the filter is ``None`` before any hive setting is read: the
+  gate reads nothing new, today's behaviour byte for byte.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..modules.config.application import validation_routing as routing_config
+from ..modules.config.contracts import validation_trust_problems
+from ..modules.work.application.attested_store import AttestedStore
+from ..modules.work.application.trust_policy import (
+    ConfiguredTrustPolicy,
+    TrustMaterial,
+    TrustReport,
+    VerifierFactory,
+    keyless_factory,
+)
+from ..modules.work.application.validation_routing import entry_for
+from ..modules.work.contracts.trust_seam import BackendEntry, Column
+from ..modules.work.domain.landing_boundary import landing_boundary
+
+__all__ = [
+    "TRUSTED_ROOTS_DIR",
+    "AttestedReuse",
+    "FileTrustMaterial",
+    "HiveTrustSettings",
+    "TrustInputs",
+    "may_accept_at",
+    "reuse_filter",
+    "trust_inputs",
+    "trust_policy_for_hive",
+    "trusted_root_path",
+]
+
+TRUSTED_ROOTS_DIR = Path("validation") / "trusted-roots"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def trusted_root_path(sha256: str, *, home: Path) -> Path | None:
+    """Where the trusted root pinned by ``sha256`` is installed, or ``None`` for a bad pin."""
+    if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
+        return None
+    return Path(home) / TRUSTED_ROOTS_DIR / f"{sha256}.jsonl"
+
+
+@dataclass(frozen=True)
+class FileTrustMaterial:
+    """The production ``TrustMaterial``: files on this host, trusted roots under ``home``."""
+
+    home: Path
+
+    def trusted_root(self, sha256: str) -> bytes | None:
+        path = trusted_root_path(sha256, home=self.home)
+        return self.read(path) if path is not None else None
+
+    def read(self, path: Path) -> bytes | None:
+        try:
+            return Path(path).read_bytes()
+        except (OSError, TypeError):
+            return None
+
+
+@dataclass(frozen=True)
+class HiveTrustSettings:
+    """What the edge needs of the hive beyond the trust and routing sections.
+
+    ``ttl`` is the verdict TTL (the shorter of the global and the hive's ``work.ledger_ttl``);
+    ``landing`` and ``validation`` the hive's effective ``work.landing`` / ``work.validation``
+    (condition 13); ``repo`` the hive's repository (the validator digest is recomputed there);
+    ``validation_root`` its ``<git-private>/validation`` (``None`` without one); ``home`` the
+    ``bh`` home the trusted roots are installed under.
+    """
+
+    integration_branch: str
+    landing: str
+    validation: str
+    ttl: dt.timedelta
+    repo: Path
+    validation_root: Path | None
+    home: Path
+
+
+def _work(document) -> Mapping:
+    work = document.get("work") if isinstance(document, Mapping) else None
+    return work if isinstance(work, Mapping) else {}
+
+
+@dataclass(frozen=True)
+class TrustInputs:
+    """The trust and routing inputs of one hive's policy (module docstring)."""
+
+    trust: dict
+    routed: dict[str, BackendEntry]
+    problems: tuple[str, ...]
+
+
+def trust_inputs(cfg, entry) -> TrustInputs:
+    """The global trust section, the hive's routed entries and every refusal, for ``entry``."""
+    from pydantic import ValidationError
+
+    global_work, hive_work = _work(cfg), _work(entry)
+    problems = list(routing_config.trust_layer_problems(hive_work or None))
+    try:
+        trust = routing_config.global_trust(global_work)
+    except ValueError:  # a pydantic ValidationError is a ValueError too
+        trust = {}
+        problems.append("work.validation_trust does not validate (see bh config validate)")
+    problems.extend(validation_trust_problems(trust))
+    try:
+        routing = routing_config.effective_routing(global_work, hive_work or None)
+    except ValidationError:
+        routing = None
+        problems.append("work.validation_routing does not validate (see bh config validate)")
+    routed: dict[str, BackendEntry] = {}
+    if routing is not None and routing.enabled:
+        problems.extend(routing_config.trust_type_problems(routing, trust))
+        routed = {backend.name: entry_for(backend) for backend in routing.enabled_backends()}
+    return TrustInputs(trust=trust, routed=routed, problems=tuple(problems))
+
+
+def trust_policy_for_hive(
+    cfg,
+    entry,
+    settings: HiveTrustSettings,
+    *,
+    clock: Callable[[], dt.datetime] | None = None,
+    material: TrustMaterial | None = None,
+    verifier_factory: VerifierFactory | None = None,
+    record: bool = True,
+) -> ConfiguredTrustPolicy:
+    """The trust seam for ``entry``'s hive; it records into the hive's attested store when
+    ``record`` and the hive has a validation root."""
+    inputs = trust_inputs(cfg, entry)
+    factory = verifier_factory or keyless_factory(
+        repo=settings.repo, integration_branch=settings.integration_branch
+    )
+    recorder = (
+        AttestedStore(settings.validation_root)
+        if record and settings.validation_root is not None
+        else None
+    )
+    return ConfiguredTrustPolicy(
+        inputs.trust,
+        routed=inputs.routed,
+        landing=settings.landing,
+        validation=settings.validation,
+        ttl=settings.ttl,
+        material=material or FileTrustMaterial(settings.home),
+        verifier_factory=factory,
+        problems=inputs.problems,
+        recorder=recorder,
+        **({"clock": clock} if clock is not None else {}),
+    )
+
+
+@dataclass(frozen=True)
+class AttestedReuse:
+    """The boundary read filter for one gate: ``boundary`` is the target's column."""
+
+    policy: ConfiguredTrustPolicy
+    store: AttestedStore
+    boundary: Column
+
+    def lookup(self, key: str, cmd_hash: str, tree: str) -> TrustReport | None:
+        """An accepted re-verification of a stored attested record of ``key`` at ``tree`` and
+        ``cmd_hash`` (the local catalog's), at this gate's column; ``None`` when none counts."""
+        for found in self.store.find(tree, cmd_hash, key):
+            entry = self.policy.routed.get(found.entry_name)
+            if entry is None or found.record["entry"].get("type") != entry.type:
+                continue
+            if not self.policy.counts(entry, key, self.boundary):
+                continue
+            report = self.policy.reverify(
+                entry,
+                key,
+                self.boundary,
+                tree,
+                cmd_hash,
+                binding=found.binding,
+                material=found.material,
+                digests=found.digests,
+            )
+            if report.accepted:
+                return report
+        return None
+
+
+def may_accept_at(cfg, boundary: str) -> bool:
+    """Cheap pre-check: does any global trust entry name ``mode: accept`` at ``boundary``?"""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping):
+        return False
+    return any(
+        isinstance(rule, Mapping)
+        and rule.get("mode") == "accept"
+        and isinstance(rule.get("accept_at"), list)
+        and boundary in rule["accept_at"]
+        for rule in section.values()
+    )
+
+
+def reuse_filter(
+    cfg,
+    entry,
+    *,
+    phase: str | None,
+    target_ref: str | None,
+    integration_branch: str,
+    settings: Callable[[], HiveTrustSettings],
+    clock: Callable[[], dt.datetime] | None = None,
+    material: TrustMaterial | None = None,
+    verifier_factory: VerifierFactory | None = None,
+) -> AttestedReuse | None:
+    """The boundary read filter for a gate under ``phase`` onto ``target_ref``, or ``None``.
+
+    ``None`` -- read nothing -- unless some global trust entry is in ``accept`` mode at the
+    column ``landing_boundary(phase, target_ref, integration_branch)`` gives; only then is
+    ``settings()`` read.  Also ``None`` when the hive has no validation root or its policy has a
+    trust problem."""
+    if not isinstance(phase, str) or not isinstance(cfg, Mapping):
+        return None
+    boundary = landing_boundary(phase, target_ref, integration_branch)
+    if not may_accept_at(cfg, boundary):
+        return None
+    hive = settings()
+    if hive.validation_root is None:
+        return None
+    policy = trust_policy_for_hive(
+        cfg,
+        entry,
+        hive,
+        clock=clock,
+        material=material,
+        verifier_factory=verifier_factory,
+        record=False,
+    )
+    if policy.problems:
+        return None
+    return AttestedReuse(
+        policy=policy, store=AttestedStore(hive.validation_root), boundary=boundary
+    )

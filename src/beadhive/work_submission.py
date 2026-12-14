@@ -103,6 +103,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
             phase="check",
             legacy_cmd=cmd,
             repo_path=str(target),
+            target_ref=f"wt/batch/{grp}" if grp else _branch,
             runner=CheckoutKeyRunner(
                 api.worktree,
                 entry,

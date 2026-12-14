@@ -781,6 +781,7 @@ def run(
     phase: str | None = None,
     main_gate: bool = False,
     legacy_cmd: str | None = None,
+    target_ref: str | None = None,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
@@ -794,6 +795,14 @@ def run(
     the phase's legacy command (``legacy_cmd``, else ``validate_cmd(phase)``) runs instead of
     any key and no key proof is recorded; otherwise only the phase profile's keys are
     evaluated and every other active key is reported ``not required by <phase>``.
+
+    ``target_ref`` (trust ADR section 6) is the ref the validated tree lands on or belongs to,
+    passed explicitly by the caller and never derived from ``main_gate``.  It keys the boundary
+    read filter at the exact-tree reuse seam: a stored remote attestation is consulted only for
+    a key with no local verdict, only at the column ``landing_boundary(phase, target_ref, ...)``
+    gives, and only when a trust entry accepts there
+    (``bootstrap.attested_validation.reuse_filter``).
+    With no accepting trust entry nothing new is read and the run is today's byte for byte.
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
@@ -813,7 +822,78 @@ def run(
             phase=phase,
             main_gate=main_gate,
             legacy_cmd=legacy_cmd,
+            target_ref=target_ref,
         )
+
+
+def hive_trust_settings(cfg, entry, *, create: bool = False):
+    """The hive settings the trust seam's edge reads (``HiveTrustSettings``): the integration
+    branch, the effective ``work.landing`` / ``work.validation``, the verdict TTL (the shorter
+    of the global and the hive's ``work.ledger_ttl``), the repository, its validation root
+    (created when ``create``) and the ``bh`` home."""
+    import datetime as dt
+
+    from . import registry
+    from .bootstrap.attested_validation import HiveTrustSettings
+    from .config_consumer_ports import work_settings
+
+    hive = registry.hive_dir(entry)
+    work = cfg.get("work") if isinstance(cfg, Mapping) else None
+    global_ttl = config.duration_seconds(
+        str(
+            (work if isinstance(work, Mapping) else {}).get("ledger_ttl", config.DEFAULT_LEDGER_TTL)
+        )
+    )
+    return HiveTrustSettings(
+        integration_branch=config.integration_branch(cfg, entry),
+        landing=config.work_landing(cfg, entry),
+        validation=config.validation_mode(cfg, entry),
+        ttl=dt.timedelta(seconds=min(config.ledger_ttl(cfg, entry), global_ttl)),
+        repo=hive,
+        validation_root=validation_records._validation_root(hive, create=create),
+        home=work_settings.home(),
+    )
+
+
+def _attested_reuse(entry, cfg, phase: str | None, target_ref: str | None):
+    """The boundary read filter for this gate, or ``None`` (fails closed to ``None``)."""
+    try:
+        from .bootstrap import attested_validation
+
+        return attested_validation.reuse_filter(
+            cfg,
+            entry,
+            phase=phase,
+            target_ref=target_ref,
+            integration_branch=config.integration_branch(cfg, entry),
+            settings=lambda: hive_trust_settings(cfg, entry),
+        )
+    except Exception as exc:  # an unreadable trust input never makes a remote verdict count
+        typer.echo(f"  · attested reuse unavailable: {type(exc).__name__}: {exc}"[:300], err=True)
+        return None
+
+
+def _reuse_attested(attested, key, verdict, outcomes: dict) -> bool:
+    """Count a re-verified remote attestation for ``key`` at this gate's column (no local
+    verdict exists).  Writes nothing to the local ledger (routing ADR D4 invariant)."""
+    if key.is_disabled():
+        return False
+    try:
+        hit = attested.lookup(key.name, verdict.command_hash, verdict.tree)
+    except Exception as exc:  # fail closed: the key runs locally
+        typer.echo(
+            f"  · {key.name}: attested lookup failed closed: {type(exc).__name__}"[:300], err=True
+        )
+        return False
+    if hit is None:
+        return False
+    run = hit.binding.run_id if hit.binding is not None else None
+    typer.echo(
+        f"  ✓ {key.name}: remote attestation reused ({hit.entry.name} run {run}, "
+        f"verified at {attested.boundary})"
+    )
+    outcomes[key.name] = 0
+    return True
 
 
 def _profile_keys(entry, cfg, keys: Sequence, phase: str | None, main_gate: bool):
@@ -853,6 +933,7 @@ def _run(
     phase: str | None,
     main_gate: bool,
     legacy_cmd: str | None,
+    target_ref: str | None = None,
 ) -> int:
     attest = config.attest_config(cfg, entry)
     keys = attest_keys(attest)
@@ -971,6 +1052,8 @@ def _run(
         started = time.perf_counter()
         return runner(key.cmd), time.perf_counter() - started
 
+    attested = _attested_reuse(entry, cfg, phase, target_ref)
+
     def reuse_exact_tree(key) -> bool:
         """Reuse only an already-qualifying verdict for this exact tree and command."""
         try:
@@ -984,6 +1067,8 @@ def _run(
             typer.echo(f"  ✓ {key.name}: exact-tree verdict reused")
             outcomes[key.name] = 0
             return True
+        if attested is not None and verdict.state == validation_ledger.KeyVerdictState.ABSENT:
+            return _reuse_attested(attested, key, verdict, outcomes)
         return False
 
     # (name, ran-for-want-of-a-source-verdict) for every key that must execute.
@@ -1116,6 +1201,7 @@ __all__ = [
     "fail_fast_enabled",
     "high_water_carry",
     "historical_costs",
+    "hive_trust_settings",
     "precheck_cmd",
     "run",
     "record_full_gate_keys",

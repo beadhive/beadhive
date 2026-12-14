@@ -2,8 +2,8 @@
 
 :class:`ConfiguredTrustPolicy` replaces :class:`~..contracts.trust_seam.AdvisoryOnly` behind
 ``work.validation_trust``.  It is built per hive from plain values (the edge,
-``beadhive.attested_validation``, reads the config; nothing here reads a file of config, the
-environment or a clock of its own):
+``beadhive.bootstrap.attested_validation``, reads the config; nothing here reads a config file,
+the environment or a clock of its own):
 
 * ``trust`` -- the GLOBAL layer's ``work.validation_trust`` entries, already validated;
 * ``routed`` -- this hive's enabled routing entries, as :class:`BackendEntry` values by name;
@@ -425,9 +425,7 @@ class ConfiguredTrustPolicy:
             )
         )
         mode = rule.mode if rule is not None else "off"
-        checks.append(
-            _ok("mode") if mode == "accept" else _no("mode", f"the trust mode is {mode}")
-        )
+        checks.append(_ok("mode") if mode == "accept" else _no("mode", f"the trust mode is {mode}"))
         accept_at = rule.accept_at if rule is not None else []
         checks.append(
             _ok("accept-at")
@@ -483,7 +481,10 @@ class ConfiguredTrustPolicy:
         if report is None:
             return Advisory(f"trust mode is off for {entry.name}")
         if self.recorder is not None:
-            self.recorder.record(report)
+            try:
+                self.recorder.record(report)
+            except OSError as exc:  # an acceptance that cannot be kept is not given
+                return Advisory(f"the trust record could not be written: {type(exc).__name__}")
         return report.decision
 
     def evaluate(
@@ -938,4 +939,3 @@ def _shard_verdicts_check(document: Mapping | None, key: str, result: RemoteResu
 def _ordered(checks: Iterable[TrustCheck]) -> tuple[TrustCheck, ...]:
     order = {name: index for index, (name, _condition) in enumerate(CHECKS)}
     return tuple(sorted(checks, key=lambda check: order[check.name]))
-

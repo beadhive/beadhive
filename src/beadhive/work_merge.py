@@ -343,6 +343,7 @@ def impl__validate_molecule_checkout(
             phase="molecule",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, mol_branch)),
+            target_ref=target_ref,
             runner=CheckoutKeyRunner(
                 api.worktree,
                 entry,
@@ -431,6 +432,7 @@ def _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch):
                 phase="postland",
                 legacy_cmd=command,
                 repo_path=str(api.worktree.clone_for_branch(entry, base)),
+                target_ref=base,
                 runner=CheckoutKeyRunner(
                     api.worktree,
                     entry,
@@ -1304,6 +1306,7 @@ def _union_key_validator(api, cfg, entry):
             phase="union",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
+            target_ref=base,
             runner=CheckoutKeyRunner(
                 api.worktree, entry, base, cfg=cfg, reuse=True, phase="union", target_ref=base
             ),
@@ -1429,6 +1432,7 @@ def _postland_bead_rc(
             main_gate=on_main,
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
+            target_ref=base,
             runner=CheckoutKeyRunner(
                 api.worktree,
                 entry,
