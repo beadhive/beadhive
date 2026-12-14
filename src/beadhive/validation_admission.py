@@ -56,8 +56,11 @@ def _admit_memory(cfg: dict) -> dict:
 def _admit_disk(cfg: dict) -> dict:
     """Refuse to start, exit 2, when a filesystem a run writes is below its free-space floor."""
     # Free the uv cache's per-tree workspace builds first when the cache filesystem is low
-    # (bh-kybeap), so a recoverable shortage is reclaimed rather than refused.
-    reclaim = validation_uv_reclaim.maybe_reclaim(cfg, statvfs=_statvfs)
+    # (bh-kybeap), so a recoverable shortage is reclaimed rather than refused.  Only on a quiet
+    # host: every slot here is taken for the clean, and a held one defers it (bh-55z75u.3).
+    reclaim = validation_uv_reclaim.maybe_reclaim(
+        cfg, statvfs=_statvfs, slot_root=slot_root(), echo=lambda line: typer.echo(line, err=True)
+    )
     try:
         record = validation_disk.admit(cfg, statvfs=_statvfs)
         if reclaim is not None:

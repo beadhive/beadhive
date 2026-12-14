@@ -42,9 +42,16 @@ PORT = f"{SRC}/port_work_brief.rs"
 
 
 #: A git that reads no host or user configuration (no signing, no hooks) and is told who commits.
+#: ``maintenance.auto=false``: every ``git commit`` otherwise spawns a detached ``git maintenance
+#: run --auto`` that holds ``.git/objects/maintenance.lock`` for a few hundred ms, and a test that
+#: then ``shutil.rmtree``s ``.git`` races it (FileNotFoundError on ``maintenance.lock`` or
+#: "Directory not empty"; bh-55z75u.3).
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "maintenance.auto",
+    "GIT_CONFIG_VALUE_0": "false",
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t",

@@ -5990,6 +5990,14 @@
           "title": "Extra Packages",
           "type": "array"
         },
+        "quiesce_locks": {
+          "description": "Lane lock files that must all be free, like the host validation slots, before a reclaim; each is held exclusively for the clean and a held one defers it. BH_VALIDATION_UV_RECLAIM_LOCKS adds more per invocation (os.pathsep-separated).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Quiesce Locks",
+          "type": "array"
+        },
         "timeout_seconds": {
           "default": 600,
           "description": "Longest to wait on uv's cache lock (uv waits politely; never --force).",

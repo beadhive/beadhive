@@ -1,11 +1,15 @@
 """uv cache workspace-build reclaim (bh-kybeap).
 
-Everything runs against a scratch ``UV_CACHE_DIR`` under ``tmp_path`` or a fake runner; the real
-uv cache is never read or cleaned.
+Everything runs against a scratch ``UV_CACHE_DIR`` under ``tmp_path`` or a fake runner, a scratch
+slot root and an injected uv-process scan; the real uv cache, the host's validation slots and its
+process table are never touched (the root conftest also sets ``BH_VALIDATION_UV_RECLAIM=0``).
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import os
 import shutil
 import subprocess
 import sys
@@ -41,7 +45,7 @@ BACKEND = (
 )
 
 
-@pytest.mark.reads_repo(paths=["pyproject.toml", "packages/*/pyproject.toml"])
+@pytest.mark.reads_repo(paths=["pyproject.toml", "packages"])
 def test_names_derive_from_pyproject_members():
     names = reclaim.workspace_packages(REPO)
     members = [
@@ -108,31 +112,153 @@ def _ws(tmp_path):
     return {"uv_cache": cache}
 
 
-def test_trigger_only_below_threshold(tmp_path, monkeypatch):
-    monkeypatch.delenv("BH_VALIDATION_UV_RECLAIM", raising=False)
-    paths, calls = _ws(tmp_path), []
+@pytest.fixture
+def armed(tmp_path, monkeypatch):
+    """A reclaim that WOULD run: low disk, scratch cache, scratch slot root, quiet host, not CI."""
+    for name in ("BH_VALIDATION_UV_RECLAIM", reclaim.LOCKS_ENV, "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    return {
+        "paths": _ws(tmp_path),
+        "root": tmp_path,
+        "slot_root": slots,
+        "uv_processes": lambda: [],
+    }
+
+
+def _never(argv, timeout):
+    raise AssertionError(f"uv cache clean must not run: {argv}")
+
+
+@contextlib.contextmanager
+def _held(path: Path):
+    """Hold ``path`` exclusively from a separate open file description, as another run would."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def test_trigger_only_below_threshold(armed):
+    calls = []
 
     def runner(argv, timeout):
         calls.append(argv)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    kw = {"paths": paths, "root": tmp_path, "runner": runner}
-    assert reclaim.maybe_reclaim({}, statvfs=_fake(100 * GIB), **kw) is None
+    assert reclaim.maybe_reclaim({}, statvfs=_fake(100 * GIB), runner=runner, **armed) is None
     assert calls == []
-    rec = reclaim.maybe_reclaim({}, statvfs=_fake(5 * GIB), **kw)
+    rec = reclaim.maybe_reclaim({}, statvfs=_fake(5 * GIB), runner=runner, **armed)
     assert rec["status"] == "ok" and rec["packages"] == ["root"] and len(calls) == 1
 
 
-def test_disabled_by_config_and_env(tmp_path, monkeypatch):
-    kw = {"paths": _ws(tmp_path), "root": tmp_path, "statvfs": _fake(GIB)}
+def test_disabled_by_config_and_env(armed, monkeypatch):
+    cfg = {"work": {"validation_uv_reclaim": {"enabled": False}}}
+    assert reclaim.maybe_reclaim(cfg, runner=_never, statvfs=_fake(GIB), **armed) is None
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
+    assert reclaim.maybe_reclaim({}, runner=_never, statvfs=_fake(GIB), **armed) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("CI", "true"), ("CI", "1"), ("GITHUB_ACTIONS", "true")]
+)
+def test_never_on_ci(armed, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    assert not reclaim.settings({}).enabled
+    assert reclaim.maybe_reclaim({}, runner=_never, statvfs=_fake(GIB), **armed) is None
+
+
+def test_explicit_false_ci_is_not_ci():
+    assert not reclaim.on_ci({"CI": "false", "GITHUB_ACTIONS": ""})
+    assert reclaim.on_ci({"CI": "true"}) and reclaim.on_ci({"GITHUB_ACTIONS": "true"})
+
+
+def test_the_suite_never_reclaims_for_real(monkeypatch):
+    """The root conftest's baseline: every test, and every child it starts, has it off."""
+    assert os.environ.get("BH_VALIDATION_UV_RECLAIM") == "0"
+    assert not reclaim.settings({}).enabled
+
+
+def test_refuses_while_a_host_validation_slot_is_held(armed):
+    lines: list[str] = []
+    slot = armed["slot_root"] / "slot-1"
+    with _held(slot):
+        rec = reclaim.maybe_reclaim(
+            {}, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed
+        )
+    assert rec["status"] == "deferred" and str(slot) in rec["note"], rec
+    assert len(lines) == 1 and "uv cache reclaim skipped" in lines[0] and str(slot) in lines[0]
+
+
+@pytest.mark.parametrize("via", ["config", "env"])
+def test_refuses_while_a_lane_lock_is_held(armed, monkeypatch, tmp_path, via):
+    lane = tmp_path / "lanes" / "validation.light.lock.2"
+    other = tmp_path / "lanes" / "validation.lock"
+    cfg: dict = {}
+    if via == "config":
+        cfg = {"work": {"validation_uv_reclaim": {"quiesce_locks": [str(other), str(lane)]}}}
+    else:
+        monkeypatch.setenv(reclaim.LOCKS_ENV, os.pathsep.join([str(other), str(lane)]))
+    lines: list[str] = []
+    with _held(lane):
+        rec = reclaim.maybe_reclaim(
+            cfg, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed
+        )
+    assert rec["status"] == "deferred" and str(lane) in rec["note"], rec
+    assert lines and str(lane) in lines[0]
+    # The free lock taken before the busy one was released again: nothing is left held.
+    with other.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_refuses_while_another_uv_process_runs(armed):
+    lines: list[str] = []
+    armed["uv_processes"] = lambda: [4242]
+    rec = reclaim.maybe_reclaim({}, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed)
+    assert rec["status"] == "deferred" and "4242" in rec["note"], rec
+    assert lines and "4242" in lines[0]
+
+
+def test_every_lock_is_held_exclusively_during_the_clean_and_released_after(armed, tmp_path):
+    slots = [armed["slot_root"] / f"slot-{i}" for i in range(2)]
+    for slot in slots:
+        slot.touch()
+    lane = tmp_path / "validation.light.lock"
+    cfg = {"work": {"validation_uv_reclaim": {"quiesce_locks": [str(lane)]}}}
+    seen: list[bool] = []
 
     def runner(argv, timeout):
-        raise AssertionError("disabled")
+        for path in (*slots, lane):  # a run starting now could take none of them
+            with path.open("a+") as handle:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    seen.append(True)
+                else:
+                    seen.append(False)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    cfg = {"work": {"validation_uv_reclaim": {"enabled": False}}}
-    assert reclaim.maybe_reclaim(cfg, runner=runner, **kw) is None
-    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
-    assert reclaim.maybe_reclaim({}, runner=runner, **kw) is None
+    rec = reclaim.maybe_reclaim(cfg, statvfs=_fake(GIB), runner=runner, **armed)
+    assert rec["status"] == "ok" and seen == [True, True, True], (rec, seen)
+    for path in (*slots, lane):
+        with path.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_a_lock_in_a_missing_directory_cannot_be_held(tmp_path):
+    with reclaim.quiesced([tmp_path / "absent" / "validation.lock"]) as busy:
+        assert busy is None
+    assert not (tmp_path / "absent").exists()
+
+
+@pytest.mark.reads_host(kinds=["proc", "other"])  # /proc itself is "other"
+def test_the_process_scan_never_counts_this_process_or_its_ancestors():
+    mine = reclaim._ancestors()
+    assert os.getpid() in mine
+    if Path("/proc").is_dir():
+        assert os.getppid() in mine
+    assert not set(reclaim.other_uv_processes()) & mine
 
 
 def test_unknown_setting_rejected():

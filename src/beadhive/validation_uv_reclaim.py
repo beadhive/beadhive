@@ -15,23 +15,44 @@ uv offers no per-package no-cache for path builds, and ``--no-cache`` would also
 third-party wheel.  The reclaim runs from admission when the cache filesystem is running low
 (``trigger_free``), so a healthy host pays nothing.
 
+Safety (bh-55z75u.3): ``uv cache clean`` must not race another uv user of the cache (an xdist
+suite, a ``uv run``, a sync).  The reclaim therefore runs ONLY while the host is quiet, and holds
+it quiet for the clean:
+
+* every host validation slot lock (``<slot root>/slot-*``) and every configured lane lock
+  (``quiesce_locks`` plus ``BH_VALIDATION_UV_RECLAIM_LOCKS``, ``os.pathsep``-separated) is taken
+  exclusively and non-blocking, and held until the clean ends.  A run that starts meanwhile
+  queues on its slot; one held lock skips the reclaim with a log line.  A lock held by this run's
+  own launcher (a lane wrapper) skips it too: the holder cannot be told apart from a peer;
+* on Linux, no other ``uv``/``uvx`` process of this user may be running (this process's own
+  ancestors excepted);
+* it never runs on CI (``CI`` or ``GITHUB_ACTIONS`` set): a runner is single-use.
+
 Configuration is ``work.validation_uv_reclaim``; ``BH_VALIDATION_UV_RECLAIM=0`` disables it for
-one invocation.  The runner, ``statvfs`` and the repo root are injectable.
+one invocation.  The runner, ``statvfs``, the repo root, the slot root and the process scan are
+injectable.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import glob
 import os
 import subprocess
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import validation_disk, validation_memory
 
 Runner = Callable[[Sequence[str], float], "subprocess.CompletedProcess[str]"]
+
+#: Extra lock files that must be free for a reclaim, one invocation (``os.pathsep``-separated).
+LOCKS_ENV = "BH_VALIDATION_UV_RECLAIM_LOCKS"
+#: Process names that use the uv cache.
+UV_PROCESS_NAMES = frozenset({"uv", "uvx"})
 
 
 @dataclass(frozen=True)
@@ -40,6 +61,7 @@ class ReclaimSettings:
     trigger_free: str = "30G"
     timeout_seconds: int = 600
     extra_packages: tuple[str, ...] = field(default_factory=tuple)
+    quiesce_locks: tuple[str, ...] = field(default_factory=tuple)
 
 
 def settings(cfg: dict) -> ReclaimSettings:
@@ -49,7 +71,8 @@ def settings(cfg: dict) -> ReclaimSettings:
     raw = raw or {}
     if not isinstance(raw, dict):
         raise ValueError("work.validation_uv_reclaim must be a mapping")
-    unknown = set(raw) - {"enabled", "trigger_free", "timeout_seconds", "extra_packages"}
+    known = {"enabled", "trigger_free", "timeout_seconds", "extra_packages", "quiesce_locks"}
+    unknown = set(raw) - known
     if unknown:
         raise ValueError(
             "unknown work.validation_uv_reclaim setting(s): " + ", ".join(sorted(unknown))
@@ -59,11 +82,101 @@ def settings(cfg: dict) -> ReclaimSettings:
         trigger_free=str(raw.get("trigger_free", ReclaimSettings.trigger_free)),
         timeout_seconds=int(raw.get("timeout_seconds", ReclaimSettings.timeout_seconds)),
         extra_packages=tuple(str(p) for p in raw.get("extra_packages") or ()),
+        quiesce_locks=(
+            *(str(p) for p in raw.get("quiesce_locks") or ()),
+            *(p for p in os.environ.get(LOCKS_ENV, "").split(os.pathsep) if p.strip()),
+        ),
     )
     if os.environ.get("BH_VALIDATION_UV_RECLAIM", "").strip().lower() in {"0", "off", "false"}:
         resolved = replace(resolved, enabled=False)
+    if on_ci():
+        resolved = replace(resolved, enabled=False)
     validation_memory.parse_size(resolved.trigger_free, 1)  # fail fast on a malformed value
     return resolved
+
+
+def on_ci(env: Mapping[str, str] | None = None) -> bool:
+    """A CI runner: ``CI`` or ``GITHUB_ACTIONS`` set to anything but an explicit false."""
+    env = os.environ if env is None else env
+    return any(
+        env.get(name, "").strip().lower() not in {"", "0", "false", "no", "off"}
+        for name in ("CI", "GITHUB_ACTIONS")
+    )
+
+
+def _ancestors() -> set[int]:
+    """This process and its ancestors (Linux ``/proc``; just this pid elsewhere)."""
+    pids, pid = set(), os.getpid()
+    while pid > 0 and pid not in pids:
+        pids.add(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return pids
+
+
+def other_uv_processes() -> list[int]:
+    """Pids of this user's ``uv``/``uvx`` processes other than this process's ancestors.
+
+    Linux only (``/proc``); elsewhere it finds none and the locks are the only guard.
+    """
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    mine, uid, found = _ancestors(), os.getuid(), []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) in mine:
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if comm in UV_PROCESS_NAMES:
+            found.append(int(entry.name))
+    return sorted(found)
+
+
+def lock_files(slot_root: Path, extra: Sequence[str] = ()) -> list[Path]:
+    """Every lock that must be free: the host slots that exist, then the configured lane locks."""
+    slots = sorted(slot_root.glob("slot-*")) if slot_root.is_dir() else []
+    return [*slots, *(Path(p).expanduser() for p in extra)]
+
+
+@contextlib.contextmanager
+def quiesced(locks: Sequence[Path]) -> Iterator[Path | None]:
+    """Hold every lock exclusively for the block; yields the first busy lock, else ``None``.
+
+    Non-blocking: a busy lock releases whatever was taken and yields it at once.  A lock file
+    whose directory does not exist cannot be held by anyone and is skipped.
+    """
+    held: list[int] = []
+    busy: Path | None = None
+    try:
+        for path in locks:
+            if not path.parent.is_dir():
+                continue
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                busy = path
+                break
+            held.append(fd)
+        if busy is not None:
+            for fd in held:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            held = []
+        yield busy
+    finally:
+        for fd in held:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
 
 def find_workspace_root(start: Path) -> Path | None:
@@ -139,14 +252,20 @@ def clean(
 def maybe_reclaim(
     cfg: dict,
     *,
+    slot_root: Path,
     statvfs: Callable[[str], os.statvfs_result] = os.statvfs,
     paths: Mapping[str, Path] | None = None,
     root: Path | None = None,
     runner: Runner = _run,
+    uv_processes: Callable[[], Sequence[int]] = other_uv_processes,
+    echo: Callable[[str], None] | None = None,
 ) -> dict | None:
     """Reclaim when the uv cache filesystem has less than ``trigger_free``; never raises.
 
-    Returns the reclaim record, or ``None`` when disabled or not needed.
+    ``slot_root`` is the host validation slot directory (``validation_admission.slot_root()``).
+    Only on a quiet host (see the module docstring): a held slot or lane lock, or another uv
+    process, skips the reclaim with a ``deferred`` record and one ``echo`` line.  Returns the
+    reclaim record, or ``None`` when disabled (CI included) or not needed.
     """
     try:
         policy = settings(cfg)
@@ -164,12 +283,23 @@ def maybe_reclaim(
         if ws_root is None and not policy.extra_packages:
             return {"status": "skipped", "note": "not inside a uv workspace"}
         packages = workspace_packages(ws_root, policy.extra_packages) if ws_root else []
-        record = clean(
-            cache_dir,
-            packages or policy.extra_packages,
-            timeout=policy.timeout_seconds,
-            runner=runner,
-        )
+        with quiesced(lock_files(slot_root, policy.quiesce_locks)) as busy:
+            note = None
+            if busy is not None:
+                note = f"{busy} is held (another validation run or lane may be using uv)"
+            elif others := list(uv_processes()):
+                shown = ", ".join(str(p) for p in others[:5])
+                note = f"other uv processes are running (pid {shown})"
+            if note is not None:
+                if echo is not None:
+                    echo(f"  → uv cache reclaim skipped: {note}; it runs on a quiet host")
+                return {"status": "deferred", "note": note, "free_before_bytes": free}
+            record = clean(
+                cache_dir,
+                packages or policy.extra_packages,
+                timeout=policy.timeout_seconds,
+                runner=runner,
+            )
         record["free_before_bytes"] = free
         return record
     except Exception as exc:  # reclaim is best-effort; admission must still decide on the floor

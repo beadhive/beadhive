@@ -267,6 +267,8 @@ worktrees:
 #                                  # BH_VALIDATION_UV_RECLAIM=0 disables it per invocation.
 #     timeout_seconds: 600         # wait on uv's cache lock this long (never --force)
 #     extra_packages: []           # cleaned in addition to the derived workspace members
+#     quiesce_locks: []            # lane lock files that must be free (held for the clean), besides
+#                                  # the host slots; BH_VALIDATION_UV_RECLAIM_LOCKS adds more.
 #   validation_broker:             # host-owned, opt-in validation broker engine (bh-qrixp).
 #     engine: slots                # slots (today's admission) | local; BH_VALIDATION_BROKER_ENGINE
 #                                  # overrides it. A failing local engine falls back to slots.
