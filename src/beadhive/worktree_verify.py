@@ -623,6 +623,7 @@ def impl__reuse_verdict_hit(
     branch=None,
     worktree=None,
     record_decision=True,
+    target_ref=None,
 ) -> bool:
     """True (after echoing the reused-verdict notice and counting telemetry) iff a fresh GREEN
     ledger verdict exists for (entry, TREE of `sha`, cmd) — `clean_checkout`'s `reuse=True`
@@ -801,6 +802,7 @@ def _impl_clean_checkout_unadmitted(
     phase="validation",
     permit=None,
     shared: SharedCheckout | None = None,
+    target_ref=None,
 ) -> int:
     """Validate `branch` from a throwaway detached worktree, so the result never depends on
     dirty local state. Each invocation gets its OWN verify-<leaf>-<rand6> dir (bh-nikb): two
@@ -851,8 +853,9 @@ def _impl_clean_checkout_unadmitted(
             typer.echo(f"✗ {exc}", err=True)
             return 2
     sha = _branch_sha(entry, branch)
+    on_target = {"target_ref": target_ref} if target_ref else {}
     if reuse and _reuse_verdict_hit(
-        entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch
+        entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch, **on_target
     ):
         return 0
     tmp, rc = (shared.path, 0) if shared else _prepare_verify_worktree(main, entry, branch, cmd)
@@ -1172,6 +1175,7 @@ def impl_clean_checkout(
     observed_active_run_id=None,
     permit=None,
     shared: SharedCheckout | None = None,
+    target_ref=None,
 ) -> int:
     """Canonical clean-checkout gate, bounded by host-wide validation admission.
 
@@ -1182,6 +1186,10 @@ def impl_clean_checkout(
     ``shared`` (bh-qhrl6) runs the command in a side-by-side gate's shared checkout. Its broker
     grant is the admission, so no host slot is taken; identity locking, reuse and coalescing are
     unchanged.
+
+    ``target_ref`` (trust ADR section 6) is the ref the validated tree lands on or belongs to,
+    passed explicitly by the caller and carried to the exact-tree reuse lookup; it is never
+    derived from a main flag.
     """
     if cfg is None:
         try:
@@ -1203,6 +1211,7 @@ def impl_clean_checkout(
             observed_active_run_id=observed_active_run_id,
             permit=permit,
             **({"shared": shared} if shared else {}),
+            **({"target_ref": target_ref} if target_ref else {}),
         )
 
 
@@ -1225,8 +1234,10 @@ def _impl_clean_checkout_scoped(
     observed_active_run_id,
     permit,
     shared: SharedCheckout | None = None,
+    target_ref=None,
 ) -> int:
     on_shared = {"shared": shared} if shared else {}
+    on_target = {"target_ref": target_ref} if target_ref else {}
     sha = _branch_sha(entry, branch)
     tree = validation_ledger.tree_of(entry, sha)
     bypass_requested = validation_bypass.enabled(cfg, entry) and (
@@ -1271,6 +1282,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 permit=permit,
                 **on_shared,
+                **on_target,
             )
     if not reuse:
         with _host_slot(cfg, entry, phase, shared) as permit:
@@ -1284,6 +1296,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 permit=permit,
                 **on_shared,
+                **on_target,
             )
 
     main = registry.hive_dir(entry)
@@ -1335,6 +1348,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 branch=branch,
                 record_decision=False,
+                **on_target,
             )
         ):
             joined_terminal = False
@@ -1367,7 +1381,9 @@ def _impl_clean_checkout_scoped(
             )
             _echo_coalesced_outcome(cohort, rc)
             return rc
-        if _reuse_verdict_hit(entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch):
+        if _reuse_verdict_hit(
+            entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch, **on_target
+        ):
             return 0
         with _host_slot(cfg, entry, phase, shared) as permit:
             return _impl_clean_checkout_unadmitted(
@@ -1380,6 +1396,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 permit=permit,
                 **on_shared,
+                **on_target,
             )
 
 

@@ -19,8 +19,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from pydantic import ValidationError
 
 from .config import _problem
-from .modules.config.application import plugin_settings
-from .modules.config.contracts import SCHEMA_VERSION, BeadhiveConfig
+from .modules.config.application import plugin_settings, validation_routing
+from .modules.config.application.validation_routing import RoutingFindings
+from .modules.config.contracts import SCHEMA_VERSION, BeadhiveConfig, routing_name_is_safe
 from .modules.config.domain.runtime_names import validate_runtime_name
 
 # Structurally-renamed config keys pydantic now rejects (extra="forbid" → extra_forbidden):
@@ -77,21 +78,47 @@ def renamed_keys_present(cfg) -> list[tuple[str, str]]:
     return present
 
 
-def _string_leaves(node, prefix: str = "") -> Iterator[tuple[str, str]]:
-    """Yield ``(dotted_key, value)`` for every string leaf in a nested config mapping/list."""
+#: The config path whose child keys are trust entry names (global ``work`` and each
+#: ``managed_repos[i].work``). A name there may be credential-shaped, so no message prints it.
+_TRUST_PARENT = ("work", "validation_trust")
+
+
+def _is_trust_name(parents: Sequence[object]) -> bool:
+    """Whether the key below ``parents`` is a `work.validation_trust` entry name."""
+    return tuple(parents[-2:]) == _TRUST_PARENT
+
+
+def _shown(part: object, parents: Sequence[object]) -> str:
+    """``part`` as a message may print it: a trust entry name that fails
+    ``routing_name_is_safe`` becomes ``<name>`` (trust ADR D3: no message echoes a value that
+    could be a secret, and a schema error location is a message too)."""
+    if _is_trust_name(parents) and not routing_name_is_safe(part):
+        return "<name>"
+    return str(part)
+
+
+def _string_leaves(
+    node, prefix: str = "", parents: tuple[object, ...] = ()
+) -> Iterator[tuple[str, str]]:
+    """Yield ``(dotted_key, value)`` for every string leaf in a nested config mapping/list.
+
+    A credential-shaped trust entry name prints as ``<name>`` in ``dotted_key``."""
     if isinstance(node, Mapping):
         for key, value in node.items():
-            dotted = f"{prefix}.{key}" if prefix else str(key)
-            yield from _string_leaves(value, dotted)
+            shown = _shown(key, parents)
+            dotted = f"{prefix}.{shown}" if prefix else shown
+            yield from _string_leaves(value, dotted, (*parents, key))
     elif isinstance(node, Sequence) and not isinstance(node, (str, bytes)):
         for i, value in enumerate(node):
-            yield from _string_leaves(value, f"{prefix}[{i}]")
+            yield from _string_leaves(value, f"{prefix}[{i}]", (*parents, i))
     elif isinstance(node, str):
         yield prefix, node
 
 
 def _dotted(loc) -> str:
-    return ".".join(str(part) for part in loc)
+    """A pydantic error location as a dotted key, a credential-shaped trust entry name (under
+    `work.validation_trust` or `managed_repos[i].work.validation_trust`) shown as ``<name>``."""
+    return ".".join(_shown(part, loc[:i]) for i, part in enumerate(loc))
 
 
 def _attest_disable_problems(validated: BeadhiveConfig) -> list[dict]:
@@ -183,6 +210,69 @@ def plugin_settings_problems(cfg) -> list[dict]:
     Separate from :func:`validate_config` on purpose: the frame heartbeat reports that verdict,
     and a plugin's own check must not decide a frame's eligibility."""
     return [_problem("error", row.render()) for row in plugin_settings.check_config(cfg)]
+
+
+def _work_of(document) -> Mapping:
+    work = document.get("work") if isinstance(document, Mapping) else None
+    return work if isinstance(work, Mapping) else {}
+
+
+def _routing_scopes(cfg, host=None) -> list[tuple[str, RoutingFindings]]:
+    """Routing/trust findings for the global scope, then each hive's effective config, each
+    hive keeping only what the global scope does not already report. ``host`` is this host's
+    own document (host.yaml): its ``work.validation_routing.enabled: false`` turns routing off
+    in every scope, whatever a hive sets (routing ADR D1)."""
+    from .config_work_settings import attest_config
+
+    raw = dict(cfg) if isinstance(cfg, Mapping) else {}
+    global_work = _work_of(raw)
+    host_work = _work_of(host)
+    scopes = [("work", validation_routing.check_scope(global_work, None, host_work=host_work))]
+    seen_problems, seen_notes = set(scopes[0][1].problems), set(scopes[0][1].notes)
+    for i, entry in enumerate(raw.get("managed_repos") or []):
+        if not isinstance(entry, Mapping):
+            continue
+        hive_work = _work_of(entry)
+        catalog = [key.name for key in attest_config(raw, entry).keys] or None
+        found = validation_routing.check_scope(
+            global_work, hive_work, host_work=host_work, catalog=catalog
+        )
+        label = entry.get("prefix") or entry.get("repo") or str(i)
+        scopes.append(
+            (
+                f"managed_repos[{i}] ({label})",
+                RoutingFindings(
+                    problems=tuple(p for p in found.problems if p not in seen_problems),
+                    notes=tuple(n for n in found.notes if n not in seen_notes),
+                ),
+            )
+        )
+    return scopes
+
+
+def validation_routing_problems(cfg, host=None) -> list[dict]:
+    """Errors from `work.validation_routing` / `work.validation_trust` on the effective config
+    of the global scope and of every hive (routing ADR D3, trust ADR section 8). ``host`` is
+    this host's own document (``config.load_host()``), read for its one-way routing off switch;
+    None reads no host layer.
+
+    Separate from :func:`validate_config` on purpose: these are refused at use (the router and
+    the trust seam re-check them), and a routing misconfiguration must not decide a frame's
+    heartbeat eligibility."""
+    return [
+        _problem("error", f"`{scope}`: {problem}")
+        for scope, found in _routing_scopes(cfg, host)
+        for problem in found.problems
+    ]
+
+
+def validation_routing_notes(cfg, host=None) -> list[str]:
+    """The doctor-note hook: trust entries inert in some scope (an unrouted trust name, or an
+    ``accept``-mode remote entry in a ``pr`` or ``loose`` hive, OD1 = A). Never a refusal.
+    ``host`` as for :func:`validation_routing_problems`."""
+    return [
+        f"`{scope}`: {note}" for scope, found in _routing_scopes(cfg, host) for note in found.notes
+    ]
 
 
 def validate_config(cfg) -> list[dict]:

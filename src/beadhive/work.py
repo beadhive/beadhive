@@ -1557,7 +1557,9 @@ def _open_molecule_pr(
     )
 
 
-def _validate_molecule_checkout(entry, mol_branch, cfg, mode, override=None) -> None:
+def _validate_molecule_checkout(
+    entry, mol_branch, cfg, mode, override=None, target_ref=None
+) -> None:
     """Validate the ASSEMBLED molecule from a clean checkout before landing — the land must not
     depend on dirty local state, and a red molecule never reaches the integration line. `loose`
     trusts the per-bead submits and skips even this. Raises on a red result.
@@ -1570,7 +1572,7 @@ def _validate_molecule_checkout(entry, mol_branch, cfg, mode, override=None) -> 
     one source of truth for "same bytes", and it is the lookup. The last bead to land onto
     mol/<epic> already validated this exact tree; re-running it here proves nothing new."""
     return work_merge.impl__validate_molecule_checkout(
-        sys.modules[__name__], entry, mol_branch, cfg, mode, override
+        sys.modules[__name__], entry, mol_branch, cfg, mode, override, target_ref
     )
 
 

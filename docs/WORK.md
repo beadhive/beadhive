@@ -13,7 +13,9 @@ already exist — `bd` (Beads), [`bh worktree`](WORKTREES.md), and per-agent ide
 
 Validation can be split into graph-derived keys instead of rerunning the whole gate at every
 boundary. See [Graph-derived attest keys](ATTEST-KEYS.md) for the key catalog, safety rules,
-backend contract, rollback, and the docs-only timing example.
+backend contract, rollback, and the docs-only timing example. Opt-in remote placement and trust
+(`work.validation_routing`, `work.validation_trust`) are in
+[Validation routing](VALIDATION-ROUTING.md).
 
 ## Lifecycle
 
@@ -310,6 +312,17 @@ work:
     admission_floor: "10%"        # wait until MemAvailable >= this; 0/none disables
     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits indefinitely
     admission_poll_seconds: 5
+  validation_disk:                # refuse to start when a filesystem a run writes is short of space
+    enabled: true
+    floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR
+    floors: {}                    # per-target override: worktree|uv_cache|bh_home|tmpdir
+    paths: {}                     # per-target path to measure instead of the default
+  validation_uv_reclaim:          # reclaim uv-cache workspace builds when its disk runs low
+    enabled: true
+    trigger_free: "30G"           # run at admission below this free space on the uv cache disk
+    timeout_seconds: 600          # uv cache lock wait
+    extra_packages: []
+    quiesce_locks: []             # lane lock files that must be free for the clean
   validation_broker:              # opt-in validation broker engine (bh-qrixp); slots = today
     engine: slots                 # slots | local; BH_VALIDATION_BROKER_ENGINE overrides it
     budget:                       # local only: the most it grants at once
@@ -404,6 +417,30 @@ the retryable exit 75. Every run manifest records `memory`: the applied bounds a
 `BH_VALIDATION_MEMORY_FLOOR=0` skips only the floor. Without a user systemd manager or a delegated
 cgroup v2 memory controller, the bounds are skipped and the manifest's `memory.note` says why; the
 floor still applies wherever `/proc/meminfo` exists.
+
+`work.validation_disk` is host-owned (bh-0mif2a). A full disk turns a green gate into a mid-run
+ENOSPC, so admission (`host_slot`) checks free space on every filesystem a run writes: the
+worktree root, the uv cache (`UV_CACHE_DIR`, else uv's platform cache; workspace-package wheels
+are built there), `BH_HOME`, and `TMPDIR`. Each must have at least `floor` free (default `10G`;
+bytes, K/M/G/T or a percentage of the filesystem). `floors` overrides the floor per target and
+`paths` relocates the measured path (keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`). Below a
+floor the run is refused before it starts or queues, exit 2, naming the target, path and free
+space and pointing at the uv workspace builds as the usual reclaimable item; nothing is deleted.
+`BH_VALIDATION_DISK_FLOOR` overrides the floor for one invocation (`0` skips the check), and
+`enabled: false` turns it off. The record is on the permit as `disk`.
+
+`work.validation_uv_reclaim` is host-owned (bh-kybeap). Every worktree builds its own
+workspace-package wheels into the uv cache, and `uv cache prune` misses them. Before the disk
+floor is applied, admission checks the uv cache filesystem; below `trigger_free` (default `30G`)
+it runs `uv cache clean <names>` for the workspace packages only (names derived from the
+`[tool.uv.workspace]` members and the root project, never a list), keeping third-party wheels and
+build backends; live `.venv` directories keep their hard-linked copies. uv's own cache lock is
+awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's `disk` record as
+`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it. Chosen over building with caching disabled,
+which would also refetch every third-party wheel. The clean runs only on a quiet host
+(bh-55z75u.3): it takes every host validation slot and every `quiesce_locks` file exclusively for
+the clean, and on Linux needs no other `uv`/`uvx` process of the user running; otherwise it is
+deferred with one log line. It never runs on CI (`CI` or `GITHUB_ACTIONS` set).
 
 `work.validation_broker` is opt-in (bh-qrixp, the [validation broker
 ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,

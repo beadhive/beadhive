@@ -1,0 +1,308 @@
+"""uv cache workspace-build reclaim (bh-kybeap).
+
+Everything runs against a scratch ``UV_CACHE_DIR`` under ``tmp_path`` or a fake runner, a scratch
+slot root and an injected uv-process scan; the real uv cache, the host's validation slots and its
+process table are never touched (the root conftest also sets ``BH_VALIDATION_UV_RECLAIM=0``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from beadhive import validation_uv_reclaim as reclaim
+
+REPO = Path(__file__).resolve().parent.parent
+GIB = 1024**3
+_META = "Metadata-Version: 2.1\nName: {name}\nVersion: 0.1\n"
+_WHEEL = "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+BACKEND = (
+    f"META = {_META!r}\n"
+    f"WHEEL = {_WHEEL!r}\n"
+    "import base64, hashlib, zipfile, pathlib\n"
+    "def _wheel(d, name):\n"
+    "    tag = f'{name}-0.1'\n"
+    "    p = pathlib.Path(d) / f'{tag}-py3-none-any.whl'\n"
+    "    di = f'{tag}.dist-info'\n"
+    "    with zipfile.ZipFile(p, 'w') as z:\n"
+    "        z.writestr(f'{name}/__init__.py', 'X = 1\\n')\n"
+    "        z.writestr(f'{di}/METADATA', META.format(name=name))\n"
+    "        z.writestr(f'{di}/WHEEL', WHEEL)\n"
+    "        z.writestr(f'{di}/RECORD', '')\n"
+    "    return p.name\n"
+    "def get_requires_for_build_wheel(c=None): return []\n"
+    "def build_wheel(d, c=None, m=None): return _wheel(d, NAME)\n"
+    "NAME = pathlib.Path(__file__).parent.name\n"
+)
+
+
+@pytest.mark.reads_repo(paths=["pyproject.toml", "packages"])
+def test_names_derive_from_pyproject_members():
+    names = reclaim.workspace_packages(REPO)
+    members = [
+        tomllib.loads(p.read_text(encoding="utf-8"))["project"]["name"]
+        for p in sorted((REPO / "packages").glob("*/pyproject.toml"))
+    ]
+    assert members, "the repo workspace should have members"
+    assert "beadhive" in names
+    missing = [m for m in members if m not in names]
+    assert not missing, f"workspace members missing from the reclaim list: {missing}"
+
+
+def test_new_member_is_picked_up_and_excluded_one_is_not(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "root"\n[tool.uv.workspace]\nmembers = ["packages/*"]\n'
+        'exclude = ["packages/skip"]\n',
+        encoding="utf-8",
+    )
+    for d, n in (("a", "pkg-a"), ("skip", "pkg-skip"), ("new", "pkg-new")):
+        (tmp_path / "packages" / d).mkdir(parents=True)
+        (tmp_path / "packages" / d / "pyproject.toml").write_text(
+            f'[project]\nname = "{n}"\n', encoding="utf-8"
+        )
+    assert reclaim.workspace_packages(tmp_path, ["extra"]) == ["extra", "pkg-a", "pkg-new", "root"]
+    assert reclaim.find_workspace_root(tmp_path / "packages" / "a") == tmp_path
+
+
+def test_clean_command_never_forces_and_names_only_packages(tmp_path):
+    seen: list = []
+
+    def runner(argv, timeout):
+        seen.append((list(argv), timeout))
+        return SimpleNamespace(returncode=0, stdout="Removed 3 files", stderr="")
+
+    rec = reclaim.clean(tmp_path, ["a", "b"], timeout=7, runner=runner)
+    assert seen == [(["uv", "cache", "clean", "--cache-dir", str(tmp_path), "a", "b"], 7)]
+    assert "--force" not in seen[0][0] and rec["status"] == "ok"
+
+
+def test_clean_with_no_packages_never_runs(tmp_path):
+    def runner(argv, timeout):
+        raise AssertionError("must not run a bare (full) clean")
+
+    assert reclaim.clean(tmp_path, [], runner=runner)["status"] == "skipped"
+
+
+def test_lock_wait_timeout_is_reported_not_raised(tmp_path):
+    def runner(argv, timeout):
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    assert reclaim.clean(tmp_path, ["a"], runner=runner)["status"] == "timeout"
+
+
+def _fake(free: int):
+    return lambda path: SimpleNamespace(f_frsize=1, f_blocks=200 * GIB, f_bavail=free)
+
+
+def _ws(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "root"\n[tool.uv.workspace]\nmembers = []\n', encoding="utf-8"
+    )
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    return {"uv_cache": cache}
+
+
+@pytest.fixture
+def armed(tmp_path, monkeypatch):
+    """A reclaim that WOULD run: low disk, scratch cache, scratch slot root, quiet host, not CI."""
+    for name in ("BH_VALIDATION_UV_RECLAIM", reclaim.LOCKS_ENV, "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    return {
+        "paths": _ws(tmp_path),
+        "root": tmp_path,
+        "slot_root": slots,
+        "uv_processes": lambda: [],
+    }
+
+
+def _never(argv, timeout):
+    raise AssertionError(f"uv cache clean must not run: {argv}")
+
+
+@contextlib.contextmanager
+def _held(path: Path):
+    """Hold ``path`` exclusively from a separate open file description, as another run would."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def test_trigger_only_below_threshold(armed):
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    assert reclaim.maybe_reclaim({}, statvfs=_fake(100 * GIB), runner=runner, **armed) is None
+    assert calls == []
+    rec = reclaim.maybe_reclaim({}, statvfs=_fake(5 * GIB), runner=runner, **armed)
+    assert rec["status"] == "ok" and rec["packages"] == ["root"] and len(calls) == 1
+
+
+def test_disabled_by_config_and_env(armed, monkeypatch):
+    cfg = {"work": {"validation_uv_reclaim": {"enabled": False}}}
+    assert reclaim.maybe_reclaim(cfg, runner=_never, statvfs=_fake(GIB), **armed) is None
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
+    assert reclaim.maybe_reclaim({}, runner=_never, statvfs=_fake(GIB), **armed) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("CI", "true"), ("CI", "1"), ("GITHUB_ACTIONS", "true")]
+)
+def test_never_on_ci(armed, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    assert not reclaim.settings({}).enabled
+    assert reclaim.maybe_reclaim({}, runner=_never, statvfs=_fake(GIB), **armed) is None
+
+
+def test_explicit_false_ci_is_not_ci():
+    assert not reclaim.on_ci({"CI": "false", "GITHUB_ACTIONS": ""})
+    assert reclaim.on_ci({"CI": "true"}) and reclaim.on_ci({"GITHUB_ACTIONS": "true"})
+
+
+def test_the_suite_never_reclaims_for_real(monkeypatch):
+    """The root conftest's baseline: every test, and every child it starts, has it off."""
+    assert os.environ.get("BH_VALIDATION_UV_RECLAIM") == "0"
+    assert not reclaim.settings({}).enabled
+
+
+def test_refuses_while_a_host_validation_slot_is_held(armed):
+    lines: list[str] = []
+    slot = armed["slot_root"] / "slot-1"
+    with _held(slot):
+        rec = reclaim.maybe_reclaim(
+            {}, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed
+        )
+    assert rec["status"] == "deferred" and str(slot) in rec["note"], rec
+    assert len(lines) == 1 and "uv cache reclaim skipped" in lines[0] and str(slot) in lines[0]
+
+
+@pytest.mark.parametrize("via", ["config", "env"])
+def test_refuses_while_a_lane_lock_is_held(armed, monkeypatch, tmp_path, via):
+    lane = tmp_path / "lanes" / "validation.light.lock.2"
+    other = tmp_path / "lanes" / "validation.lock"
+    cfg: dict = {}
+    if via == "config":
+        cfg = {"work": {"validation_uv_reclaim": {"quiesce_locks": [str(other), str(lane)]}}}
+    else:
+        monkeypatch.setenv(reclaim.LOCKS_ENV, os.pathsep.join([str(other), str(lane)]))
+    lines: list[str] = []
+    with _held(lane):
+        rec = reclaim.maybe_reclaim(
+            cfg, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed
+        )
+    assert rec["status"] == "deferred" and str(lane) in rec["note"], rec
+    assert lines and str(lane) in lines[0]
+    # The free lock taken before the busy one was released again: nothing is left held.
+    with other.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_refuses_while_another_uv_process_runs(armed):
+    lines: list[str] = []
+    armed["uv_processes"] = lambda: [4242]
+    rec = reclaim.maybe_reclaim({}, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed)
+    assert rec["status"] == "deferred" and "4242" in rec["note"], rec
+    assert lines and "4242" in lines[0]
+
+
+def test_every_lock_is_held_exclusively_during_the_clean_and_released_after(armed, tmp_path):
+    slots = [armed["slot_root"] / f"slot-{i}" for i in range(2)]
+    for slot in slots:
+        slot.touch()
+    lane = tmp_path / "validation.light.lock"
+    cfg = {"work": {"validation_uv_reclaim": {"quiesce_locks": [str(lane)]}}}
+    seen: list[bool] = []
+
+    def runner(argv, timeout):
+        for path in (*slots, lane):  # a run starting now could take none of them
+            with path.open("a+") as handle:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    seen.append(True)
+                else:
+                    seen.append(False)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rec = reclaim.maybe_reclaim(cfg, statvfs=_fake(GIB), runner=runner, **armed)
+    assert rec["status"] == "ok" and seen == [True, True, True], (rec, seen)
+    for path in (*slots, lane):
+        with path.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_a_lock_in_a_missing_directory_cannot_be_held(tmp_path):
+    with reclaim.quiesced([tmp_path / "absent" / "validation.lock"]) as busy:
+        assert busy is None
+    assert not (tmp_path / "absent").exists()
+
+
+@pytest.mark.reads_host(kinds=["proc", "other"])  # /proc itself is "other"
+def test_the_process_scan_never_counts_this_process_or_its_ancestors():
+    mine = reclaim._ancestors()
+    assert os.getpid() in mine
+    if Path("/proc").is_dir():
+        assert os.getppid() in mine
+    assert not set(reclaim.other_uv_processes()) & mine
+
+
+def test_unknown_setting_rejected():
+    with pytest.raises(ValueError):
+        reclaim.settings({"work": {"validation_uv_reclaim": {"bogus": 1}}})
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv not installed")
+def test_real_uv_removes_only_workspace_packages_and_venv_still_imports(tmp_path, monkeypatch):
+    monkeypatch.delenv("BH_VALIDATION_UV_RECLAIM", raising=False)
+    cache = tmp_path / "uvcache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    monkeypatch.setenv("UV_NO_CONFIG", "1")
+    names = ["wsone", "wstwo", "thirdparty"]
+    for name in names:
+        proj = tmp_path / "src" / name
+        proj.mkdir(parents=True)
+        (proj / "_backend.py").write_text(BACKEND, encoding="utf-8")
+        (proj / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1"\n'
+            '[build-system]\nrequires = []\nbuild-backend = "_backend"\nbackend-path = ["."]\n',
+            encoding="utf-8",
+        )
+    venv = tmp_path / "venv"
+    py = venv / "bin" / "python"
+    subprocess.run(
+        ["uv", "venv", "-q", "--python", sys.executable, str(venv)], check=True, timeout=120
+    )
+    for name in names:
+        subprocess.run(
+            ["uv", "pip", "install", "-q", "-p", str(py), str(tmp_path / "src" / name)],
+            check=True,
+            timeout=120,
+        )
+
+    def entries(pkg: str) -> list[Path]:
+        return [p for p in cache.rglob("*") if pkg in p.name.lower() and p.is_file()]
+
+    assert all(entries(n) for n in names), "scratch cache should hold every build"
+    third_before = sorted(entries("thirdparty"))
+    rec = reclaim.clean(cache, ["wsone", "wstwo"], timeout=120)
+    assert rec["status"] == "ok", rec
+    assert not entries("wsone") and not entries("wstwo")
+    assert sorted(entries("thirdparty")) == third_before
+    for name in names:  # the live venv's hard-linked copies are unaffected
+        done = subprocess.run([str(py), "-c", f"import {name}"], capture_output=True, timeout=60)
+        assert done.returncode == 0, done.stderr

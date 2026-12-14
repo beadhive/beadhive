@@ -764,17 +764,23 @@ class Frame:
 
 
 def pid_alive(pid: int) -> bool:
-    """Whether ``pid`` is a live process (a zombie awaiting reaping counts as dead)."""
+    """Whether ``pid`` is a live process (a zombie awaiting reaping, or one already in the final
+    ``X`` dead state the kernel shows just before it vanishes, counts as dead)."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    with contextlib.suppress(OSError):
+    try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-        return stat.rsplit(")", 1)[1].split()[0] != "Z"
-    return True
+    except (FileNotFoundError, ProcessLookupError):
+        # With procfs mounted, a missing entry means reaped between the probe and this read; with
+        # no procfs at all (macOS) the signal probe above is the only evidence: alive.
+        return not Path("/proc/self").exists()
+    except OSError:
+        return True  # cannot tell (no /proc): the signal probe said it exists
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
 
 
 def wait_exited(pids: Sequence[int], timeout: float) -> list[int]:

@@ -54,6 +54,15 @@ from beadhive.modules.config.contracts import (
     known_keys,
 )
 
+#: The corpus is read at import (config example, fixture config, the reference doc).
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/templates/config.example.yaml",
+        "tests/fixture_config.yaml",
+        "docs/CONFIGURATION.md",
+    ]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = json.loads((ROOT / "tests/fixtures/config_store_binding_baseline.json").read_text())
 #: A credential-shaped value (never a real one) planted where a paste could land.
@@ -845,6 +854,7 @@ def _declares_new_keys(node) -> bool:
     return False
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates", "README.md", "docs"])
 def test_no_repository_config_fixture_or_operator_doc_example_declares_the_new_keys():
     offenders = [name for name, document in _yaml_documents() if _declares_new_keys(document)]
     assert offenders == []
