@@ -29,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import threading
@@ -41,6 +40,7 @@ from typing import Any
 from beadhive import store_locator
 from beadhive.runtime.conformance.bdhive import ACTOR, BdHive, scrubbed_env
 from beadhive.runtime.conformance.hive import OUTCOME_PREFIX
+from harness.bd_binary import bd_executable
 
 #: The operations :class:`ApiBdHive` sends over its session; the service must offer all of them.
 CAPABILITIES = frozenset({"issues.get", "issues.create", "issues.claim", "issues.update"})
@@ -137,7 +137,7 @@ class BdServe:
         self.store = Path(store).resolve()
         if store_locator.dolt_mode(self.store) != "server":
             raise ValueError(f"{self.store} is not a server-mode store; bd serve cannot serve it")
-        executable = shutil.which("bd")
+        executable = bd_executable()  # BH_TEST_BD (the test lane), else bd on PATH
         if executable is None:
             raise FileNotFoundError("bd is not on PATH")
         self._service = beads_service
