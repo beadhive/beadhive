@@ -67,6 +67,14 @@ only the profile's allow-list passes (``pass_env``, ``pass_env_prefixes``, minus
 every adapter; the test plants dummy credentials outside the allow-list and checks every name the
 command sees against it.
 
+The fence proof (bh-5s1ozj, trust ADR sections 6 and 7) has its own cases below the guarantee
+tests, parametrized over the same adapters: with ``BH_FENCE_PROOF`` set, a run that fences writes a
+``fenced`` proof naming the host's mechanism and four passing checks, asserted inside the fence (in
+a main clone and in a linked worktree); a run that does not fence, or a fence one of whose checks
+fails (simulated by a profile that leaves ``.git`` writable), writes ``unfenced`` with its reasons
+and never ``fenced``. They gate on G9, which every adapter that runs a command holds, and branch on
+whether the adapter fences, like G17.
+
 The front door's own failure modes (unknown adapter, unknown or malformed profile, the
 unimplemented ``container`` adapter, a conflicting opt-out, an explicit ``bwrap`` without bwrap,
 a malformed command line, an unwritable scratch root) are asserted below the guarantee tests: each
@@ -75,6 +83,7 @@ exits 125 by name before the command starts.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -987,6 +996,101 @@ def test_g21_fresh_dev_proc_and_namespaces(adapter, tmpdir_root):
         assert facts["ns"][name] != host[name], f"the {name} namespace is shared with the host"
     assert facts["proc1_ns"]["pid"] == facts["ns"]["pid"], "pid 1 is not the fence's own"
     assert facts["token_pids"][token] == [], "a host process is visible in the fenced /proc"
+
+
+# ---- the fence proof (bh-5s1ozj) --------------------------------------------------------------
+
+
+def _proof_run(
+    adapter: IsolationAdapter, tmp_path: Path, tmpdir_root: Path, checkout: Path
+) -> tuple[dict, Path]:
+    """Run the probe through *adapter* in *checkout* with a proof requested; the proof and HOME."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    proof = tmp_path / "fence-proof.json"
+    env = _env(adapter, tmpdir_root, HOME=str(home), BH_FENCE_PROOF=str(proof))
+
+    run = run_probe(adapter, "facts", env=env, checkout=checkout)
+
+    assert run.returncode == 0, run.stderr
+    assert port.FENCE_PROOF_ENV not in run.facts["env_names"], "the command sees the proof path"
+    assert list(home.iterdir()) == [], "the home marker was left in the real HOME"
+    return json.loads(proof.read_text()), home
+
+
+def _no_probe_files(*dirs: Path) -> None:
+    for directory in dirs:
+        left = [p.name for p in directory.iterdir() if p.name.startswith(".bh-fence-proof-")]
+        assert left == [], f"the git_readonly probe left {left} in {directory}"
+
+
+def _host_mechanism() -> str | None:
+    bwrap = shutil.which("bwrap")
+    return port.LiveBwrapHost().fence_mechanism(bwrap) if bwrap else None
+
+
+def _assert_fenced_or_never(adapter: IsolationAdapter, proof: dict) -> None:
+    if _fences(adapter):
+        assert proof["state"] == "fenced", proof["reasons"]
+        mechanism = _host_mechanism()
+        assert mechanism is not None and proof["mechanism"] == mechanism
+        assert proof["checks"] == dict.fromkeys(port.FENCE_CHECKS, True)
+        assert proof["reasons"] == []
+        assert proof["adapters"] == ["bwrap"]
+    else:
+        assert proof["state"] == "unfenced"
+        assert proof["mechanism"] is None
+        assert proof["reasons"], "an unfenced proof gives no reason"
+        assert proof["adapters"] == ["none"]
+
+
+def test_the_fence_proof_is_fenced_exactly_when_the_adapter_fences(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G9")
+    checkout = _g3_checkout(tmp_path)
+
+    proof, _ = _proof_run(adapter, tmp_path, tmpdir_root, checkout)
+
+    _assert_fenced_or_never(adapter, proof)
+    _no_probe_files(checkout / ".git")
+
+
+def test_the_fence_proof_holds_in_a_linked_worktree(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G9")
+    main, worktree = _g4_linked_worktree(tmp_path)
+
+    proof, _ = _proof_run(adapter, tmp_path, tmpdir_root, worktree)
+
+    _assert_fenced_or_never(adapter, proof)
+    _no_probe_files(main / ".git")
+
+
+def test_a_failing_fence_check_makes_the_proof_unfenced_with_its_reason(
+    adapter, tmp_path, tmpdir_root
+):
+    """Simulated with a profile that does not bind ``.git`` read-only: the fence still starts and
+    the command still runs, but the git_readonly check fails inside it, so the proof is never
+    ``fenced``. The unfenced adapter is unfenced either way."""
+    require(adapter, "G9")
+    checkout = _g3_checkout(tmp_path)
+    install_fence(checkout)
+    profiles = checkout / "scripts" / "isolation-profiles.toml"
+    text = profiles.read_text()
+    assert 'readonly_checkout_state = [".git", ".beads"]' in text
+    profiles.write_text(text.replace('[".git", ".beads"]', '[".beads"]'))
+
+    proof, _ = _proof_run(adapter, tmp_path, tmpdir_root, checkout)
+
+    assert proof["state"] == "unfenced"
+    assert proof["reasons"]
+    if _fences(adapter):
+        assert proof["checks"] == {
+            "flag": True,
+            "home_hidden": True,
+            "git_readonly": False,
+            "network_closed": True,
+        }
+        assert proof["reasons"] == ["check git_readonly failed"]
+    _no_probe_files(checkout / ".git")
 
 
 # ---- the front door fails closed, by name, before the command starts --------------------------
