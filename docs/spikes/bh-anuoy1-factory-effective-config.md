@@ -194,6 +194,7 @@ is not output parity on this host.
   | `BH_HQ_AUTHORITY_MODE=signed` | miss, live read, nothing read from or written to the cache | `_shared_key` returns `None` |
   | fleet publish or any host config write on this host | **every** entry deleted (`*.json`) | `clear_load_cache:482`, `_drop_shared_effective:954` (callers `config_store.py:442,1067,1090,1115,1146,1236,1284,1308`, and `config_publish_signal`) |
   | revision published from another host | learned when the 30 s window ends | by design (`docs/HQ.md#config-cache`) |
+
 * **What is NOT cached**: `load_fleet()` (fleet-scope editors, registry, write policy) still reads
   the snapshot live once per process; fleet transactions neither read nor write the cache; the
   authority/eligibility reads are separate.
