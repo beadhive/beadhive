@@ -325,10 +325,14 @@ def _render_shadow(echo, shadow: dict) -> None:
     if not shadow["keys"]:
         echo("    (no trust reports)")
     for row in shadow["keys"]:
+        by = row.get("unverified_by") or {}
+        first = (
+            f" (first failed check: {', '.join(f'{k} {n}' for k, n in by.items())})" if by else ""
+        )
         echo(
             f"    {row['entry']}/{row['key']}: agree {row['agree']}, disagree {row['disagree']}, "
-            f"contradicted green {row['contradicted_green']}, unverified {row['unverified']}, "
-            f"pending {row['pending']}"
+            f"contradicted green {row['contradicted_green']}, unverified {row['unverified']}"
+            f"{first}, pending {row['pending']}"
         )
     for pair in shadow["contradicted_green"]:
         echo(

@@ -128,6 +128,8 @@ class KeyTally:
     entry: str
     key: str
     counts: dict[str, int]
+    #: For the ``unverified`` pairs: how many first failed which check (``{"fence": 3}``).
+    unverified_by: dict[str, int] = field(default_factory=dict)
 
     @property
     def agree(self) -> int:
@@ -142,6 +144,7 @@ class KeyTally:
             "entry": self.entry,
             "key": self.key,
             **{s: self.counts.get(s, 0) for s in STATUSES},
+            "unverified_by": dict(sorted(self.unverified_by.items())),
         }
 
 
@@ -313,7 +316,12 @@ def build_report(
     counts: dict[tuple[str, str], Counter] = {}
     for pair in pairs:
         counts.setdefault((pair.entry, pair.key), Counter())[pair.status] += 1
+    why: dict[tuple[str, str], Counter] = {}
+    for pair in pairs:
+        if pair.first_failed is not None:
+            why.setdefault((pair.entry, pair.key), Counter())[pair.first_failed] += 1
     tallies = tuple(
-        KeyTally(entry, key, dict(counter)) for (entry, key), counter in sorted(counts.items())
+        KeyTally(entry, key, dict(counter), dict(why.get((entry, key), {})))
+        for (entry, key), counter in sorted(counts.items())
     )
     return ShadowReport(pairs=tuple(pairs), skipped=skipped, keys=tallies)

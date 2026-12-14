@@ -3863,9 +3863,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "link_coverage": _timed(timings, "link_coverage", _data_link_coverage, cfg),
         "writer_fence": _timed(timings, "writer_fence", _data_writer_fence, cfg),
         "forward": _timed(timings, "forward", _data_forward, cfg),
-        "validation_routing": _timed(
-            timings, "validation_routing", _data_validation_routing, cfg
-        ),
+        "validation_routing": _timed(timings, "validation_routing", _data_validation_routing, cfg),
         "warnings": _timed(
             timings,
             "warnings",

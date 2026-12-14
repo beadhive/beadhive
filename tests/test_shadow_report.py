@@ -116,6 +116,8 @@ def test_a_failed_check_without_a_red_shard_is_unverified_and_counts_for_nothing
     assert (pair.remote, pair.local, pair.status) == ("unverified", None, "unverified")
     assert pair.first_failed == "fence"
     assert report.keys[0].counts == {"unverified": 1}
+    assert report.keys[0].unverified_by == {"fence": 1}
+    assert report.to_json()["keys"][0]["unverified_by"] == {"fence": 1}
 
 
 def test_a_red_shard_recorded_by_another_entry_or_tree_is_not_this_reports_red(root, store):

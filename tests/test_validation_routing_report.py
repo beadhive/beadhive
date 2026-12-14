@@ -207,7 +207,8 @@ def test_render_prints_the_table_every_note_and_the_shadow_summary():
                     "agree": 2,
                     "disagree": 0,
                     "contradicted_green": 1,
-                    "unverified": 0,
+                    "unverified": 2,
+                    "unverified_by": {"fence": 2},
                     "pending": 0,
                 }
             ],
@@ -225,6 +226,7 @@ def test_render_prints_the_table_every_note_and_the_shadow_summary():
     assert "trust: shadow, accept_at [], accept_keys ['docs']" in out
     assert "• inert: `work`: work.validation_trust.ghost is inert here" in out
     assert "gh-actions/docs: agree 2, disagree 0, contradicted green 1" in out
+    assert "unverified 2 (first failed check: fence 2), pending 0" in out
     assert "✗ contradicted green: gh-actions/docs tree " in out
 
 
