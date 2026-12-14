@@ -28,7 +28,8 @@ work:
     keys: [unit, stateful, docs]
     shards: {stateful: 4}
     max_parallel: 12
-    ref_prefix: refs/heads/validate/
+    ref_base: refs/heads/bh/validate/
+    ref_prefix: refs/heads/bh/validate/
     prune_after_days: 7
     prune_interval_hours: 24
     git_timeout_seconds: 60
@@ -51,7 +52,8 @@ work:
         accepts: {keys: [unit, stateful, docs]}
         shards: {stateful: 4}
         max_parallel: 12
-        ref_prefix: refs/heads/validate/
+        ref_base: refs/heads/bh/validate/
+        ref_prefix: refs/heads/bh/validate/
         prune_after_days: 7
         prune_interval_hours: 24
         git_timeout_seconds: 60
@@ -61,12 +63,12 @@ work:
         type: local
 ```
 
-The mapping: `keys` becomes `accepts.keys`; `repository`, `shards`, `max_parallel`, `ref_prefix`,
-`prune_after_days`, `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds` and
-`gh_timeout_seconds` carry over under the same names and defaults; `backend: gh-actions` becomes
-`type: gh-actions` and the entry name; `dispatch: candidate-ref` is the phase-1 push-triggered lane
-the old key runs. The `local` entry is required: a routed key with no entry that can take it refuses
-the gate before it runs.
+The mapping: `keys` becomes `accepts.keys`; `repository`, `shards`, `max_parallel`, `ref_base`,
+`ref_prefix`, `prune_after_days`, `prune_interval_hours`, `git_timeout_seconds`,
+`push_timeout_seconds` and `gh_timeout_seconds` carry over under the same names and defaults;
+`backend: gh-actions` becomes `type: gh-actions` and the entry name; `dispatch: candidate-ref` is
+the phase-1 push-triggered lane the old key runs. The `local` entry is required: a routed key with
+no entry that can take it refuses the gate before it runs.
 
 The four settings map field for field:
 
@@ -131,6 +133,54 @@ Pick one hive first. Commands write the per-hive override; `bh` is the hive's pr
 
 Routing applies only under `work.gate.model: keys`; under another model the gate says so and runs
 unrouted.
+
+## The validate-ref base (bh-am7yv4)
+
+Every validate ref is pushed, force-updated and pruned under the effective
+`work.validation_remote.ref_base` (and a routed `gh-actions` entry's own `ref_base`). The default
+changed from the top-level `refs/heads/validate/` to `refs/heads/bh/validate/`, so beadhive's refs
+sit in a `bh/` namespace instead of claiming the generic `validate/` branch name in someone else's
+repository. `ref_prefix` defaults to the effective `ref_base`, and an explicit one must be the base
+or a sub-prefix of it. A `ref_base` must start with `refs/heads/`, end with `/`, name at least one
+segment, be a valid ref name, and never equal, contain or sit under `refs/heads/main`,
+`refs/heads/wt/` or the hive's integration branch. The shape, `main` and `wt/` rules are refused at
+config load, layer by layer. Whether `ref_prefix` sits under the base, and whether the base clears
+the hive's own `work.integration_branch`, are judged on the merged config (a fleet `ref_base` meets
+a hive's `ref_prefix` and `integration_branch` only there): `bh config validate` and `bh doctor`
+flag it per hive, and the lane and the routed gate refuse to push.
+
+**An existing `ref_prefix: refs/heads/validate/` keeps working.** A section that sets
+`ref_prefix` under the legacy `refs/heads/validate/` and no `ref_base` (the shape this runbook used
+to show) keeps the legacy base as its effective `ref_base`: it loads, pushes and prunes where it did,
+its `validate/**` trigger stays correct for `bh doctor`, and it has nothing stranded to sweep. To
+move it to the new default, drop that `ref_prefix` (or set `ref_base: refs/heads/bh/validate/`) and
+change the trigger to `bh/validate/**` in the same change.
+
+**Edit the workflow trigger with the base.** The phase-1 `validate.yml` push trigger is static YAML
+and GitHub reads it from the pushed tree, so it must cover the base: this repository's is
+`branches: ["bh/validate/**"]`. A repository that sets another `ref_base` (say
+`refs/heads/alice/ci/`) must change its trigger to match (`branches: ["alice/ci/**"]`). `bh doctor`
+flags a hive whose local workflow does not match, under its validation routing problems, with the
+one-line fix. The phase-2 `validate-dispatch.yml` is dispatched, not push-triggered, so its trigger
+does not depend on the base.
+
+**Legacy refs: one prune window, then never again.** Refs the lane pushed under the old
+`refs/heads/validate/` before the upgrade would otherwise be stranded. For one `prune_after_days`
+window (default 7 days) after the first automatic prune on the upgraded host, that prune also
+deletes, whatever their age, the legacy refs that are exactly
+`refs/heads/validate/<bead>-<12 hex>` AND whose tip is a lane wrapper commit (its subject is the
+wrapper's). Nothing else under the legacy base is touched: not a nested ref (`shadow/`, a
+sub-prefix), not a free-form name, not a lane-shaped name pointing at someone else's commit. The
+window starts when the prune first writes `legacy-sweep.stamp` beside its `prune.stamp` (the
+advisory lane's runs directory, or the routed entry's prune directory); once it has passed, the
+sweep stops for good. A hive that keeps `ref_base: refs/heads/validate/` sweeps nothing. To sweep
+by hand instead, delete the same exact names with `git push <remote> :refs/heads/validate/<name>`.
+
+**The operator push grant.** The standing grant that lets the lane push validate refs was worded
+for `refs/heads/validate/*`. With the new default the lane pushes `refs/heads/bh/validate/*`, so
+the grant has to be restated for the new base (and for any `ref_base` a hive sets) before the
+lane runs on the new default. The lane itself still refuses, in code and before git runs, any
+computed ref outside the effective base.
 
 ## Rollback
 
