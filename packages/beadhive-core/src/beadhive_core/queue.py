@@ -68,9 +68,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from bd_api_v0_client.models import ClaimNextRequest, ClaimRequest, IssueWithCounts, ReadyPage
+from bd_api_v0_client.types import UNSET
 from beadhive_beads_client import IndeterminateWrite, ServiceProblem
-from beads_v1_3.models import ClaimNextRequest, ClaimRequest, IssueWithCounts, ReadyPage
-from beads_v1_3.types import UNSET
 
 from .lifecycle import claim_won
 from .routing import RoutingObserver, RoutingTable, default_table

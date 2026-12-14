@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, Protocol
 
+from bd_api_v0_client.models import IssueDetails, IssuePatchBody, UpdateIssueRequest
 from beadhive_beads_client import (
     BeadsSession,
     IncompatibleService,
@@ -47,7 +48,6 @@ from beadhive_beads_client import (
     ServiceProblem,
     SessionTimeout,
 )
-from beads_v1_3.models import IssueDetails, IssuePatchBody, UpdateIssueRequest
 
 from .review import (
     GATE_ROUTES,

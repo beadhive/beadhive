@@ -1,9 +1,26 @@
-# Beads v1.3 Python client
+# bd `/v0` Python client
 
-`beads_v1_3` is generated from the official Beads 1.3.0 HTTP OpenAPI document at
-[`f45b249ce6b40ba62aecc03949e6371e8f7c79d8`](https://github.com/gastownhall/beads/blob/f45b249ce6b40ba62aecc03949e6371e8f7c79d8/internal/httpapi/spec/openapi.v0.yaml).
-The checked-in source is `spec/openapi.v0.yaml` (497,361 bytes, SHA-256
-`9a33a349e5266bdba916246594a4fc457c63e39d7affb5acec9bd5b75acde4dd`).
+`bd_api_v0_client` is generated from the official bd 1.4.0 HTTP OpenAPI document
+(`/v0`, OpenAPI 3.0.3) at tag `v1.4.0`, commit
+[`98652e20e06d6e1f5d20c54533dd5640119f6bc2`](https://github.com/gastownhall/beads/blob/98652e20e06d6e1f5d20c54533dd5640119f6bc2/internal/httpapi/spec/openapi.v0.yaml).
+It replaced the module generated from the bd 1.3.0 spec (bh-o6qb6s). The name follows the
+endpoint, not a bd release: the `/v0` API and this client are temporary until BDP and its native
+clients land.
+
+The pinned source is shared by every generator in this repository (the Python client here and
+the Rust `crates/bd-api-v0-client`):
+
+| Item | Value |
+|---|---|
+| Spec | `packages/beadhive-beads-client/spec/openapi.v0.yaml` (645,395 bytes) |
+| Digest pin | `packages/beadhive-beads-client/spec/SHA256` |
+| SHA-256 | `98a306c8bd63b1734488f539ddfe2ae58e9f720b422c3a70cd39ba580e40c203` |
+| Upstream | `gastownhall/beads` `internal/httpapi/spec/openapi.v0.yaml` at `v1.4.0` (`98652e20e06d`) |
+| Python module | `bd_api_v0_client` |
+
+The 1.4.0 spec is additive over 1.3.0 except for the context handshake: `ContextResponse` gains
+the REQUIRED `wire_revision` and `min_client_wire_revision`, which a bd 1.3.x server omits. The
+session, not the spec, absorbs that difference (see below).
 
 The generator is exactly `openapi-python-client==0.29.1` in the workspace lock.
 It runs with `--meta none`, leaving Hatchling and uv as the package owners.
@@ -36,6 +53,31 @@ Startup probes `/healthz`, authenticates `/v0/beads/context`, compares the
 `v0` API and a bd release in `>=1.3.0,<2` and project/database identity, requires the
 declared capabilities, stamps `Bd-Project-Id`, then queries ready work to
 prove database readiness. A wrong context fails before any work read.
+
+Every request declares `Bd-Wire-Revision: 2` (`CLIENT_WIRE_REVISION`, the revision the
+pinned spec decodes); `Bd-Project-Id` follows the handshake, where the id is learned. Wire
+revision negotiation tolerates both server generations:
+
+| Server | Context | Session |
+|---|---|---|
+| bd 1.3.x (pre-signal) | no `wire_revision` / `min_client_wire_revision` | decodes them as the spec's retired `0`; `server_wire_revision` is `None`, `wire_revision` infers `1` |
+| bd 1.4.x | both members present | `server_wire_revision` is the server's; refused if `min_client_wire_revision > 2` |
+| any | `400` `wire_revision_unsupported` | `WireRevisionUnsupported` (keeps the problem, never retried) |
+| any | only one of the two members | `IncompatibleService` |
+
+The 1.4.0 spec also adds request inputs WITH a default to operations 1.3.x already serves
+(`listIssues` `no_assignee`/`pinned`/... , `UpdateIssueRequest.claim`/`allow_template`/
+`force_notes_overwrite`, `CloseIssueRequest.auto_close_molecule`, ...). The generator always
+sends a defaulted input, and a bd 1.3.4 server refuses each one as `400 unknown_parameter`
+(measured on a scratch 1.3.4 store: `listIssues` on `deferred`, `updateIssue` on
+`allow_template`, `closeIssue` on `auto_close_molecule`). The session therefore omits every
+post-1.3 defaulted input while it still holds its default (`_POST_1_3_DEFAULTED_PARAMS` /
+`_POST_1_3_DEFAULTED_MEMBERS`); omission and the default mean the same on every server, and a
+non-default value is sent. `test_session` pins that table against every defaulted input the
+generated client has, so a regeneration that adds one fails until it is classified.
+
+Operations new in 1.4.0 (blocked list, batch get, heartbeat, reclaim, molecule advance) are
+generated but not yet on the session surface; they are capability-gated where added.
 
 The session returns generated models. `ServiceProblem.problem` retains the
 generated RFC 9457 payload. A read deadline raises `SessionTimeout`; a write

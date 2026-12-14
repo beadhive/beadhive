@@ -8,12 +8,12 @@ import json
 from importlib.resources import files
 from pathlib import Path
 
+from bd_api_v0_client.models import ContextResponse, IssuesPage, Problem, ReadyPage
 from beadhive_beads_client import (
     BeadsSession,
     cli_compatibility_operations,
     load_operation_matrix,
 )
-from beads_v1_3.models import ContextResponse, IssuesPage, Problem, ReadyPage
 
 PACKAGE = Path(__file__).resolve().parents[1]
 
@@ -21,7 +21,7 @@ PACKAGE = Path(__file__).resolve().parents[1]
 def test_pinned_wire_models_and_artifact() -> None:
     expected = (PACKAGE / "spec/SHA256").read_text().split()[0]
     actual = hashlib.sha256((PACKAGE / "spec/openapi.v0.yaml").read_bytes()).hexdigest()
-    assert actual == expected == "9a33a349e5266bdba916246594a4fc457c63e39d7affb5acec9bd5b75acde4dd"
+    assert actual == expected == "98a306c8bd63b1734488f539ddfe2ae58e9f720b422c3a70cd39ba580e40c203"
     assert (
         ContextResponse.from_dict(
             {
@@ -33,9 +33,11 @@ def test_pinned_wire_models_and_artifact() -> None:
                 "database": "scratch",
                 "project_id": "project",
                 "capabilities": ["project.enforce"],
+                "wire_revision": 2,
+                "min_client_wire_revision": 2,
             }
-        ).project_id
-        == "project"
+        ).wire_revision
+        == 2
     )
     assert IssuesPage.from_dict({"items": [], "has_more": False}).items == []
     assert ReadyPage.from_dict({"items": [], "has_more": False}).items == []

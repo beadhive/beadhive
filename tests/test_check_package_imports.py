@@ -277,7 +277,7 @@ def test_library_package_importing_another_librarys_private_module_is_rejected(
 
 def test_same_distribution_imports_are_not_restricted(tmp_path: Path) -> None:
     # A single distribution can ship more than one top-level import name (as
-    # beadhive-beads-client ships both beads_v1_3 and beadhive_beads_client); code within one
+    # beadhive-beads-client ships both bd_api_v0_client and beadhive_beads_client); code within one
     # import name may freely use the other's internals, and a package's own tests may reach
     # into its own private submodules without an __all__.
     _make_package(

@@ -12,8 +12,8 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parents[1]
 SPEC = PACKAGE / "spec/openapi.v0.yaml"
-GENERATED = PACKAGE / "src/beads_v1_3"
-EXPECTED = "9a33a349e5266bdba916246594a4fc457c63e39d7affb5acec9bd5b75acde4dd"
+GENERATED = PACKAGE / "src/bd_api_v0_client"
+EXPECTED = "98a306c8bd63b1734488f539ddfe2ae58e9f720b422c3a70cd39ba580e40c203"
 
 
 def files_at(path: Path) -> dict[str, str]:
@@ -34,7 +34,7 @@ def main() -> int:
     # The generator runs Ruff from the output tree. Keep it under this repository
     # so it sees the same root formatting configuration as the checked-in SDK.
     with tempfile.TemporaryDirectory(prefix=".beads-sdk-", dir=PACKAGE) as directory:
-        output = Path(directory) / "beads_v1_3"
+        output = Path(directory) / "bd_api_v0_client"
         subprocess.run(
             [
                 "uv",

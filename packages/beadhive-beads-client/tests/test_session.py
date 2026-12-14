@@ -7,17 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from beadhive_beads_client import (
-    BeadsSession,
-    CliCompatibilityRequired,
-    ExpectedContext,
-    IncompatibleService,
-    IndeterminateWrite,
-    LocalEndpoint,
-    RemoteEndpoint,
-    ServiceProblem,
-)
-from beads_v1_3.models import (
+from bd_api_v0_client.models import (
     ApplyBatchRequest,
     ApplyCreateItem,
     ApplyDepAddItem,
@@ -26,6 +16,18 @@ from beads_v1_3.models import (
     CreateIssueRequest,
     IssuesPage,
     Ref,
+)
+from beadhive_beads_client import (
+    CLIENT_WIRE_REVISION,
+    BeadsSession,
+    CliCompatibilityRequired,
+    ExpectedContext,
+    IncompatibleService,
+    IndeterminateWrite,
+    LocalEndpoint,
+    RemoteEndpoint,
+    ServiceProblem,
+    WireRevisionUnsupported,
 )
 
 CAPABILITIES = [
@@ -88,6 +90,294 @@ def test_wrong_context_fails_closed_before_work_read() -> None:
     )
     with pytest.raises(IncompatibleService, match="identity mismatch"):
         session.open()
+
+
+def context_v14(*, floor: int = 2, revision: int = 2) -> dict[str, object]:
+    """A bd 1.4.0 context: the 1.3 members plus the wire-revision signal."""
+    return {
+        **context(),
+        "bd_version": "1.4.0",
+        "wire_revision": revision,
+        "min_client_wire_revision": floor,
+    }
+
+
+def _negotiating_session(
+    seen: list[httpx.Request], served: dict[str, object] | httpx.Response
+) -> BeadsSession:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            if isinstance(served, httpx.Response):
+                return served
+            return httpx.Response(200, json=served)
+        return httpx.Response(200, json={"items": [], "has_more": False})
+
+    return BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.parametrize(
+    ("served", "server_revision", "negotiated"),
+    [
+        pytest.param(context(), None, 1, id="bd-1.3-pre-signal"),
+        pytest.param(context_v14(), 2, 2, id="bd-1.4"),
+        pytest.param(context_v14(revision=3), 3, 3, id="newer-server-still-serving-2"),
+    ],
+)
+def test_negotiation_tolerates_a_pre_signal_server_and_sends_both_headers(
+    served: dict[str, object], server_revision: int | None, negotiated: int
+) -> None:
+    seen: list[httpx.Request] = []
+    with _negotiating_session(seen, served) as session:
+        assert session.context is not None
+        assert session.server_wire_revision == server_revision
+        assert session.wire_revision == negotiated
+        session.list_issues(limit=1)
+    # Every request declares the client's revision, including the context handshake itself.
+    assert CLIENT_WIRE_REVISION == 2
+    assert all(r.headers["Bd-Wire-Revision"] == "2" for r in seen)
+    paths = [r.url.path for r in seen]
+    assert paths[:3] == ["/healthz", "/v0/beads/context", "/v0/beads/ready"]
+    # The project stamp follows the handshake, which is where the id is learned.
+    assert "Bd-Project-Id" not in seen[1].headers
+    assert all(r.headers["Bd-Project-Id"] == "expected" for r in seen[2:])
+
+
+def test_a_server_floor_above_the_client_revision_fails_before_any_work_read() -> None:
+    seen: list[httpx.Request] = []
+    session = _negotiating_session(seen, context_v14(floor=3, revision=3))
+    with pytest.raises(WireRevisionUnsupported, match="floor 3"):
+        session.open()
+    assert [r.url.path for r in seen] == ["/healthz", "/v0/beads/context"]
+    assert session.context is None
+
+
+def test_a_wire_revision_refusal_is_not_retried_and_keeps_the_problem() -> None:
+    seen: list[httpx.Request] = []
+    refusal = httpx.Response(
+        400,
+        json={
+            "status": 400,
+            "title": "Bad Request",
+            "code": "invalid_argument",
+            "request_id": "r1",
+            "param": "Bd-Wire-Revision",
+            "reason": "wire_revision_unsupported",
+            "min_wire_revision": 3,
+            "wire_revision": 4,
+        },
+    )
+    session = _negotiating_session(seen, refusal)
+    with pytest.raises(WireRevisionUnsupported, match="floor 3") as failure:
+        session.open()
+    assert failure.value.problem is not None
+    assert failure.value.problem.min_wire_revision == 3
+    assert not isinstance(failure.value.__cause__, ServiceProblem)
+
+
+def test_a_context_with_half_the_wire_signal_is_refused() -> None:
+    served = {**context(), "wire_revision": 2}
+    with pytest.raises(IncompatibleService, match="only wire_revision"):
+        _negotiating_session([], served).open()
+
+
+#: Every defaulted request input the bd 1.3.0-generated client already had. A 1.3.x server
+#: knows each, so the session sends them as before; anything defaulted beyond this set must be in
+#: the session's post-1.3 omission table, or a 1.3.x server refuses the request.
+_DEFAULTED_INPUTS_KNOWN_TO_1_3 = frozenset(
+    {
+        "ApplyBatchRequest.force_id_prefix",
+        "ApplyBatchRequest.skip_per_edge_cycle_check",
+        "ApplyCloseItem.force",
+        "ApplyCreateItem.ephemeral",
+        "ApplyCreateItem.no_history",
+        "ApplyUpdateItem.force_assignee_transfer",
+        "ApplyUpdateItem.force_close_policy",
+        "BatchCloseRequest.force",
+        "CloseIssueRequest.force",
+        "CreateIssueDependency.reverse",
+        "CreateIssueRequest.ephemeral",
+        "CreateIssueRequest.force_id_prefix",
+        "CreateIssueRequest.inherit_labels_from_parent",
+        "CreateIssueRequest.no_history",
+        "DeleteIssuesRequest.cascade",
+        "DeleteIssuesRequest.dry_run",
+        "DeleteIssuesRequest.force",
+        "ReleaseIssueRequest.force",
+        "SweepRequest.dry_run",
+        "SweepRequest.protect_referenced",
+        "UpdateIssueRequest.force_assignee_transfer",
+        "UpdateIssueRequest.force_close_policy",
+        "claim_next_issue.include_deferred",
+        "claim_next_issue.include_ephemeral",
+        "claim_next_issue.sort",
+        "count_issues.empty_description",
+        "count_issues.include_infra",
+        "count_issues.no_assignee",
+        "count_issues.no_labels",
+        "count_ready_work.include_deferred",
+        "count_ready_work.include_ephemeral",
+        "get_dependency_tree.direction",
+        "get_dependency_tree.max_depth",
+        "get_issue.brief_deps",
+        "get_issue.include_comments",
+        "get_issue.include_dependents",
+        "get_stats.skip_blocked",
+        "list_events.limit",
+        "list_issues.all_",
+        "list_issues.brief",
+        "list_issues.include_ephemeral",
+        "list_issues.include_gates",
+        "list_issues.include_infra",
+        "list_issues.include_templates",
+        "list_issues.limit",
+        "list_issues.sort",
+        "list_ready_work.brief",
+        "list_ready_work.include_deferred",
+        "list_ready_work.include_ephemeral",
+        "list_ready_work.limit",
+        "list_ready_work.sort",
+        "query_issues.all_",
+        "query_issues.limit",
+        "query_issues.reverse",
+    }
+)
+
+
+def _generated_defaulted_inputs() -> set[str]:
+    """``Model.member`` / ``operation.param`` for every request input the generator defaults."""
+    import importlib
+    import inspect
+    import pkgutil
+
+    import attrs
+
+    from bd_api_v0_client import models
+    from bd_api_v0_client.api import default
+    from bd_api_v0_client.types import UNSET
+
+    found: set[str] = set()
+    for name in models.__all__:
+        cls = getattr(models, name)
+        if attrs.has(cls):
+            found |= {
+                f"{name}.{member.name}"
+                for member in attrs.fields(cls)
+                if member.init
+                and member.default is not attrs.NOTHING
+                and member.default is not UNSET
+                and not isinstance(member.default, attrs.Factory)  # type: ignore[arg-type]
+            }
+    for module in pkgutil.iter_modules(default.__path__):
+        operation = importlib.import_module(f"{default.__name__}.{module.name}")
+        found |= {
+            f"{module.name}.{param.name}"
+            for param in inspect.signature(operation.sync_detailed).parameters.values()
+            if param.default is not inspect.Parameter.empty and param.default is not UNSET
+        }
+    return found
+
+
+def test_every_post_1_3_defaulted_input_is_omitted_at_its_default() -> None:
+    from beadhive_beads_client.session import (
+        _POST_1_3_DEFAULTED_MEMBERS,
+        _POST_1_3_DEFAULTED_PARAMS,
+    )
+
+    omitted = {
+        f"{owner}.{name}"
+        for table in (_POST_1_3_DEFAULTED_MEMBERS, _POST_1_3_DEFAULTED_PARAMS)
+        for owner, names in table.items()
+        for name in names
+    }
+    assert not omitted & _DEFAULTED_INPUTS_KNOWN_TO_1_3
+    assert _generated_defaulted_inputs() == omitted | _DEFAULTED_INPUTS_KNOWN_TO_1_3
+
+
+def _write_recording_session(seen: list[httpx.Request]) -> BeadsSession:
+    """A 1.3-shaped server that records every request and loses every write reply."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            writes = ["issues.update", "issues.close", "issues.batchApply"]
+            return httpx.Response(200, json={**context(), "capabilities": CAPABILITIES + writes})
+        if request.method == "GET":
+            return httpx.Response(200, json={"items": [], "has_more": False})
+        raise httpx.ReadTimeout("reply lost")
+
+    return BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_list_issues_sends_no_post_1_3_parameter_a_1_3_server_would_refuse() -> None:
+    seen: list[httpx.Request] = []
+    with _write_recording_session(seen) as session:
+        session.list_issues(limit=1)
+    params = seen[-1].url.params
+    for name in ("no_assignee", "no_labels", "no_parent", "pinned", "no_pinned", "overdue"):
+        assert name not in params
+    assert {"deferred", "empty_description"}.isdisjoint(params)
+    assert params["include_gates"] == "false"
+
+
+def test_write_bodies_omit_post_1_3_members_at_their_default_only() -> None:
+    from bd_api_v0_client.models import (
+        ApplyPatchBody,
+        ApplyUpdateItem,
+        CloseIssueRequest,
+        IssuePatchBody,
+        UpdateIssueRequest,
+    )
+
+    seen: list[httpx.Request] = []
+    plain = UpdateIssueRequest(actor="agent", patch=IssuePatchBody(title="t"))
+    claiming = UpdateIssueRequest(actor="agent", patch=IssuePatchBody(), claim=True)
+    batch = ApplyBatchRequest(
+        actor="agent",
+        items=[
+            ApplyItem(
+                kind=ApplyItemKind.UPDATE,
+                update=ApplyUpdateItem(target=Ref(id="bh-1"), patch=ApplyPatchBody(title="t")),
+            )
+        ],
+    )
+    with _write_recording_session(seen) as session:
+        for send in (
+            lambda: session.update_issue("bh-1", plain),
+            lambda: session.update_issue("bh-1", claiming),
+            lambda: session.close_issue("bh-1", CloseIssueRequest(actor="agent")),
+            lambda: session.batch_apply(batch),
+        ):
+            with pytest.raises(IndeterminateWrite):
+                send()
+    import json
+
+    bodies = [json.loads(request.content) for request in seen if request.method != "GET"]
+    assert bodies[0] == {
+        "actor": "agent",
+        "patch": {"title": "t"},
+        "force_close_policy": False,
+        "force_assignee_transfer": False,
+    }
+    assert bodies[1]["claim"] is True
+    assert {"force_notes_overwrite", "allow_template"}.isdisjoint(bodies[1])
+    assert "auto_close_molecule" not in bodies[2]
+    assert "force_notes_overwrite" not in bodies[3]["items"][0]["update"]
+    assert bodies[3]["items"][0]["update"]["force_close_policy"] is False
+    # The caller's models are untouched: the omission is a copy.
+    assert plain.claim is False and batch.items[0].update.force_notes_overwrite is False
 
 
 def test_typed_problem_and_ambiguous_write_are_distinct() -> None:

@@ -14,17 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from beadhive_beads_client import (
-    BeadsSession,
-    ExpectedContext,
-    IncompatibleService,
-    IndeterminateWrite,
-    LocalEndpoint,
-    RemoteEndpoint,
-    ServiceProblem,
-)
-from beadhive_beads_client.session import _bd_version_supported
-from beads_v1_3.models import (
+from bd_api_v0_client.models import (
     AddCommentRequest,
     AddDependenciesRequest,
     ClaimNextRequest,
@@ -39,7 +29,17 @@ from beads_v1_3.models import (
     ReopenIssueRequest,
     UpdateIssueRequest,
 )
-from beads_v1_3.types import UNSET
+from bd_api_v0_client.types import UNSET
+from beadhive_beads_client import (
+    BeadsSession,
+    ExpectedContext,
+    IncompatibleService,
+    IndeterminateWrite,
+    LocalEndpoint,
+    RemoteEndpoint,
+    ServiceProblem,
+)
+from beadhive_beads_client.session import _bd_version_supported
 
 pytestmark = pytest.mark.real_service
 

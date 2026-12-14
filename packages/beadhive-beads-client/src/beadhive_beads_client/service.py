@@ -37,7 +37,7 @@ from typing import Literal
 
 import httpx
 
-from beads_v1_3.models import ContextResponse
+from bd_api_v0_client.models import ContextResponse
 
 from .session import (
     _BASE_CAPABILITIES,

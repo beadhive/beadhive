@@ -223,7 +223,7 @@ class ApiBdHive(BdHive):
         return self.serve.session
 
     def _update(self, bead_id: str, **patch: Any) -> None:
-        from beads_v1_3.models import IssuePatchBody, UpdateIssueRequest
+        from bd_api_v0_client.models import IssuePatchBody, UpdateIssueRequest
 
         self.session.update_issue(
             bead_id, UpdateIssueRequest(actor=ACTOR, patch=IssuePatchBody(**patch))
@@ -232,7 +232,7 @@ class ApiBdHive(BdHive):
     @staticmethod
     def _merge(values: dict[str, Any]) -> Any:
         """``bd update --metadata <json>``: merged into the bead's document, never replacing it."""
-        from beads_v1_3.models import ApplyMetadataPatch
+        from bd_api_v0_client.models import ApplyMetadataPatch
 
         return ApplyMetadataPatch(merge=values)
 
@@ -242,7 +242,7 @@ class ApiBdHive(BdHive):
         return spelled_as_bd(self.session.get_issue(bead_id).to_dict())
 
     def create_bead(self) -> str:
-        from beads_v1_3.models import ClaimRequest, CreateIssueRequest
+        from bd_api_v0_client.models import ClaimRequest, CreateIssueRequest
 
         created = self.session.create_issue(
             CreateIssueRequest(
