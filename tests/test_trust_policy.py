@@ -9,7 +9,7 @@ policy takes a fixed clock), planted dummies only.
 | Check | Expected | Tests |
 |---|---|---|
 | Trust ``off`` | today's records and decisions | ``test_off_*`` (and the selective-validation
-  receipt-identity tests in ``test_attested_reuse.py``) |
+  receipt-identity test ``test_trust_off_receipt_identity`` below) |
 | ``shadow`` | verified records with all checks; gates still run locally | ``test_shadow_*`` |
 | ``accept`` with every condition | satisfies only its listed boundaries and keys |
   ``test_accept_*`` |
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import importlib.metadata
 import itertools
 import json
 import re
@@ -467,6 +468,8 @@ def test_accept_with_every_condition_is_accepted(world, boundary, tmp_path):
     assert record["binding"]["corr"] == CORR and record["binding"]["tree"] == TREE
     assert record["signature"]["format"] == "sigstore-bundle"
     assert record["verification"]["verifier"] == "beadhive.sigstore-keyless/v1"
+    # the version of the code that verified, never the record schema
+    assert record["verification"]["verifier_version"] == importlib.metadata.version("beadhive")
     for part in ("attestation", "bundle", "junit"):
         stored = record_path.parent / record["files"][part]["file"]
         assert hashlib.sha256(stored.read_bytes()).hexdigest() == record["files"][part]["sha256"]
@@ -808,6 +811,57 @@ def test_the_store_skips_a_record_whose_files_are_gone(world, stored):
     assert list(store.find(TREE, CMD_HASH, KEY)) == []
 
 
+@pytest.mark.parametrize(
+    "signed_at",
+    [None, 7, "", "not a time", "2026-12-14T00:00:00", ["2026-12-14T00:00:00+00:00"]],
+    ids=["null", "number", "empty", "garbage", "naive", "list"],
+)
+def test_a_record_with_a_malformed_signed_at_never_disables_the_key(world, stored, signed_at):
+    """``find`` sorts on ``signature.signed_at``: a record whose value is not a timezone-aware
+    instant is skipped (it can never count), and the key's good record is still found."""
+    store, found = stored
+    bad = dict(found.record, signature=dict(found.record["signature"], signed_at=signed_at))
+    (found.path.parent / f"{BACKEND}-999.json").write_text(json.dumps(bad))
+    assert [r.path for r in store.find(TREE, CMD_HASH, KEY)] == [found.path]
+
+
+def test_find_orders_by_the_signing_instant_not_its_text(world, stored):
+    """Newest first by instant, not by text: ``09:00+08:00`` (01:00Z) sorts after
+    ``02:00+00:00`` (02:00Z) although its text sorts first."""
+    store, found = stored
+    for name, signed_at in (("1", "2026-12-14T09:00:00+08:00"), ("2", "2026-12-14T02:00:00+00:00")):
+        record = dict(found.record, signature=dict(found.record["signature"], signed_at=signed_at))
+        (found.path.parent / f"{BACKEND}-{name}.json").write_text(json.dumps(record))
+    order = [r.path.name for r in store.find(TREE, CMD_HASH, KEY)]
+    assert order.index(f"{BACKEND}-2.json") < order.index(f"{BACKEND}-1.json")
+
+
+def _drop(report: TrustReport, name: str) -> TrustReport:
+    return replace(report, checks=tuple(check for check in report.checks if check.name != name))
+
+
+@pytest.mark.parametrize("name", [n for n, _c in CHECKS if n != "stored-material"])
+def test_an_accepted_attest_report_requires_every_return_time_check(world, name):
+    """A return-time report missing any expected check name is not accepted, even with every
+    present check passing: a check never evaluated is never a pass."""
+    report = world.policy().evaluate(ENTRY, KEY, "submit", TREE, CMD_HASH, world.run())
+    assert report is not None and report.accepted, report.reason
+    assert report.check("stored-material") is None
+    dropped = _drop(report, name)
+    assert not dropped.failed and not dropped.accepted
+    assert isinstance(dropped.decision, Advisory) and name in dropped.reason
+
+
+@pytest.mark.parametrize("name", [n for n, _c in CHECKS if n != "shard-verdicts"])
+def test_an_accepted_reverify_report_requires_every_at_use_check(world, stored, name):
+    _store, found = stored
+    report = _reverify(world.policy(), found)
+    assert report.accepted, report.reason
+    assert report.check("shard-verdicts") is None
+    dropped = _drop(report, name)
+    assert not dropped.failed and not dropped.accepted
+
+
 # ---- the edge: config, global layer only ----------------------------------------------------
 
 
@@ -1092,6 +1146,138 @@ def test_the_read_filter_never_moves_an_attestation_to_another_column(
         target_ref=target_ref,
     )
     assert rc == 0 and sorted(ran) == ["just attest-docs", "just attest-unit"]
+
+
+@pytest.mark.parametrize(
+    "trust,reads",
+    [(None, False), ("off", False), ("shadow", False), ("accept", True)],
+)
+def test_the_may_accept_pre_check_runs_before_the_integration_branch_is_read(
+    world, monkeypatch, capsys, trust, reads
+):
+    """With no trust entry accepting at any column, the gate reads nothing else: not even
+    ``config.integration_branch`` (which it would need to work out its own column)."""
+    from beadhive import selective_validation
+    from beadhive.bootstrap import attested_validation
+
+    read: list[bool] = []
+
+    def integration_branch(*_a):
+        read.append(True)
+        raise RuntimeError("integration branch read")
+
+    monkeypatch.setattr(selective_validation.config, "integration_branch", integration_branch)
+    cfg = _edge_cfg(world, trust=_trust_dict(world, mode=trust) if trust else None)
+    assert attested_validation.may_accept_at(cfg, None) is reads
+    assert selective_validation._attested_reuse({}, cfg, "submit", "wt/bead/issue/b") is None
+    assert bool(read) is reads
+    assert ("attested reuse unavailable" in capsys.readouterr().err) is reads
+
+
+class _SubmitWorktree:
+    """The worktree double a real single-bead ``bh work submit`` validation sees: the hive's
+    own repository stands in for the clean clone, and every key command the evaluator hands
+    its ``CheckoutKeyRunner`` is recorded instead of run."""
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self.ran: list[str] = []
+        self.target_refs: list[str | None] = []
+
+    def _branch_sha(self, entry, branch):
+        return _git(self.repo, "rev-parse", branch)
+
+    def measuring_base(self, cfg, entry, bead, fork_of=None):
+        return "main"
+
+    def clone_for_branch(self, entry, branch):
+        return self.repo
+
+    def clean_checkout(self, entry, ref, cmd, **kwargs):
+        self.ran.append(cmd)
+        self.target_refs.append(kwargs.get("target_ref"))
+        return 0
+
+
+def _submit_api(worktree: _SubmitWorktree):
+    """``impl__validate_submit_checkout``'s collaborators: the REAL ``selective_validation``
+    (and through it the real read filter), doubles for telemetry and the console only."""
+    from types import SimpleNamespace
+
+    from beadhive import registry, selective_validation, validation_ledger
+
+    return SimpleNamespace(
+        worktree=worktree,
+        selective_validation=selective_validation,
+        config=SimpleNamespace(validate_cmd=lambda *a, **k: "just check"),
+        registry=registry,
+        validation_ledger=validation_ledger,
+        validation_records=SimpleNamespace(running_runs=lambda *a, **k: []),
+        otel=SimpleNamespace(
+            count_validation=lambda *a, **k: None, record_validation_duration=lambda *a: None
+        ),
+        typer=SimpleNamespace(echo=lambda *a, **k: None, Exit=SystemExit),
+        time=SimpleNamespace(perf_counter=lambda: 0),
+        RETRYABLE_VALIDATION_EXIT=75,
+        _vres=lambda rc: "pass",
+        _hive=lambda entry: "hive",
+    )
+
+
+@pytest.mark.parametrize("trust", ["accept", "absent"])
+def test_a_single_bead_submit_reaches_the_attested_read_path(
+    world, hive, monkeypatch, capsys, trust
+):
+    """End to end through ``bh work submit``'s own validation call
+    (``work_submission.impl__validate_submit_checkout``): with an accepted attestation planted
+    for the bead's tree and a trust entry accepting at ``submit``, the submit's target (its own
+    bead branch) puts the gate at the ``submit`` column, the attested store is read and the
+    attested key is not run.  With no trust configured the same submit runs every key."""
+    from beadhive import selective_validation, work_submission
+
+    entry, repo = hive
+    branch = "wt/bead/issue/bh-x"
+    _git(repo, "branch", branch)
+    _plant(world, entry)
+    cfg = _edge_cfg(world, trust=_trust_dict(world) if trust == "accept" else None)
+    real = _REAL_REUSE_FILTER
+    material = Material({hashlib.sha256(world.root).hexdigest(): world.root})
+    factory = keyless_factory(repo=world.repo, integration_branch="main")
+    from beadhive.bootstrap import attested_validation
+
+    boundaries: list[str] = []
+
+    def reuse_filter(*a, **k):
+        found = real(*a, clock=lambda: NOW, material=material, verifier_factory=factory, **k)
+        if found is not None:
+            boundaries.append(found.boundary)
+        return found
+
+    monkeypatch.setattr(attested_validation, "reuse_filter", reuse_filter)
+    seen: list[str | None] = []
+    real_run = selective_validation.run
+
+    def run(*a, **k):
+        seen.append(k.get("target_ref"))
+        return real_run(*a, **k)
+
+    monkeypatch.setattr(selective_validation, "run", run)
+    worktree = _SubmitWorktree(repo)
+    work_submission.impl__validate_submit_checkout(
+        _submit_api(worktree), entry, branch, cfg, bead="bh-x"
+    )
+    assert seen == [branch]
+    assert set(worktree.target_refs) == {branch}
+    out = capsys.readouterr().out
+    if trust == "accept":
+        assert boundaries == ["submit"]
+        assert worktree.ran == ["just attest-docs"]
+        assert "unit: remote attestation reused (gh-phase2 run" in out
+        assert "verified at submit" in out
+    else:
+        assert boundaries == []
+        assert sorted(worktree.ran) == ["just attest-docs", "just attest-unit"]
+        assert "remote attestation reused" not in out
 
 
 def test_accept_only_for_listed_keys_at_reuse(world, hive, monkeypatch):

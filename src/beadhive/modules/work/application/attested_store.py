@@ -88,6 +88,7 @@ class AttestedRecord:
     path: Path
     record: dict
     entry_name: str
+    signed_at: dt.datetime
     binding: Binding
     material: RetainedMaterial
     digests: dict[str, str | None]
@@ -194,7 +195,7 @@ class AttestedStore:
             },
             "verification": {
                 "verifier": verified.verifier,
-                "verifier_version": RECORD_SCHEMA,
+                "verifier_version": verified.verifier_version,
                 "verified_at": self.clock().isoformat(),
                 "pins_digest": verified.pins_digest,
             },
@@ -209,9 +210,10 @@ class AttestedStore:
     def find(self, tree: str, cmd_hash: str, key: str) -> Iterator[AttestedRecord]:
         """Every readable attested record for ``(tree, cmd_hash)`` naming ``key``, newest first.
 
-        A record that does not parse, names another tree, command or key, or whose retained
-        files are missing is skipped: it can never count.  Reading is all this does; whether a
-        record counts is the policy's ``reverify``.
+        A record that does not parse, names another tree, command or key, has no
+        timezone-aware ``signature.signed_at``, or whose retained files are missing is skipped:
+        it can never count, and it never stops another record of the key being read.  Reading
+        is all this does; whether a record counts is the policy's ``reverify``.
         """
         try:
             folder = self._folder(ATTESTED_DIR, tree, cmd_hash)
@@ -226,7 +228,7 @@ class AttestedStore:
             read = _read_record(path, tree=tree, cmd_hash=cmd_hash, key=key)
             if read is not None:
                 found.append(read)
-        found.sort(key=lambda r: (str(r.record["signature"]["signed_at"]), r.path.name))
+        found.sort(key=lambda r: (r.signed_at, r.path.name))
         yield from reversed(found)
 
 
@@ -249,6 +251,9 @@ def _read_record(path: Path, *, tree: str, cmd_hash: str, key: str) -> AttestedR
         name = record["entry"]["name"]
         if not is_name(name):
             return None
+        signed_at = _aware(record["signature"]["signed_at"])
+        if signed_at is None:
+            return None
         binding = Binding.from_json(record["binding"])
         data: dict[str, bytes | None] = {}
         digests: dict[str, str | None] = {}
@@ -268,6 +273,7 @@ def _read_record(path: Path, *, tree: str, cmd_hash: str, key: str) -> AttestedR
             path=path,
             record=record,
             entry_name=name,
+            signed_at=signed_at,
             binding=binding,
             material=RetainedMaterial(
                 attestation=data["attestation"], bundle=data["bundle"], junit=data["junit"]
@@ -276,3 +282,16 @@ def _read_record(path: Path, *, tree: str, cmd_hash: str, key: str) -> AttestedR
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _aware(value: object) -> dt.datetime | None:
+    """``value`` as a timezone-aware instant (RFC 3339 / ISO 8601 text), else ``None``."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(dt.UTC)

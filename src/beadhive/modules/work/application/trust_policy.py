@@ -104,7 +104,9 @@ from .validation_routing import aggregate_key
 
 __all__ = [
     "ACCEPTING_SHAPES",
+    "AT_USE_CHECKS",
     "CHECKS",
+    "RETURN_TIME_CHECKS",
     "STATIC_CHECKS",
     "AttestationRecorder",
     "Binding",
@@ -157,6 +159,15 @@ STATIC_CHECKS: tuple[str, ...] = (
     "local-landing",
 )
 _CONDITION = dict(CHECKS)
+#: The checks an accepted report must carry, by when it was evaluated: at return time
+#: (``attest``) every check but ``stored-material``; at use (``reverify``) every check but
+#: ``shard-verdicts`` (the shard verdicts were fetched at return time only).
+RETURN_TIME_CHECKS: tuple[str, ...] = tuple(
+    name for name, _condition in CHECKS if name != "stored-material"
+)
+AT_USE_CHECKS: tuple[str, ...] = tuple(
+    name for name, _condition in CHECKS if name != "shard-verdicts"
+)
 
 #: ``work.landing`` / ``work.validation`` values under which a local run still stands before
 #: the integration branch (condition 13): a positive list, so an unknown value fails closed.
@@ -274,8 +285,10 @@ class RetainedMaterial:
 class TrustReport:
     """Every check ``attest`` (or :meth:`ConfiguredTrustPolicy.reverify`) evaluated.
 
-    ``accepted`` only when the mode is ``accept`` and every check holds.  ``verified`` and
-    ``material`` are set when the offline verification passed.
+    ``accepted`` only when the mode is ``accept``, every check holds and every ``expected``
+    check name (:data:`RETURN_TIME_CHECKS` or :data:`AT_USE_CHECKS`) is among them: a check
+    that was never evaluated is never a pass.  ``verified`` and ``material`` are set when the
+    offline verification passed.
     """
 
     entry: BackendEntry
@@ -288,19 +301,30 @@ class TrustReport:
     binding: Binding | None = None
     verified: VerifiedAttestation | None = None
     material: RetainedMaterial | None = field(default=None, repr=False)
+    expected: tuple[str, ...] = RETURN_TIME_CHECKS
 
     @property
     def failed(self) -> tuple[TrustCheck, ...]:
         return tuple(check for check in self.checks if not check.ok)
 
     @property
+    def missing(self) -> tuple[str, ...]:
+        """The ``expected`` check names this report does not carry."""
+        present = {check.name for check in self.checks}
+        return tuple(name for name in self.expected if name not in present)
+
+    @property
     def accepted(self) -> bool:
-        return self.mode == "accept" and bool(self.checks) and not self.failed
+        return (
+            self.mode == "accept" and bool(self.expected) and not self.failed and not self.missing
+        )
 
     @property
     def reason(self) -> str:
         failed = self.failed
         if not failed:
+            if self.mode == "accept" and self.missing:
+                return f"checks not evaluated: {', '.join(self.missing)}"
             return "accepted" if self.accepted else f"trust mode is {self.mode}"
         first = failed[0]
         return f"condition {first.condition} ({first.name}): {first.detail}"
@@ -595,6 +619,7 @@ class ConfiguredTrustPolicy:
                 mode=rule.mode if rule is not None else "off",
                 checks=_ordered(checks or [_no("trust-config", "a local record never counts")]),
                 binding=binding,
+                expected=AT_USE_CHECKS,
             )
         stored = [
             name
@@ -637,6 +662,7 @@ class ConfiguredTrustPolicy:
             binding=binding,
             verified=verified,
             material=material if verified is not None else None,
+            expected=AT_USE_CHECKS,
         )
 
     # ---- the offline verification --------------------------------------------------------
