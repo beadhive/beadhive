@@ -2404,9 +2404,15 @@
           "title": "Push Timeout Seconds",
           "type": "integer"
         },
+        "ref_base": {
+          "default": "refs/heads/bh/validate/",
+          "description": "The namespace this entry's validate refs are pushed, force-updated and pruned under (default refs/heads/bh/validate/; unset with a ref_prefix under the legacy refs/heads/validate/, it is that legacy base); the same hard limits as work.validation_remote.ref_base. A candidate-ref entry's workflow push trigger must match it.",
+          "title": "Ref Base",
+          "type": "string"
+        },
         "ref_prefix": {
-          "default": "refs/heads/validate/",
-          "description": "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a sub-prefix of it ending in '/' (workflow_dispatch takes branches only, bh-dv4eo E6).",
+          "default": "refs/heads/bh/validate/",
+          "description": "Ref prefix the validate refs are pushed under: defaults to the entry's ref_base; an explicit value must be ref_base or a sub-prefix of it ending in '/' (workflow_dispatch takes branches only, bh-dv4eo E6).",
           "title": "Ref Prefix",
           "type": "string"
         },
@@ -5465,9 +5471,15 @@
           "title": "Push Timeout Seconds",
           "type": "integer"
         },
+        "ref_base": {
+          "default": "refs/heads/bh/validate/",
+          "description": "The namespace every validate ref is pushed, force-updated and pruned under (default refs/heads/bh/validate/; unset with a ref_prefix under the legacy refs/heads/validate/, it is that legacy base). Must start with refs/heads/, end with '/', name at least one segment, be a valid ref name, and never equal, contain or sit under refs/heads/main, refs/heads/wt/ or the hive's integration branch (checked on the merged config). Changing it means editing the push trigger of the repository's validate.yml to match (bh doctor flags a mismatch).",
+          "title": "Ref Base",
+          "type": "string"
+        },
         "ref_prefix": {
-          "default": "refs/heads/validate/",
-          "description": "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a sub-prefix of it ending in '/'. Anything outside refs/heads/validate/ is refused.",
+          "default": "refs/heads/bh/validate/",
+          "description": "Ref prefix the validate refs are pushed under: defaults to the effective ref_base; an explicit value must be ref_base or a sub-prefix of it ending in '/' (checked on the merged config, so a hive may narrow a fleet ref_base). Anything outside ref_base is refused.",
           "title": "Ref Prefix",
           "type": "string"
         },

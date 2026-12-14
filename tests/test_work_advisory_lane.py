@@ -91,7 +91,7 @@ def test_submit_with_the_lane_on_starts_the_run_records_it_and_does_not_wait(
     run = advisory_lane.load_run(_runs_dir(hive), "mr-1")
     assert run is not None and run.state == "queued" and not run.ingested
     sha = _git("rev-parse", "wt/bead/issue/mr-1", cwd=hive.main).stdout.strip()
-    assert run.ref.commit == sha and run.ref.ref == f"refs/heads/validate/mr-1-{sha[:12]}"
+    assert run.ref.commit == sha and run.ref.ref == f"refs/heads/bh/validate/mr-1-{sha[:12]}"
     assert [(k.key, k.shards) for k in run.keys] == [("unit", 1), ("stateful", 2)]
     # Started, not waited for: the fake has not even created the run.
     assert lane.poll(run.ref).run.run_id is None
@@ -147,7 +147,7 @@ def test_group_submit_starts_one_run_for_the_shared_commit_and_records_every_mem
     runs = _runs_dir(hive)
     first, second = (advisory_lane.load_run(runs, m) for m in ("mr-1.1", "mr-1.2"))
     assert first == second and first.ref.commit == sha
-    assert first.ref.ref == f"refs/heads/validate/mr-1.1-{sha[:12]}"
+    assert first.ref.ref == f"refs/heads/bh/validate/mr-1.1-{sha[:12]}"
 
     # Each member's copy is refreshed on its own: show for the second member ingests the run.
     lane.complete(first.ref)

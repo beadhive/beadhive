@@ -1465,3 +1465,26 @@ applies these: as edits to open beads, and as follow-up beads for the closed one
 - Stage 2 (`molecule` for nested epics), unchanged.
 - A per-column `accept_keys`. One list per entry holds; a narrower list for `finish-exact` would
   need its own field.
+
+## Amendment 2026-12-14 — the validate-ref namespace (bh-am7yv4)
+
+**Status:** Accepted 2026-12-14 by the operator (epic `bh-6fhmnu`, bead `bh-am7yv4`).
+
+Where this ADR names `refs/heads/validate/`, `validate/**` or `refs/heads/validate/<epic>-<short-sha>`
+(the landed lane in "Context", section 8's `ref_prefix`, Amendment S1B's push of M, and its
+risk table), read the effective validate-ref base: `work.validation_remote.ref_base` or a
+`gh-actions` entry's `ref_base`, default `refs/heads/bh/validate/`, with the phase-1 trigger
+`branches: ["bh/validate/**"]`. Nothing about trust moves with it:
+
+- The wrapper W, the request file, `verify_wrapper` and every verdict and attestation input are
+  unchanged; a verdict names C's commit and tree, never the ref.
+- The push choke point still refuses any computed ref outside the effective base before git runs;
+  only the root of that rule is configurable, under hard limits (a `refs/heads/` namespace with at
+  least one segment, a valid ref name, never the integration branch or `refs/heads/wt/`).
+- `validate-dispatch.yml` and `.github/actions/validate-setup` are not edited. The validator path
+  set includes `modules/work/domain/remote_validation.py`, which this change edits (the default
+  base constant), so the validator digest changes for commits that carry it: record the new
+  digest per the [allow-list runbook](../runbooks/validator-digest-allow-list.md) before a
+  phase-2 run of such a commit is expected to verify.
+- The standing operator push grant, worded for `refs/heads/validate/*`, must be restated for the
+  new base. This amendment does not restate it.

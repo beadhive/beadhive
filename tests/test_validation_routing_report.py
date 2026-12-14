@@ -260,3 +260,34 @@ def test_an_unconfigured_doctor_section_renders_nothing(cfg, monkeypatch):
     monkeypatch.setattr(doctor.typer, "echo", lambda text="": lines.append(text))
     doctor._render_validation_routing(doctor._data_validation_routing(cfg))
     assert lines == []
+
+
+@pytest.mark.parametrize(
+    ("branches", "flagged"), [('["validate/**"]', True), ('["bh/validate/**"]', False)]
+)
+def test_doctor_flags_a_hive_whose_validate_trigger_misses_the_ref_base(
+    tmp_path, monkeypatch, branches, flagged
+):
+    """bh-am7yv4: a hive with the lane on whose local validate.yml push trigger does not cover
+    the effective ref_base is a doctor problem carrying the one-line fix."""
+    from beadhive import registry
+
+    workflow = tmp_path / ".github" / "workflows" / "validate.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(f"on:\n  push:\n    branches: {branches}\n", encoding="utf-8")
+    monkeypatch.setattr(registry, "hive_dir", lambda entry: tmp_path)
+    remote = {"enabled": True, "repository": "example/example", "keys": ["docs"]}
+    hive = {"provider": "github", "org": "acme", "repo": "widget", "prefix": "wid"}
+    hive["work"] = {"validation_remote": remote}
+    cfg = _cfg({}, hive)
+    found = doctor._validate_trigger_problems(cfg, {})
+    if not flagged:
+        assert found == []
+        return
+    (problem,) = found
+    assert problem.startswith("`github/acme/widget`: .github/workflows/validate.yml")
+    assert "refs/heads/bh/validate/" in problem
+    assert 'set its on.push.branches to ["bh/validate/**"]' in problem
+    # The doctor section lists it with the config checks' own problems.
+    data = report.routing_report(cfg, {}, problems=found)
+    assert data["configured"] is True and data["problems"] == found

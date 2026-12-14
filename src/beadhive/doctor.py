@@ -4064,6 +4064,37 @@ def _data_shadow_reports(cfg) -> list[dict]:
     return found
 
 
+def _validate_trigger_problems(cfg, host_layer) -> list[str]:
+    """Each registered hive whose phase-1 workflow's push trigger does not match the effective
+    validate-ref base it relies on (bh-am7yv4), with the one-line fix.  Read-only: the workflow
+    file in the hive's checkout; a hive without one (its runs live in another repository) is
+    skipped, never guessed."""
+    from .modules.config.application import validation_routing as routing_config
+
+    raw = dict(cfg) if isinstance(cfg, dict) else {}
+    global_work = raw.get("work") if isinstance(raw.get("work"), dict) else {}
+    host_work = host_layer.get("work") if isinstance(host_layer.get("work"), dict) else {}
+    found: list[str] = []
+    for entry in registry.hives(raw):
+        try:
+            hive_work = entry.get("work") if isinstance(entry.get("work"), dict) else {}
+            checks = routing_config.trigger_checks(global_work, hive_work, host_work=host_work)
+            if not checks:
+                continue
+            hive = registry.hive_dir(entry)
+            for workflow, base in checks:
+                path = hive / workflow
+                if not path.is_file():
+                    continue
+                for problem in routing_config.validate_trigger_problems(
+                    path.read_text(encoding="utf-8"), base, workflow=workflow
+                ):
+                    found.append(f"`{registry.hive_key(entry)}`: {problem}")
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+    return found
+
+
 def _data_validation_routing(cfg) -> dict:
     """The routing table, every inert note and the shadow agreement report (routing ADR item 7).
 
@@ -4081,7 +4112,10 @@ def _data_validation_routing(cfg) -> dict:
     data = routing_report(
         raw,
         host_layer,
-        problems=[p["message"] for p in cv.validation_routing_problems(raw, host=host_layer)],
+        problems=[
+            *(p["message"] for p in cv.validation_routing_problems(raw, host=host_layer)),
+            *_validate_trigger_problems(raw, host_layer),
+        ],
         notes=cv.validation_routing_notes(raw, host=host_layer),
         home=work_settings.home(),
     )
