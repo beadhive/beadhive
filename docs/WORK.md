@@ -13,7 +13,9 @@ already exist — `bd` (Beads), [`bh worktree`](WORKTREES.md), and per-agent ide
 
 Validation can be split into graph-derived keys instead of rerunning the whole gate at every
 boundary. See [Graph-derived attest keys](ATTEST-KEYS.md) for the key catalog, safety rules,
-backend contract, rollback, and the docs-only timing example.
+backend contract, rollback, and the docs-only timing example. Opt-in remote placement and trust
+(`work.validation_routing`, `work.validation_trust`) are in
+[Validation routing](VALIDATION-ROUTING.md).
 
 ## Lifecycle
 

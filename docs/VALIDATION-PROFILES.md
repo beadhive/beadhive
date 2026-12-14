@@ -72,3 +72,15 @@ requests. A ref older than `prune_after_days` (7) is due for deletion by
 through the one choke point in `beadhive.modules.work.application.remote_push`, which refuses
 any other destination before git runs. Auth is whatever `git` and `gh` already have; no token
 is read or printed.
+
+## Routed remote validation (opt-in, beyond the advisory lane)
+
+The advisory lane above never counts. `work.validation_routing` places each key a gate still has
+to run on a named backend, and `work.validation_trust` can let a **verified, signed** remote
+verdict satisfy a `submit` or `merge` gate for a key you list: `shadow` first (verify and
+record, never count), then `accept`. Both are off by default and `work.validation_remote` keeps
+working, but the two cannot be enabled together in one hive. Profiles are unaffected: routing
+places the keys a profile selects, it does not change which keys the profile selects, and it
+applies only under `work.gate.model: keys`. See [VALIDATION-ROUTING.md](VALIDATION-ROUTING.md)
+for what counts, the shadow agreement report in `bh doctor`, and the known limits, and the
+[runbooks](runbooks/validation-shadow.md) for each step.
