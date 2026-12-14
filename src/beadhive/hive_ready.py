@@ -503,6 +503,21 @@ def _tracked_sync_remote_check(entry, root: Path) -> Check:
     return Check("tracked sync.remote", True, "missing", finding)
 
 
+def _state_published_check(root: Path) -> Check:
+    """Optional: this hive's bead state is unpublished when its newest push failed (or a flush
+    is pending) with no success since, read from the push log alone (bh-aagebe). Never fails
+    the gate; ``na`` when nothing is unpublished or the store cannot be named."""
+    from . import state_push, state_unpublished
+
+    try:
+        found = state_unpublished.current(store=state_push.store_key(root))
+    except Exception:  # advisory: a probe that cannot answer reports nothing
+        found = []
+    if not found:
+        return Check("state published", False, "na", "no unpublished bead state on record")
+    return Check("state published", False, "warn", found[0].line())
+
+
 def _host_daemon_check(cfg) -> Check:
     """Optional daemon availability; direct CLI/stdio readiness never depends on it."""
     if not daemon_supervisor.configured(cfg):
@@ -704,6 +719,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_dolt_server_check(root))
     checks.append(_tracked_sync_remote_check(entry, root))
     checks.append(_host_daemon_check(cfg))
+    checks.append(_state_published_check(root))
     checks.append(_schema_version_check(entry, root))
     seat_programs = _seat_program_check(cfg, entry)
     if seat_programs is not None:

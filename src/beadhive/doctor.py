@@ -932,6 +932,43 @@ def _render_unpublished(findings: list[dict]) -> None:
             typer.echo(f"    fix ({line})")
 
 
+# ---- unpublished bead state (bh-aagebe) ---------------------------------------------------
+# The push log's newest outcome per store: a failed push with no success after it, shown as
+# "state unpublished since <time> (<last error>)" until the next successful push. Silent when
+# nothing is unpublished. Read from the log tail only; no dolt call.
+
+
+@_fleet_safe
+def _data_state_unpublished(cfg) -> list[dict]:
+    from . import state_push, state_unpublished
+
+    names: dict[str, str] = {}
+    for e in registry.hives(cfg):
+        try:
+            names[state_push.store_key(registry.hive_dir(e))] = (
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+            )
+        except Exception:
+            continue
+    return [
+        {
+            "hive": names.get(u.store, f"store {u.store}"),
+            "since": u.since.isoformat(timespec="seconds"),
+            "error": u.error,
+            "line": u.line(),
+        }
+        for u in state_unpublished.current()
+    ]
+
+
+def _render_state_unpublished(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# bead state not published ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['hive']}: {f['line']}")
+
+
 # ---- bd routing section (bh-5lpl9.1) -------------------------------------------
 # bd falls back to its actor-based `routing.mode auto` heuristic when `routing.mode` is unset;
 # bh routes by subject and visibility instead (docs/design/beads-methodology-divergence-adr.md),
@@ -3842,6 +3879,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "beads_role": _timed(timings, "beads_role", _data_beads_role, cfg),
         "beads_routing": _timed(timings, "beads_routing", _data_beads_routing, cfg),
         "unpublished": _timed(timings, "unpublished", _data_unpublished, cfg),
+        "state_unpublished": _timed(timings, "state_unpublished", _data_state_unpublished, cfg),
         "stores": _timed(timings, "stores", _data_stores, cfg),
         "store_engine": _timed(timings, "store_engine", _data_store_engine, cfg),
         "dispatch": _timed(timings, "dispatch", _data_dispatch, cfg),
@@ -4176,6 +4214,7 @@ def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
     _render_beads_role(data["beads_role"])
     _render_beads_routing(data.get("beads_routing") or [])
     _render_unpublished(data.get("unpublished") or [])
+    _render_state_unpublished(data.get("state_unpublished") or [])
     _render_stores(data.get("stores") or [])
     _render_store_engine(data["store_engine"])
     _render_dispatch(data["dispatch"])

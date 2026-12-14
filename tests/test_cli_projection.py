@@ -105,8 +105,9 @@ def test_assembled_tree_is_entirely_catalog_derived_and_idempotent() -> None:
     # (bh-8nla1l, wire 2.38.0), then the six `host runtime` verbs (bh-vukgy5), then
     # `work close`, `hq why` and `hive frames` (bh-sfp9o, wire 2.42.0), then
     # `host runtime launcher-restore` (bh-luz16s) and `host runtime adopt` and `unadopt`
-    # (bh-2x5kma, wire 2.43.0), then `work refresh` (bh-d7bncq, wire 2.44.0)
-    assert len(declarations) == 324
+    # (bh-2x5kma, wire 2.43.0), then `work refresh` (bh-d7bncq, wire 2.44.0), then
+    # `hive flush` (bh-kptl2v, wire 2.45.0)
+    assert len(declarations) == 325
     assert {
         "hq.beadyard",
         "hq.beadyard-adopt",

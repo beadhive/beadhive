@@ -51,7 +51,7 @@ def _published(monkeypatch):
     """Record the frame-ref publishes; each notes whether the remote already had the land."""
     seen = []
 
-    def push(cfg, main, actor, message, entry=None):
+    def push(cfg, main, actor, message, entry=None, **_kw):
         if not message.startswith("submit"):  # submit publishes under every mode
             seen.append(message)
 
@@ -376,7 +376,7 @@ def test_a_non_writer_merge_publishes_only_after_the_push_landed(hive, fakebd, m
     monkeypatch.setattr(
         work,
         "_push_state",
-        lambda cfg, main, actor, message, entry=None: order.append(
+        lambda cfg, main, actor, message, entry=None, **_kw: order.append(
             (
                 "publish",
                 message,

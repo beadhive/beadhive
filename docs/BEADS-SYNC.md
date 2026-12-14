@@ -147,12 +147,104 @@ local case falls out for free.
   `open` runs the frame-ref merge (no `--strategy`; `metadata.clone_id` stays the writer's; an
   id collision is held, never resolved by taking a side; a conflicting ref blocks nothing).
   `hive.sync.auto_commit: batch` maps onto bd's `dolt.auto-commit` so local writes coalesce
-  until the next flush. `submit` and `finish` still push synchronously (condition 18);
-  `close` may join them through `hive.sync.durable_verbs`, and `bh work close --await-sync`
-  asks the daemon for a flush and waits for the push that started after the close. Every
+  until the next flush. **Durability contract** (amended 2026-12-14, DECISION `bh-8v5mxc`): a
+  durable verb (`hive.sync.durable_verbs`: `submit` and `finish`, and `close` if added) returns
+  once its state is committed locally, its work backup is pushed (condition 18's ordering,
+  unchanged), and a flush is requested; the state is published when the pusher's next push
+  lands. `submit` and `finish` request an immediate flush, the pusher's interval defaults to
+  10 minutes (configurable), and release and push-main always flush first. Residual risk,
+  accepted: losing the frame's disk before a flush loses those commits; claims rewind and the
+  work is resumable from its backup. The single pusher that carries this contract,
+  `hive.sync.single_pusher` (`bh-kptl2v`), is opt-in and off by default; while it is off,
+  `submit` and `finish` keep today's best-effort push (inline, or `submit`'s detached child
+  under `work.state_push: background`) and `auto_push.interval` defaults to `5m`.
+  `bh work close --await-sync` asks the daemon for a flush and waits for the push that started
+  after the close. Every
   background push and pull records a typed outcome in `$BH_HOME/state/hive-sync.json`;
   `bh doctor` (write policy section) shows pending commits, the last push, the last error and
   the next retry per hive.
+- **The `hive.sync` loop as the single pusher (`hive.sync.single_pusher`, bh-kptl2v; opt-in,
+  default off).** With the key on for a hive, the host daemon's `hive.sync` loop is the ONE
+  pusher of that hive's store on this host. The lifecycle verbs (`submit`, `assign`, `finish`,
+  `close`, `bh hive sync`, the non-writer merge publish) commit locally (`bd dolt commit`), push
+  the work backup where they did before, mark the store unpushed and return: no push and no
+  child process, so `finish` no longer pays a 7-10 minute fsck inline. `submit`, `finish`,
+  `bh hive sync` and a durable or `--await-sync` `close` also request an immediate flush (the
+  loop pushes at its next 5-second poll); the others ride the timer (`auto_push.interval`, `10m`
+  when unset) or `auto_push.max_pending`, so N verbs inside one interval produce one push. A
+  failed push backs off within
+  `auto_push.retry_backoff` and is retried while anything is pending. Explicit flushes request a
+  push and wait for the first one that STARTED after the request; a failed push or none within
+  the timeout is reported and exits 1:
+  - `bh hive flush [HIVE] [--wait] [--timeout S]` (default timeout 1800 s), the operator verb;
+  - `bh hive sync --push` (the default pull-then-push only requests one);
+  - `just push` and `just release`, through `bh hive flush --wait`, before git connects;
+  - `bh host retire` and `bh host lease release` (`--all` too), before the lease is yielded: once
+    it is gone this host no longer pushes the hive, so a failed flush keeps the lease.
+
+  Until the push lands, `bh doctor`, `bh hive ready` and the verb banner report the store as
+  `flush pending` from its oldest unpushed commit (markers at
+  `$BH_HOME/run/state-push/<store key>.flush.json`, keyed like the push lock and cleared by the
+  next successful push of the store, whoever runs it). `bh report` keeps its inline push: it
+  pushes only an uncloned hive's hub cache, which no pusher serves; so do `bh hive sync` legs
+  with `--remote`, `--force` or an HQ-declared remote, and any checkout the loop does not serve
+  (not a registered hive, or no checkout on this host). With the key off nothing changes: every
+  verb pushes as before, under the lock below.
+
+  The pusher is the host daemon (`bh host daemon serve`), so it must be running. The daemon starts its
+  `hive.sync` loop only when some registered hive has `hive.sync` on at start: after turning the
+  key on for the first hive of a host, restart the daemon. A host that stops being the hive's
+  writer (a deposed writer) keeps its unpushed commits: its loop records the push as `skipped`,
+  an explicit flush fails at once with that reason (`bh hive flush --wait` exits 1) and the store
+  stays `flush pending` until it is published from the writer side. The loop serves its hives one
+  at a time, so one hive's push (7-10 minutes of fsck on the factory's store) delays the timer
+  and flush pushes of every other pusher hive on that host by as much.
+- **One push per store at a time on a host (bh-8jvrue, bh-x1g80e.3).** Every push of a bead
+  store that bh issues holds one `flock` for that store around the whole push. `Engine.push_state`
+  takes it for the bead-state pushes of bh's verbs and loops: inline verbs (`finish`, `close`,
+  `report`, `bh sync`, `bh hq push`, onboard, public and fence publish), the `hive.sync` loop and
+  the `work.state_push` background child. The `fence_data` engines take the same lock around
+  their own pushes (fence cut-over step C5, rollback step R4, writer adopt step 2, the orphan
+  divert, the open-policy frame publish), as does `bh hive sync`'s `bd federation sync`
+  (`Engine.sync_state`), and so does every operator passthrough that can push the store
+  (`bh bd dolt push`, `bh bd sync`, `bh bd federation sync`, `bh bd sql` running `DOLT_PUSH`). A
+  push to another branch or ref of the same store still takes it: the remote manifest is per
+  database. The lock is keyed by the store (the shared-server data
+  directory plus the database name), so clones and worktrees of one hive share it and two hives
+  on one server do not. It is re-entrant per thread: the open-policy publish and the orphan
+  divert run inside `Engine.push_state`'s hold and re-enter it rather than wait on themselves.
+  Concurrent pushes of one store would race on the remote's manifest (an S3 remote without
+  conditional writes keeps the last writer) and each would run its own whole-store `dolt fsck`.
+  The lock has no off switch. A background child still stands down when a queued push will
+  carry its commit; an inline caller always waits (printing one `waiting for this store's push
+  lock` line) and pushes. Every `Engine.push_state` push, inline ones included, appends one line
+  to `<bh home>/logs/state-push.log`; the fence_data and passthrough pushes hold the lock but
+  write no line there. Two limits:
+  - **Pushes bh does not issue take no lock.** A `bd dolt push` run outside bh, and bd's own
+    `dolt.auto-push` (which a bh hive must not enable), bypass it; `bh doctor` already warns
+    that a raw `bd dolt push` bypasses bh.
+  - **One bh home per host.** The lock files live under `$BH_HOME/run/state-push`, so pushers
+    exclude each other only when they share one `BH_HOME`. Every bh process of one host user
+    does by default; two pushers of one store with different `BH_HOME` values do not.
+
+  Every push call site in `src/` and how the lock covers it (bh-x1g80e.3 sweep; the static test
+  `test_every_raw_push_site_is_classified_and_held_under_the_store_lock` fails on a new one):
+
+  | Call site | Push | Covered by |
+  |---|---|---|
+  | `engine.py` `BdEngine._push_state_locked` | `bd dolt push [--remote] [--force]` | `Engine.push_state` holds `store_lock(cwd)` around it; every `push_state` caller (`work`, `work_close`, `report`, `sync_remote` incl. host retire, `hq`, `onboard`, `public_publish`, `hive_fence_cli`, `hive_sync_loop`, the `state_push` child) |
+  | `fence_data.py` `BdServerEngine.push` | `bd dolt push [--remote <r>]` | `with self._push_lock()`: cut-over C5 and rollback R4 (`DoltMerge.publish`), writer adopt step 2 (`HiveFence.push`), the open-policy frame publish (`write_policy_publish`, re-enters the `push_state` hold) |
+  | `fence_data.py` `BdServerEngine.push_branch` | `CALL DOLT_PUSH(<remote>, 'main:<branch>')` (held session or `bd sql`) | `with self._push_lock()`: the orphan divert (`fence_orphan`, re-enters the `push_state` hold when its preflight runs there) |
+  | `fence_data.py` `DoltCliEngine.push` | `dolt push <remote> main` | `with self._push_lock()`, keyed by its database directory, which is the store `push_state` derives from the hive; same callers as `BdServerEngine.push` in embedded mode |
+  | `fence_data.py` `DoltCliEngine.push_branch` | `dolt push <remote> main:<branch>` | `with self._push_lock()`: the orphan divert in embedded mode |
+  | `bd.py` `_run_one` | operator passthrough `bh bd dolt push` (`push` anywhere among the `dolt` positionals, so `dolt --remote origin push` counts) | `state_push.store_lock(cwd)` around the bd run (refused with a message when the lock cannot be taken); `_is_store_publish` fails closed, classifying from the first `dolt` / `federation` / `sql` word when an unknown leading flag leaves the verb unparsed |
+  | `bd.py` `_run_one` | operator passthrough `bh bd sync` (top-level: pull, conflict check, then push to the configured Dolt remote) | the same `store_lock(cwd)`; `bh bd backup sync` is not this verb and stays unlocked (row below) |
+  | `bd.py` `_run_one` | operator passthrough `bh bd federation sync` | the same `store_lock(cwd)`: it pushes the store to each peer remote |
+  | `engine.py` `BdEngine.sync_state` | `bd federation sync [--peer] [--strategy]` (`bh hive sync`, `hive_sync.py`) | holds the same `store_lock(cwd)` around the bd run, so it matches the passthrough `bh bd federation sync`; a lock it cannot take is a failed outcome and bd does not run |
+  | `bd.py` `_run_one` | operator passthrough `bh bd sql` whose query calls `DOLT_PUSH(` (any case) | the same `store_lock(cwd)`; a query without the call (`SELECT ...`) stays unlocked |
+  | `beadhive_hq_storage_dolt` `SqlDoltMerge.publish` / `publish_branch` SQL fallback | `CALL DOLT_PUSH` | not reached from `src/`: a fence node always hands its engine, so these delegate to the engine pushes above; the engine-less SQL capabilities (`hive_server_capabilities`, `operator_capabilities`) serve accounts only |
+  | `beadhive_hq_storage_dolt` HQ / config stores and `SqlConnectionFenceEngine` | `CALL DOLT_PUSH` over DB-API | not called from `src/` today (package contract tests only); a caller that wires them must take the lock |
+  | `bd backup sync` (`engine.backup`, `backup.py`) | `DOLT_BACKUP sync` | not a push of the store's remote: it writes the backup destination, not the remote manifest |
 
 **Gaps (the net-new this design asks for):**
 

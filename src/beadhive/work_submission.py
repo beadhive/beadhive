@@ -398,7 +398,9 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
     # The gate + local review state above are submit's acceptance boundary. Reap before the
     # best-effort remote state push so a remote warning cannot retain already-accepted backups.
     _reap_accepted_safety_refs(api, entry, branch, labels=("refine",), boundary="submit")
-    api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry)
+    # `hive.sync.single_pusher` (bh-kptl2v): submit requests an IMMEDIATE flush from the pusher
+    # instead of pushing; off, it pushes exactly as before.
+    api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry, immediate=True)
     api.otel.count_bead_transition("review_pending", {"bh.review.gate": gate})
     verb = "reused open" if reuse else "opened"
     api.typer.echo(f"✓ submitted {bead} @ {sha} — {verb} {gate} review gate (worktree left intact)")

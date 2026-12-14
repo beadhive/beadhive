@@ -20,6 +20,16 @@ Trust-profiles ADR section 5. Today bead state moves only inside verbs; with
   and recorded (an id collision never takes a side), and one ref never blocks the others, the
   pushes or any verb (the ``bh-xwy5x`` decision's conditions 2 and 3 live in that module).
 
+* **The single pusher** (``hive.sync.single_pusher``, bh-kptl2v, opt-in). For a hive with it on
+  the loop is the ONE pusher of its store on this host: the verbs only commit (some also request
+  a flush, :mod:`beadhive.state_pusher`), so the timer (``auto_push.interval``, ``10m`` when
+  unset), ``auto_push.max_pending`` and flush requests are the only things that push. Every push
+  still goes through :meth:`Engine.push_state`, under the per-store lock. An answered flush that
+  found nothing pending clears the store's unpushed marker too (:func:`live_settled`); a flush of
+  a hive this host does not push (not the writer) is answered by recording the skip anew, so an
+  explicit flush fails at once instead of waiting out its timeout. The loop serves its hives one
+  at a time: one hive's push delays every other hive's.
+
 Every attempt records a typed :class:`~beadhive.hive_sync_state.SyncOutcome`; ``bh doctor``
 reads them. The loop is pure orchestration over injected collaborators (clock, route, pending
 count, push, pull, frame merge), so tests drive it with a fake clock and a dead remote; the
@@ -96,6 +106,9 @@ class SyncLoop:
     clock: Callable[[], float] = time.time
     state_path: Path | None = None
     count_every_s: float = COUNT_EVERY_S
+    #: Called with the hive and the time when a push attempt found nothing pending (the remote
+    #: already has every local commit): the store's unpushed marker can go.
+    settled: Callable[[SyncHive, float], Any] | None = None
     _clocks: dict[str, _Clocks] = field(default_factory=dict)
 
     # ---- one pass -----------------------------------------------------------------------
@@ -145,8 +158,15 @@ class SyncLoop:
         record = hive_sync_state.recorded(hive.hive, path=self.state_path)
         if route.kind == NONE:
             prior = record.push
-            if prior is not None and prior.status == Status.SKIPPED and prior.error == route.reason:
+            if (
+                prior is not None
+                and prior.status == Status.SKIPPED
+                and prior.error == route.reason
+                and not record.flush_pending
+            ):
                 return None  # already recorded; do not rewrite the record every tick
+            # Recorded anew for a flush request (bh-kptl2v): the skip started after the request,
+            # so a waiting explicit flush learns at once that nothing here pushes this hive.
             return self._record(
                 SyncOutcome(hive.hive, PUSH, Status.SKIPPED, now, now, error=route.reason)
             )
@@ -177,6 +197,11 @@ class SyncLoop:
             # Nothing to push: the remote already holds every local commit. A flush request is
             # answered here (the waiter's commits are on the target).
             clocks.next_push_at = now + settings.push_interval_s
+            if self.settled is not None:
+                try:
+                    self.settled(hive, now)
+                except Exception:  # noqa: BLE001 - a stale marker only over-reports pending
+                    pass
             return self._record(
                 SyncOutcome(
                     hive.hive,
@@ -473,6 +498,13 @@ def live_push(hive: SyncHive, route: Route) -> Any:
     return _engine().push_state(hive.hive_dir, message="bh: hive.sync auto-push")
 
 
+def live_settled(hive: SyncHive, at: float) -> None:
+    """Nothing is pending for ``hive``'s store: clear its unpushed marker (bh-kptl2v)."""
+    from . import state_push
+
+    state_push.settle_unpushed(state_push.store_key(hive.hive_dir), at)
+
+
 def live_pull(hive: SyncHive) -> Any:
     return _engine().pull_state(hive.hive_dir)
 
@@ -500,6 +532,7 @@ def build_loop(
         pull=live_pull,
         merge_frames=live_merge_frames,
         clock=clock,
+        settled=live_settled,
     )
 
 
