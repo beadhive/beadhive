@@ -8,6 +8,8 @@
 *.jsonl
 # ...except the synthetic BeadLog format examples (docs/design/beadlog-format-adr.md).
 !docs/schemas/beadlog/**/*.jsonl
+# ...and bh-qpxui E12's public Sigstore bundle and trusted root (verifier test fixtures).
+!tests/fixtures/remote_attestation_e12/*.jsonl
 backup/
 
 # OS / tooling cruft
