@@ -153,6 +153,25 @@ local case falls out for free.
   background push and pull records a typed outcome in `$BH_HOME/state/hive-sync.json`;
   `bh doctor` (write policy section) shows pending commits, the last push, the last error and
   the next retry per hive.
+- **One push per store at a time on a host (bh-8jvrue).** `Engine.push_state` holds a `flock`
+  for the store around the whole push, and the bead-state pushes of bh's verbs and loops go
+  through it: inline verbs (`finish`, `close`, `report`, `bh sync`, `bh hq push`, onboard,
+  public and fence publish), the `hive.sync` loop and the `work.state_push` background child.
+  The lock is keyed by the store (the shared-server data directory plus the database name), so
+  clones and worktrees of one hive share it and two hives on one server do not. Concurrent
+  pushes of one store would race on the remote's manifest (an S3 remote without conditional
+  writes keeps the last writer) and each would run its own whole-store `dolt fsck`. The lock
+  has no off switch. A background child still stands down when a queued push will carry its
+  commit; an inline caller always waits (printing one `waiting for this store's push lock`
+  line) and pushes. Every push it covers, inline ones included, appends one line to
+  `<bh home>/logs/state-push.log`. Two limits:
+  - **Not every push takes it.** The `fence_data` data mover pushes on its own, without the
+    lock: fence cut-over step C5, rollback step R4 and writer adopt step 2. So does the
+    operator passthrough `bh bd dolt push`. A follow-up puts the fence_data pushes under the
+    same lock before the coalescing pusher lands.
+  - **One bh home per host.** The lock files live under `$BH_HOME/run/state-push`, so pushers
+    exclude each other only when they share one `BH_HOME`. Every bh process of one host user
+    does by default; two pushers of one store with different `BH_HOME` values do not.
 
 **Gaps (the net-new this design asks for):**
 
