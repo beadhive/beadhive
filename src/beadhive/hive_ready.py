@@ -518,6 +518,22 @@ def _state_published_check(root: Path) -> Check:
     return Check("state published", False, "warn", found[0].line())
 
 
+def _push_lock_check(root: Path) -> Check:
+    """Optional: this hive's store push lock is wedged when its holder has held it past the push
+    timeout with no bd/dolt child (bh-hm1jnw), so every later push of the store queues behind
+    it. Names the holder's pid; never fails the gate and never kills or breaks anything."""
+    from . import state_push
+
+    try:
+        key = state_push.store_key(root)
+        wedged = [w for w in state_push.wedged_locks() if w.store == key]
+    except Exception:  # advisory: a probe that cannot answer reports nothing
+        wedged = []
+    if not wedged:
+        return Check("push lock", False, "na", "no wedged push lock")
+    return Check("push lock", False, "warn", wedged[0].line())
+
+
 def _host_daemon_check(cfg) -> Check:
     """Optional daemon availability; direct CLI/stdio readiness never depends on it."""
     if not daemon_supervisor.configured(cfg):
@@ -720,6 +736,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_tracked_sync_remote_check(entry, root))
     checks.append(_host_daemon_check(cfg))
     checks.append(_state_published_check(root))
+    checks.append(_push_lock_check(root))
     checks.append(_schema_version_check(entry, root))
     seat_programs = _seat_program_check(cfg, entry)
     if seat_programs is not None:

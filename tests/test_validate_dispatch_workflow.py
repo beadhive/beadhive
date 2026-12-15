@@ -272,6 +272,7 @@ def _run_step(step: dict, env: dict, workspace: Path, job_env: dict | None = Non
     python3.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
     python3.chmod(0o755)
     base = {
+        **{name: str(value) for name, value in _workflow()["env"].items()},  # workflow env:
         "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(workspace.parent),
         "GITHUB_WORKSPACE": str(workspace),
@@ -411,3 +412,128 @@ def test_the_setup_action_disables_the_microsoft_apt_source_before_apt_get_updat
     removal = run.index("rm -f /etc/apt/sources.list.d/microsoft-prod.list")
     assert removal < run.index("retry sudo apt-get update")
     assert "retry sudo apt-get update" in run
+
+
+# ---- the validator writes the fence proof (bh-08gx1e) -----------------------------------------
+
+
+def _job_step(document: dict, job: str, predicate) -> dict:
+    return next(step for step in document["jobs"][job]["steps"] if predicate(step))
+
+
+@reads_workflow
+def test_the_validators_fence_writes_the_proof_out_of_the_candidates_reach_for_the_verdict():
+    document = _workflow()
+    run = _job_step(document, "shard", lambda s: s.get("id") == "run")["run"]
+    verdict = _job_step(
+        document, "shard", lambda s: str(s.get("name", "")).startswith("write the verdicts")
+    )["run"]
+    proof = "$RUNNER_TEMP/bh-validate/fence/fence-proof.json"
+    assert "python3 -I " in run  # no PYTHON* variable, user site or cwd runs as the validator
+    assert f'--proof "{proof}"' in run
+    assert '--fence-proof "$work/fence/fence-proof.json"' in verdict
+    # Not in the candidate's checkout, nor in the report drop zone the fence binds writable.
+    assert "candidate" not in proof and "reports" not in proof
+    for text in (run, verdict):
+        assert '--not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"' in text
+    attest = _job_step(
+        document, "attest", lambda s: str(s.get("name", "")).startswith("write the key")
+    )["run"]
+    assert '--not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"' in attest
+
+
+@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+def test_the_candidates_uv_sync_runs_in_the_validators_containment_after_the_fence_is_up():
+    """The sync builds the candidate's packages (their build hooks are candidate code): never on
+    the bare runner, where it could rewrite the validator or the proof (bh-08gx1e)."""
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    names = [str(step.get("name", "")) for step in action["runs"]["steps"]]
+    fence = next(i for i, n in enumerate(names) if n.startswith("enable the fence"))
+    sync = names.index("uv sync (venv, and an offline cache for the --offline package legs)")
+    assert fence < sync
+    run = action["runs"]["steps"][sync]["run"]
+    assert (
+        'contain=(python3 -I "$GITHUB_WORKSPACE/$TOOLING/scripts/validate_runner.py" fence'
+        ' --share-network --checkout "$PWD" --)'
+    ) in " ".join(run.split())
+    commands = [line.strip() for line in run.splitlines() if "uv sync" in line]
+    assert commands and all(
+        line.startswith('"${contain[@]}"') or line.startswith("'UV_PROJECT_ENVIRONMENT")
+        for line in commands
+        if not line.startswith("#")
+    ), commands
+
+
+@reads_workflow
+def test_the_junit_staging_copies_regular_files_only(tmp_path):
+    """The report drop zone is writable inside the fence: a symlink the candidate plants there
+    (to a runner file) is never followed into the uploaded artifact (bh-08gx1e)."""
+    step = _job_step(
+        _workflow(), "shard", lambda s: str(s.get("name", "")).startswith("stage the JUnit")
+    )
+    work = tmp_path / "runner" / "bh-validate"
+    (work / "reports").mkdir(parents=True)
+    (work / "run").mkdir()
+    secret = tmp_path / "runner-file"
+    secret.write_text("planted-dummy-not-a-secret\n", encoding="utf-8")
+    (work / "reports" / "pytest-real.xml").write_text("<testsuites/>\n", encoding="utf-8")
+    (work / "reports" / "pytest-planted.xml").symlink_to(secret)
+    (work / "run" / "key.log").symlink_to(secret)
+    (work / "run" / "junit-keys.txt.gz").write_bytes(b"keys")
+
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "RUNNER_TEMP": str(tmp_path / "runner")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    staged = sorted(path.name for path in (work / "junit").iterdir())
+    assert staged == ["junit-keys.txt.gz", "pytest-real.xml"]
+
+
+RETRY_WORKFLOWS = (WORKFLOW_PATH, ".github/workflows/validate.yml")
+
+
+def _upload_groups(path: str):
+    """Each upload site as its (attempt 1, 2, 3, infra) steps, in job order."""
+    document = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    for job in document["jobs"].values():
+        steps = job["steps"]
+        for pos, step in enumerate(steps):
+            if str(step.get("id", "")).startswith("upload") and step["id"].endswith("a"):
+                yield job, steps[pos : pos + 6]
+
+
+@pytest.mark.reads_repo(paths=list(RETRY_WORKFLOWS))
+@pytest.mark.parametrize("path", RETRY_WORKFLOWS)
+def test_every_artifact_upload_is_retried_boundedly_and_never_reruns_the_tests(path):
+    """bh-rlgnua.4: a transient upload error re-runs the upload step only, at most 3 attempts."""
+    document = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    uploads = [
+        step
+        for job in document["jobs"].values()
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    groups = list(_upload_groups(path))
+    assert uploads and len(uploads) == 3 * len(groups)  # exactly three attempts per site
+    for _job, (first, wait2, second, wait3, third, infra) in groups:
+        sid = first["id"][:-1]
+        assert first["continue-on-error"] and second["continue-on-error"]
+        assert third["continue-on-error"]
+        assert f"steps.{sid}a.outcome == 'failure'" in second["if"]
+        assert f"steps.{sid}b.outcome == 'failure'" in third["if"]
+        assert f"steps.{sid}c.outcome == 'failure'" in infra["if"]
+        assert second["with"]["overwrite"] and third["with"]["overwrite"]
+        for retry in (second, third):  # the same artifact, same files
+            assert {k: v for k, v in retry["with"].items() if k != "overwrite"} == first["with"]
+        assert "sleep" in wait2["run"] and "sleep" in wait3["run"]
+        # Infra is reported, never a red job and never a pass: the step cannot fail the job.
+        assert "::warning" in infra["run"] and "unknown" in infra["run"]
+        assert "exit 1" not in infra["run"]
+    # The tests are never re-run by the retry: the key run is a single step.
+    runs = [s for job in document["jobs"].values() for s in job["steps"] if s.get("id") == "run"]
+    assert len(runs) == 1

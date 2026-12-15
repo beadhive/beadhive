@@ -28,6 +28,8 @@ from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness.git_quiet import in_flight_maintenance
+
 
 class SnapshotMutated(AssertionError):
     """A snapshot changed after capture, or a restore did not reproduce it byte for byte."""
@@ -118,6 +120,9 @@ class TreeTemplates:
         """Snapshot the current live root (and a private copy of ``payload``) under ``key``."""
         if key in self._snapshots:
             raise KeyError(f"template already captured: {key!r}")
+        busy = in_flight_maintenance(self.live)
+        if busy:
+            raise SnapshotMutated(f"git maintenance is running under {self.live}: {busy}")
         path = self.root / f"snapshot-{len(self._snapshots)}"
         copy_tree(self.live, path)
         self._snapshots[key] = _Snapshot(path, tree_digest(path), copy.deepcopy(payload))

@@ -528,7 +528,9 @@ def sweep_legacy_refs(
     target = remote or remote_url(config.repository)
     stranded = sorted(
         ref
-        for ref, _stamp, subject in _remote_tips(runner, repo, target, LEGACY_REF_PREFIX)
+        for ref, _stamp, subject in _remote_tips(
+            runner, repo, target, LEGACY_REF_PREFIX, exact=True
+        )
         if subject in _LANE_WRAPPER_SUBJECTS
     )
     _push(
@@ -545,14 +547,17 @@ def sweep_legacy_refs(
 
 
 def _remote_tips(
-    runner: GitRunner, repo: Path, target: str, prefix: str
+    runner: GitRunner, repo: Path, target: str, prefix: str, *, exact: bool = False
 ) -> list[tuple[str, int, str]]:
     """``(ref, tip committer unix time, tip subject)`` of every validate ref directly under
-    ``prefix`` on ``target``; anything that does not parse as a validate ref is skipped."""
+    ``prefix`` on ``target``; anything that does not parse as a validate ref is skipped.  ``exact``
+    also skips ``shadow/`` names (the legacy sweep matches only exact lane names)."""
     listing = _git(runner, repo, ["ls-remote", "--refs", target, f"{prefix}*"])
     remote_refs = set()
     for line in listing.splitlines():
         _sha, _, name = line.partition("\t")
+        if exact and name.removeprefix(prefix).startswith("shadow/"):
+            continue
         try:
             parse_validate_ref(name, prefix=prefix)
         except ValueError:

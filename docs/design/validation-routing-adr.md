@@ -1075,13 +1075,13 @@ all, accept per row, or keep the draft per row; the implementation molecule foll
 ## Note 2026-12-14 — a proposed trust-ADR amendment (stage 1b) touches D4 and D10
 
 **Status of the note:** informational. It changes nothing in this ADR. The amendment it points to
-is **Proposed**, and acceptance is the operator's (bead `bh-6l46wa.3`).
+is **Accepted 2026-12-14** by the operator (bead `bh-6l46wa.3`).
 
 The trust ADR's
-[Amendment S1B (proposed 2026-12-14)](remote-verdict-trust-adr.md#amendment-s1b-proposed-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)
-proposes "stage 1b": a top-level `bh work finish` onto the integration branch may accept a
+[Amendment S1B (accepted 2026-12-14)](remote-verdict-trust-adr.md#amendment-s1b-accepted-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)
+defines "stage 1b": a top-level `bh work finish` onto the integration branch may accept a
 `gh-actions` phase-2 attestation of the exact merge commit it will land, then land that commit
-by fast-forward, refusing if `main` moved, `shadow` first. If the operator accepts it, these
+by fast-forward, refusing if `main` moved, `shadow` first. Once implemented, these
 parts of this ADR follow the trust ADR, which owns the boundary and the seam:
 
 - **D4, `landing_boundary`.** The function gains a keyword-only `candidate` argument (default

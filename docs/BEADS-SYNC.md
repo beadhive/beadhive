@@ -213,6 +213,13 @@ local case falls out for free.
   directory plus the database name), so clones and worktrees of one hive share it and two hives
   on one server do not. It is re-entrant per thread: the open-policy publish and the orphan
   divert run inside `Engine.push_state`'s hold and re-enter it rather than wait on themselves.
+  Re-entry is recognised by the lock file's identity (device and inode), not its path, so a bh
+  home reached through a symlink re-enters too; the background child's hold is re-entered by
+  any thread of the child (bh-hm1jnw). The holder writes its pid and start time into the lock
+  file while it holds it. When a holder has held the lock past the push timeout (the fsck
+  allowance of the largest store plus the transfer margin) and runs no `bd`/`dolt` process,
+  `bh doctor` and `bh hive ready` report a `wedged push lock` with its pid. They only report:
+  nothing kills the holder or breaks the lock.
   Concurrent pushes of one store would race on the remote's manifest (an S3 remote without
   conditional writes keeps the last writer) and each would run its own whole-store `dolt fsck`.
   The lock has no off switch. A background child still stands down when a queued push will
@@ -237,7 +244,7 @@ local case falls out for free.
   | `fence_data.py` `BdServerEngine.push_branch` | `CALL DOLT_PUSH(<remote>, 'main:<branch>')` (held session or `bd sql`) | `with self._push_lock()`: the orphan divert (`fence_orphan`, re-enters the `push_state` hold when its preflight runs there) |
   | `fence_data.py` `DoltCliEngine.push` | `dolt push <remote> main` | `with self._push_lock()`, keyed by its database directory, which is the store `push_state` derives from the hive; same callers as `BdServerEngine.push` in embedded mode |
   | `fence_data.py` `DoltCliEngine.push_branch` | `dolt push <remote> main:<branch>` | `with self._push_lock()`: the orphan divert in embedded mode |
-  | `bd.py` `_run_one` | operator passthrough `bh bd dolt push` (`push` anywhere among the `dolt` positionals, so `dolt --remote origin push` counts) | `state_push.store_lock(cwd)` around the bd run (refused with a message when the lock cannot be taken); `_is_store_publish` fails closed, classifying from the first `dolt` / `federation` / `sql` word when an unknown leading flag leaves the verb unparsed |
+  | `bd.py` `_run_one` | operator passthrough `bh bd dolt push` (`push` anywhere among the `dolt` positionals, so `dolt --remote origin push` counts) | `state_push.store_lock(cwd)` around the bd run (refused with a message when the lock cannot be taken); the shared matcher `guard.is_store_publish` (`store_publish_form`) fails closed, classifying from the first `dolt` / `federation` / `sql` word when an unknown leading flag leaves the verb unparsed |
   | `bd.py` `_run_one` | operator passthrough `bh bd sync` (top-level: pull, conflict check, then push to the configured Dolt remote) | the same `store_lock(cwd)`; `bh bd backup sync` is not this verb and stays unlocked (row below) |
   | `bd.py` `_run_one` | operator passthrough `bh bd federation sync` | the same `store_lock(cwd)`: it pushes the store to each peer remote |
   | `engine.py` `BdEngine.sync_state` | `bd federation sync [--peer] [--strategy]` (`bh hive sync`, `hive_sync.py`) | holds the same `store_lock(cwd)` around the bd run, so it matches the passthrough `bh bd federation sync`; a lock it cannot take is a failed outcome and bd does not run |

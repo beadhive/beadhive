@@ -1234,3 +1234,133 @@ def test_remote_endpoint_requires_token_off_loopback(url: str) -> None:
     )
     with pytest.raises(ValueError):
         session.open()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8080?x=1",
+        "http://127.0.0.1:8080/?x=1",
+        "http://127.0.0.1:8080?",
+        "http://127.0.0.1:8080#frag",
+        "http://127.0.0.1:8080/#",
+        "https://example.invalid?x=1",
+        "https://example.invalid#frag",
+        "http://127.0.0.1:80",
+        "http://127.0.0.1:80/",
+        "http://127.0.0.1",
+    ],
+)
+def test_remote_endpoint_refuses_query_fragment_and_port_80(url: str) -> None:
+    session = BeadsSession(
+        RemoteEndpoint(url, "planted-dummy-token"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500)),
+    )
+    with pytest.raises(ValueError):
+        session.open()
+
+
+def _auth_headers_seen(token: str | None) -> list[str | None]:
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("Authorization"))
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            return httpx.Response(200, json=context())
+        return httpx.Response(200, json={"items": [], "has_more": False})
+
+    with BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080", token),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    ):
+        pass
+    return seen
+
+
+@pytest.mark.parametrize("token", ["", " ", "\t \n"])
+def test_blank_token_on_loopback_is_tokenless(token: str) -> None:
+    assert set(_auth_headers_seen(token)) == {None}
+
+
+def test_token_is_trimmed() -> None:
+    assert set(_auth_headers_seen("  planted-dummy-token \n")) == {"Bearer planted-dummy-token"}
+
+
+@pytest.mark.parametrize("token", ["", "   "])
+def test_blank_token_off_loopback_is_refused(token: str) -> None:
+    session = BeadsSession(
+        RemoteEndpoint("https://example.invalid", token),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500)),
+    )
+    with pytest.raises(ValueError, match="bearer token"):
+        session.open()
+
+
+def test_parse_error_traceback_does_not_echo_userinfo() -> None:
+    import traceback
+
+    url = "https://planteduser:plantedpass@[::1/"
+    session = BeadsSession(
+        RemoteEndpoint(url, "planted-dummy-token"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500)),
+    )
+    with pytest.raises(ValueError) as info:
+        session.open()
+    rendered = "".join(traceback.format_exception(info.value))
+    assert "planteduser" not in rendered
+    assert "plantedpass" not in rendered
+    assert info.value.__cause__ is None
+
+
+def test_loopback_request_ignores_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    auth_seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            auth_seen.append(self.headers.get("Authorization"))
+            if self.path == "/healthz":
+                body = b'{"status": "ok"}'
+            elif self.path == "/v0/beads/context":
+                import json
+
+                body = json.dumps(context()).encode()
+            else:
+                body = b'{"items": [], "has_more": false}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    # Planted proxy on a dead loopback port: a request that honoured it would fail to connect.
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    try:
+        with BeadsSession(
+            RemoteEndpoint(f"http://127.0.0.1:{server.server_port}", "planted-dummy-token"),
+            ExpectedContext("expected", "scratch"),
+        ):
+            pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert auth_seen
+    assert set(auth_seen) == {"Bearer planted-dummy-token"}

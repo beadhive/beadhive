@@ -206,12 +206,18 @@ These are properties of the code as it stands. None is hidden by the report.
    `mode` start off. Once routing is enabled, `advisory_shadow` defaults to `true`, so a stopped
    remote entry still receives an advisory copy until you set it `false`.
 
-7. **The fence proof decides the `fence` check.** The isolation port writes a proof for each
-   fenced leg of a key run, and the runner carries it into every shard verdict. A shard is
-   `fenced` only when the proof says so, names a mechanism and has all four checks true. A
-   missing, malformed or weaker proof is `unfenced`. A key with no fenced leg records
-   `not-applicable`. The attestation relays the shard states and reports `mixed` when they
-   disagree. The `fence` check passes only for `fenced` under `fence_mechanisms`, or for
+7. **The fence proof decides the `fence` check, and the validator writes it.** The runner from
+   the validator's checkout runs every command of a key (its recipe's dry run included) inside
+   its own fence, built from the validator's copies of the isolation port and profiles. That
+   fence runs the four checks first and writes the proof to a path the candidate cannot see; the
+   verdict step reads it from there. The candidate's environment never names a proof, and the
+   fence hides every host socket under `/run`, the user's session bus included (bh-08gx1e).
+   A shard is `fenced` only when the proof says so, names a mechanism and has all
+   four checks true. A missing, malformed or weaker proof is `unfenced`. The keys the workflow
+   lists in `FENCE_NOT_APPLICABLE_KEYS` (docs, unit, architecture-contracts, rust) run without
+   the fence and record `not-applicable` whatever their job writes; no other key can. The
+   attestation relays the shard states and reports `mixed` when they disagree. The `fence`
+   check passes only for `fenced` under `fence_mechanisms`, or for
    `not-applicable` on a key listed in `fence_exempt_keys`; an unfenced or mixed key stays
    `unverified` and cannot be accepted. Do not weaken `fence_mechanisms` to get a green.
 8. **Ingest happens at the start of the next routed gate.** A shadow is never waited on. Its run
@@ -234,7 +240,7 @@ These are properties of the code as it stands. None is hidden by the report.
 ## What is not available
 
 Stage 1b, an exact-tree finish onto `main` that may accept a `gh-actions` attestation, is a
-**Proposed** amendment to the trust ADR
-([the amendment](design/remote-verdict-trust-adr.md#amendment-s1b-proposed-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
-It is not decided and not implemented: `accept_at` accepts only `submit` and `merge`, and a
+**Accepted** (2026-12-14) amendment to the trust ADR
+([the amendment](design/remote-verdict-trust-adr.md#amendment-s1b-accepted-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
+It is accepted but not implemented: `accept_at` accepts only `submit` and `merge`, and a
 `finish-exact` column does not exist. Nothing on this page, and none of the runbooks, applies to it.
