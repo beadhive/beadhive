@@ -57,7 +57,6 @@ from . import (
     store_target,
     test_report,  # noqa: F401 - injected submission collaborator
     triage_store,  # noqa: F401 - injected submission collaborator
-    validation_admission,  # noqa: F401 - injected submission collaborator
     validation_ledger,  # noqa: F401 - injected submission collaborator
     validation_records,  # noqa: F401 - injected submission collaborator
     work_assignment,

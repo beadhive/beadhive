@@ -30,6 +30,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/validate-dispatch.yml"
 OUTSIDE = (
     "README.md",
+    # The candidate's front door and shim: the validator never runs them (bh-08gx1e).
+    "scripts/isolate",
+    "scripts/hermetic.sh",
     "src/beadhive/validation_records.py",
     "scripts/validate_runner.py.orig",
     ".github/actions/validate-setup-extra/action.yml",
@@ -328,3 +331,16 @@ def test_the_path_set_covers_the_verdict_writers_import_closure():
     assert not missing, f"the validator path set misses modules the writer imports: {missing}"
     for entry in VALIDATOR_TOOLING_PATHS:
         assert (ROOT / entry).exists(), f"validator path {entry} does not exist"
+
+
+@pytest.mark.reads_repo(paths=["scripts/validate_runner.py"])
+def test_the_fence_the_runner_builds_and_proves_is_in_the_path_set():
+    """bh-08gx1e acceptance row 3: the runner builds its fence from the port and profiles beside
+    it (the validator's copies, never the candidate's), so both are validator files: a change to
+    either changes the digest (``test_changing_any_file_in_the_set_changes_the_digest``)."""
+    from scripts import validate_runner as runner
+
+    for name in (runner.ISOLATION_PORT, runner.ISOLATION_PROFILES, "validate_shard_plugin.py"):
+        assert f"scripts/{name}" in VALIDATOR_TOOLING_PATHS, name
+    assert "scripts/isolation.py" in _changed_files()
+    assert "scripts/isolation-profiles.toml" in _changed_files()

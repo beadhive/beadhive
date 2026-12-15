@@ -4,9 +4,9 @@
 so the key does not run locally there. It is opt-in per key and per column. Overview and
 definitions: [VALIDATION-ROUTING.md](../VALIDATION-ROUTING.md).
 
-**Not covered.** Accepting an attestation at a `finish` onto `main` (stage 1b) is a **Proposed**
-amendment to the trust ADR, not an available feature:
-[Amendment S1B](../design/remote-verdict-trust-adr.md#amendment-s1b-proposed-2026-12-14--stage-1b-an-exact-tree-finish-onto-main).
+**Not covered.** Accepting an attestation at a `finish` onto `main` (stage 1b) is an
+**Accepted** (2026-12-14) amendment to the trust ADR, not a column this runbook covers:
+[Amendment S1B](../design/remote-verdict-trust-adr.md#amendment-s1b-accepted-2026-12-14--stage-1b-an-exact-tree-finish-onto-main).
 `finish-exact` is the only main-bound column `accept_at` may list, and only with `submit`; its
 shadow, bar and rollback are in [finish-exact](finish-exact.md). Every other column runs locally.
 

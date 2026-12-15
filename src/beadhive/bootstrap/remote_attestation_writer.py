@@ -20,7 +20,7 @@ candidate's tree:
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer attestation --request <file>
 --artifacts <dir> --repo <tooling checkout> --commit <C> --corr <uuid> --backend <entry name>
-[--wrapper <W>] --out <dir>``
+[--wrapper <W>] [--not-applicable-keys <list>] --out <dir>``
     The aggregate (signing) job's step.  It never runs candidate code and restores no cache.
     For each requested key it folds the shard verdicts (``remote-verdict-v2``, relayed from the
     ``verdict-<label>`` artifacts) into one ``remote-attestation-v1`` key attestation
@@ -30,11 +30,12 @@ candidate's tree:
     command and its hash (``just attest-<key>``), the merged report's digest and tally, the
     workflow identity (:func:`workflow_from_env`), the validator digest over ``--repo`` at
     ``GITHUB_WORKFLOW_SHA`` and the signer's runner.  Relayed and cross-checked: the shard
-    outcomes, fence, runner, cache and protocol results; every shard must name this candidate,
-    this run, this producer and this command, and every JUnit report it names must match its
-    digest.  Anything that does not hold is a problem, and a problem is never a pass.  Signing
-    is the workflow's (``actions/attest-build-provenance``, only when the ``sign`` input is
-    true); the signer signs whatever the run produced (trust ADR section 7).
+    outcomes, fence (capped by ``--not-applicable-keys``, bh-08gx1e), runner, cache and protocol
+    results; every shard must name this candidate, this run, this producer and this command, and
+    every JUnit report it names must match its digest.  Anything that does not hold is a
+    problem, and a problem is never a pass.  Signing is the workflow's
+    (``actions/attest-build-provenance``, only when the ``sign`` input is true); the signer signs
+    whatever the run produced (trust ADR section 7).
 
 Imports the standard library and modules already in the validator path set only; this module is
 itself in the set (``modules.work.domain.validator_digest.VALIDATOR_TOOLING_PATHS``).
@@ -366,6 +367,7 @@ def build_key_attestation(
     signer: Mapping,
     created_at: str,
     merged_junit: Path,
+    fence_not_applicable: bool = False,
 ) -> dict:
     """Fold ``item``'s shard verdicts into its ``remote-attestation-v1``; validated.
 
@@ -381,6 +383,11 @@ def build_key_attestation(
     digest, a key whose shards do not reconcile), else ``vacuous`` when JUnit was expected but
     no test ran or every test skipped, else ``pass``.  Raises
     ``remote_attestation.RemoteAttestationError`` when the document would not parse.
+
+    The fence is the validator's to cap, never the shard's to claim (bh-08gx1e):
+    ``fence_not_applicable`` is the workflow's own list naming the key, and every shard fence
+    passes through :func:`remote_attestation.fence_for_key` -- ``not-applicable`` for such a key
+    whatever its shard says, and never ``not-applicable`` for any other.
     """
     key, count = item.key, item.shards
     cmd = key_command(key)
@@ -418,6 +425,12 @@ def build_key_attestation(
         problems.extend(found)
         if found:
             continue
+        verdict = {
+            **verdict,
+            "fence": remote_attestation.fence_for_key(
+                verdict["fence"], not_applicable=fence_not_applicable
+            ),
+        }
         verdicts[index] = verdict
         digests.append(_sha256(raw))
         reports.extend(paths)
@@ -573,6 +586,7 @@ def _cmd_attestation(args: argparse.Namespace) -> int:
     workflow = workflow_from_env()
     validator = validator_digest(workflow["sha"], workflow=workflow["path"], repo=repo).to_json()
     signer = runner_from_env()
+    unfenced_keys = remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys)
     artifacts, out = Path(args.artifacts), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     created_at = _now()
@@ -607,6 +621,7 @@ def _cmd_attestation(args: argparse.Namespace) -> int:
             signer=signer,
             created_at=created_at,
             merged_junit=merged,
+            fence_not_applicable=item.key in unfenced_keys,
         )
         target = out / f"attestation-{item.key}.json"
         target.write_text(remote_attestation.attestation_text(attestation), encoding="utf-8")
@@ -641,6 +656,11 @@ def _parser() -> argparse.ArgumentParser:
     a.add_argument("--backend", required=True, help="the routing entry's name (a dispatch input)")
     a.add_argument("--wrapper", help="the wrapper commit W, when the run had one")
     a.add_argument("--out", required=True, help="directory for attestation-<key>.json")
+    a.add_argument(
+        "--not-applicable-keys",
+        default="",
+        help="the validator's keys run unfenced (comma or space separated): capped not-applicable",
+    )
     a.set_defaults(run=_cmd_attestation)
     return parser
 

@@ -20,6 +20,7 @@ import pytest
 
 from harness import oracle_anticheat as ac
 from harness import oracle_cases as oc
+from harness.git_quiet import quiet_git_env
 
 pytestmark = pytest.mark.reads_repo(
     paths=[
@@ -49,9 +50,7 @@ PORT = f"{SRC}/port_work_brief.rs"
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_COUNT": "1",
-    "GIT_CONFIG_KEY_0": "maintenance.auto",
-    "GIT_CONFIG_VALUE_0": "false",
+    **quiet_git_env(),
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t",

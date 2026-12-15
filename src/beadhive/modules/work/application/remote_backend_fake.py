@@ -39,12 +39,20 @@ from ..domain.remote_validation import (
 __all__ = ["FakeRemoteBackend"]
 
 
-def _is_legacy_ref(ref: str) -> bool:
+def _is_validate_ref(ref: str, prefix: str) -> bool:
+    """Whether ``ref`` parses as a validate ref (gate or shadow) under ``prefix``."""
     try:
-        parse_validate_ref(ref, prefix=LEGACY_REF_PREFIX)
+        parse_validate_ref(ref, prefix=prefix)
     except ValueError:
         return False
     return True
+
+
+def _is_legacy_ref(ref: str) -> bool:
+    """Whether ``ref`` is an exact legacy lane name (``<bead>-<12 hex>``, never a shadow ref)."""
+    if ref.removeprefix(LEGACY_REF_PREFIX).startswith("shadow/"):
+        return False
+    return _is_validate_ref(ref, LEGACY_REF_PREFIX)
 
 
 @dataclass
@@ -183,7 +191,7 @@ class FakeRemoteBackend:
         gone = sorted(
             ref
             for ref, tip in self.remote_refs.items()
-            if (ref.startswith(self.ref_prefix) and tip < cutoff)
+            if (tip < cutoff and _is_validate_ref(ref, self.ref_prefix))
             or (legacy and self.ref_base != LEGACY_REF_PREFIX and _is_legacy_ref(ref))
         )
         for ref in gone:

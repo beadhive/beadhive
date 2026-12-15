@@ -26,8 +26,10 @@ except ImportError:  # imported as scripts.check_native_impact_map
 
 ROOT = Path(__file__).resolve().parents[1]
 # The attest catalog is a committed snapshot, never live bh config or the fleet (bh-dyl0ba):
-# scripts/generate_attest_catalog_snapshot.py is the only reader of live config and
-# `just generated-evidence-check` fails when this file drifts from it.
+# scripts/generate_attest_catalog_snapshot.py is the only reader of live config (`--write`).
+# `just generated-evidence-check` runs its `--check`, which compares this file with tracked
+# files only (justfile attest-* recipes, docs/ATTEST-KEYS.md, KEY_RECIPES), never live config;
+# drift from live config shows only under `--compare-live`, which is informational (rc 0).
 SNAPSHOT = Path("docs/design/attest-catalog-snapshot-v1.json")
 ROOT_CODE_KEYS = ("stateful", "integration", "demos")
 ROOT_COMPOSITION_KEY = "root-composition"

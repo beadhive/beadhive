@@ -40,6 +40,16 @@ Per gate (:meth:`ValidationRouter.start`, then :class:`RoutedGate`):
 7. :meth:`RoutedGate.close` releases what the gate no longer waits on, so a later
    :meth:`~.route_ledger.RouteLedger.reclaim` pass ingests it into the advisory store.
 
+**Admission (routing ADR item 8, bh-nzyd59).**  A remote gate placement holds identity locks and
+never a host slot.  Before its first remote dispatch a gate takes, through
+``RouterIO.hold_identity``, the identity lock of EVERY key it validates, in ``cmd_hash`` order
+and all at once, and holds them until :meth:`RoutedGate.close`.  All of them, not only the remote
+keys, so the gate never waits for one identity while holding another: two gates of one tree
+whose keys split differently between remote and local would otherwise each hold what the other's
+local run waits for.  A key that then runs locally (a local placement of a mixed gate, or a
+remote one that falls back) takes only its host slot: the admission port answers its identity
+as already held.  A gate that places nothing remote takes nothing here (today's admission).
+
 Nothing here reads config, the environment, git or a clock of its own.
 """
 
@@ -193,6 +203,11 @@ class RouterIO:
     record_report: Callable[[object], None] = lambda _report: None
     new_corr: Callable[[], str] = lambda: str(uuid.uuid4())
     pacing: Pacing = field(default_factory=Pacing)
+    #: ``hold_identity(tree, cmd_hash)``: the admission port's remote placement of one key's
+    #: identity -- its identity lock, never a host slot (module docstring).  Default: nothing.
+    hold_identity: Callable[[str, str], contextlib.AbstractContextManager[object]] = (
+        lambda _tree, _cmd_hash: contextlib.nullcontext()
+    )
 
 
 @dataclass
@@ -303,6 +318,8 @@ class RoutedGate:
         #: Gate-key results live in ``results`` / ``finish()``; these never do.
         self.evidence_keys: set[str] = set()
         self.evidence_recorded: dict[str, bool] = {}
+        #: The identity locks this gate holds once it places a key remote (module docstring).
+        self.identities: contextlib.ExitStack | None = None
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -381,6 +398,8 @@ class RoutedGate:
                 by_backend.setdefault(decision.backend.name, []).append(name)
                 entries[decision.backend.name] = decision.backend
             pending = []
+            if by_backend:
+                self._hold_identities()
             for backend_name, names in by_backend.items():
                 failed, ran = self._dispatch_gate(
                     entries[backend_name], names, self._evidence_for(entries[backend_name])
@@ -392,6 +411,28 @@ class RoutedGate:
                     else:
                         self.attempts[name] += 1
                 pending.extend(failed)
+
+    def _hold_identities(self) -> None:
+        """Take every key's identity lock, once, in ``cmd_hash`` order (module docstring).
+
+        Evidence keys (Amendment S1B step 3) need no lock of their own beyond this: they are
+        remote placements of keys the entry admits but trust does not count, and the
+        conservative reading of the admission rule is that ANY remote-dispatched key holds its
+        identity.  Every evidence key is drawn from ``self.local``, a subset of ``self.keys``,
+        so its ``cmd_hash`` is already in the sorted set below: a finish-exact gate that ships
+        evidence holds its identity in the same single, ``cmd_hash``-ordered acquisition,
+        before the first remote dispatch (evidence only ever rides in a gate request), and
+        releases it in :meth:`close` like every other key."""
+        if self.identities is not None:
+            return
+        held = contextlib.ExitStack()
+        try:
+            for cmd_hash in sorted({key.cmd_hash for key in self.keys.values()}):
+                held.enter_context(self.io.hold_identity(self.candidate.tree, cmd_hash))
+        except BaseException:
+            held.close()
+            raise
+        self.identities = held
 
     def _request(
         self, backend: RoutingEntry, names: Sequence[str], evidence: Sequence[str] = ()
@@ -838,12 +879,18 @@ class RoutedGate:
 
     def close(self) -> None:
         """Release what the gate does not wait on: every shadow (a later reclaim pass ingests
-        it once terminal) and, after an error, any remote gate run still open."""
-        for entry in self.shadows:
-            self.router.ledger.release(entry, "advisory shadow: the gate does not wait on it")
-        self.shadows = []
-        if self.remote:
-            self.cancel("the gate ended before its remote runs")
+        it once terminal) and, after an error, any remote gate run still open; then the identity
+        locks the gate holds."""
+        try:
+            for entry in self.shadows:
+                self.router.ledger.release(entry, "advisory shadow: the gate does not wait on it")
+            self.shadows = []
+            if self.remote:
+                self.cancel("the gate ended before its remote runs")
+        finally:
+            if self.identities is not None:
+                held, self.identities = self.identities, None
+                held.close()
 
 
 def _route_one(job: RouteJob, router: ValidationRouter, obs: Observation) -> Route | NoRoute:
