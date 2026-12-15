@@ -812,3 +812,42 @@ def test_bind_binds_nothing_when_the_upload_failed(tmp_path, capsys):
 )
 def test_bind_refuses_a_malformed_id_or_slot(tmp_path, changes):
     assert _bind(tmp_path, **changes) == "2|"
+
+
+# ---- a failing shard whose JUnit upload is lost stays a failure (bh-n9iils) --------------------
+
+
+def test_a_failing_shard_whose_junit_is_lost_stays_fail_with_its_exit_code(tmp_path):
+    data, _ = _shard(tmp_path, REQUEST, "unit", 1, 1, report=FAILING, exit_code=3)
+    attestation = _attest(tmp_path, REQUEST, UNIT, {1: (data, {})})
+    assert attestation["outcome"] == "fail" and attestation["exit_code"] == 3
+    assert any("pytest-1.xml is missing" in item for item in attestation["problems"])
+
+
+def test_infra_loss_on_a_passing_shard_is_error_never_pass(tmp_path):
+    data, _ = _shard(tmp_path, REQUEST, "unit", 1, 1)
+    attestation = _attest(tmp_path, REQUEST, UNIT, {1: (data, {})})
+    assert attestation["outcome"] == "error" and attestation["exit_code"] is None
+
+
+def test_a_failing_shard_with_a_mismatched_report_is_not_trusted_as_fail(tmp_path):
+    data, reports = _shard(tmp_path, REQUEST, "unit", 1, 1, report=FAILING, exit_code=1)
+    reports["pytest-1.xml"].write_text(FAILING + "<!-- tampered -->")
+    attestation = _attest(tmp_path, REQUEST, UNIT, {1: (data, reports)})
+    assert attestation["outcome"] == "error"
+
+
+def test_a_squatted_or_unbound_failing_verdict_never_becomes_fail(tmp_path):
+    """The m0ze1f binding still applies: a refused fenced verdict is read as no verdict at all,
+    so a failing one an unfenced job squatted, with its JUnit lost too, is infra, not fail."""
+    name = contract.ArtifactName("verdict", "unit", 1, 1)
+    forged, _ = _shard(tmp_path, REQUEST, "unit", 1, 1, report=FAILING, exit_code=1)
+    artifacts, bound = tmp_path / "artifacts", tmp_path / "bound"
+    _verdict_dir(artifacts, name, forged)  # squatted: nothing bound to it
+    data, problem = writer.bound_verdict(bound, artifacts, name)
+    assert data is None and problem is not None
+    attestation = _attest(tmp_path, REQUEST, UNIT, {1: (data, {})}, refused={1: problem})
+    assert attestation["outcome"] == "error" and attestation["exit_code"] is None
+    # even when the squatted bytes reach the writer, a refused slot is never read
+    again = _attest(tmp_path, REQUEST, UNIT, {1: (forged, {})}, refused={1: problem})
+    assert again["outcome"] == "error" and again["exit_code"] is None

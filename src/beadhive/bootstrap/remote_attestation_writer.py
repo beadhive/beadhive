@@ -474,6 +474,11 @@ def _shard_problems(
     return found
 
 
+def _lost(problem: str) -> bool:
+    """Whether a :func:`_shard_reports` problem is a report that never arrived."""
+    return problem.endswith(" is missing")
+
+
 def _shard_reports(
     verdict: Mapping, reports: Mapping[str, Path], label: str
 ) -> tuple[list[Path], list[str]]:
@@ -598,9 +603,14 @@ def build_key_attestation(
             bead=request.bead,
         )
         paths, missing = _shard_reports(verdict, shard_reports.get(index, {}), label)
-        found.extend(missing)
         problems.extend(found)
+        problems.extend(missing)
         if found:
+            continue
+        if missing and (verdict["outcome"] != "fail" or any(not _lost(m) for m in missing)):
+            # A lost or mismatched report voids a shard that claims anything but a failure: a
+            # pass without its evidence is never trusted.  A bound, identity-checked failure
+            # keeps its own exit status (bh-n9iils); the lost report stays a problem.
             continue
         verdict = {
             **verdict,
