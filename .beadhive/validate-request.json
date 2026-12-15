@@ -1,0 +1,22 @@
+{
+  "bead": "bh-grww7e",
+  "commit": "d4aef7f84437cb505884b1d140b797dfd6f11211",
+  "keys": [
+    {
+      "key": "architecture-contracts",
+      "shards": 1
+    },
+    {
+      "key": "docs",
+      "shards": 1
+    },
+    {
+      "key": "unit",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 17,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "76c23af80c7e094f9d03b90748ba2032c5369c5a"
+}
