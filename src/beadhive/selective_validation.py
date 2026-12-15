@@ -989,6 +989,7 @@ def _gate_router(entry, cfg, *, keys: Sequence, pending: Sequence, phase, target
         )
         return None
     from . import registry
+    from .validation_admission_port import remote_placement
 
     hive = registry.hive_dir(entry)
 
@@ -1011,6 +1012,7 @@ def _gate_router(entry, cfg, *, keys: Sequence, pending: Sequence, phase, target
             echo=typer.echo,
             warn=lambda line: typer.echo(line, err=True),
             host_work=_host_work(),
+            hold_identity=lambda tree, cmd_hash: remote_placement(hive, tree, cmd_hash),
         )
     except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
         typer.echo(

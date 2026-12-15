@@ -14,6 +14,10 @@
 > `submit` and `merge`, shadow first), and the admission identity-lock follow-up, which must land
 > before any `accept`.
 >
+> **Note 2026-12-15:** the admission identity-lock follow-up is met by `bh-nzyd59` (routing ADR
+> item 8): a remote gate placement holds the identity lock and no host slot. This note changes
+> nothing else in this status.
+>
 > **Amends:** [Attested Green](attested-green-adr.md) Decision 6, through a dated
 > addendum appended to that decision. The rest of that ADR stands as written.
 > **Sibling:** `bh-c93ba` (the routing ADR, `validation-routing-adr.md`) decides *where* a
@@ -1209,6 +1213,8 @@ column `finish-exact`**, unchanged, and these hold as well:
 - **F6. Stage 1's prerequisites.** GH1 (section 8), the admission identity-lock follow-up, and a
   real fence proof, since every shard verdict says `unfenced` until one is written
   (`.github/workflows/validate-dispatch.yml`, header comment; section 7).
+  *Note 2026-12-15:* of these, the admission identity-lock follow-up is met by `bh-nzyd59`.
+  GH1 and the fence proof are unchanged by this note.
 
 #### 1b.3 Exact-tree mechanics
 
