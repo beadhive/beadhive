@@ -169,8 +169,14 @@ def _lock(project: Path, env: dict[str, str]) -> None:
 
 
 def _smoke(project: Path, tmp_path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    # Run a copy from tmp_path: starting the script in the checkout counts as a ** read.  The
+    # copy is the one declared read (scripts/release-smoke.sh); the script takes everything else
+    # (the planted project, out dir) as arguments and never reads the checkout.
+    script = tmp_path / "release-smoke.sh"
+    shutil.copy2(SCRIPT, script)
     return subprocess.run(
-        [str(SCRIPT), str(project), str(tmp_path / "out"), "plantedpkg", "planted-cli"],
+        [str(script), str(project), str(tmp_path / "out"), "plantedpkg", "planted-cli"],
+        cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
