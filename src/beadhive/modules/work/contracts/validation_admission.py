@@ -9,7 +9,7 @@ A :class:`ValidationAdmission` answers three things for the validation lifecycle
 * ``identity_lock(hive, tree, command_hash)`` is a context manager that serializes one
   hive/tree/command identity WITHOUT taking a host permit.
 
-Two ordering rules belong to the contract, because the callers rely on them:
+Three ordering rules belong to the contract, because the callers rely on them:
 
 * **Identity before host.**  A caller that needs both takes the identity lock first, so
   followers of the same key wait without holding scarce capacity.
@@ -17,6 +17,11 @@ Two ordering rules belong to the contract, because the callers rely on them:
   across its whole lifecycle) takes the identity lock only, never a second ``host_slot``: two
   parallel checks that each held one of two permits would otherwise wait for each other forever
   (bh-cesc7).
+* **A remote placement holds identity, never a host slot** (bh-nzyd59, routing ADR item 8).  A
+  gate key placed on a remote backend holds its identity lock for the placement's lifetime and
+  no permit.  If the key falls back to a local run it takes ``host_slot`` before running and
+  never re-enters the identity lock it already holds.  The seam's ``remote_placement`` holds
+  the lock through ``identity_lock``, so every adapter keeps this rule without a new method.
 
 The only production adapter is today's file-lock host slots, ``FlockHostSlots`` in the root
 module ``beadhive.validation_admission``; ``beadhive.validation_admission_port`` selects it
