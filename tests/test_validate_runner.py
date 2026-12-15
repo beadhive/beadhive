@@ -628,7 +628,7 @@ def test_not_applicable_keys_are_the_documented_unfenced_set(
     ]
     # A dry run only expands recipes, so a copy of the justfile in a scratch cwd is enough;
     # `just` then never starts in the checkout.
-    text = Path("justfile").read_text(encoding="utf-8")
+    text = (ROOT / "justfile").read_text(encoding="utf-8")
     (tmp_path / "justfile").write_text(text, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
