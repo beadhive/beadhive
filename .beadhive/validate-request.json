@@ -1,0 +1,54 @@
+{
+  "bead": "bh-rl4txx",
+  "commit": "5719f0dcd7c318bae5dc608a986ae6e0e8d31014",
+  "keys": [
+    {
+      "key": "stateful",
+      "shards": 4
+    },
+    {
+      "key": "integration",
+      "shards": 8
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "unit",
+      "shards": 1
+    },
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "hq-storage",
+      "shards": 1
+    },
+    {
+      "key": "bd-cli",
+      "shards": 1
+    },
+    {
+      "key": "packages",
+      "shards": 1
+    },
+    {
+      "key": "architecture-contracts",
+      "shards": 1
+    },
+    {
+      "key": "docs",
+      "shards": 1
+    },
+    {
+      "key": "demos",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 17,
+  "requester": "dev/nativeb2",
+  "schema": 1,
+  "tree": "dbcaf4b5174634981400a0cc0261da31ec7e1b3a"
+}
