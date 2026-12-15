@@ -840,11 +840,13 @@ def hive_trust_settings(cfg, entry, *, create: bool = False):
     """The hive settings the trust seam's edge reads (``HiveTrustSettings``): the integration
     branch, the effective ``work.landing`` / ``work.validation``, the verdict TTL (the shorter
     of the global and the hive's ``work.ledger_ttl``), the repository, its validation root
-    (created when ``create``) and the ``bh`` home."""
+    (created when ``create``) and the ``bh`` home.  ``shared_land`` (trust ADR Amendment S1B,
+    F5) is resolved only when some trust entry lists ``finish-exact``; otherwise it stays
+    ``None`` and nothing more is read."""
     import datetime as dt
 
     from . import registry
-    from .bootstrap.attested_validation import HiveTrustSettings
+    from .bootstrap.attested_validation import HiveTrustSettings, may_accept_at, may_shadow_at
     from .config_consumer_ports import work_settings
 
     hive = registry.hive_dir(entry)
@@ -862,7 +864,25 @@ def hive_trust_settings(cfg, entry, *, create: bool = False):
         repo=hive,
         validation_root=validation_records._validation_root(hive, create=create),
         home=work_settings.home(),
+        shared_land=(
+            _shared_land(cfg, entry)
+            if may_accept_at(cfg, "finish-exact") or may_shadow_at(cfg, "finish-exact")
+            else None
+        ),
     )
+
+
+def _shared_land(cfg, entry) -> bool | None:
+    """Whether a land onto this hive's integration branch is a shared land (``work_merge``'s
+    rule: not ``pr`` and shared integration active); ``None`` when it cannot be resolved."""
+    try:
+        from . import worktree
+
+        if config.work_landing(cfg, entry) == "pr":
+            return False
+        return bool(worktree.shared_integration_active(cfg, entry))
+    except Exception:  # noqa: BLE001 -- unresolved: F5 refuses finish-exact
+        return None
 
 
 def _attested_reuse(entry, cfg, phase: str | None, target_ref: str | None):

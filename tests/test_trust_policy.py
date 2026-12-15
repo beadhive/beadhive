@@ -44,9 +44,11 @@ from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBack
 from beadhive.modules.work.application.trust_policy import (
     ACCEPTING_SHAPES,
     CHECKS,
+    FINISH_EXACT_CHECKS,
     ConfiguredTrustPolicy,
     TrustReport,
     accepting_columns,
+    expected_checks,
     keyless_factory,
 )
 from beadhive.modules.work.application.validator_digest import validator_digest
@@ -274,6 +276,7 @@ class World:
         junit: bytes | None = JUNIT,
         sign: bool = True,
         mutate=None,
+        claim_changes: dict | None = None,
         **changes,
     ) -> RemoteResult:
         """A completed fake run of ``KEY`` and its signed key attestation."""
@@ -303,7 +306,10 @@ class World:
         bundle_path = None
         if sign:
             claims = production_claims(
-                sha=self.validator, run_id=signer.run_id, attempt=signer.run_attempt
+                sha=self.validator,
+                run_id=signer.run_id,
+                attempt=signer.run_attempt,
+                **(claim_changes or {}),
             )
             bundle_path = artifact / "attestation.sigstore.jsonl"
             bundle_path.write_bytes(self.sigstore.build(data, claims))
@@ -381,10 +387,14 @@ def test_the_policy_satisfies_the_seam_protocol(world):
 
 def test_accept_at_and_the_seam_table_are_one_definition():
     # The seam's accepting columns ARE the config's accept_at allow-list, read at call time.
-    # finish-exact is configurable but the seam counts nowhere at it until F1-F5 exist.
-    assert accepting_columns("gh-actions", "main-with-input") == ("submit", "merge")
+    # finish-exact is one of them since S1B; its F1/F2/F5 checks are test_trust_finish_exact.py's.
+    assert accepting_columns("gh-actions", "main-with-input") == (
+        "submit",
+        "merge",
+        "finish-exact",
+    )
     assert accepting_columns("gh-actions", "main-with-input") == tuple(
-        c for c in config_contracts.TRUST_ACCEPT_COLUMNS if c != "finish-exact"
+        config_contracts.TRUST_ACCEPT_COLUMNS
     )
     assert ACCEPTING_SHAPES == {("gh-actions", "main-with-input")}
     for entry in REMOTE_ENTRIES:
@@ -404,8 +414,10 @@ def test_opening_a_column_is_one_change_to_trust_accept_columns(world, monkeypat
     assert world.policy(opened).counts(ENTRY, KEY, "finish")
 
 
-@pytest.mark.parametrize("column", [c for c in COLUMNS if c not in ("submit", "merge")])
-def test_nothing_outside_submit_and_merge_ever_counts(world, column):
+@pytest.mark.parametrize(
+    "column", [c for c in COLUMNS if c not in ("submit", "merge", "finish-exact")]
+)
+def test_nothing_outside_submit_merge_and_finish_exact_ever_counts(world, column):
     forced = world.rule().model_copy(update={"accept_at": list(COLUMNS)})
     policy = world.policy(forced)
     assert not policy.counts(ENTRY, KEY, column)
@@ -455,7 +467,10 @@ def test_shadow_records_every_check_and_never_counts(world):
     assert isinstance(decision, Advisory) and "trust mode is shadow" in decision.reason
     (report,) = recorded.reports
     names = [check.name for check in report.checks]
-    assert names == [name for name, _ in CHECKS if name != "stored-material"]
+    # The stage-1 list, byte for byte: no finish-exact check is evaluated at submit.
+    assert names == [
+        name for name, _ in CHECKS if name not in ("stored-material", *FINISH_EXACT_CHECKS)
+    ]
     assert _failed(report) == ["mode"]  # every other condition holds and is recorded
     assert report.verified is not None
 
@@ -878,7 +893,7 @@ def _drop(report: TrustReport, name: str) -> TrustReport:
     return replace(report, checks=tuple(check for check in report.checks if check.name != name))
 
 
-@pytest.mark.parametrize("name", [n for n, _c in CHECKS if n != "stored-material"])
+@pytest.mark.parametrize("name", expected_checks("submit"))
 def test_an_accepted_attest_report_requires_every_return_time_check(world, name):
     """A return-time report missing any expected check name is not accepted, even with every
     present check passing: a check never evaluated is never a pass."""
@@ -890,7 +905,7 @@ def test_an_accepted_attest_report_requires_every_return_time_check(world, name)
     assert isinstance(dropped.decision, Advisory) and name in dropped.reason
 
 
-@pytest.mark.parametrize("name", [n for n, _c in CHECKS if n != "shard-verdicts"])
+@pytest.mark.parametrize("name", expected_checks("submit", at_use=True))
 def test_an_accepted_reverify_report_requires_every_at_use_check(world, stored, name):
     _store, found = stored
     report = _reverify(world.policy(), found)

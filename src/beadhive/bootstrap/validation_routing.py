@@ -17,7 +17,10 @@ nothing itself.  This module is where it meets the world (routing ADR D1-D9, bh-
   fetched and its verdicts stored as ADVISORY records (``ingest_advisory`` with the entry's
   name); for a ``shadow`` request whose entry's trust mode is ``shadow`` or ``accept`` the seam
   also evaluates every check and writes a trust report (never an attested record: a shadow
-  never counts).  That is the evidence the shadow agreement report (bh-dc5ova) reads.
+  never counts).  That is the evidence the shadow agreement report (bh-dc5ova) reads.  A
+  ``finish-exact`` shadow request (trust ADR Amendment S1B) goes through the seam's shadow
+  evaluation instead: F1 against the entry's own M, P and C with purpose ``shadow``, the TTL as
+  of the run's completion and the ingest lag recorded.
 * **Backends** are built per remote entry by :data:`backend_for` (tests swap it for
   ``FakeRemoteBackend``); health is each backend's local ``probe()``.
 
@@ -45,7 +48,7 @@ from ..modules.work.application.route_ledger import (
     RouteLedger,
     producer_problem,
 )
-from ..modules.work.application.trust_policy import ConfiguredTrustPolicy
+from ..modules.work.application.trust_policy import FINISH_EXACT, ConfiguredTrustPolicy
 from ..modules.work.application.validation_router import (
     Candidate,
     GateKey,
@@ -228,16 +231,19 @@ def _shadow_reports(
         if problem is not None:
             echo(f"  · shadow {key} on {entry.name}: identity refused: {problem}")
             continue
+        exact = entry.boundary == FINISH_EXACT
         result = RemoteResult(
             ref=entry.ref,
             verdicts=tuple(verdicts),
             attestation=attestation,
             bundle=bundle if attestation is not None else None,
             corr=entry.corr,
+            ledger=entry.facts if exact else None,
         )
         try:
-            report = policy.evaluate(
-                routed, key, entry.boundary, entry.ref.tree, command_hash(command), result
+            args = (routed, key, entry.boundary, entry.ref.tree, command_hash(command), result)
+            report = (
+                policy.shadow_evaluate(*args, purpose="shadow") if exact else policy.evaluate(*args)
             )
             if report is not None:
                 store.write_report(report)
