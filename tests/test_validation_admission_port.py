@@ -160,7 +160,9 @@ def test_work_check_holds_the_ports_permit_across_its_lifecycle(monkeypatch):
     monkeypatch.setattr(
         work_submission,
         "_impl_check_unadmitted",
-        lambda api, bead, hive, *, permit: seen.append((bead, permit, fake.held)) or 0,
+        lambda api, bead, hive, *, permit: (
+            seen.append((bead, permit, (permit.slot, permit.queue_seconds), fake.held)) or 0
+        ),
     )
     api = SimpleNamespace(
         config=SimpleNamespace(load=lambda: {}),
@@ -170,7 +172,11 @@ def test_work_check_holds_the_ports_permit_across_its_lifecycle(monkeypatch):
     with validation_admission_port.use_admission(fake):
         assert work_submission.impl_check(api, "bh-1", None) == 0
 
-    assert seen == [("bh-1", Permit(0, 0.0), 1)]
+    ((bead, permit, read, held),) = seen
+    # A lifecycle lease that reads as the permit it holds (bh-3rag90.4: it can be given back).
+    assert (bead, read, held) == ("bh-1", (0, 0.0), 1)
+    assert isinstance(permit, validation_admission_port.HostPermit)
+    assert permit.permit is None and not permit.holding  # released with the lifecycle
     assert fake.events == [("host-enter", ("check", 0)), ("host-exit", ("check", 0))]
 
 

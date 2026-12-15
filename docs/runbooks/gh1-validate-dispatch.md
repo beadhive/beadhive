@@ -217,6 +217,15 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
   verdict or upload artifacts. The attest job re-derives the candidate, the command, the merged
   JUnit digest, the workflow identity and the validator itself, and it refuses any shard that
   does not agree. The candidate still decides its own pass or fail (`bh-qpxui` E10 row 2).
+- A fenced key's verdict counts only as the artifact its own shard job bound (bh-m0ze1f). The
+  fenced shards run in the `shard` job and the `not-applicable` keys in `shard-unfenced`. Each
+  fenced shard writes its verdict artifact's id to its own `verdict_id_<slot>` output, and the
+  attest job downloads the fenced verdicts by those ids. So an unfenced job that uploads under a
+  fenced key's name gets that key refused. This relies on GitHub merging a matrix job's outputs
+  across its legs, with a non-empty value winning. On the first GH1 rerun after the land, check
+  the attest job's `bound` step: its `ids=` must list one id per fenced shard, and the
+  `--bound` download must take that many artifacts. Then check that no fenced attestation lists
+  a problem saying it was not uploaded by its fenced job.
 - The `attest` and `plan` jobs fetch C and W anonymously (`persist-credentials: false`). That
   works for this public repository. A private one needs an authenticated fetch.
 - Phase 2 runs cold: no cache step until a signed seed manifest exists (section 1,

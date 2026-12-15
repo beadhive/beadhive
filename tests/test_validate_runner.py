@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts import isolation
 from scripts import validate_runner as runner
 from scripts import validate_shard_plugin as plugin
 
@@ -724,6 +725,69 @@ def test_the_validator_loads_its_own_isolation_port_never_the_checkouts(
         runner.ISOLATION_PORT
     )
     assert hasattr(port, "BwrapRunner") and not sentinel.exists()
+
+
+@pytest.mark.reads_repo(paths=["scripts/isolation.py", "scripts/isolation-profiles.toml"])
+@pytest.mark.parametrize("share_network", [False, True])
+def test_the_validator_fence_hides_run_masks_the_runtime_sockets_and_detaches(
+    share_network: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The validator's fence spec, non-live (bh-jye5h0 review): the live escape tests find no
+    host socket to hide inside the gate, whose own fence already hides ``/run``, so this pins
+    what ``fence`` asks of its port. A private ``/run``, a new session, every runtime socket
+    masked, no cache-locality helper (it would run checkout code unfenced), and the host network
+    only on request."""
+    port = runner.load_isolation_port()
+    calls: list[tuple[dict[str, str], str]] = []
+    specs: list = []
+
+    class Recorder:
+        name = "recorder"
+
+        def capabilities(self) -> frozenset[str]:
+            return frozenset()
+
+        def run(self, spec) -> int:
+            specs.append(spec)
+            return 0
+
+    def select(env, checkout: str) -> Recorder:
+        calls.append((dict(env), checkout))
+        return Recorder()
+
+    monkeypatch.setattr(port, "select_runner", select)
+    monkeypatch.setattr(runner, "load_isolation_port", lambda: port)
+    argv = ["fence", "--checkout", str(tmp_path), "--tmpdir", str(tmp_path)]
+    argv += [*(["--share-network"] if share_network else []), "--", "true"]
+
+    assert runner.main(argv) == 0
+
+    assert len(calls) == 1 and len(specs) == 1
+    selection, checkout = calls[0]
+    assert selection[port.ISOLATION_ENV] == "bwrap"  # an explicit bwrap: never a degraded run
+    assert checkout == str(tmp_path)
+    spec = specs[0]
+    assert tuple(spec.command) == ("true",)
+    assert spec.private_run is True
+    assert spec.new_session is True
+    assert spec.masked == runner.host_escape_sockets()
+    assert f"/run/user/{os.getuid()}/docker.sock" in spec.masked
+    assert spec.cache_locality is False
+    assert spec.share_network is share_network
+
+
+def test_the_validator_masks_no_socket_the_front_door_leaves_unmasked() -> None:
+    """Drift between the two copies (bh-jye5h0): the validator keeps its own socket list (it
+    never imports the candidate's port), the front door's list holds every entry of it, and both
+    add the same rootless runtimes' sockets for a uid."""
+    assert set(runner.HOST_ESCAPE_SOCKETS) <= set(isolation.CONTAINER_RUNTIME_SOCKETS)
+    for uid in (None, 4242):
+        validator = runner.host_escape_sockets(uid)
+        front_door = isolation.container_runtime_sockets(uid)
+        assert validator[: len(runner.HOST_ESCAPE_SOCKETS)] == runner.HOST_ESCAPE_SOCKETS
+        rootless = front_door[len(isolation.CONTAINER_RUNTIME_SOCKETS) :]
+        assert validator[len(runner.HOST_ESCAPE_SOCKETS) :] == rootless
+        assert len(rootless) == 2
 
 
 @pytest.mark.reads_repo(

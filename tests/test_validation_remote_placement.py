@@ -256,11 +256,11 @@ class Spy:
         return self.adapter.host_slot(cfg, entry, phase=phase)
 
     @contextmanager
-    def identity_lock(self, hive, tree, command_hash):
+    def identity_lock(self, hive, tree, command_hash, *, blocking=True):
         identity = (str(Path(hive).resolve()), tree, command_hash)
         assert identity not in self.holding, "the identity lock was re-entered"
         self.calls.append("identity")
-        with self.adapter.identity_lock(hive, tree, command_hash):
+        with self.adapter.identity_lock(hive, tree, command_hash, blocking=blocking):
             self.holding.add(identity)
             try:
                 yield
