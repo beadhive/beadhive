@@ -54,6 +54,26 @@ A hive NOT in shared mode is unchanged: nothing is fetched, and local `main` ahe
 many landed commits is the normal hold-main flow. The `just release` check runs this tree's
 `scripts/release_origin_check.py <hive>` (exit 0 clear, 1 refused); it is not a `bh` verb.
 
+## Proving main's tip remotely before the bump (`release-exact`, bh-9booql)
+
+Trust ADR Amendment RX (`docs/design/remote-verdict-trust-adr.md`), step 1 (preflight-only).
+Off by default: nothing below happens unless a routed `gh-actions` entry with `dispatch:
+main-with-input` lists `release-exact` in its `work.validation_trust` `shadow_at` or `accept_at`.
+With it configured nowhere, `bh release attest`, `bh release preflight` and `just bump` behave
+exactly as before.
+
+| Step | What runs |
+|---|---|
+| `just remote-attest` | Main's tip R goes out as a `release-exact` run under the release label `release-<12 hex of R>`, every release key, `gate` or `shadow` by the config; the gate runs are waited on. An accepted key is kept in the attested store, never in the local ledger or a marker. Then every release key still without a proof runs locally, as `just attest` would. Refused, with nothing sent, unless `release-exact` is configured and HEAD is main's tip. |
+| `just bump` (preflight) | With `release-exact` in an `accept`-mode entry's `accept_at` and the hive on the local, `relaxed`, unshared land path (R5), a key with no local verdict is satisfied by an accepted `release-exact` attestation of R, re-verified now (TTL, pins and allow-lists re-read). The output names each key's source. A key outside `accept_keys`, an expired TTL or a removed pin refuses and names the key. A commit that is not main's tip reads the local ledger only. |
+| `just bump` (bump tree B) | B's own `release-exact` run is fired in the background (evidence only, RX.7). When the column is accepted, B's local gate also moves to the background as a keys-path `attest --if-needed` that carries from R where R has a local verdict and runs every other release key on B. That is new: the old background gate ran the full legacy command. `just release` waits on it as before. |
+
+The pre-push hook, `bh release await`, `bh release preview`, the bump-parent check and every land
+stay at the `finish` column and read the local ledger only: the last local check before
+publication remains. `remote-attest` is a script for now, not `bh release attest --remote`,
+because a new flag changes the published operation catalog. It is not named `attest-remote`,
+because every `attest-*` recipe is an attest key.
+
 ## Exact-version rule
 
 The version must be an immediate successor of the current version (PEP 440, as the repo's

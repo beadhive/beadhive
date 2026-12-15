@@ -376,8 +376,17 @@ def _resolve(hive_id: str, gate_cmd: str):
         return None, "", f"• could not resolve the gate ({type(exc).__name__}: {exc})"
 
 
-def _check_release(rev: str, hive: str, gate: str, on_miss: str) -> tuple[bool, str]:
-    """Keys releases prove their configured profile; legacy releases retain push gate lookup."""
+def _check_release(
+    rev: str, hive: str, gate: str, on_miss: str, *, release_exact: bool = False
+) -> tuple[bool, str]:
+    """Keys releases prove their configured profile; legacy releases retain push gate lookup.
+
+    ``release_exact`` is passed by ``preflight`` and by nothing else (trust ADR Amendment RX,
+    RX.3 step 3): only there, and only when the config accepts ``release-exact`` for the hive
+    (:func:`selective_validation.release_exact_accepted`) and REV is the integration branch's
+    tip, is R handed to the predicate, so a key with no local verdict may stand on an accepted
+    ``release-exact`` attestation of R re-verified now.  ``preview`` passes nothing and so do
+    ``await``, the bump-parent check and the pre-push hook: they stay ``finish``, local."""
     from . import prepush, selective_validation
 
     try:
@@ -386,12 +395,85 @@ def _check_release(rev: str, hive: str, gate: str, on_miss: str) -> tuple[bool, 
             return False, refusal
         cfg = config.load()
         if config.gate_model(cfg, entry) == "keys" and selective_validation.configured(cfg, entry):
+            release_commit = _release_candidate(cfg, entry, rev) if release_exact else None
+            if release_commit is not None:
+                return _check_release_exact(entry, cfg, rev, release_commit, on_miss)
             if selective_validation.attested_green(entry, cfg, rev, "release"):
                 return True, f"✓ attested green: release profile for {rev[:12]}"
             return False, f"• no green release profile for {rev[:12]} — {on_miss}"
         return prepush.check_push_main(rev, hive_id=hive, gate_cmd=gate, on_miss=on_miss)
     except Exception as exc:
         return False, f"• release proof lookup failed ({type(exc).__name__}: {exc}) — {on_miss}"
+
+
+def _commit_of(main: Path, rev: str) -> str:
+    """REV as a full commit id in ``main`` (``--verify``: never echo an unknown hex back), or
+    ``""``."""
+    res = subprocess.run(
+        ["git", "-C", str(main), "rev-parse", "--verify", "-q", f"{rev}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+
+def _integration_tip(cfg, entry, main: Path) -> tuple[str, str]:
+    """``(branch, tip commit)`` of the hive's integration branch in ``main`` (``""`` unreadable)."""
+    branch = str(config.integration_branch(cfg, entry) or "").removeprefix("refs/heads/")
+    return branch, (_commit_of(main, f"refs/heads/{branch}") if branch else "")
+
+
+def _release_candidate(cfg, entry, rev: str) -> str | None:
+    """The preflight's R (trust ADR Amendment RX, R1 and R5), or ``None`` for today's read.
+
+    ``None`` -- before anything past the config is read -- unless the config accepts
+    ``release-exact`` for this hive.  Then REV must resolve to the integration branch's tip: a
+    commit that is not the tip gets no candidate (``finish``, the local ledger only)."""
+    from . import selective_validation
+
+    if not selective_validation.release_exact_accepted(cfg, entry):
+        return None
+    main = registry.hive_dir(entry)
+    commit = _commit_of(main, rev)
+    branch, tip = _integration_tip(cfg, entry, main)
+    if not commit or commit != tip:
+        typer.echo(
+            f"· release-exact: {rev[:12]} is not the tip of {branch or 'the integration branch'}"
+            " — reading the local ledger only",
+            err=True,
+        )
+        return None
+    return commit
+
+
+def _check_release_exact(entry, cfg, rev: str, release_commit: str, on_miss: str):
+    """The release profile for R with the ``release-exact`` source (RX.3 steps 3-4): the verdict
+    and one line per key naming the proof it rests on (local current, local carried, or a
+    ``release-exact`` attestation with its run) or, on a refusal, why it has none."""
+    from . import selective_validation
+
+    sources: dict[str, tuple[bool, str]] = {}
+    ok = selective_validation.attested_green(
+        entry, cfg, rev, "release", release_commit=release_commit, sources=sources
+    )
+    lines = [
+        f"    {'✓' if good else '✗'} {name}: {text}"
+        for name, (good, text) in sorted(sources.items())
+    ]
+    if ok:
+        head = (
+            f"✓ attested green: release profile for {rev[:12]} (R {release_commit[:12]}; "
+            "release-exact read)"
+        )
+        return True, "\n".join([head, *lines])
+    missing = sorted(name for name, (good, _text) in sources.items() if not good)
+    why = (
+        f"  without proof: {', '.join(missing)}"
+        if missing
+        else "  every key has a source, but the catalog drift or always-run check failed"
+    )
+    return False, "\n".join([f"• no green release profile for {rev[:12]} — {on_miss}", why, *lines])
 
 
 def _marker_path(entry) -> Path | None:
@@ -562,7 +644,7 @@ def preflight(rev: str = _REV, gate: str = _GATE, hive: str = _HIVE):
     exception. There is no flag that turns a refusal into a pass; the way to bump without proof
     is to not call this verb, which is a visible choice rather than a silent one."""
     _require_origin(hive)
-    ok, detail = _check_release(rev, hive, gate, "THE BUMP IS REFUSED")
+    ok, detail = _check_release(rev, hive, gate, "THE BUMP IS REFUSED", release_exact=True)
     typer.echo(detail, err=not ok)
     if ok:
         return
@@ -694,12 +776,23 @@ def attest(
             if release_receipt and not selective_validation.attested_green(
                 entry, cfg, parent, "release"
             ):
+                # Trust ADR Amendment RX, RX.5: when the config accepts `release-exact` the
+                # preflight may have passed R on a remote key, so this refusal would always fire.
+                # The relaxation is a config read and nothing else: no attestation, route ledger
+                # entry or `release-exact` verdict is read and no candidate is passed.  It never
+                # weakens B's proof: a key with no local source at R just runs here, on B.
+                if not selective_validation.release_exact_accepted(cfg, entry):
+                    typer.echo(
+                        "✗ release metadata bump parent has no green release profile — refusing "
+                        "carry-forward",
+                        err=True,
+                    )
+                    raise typer.Exit(REFUSED)
                 typer.echo(
-                    "✗ release metadata bump parent has no green release profile — refusing "
-                    "carry-forward",
-                    err=True,
+                    "· release-exact is accepted for this hive: the bump parent has no local "
+                    "green release profile, so every key without a local source there runs on "
+                    "this tree (trust ADR Amendment RX, RX.5)"
                 )
-                raise typer.Exit(REFUSED)
             from .validation_key_runner import CheckoutKeyRunner
 
             rc = selective_validation.run(
@@ -740,6 +833,19 @@ def attest(
         )
         raise typer.Exit(0 if rc == 0 else REFUSED)
 
+    # `sys.argv[0]` rather than a hardcoded name: the child must be the SAME bh the operator just
+    # invoked. In this repo that is often `uv run bh` from source, where the installed binary lags
+    # the tree — spawning `bh` by name there would gate with different code than it was asked to.
+    argv0 = sys.argv[0] or config.BINARY_ALIAS
+    cmdline = [argv0, "release", "attest", sha, "--gate", cmd, "--hive", str(entry["prefix"])]
+    _fire_background(entry, main, sha, cmd, cmdline)
+
+
+def _fire_background(entry, main: Path, sha: str, cmd: str, cmdline: list[str]) -> None:
+    """Start ``cmdline`` -- a ``release attest`` of ``sha`` -- detached, with its log and the
+    bump-gate marker ``await`` reads; raise ``typer.Exit(REFUSED)`` when it cannot be tracked.
+    ``attest --background``'s child (today's legacy full gate) and the bump tree's keys-path
+    child under ``release-exact`` (trust ADR Amendment RX, RX.5) both start here."""
     marker = _marker_path(entry)
     tree = validation_ledger.tree_of(entry, sha)
     log = _gate_log_path(entry, tree)
@@ -765,11 +871,6 @@ def attest(
     except OSError as exc:
         typer.echo(f"✗ cannot create background gate log at {log}", err=True)
         raise typer.Exit(REFUSED) from exc
-    # `sys.argv[0]` rather than a hardcoded name: the child must be the SAME bh the operator just
-    # invoked. In this repo that is often `uv run bh` from source, where the installed binary lags
-    # the tree — spawning `bh` by name there would gate with different code than it was asked to.
-    argv0 = sys.argv[0] or config.BINARY_ALIAS
-    cmdline = [argv0, "release", "attest", sha, "--gate", cmd, "--hive", str(entry["prefix"])]
     with open(log, "wb") as fh, open(os.devnull, "rb") as devnull:
         proc = subprocess.Popen(
             cmdline, cwd=str(main), stdin=devnull, stdout=fh, stderr=fh, start_new_session=True
@@ -802,6 +903,256 @@ def attest(
         f"→ gating {sha[:12]} in the background under {cmd!r} (pid {proc.pid})\n"
         f"  log: {log}\n"
         f"  the push must not go out until this lands: `{config.BINARY_ALIAS} release await`"
+    )
+
+
+#: ``bump_tree_gate``: the RX path did not take over the bump tree's gate, so `just bump` runs
+#: today's foreground ``bh release attest --if-needed`` (any other non-zero exit does the same).
+BUMP_GATE_NOT_TAKEN = 4
+
+
+def attest_remote(rev: str = "HEAD", hive: str = "", gate: str = "", *, local: bool = True) -> int:
+    """Prove the integration branch's tip R with a ``release-exact`` run (trust ADR Amendment RX,
+    RX.3): ``just remote-attest`` through ``scripts/release_attest_remote.py``.
+
+    A script and not a ``bh release attest --remote`` flag for now: a new flag changes the
+    published operation catalog and the Typer tree dump (a wire release), which this change does
+    not cut.  It runs this tree's own code.
+
+    Refused, with nothing dispatched, unless the hive is on the keys gate model, ``release-exact``
+    is in the ``shadow_at`` or ``accept_at`` of a routed ``gh-actions`` entry with ``dispatch:
+    main-with-input`` (:func:`selective_validation.release_exact_configured`), the emergency
+    validation bypass is off, and REV resolves to the integration branch's tip.  Then:
+
+    * **remote**: every release key goes out for R under R's release label
+      (:func:`selective_validation.dispatch_release`), ``gate`` or ``shadow`` by the config, and
+      the gate runs are waited on; only an ``Accepted`` key is written, to the attested store;
+    * **local** (unless ``local`` is false, or a background bump gate of this very tree is still
+      running and already covers it): every release key still without a proof is reused,
+      carried or run locally from a clean checkout of R (a key accepted remotely is reused from
+      its attestation, never run and never written locally).
+
+    Never writes ``runs/``, ``verdicts/`` or ``carried/`` for a remote result, never records the
+    legacy full-gate verdict and never prints the local "attested green" line.  Exit 0 when every
+    release key of R now has a proof the preflight can read (a local verdict, or a remote
+    acceptance), else 1."""
+    from . import selective_validation, validation_bypass
+    from .modules.work.domain.landing_boundary import release_label
+
+    entry, cmd, refusal = _resolve(hive, gate)
+    if refusal:
+        typer.echo(f"{refusal} — nothing dispatched", err=True)
+        return REFUSED
+    main = registry.hive_dir(entry)
+    sha = _commit_of(main, rev)
+    if not sha:
+        typer.echo(f"✗ cannot resolve {rev!r} to a commit in {main} — nothing dispatched", err=True)
+        return REFUSED
+    cfg = config.load()
+    if not (
+        config.gate_model(cfg, entry) == "keys" and selective_validation.configured(cfg, entry)
+    ):
+        typer.echo(
+            "✗ release-exact needs work.gate.model: keys and an attest catalog — nothing "
+            "dispatched",
+            err=True,
+        )
+        return REFUSED
+    if not selective_validation.release_exact_configured(cfg, entry):
+        typer.echo(
+            "✗ release-exact is in no routed gh-actions (dispatch: main-with-input) entry's "
+            "shadow_at or accept_at — nothing dispatched (trust ADR Amendment RX, RX.3)",
+            err=True,
+        )
+        return REFUSED
+    if validation_bypass.enabled(cfg, entry):
+        typer.echo("✗ the emergency validation bypass is on — nothing dispatched", err=True)
+        return REFUSED
+    branch, tip = _integration_tip(cfg, entry, main)
+    if sha != tip:
+        typer.echo(
+            f"✗ {sha[:12]} is not the tip of {branch or 'the integration branch'} "
+            f"({tip[:12] or 'unreadable'}): a release-exact run is only ever for the tip (R1) — "
+            "nothing dispatched",
+            err=True,
+        )
+        return REFUSED
+    label = release_label(sha)
+    typer.echo(f"→ release-exact: R {sha[:12]} ({label}) — every release key, remote first")
+    dispatched = selective_validation.dispatch_release(entry, cfg, commit=sha, repo_path=str(main))
+    if dispatched.refused:
+        typer.echo(f"✗ release-exact: {dispatched.refused} — nothing dispatched", err=True)
+        return REFUSED
+    for ref in dispatched.sent:
+        typer.echo(f"  · sent {ref}")
+    if not dispatched.sent:
+        typer.echo("  · no remote entry took any key: nothing was sent")
+    accepted = sorted(dispatched.accepted)
+    typer.echo(
+        f"· release-exact: {len(accepted)} of {len(dispatched.keys)} release key(s) attested "
+        f"remotely for R {sha[:12]}: {', '.join(accepted) or 'none'}"
+    )
+    rc = 0
+    if not local:
+        typer.echo("· the local half is skipped: this run is remote evidence only")
+    elif _covered_in_background(entry, sha):
+        typer.echo(
+            f"· a background gate of this tree is still running: it covers every key without a "
+            f"proof (`{config.BINARY_ALIAS} release await`)"
+        )
+    else:
+        rc = _attest_remote_local(entry, cfg, cmd, main, sha, label)
+    need = _release_keys_needing_local(entry, cfg, sha, dispatched.accepted)
+    if need:
+        typer.echo(
+            f"✗ release-exact: still need local evidence for R {sha[:12]}: {', '.join(need)}",
+            err=True,
+        )
+        return REFUSED
+    if rc != 0:
+        typer.echo(f"✗ release-exact: the local half ended {rc}", err=True)
+        return REFUSED
+    typer.echo(
+        f"✓ release-exact: every release key of R {sha[:12]} has a proof "
+        f"({len(accepted)} remote, {len(dispatched.keys) - len(accepted)} local)"
+    )
+    return 0
+
+
+def _covered_in_background(entry, sha: str) -> bool:
+    """Is a background bump gate of ``sha``'s tree still running (or of unknown liveness)?"""
+    marker, _tree = _marker_for_tree(entry, sha)
+    return marker is not None and _still_running(marker) is not False
+
+
+def _attest_remote_local(entry, cfg, cmd: str, main: Path, sha: str, label: str) -> int:
+    """``attest_remote``'s local half: the release profile on R from a clean checkout, never
+    routed (the remote half already went out).  With the config accepting ``release-exact`` a
+    key accepted remotely is reused from its re-verified attestation and runs nowhere."""
+    from . import selective_validation
+    from .validation_key_runner import CheckoutKeyRunner
+
+    parent = _commit_of(main, f"{sha}^")
+    accepted = selective_validation.release_exact_accepted(cfg, entry)
+    return selective_validation.run(
+        entry,
+        cfg,
+        base_rev=parent or sha,
+        head_rev=sha,
+        phase="release",
+        legacy_cmd=cmd,
+        runner=CheckoutKeyRunner(worktree, entry, sha, reuse=True),
+        target_ref=config.integration_branch(cfg, entry),
+        bead=label,
+        routed=False,
+        **({"release_commit": sha} if accepted else {}),
+    )
+
+
+def _release_keys_needing_local(entry, cfg, sha: str, accepted) -> list[str]:
+    """The release keys of ``sha``'s tree with no proof: no qualifying local verdict and not
+    accepted remotely, or a local current red (which outvotes any remote green)."""
+    from . import selective_validation
+
+    tree = validation_ledger.tree_of(entry, sha)
+    keys = selective_validation.required_keys(entry, cfg, "release")
+    verdicts = validation_ledger.key_verdicts(entry, tree, keys, cfg=cfg)
+    states = validation_ledger.KeyVerdictState
+    need: list[str] = []
+    for key in keys:
+        verdict = verdicts.get(key.name)
+        if verdict is None:
+            need.append(key.name)
+        elif verdict.state == states.CARRIED:
+            continue
+        elif verdict.state == states.CURRENT:
+            if not validation_ledger.is_qualifying_green(verdict.record or {}):
+                need.append(key.name)
+        elif key.name not in accepted:
+            need.append(key.name)
+    return sorted(need)
+
+
+def bump_tree_gate(hive: str = "", gate: str = "", *, remote_argv: list[str] | None = None) -> int:
+    """`just bump`'s gate of the bump tree B (trust ADR Amendment RX, RX.5 and RX.7), through
+    ``scripts/release_bump_gate.py``; B is the tip ``cz bump`` just wrote.
+
+    * ``release-exact`` configured nowhere (the default): nothing is read past the config,
+      nothing is printed, and :data:`BUMP_GATE_NOT_TAKEN` -- `just bump` runs today's foreground
+      ``bh release attest --if-needed``, byte for byte.
+    * Configured (``shadow_at`` or ``accept_at``): B's own ``release-exact`` run is fired in the
+      background (``remote_argv`` plus B and ``--no-local``; RX.7, a second run, never a carry),
+      logged under the repo-private release root, with no marker: under step 1 it counts for
+      nothing, it is shadow evidence paired with B's local gate.
+    * Accepted (RX.5): B's local gate moves to the background, as a keys-path ``attest
+      --if-needed`` child of this tree's code with the release-metadata receipt and the relaxed
+      bump-parent check, tracked by today's marker so ``bh release await`` (and so `just
+      release`) waits on it.  This is NEW behaviour: today's ``attest --background`` child runs the
+      legacy full gate and carries nothing.  0 once it is fired.
+
+    Anything that cannot be started falls back to :data:`BUMP_GATE_NOT_TAKEN` (today's
+    foreground gate), which is always safe."""
+    from . import selective_validation
+
+    entry, cmd, refusal = _resolve(hive, gate)
+    if refusal:
+        return BUMP_GATE_NOT_TAKEN  # today's line resolves it again and refuses loudly
+    cfg = config.load()
+    if not (
+        config.gate_model(cfg, entry) == "keys"
+        and selective_validation.configured(cfg, entry)
+        and selective_validation.release_exact_configured(cfg, entry)
+    ):
+        return BUMP_GATE_NOT_TAKEN
+    main = registry.hive_dir(entry)
+    sha = _commit_of(main, "HEAD")
+    branch, tip = _integration_tip(cfg, entry, main)
+    if not sha or sha != tip:
+        typer.echo(
+            f"· release-exact: HEAD is not the tip of {branch or 'the integration branch'}; "
+            "the bump tree's gate stays today's"
+        )
+        return BUMP_GATE_NOT_TAKEN
+    taken = False
+    if selective_validation.release_exact_accepted(cfg, entry):
+        child = [sys.executable, "-m", "beadhive", "release", "attest", sha, "--if-needed"]
+        child += ["--gate", cmd, "--hive", str(entry["prefix"])]
+        try:
+            _fire_background(entry, main, sha, cmd, child)
+            taken = True
+        except typer.Exit:
+            typer.echo("· release-exact: B's background gate did not start; running it here")
+    if remote_argv:
+        _fire_remote(entry, main, sha, [*remote_argv, sha, "--no-local", "--hive", entry["prefix"]])
+    return 0 if taken else BUMP_GATE_NOT_TAKEN
+
+
+def _fire_remote(entry, main: Path, sha: str, argv: list[str]) -> None:
+    """Start B's ``release-exact`` run detached (RX.7), logged, with no marker: advisory, so a
+    failure to start is reported and changes nothing else."""
+    from .modules.work.domain.landing_boundary import release_label
+
+    label = release_label(sha)
+    log = private_paths.repo_private_path(main, "release", "release-exact", f"{label}.log")
+    try:
+        if log is None or private_paths.ensure_repo_private_root(main) is None:
+            raise OSError("no repo-private release root")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "wb") as fh, open(os.devnull, "rb") as devnull:
+            proc = subprocess.Popen(
+                [str(part) for part in argv],
+                cwd=str(main),
+                stdin=devnull,
+                stdout=fh,
+                stderr=fh,
+                start_new_session=True,
+            )
+    except OSError as exc:
+        typer.echo(f"· release-exact: B's remote run did not start ({type(exc).__name__})")
+        return
+    typer.echo(
+        f"→ release-exact run of B {sha[:12]} ({label}) in the background (pid {proc.pid}); "
+        f"remote evidence only, paired with B's local gate (RX.7)\n  log: {log}"
     )
 
 

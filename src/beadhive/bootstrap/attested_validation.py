@@ -68,6 +68,7 @@ __all__ = [
     "TrustInputs",
     "may_accept_at",
     "may_shadow_at",
+    "release_exact_entries",
     "reuse_filter",
     "trust_inputs",
     "trust_policy_for_hive",
@@ -271,6 +272,51 @@ def may_shadow_at(cfg, boundary: str | None) -> bool:
         and (boundary in rule["shadow_at"] if boundary is not None else bool(rule["shadow_at"]))
         for rule in section.values()
     )
+
+
+#: The column of the release preflight's read (trust ADR Amendment RX, RX.1).
+_RELEASE_EXACT = "release-exact"
+#: The only remote row with a ``release-exact`` cell (Amendment RX, RX.1).
+_RELEASE_EXACT_ROW = ("gh-actions", "main-with-input")
+
+
+def release_exact_entries(cfg, entry, *, accept: bool) -> tuple[str, ...]:
+    """The routed ``gh-actions`` ``main-with-input`` entries whose trust rule lists
+    ``release-exact`` (trust ADR Amendment RX), by name.
+
+    With ``accept`` only the entries in ``mode: accept`` that list it in ``accept_at`` (the
+    configuration RX.5's bump-tree rule keys on); without it every entry that lists it in
+    ``shadow_at`` or ``accept_at`` under ``mode: shadow`` or ``accept`` (what ``--remote`` may
+    dispatch for, RX.3 step 1).  A config read and nothing else: no attestation, route ledger
+    entry or store is read.  A refused trust or routing configuration answers ``()``, and so
+    does a configuration that names ``release-exact`` nowhere, before anything is validated."""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping) or not any(
+        isinstance(rule, Mapping)
+        and any(
+            isinstance(rule.get(field), list) and _RELEASE_EXACT in rule[field]
+            for field in ("accept_at", "shadow_at")
+        )
+        for rule in section.values()
+    ):
+        return ()
+    inputs = trust_inputs(cfg, entry)
+    if inputs.problems:
+        return ()
+    found: list[str] = []
+    for name, backend in sorted(inputs.routed.items()):
+        rule = inputs.trust.get(name)
+        if rule is None or (backend.type, backend.dispatch_shape) != _RELEASE_EXACT_ROW:
+            continue
+        if accept:
+            listed = rule.mode == "accept" and _RELEASE_EXACT in rule.accept_at
+        else:
+            listed = rule.mode in ("shadow", "accept") and (
+                _RELEASE_EXACT in rule.accept_at or _RELEASE_EXACT in rule.shadow_at
+            )
+        if listed:
+            found.append(name)
+    return tuple(found)
 
 
 def reuse_filter(
