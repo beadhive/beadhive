@@ -796,3 +796,128 @@ def test_the_engine_push_holds_the_store_lock_around_the_bd_push():
     assert "state_push.record(" in push
     # the bd push argv is built only once the lock is held
     assert any(_dolt_push_literal(n) for n in ast.walk(methods["_push_state_locked"]))
+
+
+# --- the detached child never waits on its own `running` lock (bh-hm1jnw) ---------------------
+#
+# v0.49.0 wedged every detached child: `python -m beadhive.state_push` runs this file as
+# `__main__`, a second copy of the module, so `run_coalesced` recorded its hold in `__main__`'s
+# re-entry registry while `Engine.push_state` (which imports `beadhive.state_push`) looked in the
+# canonical module's, missed, opened a second descriptor of the same `running` file and blocked on
+# its own flock. These run the real child and the real flock; a bounded wait is only a hang guard.
+
+_FAKE_BD = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_BD_LOG"
+exit 0
+"""
+
+#: Runs the module exactly as `python -m` does, after making the canonical module's config load
+#: move the bh home to another spelling of the same directory (the symlink resolved).
+_HOME_MOVES = """
+import os, runpy, sys
+from beadhive import state_push
+real = state_push._load_config
+def load():
+    os.environ["BH_HOME"] = os.path.realpath(os.environ["BH_HOME"])
+    return real()
+state_push._load_config = load
+runpy.run_module("beadhive.state_push", run_name="__main__", alter_sys=True)
+"""
+
+
+@pytest.fixture
+def child_world(tmp_path):
+    """A bh home reached through a symlink, a scratch shared-server root, one hive clone and a
+    fake ``bd`` first on PATH: nothing here reads or writes the host's."""
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    (real_home / "config.yaml").write_text("{}\n")
+    home = tmp_path / "home"
+    home.symlink_to(real_home, target_is_directory=True)
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    (fakebin / "bd").write_text(_FAKE_BD)
+    (fakebin / "bd").chmod(0o755)
+    env = dict(os.environ)
+    env.pop("BH_CONFIG", None)
+    env.pop("WS_CONFIG", None)
+    env.update(
+        BH_HOME=str(home),
+        BEADS_SHARED_SERVER_DIR=str(tmp_path / "shared-server"),
+        PATH=f"{fakebin}{os.pathsep}{env.get('PATH', '')}",
+        FAKE_BD_LOG=str(tmp_path / "bd.log"),
+    )
+    return types.SimpleNamespace(
+        hive=_clone(tmp_path, "clone-a", "bh"),
+        home=home,
+        real_home=real_home,
+        env=env,
+        bd_log=tmp_path / "bd.log",
+    )
+
+
+def _run_child(argv, env, cwd):
+    child = subprocess.Popen(  # noqa: S603 - fixed argv, our own module
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        out, _ = child.communicate(timeout=_BOUND)
+    except subprocess.TimeoutExpired:
+        child.kill()  # our own child, by its handle
+        out, _ = child.communicate()
+        pytest.fail(f"the state_push child never finished (waiting on itself?):\n{out}")
+    return child.returncode, out
+
+
+@pytest.mark.parametrize("launch", ["module", "home-moves-after-config-load"])
+def test_a_real_child_pushes_once_without_waiting_on_itself(child_world, launch):
+    argv = state_push.worker_argv(child_world.hive, "dev/a", "submit mr-1 @ x")
+    if launch != "module":
+        argv = [sys.executable, "-P", "-c", _HOME_MOVES, *argv[4:]]
+
+    code, out = _run_child(argv, child_world.env, child_world.real_home)
+
+    assert code == 0, out
+    assert "waiting for this store's push lock" not in out  # it never queued behind itself
+    pushes = [line for line in child_world.bd_log.read_text().splitlines() if "dolt push" in line]
+    assert len(pushes) == 1, pushes  # exactly one push
+    assert pushes[0].startswith(f"-C {child_world.hive} ")
+    [line] = (child_world.real_home / "logs" / "state-push.log").read_text().splitlines()
+    assert "✓ state pushed in" in line and "(submit mr-1 @ x)" in line
+
+
+def test_run_coalesced_whose_push_runs_on_another_thread_does_not_block_on_itself(
+    store_env, monkeypatch
+):
+    a = _clone(store_env, "clone-a", "bh")
+    fake = _FakeBd()
+    monkeypatch.setattr(bd, "_run", fake)
+    results = {}
+
+    def push():
+        pusher = _push_in_thread(engine.BdEngine(), a, results)
+        pusher.join(_BOUND)
+        assert not pusher.is_alive(), "the push thread is waiting on run_coalesced's own hold"
+        return results[str(a)].returncode
+
+    outcome = state_push.run_coalesced(state_push.lock_dir(), state_push.store_key(a), push)
+
+    assert outcome == "pushed"
+    assert fake.pushed == [str(a)]
+
+
+def test_a_re_entry_through_another_spelling_of_the_lock_dir_does_not_wait(tmp_path, never_blocks):
+    real = tmp_path / "real-locks"
+    real.mkdir()
+    spelled = tmp_path / "locks"
+    spelled.symlink_to(real, target_is_directory=True)
+
+    with state_push.store_lock("/hive", locks=spelled):
+        with state_push.store_lock("/hive", locks=real):
+            pass

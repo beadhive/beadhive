@@ -27,7 +27,8 @@ may leave `mode: off`. GH1 asks for one phase-2 run:
   `remote-attestation-v1` per key
   (`python -m beadhive.bootstrap.remote_attestation_writer attestation`). It signs only when
   `sign` is true. It is the only job with `id-token: write` and `attestations: write`.
-- `GhActionsBackend.submit` (push W to `refs/heads/validate/<bead>-<short-sha>`) and
+- `GhActionsBackend.submit` (push W to `refs/heads/bh/validate/<bead>-<short-sha>`, under the
+  effective `ref_base`; `refs/heads/validate/` before bh-am7yv4) and
   `remote_backend_gh.dispatch_main_with_input` (dispatch on `main`, then the run lookup).
 - The offline verifier (`KeylessVerifier`, bh-wdeg2j), the trust seam (bh-1f99cy) and the router
   (bh-71xzhx), which dispatches phase 2 inside `bh work submit` and `merge`. There is no
@@ -73,7 +74,11 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    W="$(printf '%s' "$OUT" | jq -r .head_sha)"
    ```
 
-   To rehearse without GitHub, add `--remote /path/to/bare.git`.
+   To rehearse without GitHub, add `--remote /path/to/bare.git`. The ref is pushed under
+   `refs/heads/bh/validate/` (the `ref_base` default); `--ref-base refs/heads/<namespace>/`
+   names another, under the same hard limits. The push must be within the operator's standing
+   push grant, which bh-am7yv4 asks to restate for the new base (it was worded for
+   `refs/heads/validate/*`).
 
 3. Dispatch with signing on, and keep the correlation id:
 
@@ -184,7 +189,7 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    the digest on bh-6l46wa, then delete the validate ref:
 
    ```sh
-   git push origin --delete "validate/<bead>-<short-sha>"
+   git push origin --delete "bh/validate/<bead>-<short-sha>"
    ```
 
    The digest stays in `validator_digests`; it is what `shadow` and `accept` verify against. A
@@ -194,9 +199,20 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
 
 ## Residuals to carry
 
-- A shard reports `fenced` only from the isolation port's fence proof. A missing or weaker proof
-  is `unfenced`, and an unfenced or mixed attestation is advisory under section 7 however it
-  verifies.
+- A shard reports `fenced` only from the validator's fence proof: the runner from `tooling/`
+  runs the key in its own fence and writes the proof outside the candidate's reach (bh-08gx1e).
+  A missing or weaker proof is `unfenced`, and an unfenced or mixed attestation is advisory
+  under section 7 however it verifies. The validator's fence nests the candidate's own
+  bubblewrap legs inside it; rerun GH1 after bh-08gx1e lands to confirm that nesting on a
+  hosted runner.
+- The validator's fence lays a tmpfs over `/run`, so no host socket under it is reachable from a
+  key (bh-08gx1e: through the runner user's session bus, `systemd-run --user` ran a command
+  outside the fence that rewrote the proof). On the GH1 rerun, probe from inside a fenced key
+  that `/run/user/1001/bus` (the hosted runner user's bus), `/run/user/1001/systemd/private` and
+  `/run/dbus/system_bus_socket` are absent, and from the runner itself whether the bus exists at
+  all. Record both on the bead: the live test
+  (`tests/test_validator_fence.py::test_the_validator_fence_cannot_reach_the_host_users_runtime_sockets`)
+  skips where the host has no such socket, which includes a key running inside the fence.
 - Candidate code in a shard job holds that job's runtime token, so it can forge its own shard
   verdict or upload artifacts. The attest job re-derives the candidate, the command, the merged
   JUnit digest, the workflow identity and the validator itself, and it refuses any shard that

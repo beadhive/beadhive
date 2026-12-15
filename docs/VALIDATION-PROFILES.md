@@ -48,7 +48,7 @@ run their own local validation for their phase and decide on that alone.
 
 - **Submit.** After the local keys pass and the review gate is open, `bh work submit` pushes one
   validate ref for the submitted commit and returns without waiting for the run. It prints
-  `· advisory lane: pushed refs/heads/validate/<bead>-<sha12> ...` and records the run under the
+  `· advisory lane: pushed refs/heads/bh/validate/<bead>-<sha12> ...` and records the run under the
   hive's git-private `validation/advisory-runs/<bead>.json`. A push or network failure is one
   `⚠ advisory lane not started: ...` warning; the submit still succeeds. With the lane off,
   submit is unchanged and makes no remote call. `bh work submit --group` does the same once for
@@ -68,8 +68,11 @@ run their own local validation for their phase and decide on that alone.
   lane", not a warning; a tip run that exists and is red still warns. Finish then proceeds as
   before.
 
-The lane only ever pushes refs under `refs/heads/validate/` (one `validate/<bead>-<sha12>` per
-submitted commit, force-updated on resubmit). They are never merged and never opened as pull
+The lane only ever pushes refs under the effective `work.validation_remote.ref_base` (default
+`refs/heads/bh/validate/`; one `bh/validate/<bead>-<sha12>` per submitted commit, force-updated on
+resubmit). The repository's `validate.yml` push trigger must cover that base
+(`branches: ["bh/validate/**"]` here); a repository that sets another base edits its trigger to
+match, and `bh doctor` flags one that does not. They are never merged and never opened as pull
 requests. A ref older than `prune_after_days` (7) is deleted by
 `remote_push.prune_validate_refs`. Submit runs it after a successful push, at most once per
 `prune_interval_hours` (24) per host (a stamp file; a failure is a warning, never a failed
@@ -77,11 +80,16 @@ submit); show and finish do not prune. Every git and gh call is bounded by
 `git_timeout_seconds`, `push_timeout_seconds` and `gh_timeout_seconds`; a timeout is a warning
 and leaves the run pending. Every push goes
 through the one choke point in `beadhive.modules.work.application.remote_push`, which refuses
-any other destination before git runs. Auth is whatever `git` and `gh` already have; no token
-is read or printed.
+any computed ref outside the effective base before git runs. For one `prune_after_days` window
+after an upgrade, the automatic prune also sweeps the lane's own wrappers left under the old base
+`refs/heads/validate/` (exact `<bead>-<12 hex>` names only), then stops (see the
+[migration runbook](runbooks/validation-routing-migration.md#the-validate-ref-base-bh-am7yv4)).
+Auth is whatever `git` and `gh` already have; no token is read or printed.
 
 **Pruning by hand.** From a clone of the hive, as the operator (this ignores the daily stamp;
-it deletes only expired refs under `refs/heads/validate/` and prints the ones it removed):
+it deletes only expired refs under the effective base, `refs/heads/bh/validate/` by default, and
+prints the ones it removed; pass `legacy=True` to also sweep the lane's wrappers left under the old
+`refs/heads/validate/`):
 
 ```sh
 uv run python -c 'from pathlib import Path; from beadhive.modules.config.contracts import RemoteValidationConfig as C; from beadhive.modules.work.application import remote_push as rp; print(rp.prune_validate_refs(C(enabled=True, repository="OWNER/NAME", keys=["unit"]), repo=Path("."), runner=rp.bounded_git_runner()))'
