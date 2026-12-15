@@ -10,6 +10,7 @@ import contextlib
 from pathlib import Path
 
 from . import post_fix_check, validation_bypass, work_backup
+from .validation_admission_port import admission
 
 
 def impl_check(api, bead, hive):
@@ -21,7 +22,7 @@ def impl_check(api, bead, hive):
     entry, _main, _target, _branch = api.worktree.locate(cfg, hive, bead)
     if validation_bypass.enabled(cfg, entry):
         return _impl_check_unadmitted(api, bead, hive, permit=None)
-    with api.validation_admission.host_slot(cfg, entry, phase="check") as permit:
+    with admission().host_slot(cfg, entry, phase="check") as permit:
         return _impl_check_unadmitted(api, bead, hive, permit=permit)
 
 

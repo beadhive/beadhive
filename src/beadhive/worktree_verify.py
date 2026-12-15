@@ -34,14 +34,15 @@ from . import (
     registry,
     test_report,
     triage_store,
-    validation_admission,
     validation_bypass,
+    validation_launcher,
     validation_ledger,
     validation_memory,
     validation_records,
     worktree_init_adapters,
 )
 from .config_consumer_ports import work_settings as config
+from .validation_admission_port import admission
 
 VERIFY_LEAF_PREFIX = "verify-"
 VERIFY_MARKER = ".bh-verify.json"  # legacy in-checkout marker; read-only since bh-odqgy
@@ -921,7 +922,7 @@ def _impl_clean_checkout_unadmitted(
         # Outside the checkout: the measurement must never dirty the tree being validated.
         memory_scratch = Path(tempfile.mkdtemp(prefix="bh-validation-memory-"))
         memory_report: Path | None = memory_scratch / "memory.json"
-        validation_argv, priority_policy, memory_policy = validation_admission.guarded_command(
+        validation_argv, priority_policy, memory_policy = validation_launcher.guarded_command(
             cfg, command_argv, report_path=memory_report
         )
         run_record = validation_records.begin_run(
@@ -1219,7 +1220,7 @@ def _host_slot(cfg, entry, phase, shared):
     """Today's host slot, or the broker grant a shared checkout's key already holds."""
     if shared:
         return contextlib.nullcontext(None)
-    return validation_admission.host_slot(cfg, entry, phase=phase)
+    return admission().host_slot(cfg, entry, phase=phase)
 
 
 def _impl_clean_checkout_scoped(
@@ -1271,7 +1272,7 @@ def _impl_clean_checkout_scoped(
         # The caller already owns host admission for the enclosing validation lifecycle. Keep
         # exact-key serialization, but do not request a second permit and deadlock parallel
         # checks whose outer lifecycles consume every available host slot.
-        with validation_admission.identity_lock(main, tree, command_hash):
+        with admission().identity_lock(main, tree, command_hash):
             return _impl_clean_checkout_unadmitted(
                 entry,
                 branch,
@@ -1306,7 +1307,7 @@ def _impl_clean_checkout_scoped(
     prior_was_running = bool(prior and prior.get("lifecycle") == "running")
     # Lock ordering is intentionally identity -> host. Same-key followers wait without taking
     # scarce compute capacity, then re-read authoritative state after the leader finishes.
-    with validation_admission.identity_lock(main, tree, command_hash):
+    with admission().identity_lock(main, tree, command_hash):
         latest = validation_records.latest_run(main, tree=tree, command_hash=command_hash)
         observed = (
             validation_records.read_run(main, observed_active_run_id)
