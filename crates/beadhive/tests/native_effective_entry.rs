@@ -18,6 +18,15 @@
 //! several environments (set, set-but-empty, unset, non-ASCII), and `code`, the payload
 //! identity the native walk recomputes.
 //!
+//! A verified hit waives where the config came from, never its shape (review of
+//! bh-rl4txx): the merged payload must be a document the strict native subset admits with
+//! its `hq` section set aside. One planted world per divergence the gate closes has
+//! Python write and serve a real entry (`git_workspace.hive_match` of `triplet` and
+//! `prefix`, a `kind: hq` hive, an integer wider than 64 bits), and every read port that
+//! takes the payload on a hit (`config get`, `work brief`/`issue`/`list`/`ready --hive`,
+//! `hive context`, `worktree path`) must delegate there. In the in-shape world `hive
+//! context` and `worktree path` are held to Python's served bytes as `config get` is.
+//!
 //! Nothing here reads the real home or the real cache: every path is under the temp
 //! world, and the helper swaps its own environment for the planted one before it imports
 //! the payload. Fail closed: no `uv`, or a helper that fails, fails. It does not run in a
@@ -32,7 +41,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use beadhive::native::config::entry;
+use beadhive::native::config::{entry, subset};
 use beadhive::native::decide_for_conformance;
 use serde_json::{json, Value};
 
@@ -53,14 +62,61 @@ managed_repos:
   org: planted
   repo: widgets
   prefix: wd
+  kind: org-native
 ";
 
-const CASES: [&[&str]; 5] = [
-    &["config", "get", "work.max_commits"],
-    &["config", "get", "work"],
-    &["config", "get", "hives.wd.repo"],
-    &["config", "get", "work.max_commits", "--hive", "wd"],
-    &["config", "get", "hq.route"],
+/// One command a world runs: its argv, and the working directory under the world's root
+/// (`cwd` unless it says otherwise).
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    argv: &'static [&'static str],
+    cwd: &'static str,
+}
+
+const fn case(argv: &'static [&'static str]) -> Case {
+    Case { argv, cwd: "cwd" }
+}
+
+/// The registered hive's checkout under `GIT_WORKSPACE`, a git repository.
+const REPO: &str = "ws/github/planted/widgets";
+
+/// What the in-shape world serves: every case answers natively, byte for byte.
+const CASES: [Case; 8] = [
+    case(&["config", "get", "work.max_commits"]),
+    case(&["config", "get", "work"]),
+    case(&["config", "get", "hives.wd.repo"]),
+    case(&["config", "get", "work.max_commits", "--hive", "wd"]),
+    case(&["config", "get", "hq.route"]),
+    case(&["worktree", "path", "--bead", "wd-1", "--hive", "wd"]),
+    Case {
+        argv: &["hive", "context"],
+        cwd: REPO,
+    },
+    Case {
+        argv: &["hive", "context", "--hook-json"],
+        cwd: REPO,
+    },
+];
+
+/// Every read port that takes the merged payload on a hit, as an out-of-shape world must
+/// see each of them delegate.
+const EVERY_READ_PORT: [Case; 10] = [
+    case(&["config", "get", "hives.wd.repo"]),
+    case(&["config", "get", "work.max_commits", "--hive", "wd"]),
+    case(&["config", "get", "work"]),
+    case(&["work", "brief", "wd-1", "--hive", "wd"]),
+    case(&["work", "issue", "wd-1", "--hive", "wd"]),
+    case(&["work", "list", "--hive", "wd"]),
+    case(&["work", "ready", "--hive", "wd"]),
+    case(&["worktree", "path", "--bead", "wd-1", "--hive", "wd"]),
+    Case {
+        argv: &["hive", "context"],
+        cwd: REPO,
+    },
+    Case {
+        argv: &["hive", "context", "--hook-json"],
+        cwd: REPO,
+    },
 ];
 
 fn checkout_root() -> Option<PathBuf> {
@@ -92,14 +148,42 @@ impl Drop for World {
 }
 
 impl World {
-    fn new() -> Self {
+    /// A planted trusted `hq.route: api` host named `name`, its host `config.yaml`
+    /// holding `host_extra` after the `hq` section.
+    fn new(name: &str, host_extra: &str) -> Self {
         let root = std::env::temp_dir()
-            .join(format!("bh-native-effective-entry-{}", std::process::id()))
+            .join(format!(
+                "bh-native-effective-entry-{name}-{}",
+                std::process::id()
+            ))
             .canonicalize_parent();
         let _ = fs::remove_dir_all(&root);
-        for dir in ["home", "bh/state", "bh/hq", "cwd"] {
+        for dir in [
+            "home",
+            "bh/state",
+            "bh/hq",
+            "cwd",
+            REPO,
+            "wts/github/planted/widgets/wd-1",
+        ] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
+        // The hive's checkout is a repository (`hive context` asks git for its top level);
+        // git runs in the planted world only.
+        let init = Command::new("git")
+            .args(["-c", "init.defaultBranch=main", "init", "-q"])
+            .arg(root.join(REPO))
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|err| panic!("cannot start git ({err})"));
+        assert!(
+            init.status.success(),
+            "git init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
         let floor = root.join("bh/state/api-floor.json");
         private(&floor, b"{\"head\": \"planted\"}");
         private(
@@ -109,7 +193,7 @@ impl World {
         fs::write(
             root.join("bh/config.yaml"),
             format!(
-                "hq:\n  route: api\n  authority_mode: trusted\n  api:\n    url: https://hq.test\n    floor_path: {}\n",
+                "hq:\n  route: api\n  authority_mode: trusted\n  api:\n    url: https://hq.test\n    floor_path: {}\n{host_extra}",
                 floor.display()
             ),
         )
@@ -125,6 +209,8 @@ impl World {
             ("BH_HOME".into(), self.text("bh")),
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("LANG".into(), "C.UTF-8".into()),
+            ("GIT_WORKSPACE".into(), self.text("ws")),
+            ("BH_WORKTREES".into(), self.text("wts")),
         ]
     }
 
@@ -204,14 +290,25 @@ fn digest_envs(world: &World) -> Vec<Vec<(String, String)>> {
     vec![env, every, emptied, only_home]
 }
 
-/// Runs the oracle helper in `world`; its report.
-fn oracle(root: &Path, world: &World, envs: &[Vec<(String, String)>]) -> Value {
+/// Runs the oracle helper in `world` with HQ serving `fleet`, each of `cases` written
+/// then served; its report.
+fn oracle(
+    root: &Path,
+    world: &World,
+    fleet: &str,
+    cases: &[Case],
+    envs: &[Vec<(String, String)>],
+) -> Value {
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
     let spec = json!({
         "env": as_map(&world.env()),
         "cwd": world.text("cwd"),
         "now": NOW,
-        "fleet": FLEET,
-        "runs": CASES,
+        "fleet": fleet,
+        "runs": runs,
         "digest_envs": envs.iter().map(|e| as_map(e)).collect::<Vec<_>>(),
     });
     let spec_path = world.root.join("spec.json");
@@ -268,10 +365,10 @@ fn payload(report: &Value) -> (PathBuf, PathBuf) {
     (dir("package"), dir("purelib"))
 }
 
-/// Python wrote one answerable entry, the same for every case.
-fn python_wrote_an_answerable_entry(report: &Value, env: &[(String, String)]) {
+/// Python wrote one answerable entry, the same for every case of `cases`.
+fn python_wrote_an_answerable_entry(report: &Value, env: &[(String, String)], cases: &[Case]) {
     let entries = at(report, "entries").as_array().unwrap();
-    assert_eq!(entries.len(), CASES.len());
+    assert_eq!(entries.len(), cases.len());
     let first = entries
         .first()
         .unwrap()
@@ -279,7 +376,7 @@ fn python_wrote_an_answerable_entry(report: &Value, env: &[(String, String)]) {
         .unwrap()
         .first()
         .unwrap();
-    for (case, written) in CASES.iter().zip(entries) {
+    for (case, written) in cases.iter().zip(entries) {
         assert_eq!(
             written.as_array().unwrap(),
             std::slice::from_ref(first),
@@ -299,38 +396,57 @@ fn python_wrote_an_answerable_entry(report: &Value, env: &[(String, String)]) {
     }
 }
 
-#[test]
-fn a_verified_entry_answers_what_python_serves_from_it_and_both_sides_agree_on_its_digests() {
-    let Some(root) = checkout_root() else {
-        eprintln!(
-            "SKIPPED: {} is not in a repository checkout (a cargo package tarball has no \
-             payload environment); the effective-entry oracle runs from the workspace only",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        return;
-    };
-    let world = World::new();
-    let env = world.env();
-    let envs = digest_envs(&world);
-    let report = oracle(&root, &world, &envs);
-    tables_and_digests_agree(&report, &envs);
-    python_wrote_an_answerable_entry(&report, &env);
-    let (package, purelib) = payload(&report);
-    let native = |case: &[&str], now: f64| {
-        let args: Vec<OsString> = case.iter().map(OsString::from).collect();
-        let cwd = world.root.join("cwd");
-        decide_for_conformance(&args, os_pairs(&env), &cwd, now, &package, &purelib)
-    };
-    let served = at(&report, "served").as_array().unwrap();
-    let writer = at(&report, "writer").as_array().unwrap();
-    for ((case, python), wrote) in CASES.iter().zip(served).zip(writer) {
+/// The native decision for `case` in `world` with the clock at `now` and the payload the
+/// oracle ran: `Ok((stdout, stderr, code))` or the delegation reason.
+fn native(
+    world: &World,
+    report: &Value,
+    case: &Case,
+    now: f64,
+) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
+    let (package, purelib) = payload(report);
+    let args: Vec<OsString> = case.argv.iter().map(OsString::from).collect();
+    let cwd = world.root.join(case.cwd);
+    decide_for_conformance(&args, os_pairs(&world.env()), &cwd, now, &package, &purelib)
+}
+
+/// Python's served answers in `report`: each the same as its live (writing) run.
+fn served(report: &Value, cases: &[Case]) -> Vec<Value> {
+    let served = at(report, "served").as_array().unwrap();
+    let writer = at(report, "writer").as_array().unwrap();
+    assert_eq!(served.len(), cases.len());
+    for ((case, python), wrote) in cases.iter().zip(served).zip(writer) {
         assert_eq!(
             python, wrote,
             "{case:?}: Python served what it printed live"
         );
-        assert_eq!(at(python, "code"), &json!(0), "{case:?}: {python}");
-        let (stdout, stderr, code) =
-            native(case, NOW).unwrap_or_else(|reason| panic!("{case:?} delegated: {reason}"));
+    }
+    served.clone()
+}
+
+fn skipped() {
+    eprintln!(
+        "SKIPPED: {} is not in a repository checkout (a cargo package tarball has no \
+         payload environment); the effective-entry oracle runs from the workspace only",
+        env!("CARGO_MANIFEST_DIR")
+    );
+}
+
+#[test]
+fn a_verified_entry_answers_what_python_serves_from_it_and_both_sides_agree_on_its_digests() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("hit", "");
+    let env = world.env();
+    let envs = digest_envs(&world);
+    let report = oracle(&root, &world, FLEET, &CASES, &envs);
+    tables_and_digests_agree(&report, &envs);
+    python_wrote_an_answerable_entry(&report, &env, &CASES);
+    for (case, python) in CASES.iter().zip(served(&report, &CASES)) {
+        assert_eq!(at(&python, "code"), &json!(0), "{case:?}: {python}");
+        let (stdout, stderr, code) = native(&world, &report, case, NOW)
+            .unwrap_or_else(|reason| panic!("{case:?} delegated: {reason}"));
         assert_eq!(
             (
                 String::from_utf8(stdout).unwrap(),
@@ -338,17 +454,121 @@ fn a_verified_entry_answers_what_python_serves_from_it_and_both_sides_agree_on_i
                 i64::from(code)
             ),
             (
-                at(python, "stdout").as_str().unwrap().to_string(),
-                at(python, "stderr").as_str().unwrap().to_string(),
-                at(python, "code").as_i64().unwrap()
+                at(&python, "stdout").as_str().unwrap().to_string(),
+                at(&python, "stderr").as_str().unwrap().to_string(),
+                at(&python, "code").as_i64().unwrap()
             ),
             "{case:?}"
         );
     }
+    // The hive context names the hive: the answer is not Python's silent exit.
+    let python = served(&report, &CASES);
+    let context = at(python.get(6).unwrap(), "stdout")
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(context.contains("This hive: prefix `wd`"), "{context}");
     // The entry's window ends, as Python's does: the native side delegates then.
     let first = CASES.first().unwrap();
     assert_eq!(
-        native(first, NOW + 30.0),
+        native(&world, &report, first, NOW + 30.0),
         Err("outside the entry's validity window")
+    );
+}
+
+/// An out-of-shape world: Python writes an answerable entry and serves `cases` from it
+/// (each `(argv, Python's exit code)`), and every read port delegates for `reason`.
+fn every_read_port_delegates(
+    name: &str,
+    host_extra: &str,
+    fleet: &str,
+    cases: &[(Case, i64)],
+    reason: &str,
+) {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new(name, host_extra);
+    let argv: Vec<Case> = cases.iter().map(|(c, _)| *c).collect();
+    let report = oracle(&root, &world, fleet, &argv, &[]);
+    python_wrote_an_answerable_entry(&report, &world.env(), &argv);
+    for ((case, code), python) in cases.iter().zip(served(&report, &argv)) {
+        assert_eq!(
+            at(&python, "code"),
+            &json!(code),
+            "{name} {case:?}: {python}"
+        );
+    }
+    for case in &EVERY_READ_PORT {
+        assert_eq!(
+            native(&world, &report, case, NOW),
+            Err(reason),
+            "{name} {case:?}"
+        );
+    }
+}
+
+/// `git_workspace.hive_match: triplet`: Python resolves a hive by `provider/org/repo`
+/// alone, so `hives.wd.repo` is its refusal where the flexible match would answer.
+#[test]
+fn a_hive_match_of_triplet_delegates_every_read_port() {
+    every_read_port_delegates(
+        "triplet",
+        "git_workspace:\n  hive_match: triplet\n",
+        FLEET,
+        &[
+            (case(&["config", "get", "hives.wd.repo"]), 1),
+            (
+                case(&["config", "get", "hives.github/planted/widgets.repo"]),
+                0,
+            ),
+        ],
+        subset::PAYLOAD_OUTSIDE,
+    );
+}
+
+/// `git_workspace.hive_match: prefix`: Python resolves a hive by its prefix alone, so a
+/// triplet or a repo name is its refusal.
+#[test]
+fn a_hive_match_of_prefix_delegates_every_read_port() {
+    every_read_port_delegates(
+        "prefix",
+        "git_workspace:\n  hive_match: prefix\n",
+        FLEET,
+        &[
+            (case(&["config", "get", "hives.widgets.repo"]), 1),
+            (case(&["config", "get", "hives.wd.repo"]), 0),
+        ],
+        subset::PAYLOAD_OUTSIDE,
+    );
+}
+
+/// A `kind: hq` hive is the Factory HQ singleton the registry special-cases (its own
+/// directory, left out of "every hive").
+#[test]
+fn a_factory_hq_hive_delegates_every_read_port() {
+    let fleet = format!(
+        "{FLEET}- provider: github\n  org: planted\n  repo: hqrepo\n  prefix: hq\n  kind: hq\n"
+    );
+    every_read_port_delegates(
+        "kindhq",
+        "",
+        &fleet,
+        &[(case(&["config", "get", "hives.hq.repo"]), 0)],
+        subset::PAYLOAD_OUTSIDE,
+    );
+}
+
+/// An integer wider than 64 bits: `serde_json` would read it as a float, and a container
+/// holding it would print `1.8446744073709552e+19` where Python prints the integer.
+#[test]
+fn a_payload_integer_wider_than_64_bits_delegates_every_read_port() {
+    let fleet = FLEET.replace("max_commits: 3", "max_commits: 18446744073709551616");
+    every_read_port_delegates(
+        "wide",
+        "",
+        &fleet,
+        &[(case(&["config", "get", "work"]), 0)],
+        entry::WIDE_INTEGER,
     );
 }

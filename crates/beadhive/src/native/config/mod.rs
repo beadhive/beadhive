@@ -32,8 +32,10 @@
 //!   ([`entry`], M4 tier 1 option (b)). When the host layer is refused, a read-only port
 //!   answers from that entry if and only if it verifies: the HQ checkout (R4), the
 //!   learned authority mode (R5) and the strict subset (R6) are waived for that hit
-//!   alone, and the entry's startup lines (the authority banner) print first. With no
-//!   entry directory the refusal above stands.
+//!   alone, and the entry's startup lines (the authority banner) print first. The merged
+//!   payload itself must still be a document the subset admits once its `hq` section is
+//!   set aside ([`subset::payload_refusal`]), so every port reads the same shapes on a
+//!   hit as on the host layer. With no entry directory the refusal above stands.
 //!
 //! - **Probes fail closed.** Each of those existence checks reads a path as absent only
 //!   when the probe says it is (`NotFound`, or `NotADirectory` for a file in the way);
@@ -250,9 +252,12 @@ pub(crate) fn load(env: &Env) -> Result<HostConfig, Refusal> {
 /// The config a read-only command answers from: the host layer when [`load`] accepts it,
 /// else the effective config of a verified schema-2 entry ([`entry::read`]), which waives
 /// the HQ checkout (R4), the learned authority mode (R5) and the strict host subset (R6)
-/// for that hit only. On a hit the entry's startup lines (the authority banner) are noted
-/// on `ctx` for [`super::decide`] to print ahead of the answer. A host with no entry
-/// directory keeps [`load`]'s refusal, so it delegates exactly as before.
+/// for that hit only. The payload is still held to the subset with its `hq` section set
+/// aside ([`subset::payload_refusal`]): R6 is waived for the host file Python read, not
+/// for the shape of what a port answers from. On a hit the entry's startup lines (the
+/// authority banner) are noted on `ctx` for [`super::decide`] to print ahead of the
+/// answer. A host with no entry directory keeps [`load`]'s refusal, so it delegates
+/// exactly as before.
 ///
 /// Write ports never come here: native never writes on a host Python reads through an
 /// entry ([`load`] refuses an `hq` section).
@@ -269,6 +274,13 @@ pub(crate) fn load_read(invocation: &Invocation, ctx: &Context) -> Result<HostCo
         &ctx.entry,
     ) {
         Ok(hit) => {
+            // The waiver covers where the config came from, never its shape: the merged
+            // payload must be one the strict subset admits, its `hq` section aside. A
+            // `git_workspace.hive_match`, a `kind: hq` hive or any section no port
+            // implements would make Python answer differently, so it delegates.
+            if let Some(refusal) = subset::payload_refusal(&hit.doc) {
+                return Err(refusal);
+            }
             // Set once per invocation; a second read of the same entry notes the same lines.
             let _ = ctx.startup.set(hit.stderr);
             Ok(HostConfig {
@@ -318,6 +330,10 @@ pub(crate) fn parse_text(text: &str) -> Result<Value, Refusal> {
 /// The registry entry `hive_id` names (`registry.resolve_hive`, `hive_match: flexible`:
 /// prefix, then `provider/org/repo`, then `org/repo`, then `repo`); `None` when none or
 /// more than one does (the payload reports both itself).
+///
+/// Only `flexible` is ported: every document a port reads has no `git_workspace` section
+/// (the strict [`subset`] refuses it, on the host layer and on an entry's payload alike),
+/// so `hive_match` is always its default there.
 pub(crate) fn resolve_hive<'a>(hives: &'a [Value], hive_id: &str) -> Option<&'a Value> {
     let field = |entry: &'a Value, key: &str| entry.get(key).and_then(Value::as_str);
     let by = |matches: &dyn Fn(&'a Value) -> bool| -> Vec<&'a Value> {

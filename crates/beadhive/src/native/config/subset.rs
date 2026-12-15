@@ -18,6 +18,15 @@
 //! section a port has not needed yet. Adding a key means adding its shape here; the
 //! parity test (`tests/native_config_parity.rs`) then has the payload validate a document
 //! holding every shape's sample values and compares both answers.
+//!
+//! The same table gates the effective config of a verified schema-2 entry
+//! ([`payload_refusal`], bh-rl4txx): the merged payload must be a document this subset
+//! admits once its `hq` section is set aside. That section is what makes the host an
+//! HQ host at all, and no read port consults it beyond `config get` printing it; every
+//! other section stays out for the reason above (`git_workspace.hive_match` would change
+//! how a hive id resolves, a `kind: hq` entry is the Factory HQ singleton the registry
+//! special-cases, an `otel` section starts telemetry), so a payload holding one
+//! delegates.
 
 use std::collections::BTreeSet;
 
@@ -329,6 +338,24 @@ pub(crate) fn refusal(doc: &Value) -> Option<&'static str> {
     None
 }
 
+/// Why the effective config `doc` of a verified schema-2 entry is not one a native read
+/// port answers from, or `None` when it is: `doc` without its `hq` section must be a
+/// document [`refusal`] admits. The `hq` section itself is Python's to validate (it did,
+/// before it wrote the entry); its values reach an answer only through `config get`,
+/// which prints them as Python does or delegates.
+pub(crate) fn payload_refusal(doc: &Value) -> Option<&'static str> {
+    let Value::Object(map) = doc else {
+        return Some(PAYLOAD_OUTSIDE);
+    };
+    let mut rest = map.clone();
+    rest.remove("hq");
+    refusal(&Value::Object(rest)).map(|_| PAYLOAD_OUTSIDE)
+}
+
+/// Why an entry's effective config is outside what a native read port answers from.
+pub const PAYLOAD_OUTSIDE: &str =
+    "an effective config outside the native subset (its hq section aside)";
+
 /// Host documents built from every shape's samples: what the parity test hands to both
 /// the payload and the shim.
 #[doc(hidden)]
@@ -382,6 +409,45 @@ mod tests {
             json!({"schema_version": 1, "work": {"integration_branch": "a..b"}}),
         ] {
             assert!(refusal(&doc).is_some(), "{doc}");
+        }
+    }
+
+    #[test]
+    fn an_entry_payload_is_held_to_the_subset_with_only_its_hq_section_aside() {
+        let hive = json!({"provider": "github", "org": "o", "repo": "r", "prefix": "wd"});
+        for doc in [
+            json!({"schema_version": 1}),
+            json!({"schema_version": 1, "hq": {"route": "api", "mode": "dolt-server",
+                   "api": {"url": "https://hq.test", "timeout": 2.5}}}),
+            json!({"schema_version": 1, "hq": null, "work": {"max_commits": 3},
+                   "managed_repos": [hive.clone()]}),
+        ] {
+            assert_eq!(payload_refusal(&doc), None, "{doc}");
+        }
+        let hq = json!({"route": "api"});
+        for doc in [
+            json!([]),
+            json!({"hq": hq}),
+            // `git_workspace.hive_match` changes how a hive id resolves.
+            json!({"schema_version": 1, "hq": hq, "git_workspace": {"hive_match": "triplet"}}),
+            json!({"schema_version": 1, "hq": hq, "git_workspace": {"hive_match": "flexible"}}),
+            // The Factory HQ singleton, a fork, an unknown hive key.
+            json!({"schema_version": 1, "hq": hq, "managed_repos": [
+                {"provider": "local", "org": "factory", "repo": "hq", "prefix": "hq",
+                 "kind": "hq"}]}),
+            json!({"schema_version": 1, "hq": hq, "managed_repos": [
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": "fork"}]}),
+            json!({"schema_version": 1, "hq": hq, "managed_repos": [
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "big": 1}]}),
+            // Numbers out of shape, other sections, a duplicate hive.
+            json!({"schema_version": 1, "hq": hq, "work": {"max_commits": 1.0}}),
+            json!({"schema_version": 1, "hq": hq, "work": {"max_commits": 18_446_744_073_709_551_615_u64}}),
+            json!({"schema_version": 1, "hq": hq, "otel": {"enabled": false}}),
+            json!({"schema_version": 1, "hq": hq, "plugins": {}}),
+            json!({"schema_version": 1, "hq": hq, "hive": {"sync": {}}}),
+            json!({"schema_version": 1, "hq": hq, "managed_repos": [hive.clone(), hive]}),
+        ] {
+            assert_eq!(payload_refusal(&doc), Some(PAYLOAD_OUTSIDE), "{doc}");
         }
     }
 }

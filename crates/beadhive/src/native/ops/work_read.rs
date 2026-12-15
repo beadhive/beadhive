@@ -4,11 +4,12 @@
 //!
 //! It mirrors:
 //!
-//! - **The prelude.** `config.load()` ([`config::load`], which also stands for every
-//!   startup warning) and the root callback's setup gate
-//!   (`cli_root._enforce_setup_gate`): `work` is a gated verb, so it runs only when
-//!   `BH_SKIP_SETUP_CHECK` is truthy or the setup cache (`<home>/setup-state.json`) says
-//!   `"setup": true`. Anything else delegates: the payload prints the refusal.
+//! - **The prelude.** `config.load()` ([`config::load_read`]: the host layer, which also
+//!   stands for every startup warning, else a verified schema-2 entry's effective config
+//!   held to the same strict subset, its `hq` section aside) and the root callback's
+//!   setup gate (`cli_root._enforce_setup_gate`): `work` is a gated verb, so it runs only
+//!   when `BH_SKIP_SETUP_CHECK` is truthy or the setup cache (`<home>/setup-state.json`)
+//!   says `"setup": true`. Anything else delegates: the payload prints the refusal.
 //! - **The hive** (`registry.hive_dir_for`, `worktree._resolve_entry`). `--hive` resolves
 //!   through the registry ([`config::resolve_hive`]); without it the hive is the one
 //!   owning the working directory: its git top level under the workspace root

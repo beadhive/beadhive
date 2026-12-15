@@ -5,8 +5,10 @@
 //! M4 tier 1, lands). It mirrors `cli.config_get`, `config_edit.get_value` and
 //! `backfill_effective.effective_view`:
 //!
-//! - The host document is loaded first ([`config::load`]); every refusal there delegates,
-//!   because Python's startup reads the same document before the command body runs.
+//! - The config is loaded first ([`config::load_read`]: the host layer, else the
+//!   effective config of a verified schema-2 entry held to the same strict subset, its
+//!   `hq` section aside); every refusal there delegates, because Python's startup reads
+//!   the same config before the command body runs.
 //! - `--hive` with `--scope` is refused (`✗ --hive and --scope cannot be combined`, exit
 //!   1), and a `--scope` other than `fleet`/`host` is refused with Python's wording.
 //!   `--scope fleet` reads the fleet layer: it delegates.

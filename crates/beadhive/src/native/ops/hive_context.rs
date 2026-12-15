@@ -22,10 +22,11 @@
 //!   Python words the refusal, unless `BH_SKIP_SETUP_CHECK` is a true token or
 //!   `setup-state.json` says `setup: true`. Any other state delegates before a byte is
 //!   printed.
-//! - The host document comes from `config::load` (inside that prelude): the fleet layer,
-//!   an unknown config shape or anything Python would warn about delegates there. Python
-//!   swallows any failure of its own to stay silent; the port never converts a doubt into
-//!   silence.
+//! - The config comes from `config::load_read` (inside that prelude): the host layer,
+//!   else the effective config of a verified schema-2 entry held to the same strict
+//!   subset (its `hq` section aside). An unknown config shape, the fleet layer without a
+//!   verified entry or anything Python would warn about delegates there. Python swallows
+//!   any failure of its own to stay silent; the port never converts a doubt into silence.
 //! - `git` is spawned by bare name with the inherited environment. A `git` that cannot be
 //!   started, ends on a signal or prints non-UTF-8 delegates; a non-zero exit is the "not
 //!   a repository" answer. A `GIT_*` variable other than the few that do not change which

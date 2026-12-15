@@ -41,8 +41,12 @@
 //!    payload the shim would exec ([`code_identity`], recomputed from that payload, never
 //!    from a path the entry names). The effective config must not turn telemetry on.
 //!
-//! What a hit answers with is Python's own payload and the startup lines the entry
-//! recorded (the authority banner), which go to stderr ahead of the command's own output.
+//! The payload is parsed with [`crate::wire::parse`]: an integer wider than 64 bits
+//! refuses ([`WIDE_INTEGER`]) rather than reading as a float. What a hit answers with is
+//! Python's own payload and the startup lines the entry recorded (the authority banner),
+//! which go to stderr ahead of the command's own output. Whether a port may answer from
+//! that payload at all is the loader's call ([`super::load_read`] holds it to the strict
+//! subset, its `hq` section aside).
 //!
 //! It never writes: no entry, no floor, no state file, no directory (a test holds this
 //! module to that).
@@ -760,11 +764,17 @@ fn verify(
     if code_memo.as_deref() != Some(code) {
         return Err("an entry another payload derived");
     }
-    match serde_json::from_str(payload) {
+    // `wire::parse`, not `serde_json`: an integer wider than 64 bits would come back as a
+    // float, and a container holding it would print differently from Python's `int`.
+    match crate::wire::parse(payload) {
         Ok(doc @ Value::Object(_)) => Ok((doc, lines, host_path)),
+        Err(crate::wire::ParseError::WideInteger(_)) => Err(WIDE_INTEGER),
         _ => Err("a payload that is not a JSON object"),
     }
 }
+
+/// Why a payload holding an integer wider than 64 bits is refused.
+pub const WIDE_INTEGER: &str = "a payload integer wider than 64 bits";
 
 fn absolute(path: &str) -> Result<PathBuf, Refusal> {
     let path = PathBuf::from(path);
@@ -1128,6 +1138,30 @@ mod tests {
             e.insert("payload".into(), json!(r#"{"work":{"max_commits":9}}"#));
         });
         assert_eq!(w.refusal(), "a payload that does not match its digest");
+        // An integer past 64 bits, at the top or inside a container, would read as a float.
+        for payload in [
+            r#"{"work":{"max_commits":18446744073709551616}}"#,
+            r#"{"hq":{"big":[-9223372036854775809]}}"#,
+        ] {
+            w.edit(|e| {
+                e.insert("payload".into(), json!(payload));
+                e.insert(
+                    "payload_sha256".into(),
+                    json!(sha256_hex(payload.as_bytes())),
+                );
+            });
+            assert_eq!(w.refusal(), WIDE_INTEGER, "{payload}");
+        }
+        // The widest integers that still fit are read exactly.
+        let fits = r#"{"hq":{"big":[18446744073709551615,-9223372036854775808]}}"#;
+        w.edit(|e| {
+            e.insert("payload".into(), json!(fits));
+            e.insert("payload_sha256".into(), json!(sha256_hex(fits.as_bytes())));
+        });
+        assert_eq!(
+            w.read().unwrap().doc,
+            serde_json::from_str::<Value>(fits).unwrap()
+        );
         for schema in [json!(1), json!(3), json!("2"), json!(2.5)] {
             w.edit(|e| {
                 e.insert("schema".into(), schema.clone());

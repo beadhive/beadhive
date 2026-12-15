@@ -3,9 +3,10 @@ of the schema-2 effective-config entry is held to.
 
 Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
-...], "digest_envs": [{...}, ...]}``. Everything lives in the planted world the Rust test built
-(its ``HOME``, ``BH_HOME``, host ``config.yaml``, restore floor and state files); nothing of this
-process's own environment reaches a run.
+...], "digest_envs": [{...}, ...]}``. A run is an argv list, run in ``cwd``, or
+``{"argv": [...], "cwd": "..."}`` for a run in another working directory. Everything lives in
+the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host ``config.yaml``, restore
+floor and state files); nothing of this process's own environment reaches a run.
 
 It prints one JSON object:
 
@@ -62,11 +63,12 @@ runpy.run_module("beadhive", run_name="__main__", alter_sys=True)
 """
 
 
-def run(phase: str, spec: dict, argv: list[str]) -> dict:
+def run(phase: str, spec: dict, case: list[str] | dict) -> dict:
+    argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
     done = subprocess.run(
         [sys.executable, "-P", "-c", BOOT, phase, repr(spec["now"]), spec["fleet"], *argv],
         env=spec["env"],
-        cwd=spec["cwd"],
+        cwd=cwd,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=300,
