@@ -1624,10 +1624,13 @@ risk table), read the effective validate-ref base: `work.validation_remote.ref_b
 - The standing operator push grant, worded for `refs/heads/validate/*`, must be restated for the
   new base. This amendment does not restate it.
 
-## Amendment C12 (proposed 2026-12-15) — condition 12's hold-out list after `bh-q442v` rows 6-12
+## Amendment C12 (accepted 2026-12-15) — condition 12's hold-out list after `bh-q442v` rows 6-12
 
-**Date:** 2026-12-15 · **Status: Proposed.** Acceptance is the operator's; an `Accepted:` line
-goes here when the operator accepts it. · **Bead:** `bh-vkfjje` (epic `bh-kc14z0`, the filing
+**Date:** 2026-12-15 · **Status: Accepted 2026-12-15 by the operator (bead `bh-3rag90.5`).**
+Decisions 1, 3 and 4 are accepted. Decision 2 (`root-composition`) is accepted now, **conditional**
+on `bh-l3b2y8` and `bh-3rag90.3` being on `main`, and on a GitHub run of `root-composition` inside
+the hardened validator fence being green with the network closed and agreeing with a local run of
+the same tree. · **Bead:** `bh-vkfjje` (epic `bh-kc14z0`, the filing
 of `bh-dv4eo` Recommendation 10) · **Amends:** section 1, condition 12, its hold-out list only.
 
 The accepted text above is not edited. Where it names `stateful`, `root-composition` and
