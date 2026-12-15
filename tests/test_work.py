@@ -54,13 +54,19 @@ from beadhive import (
 )
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 from beadhive.run import run as real_run
+from harness.git_quiet import QUIET_GIT_SETTINGS, quiet_git_env
 from harness.processes import process_context
 from harness.tree_templates import TreeTemplates, copy_tree, tree_digest, worker_templates
 from harness.validation_state import age as age_verdict
 
 pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 
-_CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+# Stripped of GIT_*, then given back the quiet-maintenance settings: the template repos are built
+# and copied under this env, so no detached `gc --auto` may hold maintenance.lock (bh-i2olnd).
+_CLEAN_ENV = {
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+    **quiet_git_env(),
+}
 _CP = namedtuple("CP", "returncode stdout stderr")
 
 
@@ -4296,6 +4302,12 @@ def _restored_two_bead_molecule(hive, fakebd, epic="mr-1"):
         fakebd,
         [(("two-bead", epic), lambda h, f: _land_two_bead_molecule(h, f, epic))],
     )
+
+
+def test_the_template_fixture_git_env_disables_auto_maintenance(hive):
+    """Both the stripped env and the built template repo see maintenance off (bh-i2olnd)."""
+    for key, value in QUIET_GIT_SETTINGS.items():
+        assert _cfg_get(hive.main, key) == value
 
 
 def test_tree_template_restores_a_byte_identical_tree_with_working_git_paths(tmp_path):
