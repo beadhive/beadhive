@@ -58,6 +58,31 @@ tree).  A genuine attestation of the same tree replayed from another run -- for 
 copied into an artifact a candidate shard pre-claimed under the name ``attestation`` -- names
 another run and is refused: the Fulcio certificate cannot name the job, but it binds the run,
 and in this run only the attest job holds ``id-token: write``.
+
+**finish-exact** (trust ADR Amendment S1B, 1b.2).  The seventh column has its own cell and
+three checks no other column evaluates, so every other column's ``counts``, ``attest`` report
+and re-verification is exactly what it was (:func:`expected_checks`):
+
+* **F5** (``finish-landing``, static): the hive lands locally, its effective
+  ``work.validation`` is ``relaxed`` and the land is not a shared land.  ``conservative``,
+  ``pr``, ``loose`` and shared-land hives never count at ``finish-exact``; an unknown
+  shared-land state (``shared_land=None``) is refused.
+* **F1** (``candidate``): the route ledger's facts for the run (``RemoteResult.ledger``,
+  attached by ``route_ledger.attest_checked``) say boundary ``finish-exact``, the purpose the
+  caller requires (``gate`` for ``attest``), and name M, P and C; M is the run's candidate
+  commit, the run's bead is the epic, and the signed ``candidate.commit`` / ``request.bead``
+  equal M and the epic.  At use the record's stored facts are checked the same way and must
+  equal the reader's own :class:`FinishCandidate`.
+* **F2** (``column``, at use): a record attested at ``finish-exact`` counts nowhere else and a
+  record attested elsewhere never counts at ``finish-exact`` (the attested store's read filter
+  skips them first; ``reverify`` refuses them when handed one anyway).
+
+``shadow_at`` columns never count: their ``accept-at`` check fails with that reason.
+:meth:`ConfiguredTrustPolicy.shadow_evaluate` is the shadow evaluation of 1b.3 ("In
+``shadow``"): the same check list, F1 with the purpose the caller names, the TTL as of the
+run's completion (the signed ``created_at``, which verification then authenticates) with the
+lag to evaluation recorded beside it, and no decision.  F3: no pin set, identity or allow-list
+is added; ``finish-exact`` verifies under the entry's one ``pins`` and ``validator_digests``.
 """
 
 from __future__ import annotations
@@ -88,6 +113,8 @@ from ..contracts.trust_seam import (
     Advisory,
     BackendEntry,
     Column,
+    FinishCandidate,
+    LedgerFacts,
     RemoteResult,
     TrustDecision,
     check_identity,
@@ -106,20 +133,27 @@ __all__ = [
     "ACCEPTING_SHAPES",
     "AT_USE_CHECKS",
     "CHECKS",
+    "FINISH_EXACT",
+    "FINISH_EXACT_CHECKS",
     "RETURN_TIME_CHECKS",
     "STATIC_CHECKS",
     "AttestationRecorder",
     "Binding",
     "ConfiguredTrustPolicy",
     "RetainedMaterial",
+    "ShadowFacts",
     "TrustCheck",
     "TrustMaterial",
     "TrustReport",
     "VerifierFactory",
     "accepting_columns",
+    "expected_checks",
     "keyless_factory",
     "retained_junit_path",
 ]
+
+#: The exact-tree finish column (Amendment S1B, 1b.1).
+FINISH_EXACT: Column = "finish-exact"
 
 #: The remote ``(type, dispatch shape)`` rows of the trust ADR section 2 table that may accept
 #: at all.  Which columns they accept at is :func:`accepting_columns`.
@@ -134,11 +168,13 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("accept-at", "1.2"),  # the column is in accept_at
     ("accept-keys", "1.12"),  # the key is in accept_keys
     ("local-landing", "1.13"),  # the hive lands locally and is not loose
+    ("finish-landing", "S1B.F5"),  # finish-exact only: local, relaxed, not a shared land
     ("signed", "1.4"),  # signed shape, bytes reproduce exactly
     ("trusted-root", "5"),  # the pinned trusted root is available
     ("verified", "1.4"),  # offline verification (1.4, 1.5, 1.6, 1.10, 1.11)
     ("run-binding", "1.3"),  # the signed run is the route ledger's run
     ("request-binding", "1.6"),  # corr, bead, wrapper, candidate, producer, key, cmd_hash
+    ("candidate", "S1B.F1"),  # finish-exact only: the ledger's finish run for M, P, C and epic
     ("green", "1.7"),  # pass, exit 0, no problems
     ("shards", "1.7"),  # every shard 1..N exactly once in every per-shard list
     ("shard-verdicts", "1.7"),  # the fetched shard verdicts pass (return time only)
@@ -147,8 +183,12 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("cache", "1.9"),  # no cache candidate code could have written
     ("runner", "6b"),  # every environment github-hosted
     ("stored-material", "5"),  # at use: the retained bytes are the record's
+    ("column", "S1B.F2"),  # at use: no verdict moves into or out of finish-exact
 )
-#: The checks ``counts`` is: the static part of ``attest``.
+#: The checks evaluated only when ``finish-exact`` is involved (module docstring): F5, F1, F2.
+FINISH_EXACT_CHECKS: tuple[str, ...] = ("finish-landing", "candidate", "column")
+#: The checks ``counts`` is: the static part of ``attest`` (``finish-landing`` at
+#: ``finish-exact`` only).
 STATIC_CHECKS: tuple[str, ...] = (
     "trust-config",
     "routed",
@@ -157,22 +197,39 @@ STATIC_CHECKS: tuple[str, ...] = (
     "accept-at",
     "accept-keys",
     "local-landing",
+    "finish-landing",
 )
 _CONDITION = dict(CHECKS)
 #: The checks an accepted report must carry, by when it was evaluated: at return time
-#: (``attest``) every check but ``stored-material``; at use (``reverify``) every check but
-#: ``shard-verdicts`` (the shard verdicts were fetched at return time only).
+#: (``attest``) every check but ``stored-material`` and ``column``; at use (``reverify``)
+#: every check but ``shard-verdicts`` (the shard verdicts were fetched at return time only).
+#: Below ``finish-exact`` the :data:`FINISH_EXACT_CHECKS` are not expected
+#: (:func:`expected_checks`).
 RETURN_TIME_CHECKS: tuple[str, ...] = tuple(
-    name for name, _condition in CHECKS if name != "stored-material"
+    name for name, _condition in CHECKS if name not in ("stored-material", "column")
 )
 AT_USE_CHECKS: tuple[str, ...] = tuple(
     name for name, _condition in CHECKS if name != "shard-verdicts"
 )
 
+
+def expected_checks(boundary: str, *, at_use: bool = False) -> tuple[str, ...]:
+    """The checks an accepted report at ``boundary`` must carry: :data:`RETURN_TIME_CHECKS`
+    (or :data:`AT_USE_CHECKS` ``at_use``), without :data:`FINISH_EXACT_CHECKS` at every column
+    but ``finish-exact`` -- so those columns expect exactly what they expected before S1B."""
+    names = AT_USE_CHECKS if at_use else RETURN_TIME_CHECKS
+    if boundary == FINISH_EXACT:
+        return names
+    return tuple(name for name in names if name not in FINISH_EXACT_CHECKS)
+
+
 #: ``work.landing`` / ``work.validation`` values under which a local run still stands before
 #: the integration branch (condition 13): a positive list, so an unknown value fails closed.
 _LOCAL_LANDING = frozenset({"local"})
 _NOT_LOOSE = frozenset({"relaxed", "conservative"})
+#: F5: the only ``work.validation`` under which ``finish-exact`` may count (a ``conservative``
+#: hive re-runs every key at ``postland``, so it would save nothing).
+_FINISH_EXACT_VALIDATION = frozenset({"relaxed"})
 _TIMEDELTA = TypeAdapter(dt.timedelta)
 
 
@@ -186,6 +243,8 @@ def accepting_columns(entry_type: str, dispatch_shape: str) -> tuple[str, ...]:
     """
     if (entry_type, dispatch_shape) not in ACCEPTING_SHAPES:
         return ()
+    # ``finish-exact`` is one of them (Amendment S1B); its extra conditions (F1, F2, F5) are
+    # the ``finish-landing``, ``candidate`` and ``column`` checks.
     return tuple(config_contracts.TRUST_ACCEPT_COLUMNS)
 
 
@@ -282,13 +341,40 @@ class RetainedMaterial:
 
 
 @dataclass(frozen=True)
+class ShadowFacts:
+    """What a shadow evaluation adds to its report (Amendment S1B, 1b.3 "In ``shadow``").
+
+    ``purpose`` is the ledger purpose F1 required; ``as_of`` the instant the TTL was checked at
+    (the run's completion: the signed ``created_at``, or the evaluation time when it cannot be
+    read, ``as_of_source`` says which); ``lag_seconds`` the evaluation time minus ``as_of``,
+    recorded beside the TTL result and never counted as a check failure.
+    """
+
+    purpose: str
+    as_of: dt.datetime
+    as_of_source: str
+    lag_seconds: float
+
+    def to_json(self) -> dict:
+        return {
+            "decision": None,
+            "purpose": self.purpose,
+            "ttl_as_of": self.as_of.isoformat(),
+            "ttl_as_of_source": self.as_of_source,
+            "ingest_lag_seconds": self.lag_seconds,
+        }
+
+
+@dataclass(frozen=True)
 class TrustReport:
     """Every check ``attest`` (or :meth:`ConfiguredTrustPolicy.reverify`) evaluated.
 
-    ``accepted`` only when the mode is ``accept``, every check holds and every ``expected``
-    check name (:data:`RETURN_TIME_CHECKS` or :data:`AT_USE_CHECKS`) is among them: a check
-    that was never evaluated is never a pass.  ``verified`` and ``material`` are set when the
-    offline verification passed.
+    ``accepted`` only when the mode is ``accept``, the report decides (a shadow evaluation,
+    ``shadow`` set, never does), every check holds and every ``expected`` check name is among
+    them (``None``: :func:`expected_checks` of the boundary at return time): a check that was
+    never evaluated is never a pass.  ``verified`` and ``material`` are set when the offline
+    verification passed.  ``ledger`` is the route ledger's facts F1 read (``finish-exact``
+    only).
     """
 
     entry: BackendEntry
@@ -301,7 +387,13 @@ class TrustReport:
     binding: Binding | None = None
     verified: VerifiedAttestation | None = None
     material: RetainedMaterial | None = field(default=None, repr=False)
-    expected: tuple[str, ...] = RETURN_TIME_CHECKS
+    expected: tuple[str, ...] | None = None
+    ledger: LedgerFacts | None = None
+    shadow: ShadowFacts | None = None
+
+    @property
+    def expected_names(self) -> tuple[str, ...]:
+        return expected_checks(self.boundary) if self.expected is None else self.expected
 
     @property
     def failed(self) -> tuple[TrustCheck, ...]:
@@ -311,18 +403,24 @@ class TrustReport:
     def missing(self) -> tuple[str, ...]:
         """The ``expected`` check names this report does not carry."""
         present = {check.name for check in self.checks}
-        return tuple(name for name in self.expected if name not in present)
+        return tuple(name for name in self.expected_names if name not in present)
 
     @property
     def accepted(self) -> bool:
         return (
-            self.mode == "accept" and bool(self.expected) and not self.failed and not self.missing
+            self.mode == "accept"
+            and self.shadow is None
+            and bool(self.expected_names)
+            and not self.failed
+            and not self.missing
         )
 
     @property
     def reason(self) -> str:
         failed = self.failed
         if not failed:
+            if self.shadow is not None:
+                return "shadow evaluation: every check holds; it decides nothing"
             if self.mode == "accept" and self.missing:
                 return f"checks not evaluated: {', '.join(self.missing)}"
             return "accepted" if self.accepted else f"trust mode is {self.mode}"
@@ -405,6 +503,7 @@ class ConfiguredTrustPolicy:
         problems: Sequence[str] = (),
         clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
         recorder: AttestationRecorder | None = None,
+        shared_land: bool | None = None,
     ) -> None:
         self.trust = dict(trust)
         self.routed = dict(routed)
@@ -416,6 +515,18 @@ class ConfiguredTrustPolicy:
         self.problems = tuple(problems)
         self.clock = clock
         self.recorder = recorder
+        #: F5: whether this hive's land onto the integration branch is a shared land; ``None``
+        #: (unknown) refuses ``finish-exact`` and touches no other column.
+        self.shared_land = shared_land
+
+    def finish_exact_configured(self, name: str) -> bool:
+        """Whether entry ``name``'s trust entry lists ``finish-exact`` in ``shadow_at`` or
+        ``accept_at`` under a live mode (the second half of the shadow-suppression rule,
+        Amendment S1B 1b.3 step 3; the first is ``RouteLedger.finish_exact_entries``)."""
+        rule = self.trust.get(name)
+        if self.problems or rule is None or rule.mode not in ("shadow", "accept"):
+            return False
+        return FINISH_EXACT in rule.shadow_at or FINISH_EXACT in rule.accept_at
 
     # ---- counts --------------------------------------------------------------------------
 
@@ -451,11 +562,17 @@ class ConfiguredTrustPolicy:
         mode = rule.mode if rule is not None else "off"
         checks.append(_ok("mode") if mode == "accept" else _no("mode", f"the trust mode is {mode}"))
         accept_at = rule.accept_at if rule is not None else []
-        checks.append(
-            _ok("accept-at")
-            if boundary in accept_at and boundary in columns
-            else _no("accept-at", f"{boundary} is not in accept_at")
-        )
+        shadow_at = rule.shadow_at if rule is not None else []
+        if boundary in shadow_at:
+            checks.append(
+                _no("accept-at", f"{boundary} is in shadow_at: verified and recorded, never counts")
+            )
+        else:
+            checks.append(
+                _ok("accept-at")
+                if boundary in accept_at and boundary in columns
+                else _no("accept-at", f"{boundary} is not in accept_at")
+            )
         accept_keys = rule.accept_keys if rule is not None else []
         checks.append(
             _ok("accept-keys")
@@ -473,7 +590,25 @@ class ConfiguredTrustPolicy:
                     "branch",
                 )
             )
+        if boundary == FINISH_EXACT:
+            checks.append(self._finish_landing())
         return tuple(checks)
+
+    def _finish_landing(self) -> TrustCheck:
+        """F5: a local land, ``relaxed`` validation, and not a shared land (known false)."""
+        if (
+            self.landing in _LOCAL_LANDING
+            and self.validation in _FINISH_EXACT_VALIDATION
+            and self.shared_land is False
+        ):
+            return _ok("finish-landing")
+        shared = {True: "a shared land", False: "no shared land", None: "an unknown shared land"}
+        return _no(
+            "finish-landing",
+            f"finish-exact needs work.landing 'local', work.validation 'relaxed' and no shared "
+            f"land; this hive has {self.landing!r}, {self.validation!r} and "
+            f"{shared.get(self.shared_land, 'an unknown shared land')}",
+        )
 
     def counts(self, entry: BackendEntry, key: str, boundary: Column) -> bool:
         if boundary not in COLUMNS:
@@ -521,13 +656,63 @@ class ConfiguredTrustPolicy:
         result: RemoteResult,
     ) -> TrustReport | None:
         """Every check for one returned run, or ``None`` when the entry's mode is ``off`` (or
-        it has no trust config, or is local): nothing to evaluate, nothing to record."""
+        it has no trust config, or is local): nothing to evaluate, nothing to record.  At
+        ``finish-exact`` F1 requires a ``gate`` ledger entry."""
+        return self._evaluate(entry, key, boundary, tree, cmd_hash, result, purpose="gate")
+
+    def shadow_evaluate(
+        self,
+        entry: BackendEntry,
+        key: str,
+        boundary: Column,
+        tree: str,
+        cmd_hash: str,
+        result: RemoteResult,
+        *,
+        purpose: str,
+    ) -> TrustReport | None:
+        """The shadow evaluation (Amendment S1B, 1b.3 "In ``shadow``"): every check of
+        ``attest`` -- F1 requiring the ledger ``purpose`` given (``shadow`` for a shadow M run
+        at ingest, ``gate`` for an ``accept``-mode M run's evidence keys at return time) -- with
+        the TTL as of the run's completion, recording each result and deciding nothing: the
+        report is never accepted, so a recorder writes it as a trust report.  ``None`` when the
+        entry's mode is ``off`` (nothing to evaluate)."""
+        if purpose not in ("gate", "shadow"):
+            raise ValueError(f"shadow evaluation purpose must be gate or shadow: {purpose!r}")
+        return self._evaluate(
+            entry, key, boundary, tree, cmd_hash, result, purpose=purpose, shadow=True
+        )
+
+    def _evaluate(
+        self,
+        entry: BackendEntry,
+        key: str,
+        boundary: Column,
+        tree: str,
+        cmd_hash: str,
+        result: RemoteResult,
+        *,
+        purpose: str,
+        shadow: bool = False,
+    ) -> TrustReport | None:
         check_identity(key, boundary, tree, cmd_hash)
         if not isinstance(result, RemoteResult):
             raise TypeError("attest result must be a RemoteResult")
         if entry.is_local or self._mode(entry) == "off":
             return None
         rule = self.trust[entry.name]
+        facts: ShadowFacts | None = None
+        verify_at: dt.datetime | None = None
+        if shadow:
+            evaluated = self.clock()
+            completed = _completed_at(result.attestation)
+            verify_at = completed or evaluated
+            facts = ShadowFacts(
+                purpose=purpose,
+                as_of=verify_at,
+                as_of_source="created_at" if completed is not None else "evaluation",
+                lag_seconds=(evaluated - verify_at).total_seconds(),
+            )
         static = self.static_checks(entry, key, boundary)
         binding = Binding.of(result.ref, result.corr)
         checks: list[TrustCheck] = list(static)
@@ -555,10 +740,12 @@ class ConfiguredTrustPolicy:
             checks.append(_not_evaluated("trusted-root", "no signed material"))
             checks.append(_not_evaluated("verified", "no signed material"))
         else:
-            verified, more = self._verify(entry, rule, key, tree, cmd_hash, material)
+            verified, more = self._verify(entry, rule, key, tree, cmd_hash, material, now=verify_at)
             checks.extend(more)
             if verified is not None:
                 document = verified.attestation
+        if boundary == FINISH_EXACT:
+            checks.append(_candidate_check(document, result.ledger, binding, purpose=purpose))
         checks.extend(
             _document_checks(
                 document,
@@ -583,6 +770,8 @@ class ConfiguredTrustPolicy:
             binding=binding,
             verified=verified,
             material=material if verified is not None else None,
+            ledger=result.ledger if boundary == FINISH_EXACT else None,
+            shadow=facts,
         )
 
     # ---- re-verification at use ----------------------------------------------------------
@@ -598,18 +787,29 @@ class ConfiguredTrustPolicy:
         binding: Binding,
         material: RetainedMaterial,
         digests: Mapping[str, str | None],
+        recorded_boundary: str | None = None,
+        ledger: LedgerFacts | None = None,
+        candidate: FinishCandidate | None = None,
     ) -> TrustReport:
         """Re-check a stored attested record at use (module docstring).
 
         ``binding`` and ``digests`` (``attestation``, ``bundle``, ``junit`` sha256) are what the
         record kept at ingest; ``material`` the retained bytes read now.  Static checks with
         the reader's boundary first: a record that cannot count is not re-verified.
+
+        ``finish-exact`` (Amendment S1B): ``recorded_boundary`` is the column the record was
+        accepted at (F2: ``column``, evaluated whenever either side is ``finish-exact``),
+        ``ledger`` the route ledger facts it kept and ``candidate`` the READER's own finish
+        candidate (F1 at use: without one nothing counts at ``finish-exact``).
         """
         check_identity(key, boundary, tree, cmd_hash)
         static = self.static_checks(entry, key, boundary) if not entry.is_local else ()
         rule = self.trust.get(entry.name)
         checks = list(static)
-        if entry.is_local or rule is None or not all(check.ok for check in static):
+        if FINISH_EXACT in (boundary, recorded_boundary) and not entry.is_local:
+            checks.append(_column_check(boundary, recorded_boundary))
+        expected = expected_checks(boundary, at_use=True)
+        if entry.is_local or rule is None or not all(check.ok for check in checks):
             return TrustReport(
                 entry=entry,
                 key=key,
@@ -619,7 +819,7 @@ class ConfiguredTrustPolicy:
                 mode=rule.mode if rule is not None else "off",
                 checks=_ordered(checks or [_no("trust-config", "a local record never counts")]),
                 binding=binding,
-                expected=AT_USE_CHECKS,
+                expected=expected,
             )
         stored = [
             name
@@ -639,6 +839,12 @@ class ConfiguredTrustPolicy:
         verified, more = self._verify(entry, rule, key, tree, cmd_hash, material)
         checks.extend(more)
         document = verified.attestation if verified is not None else _loads(material.attestation)
+        if boundary == FINISH_EXACT:
+            checks.append(
+                _candidate_check(document, ledger, binding, purpose="gate", expect=candidate)
+                if candidate is not None
+                else _no("candidate", "the reader named no finish candidate (M, P, C, epic)")
+            )
         checks.extend(
             _document_checks(
                 document,
@@ -662,7 +868,8 @@ class ConfiguredTrustPolicy:
             binding=binding,
             verified=verified,
             material=material if verified is not None else None,
-            expected=AT_USE_CHECKS,
+            expected=expected,
+            ledger=ledger if boundary == FINISH_EXACT else None,
         )
 
     # ---- the offline verification --------------------------------------------------------
@@ -685,6 +892,8 @@ class ConfiguredTrustPolicy:
         tree: str,
         cmd_hash: str,
         material: RetainedMaterial,
+        *,
+        now: dt.datetime | None = None,
     ) -> tuple[VerifiedAttestation | None, list[TrustCheck]]:
         pinned = rule.pins.trusted_root_sha256
         root = self.material.trusted_root(pinned) if pinned else None
@@ -707,7 +916,7 @@ class ConfiguredTrustPolicy:
                 tree=tree,
                 key=key,
                 cmd_hash=cmd_hash,
-                now=self.clock(),
+                now=now if now is not None else self.clock(),
                 max_age=max_age,
             )
         )
@@ -960,6 +1169,82 @@ def _shard_verdicts_check(document: Mapping | None, key: str, result: RemoteResu
         reasons = "; ".join(aggregate.reasons) or aggregate.outcome
         return _no("shard-verdicts", f"the fetched shards are {aggregate.outcome}: {reasons}"[:500])
     return _ok("shard-verdicts")
+
+
+# ---- finish-exact (Amendment S1B) ------------------------------------------------------------
+
+
+def _completed_at(attestation: Mapping | None) -> dt.datetime | None:
+    """The run's completion as the signing job wrote it (``created_at``, written just before
+    it signs), or ``None`` when it cannot be read.  Read before verification; the same bytes
+    are then verified at this instant, so a shadow evaluation that passes ``verified`` has an
+    authenticated anchor."""
+    if not isinstance(attestation, Mapping):
+        return None
+    value = attestation.get("created_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(dt.UTC)
+
+
+def _column_check(boundary: str, recorded: str | None) -> TrustCheck:
+    """F2 at use: only a ``finish-exact`` record counts at ``finish-exact``, and it counts
+    nowhere else."""
+    if boundary == FINISH_EXACT and recorded == FINISH_EXACT:
+        return _ok("column", "attested at finish-exact")
+    return _no(
+        "column",
+        f"a record attested at {recorded or 'an unknown column'} never counts at {boundary}: "
+        "no verdict moves into or out of finish-exact",
+    )
+
+
+def _candidate_check(
+    document: Mapping | None,
+    ledger: LedgerFacts | None,
+    binding: Binding,
+    *,
+    purpose: str,
+    expect: FinishCandidate | None = None,
+) -> TrustCheck:
+    """F1: the run is the finish's own run for its M (module docstring).  ``expect`` is a
+    reader's own candidate at use (``None`` at return time, where the ledger is the client's
+    own record of the finish it is running)."""
+    if ledger is None:
+        return _no("candidate", "no route ledger entry facts for the run")
+    if ledger.boundary != FINISH_EXACT:
+        return _no("candidate", f"the route ledger entry's boundary is {ledger.boundary!r}")
+    if ledger.purpose != purpose:
+        return _no(
+            "candidate", f"the route ledger entry's purpose is {ledger.purpose!r}, not {purpose!r}"
+        )
+    found = ledger.candidate
+    if found is None:
+        return _no("candidate", "the route ledger entry does not name M, P and C")
+    if found.merge != binding.commit:
+        return _no("candidate", "the run's candidate commit is not the finish's M")
+    if found.epic != binding.bead:
+        return _no("candidate", "the run's bead is not the epic the finish lands")
+    if expect is not None and expect != found:
+        return _no("candidate", "the record names another finish candidate than this finish")
+    if document is None:
+        return _not_evaluated("candidate", "no valid attestation")
+    try:
+        signed_commit = document["candidate"]["commit"]
+        signed_bead = document["request"]["bead"]
+    except (KeyError, TypeError):
+        return _not_evaluated("candidate", "the attestation is malformed")
+    if signed_commit != found.merge:
+        return _no("candidate", "the signed candidate.commit is not M")
+    if signed_bead != found.epic:
+        return _no("candidate", "the signed request.bead is not the epic")
+    return _ok("candidate", f"M {found.merge[:12]} of {found.epic}")
 
 
 def _ordered(checks: Iterable[TrustCheck]) -> tuple[TrustCheck, ...]:

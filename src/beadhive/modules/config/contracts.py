@@ -1674,9 +1674,18 @@ VALIDATION_ROUTING_DEFERRED_TYPES: dict[str, str] = {
 }
 #: The landing-boundary columns (trust ADR "Terms"), restated because config contracts import
 #: nothing outside the config module; the work module's ``Column`` must stay equal to it.
-LANDING_COLUMNS: tuple[str, ...] = ("submit", "merge", "molecule", "union", "postland", "finish")
-#: The only columns a trust entry may list in ``accept_at`` (trust ADR sections 2 and 8).
-TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge")
+LANDING_COLUMNS: tuple[str, ...] = (
+    "submit",
+    "merge",
+    "molecule",
+    "union",
+    "postland",
+    "finish",
+    "finish-exact",
+)
+#: The only columns a trust entry may list in ``accept_at`` or ``shadow_at`` (trust ADR sections
+#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``).
+TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact")
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
 _TrustMode = Literal["off", "shadow", "accept"]
 TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
@@ -2441,8 +2450,16 @@ class ValidationTrustConfig(_Section):
     accept_at: list[str] = Field(
         default_factory=list,
         description=(
-            "Columns an attestation may satisfy: a subset of [submit, merge]; any other column "
-            "is refused."
+            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact]; "
+            "finish-exact requires submit; any other column is refused."
+        ),
+    )
+    shadow_at: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns at which verdicts are verified and recorded but never count, under mode "
+            "shadow or accept: a subset of [submit, merge, finish-exact], disjoint from accept_at "
+            "(trust ADR Amendment S1B, 1b.6). Empty (the default) changes nothing."
         ),
     )
     accept_keys: list[str] = Field(
@@ -2493,18 +2510,19 @@ class ValidationTrustConfig(_Section):
             raise ValueError(f"{_TRUST_SECTION}.<name>.type {v!r} is refused: {reason}")
         return v
 
-    @field_validator("accept_at")
+    @field_validator("accept_at", "shadow_at")
     @classmethod
-    def _accept_columns(cls, v: list[str]) -> list[str]:
+    def _accept_columns(cls, v: list[str], info) -> list[str]:
+        field = info.field_name
         outside = [index for index, column in enumerate(v) if column not in TRUST_ACCEPT_COLUMNS]
         if outside:
             raise ValueError(
-                f"{_TRUST_SECTION}.<name>.accept_at may list only {list(TRUST_ACCEPT_COLUMNS)}; "
+                f"{_TRUST_SECTION}.<name>.{field} may list only {list(TRUST_ACCEPT_COLUMNS)}; "
                 f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
-                "finish never accept a remote verdict)"
+                "finish never accept a remote verdict; finish-exact is the only main-bound column)"
             )
         if len(set(v)) != len(v):
-            raise ValueError(f"{_TRUST_SECTION}.<name>.accept_at must not repeat a column")
+            raise ValueError(f"{_TRUST_SECTION}.<name>.{field} must not repeat a column")
         return v
 
     @field_validator("accept_keys", "fence_exempt_keys")
@@ -2566,6 +2584,14 @@ class ValidationTrustConfig(_Section):
                 "signed under its own workflow identity, never the verdict signer's (trust ADR "
                 "section 1, condition 9)"
             )
+        if "finish-exact" in self.accept_at and "submit" not in self.accept_at:
+            found.append(
+                f"{where}.accept_at lists finish-exact without submit: the last gate before main "
+                "is the last to trust a remote verdict (trust ADR Amendment S1B, decision 6)"
+            )
+        overlap = [column for column in self.shadow_at if column in self.accept_at]
+        if overlap:
+            found.append(f"{where}.shadow_at and accept_at must be disjoint; both list {overlap}")
         if self.mode == "accept" and not self.validator_digests:
             found.append(
                 f"{where}.validator_digests is empty with mode accept: an empty validator "

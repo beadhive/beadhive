@@ -337,10 +337,26 @@ _OTHER = "refs/heads/other"
 _TAG = "refs/tags/v1"
 
 
+#: Any object id: :func:`reachable_columns` only asks whether a candidate changes the column.
+_PLACEHOLDER_CANDIDATE = "0" * 40
+
+#: Column order of :func:`reachable_columns`; a test fails when a ``Column`` value is missing.
+COLUMN_ORDER: tuple[Column, ...] = (
+    "submit",
+    "merge",
+    "molecule",
+    "union",
+    "postland",
+    "finish",
+    "finish-exact",
+)
+
+
 def reachable_columns(phase: str, integration_branch: str = "main") -> tuple[Column, ...]:
     """Every column ``phase`` can reach: :func:`landing_boundary` over each target a phase can
     have (the integration branch, a container, a bead or batch branch, another ref, a tag,
-    none), in column order, deduplicated."""
+    none) and, for the integration branch, with a finish candidate (``finish-exact``), in column
+    order, deduplicated."""
     targets: tuple[str | None, ...] = (
         integration_branch,
         _CONTAINER,
@@ -351,8 +367,15 @@ def reachable_columns(phase: str, integration_branch: str = "main") -> tuple[Col
         None,
     )
     seen = {landing_boundary(phase, target, integration_branch) for target in targets}
-    order: tuple[Column, ...] = ("submit", "merge", "molecule", "union", "postland", "finish")
-    return tuple(column for column in order if column in seen)
+    # A candidate is what makes a ``molecule`` finish onto the integration branch exact
+    # (Amendment S1B, row 1a).  Only that row is added: row 1b answers ``finish`` for every other
+    # phase and target, which a candidate-less enumeration already reaches where it can.
+    with_candidate = landing_boundary(
+        phase, integration_branch, integration_branch, candidate=_PLACEHOLDER_CANDIDATE
+    )
+    if with_candidate == "finish-exact":
+        seen.add(with_candidate)
+    return tuple(column for column in COLUMN_ORDER if column in seen)
 
 
 def _ineligible(
