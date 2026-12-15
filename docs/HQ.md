@@ -1265,9 +1265,13 @@ is `SHARED_EFFECTIVE_SCHEMA_DOC` in `src/beadhive/config_store.py`. The native f
 - `editable`, whether the payload runs from a checkout rather than an installed distribution;
 - `stderr`, the authority banner startup prints, and only that: the reader handles the
   unpublished-state line and the pending `~/.ws` home migration itself (it refuses when
-  `BH_HOME` and `WS_HOME` are each unset or empty while `~/.ws` is a directory);
+  `BH_HOME` and `WS_HOME` are each unset or empty while `~/.ws` is a directory), the setup gate
+  (for a verb other than `setup`, `config`, `doctor`, `harness` and `dep` it refuses unless
+  `<home>/setup-state.json` is a JSON object whose `setup` is `true`) and telemetry (it refuses
+  unless the payload's `otel.enabled` is absent, `false` or `null`);
 - `nudges`, the count of config diagnostics the writing process emitted through its CLI
-  root's startup: `null` (a miss) until that root records the true count, `0` included. The
+  root's startup: `null` (a miss) until that root records the true count, `0` included, as its
+  last step, after the diagnostics, telemetry start-up and the setup gate. The
   count depends on argv: with `--help`, `-h` or `--dry-run` anywhere in argv, or for shell
   completion, the root skips those diagnostics and records nothing, so the entry stays `null`;
 - `stale`, set when a native input moved between the digests taken before the live read and
@@ -1280,10 +1284,17 @@ Python's reader ignores the native fields. Like Python's `config_paths.Env`, a n
 a variable set to the empty string as unset wherever it reads a value: the home that holds the
 entries is the first non-empty `BH_HOME` or `WS_HOME`, else `~/.beadhive`, with `~` expanded as
 Python's `os.path.expanduser` does (`$HOME` whenever it is set, even when empty; the passwd home
-only when `HOME` is unset). It reads values only for that directory, the cache switch and the
-`~/.ws` rule; `env_sha256` hashes the raw values, empty or not, and every other path comes from the
-entry. A native reader refuses outright, reading no entry, when `BH_HQ_CONFIG_CACHE` is off
-(stripped and case-insensitive `0`, `off`, `false` or `no`), as Python then reads live. Otherwise it
+only when `HOME` is unset). It reads values only for that directory, the cache switch, the
+legacy aliases and the `~/.ws` rule; `env_sha256` hashes the raw values, empty or not, and
+every other path comes from the entry. A native reader refuses outright, reading no entry, when
+`BH_HQ_CONFIG_CACHE` is off (stripped and case-insensitive `0`, `off`, `false` or `no`), as
+Python then reads live, and when
+any legacy `WS_*` alias of `config_paths.Env` is set to a non-empty value: `WS_HOME`,
+`WS_CONFIG`, `WS_HUB`, `WS_HQ`, `WS_CACHE`, `WS_WORKTREES`, `WS_DEBUG`, `WS_BD_PASS_ENABLED`,
+`WS_GIT_PASS_ENABLED`, `WS_SKIP_SETUP_CHECK`, `WS_ROLE`, `WS_DEV`, `WS_CREW`, `WS_GENAI_MODEL`,
+`WS_GENAI_SYSTEM` and `WS_OBSERVALOOP_PROFILE` (`SHARED_EFFECTIVE_REFUSING_ENV`, derived from
+`config_paths.Env`). Python prints a deprecation warning for each wherever its field is first
+read, which no entry can predict. Otherwise it
 answers only from an owner-only entry in an owner-only (`0700`) directory that is not stale, records
 `0` nudges, is on `hq.route: api` and matches every digest now. As before, `signed` mode writes and
 reads no entry, an input of Python's own key that moves under the read writes no entry, and a prune

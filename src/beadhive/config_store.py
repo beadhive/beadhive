@@ -20,7 +20,7 @@ from pathlib import Path
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
-from . import config_publish_signal
+from . import config_paths, config_publish_signal
 from .modules.config.adapters.yaml_store import RoundTripYamlStore, round_trip_yaml
 from .modules.config.application.resolution import deep_merge
 from .modules.config.domain.ports import ConfigScope, FleetConfigDocument
@@ -664,6 +664,23 @@ SHARED_EFFECTIVE_SELECTING_ENV = (
     "BH_HQ_OPERATOR_SETTINGS",
     SHARED_EFFECTIVE_ENV,
 )
+
+
+def _deprecated_env_aliases() -> tuple[str, ...]:
+    """Every deprecated (non-first) alias of :class:`config_paths.Env`, in field order. Any of
+    them set to a non-empty value can draw a deprecation diagnostic from whichever read resolves
+    its field, at a point in the run no entry records, so a native reader refuses under each
+    (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`)."""
+    names: list[str] = []
+    for field in config_paths.Env.model_fields.values():
+        choices = getattr(field.validation_alias, "choices", ())
+        names.extend(str(name) for name in choices[1:])
+    return tuple(names)
+
+
+#: The legacy ``WS_*`` aliases under which a native reader refuses outright, derived from
+#: :class:`config_paths.Env` so an alias is covered the moment it is declared there.
+SHARED_EFFECTIVE_REFUSING_ENV = _deprecated_env_aliases()
 SHARED_EFFECTIVE_SCHEMA_DOC = r"""The schema 2 cross-process effective-config entry.
 
 Path: ``<home>/state/hq-effective-config/<name>.json`` (see also
@@ -674,7 +691,7 @@ rule below that reads a variable's value. ``~`` expands as Python's ``os.path.ex
 does: to ``$HOME`` whenever ``HOME`` is set, EVEN TO THE EMPTY STRING (``~/.ws`` is then
 ``/.ws``), and to the passwd entry's home directory only when ``HOME`` is unset (unlike a
 reader that treats an empty ``HOME`` as unset). That directory
-location, the ``BH_HQ_CONFIG_CACHE`` refusal and the ``~/.ws`` refusal (under ``stderr``) are
+location, the two outright refusals below and the ``~/.ws`` refusal (under ``stderr``) are
 the only places a native reader interprets a variable itself: it never re-derives a file path
 from the environment, it digests the paths the entry names, and only once ``env_sha256`` (which
 hashes the raw values, empty or not) matched.
@@ -683,6 +700,15 @@ A native reader first refuses outright (reads no entry) when ``BH_HQ_CONFIG_CACH
 its value, stripped and lower-cased, is one of ``0``, ``off``, ``false``, ``no`` (unset or
 empty is on). Python then reuses nothing and reads live. (No entry is written under one, and
 ``env_sha256`` carries the variable, so such a reader never matches an entry anyway.)
+
+It also refuses outright when any legacy ``WS_*`` alias of ``config_paths.Env``
+(:data:`SHARED_EFFECTIVE_REFUSING_ENV`) is set to a non-empty value, whatever its ``BH_*``
+name holds: ``WS_HOME``, ``WS_CONFIG``, ``WS_HUB``, ``WS_HQ``, ``WS_CACHE``, ``WS_WORKTREES``,
+``WS_DEBUG``, ``WS_BD_PASS_ENABLED``, ``WS_GIT_PASS_ENABLED``, ``WS_SKIP_SETUP_CHECK``,
+``WS_ROLE``, ``WS_DEV``, ``WS_CREW``, ``WS_GENAI_MODEL``, ``WS_GENAI_SYSTEM``,
+``WS_OBSERVALOOP_PROFILE``. Python prints a deprecation warning for each wherever its field is
+first read (the setup gate, telemetry start-up, the seat identity, ...), and most of them are in
+no digest, so no entry can say whether a reader's run would print one.
 
 ``<name>`` is ``sha256(code + "|" + host)[:32]`` (hex): a native reader cannot compute it (it
 digests the PARSED HOST mapping), so it scans the directory, which holds at most
@@ -757,11 +783,18 @@ The native fields (schema 2; in a ``stale`` entry a digest or path may be ``null
   ``doctor`` or a serving verb), and the pending ``~/.ws`` home migration (``BH_HOME`` and
   ``WS_HOME`` each unset OR EMPTY, as Python's ``config._env("home") is None``, while ``~/.ws``,
   with ``~`` expanded as above, is a directory): a native reader refuses there, since Python
-  would move the home first.
+  would move the home first. And the setup gate: for any verb other than ``setup``,
+  ``config``, ``doctor``, ``harness`` and ``dep`` (``cli_root._SETUP_GATE_ALLOW``) a native
+  reader refuses unless ``<home>/setup-state.json`` parses as a JSON object whose ``setup`` is
+  ``true`` (Python would otherwise print the gate's refusal, or honour ``BH_SKIP_SETUP_CHECK``,
+  which no digest carries). And telemetry: a native reader refuses unless the payload's
+  ``otel.enabled`` is absent, ``false`` or ``null`` (Python would start OpenTelemetry, and warn
+  on stderr when its SDK is not installed).
 * ``nudges`` (int or null): the structured config diagnostics the writing process emitted
   (``config._warning``; they carry a timestamp, so no reader can reproduce them) through the end
   of its CLI root's startup. ``null`` until that writer's CLI root records the true count, ``0``
-  included, once startup's diagnostics have run (:func:`note_startup_nudges`). The count depends
+  included, as its LAST step (:func:`note_startup_nudges`), after the diagnostics, telemetry
+  start-up and the setup gate, so every diagnostic startup emits is counted. The count depends
   on argv: an invocation with ``--help``, ``-h`` or ``--dry-run`` anywhere in argv, or shell
   completion, skips those diagnostics, so its CLI root records nothing and the entry stays
   ``null``. The writer stays the writer while it re-serves the exact bytes it wrote (its CLI
