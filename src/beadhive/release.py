@@ -75,6 +75,7 @@ import tempfile
 import time
 import tomllib
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import typer
@@ -1288,23 +1289,36 @@ def _read_json(path: Path | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _await_remote_run(main: Path, sha: str, timeout: float, poll: float) -> None:
+def _await_remote_run(
+    main: Path,
+    sha: str,
+    timeout: float,
+    poll: float,
+    *,
+    monotonic: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> None:
     """Wait, at most ``timeout`` seconds, while B's background ``release-exact`` run (fired by
     ``just bump``) is still running.  Its end, its absence or the timeout all just move on: a
-    key it did not prove runs locally."""
+    key it did not prove runs locally.
+
+    ``monotonic`` / ``sleep`` are the injected time provider (default: the real clock, looked up
+    at call time); every deadline read and every poll wait goes through them."""
+    now = monotonic or time.monotonic
+    wait = sleep or time.sleep
     record = _read_json(_remote_run_path(main, sha, ".json"))
     if record.get("sha") != sha:
         return
-    deadline = time.monotonic() + timeout
+    deadline = now() + timeout
     announced = False
-    while _still_running(record) and time.monotonic() < deadline:
+    while _still_running(record) and now() < deadline:
         if not announced:
             typer.echo(
                 f"· waiting for B's release-exact run (pid {record.get('pid')}): "
                 f"{record.get('log')}"
             )
             announced = True
-        time.sleep(poll)
+        wait(poll)
 
 
 def _release_push_local(entry, cfg, cmd: str, main: Path, sha: str) -> int:
@@ -1337,7 +1351,14 @@ def _release_push_local(entry, cfg, cmd: str, main: Path, sha: str) -> int:
 
 
 def release_push_prepare(
-    tag: str, hive: str = "", gate: str = "", *, timeout: float = 3600.0, poll: float = 10.0
+    tag: str,
+    hive: str = "",
+    gate: str = "",
+    *,
+    timeout: float = 3600.0,
+    poll: float = 10.0,
+    monotonic: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> int:
     """``just release``'s step 2 (trust ADR Amendment RX, RX.6), before the push, through
     ``scripts/release_push_gate.py prepare``.
@@ -1384,7 +1405,7 @@ def release_push_prepare(
         f"→ release-exact step 2 (RX.6): B {sha[:12]} ({tag}) — accepted keys from B's own "
         "release-exact run, every other release key locally, before the push"
     )
-    _await_remote_run(main, sha, timeout, poll)
+    _await_remote_run(main, sha, timeout, poll, monotonic=monotonic, sleep=sleep)
     ok, lines, missing = _release_push_read(entry, cfg, sha)
     rc = 0
     if not ok:
