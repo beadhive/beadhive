@@ -698,6 +698,25 @@ amendment's status.
   candidate code inside a validator containment with no route to the token, or verdict artifacts
   bound to the job that wrote them. Until then, a `fenced` attestation is only as strong as the
   weakest job of its run, and accept mode stays blocked (above).
+  - **2026-12-15, `bh-m0ze1f`: fenced verdict artifacts are bound to their jobs.** The plan
+    puts the fenced keys' shards in their own job (`shard`) and the `not-applicable` keys'
+    shards in another (`shard-unfenced`). After its upload, each fenced shard writes the
+    artifact's id to its own slot of the `shard` job's outputs (`verdict_id_00` to
+    `verdict_id_63`). Job outputs are per job, so no other job can write them. The attest job
+    downloads the fenced verdicts by those ids. It counts a fenced verdict only when the
+    verdict is bound and still holds its name. It refuses an unbound, overwritten or replaced
+    verdict, and that key is `error`, never a pass. The plan refuses a request with more than
+    64 fenced shards. An upload retry still overwrites whatever held the name, so the artifact
+    that gets bound is the fenced job's own, and the bind step warns that the retry happened.
+    `tests/test_verdict_artifact_squatting.py` replays the attack: an unfenced job's candidate
+    code uploads a fenced pass for a fenced key whose real run failed. Before the fix it was
+    signed as a fenced pass; now it is refused. What remains: a `not-applicable` key's verdict
+    is still read by name, so one unfenced job can forge another's. That is no stronger than
+    a key forging its own (row 2), and those keys are capped `not-applicable`. A sharded key's
+    collect document is still written by an unfenced job. The bound ids rely on GitHub merging
+    a matrix job's outputs across its legs with a non-empty value winning. That is documented
+    behaviour, but no run has exercised it yet; the first GH1 rerun after the land confirms it.
+    Lifting the block on accept mode is the operator's decision.
 - **Host sockets: the `/run` class is closed, two narrower ones remain.** The user-bus forgery
   the review found, and every other host socket under `/run`, is closed by the fence's private
   `/run` (above). Two cases stay outside it. A host unix socket kept elsewhere is visible
