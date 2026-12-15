@@ -400,7 +400,7 @@ REACHABLE = {
     "review": ("submit", "finish"),
     "submit": ("submit", "finish"),
     "merge": ("merge", "finish"),
-    "molecule": ("molecule", "finish"),
+    "molecule": ("molecule", "finish", "finish-exact"),
     "union": ("union", "finish"),
     "postland": ("postland", "finish"),
     "push-main": ("finish",),
