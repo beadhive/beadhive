@@ -183,7 +183,19 @@ def test_doctor_resolves_many_safety_refs_with_one_bead_snapshot(hive, fakebd): 
     warnings = doctor._orphan_safety_ref_warnings(config.load())
 
     bead_queries = [args for _actor, args in fakebd.calls if args[:1] in (["list"], ["show"])]
-    assert bead_queries == [["list", "--all", "--include-infra", "--limit", "0", "--json"]]
+    assert bead_queries == [
+        [
+            "list",
+            "--id",
+            "mr-gone,mr-live",
+            "--all",
+            "--include-infra",
+            "--limit",
+            "0",
+            "--brief",
+            "--json",
+        ]
+    ]
     assert len(warnings) == 3
     assert all("mr-gone" in warning for warning in warnings)
 

@@ -54,11 +54,20 @@ def _cfg(skip=None):
     return cfg
 
 
-def test_default_skips_warnings_and_says_so(hive, fakebd, counted):  # noqa: F811
+def test_default_runs_every_section(hive, fakebd, counted):  # noqa: F811
+    """bh-6kjvwd + bh-uk7zw2: the default skip list is empty, so both former slow sections run."""
     payload = doctor._collect(_cfg())
-    assert counted["warnings"] == 0
-    assert counted["writer_fence"] == 1  # bh-6kjvwd: fast enough to run by default
-    assert set(payload["skipped_sections"]) == {"warnings"}
+    assert counted["warnings"] == 1
+    assert counted["writer_fence"] == 1
+    assert payload["skipped_sections"] == {}
+    assert "w1" in payload["warnings"]
+
+
+def test_configured_skip_is_reported(hive, fakebd, counted):  # noqa: F811
+    payload = doctor._collect(_cfg(skip=["warnings", "writer_fence"]))
+    assert (counted["warnings"], counted["writer_fence"]) == (0, 0)
+    assert set(payload["skipped_sections"]) == {"warnings", "writer_fence"}
+    assert payload["writer_fence"] == []
     for reason in payload["skipped_sections"].values():
         assert reason.startswith("skipped (") and "--full" in reason
 
@@ -84,7 +93,7 @@ def test_section_runs_only_that_section(hive, fakebd, counted):  # noqa: F811
     assert "inventory" in payload["skipped_sections"]
 
 
-def test_section_can_select_a_default_skipped_section(hive, fakebd, counted):  # noqa: F811
+def test_section_selects_warnings_alone(hive, fakebd, counted):  # noqa: F811
     payload = doctor._collect(_cfg(), sections=["warnings"])
     assert counted["warnings"] == 1 and counted["writer_fence"] == 0
     assert "warnings" in payload and "warnings" not in payload["skipped_sections"]
@@ -97,17 +106,22 @@ def test_unknown_section_is_refused(hive, fakebd):  # noqa: F811
     assert result.exit_code == 2
 
 
-def test_cli_text_and_json_report_skips(hive, fakebd, counted):  # noqa: F811
+def test_cli_text_and_json_report_skips(hive, fakebd, counted, monkeypatch):  # noqa: F811
     text = CliRunner().invoke(cli.app, ["doctor"])
     assert text.exit_code == 0
-    assert text.output.count("skipped (") >= 1 and "--full" in text.output
     as_json = CliRunner().invoke(cli.app, ["doctor", "--json"])
     payload = json.loads(as_json.stdout)
-    assert set(payload["skipped_sections"]) == {"warnings"}
-    assert counted["warnings"] == 0 and counted["writer_fence"] == 2
+    assert payload["skipped_sections"] == {}
+    assert counted["warnings"] == 2 and counted["writer_fence"] == 2
+    monkeypatch.setattr(doctor, "DEFAULT_SKIP_SECTIONS", ("warnings", "writer_fence"))
+    skipping = CliRunner().invoke(cli.app, ["doctor"])
+    assert skipping.output.count("skipped (") >= 2 and "--full" in skipping.output
+    as_json = CliRunner().invoke(cli.app, ["doctor", "--json"])
+    assert set(json.loads(as_json.stdout)["skipped_sections"]) == {"warnings", "writer_fence"}
+    assert counted["warnings"] == 2 and counted["writer_fence"] == 2
     full = CliRunner().invoke(cli.app, ["doctor", "--json", "--full"])
     assert json.loads(full.stdout)["skipped_sections"] == {}
-    assert counted["warnings"] == 1 and counted["writer_fence"] == 3
+    assert counted["warnings"] == 3 and counted["writer_fence"] == 3
 
 
 def test_warning_messages_still_runs_the_warnings_builder(hive, fakebd, counted):  # noqa: F811
@@ -123,13 +137,13 @@ def test_default_skip_list_matches_config_default():
 
 
 def test_plain_doctor_still_refreshes_schema_records(hive, fakebd, counted, monkeypatch):  # noqa: F811
-    """Default `bh doctor` skips the warnings section yet still runs the per-hive bd schema
+    """`bh doctor` with the warnings section in the skip list still runs the per-hive bd schema
     refresh `bh hive ready` depends on (counted calls); `--section` of another name does not."""
     refreshes: list[int] = []
     monkeypatch.setattr(
         doctor, "_bd_schema_skew_warnings", lambda cfg, hives, root: refreshes.append(1) or []
     )
-    payload = doctor._collect(_cfg())
+    payload = doctor._collect(_cfg(skip=["warnings", "writer_fence"]))
     assert "warnings" in payload["skipped_sections"] and counted["warnings"] == 0
     assert refreshes == [1]
     doctor._collect(_cfg(), sections=["config"])

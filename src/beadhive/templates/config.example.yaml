@@ -86,11 +86,10 @@ alerts:
 #   format: auto   # auto | rich | json  (default: auto)
 #   level: info    # debug | info | warning | error | critical  (default: info)
 
-# Doctor — `bh doctor` skips its slowest section by default (most of a 30-minute run) and
-# reports it as skipped. `bh doctor --full` runs everything; `--section NAME` runs only NAME.
-# skip_sections: [] runs every section by default.
+# Doctor — `bh doctor` runs every section by default. List a section in skip_sections to skip
+# it (reported as skipped); `bh doctor --full` runs everything; `--section NAME` runs only NAME.
 # doctor:
-#   skip_sections: [warnings]   # default
+#   skip_sections: []   # default
 
 # Passthrough gating — the raw `bh bd` / `bh git` escape hatches. bd is OFF by default so
 # agents drive beads through the convention verbs (`bh work`, `bh plan`) rather than raw bd;
