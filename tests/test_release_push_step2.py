@@ -24,6 +24,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -309,6 +311,34 @@ class _FakeClock:
         self.now += seconds
 
 
+class _RealClockUsed(BaseException):
+    """Raised when the guarded (waiting) thread reaches the real clock."""
+
+
+def _guard_real_clock(monkeypatch, *, monotonic: bool = False) -> None:
+    """Fail only when the CALLING thread (the waiter) reaches the real ``time.sleep`` (and
+    optionally ``time.monotonic``). Other threads in the process delegate to the real
+    functions captured before patching, so a neighbour in the same xdist worker (lock
+    backoff etc.) cannot trip the guard."""
+    owner = threading.get_ident()
+    real_sleep, real_monotonic = time.sleep, time.monotonic
+
+    def guarded_sleep(seconds):
+        if threading.get_ident() == owner:
+            raise _RealClockUsed(f"a real time.sleep({seconds}) is reachable from the wait")
+        return real_sleep(seconds)
+
+    monkeypatch.setattr(release.time, "sleep", guarded_sleep)
+    if monotonic:
+
+        def guarded_monotonic():
+            if threading.get_ident() == owner:
+                raise _RealClockUsed("a real time.monotonic() is reachable from the wait")
+            return real_monotonic()
+
+        monkeypatch.setattr(release.time, "monotonic", guarded_monotonic)
+
+
 @pytest.mark.parametrize("tick", [0.0, 0.5], ids=["fast-clock", "slow-clock"])
 def test_prepare_waits_for_bs_running_remote_run(hive, monkeypatch, capsys, tick):
     """The wait reads B's run record and polls its liveness on the injected clock alone: the
@@ -322,10 +352,7 @@ def test_prepare_waits_for_bs_running_remote_run(hive, monkeypatch, capsys, tick
     alive = iter([True, True, False])
     monkeypatch.setattr(release, "_still_running", lambda _marker: next(alive))
 
-    def real_sleep(seconds):
-        pytest.fail(f"a real time.sleep({seconds}) is reachable from the wait")
-
-    monkeypatch.setattr(release.time, "sleep", real_sleep)
+    _guard_real_clock(monkeypatch)
     clock = _FakeClock(tick)
 
     rc = release.release_push_prepare(
@@ -344,8 +371,7 @@ def test_await_remote_run_deadline_is_on_the_injected_clock(hive, monkeypatch):
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(f'{{"sha": "{bumped}", "pid": {os.getpid()}, "log": "b.log"}}\n')
     monkeypatch.setattr(release, "_still_running", lambda _marker: True)
-    monkeypatch.setattr(release.time, "sleep", lambda s: pytest.fail("real sleep"))
-    monkeypatch.setattr(release.time, "monotonic", lambda: pytest.fail("real monotonic"))
+    _guard_real_clock(monkeypatch, monotonic=True)
     clock = _FakeClock()
 
     release._await_remote_run(
@@ -353,6 +379,68 @@ def test_await_remote_run_deadline_is_on_the_injected_clock(hive, monkeypatch):
     )
 
     assert clock.slept == [10, 10, 10]
+
+
+def _remote_run_record(hive) -> str:
+    bumped = _bumped(hive)
+    record = release._remote_run_path(hive["repo"], bumped, ".json")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f'{{"sha": "{bumped}", "pid": {os.getpid()}, "log": "b.log"}}\n')
+    return bumped
+
+
+def test_a_neighbour_thread_sleeping_for_real_does_not_trip_the_guard(hive, monkeypatch):
+    """Another thread in the process may call the real ``time.sleep`` while the wait runs."""
+    bumped = _remote_run_record(hive)
+    monkeypatch.setattr(release, "_still_running", lambda _marker: True)
+    _guard_real_clock(monkeypatch, monotonic=True)
+    clock = _FakeClock()
+    started, done, outcome = threading.Event(), threading.Event(), []
+
+    def neighbour():
+        started.set()
+        try:
+            time.sleep(0)  # the real sleep, through the guarded process-wide name
+            outcome.append("ok")
+        except BaseException as exc:  # noqa: BLE001 - the test reports what it saw
+            outcome.append(repr(exc))
+        finally:
+            done.set()
+
+    def injected_sleep(seconds):
+        # Hold the waiter until the neighbour has made its real sleep call: no timing.
+        clock.sleep(seconds)
+        if not done.is_set():
+            started.wait()
+            done.wait()
+
+    thread = threading.Thread(target=neighbour)
+    thread.start()
+    release._await_remote_run(
+        hive["repo"], bumped, 30, 10, monotonic=clock.monotonic, sleep=injected_sleep
+    )
+    thread.join()
+
+    assert outcome == ["ok"]
+    assert clock.slept == [10, 10, 10]
+
+
+@pytest.mark.parametrize("which", ["sleep", "monotonic"])
+def test_the_guard_detects_the_wait_reaching_the_real_clock(hive, monkeypatch, which):
+    """Mutation: a wait path that calls the real clock from the waiting thread is caught."""
+    bumped = _remote_run_record(hive)
+    monkeypatch.setattr(release, "_still_running", lambda _marker: True)
+    _guard_real_clock(monkeypatch, monotonic=True)
+    clock = _FakeClock()
+    leak = {
+        "sleep": lambda s: getattr(time, "sleep")(s),  # noqa: B009 - the guarded name, at call time
+        "monotonic": lambda: getattr(time, "monotonic")(),  # noqa: B009
+    }[which]
+    kw = {"monotonic": clock.monotonic, "sleep": clock.sleep}
+    kw["sleep" if which == "sleep" else "monotonic"] = leak
+
+    with pytest.raises(_RealClockUsed):
+        release._await_remote_run(hive["repo"], bumped, 30, 10, **kw)
 
 
 # ---- step 2 off: today's (step 1's) push gate, byte for byte -------------------------------
