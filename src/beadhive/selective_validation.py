@@ -856,8 +856,8 @@ def hive_trust_settings(cfg, entry, *, create: bool = False):
     branch, the effective ``work.landing`` / ``work.validation``, the verdict TTL (the shorter
     of the global and the hive's ``work.ledger_ttl``), the repository, its validation root
     (created when ``create``) and the ``bh`` home.  ``shared_land`` (trust ADR Amendment S1B,
-    F5) is resolved only when some trust entry lists ``finish-exact``; otherwise it stays
-    ``None`` and nothing more is read."""
+    F5, and R5 of Amendment RX) is resolved only when some trust entry lists ``finish-exact`` or
+    ``release-exact``; otherwise it stays ``None`` and nothing more is read."""
     import datetime as dt
 
     from . import registry
@@ -881,7 +881,10 @@ def hive_trust_settings(cfg, entry, *, create: bool = False):
         home=work_settings.home(),
         shared_land=(
             _shared_land(cfg, entry)
-            if may_accept_at(cfg, "finish-exact") or may_shadow_at(cfg, "finish-exact")
+            if any(
+                may_accept_at(cfg, column) or may_shadow_at(cfg, column)
+                for column in ("finish-exact", "release-exact")
+            )
             else None
         ),
     )
@@ -896,7 +899,7 @@ def _shared_land(cfg, entry) -> bool | None:
         if config.work_landing(cfg, entry) == "pr":
             return False
         return bool(worktree.shared_integration_active(cfg, entry))
-    except Exception:  # noqa: BLE001 -- unresolved: F5 refuses finish-exact
+    except Exception:  # noqa: BLE001 -- unresolved: F5/R5 refuse the exact columns
         return None
 
 

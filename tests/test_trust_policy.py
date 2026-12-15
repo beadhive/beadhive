@@ -201,7 +201,7 @@ class World:
             "schema": "beadhive.remote-attestation/v1",
             "producer": {"backend": BACKEND, "type": "gh-actions"},
             "candidate": {"commit": self.commit, "tree": self.tree},
-            "request": {"bead": "bh-x", "corr": CORR, "wrapper": run.head_sha},
+            "request": {"bead": run.bead, "corr": CORR, "wrapper": run.head_sha},
             "key": KEY,
             "cmd": f"just attest-{KEY}",
             "cmd_hash": CMD_HASH,
@@ -277,6 +277,7 @@ class World:
         sign: bool = True,
         mutate=None,
         claim_changes: dict | None = None,
+        bead: str = "bh-x",
         **changes,
     ) -> RemoteResult:
         """A completed fake run of ``KEY`` and its signed key attestation."""
@@ -287,7 +288,7 @@ class World:
         request = RemoteRequest(
             tree=self.tree,
             commit=self.commit,
-            bead="bh-x",
+            bead=bead,
             requester="dev",
             keys=(KeyRequest(KEY, planned or shards),),
             max_parallel=4,

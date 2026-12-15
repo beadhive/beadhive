@@ -31,6 +31,11 @@ itself.  This module is where it meets the world (trust ADR sections 5, 6 and 8)
   (``reuse_filter(..., finish=)``) can reach the column, and the filter then reads only records
   accepted at ``finish-exact`` and re-verifies them against that candidate (F1, F2).  F5's
   shared-land input is :attr:`HiveTrustSettings.shared_land`.
+* **release-exact** (trust ADR Amendment RX).  Only a caller that names its release commit R
+  (``reuse_filter(..., release_commit=)``, phase ``release`` onto the integration branch) can
+  reach the column; the filter then reads only records accepted at ``release-exact`` and
+  re-verifies them against R (R1, R2).  With ``release-exact`` not configured the filter is
+  ``None`` before anything is read, as at every column.
 """
 
 from __future__ import annotations
@@ -203,6 +208,8 @@ class AttestedReuse:
     store: AttestedStore
     boundary: Column
     candidate: FinishCandidate | None = None
+    #: The gate's own release commit R (``release-exact`` only, R1 at use).
+    release_commit: str | None = None
 
     def lookup(self, key: str, cmd_hash: str, tree: str) -> TrustReport | None:
         """An accepted re-verification of a stored attested record of ``key`` at ``tree`` and
@@ -226,6 +233,7 @@ class AttestedReuse:
                 recorded_boundary=found.boundary,
                 ledger=found.ledger,
                 candidate=self.candidate,
+                release_commit=self.release_commit,
             )
             if report.accepted:
                 return report
@@ -277,6 +285,7 @@ def reuse_filter(
     material: TrustMaterial | None = None,
     verifier_factory: VerifierFactory | None = None,
     finish: FinishCandidate | None = None,
+    release_commit: str | None = None,
 ) -> AttestedReuse | None:
     """The boundary read filter for a gate under ``phase`` onto ``target_ref``, or ``None``.
 
@@ -284,14 +293,20 @@ def reuse_filter(
     column ``landing_boundary(phase, target_ref, integration_branch)`` gives; only then is
     ``settings()`` read.  Also ``None`` when the hive has no validation root or its policy has a
     trust problem.  ``finish`` is the caller's finish candidate: its M is ``landing_boundary``'s
-    ``candidate`` (row 1a or 1b), and the filter re-verifies against it (Amendment S1B)."""
+    ``candidate`` (row 1a or 1b), and the filter re-verifies against it (Amendment S1B).
+    ``release_commit`` is the release preflight's R (Amendment RX): with ``phase`` ``release`` onto
+    the integration branch it is ``landing_boundary``'s ``candidate`` (row 1c), the filter reads
+    only ``release-exact`` records (R2) and re-verifies them against R (R1).  A caller passing
+    both ``finish`` and ``release_commit`` is refused: a gate has one candidate."""
     if not isinstance(phase, str) or not isinstance(cfg, Mapping):
+        return None
+    if finish is not None and release_commit is not None:
         return None
     boundary = landing_boundary(
         phase,
         target_ref,
         integration_branch,
-        candidate=finish.merge if finish is not None else None,
+        candidate=finish.merge if finish is not None else release_commit,
     )
     if not may_accept_at(cfg, boundary):
         return None
@@ -314,4 +329,5 @@ def reuse_filter(
         store=AttestedStore(hive.validation_root),
         boundary=boundary,
         candidate=finish if boundary == "finish-exact" else None,
+        release_commit=release_commit if boundary == "release-exact" else None,
     )

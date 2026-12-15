@@ -1682,10 +1682,12 @@ LANDING_COLUMNS: tuple[str, ...] = (
     "postland",
     "finish",
     "finish-exact",
+    "release-exact",
 )
 #: The only columns a trust entry may list in ``accept_at`` or ``shadow_at`` (trust ADR sections
-#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``).
-TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact")
+#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``;
+#: Amendment RX adds ``release-exact``).
+TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact", "release-exact")
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
 _TrustMode = Literal["off", "shadow", "accept"]
 TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
@@ -2450,16 +2452,17 @@ class ValidationTrustConfig(_Section):
     accept_at: list[str] = Field(
         default_factory=list,
         description=(
-            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact]; "
-            "finish-exact requires submit; any other column is refused."
+            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, "
+            "release-exact]; finish-exact requires submit; any other column is refused."
         ),
     )
     shadow_at: list[str] = Field(
         default_factory=list,
         description=(
             "Columns at which verdicts are verified and recorded but never count, under mode "
-            "shadow or accept: a subset of [submit, merge, finish-exact], disjoint from accept_at "
-            "(trust ADR Amendment S1B, 1b.6). Empty (the default) changes nothing."
+            "shadow or accept: a subset of [submit, merge, finish-exact, release-exact], "
+            "disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the "
+            "default) changes nothing."
         ),
     )
     accept_keys: list[str] = Field(
@@ -2519,7 +2522,8 @@ class ValidationTrustConfig(_Section):
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.{field} may list only {list(TRUST_ACCEPT_COLUMNS)}; "
                 f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
-                "finish never accept a remote verdict; finish-exact is the only main-bound column)"
+                "finish never accept a remote verdict; finish-exact and release-exact are the only "
+                "main-bound columns)"
             )
         if len(set(v)) != len(v):
             raise ValueError(f"{_TRUST_SECTION}.<name>.{field} must not repeat a column")
