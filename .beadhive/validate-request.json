@@ -1,0 +1,30 @@
+{
+  "bead": "bh-df0ni0.3",
+  "commit": "39c50c5b3e99a427ff7a54e7332f7edbae0c1587",
+  "keys": [
+    {
+      "key": "architecture-contracts",
+      "shards": 1
+    },
+    {
+      "key": "bd-cli",
+      "shards": 1
+    },
+    {
+      "key": "docs",
+      "shards": 1
+    },
+    {
+      "key": "hq-storage",
+      "shards": 1
+    },
+    {
+      "key": "packages",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 17,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "866b36ecf3b2f2c32ced731a5001a8151d3394f6"
+}
