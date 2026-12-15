@@ -3,7 +3,8 @@ of the schema-2 effective-config entry is held to.
 
 Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
-...], "digest_envs": [{...}, ...], "merged": <bool, optional>}``. A run is an argv list, run in
+...], "digest_envs": [{...}, ...], "merged": <bool, optional>, "closed_stderr": <bool,
+optional>}``. A run is an argv list, run in
 ``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
 Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
 ``config.yaml``, restore floor and state files); nothing of this process's own environment
@@ -26,7 +27,10 @@ It prints one JSON object:
   entry with stderr sent to the same pipe as stdout (``stderr=STDOUT``): ``{"merged", "code"}``,
   both streams as one reader sees them, in the order the process wrote and flushed them (a
   terminal, ``2>&1``, an agent's capture).
-* ``entries``: the entry files after each pair (or triple) of runs.
+* ``closed_stderr``: only with ``"closed_stderr": true``, for each argv one more fresh process
+  served from the entry with stderr the write end of a pipe whose read end is closed (every
+  write to it fails with ``EPIPE``): ``{"stdout", "code"}``.
+* ``entries``: the entry files after each case's runs.
 
 A test helper, not part of the shim: nothing under crates/*/src runs Python. The payload is
 this checkout's editable install, so the writer is told it is not editable (the native
@@ -89,6 +93,26 @@ def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) ->
     }
 
 
+def run_closed_stderr(spec: dict, case: list[str] | dict) -> dict:
+    argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"], *argv],
+            env=spec["env"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=write_end,
+            timeout=300,
+            check=False,
+        )
+    finally:
+        os.close(write_end)
+    return {"stdout": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+
+
 def digest_under(env: dict) -> str:
     code = "from beadhive import config_store;print(config_store._selecting_env_digest(), end='')"
     done = subprocess.run(
@@ -120,7 +144,7 @@ def main(argv: list[str]) -> int:
     from beadhive import config_store
 
     home = Path(spec["env"]["BH_HOME"])
-    writer, served, merged, after = [], [], [], []
+    writer, served, merged, closed_stderr, after = [], [], [], [], []
     for args in spec["runs"]:
         for item in (home / "state" / "hq-effective-config").glob("*.json"):
             item.unlink()
@@ -128,6 +152,8 @@ def main(argv: list[str]) -> int:
         served.append(run("serve", spec, args))
         if spec.get("merged"):
             merged.append(run("serve", spec, args, merged=True))
+        if spec.get("closed_stderr"):
+            closed_stderr.append(run_closed_stderr(spec, args))
         after.append(entries(home))
     report = {
         "names": {
@@ -145,6 +171,7 @@ def main(argv: list[str]) -> int:
         "writer": writer,
         "served": served,
         "merged": merged,
+        "closed_stderr": closed_stderr,
         "entries": after,
     }
     print(json.dumps(report))

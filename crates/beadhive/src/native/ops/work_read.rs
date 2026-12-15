@@ -30,6 +30,12 @@
 //!   ended, or that (or whose pipes) overran the bound delegates: the payload says what
 //!   happened in its own words. These reads change nothing, so running `bd` and then
 //!   delegating is safe; the payload simply asks again.
+//! - **The forward's two streams.** Python writes a forward's stdout with
+//!   `sys.stdout.write`, block-buffered off a terminal, and its stderr as it goes, so a
+//!   reader of both at once sees an order no native answer can promise. On a verified
+//!   entry hit a forward (`work issue`, `list`, `ready`) with output on both streams,
+//!   `work ready`'s truncation hint counting as stderr, delegates
+//!   ([`crate::native::Finished::stdout_buffered`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -310,12 +316,14 @@ pub(super) struct Captured {
 }
 
 impl Captured {
-    /// `work_reads.emit_forward`: bd's output verbatim, and its exit status.
+    /// `work_reads.emit_forward`: bd's output verbatim, and its exit status. Python
+    /// writes that stdout with `sys.stdout.write` ([`Finished::stdout_buffered`]).
     pub(super) fn forwarded(self) -> Finished {
         Finished {
             stdout: self.stdout.into_bytes(),
             stderr: self.stderr.into_bytes(),
             code: self.code,
+            stdout_buffered: true,
             ..Finished::default()
         }
     }

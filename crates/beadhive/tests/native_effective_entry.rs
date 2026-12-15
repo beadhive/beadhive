@@ -41,7 +41,17 @@
 //! context` and the work reads' `bd` forwards. A forward starts `bd` through the
 //! process's own `PATH`, so the native side of that test runs in a child of this test
 //! binary whose whole environment is the planted world's, and every world's `PATH` starts
-//! at a planted `bd`.
+//! at a planted `bd`. The same cases are served once more with stderr a pipe whose reader
+//! has gone (review of bh-rl4txx, round 4): Python's banner `print` fails, click exits 1
+//! and stdout stays empty, and the native answer written as the shim writes it must too.
+//!
+//! A `bd` forward's stdout is Python's `sys.stdout.write`, block-buffered on a pipe,
+//! while its stderr goes out as written, so in a merged capture Python's order is not the
+//! native one (review of bh-rl4txx, round 4). A world whose planted `bd` writes to both
+//! streams (a line, a stderr without its newline, the `work ready` truncation notice that
+//! makes the payload add its hint) has every such forward delegate on a hit, where
+//! Python's merged bytes show the order the shim could not have kept; a forward with one
+//! stream only still answers Python's bytes, split, merged and with stderr closed.
 //!
 //! Nothing here reads the real home or the real cache: every path is under the temp
 //! world, and the helper swaps its own environment for the planted one before it imports
@@ -58,7 +68,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use beadhive::native::config::{entry, subset};
-use beadhive::native::{decide_for_conformance, decide_merged_for_conformance};
+use beadhive::native::{
+    closed_stderr_for_conformance, decide_for_conformance, decide_merged_for_conformance,
+};
 use serde_json::{json, Value};
 
 const HELPER: &str = "crates/beadhive/tests/fixtures/effective_entry_oracle.py";
@@ -179,6 +191,11 @@ impl World {
     /// A planted trusted `hq.route: api` host named `name`, its host `config.yaml`
     /// holding `host_extra` after the `hq` section.
     fn new(name: &str, host_extra: &str) -> Self {
+        Self::with_bd(name, host_extra, FAKE_BD)
+    }
+
+    /// [`World::new`] with `bd` as the planted `bd` script.
+    fn with_bd(name: &str, host_extra: &str, bd: &str) -> Self {
         let root = std::env::temp_dir()
             .join(format!(
                 "bh-native-effective-entry-{name}-{}",
@@ -231,7 +248,7 @@ impl World {
         // The world's `bd` is a planted one, first on its PATH: nothing a world runs (the
         // oracle's processes, a native forward in a planted child) reaches an installed bd.
         fs::create_dir_all(root.join("bin")).unwrap();
-        fs::write(root.join("bin/bd"), FAKE_BD).unwrap();
+        fs::write(root.join("bin/bd"), bd).unwrap();
         fs::set_permissions(root.join("bin/bd"), fs::Permissions::from_mode(0o755)).unwrap();
         Self { root }
     }
@@ -335,15 +352,15 @@ fn oracle(
     oracle_with(root, world, fleet, cases, envs, false)
 }
 
-/// [`oracle`], each case also served once more with stderr merged into stdout when
-/// `merged`.
+/// [`oracle`], each case also served once more with stderr merged into stdout, and once
+/// more with stderr a closed pipe, when `streams`.
 fn oracle_with(
     root: &Path,
     world: &World,
     fleet: &str,
     cases: &[Case],
     envs: &[Vec<(String, String)>],
-    merged: bool,
+    streams: bool,
 ) -> Value {
     let runs: Vec<Value> = cases
         .iter()
@@ -356,7 +373,8 @@ fn oracle_with(
         "fleet": fleet,
         "runs": runs,
         "digest_envs": envs.iter().map(|e| as_map(e)).collect::<Vec<_>>(),
-        "merged": merged,
+        "merged": streams,
+        "closed_stderr": streams,
     });
     let spec_path = world.root.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
@@ -755,8 +773,9 @@ const CHILD_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_MERGED_JOB";
 /// The native answers to `cases` in `world`, decided in a child process of this test
 /// binary whose whole environment is the world's: a forward starts `bd` through the
 /// process's own `PATH` (and with its `HOME`), so only a planted process keeps it on the
-/// world's planted `bd`. Each is `{"stdout", "stderr", "merged", "code"}` or
-/// `{"delegated": reason}`.
+/// world's planted `bd`. Each is `{"stdout", "stderr", "merged", "code", "closed_stdout",
+/// "closed_code"}` (the last two written with stderr a closed pipe) or `{"delegated":
+/// reason}`.
 fn native_in_a_planted_child(world: &World, report: &Value, cases: &[Case]) -> Vec<Value> {
     let (package, purelib) = payload(report);
     let job = world.root.join("merged-job.json");
@@ -813,8 +832,10 @@ fn merged_stream_child() {
         let split = decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
         let merged =
             decide_merged_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
-        answers.push(match (split, merged) {
-            (Ok((stdout, stderr, code)), Ok((merged, again))) => {
+        let closed =
+            closed_stderr_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
+        answers.push(match (split, merged, closed) {
+            (Ok((stdout, stderr, code)), Ok((merged, again)), Ok((closed, closed_code))) => {
                 assert_eq!(code, again, "{args:?}");
                 let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
                 json!({
@@ -822,13 +843,17 @@ fn merged_stream_child() {
                     "stderr": text(stderr),
                     "merged": text(merged),
                     "code": code,
+                    "closed_stdout": text(closed),
+                    "closed_code": closed_code,
                 })
             }
-            (Err(reason), Err(again)) => {
-                assert_eq!(reason, again, "{args:?}");
+            (Err(reason), Err(again), Err(closed)) => {
+                assert_eq!((reason, reason), (again, closed), "{args:?}");
                 json!({"delegated": reason})
             }
-            (split, merged) => panic!("{args:?}: {split:?} then {merged:?}"),
+            (split, merged, closed) => {
+                panic!("{args:?}: {split:?} then {merged:?} then {closed:?}")
+            }
         });
     }
     fs::write(
@@ -895,4 +920,145 @@ fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
         );
         assert_eq!(at(ours, "merged"), at(both, "merged"), "{case:?}: merged");
     }
+    stderr_closed_as_python(&report, &MERGED_CASES, &native);
+}
+
+/// With stderr a closed pipe Python's banner `print` fails before the verb runs: click
+/// exits 1 and stdout stays empty. Each native answer of `native` (to `cases`), written
+/// as the shim writes it, must do the same.
+fn stderr_closed_as_python(report: &Value, cases: &[Case], native: &[Value]) {
+    let closed = at(report, "closed_stderr").as_array().unwrap();
+    assert_eq!(closed.len(), cases.len());
+    for ((case, python), ours) in cases.iter().zip(closed).zip(native) {
+        assert_eq!(
+            python,
+            &json!({"stdout": "", "code": 1}),
+            "{case:?}: Python with stderr closed"
+        );
+        if ours.get("delegated").is_some() {
+            continue;
+        }
+        assert_eq!(
+            (at(ours, "closed_stdout"), at(ours, "closed_code")),
+            (at(python, "stdout"), at(python, "code")),
+            "{case:?}: stderr closed"
+        );
+    }
+}
+
+/// The planted `bd` of the both-streams world. `show` and `list` print a line with a
+/// warning on stderr (`show`'s without its newline, as bd may leave it); `ready` prints
+/// the truncation notice (on stdout, or on stderr under `--json`, as bd does); `list
+/// --status closed` prints on stderr only, without a newline, and `ready -n 5` on stdout
+/// only.
+const BOTH_STREAMS_BD: &str = r#"#!/bin/sh
+case " $* " in
+*" show "*--json*) printf '[{"id":"wd-1","title":"T","description":"D","acceptance_criteria":"A","status":"open","issue_type":"task"}]\n'; printf 'bd-warn: json\n' >&2 ;;
+*" show "*) printf 'wd-1 T\n'; printf 'bd-warn: show' >&2 ;;
+*" list "*--status*) printf 'bd-warn: none' >&2 ;;
+*" list "*) printf 'list line\n'; printf 'bd-warn: list\n' >&2 ;;
+*" ready "*--json*) printf '[]\n'; printf 'Showing 2 of 5 ready issues\n' >&2 ;;
+*" ready "*) printf 'a\nShowing 2 of 5 ready issues\n' ;;
+esac
+exit 0
+"#;
+
+/// The both-streams world's forwards that write to both streams (the `work ready` hint
+/// counts as stderr): each delegates on a hit. With Python's exit status.
+const BOTH_STREAM_FORWARDS: [(Case, i64); 5] = [
+    (case(&["work", "issue", "wd-1", "--hive", "wd"]), 0),
+    (
+        case(&["work", "issue", "wd-1", "--hive", "wd", "--json"]),
+        0,
+    ),
+    (case(&["work", "list", "--hive", "wd"]), 0),
+    (case(&["work", "ready", "--hive", "wd"]), 0),
+    (
+        case(&[
+            "work", "ready", "--hive", "wd", "--json", "--sort", "priority",
+        ]),
+        3,
+    ),
+];
+
+/// The both-streams world's reads with output on one stream: each answers natively.
+const ONE_STREAM_READS: [Case; 3] = [
+    case(&["work", "list", "--hive", "wd", "--status", "closed"]),
+    case(&["work", "ready", "--hive", "wd", "-n", "5"]),
+    case(&["work", "brief", "wd-1", "--hive", "wd"]),
+];
+
+/// The reason a `bd` forward with output on both streams delegates on a hit.
+const BOTH_STREAMS: &str =
+    "a bd forward with output on both streams on a hit (Python's merged order turns on its stdout buffering)";
+
+#[test]
+fn a_bd_forward_with_output_on_both_streams_delegates_on_a_hit() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("streams", "", BOTH_STREAMS_BD);
+    let cases: Vec<Case> = BOTH_STREAM_FORWARDS
+        .iter()
+        .map(|(c, _)| *c)
+        .chain(ONE_STREAM_READS)
+        .collect();
+    let report = oracle_with(&root, &world, FLEET, &cases, &[], true);
+    python_wrote_an_answerable_entry(&report, &world.env(), &cases);
+    let python = served(&report, &cases);
+    let merged = at(&report, "merged").as_array().unwrap();
+    let native = native_in_a_planted_child(&world, &report, &cases);
+    // The banner alone: what every served case's stderr starts with.
+    let banner = "⚠ HQ authority mode is TRUSTED";
+    for (((case, code), python), (both, ours)) in BOTH_STREAM_FORWARDS
+        .iter()
+        .zip(&python)
+        .zip(merged.iter().zip(&native))
+    {
+        assert_eq!(at(python, "code"), &json!(code), "{case:?}: {python}");
+        let (stdout, stderr) = (
+            at(python, "stdout").as_str().unwrap(),
+            at(python, "stderr").as_str().unwrap(),
+        );
+        let (head, rest) = stderr.split_once('\n').unwrap();
+        assert!(head.starts_with(banner), "{case:?}: {stderr:?}");
+        assert!(!stdout.is_empty() && !rest.is_empty(), "{case:?}: {python}");
+        // What a native answer would have written: the banner, stdout, then the rest of
+        // stderr. Python's merged bytes are not that, so only a delegation is right.
+        assert_ne!(
+            at(both, "merged").as_str().unwrap(),
+            format!("{head}\n{stdout}{rest}"),
+            "{case:?}: Python's merged order"
+        );
+        assert_eq!(ours, &json!({"delegated": BOTH_STREAMS}), "{case:?}");
+    }
+    let skip = BOTH_STREAM_FORWARDS.len();
+    for ((case, python), (both, ours)) in ONE_STREAM_READS
+        .iter()
+        .zip(python.iter().skip(skip))
+        .zip(merged.iter().skip(skip).zip(native.iter().skip(skip)))
+    {
+        assert_eq!(at(python, "code"), &json!(0), "{case:?}: {python}");
+        assert!(
+            ours.get("delegated").is_none(),
+            "{case:?} delegated: {ours}"
+        );
+        assert_eq!(
+            (at(ours, "stdout"), at(ours, "stderr"), at(ours, "code")),
+            (
+                at(python, "stdout"),
+                at(python, "stderr"),
+                at(python, "code")
+            ),
+            "{case:?}: each stream"
+        );
+        assert_eq!(at(ours, "merged"), at(both, "merged"), "{case:?}: merged");
+    }
+    // `list --status closed` printed stderr only, without its newline.
+    let quiet = at(native.get(BOTH_STREAM_FORWARDS.len()).unwrap(), "stderr");
+    assert!(
+        quiet.as_str().unwrap().ends_with("bd-warn: none"),
+        "{quiet}"
+    );
+    stderr_closed_as_python(&report, &cases, &native);
 }
