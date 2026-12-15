@@ -21,7 +21,8 @@ so the pure router lives here; the pure column rule it calls stays in
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+import re
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -43,15 +44,20 @@ __all__ = [
     "KeyAggregate",
     "NoRoute",
     "Observation",
+    "RecipeUnavailable",
     "Route",
     "RouteJob",
     "Skipped",
     "aggregate_key",
     "entry_for",
+    "expand_recipe",
     "is_shardable",
     "jobs_for",
     "reachable_columns",
     "route",
+    "shard_problems",
+    "shardable_keys",
+    "sharded_keys",
     "static_problems",
 ]
 
@@ -63,9 +69,78 @@ RoutingEntry = LocalRoutingBackend | GhActionsRoutingBackend
 PYTEST_LINE_MARKER = "scripts/pytest_with_report.py"
 
 
+#: The recipe the runner shards for a key: ``scripts/validate_runner.py`` runs ``attest-<key>``.
+ATTEST_RECIPE_PREFIX = "attest-"
+#: A bare ``just <recipe>`` line, which the runner expands in place (``validate_runner._JUST_CALL``,
+#: the same pattern: a line it would not expand is a command line here too).
+_JUST_CALL = re.compile(r"^just ([A-Za-z0-9_-]+)$")
+#: Deeper than any real recipe chain; a cycle stops here instead of recursing forever.
+_MAX_EXPANSION_DEPTH = 32
+
+
+class RecipeUnavailable(Exception):
+    """A key's recipe cannot be expanded (the dry run failed, or the chain never ends).
+
+    The key is then not shardable: the router never assumes a shard split it cannot see."""
+
+
 def is_shardable(recipe_lines: Iterable[str]) -> bool:
     """Whether a key's expanded recipe has exactly one ``pytest_with_report.py`` line."""
     return sum(1 for line in recipe_lines if PYTEST_LINE_MARKER in line) == 1
+
+
+def expand_recipe(recipe: str, dry_run: Callable[[str], str], *, _depth: int = 0) -> list[str]:
+    """``recipe``'s command lines as the shard runner sees them (bh-ep351k).
+
+    The rule is ``scripts/validate_runner.expand``'s, so routing and the runner agree on what a
+    key runs: ``dry_run(recipe)`` is the recipe's ``just --dry-run`` listing (dependencies
+    first); blank and ``#`` lines are dropped, and a bare ``just <recipe>`` line is replaced by
+    that recipe's own expansion.  ``dry_run`` raising :class:`RecipeUnavailable` propagates.
+    """
+    if _depth > _MAX_EXPANSION_DEPTH:
+        raise RecipeUnavailable(f"recipe chain deeper than {_MAX_EXPANSION_DEPTH} at {recipe!r}")
+    lines: list[str] = []
+    for raw in dry_run(recipe).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        call = _JUST_CALL.match(line)
+        if call:
+            lines.extend(expand_recipe(call.group(1), dry_run, _depth=_depth + 1))
+        else:
+            lines.append(line)
+    return lines
+
+
+def sharded_keys(table: ValidationRoutingConfig) -> frozenset[str]:
+    """The keys some ENABLED gh-actions entry shards (``shards`` > 1): the only keys whose
+    shardability the router ever consults."""
+    return frozenset(
+        key
+        for entry in table.enabled_backends()
+        if isinstance(entry, GhActionsRoutingBackend)
+        for key, count in entry.shards.items()
+        if count > 1
+    )
+
+
+def shardable_keys(keys: Iterable[str], dry_run: Callable[[str], str]) -> frozenset[str]:
+    """Which of ``keys`` the shard runner can shard: ``attest-<key>`` expands
+    (:func:`expand_recipe`) to exactly one ``pytest_with_report.py`` line (:func:`is_shardable`).
+
+    Sharding appends the shard selection to that one line and changes nothing else, so the
+    shards' union is the unsharded selection; with no line or several there is no sound split.
+    A key whose recipe cannot be expanded is not shardable (fail closed).
+    """
+    found: set[str] = set()
+    for key in keys:
+        try:
+            lines = expand_recipe(f"{ATTEST_RECIPE_PREFIX}{key}", dry_run)
+        except RecipeUnavailable:
+            continue
+        if is_shardable(lines):
+            found.add(key)
+    return frozenset(found)
 
 
 def entry_for(backend: RoutingEntry) -> BackendEntry:
@@ -296,6 +371,25 @@ def _ineligible(
     return None
 
 
+def shard_problems(table: ValidationRoutingConfig, shardable: Collection[str]) -> list[str]:
+    """Each key an enabled gh-actions entry shards (``shards`` > 1) that is not in ``shardable``
+    (:func:`shardable_keys`): the shard half of :func:`static_problems`, which refuses every
+    gate of the hive for it, whatever keys the gate runs (bh-ep351k).  ``bh config validate``
+    and ``bh doctor`` report the same messages before an operator publishes the entry.  A
+    routing section that is off has nothing to check."""
+    if not table.enabled:
+        return []
+    found = set(shardable)
+    return [
+        f"entry {entry.name!r}: key {key!r} has {count} shards but is not shardable "
+        f"(needs exactly one {PYTEST_LINE_MARKER} line)"
+        for entry in table.enabled_backends()
+        if isinstance(entry, GhActionsRoutingBackend)
+        for key, count in sorted(entry.shards.items())
+        if count > 1 and key not in found
+    ]
+
+
 def static_problems(
     table: ValidationRoutingConfig,
     trust: TrustPolicy,
@@ -307,7 +401,9 @@ def static_problems(
     """The routing configuration errors of a gate, or an empty list (routing ADR D4, row 1).
 
     ``phase_keys`` maps each phase the effective gate profiles name to the active keys it
-    selects; ``shardable`` is the keys with exactly one pytest line (:func:`is_shardable`).
+    selects; ``shardable`` is the keys with exactly one pytest line (:func:`shardable_keys`),
+    and must answer for every key an entry shards, not only this gate's keys: a sharded key
+    absent from it is refused.
     For every phase, key and column the phase can reach (:func:`reachable_columns`), some enabled
     entry must admit the key (``accepts.keys``), be able to shard it as configured and have
     ``trust.counts`` true.  Duration, health and capacity are dynamic and do not count.  A routing
@@ -318,15 +414,7 @@ def static_problems(
         return []
     entries = table.enabled_backends()
     shardable_keys = set(shardable)
-    problems: list[str] = []
-    for entry in entries:
-        if isinstance(entry, GhActionsRoutingBackend):
-            problems.extend(
-                f"entry {entry.name!r}: key {key!r} has {count} shards but is not shardable "
-                f"(needs exactly one {PYTEST_LINE_MARKER} line)"
-                for key, count in sorted(entry.shards.items())
-                if count > 1 and key not in shardable_keys
-            )
+    problems = shard_problems(table, shardable_keys)
     wanted: dict[tuple[str, Column], list[str]] = {}
     for phase in sorted(phase_keys):
         columns = reachable_columns(phase, integration_branch)

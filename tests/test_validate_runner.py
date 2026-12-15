@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from scripts import isolation
 from scripts import validate_runner as runner
 from scripts import validate_shard_plugin as plugin
 
+from beadhive.modules.work.application import validation_routing as routing
 from harness import duration_order
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -333,7 +335,10 @@ def _suite(tmp_path: Path) -> Path:
     return suite
 
 
-def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
+def _collect_ids(
+    suite: Path, extra: list[str], env_dir: Path, *, empty_ok: bool = False
+) -> list[str]:
+    """The node ids pytest collects; ``empty_ok`` accepts a shard left with nothing (exit 5)."""
     env = {**os.environ, "PYTHONPATH": str(env_dir)}
     env.pop("PYTEST_ADDOPTS", None)
     done = subprocess.run(  # noqa: S603
@@ -354,6 +359,8 @@ def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
         cwd=suite,
         check=False,
     )
+    if empty_ok and done.returncode == 5:  # pytest's "no tests collected"
+        return []
     assert done.returncode == 0, done.stdout + done.stderr
     return runner.collected_ids(done.stdout)
 
@@ -379,6 +386,115 @@ def test_shards_selected_by_the_plugin_partition_a_real_collection(tmp_path: Pat
     ]
     assert sorted(sum(shards, [])) == sorted(full)  # nothing lost, nothing doubled
     assert all(shards)
+
+
+# ---- the router's shardability is the runner's (bh-ep351k) ------------------------------------
+
+
+def _scratch_justfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A copy of this repo's justfile in a scratch cwd: a dry run only expands recipes, so
+    `just` never starts in the checkout."""
+    text = (ROOT / "justfile").read_text(encoding="utf-8")
+    scratch = tmp_path / "just"
+    scratch.mkdir()
+    (scratch / "justfile").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(scratch)
+    return text
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_routing_expands_every_real_key_exactly_as_the_runner_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The routing check and the shard runner agree on every attest key of the real justfile:
+    the same expanded lines, the same marker, so the same shardable answer."""
+    text = _scratch_justfile(tmp_path, monkeypatch)
+    assert routing.PYTEST_LINE_MARKER == runner.PYTEST_LINE_MARKER
+    assert routing._JUST_CALL.pattern == runner._JUST_CALL.pattern
+    keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
+    shardable = routing.shardable_keys(keys, runner.just_dry_run)
+    for key in keys:
+        lines = runner.expand(f"attest-{key}", runner.just_dry_run)
+        assert routing.expand_recipe(f"attest-{key}", runner.just_dry_run) == lines, key
+        assert (key in shardable) is (len(runner.pytest_lines(lines)) == 1), key
+    assert {"stateful", "integration"} <= shardable
+
+
+def _marked_suite(tmp_path: Path) -> Path:
+    """Tests under every marker the stateful and integration selections name, unmarked ones
+    and a parametrized one."""
+    suite = tmp_path / "marked"
+    suite.mkdir()
+    (suite / "conftest.py").write_text(
+        "def pytest_configure(config):\n"
+        "    for name in ('integration', 'pants_profile'):\n"
+        "        config.addinivalue_line('markers', name + ': planted')\n",
+        encoding="utf-8",
+    )
+    for module in range(4):
+        body = "import pytest\n\n"
+        for n in range(4):
+            body += f"def test_plain_{n}():\n    pass\n\n"
+            body += f"@pytest.mark.integration\ndef test_int_{n}():\n    pass\n\n"
+            body += f"@pytest.mark.pants_profile\ndef test_pants_{n}():\n    pass\n\n"
+        body += "@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_param(x):\n    pass\n"
+        (suite / f"test_m{module}.py").write_text(body, encoding="utf-8")
+    return suite
+
+
+@pytest.mark.reads_repo(paths=["justfile", "scripts/validate_shard_plugin.py"])
+@pytest.mark.parametrize(("key", "count"), [("stateful", 4), ("integration", 8)])
+def test_a_sharded_real_key_runs_exactly_its_unsharded_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, count: int
+) -> None:
+    """Acceptance row 3: the union of a key's shards is its unsharded selection.
+
+    Against the real justfile: sharding changes only the key's ONE pytest line, by appending
+    the shard plugin's arguments, so every other step runs exactly as unsharded.  The plugin,
+    under the key's own marker expression from that line, then splits the collection into
+    ``count`` parts whose multiset union is the unsharded collection (nothing lost, nothing
+    run twice)."""
+    _scratch_justfile(tmp_path, monkeypatch)
+    lines = runner.expand(f"attest-{key}", runner.just_dry_run)
+    (hit,) = runner.pytest_lines(lines)
+    suite = _marked_suite(tmp_path)
+    # Inside the suite: pytest takes an existing path argument into its rootdir choice.
+    durations = suite / "durations.json"
+    durations.write_text("{}", encoding="utf-8")
+    for index in range(1, count + 1):
+        extra = runner.shard_arguments(count, index, durations)
+        sharded = runner.command_lines(lines, extra, key=key)
+        assert sharded[:hit] + sharded[hit + 1 :] == lines[:hit] + lines[hit + 1 :]
+        assert sharded[hit] == f"{lines[hit]} {extra}"
+
+    tokens = shlex.split(lines[hit])
+    after = tokens[tokens.index(next(t for t in tokens if t.endswith(runner.PYTEST_LINE_MARKER))) :]
+    marker = ["-m", after[after.index("-m") + 1]]
+    shard_dir = tmp_path / "pyextra"
+    shard_dir.mkdir()
+    (shard_dir / "validate_shard_plugin.py").write_text(
+        (ROOT / "scripts" / "validate_shard_plugin.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    full = _collect_ids(suite, marker, shard_dir)
+    assert full  # a selection that is not vacuous
+    shards = [
+        _collect_ids(
+            suite,
+            [
+                *marker,
+                *shlex.split(runner.shard_arguments(count, index, durations)),
+            ],
+            shard_dir,
+            empty_ok=True,
+        )
+        for index in range(1, count + 1)
+    ]
+    # The plugin assigns the collection before ``-m`` deselects, so on this small suite a shard
+    # may keep no selected test; on the real suite none does.  Either way: a real split, and
+    # the multiset union is exactly the unsharded selection.
+    assert sum(1 for shard in shards if shard) > 1
+    assert sorted(sum(shards, [])) == sorted(full)
 
 
 # ---- run through a fake `just` ----------------------------------------------------------------

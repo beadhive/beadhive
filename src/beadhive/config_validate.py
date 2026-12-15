@@ -266,6 +266,38 @@ def validation_routing_problems(cfg, host=None) -> list[dict]:
     ]
 
 
+def validation_routing_shard_problems(cfg, host=None) -> list[dict]:
+    """The shard refusals the router would print at every gate of a hive (bh-ep351k): a key an
+    enabled gh-actions entry shards (``shards`` > 1) whose ``attest-<key>`` recipe, expanded as
+    the shard runner expands it, does not have exactly one pytest line.
+
+    Unlike :func:`validation_routing_problems` this reads each hive's checkout: the justfile at
+    the tip of its ``integration_branch``, dry-run by ``just`` from a scratch copy.  A hive
+    whose checkout or justfile is not on this host, or a host without ``just``, is skipped (the
+    gate still refuses at use).  The default config shards nothing and reads no file.  ``host``
+    as for :func:`validation_routing_problems`."""
+    from . import registry
+    from .bootstrap.validation_routing import configured_shard_problems
+
+    raw = dict(cfg) if isinstance(cfg, Mapping) else {}
+    host_work = _work_of(host)
+    problems: list[dict] = []
+    for i, entry in enumerate(raw.get("managed_repos") or []):
+        if not isinstance(entry, Mapping) or str(entry.get("kind", "")) == registry.HQ_KIND:
+            continue
+        try:
+            repo = registry.hive_dir(entry)
+            found = configured_shard_problems(raw, entry, str(repo), host_work=host_work)
+        except Exception:  # noqa: BLE001 - e.g. no identity triplet: schema validation's to report
+            continue
+        label = entry.get("prefix") or entry.get("repo") or str(i)
+        problems.extend(
+            _problem("error", f"`managed_repos[{i}] ({label})`: work.validation_routing {p}")
+            for p in found or ()
+        )
+    return problems
+
+
 def validation_routing_notes(cfg, host=None) -> list[str]:
     """The doctor-note hook: trust entries inert in some scope (an unrouted trust name, or an
     ``accept``-mode remote entry in a ``pr`` or ``loose`` hive, OD1 = A). Never a refusal.
