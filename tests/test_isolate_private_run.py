@@ -9,10 +9,12 @@ masks the container runtimes' sockets and starts a new session.
 
 Two halves, because a fenced suite cannot see the host it is fenced from:
 
-* a LIVE run of a copy of this checkout's front door, port and profiles around a probe, from a
-  process that can still see host sockets (an unfenced run of this file); skipped where bwrap
-  cannot build a fence, or where this process sees no host socket to hide (it is already inside
-  a private ``/run``, which is the other half's case);
+* a LIVE run of a copy of this checkout's front door, port and profiles around a probe. From
+  an unfenced run of this file it hides the host's own sockets; inside the gate's fence, whose
+  ``/run`` is already a private tmpfs, it hides a listening socket the test plants there (the
+  nested fence must hide the outer fence's ``/run`` as it would the host's). Skipped where bwrap
+  cannot build a fence, or where there is neither a host socket nor a private ``/run`` to plant
+  one in;
 * the CURRENT run, inside the gate's own fence: no host socket under ``/run`` is visible to the
   suite itself. Skipped outside the fence.
 
@@ -26,9 +28,11 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -75,6 +79,31 @@ def _host_sockets(limit: int = 200) -> list[str]:
     return found[: limit + 20]
 
 
+#: The prefix of a socket directory a test plants under the gate fence's private ``/run``.
+PLANTED_PREFIX = "bh-planted-"
+
+
+@pytest.fixture
+def run_sockets():
+    """The host sockets a nested fence must hide: the host's own, as this process sees them, or,
+    inside the gate's fence (whose ``/run`` is a private tmpfs with none left), a listening
+    socket planted in that tmpfs. Never planted outside a fence: the host's ``/run`` is not the
+    test's to write."""
+    found = _host_sockets()
+    if found or not (isolation.inside_fence() and os.access(isolation.RUN_DIR, os.W_OK)):
+        yield found
+        return
+    directory = tempfile.mkdtemp(prefix=PLANTED_PREFIX, dir=isolation.RUN_DIR)
+    path = os.path.join(directory, "bus")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(path)
+            server.listen(1)
+            yield [path]
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def _resolver_ancestry() -> set[str]:
     """What a private ``/run`` may still hold: the resolver file ``/etc/resolv.conf`` points
     into, and the directories leading to it, when it lives under ``/run``."""
@@ -117,10 +146,10 @@ def _front_door(tmp_path: Path) -> Path:
 
 
 @needs_bwrap
-def test_a_local_fence_cannot_reach_the_hosts_run_sockets(tmp_path):
-    sockets = _host_sockets()
+def test_a_local_fence_cannot_reach_the_hosts_run_sockets(tmp_path, run_sockets):
+    sockets = run_sockets
     if not sockets:
-        pytest.skip("no host runtime, system-bus or container socket visible to hide here")
+        pytest.skip("no host socket visible to hide here, nor a private /run to plant one in")
     front_door = _front_door(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
@@ -163,5 +192,10 @@ def test_the_fenced_suite_sees_no_host_run():
     """The gate's own fence (the front door, bh-jye5h0): nothing under ``/run`` but the
     resolver's path, so no host socket is reachable from the suite."""
     assert _host_sockets() == []
-    entries = {str(path) for path in Path(isolation.RUN_DIR).rglob("*")}
+    run = Path(isolation.RUN_DIR)
+    entries = {  # a sibling test's planted socket is this fence's own, not the host's
+        str(path)
+        for path in run.rglob("*")
+        if not path.relative_to(run).parts[0].startswith(PLANTED_PREFIX)
+    }
     assert entries <= _resolver_ancestry(), sorted(entries - _resolver_ancestry())
