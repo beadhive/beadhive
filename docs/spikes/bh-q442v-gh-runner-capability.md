@@ -304,7 +304,7 @@ config, not only on the tree. The other 19 leaves pass on the runner
 (`architecture-contracts-residual`).
 *Root cause:* `check_native_impact_map.py:136-137` reads the operator's live config and hive
 registry instead of an input that is part of the tree.
-*Fixed after this record* (bh-dyl0ba, `26a49ca94`, `41a7c4ff7`, `fada74567`; verified in
+*Fixed after this record* (bh-dyl0ba, `26a49ca94`; bh-phbv8n, `41a7c4ff7`, `fada74567`; verified in
 bh-whwszb): the check reads the committed snapshot `docs/design/attest-catalog-snapshot-v1.json`
 and compares it with the tracked catalog only. `scripts/generate_attest_catalog_snapshot.py`
 (`--write`, `--compare-live`) is the one live-config reader, and no attest key runs it.
@@ -406,6 +406,7 @@ that port. Both fail on any host with fewer than 12 or 16 CPUs.
 `os.cpu_count` (`src/beadhive/validation_broker_engine.py:108`, `:146-150`). The first test
 calls it without a `cpu_count`, and `local_engine` calls it without passing its probe's
 (`:341`).
+
 *Fixed after this record (note, 2026-12-15).* From `ddd1c7801` (bh-zrvral, 2026-12-12) on, the tests
 patched the default to 16 CPUs. That hid the row in the tests but did not fix the engine. bh-8sohkz
 (`4305a611a`, landed `890cb48d7`, 2026-12-14) passes `cpu_count` through `select_engine`,
@@ -568,7 +569,7 @@ workaround unnecessary.
 | 3 | `TMPDIR` outside `$HOME` | `test_internal_default_derives_from_bh_home_not_tilde` fails (E5e) | the test asserts `tmp_path` is not under `Path.home()` (`tests/test_workspace_root.py:97`) | worked around (`TMPDIR=/tmp/...`) |
 | 4 | a short `TMPDIR` (unix socket path ≤ 108 bytes) | 93 integration errors, `Git broker failed to start`, socket path 123 bytes (E5e) | the broker socket sits under the pytest tmp tree (`scripts/hermetic.sh:70`; `tests/test_hq_authority_backend.py:137`, `:177-180`) with no length check | worked around (short `TMPDIR`) |
 | 5 | the recording host's git version | 2 oracle-corpus tests refuse on git 2.56.1 (E5d) | each case records `git --version` and refuses a difference (`tests/harness/oracle_corpus.py:103`, `:450-456`) | worked around (git 2.55.0 source build) |
-| 6 | live operator config and a registered hive | `architecture-contracts` rc 1 (E5c) | `scripts/check_native_impact_map.py:136-137` reads `config.load()` and the hive registry; `scripts/check_attest_catalog.py:102-111` fails closed on an empty live catalog | **open** at this record. *2026-12-14:* **already fixed** by bh-dyl0ba (committed snapshot: `26a49ca94`, `41a7c4ff7`, `fada74567`); evidence in bh-whwszb (E5c) |
+| 6 | live operator config and a registered hive | `architecture-contracts` rc 1 (E5c) | `scripts/check_native_impact_map.py:136-137` reads `config.load()` and the hive registry; `scripts/check_attest_catalog.py:102-111` fails closed on an empty live catalog | **open** at this record. *2026-12-14:* **already fixed** by bh-dyl0ba (committed snapshot: `26a49ca94`) and bh-phbv8n (`41a7c4ff7`, `fada74567`); evidence in bh-whwszb (E5c) |
 | 7 | ≥ 12-16 CPUs | 2 root-composition tests get budget 4.0 (E5g) | `resolve_broker` caps at `os.cpu_count` (`src/beadhive/validation_broker_engine.py:108`, `:146-150`); the tests' injected `cpu_count` does not reach it (`:341`) | **open** at this record. *2026-12-15:* **fixed** by bh-8sohkz (`4305a611a`, landed `890cb48d7`); masked in the tests since `ddd1c7801` (bh-zrvral) |
 | 8 | jq not in `/usr/bin` | stateful 1-2 (E5f) | the test hides jq with `PATH=<stub>:/usr/bin:/bin` (`tests/test_osv_license_gate.py:214-226`); the image's jq is `/usr/bin/jq` | **open** at this record. *2026-12-15:* **already fixed** by `ddd1c7801` (bh-zrvral); evidence in bh-x37bgk |
 | 9 | an OpenSSH without DSA | stateful 3 (E5f) | the test requires `ssh -Q key` ⊆ `_KEY_TYPES` (`tests/unit/modules/config/test_document_validation.py:408-414`); `src/beadhive/signer_policy.py:32-43` has no DSA | **open** at this record. *2026-12-15:* **already fixed** by `7a98360c2` (bh-sesnwe), signer policy unchanged; evidence in bh-x37bgk |
