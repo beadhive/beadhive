@@ -15,6 +15,9 @@ planted dummy values only.
   ``test_removing_the_column_from_both_lists_lifts_the_suppression_at_once`` |
 | Accept-mode evidence key | recorded by the shadow evaluation, not ``attest``, not re-routed |
   ``test_an_evidence_key_rides_the_gate_run_and_is_recorded_not_attested`` |
+| Finish-exact M run (a remote placement) | every key's identity held through ``hold_identity``,
+  sorted by ``cmd_hash``, before the first dispatch; released on close |
+  ``test_a_finish_exact_gate_holds_every_identity_in_cmd_hash_order_and_releases_on_close`` |
 | D4 at finish-exact | no local runs/verdicts/carried record for an accepted key |
   ``test_d4_at_finish_exact_an_accepted_key_leaves_no_local_record`` |
 | ``reachable_columns("molecule")`` | includes finish-exact |
@@ -28,6 +31,7 @@ planted dummy values only.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -193,6 +197,40 @@ def test_no_candidate_is_todays_request(tmp_path):
     assert all(e.facts.candidate is None for e in r.ledger.entries())
     assert gate.finish(LocalRuns()) == {"unit": 0}
     assert gate.evidence_recorded == {} and ExactTrust().evaluated == []
+
+
+# ---- identity locks (bh-xmz1bj meets Amendment S1B) -------------------------------------------
+
+
+def test_a_finish_exact_gate_holds_every_identity_in_cmd_hash_order_and_releases_on_close(
+    tmp_path,
+):
+    """A finish-exact M run is a remote placement (routing ADR item 8): before its first remote
+    dispatch it takes, through ``hold_identity``, the identity lock of every key it validates
+    -- the evidence key ``docs`` included, which rides the gate run -- once each, on M's tree,
+    sorted by ``cmd_hash``; :meth:`close` releases them in reverse."""
+    remote, tbl = _phase2(tmp_path)
+    r, _clock, _lines = router(tmp_path, tbl, ExactTrust("gh-m"), remote, boundary=EXACT)
+    events: list = []
+
+    @contextmanager
+    def hold(tree, digest):
+        events.append(("enter", tree, digest, len(remote._runs)))
+        yield
+        events.append(("exit", tree, digest))
+
+    r.io.hold_identity = hold
+    keys = [key("lint"), key("unit"), key("docs")]
+    order = sorted(k.cmd_hash for k in keys)
+    assert [k.cmd_hash for k in keys] != order  # input order differs from the lock order
+    gate = r.start(keys, EXACT_CANDIDATE)
+    assert [x.backend.name for x in gate.remote] == ["gh-m"] and "docs" in gate.evidence_keys
+    # every lock taken on M's tree, sorted, before any remote run existed
+    assert events == [("enter", TREE, digest, 0) for digest in order]
+    gate.close()
+    assert events[len(order) :] == [("exit", TREE, digest) for digest in reversed(order)]
+    gate.close()  # closing twice releases nothing twice
+    assert len(events) == 2 * len(order)
 
 
 # ---- shadow suppression -----------------------------------------------------------------------
