@@ -6414,7 +6414,7 @@
       "description": "One `work.validation_trust.<entry-name>` entry (trust ADR section 8; routing ADR D3).\n\nKeyed by a routing entry's NAME; global layer only (a per-hive or host-layer value is\nrefused, never dropped). Every field left out takes its off value, and ``mode: off`` is\ntoday's behaviour byte for byte. Only remote types take a trust entry: ``local`` is refused\n(a local entry counts at every column with no trust entry). v1 implements ``gh-actions``;\n``gitea-act`` is deferred with its backend.",
       "properties": {
         "accept_at": {
-          "description": "Columns an attestation may satisfy: a subset of [submit, merge]; any other column is refused.",
+          "description": "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact]; finish-exact requires submit; any other column is refused.",
           "items": {
             "type": "string"
           },
@@ -6472,6 +6472,14 @@
         "pins": {
           "$ref": "#/$defs/GhActionsTrustPins",
           "description": "The verifier's identity pins for this entry (trust ADR section 5)."
+        },
+        "shadow_at": {
+          "description": "Columns at which verdicts are verified and recorded but never count, under mode shadow or accept: a subset of [submit, merge, finish-exact], disjoint from accept_at (trust ADR Amendment S1B, 1b.6). Empty (the default) changes nothing.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Shadow At",
+          "type": "array"
         },
         "type": {
           "const": "gh-actions",
