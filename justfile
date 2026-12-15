@@ -610,6 +610,7 @@ hooks:
 # PUSH main to the remote, through the gate. NO TAG — this stays fully reversible.
 push remote="origin" branch="main":
     @just _refuse-if-bump-pending
+    @just _flush-bead-state
     ./scripts/push-main.sh {{ remote }} {{ branch }}
 
 # Fast-forward main to an attested-green staging tip (work.integration_branch, bh-8a4yr5). Refuses
@@ -627,6 +628,19 @@ promote-staging hive="":
 # and on absence say loudly that the check did not happen. What it must NEVER do is swallow a
 # refusal — there is no `||` on the call itself, so a red or still-running bump gate fails the
 # recipe exactly as it should.
+# `just push` and `just release` flush this hive's bead state FIRST (bh-kptl2v, DECISION
+# bh-8v5mxc: nothing leaves the host ahead of the bead state it depends on). With
+# `hive.sync.single_pusher` on, `bh hive flush --wait` asks the host daemon's pusher for a push and
+# blocks until it lands; a failed or timed-out flush stops the push here, before git connects.
+# With the key off the hive's verbs already pushed inline: the verb says so and exits 0. A `bh`
+# that predates the verb warns and does not block (same fail-open probe as the others here).
+_flush-bead-state:
+    @if ${BH_EXEC:-bh} hive flush --help 2>/dev/null | grep -q -- --wait; then \
+        ${BH_EXEC:-bh} hive flush --wait; \
+    else \
+        just _require "hive flush" bh-kptl2v warn "BEAD STATE IS NOT FLUSHED FIRST"; \
+    fi
+
 _await-bump-gate:
     @if ${BH_EXEC:-bh} release --help 2>/dev/null | grep -q await; then \
         ${BH_EXEC:-bh} release await --if-pending; \
@@ -1335,6 +1349,7 @@ release-preview *flags:
 # RELEASE — the ONE-WAY DOOR: main AND its tag pushed atomically, and CI publishes from the tag.
 release tag="" remote="origin":
     @just _await-bump-gate
+    @just _flush-bead-state
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"

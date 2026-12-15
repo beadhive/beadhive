@@ -106,7 +106,7 @@ fn setup_gate(env: &Env, host: &HostConfig) -> Result<(), Refusal> {
 /// `identity.workspace_root()` when `$GIT_WORKSPACE` names it: the value, stripped,
 /// resolved. Without the variable the payload reads configuration and the legacy layout:
 /// delegate.
-fn workspace_root(env: &Env) -> Result<String, Refusal> {
+pub(super) fn workspace_root(env: &Env) -> Result<String, Refusal> {
     let raw = env
         .text("GIT_WORKSPACE")
         .map_err(|()| "a GIT_WORKSPACE that is not UTF-8")?

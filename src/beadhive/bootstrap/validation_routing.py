@@ -1,0 +1,390 @@
+"""The routing executor's edge: build a gate's router from config, and the orphan/ingest pass.
+
+``modules.work.application.validation_router.ValidationRouter`` is the executor; it reads
+nothing itself.  This module is where it meets the world (routing ADR D1-D9, bh-71xzhx):
+
+* **Off is off.**  :func:`gate_router` answers ``None`` -- having built nothing, opened no
+  ledger and sent nothing -- unless the hive's EFFECTIVE ``work.validation_routing`` (its own
+  section merged over the global one, then this host's one-way ``enabled: false``) is enabled.
+* **Refused at use, never guessed.**  An enabled section that does not validate, whose
+  ``problems()`` are not empty, or whose static route check fails (routing ADR D4) is a
+  :class:`RoutingRefused`: the gate exits 2 before any key runs, printing every reason.
+* **The trust seam** is the hive's ``ConfiguredTrustPolicy``
+  (:func:`~.attested_validation.trust_policy_for_hive`), one per gate, recording into the
+  hive's attested store: an accepted remote key persists there and nowhere else.
+* **The route ledger** is ``<git-private>/validation/routes``.  Every gate starts with an
+  orphan pass (:func:`reclaim_routes`): a released or orphaned request whose run is terminal is
+  fetched and its verdicts stored as ADVISORY records (``ingest_advisory`` with the entry's
+  name); for a ``shadow`` request whose entry's trust mode is ``shadow`` or ``accept`` the seam
+  also evaluates every check and writes a trust report (never an attested record: a shadow
+  never counts).  That is the evidence the shadow agreement report (bh-dc5ova) reads.
+* **Backends** are built per remote entry by :data:`backend_for` (tests swap it for
+  ``FakeRemoteBackend``); health is each backend's local ``probe()``.
+
+Legacy modules are never imported here: ``selective_validation`` passes what it owns (the
+hive's trust settings, the advisory store, the catalog, the duration history).
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..modules.config.application import validation_routing as routing_config
+from ..modules.config.application.resolution import deep_merge
+from ..modules.config.contracts import GhActionsRoutingBackend, ValidationRoutingConfig
+from ..modules.work.application.advisory_lane import prune_if_due
+from ..modules.work.application.attested_store import AttestedStore
+from ..modules.work.application.remote_backend_routed import EntryPushConfig, routed_gh_backend
+from ..modules.work.application.route_ledger import (
+    LedgerEntry,
+    Reclaimed,
+    RouteLedger,
+    producer_problem,
+)
+from ..modules.work.application.trust_policy import ConfiguredTrustPolicy
+from ..modules.work.application.validation_router import (
+    Candidate,
+    GateKey,
+    Pacing,
+    RouterIO,
+    ValidationRouter,
+)
+from ..modules.work.application.validation_routing import Durations
+from ..modules.work.contracts.remote_backend import RemoteBackend, RemoteVerdict
+from ..modules.work.contracts.trust_seam import COLUMNS, RemoteResult
+from ..modules.work.domain.landing_boundary import landing_boundary
+from ..modules.work.domain.remote_attestation import command_hash
+from .attested_validation import HiveTrustSettings, trust_policy_for_hive
+
+__all__ = [
+    "ROUTES_DIR",
+    "Candidate",
+    "GateKey",
+    "RoutingRefused",
+    "backend_for",
+    "gate_router",
+    "nested_request",
+    "reclaim_routes",
+    "routing_table",
+    "unnamed_bead_health",
+]
+
+#: The route ledger's directory under the hive's ``<git-private>/validation``.
+ROUTES_DIR = "routes"
+_DOWNLOADS_DIR = "route-downloads"
+#: Per-entry prune stamps live under ``<validation>/route-prune/<entry name>/``.
+_PRUNE_DIR = "route-prune"
+_DAY = 86400.0
+
+#: The executor's clock and sleeper when the caller passes none (looked up at call time, so a
+#: test can replace them; the gate's poll loop never sleeps on the wall clock in a test).
+monotonic_clock: Callable[[], float] = time.monotonic
+pause: Callable[[float], None] = time.sleep
+
+#: ``backend_for(entry, repo=, workdir=, integration_branch=)``: the one construction seam of a
+#: remote entry's backend (tests replace it with a ``FakeRemoteBackend`` factory).
+backend_for: Callable[..., RemoteBackend] = routed_gh_backend
+
+#: ``store_advisory(verdict, junit_paths, backend_name)``: ``validation_records.ingest_advisory``
+#: bound to the hive (``selective_validation`` passes it; this module imports no legacy code).
+AdvisoryStore = Callable[[dict, list, str], object]
+
+
+def nested_request(environ: Mapping[str, str] | None = None) -> bool:
+    """Is this gate a nested request served from its parent's broker grant (routing ADR D2)?
+
+    Such a request is never routed.  The broker's lease variable is looked up here, at the
+    composition edge, so ``selective_validation`` names no broker package (bh-6l46wa.6)."""
+    from beadhive_validation_broker import LEASE_ENV
+
+    return bool((os.environ if environ is None else environ).get(LEASE_ENV))
+
+
+@dataclass(frozen=True)
+class RoutingRefused:
+    """The gate's routing configuration is refused at use (exit 2, before any key runs)."""
+
+    problems: tuple[str, ...]
+
+
+def routing_table(
+    cfg: Mapping | None, entry: Mapping | None, *, host_work: Mapping | None = None
+) -> ValidationRoutingConfig:
+    """The hive's effective ``work.validation_routing``; raises ``ValueError`` (pydantic's
+    ``ValidationError``) when it does not validate."""
+    return routing_config.effective_routing(_work(cfg), _work(entry) or None, host_work=host_work)
+
+
+def _work(document) -> Mapping:
+    work = document.get("work") if isinstance(document, Mapping) else None
+    return work if isinstance(work, Mapping) else {}
+
+
+def _remote_entries(table: ValidationRoutingConfig) -> list[GhActionsRoutingBackend]:
+    return [b for b in table.enabled_backends() if isinstance(b, GhActionsRoutingBackend)]
+
+
+def _backends(
+    table: ValidationRoutingConfig, settings: HiveTrustSettings, root: Path
+) -> tuple[dict[str, RemoteBackend], dict[str, str | None]]:
+    backends: dict[str, RemoteBackend] = {}
+    health: dict[str, str | None] = {}
+    for backend in _remote_entries(table):
+        try:
+            port = backend_for(
+                backend,
+                repo=settings.repo,
+                workdir=root / _DOWNLOADS_DIR,
+                integration_branch=settings.integration_branch,
+            )
+        except (ValueError, OSError) as exc:
+            health[backend.name] = f"backend unavailable: {type(exc).__name__}"
+            continue
+        backends[backend.name] = port
+        probe = getattr(port, "probe", None)
+        try:
+            health[backend.name] = probe() if callable(probe) else None
+        except Exception as exc:  # noqa: BLE001 -- a probe that raises is unhealthy
+            health[backend.name] = f"health probe failed: {type(exc).__name__}"
+    return backends, health
+
+
+def _signs(policy: ConfiguredTrustPolicy) -> Callable[[str], bool]:
+    """Whether a request on entry ``name`` asks the workflow to sign: its trust mode is
+    ``shadow`` or ``accept`` (trust ADR section 8, "sign only what may be consumed")."""
+
+    def signs(name: str) -> bool:
+        rule = policy.trust.get(name)
+        return not policy.problems and rule is not None and rule.mode in ("shadow", "accept")
+
+    return signs
+
+
+def _max_age(table: ValidationRoutingConfig) -> float:
+    days = [b.prune_after_days for b in _remote_entries(table)]
+    return (max(days) if days else 7) * _DAY
+
+
+def _ingest(
+    policy: ConfiguredTrustPolicy,
+    store: AttestedStore,
+    store_advisory: AdvisoryStore,
+    catalog: Mapping[str, str],
+    backends: Mapping[str, RemoteBackend],
+    echo: Callable[[str], None],
+) -> Callable[[LedgerEntry, list[RemoteVerdict]], None]:
+    """The reclaim pass's ``ingest``: advisory records, then a shadow's trust reports."""
+
+    def ingest(entry: LedgerEntry, verdicts: list[RemoteVerdict]) -> None:
+        stored = 0
+        for verdict in verdicts:
+            try:
+                store_advisory(dict(verdict.verdict), list(verdict.junit_paths), entry.name)
+                stored += 1
+            except Exception as exc:  # noqa: BLE001 -- one bad verdict never hides the rest
+                echo(f"  · {entry.name}: advisory verdict not stored: {type(exc).__name__}")
+        reports = _shadow_reports(policy, store, catalog, backends, entry, verdicts, echo)
+        echo(
+            f"  · {entry.purpose} results of {', '.join(entry.keys)} from {entry.name} "
+            f"(run {entry.ref.run_id}) ingested: {stored} advisory record(s), "
+            f"{reports} trust report(s)"
+        )
+
+    return ingest
+
+
+def _shadow_reports(
+    policy: ConfiguredTrustPolicy,
+    store: AttestedStore,
+    catalog: Mapping[str, str],
+    backends: Mapping[str, RemoteBackend],
+    entry: LedgerEntry,
+    verdicts: list[RemoteVerdict],
+    echo: Callable[[str], None],
+) -> int:
+    """For a ``shadow`` request: the seam's every-check report per key, written to the trust
+    reports (``evaluate``, never ``attest``: a shadow is never an attested record)."""
+    routed = policy.routed.get(entry.name)
+    if entry.purpose != "shadow" or routed is None or entry.boundary not in COLUMNS:
+        return 0
+    port = backends.get(entry.name)
+    fetch = getattr(port, "signed_material", None)
+    written = 0
+    for key in entry.keys:
+        command = catalog.get(key)
+        if command is None:
+            continue  # the key left the local catalog: there is no local cmd_hash to bind
+        attestation, bundle = None, None
+        if callable(fetch):
+            try:
+                attestation, bundle = fetch(entry.ref, key)
+            except Exception:  # noqa: BLE001 -- an unreadable artifact is an unsigned result
+                attestation, bundle = None, None
+        problem = producer_problem(entry, attestation)
+        if problem is not None:
+            echo(f"  · shadow {key} on {entry.name}: identity refused: {problem}")
+            continue
+        result = RemoteResult(
+            ref=entry.ref,
+            verdicts=tuple(verdicts),
+            attestation=attestation,
+            bundle=bundle if attestation is not None else None,
+            corr=entry.corr,
+        )
+        try:
+            report = policy.evaluate(
+                routed, key, entry.boundary, entry.ref.tree, command_hash(command), result
+            )
+            if report is not None:
+                store.write_report(report)
+                written += 1
+        except (OSError, ValueError, TypeError) as exc:
+            echo(f"  · shadow {key} on {entry.name}: trust report not written: {exc}"[:300])
+    return written
+
+
+def _ledger_parts(
+    cfg,
+    entry,
+    settings: HiveTrustSettings,
+    table: ValidationRoutingConfig,
+    *,
+    now: Callable[[], float] | None = None,
+):
+    root = settings.validation_root
+    assert root is not None
+    ledger = RouteLedger(root / ROUTES_DIR, **({"now": now} if now is not None else {}))
+    policy = trust_policy_for_hive(cfg, entry, settings)
+    backends, health = _backends(table, settings, root)
+    return ledger, policy, backends, health
+
+
+def reclaim_routes(
+    cfg,
+    entry,
+    settings: HiveTrustSettings,
+    *,
+    store_advisory: AdvisoryStore,
+    catalog: Mapping[str, str],
+    echo: Callable[[str], None],
+    host_work: Mapping | None = None,
+) -> list[Reclaimed]:
+    """One orphan/ingest pass over the hive's route ledger (no gate needed); ``[]`` when
+    routing is off, invalid, or the hive has no validation root.  Never raises."""
+    try:
+        table = routing_table(cfg, entry, host_work=host_work)
+        if not table.enabled or settings.validation_root is None:
+            return []
+        ledger, policy, backends, _health = _ledger_parts(cfg, entry, settings, table)
+        return _reclaim(ledger, policy, settings, table, backends, store_advisory, catalog, echo)
+    except Exception as exc:  # noqa: BLE001 -- the pass is advisory housekeeping
+        echo(f"  · route ledger pass skipped: {type(exc).__name__}: {exc}"[:300])
+        return []
+
+
+def _reclaim(ledger, policy, settings, table, backends, store_advisory, catalog, echo):
+    assert settings.validation_root is not None
+    store = AttestedStore(settings.validation_root)
+    ingest = _ingest(policy, store, store_advisory, catalog, backends, echo)
+    return ledger.reclaim(backends, ingest, max_age_s=_max_age(table))
+
+
+def gate_router(
+    cfg,
+    entry,
+    *,
+    phase: str,
+    target_ref: str | None,
+    settings: Callable[[], HiveTrustSettings],
+    keys: Sequence[GateKey],
+    catalog: Mapping[str, str],
+    store_advisory: AdvisoryStore,
+    durations: Durations,
+    echo: Callable[[str], None],
+    warn: Callable[[str], None],
+    host_work: Mapping | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    pacing: Pacing | None = None,
+    ledger_now: Callable[[], float] | None = None,
+) -> ValidationRouter | RoutingRefused | None:
+    """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
+    beyond the routing section).  ``keys`` are the keys the gate may run (for the static
+    check); ``catalog`` maps every active key to its command."""
+    try:
+        table = routing_table(cfg, entry, host_work=host_work)
+    except ValueError:
+        return RoutingRefused(
+            ("work.validation_routing does not validate (see bh config validate)",)
+        )
+    if not table.enabled:
+        return None
+    remote = deep_merge(
+        dict(_work(cfg).get(routing_config.REMOTE_KEY) or {}),
+        dict(_work(entry).get(routing_config.REMOTE_KEY) or {}),
+    )
+    problems = table.problems(
+        validation_remote_enabled=remote.get("enabled") is True,
+        catalog=list(catalog),
+        integration_branch=routing_config.integration_branch_of(_work(cfg), _work(entry)),
+    )
+    if problems:
+        return RoutingRefused(tuple(problems))
+    hive = settings()
+    if hive.validation_root is None:
+        warn("  ! validation routing: this hive has no git-private directory; running unrouted")
+        return None
+    ledger, policy, backends, health = _ledger_parts(cfg, entry, hive, table, now=ledger_now)
+    io = RouterIO(
+        backends=backends,
+        clock=clock or monotonic_clock,
+        sleep=sleep or pause,
+        echo=echo,
+        warn=warn,
+        health=health,
+        signs=_signs(policy),
+        pacing=pacing or Pacing(),
+    )
+    boundary = landing_boundary(phase, target_ref, hive.integration_branch)
+    router = ValidationRouter(table, policy, ledger, io, boundary=boundary, durations=durations)
+    refused = router.static_problems(phase, keys, integration_branch=hive.integration_branch)
+    if refused:
+        return RoutingRefused(tuple(refused))
+    _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
+    _prune_entries(table, backends, hive.validation_root, echo, warn)
+    return router
+
+
+def _prune_entries(table, backends, root: Path, echo, warn) -> None:
+    """Prune each remote entry's expired validate refs, at most once per its
+    ``prune_interval_hours`` (the advisory lane's stamp mechanism, one stamp per entry).  Never
+    raises: a failure is a warning, and the gate carries on."""
+    for entry in _remote_entries(table):
+        port = backends.get(entry.name)
+        if port is None:
+            continue
+        try:
+            result = prune_if_due(
+                EntryPushConfig(entry),  # type: ignore[arg-type]
+                runs_dir=root / _PRUNE_DIR / entry.name,
+                backend=lambda port=port: port,
+            )
+        except Exception as exc:  # noqa: BLE001 -- pruning is housekeeping
+            warn(f"  ! validation routing: could not prune {entry.name}: {type(exc).__name__}")
+            continue
+        for line in result.lines:
+            echo(line)
+        for line in result.warnings:
+            warn(line)
+
+
+def unnamed_bead_health(router: ValidationRouter, reason: str) -> None:
+    """Mark every remote entry unhealthy for this gate (no bead can name its request)."""
+    router.io.health = {
+        **router.io.health,
+        **{b.name: reason for b in router.table.enabled_backends() if b.is_remote},
+    }

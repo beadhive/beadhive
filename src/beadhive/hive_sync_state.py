@@ -307,6 +307,15 @@ def flushed(hive: str, requested_at: float, *, path: Path | None = None) -> Sync
     return None
 
 
+def attempted(hive: str, requested_at: float, *, path: Path | None = None) -> SyncOutcome | None:
+    """The first push attempt of `hive` that started at or after `requested_at`, whatever its
+    status (it carries every commit made before the request). ``None`` while there is none."""
+    push = recorded(hive, path=path).push
+    if push is not None and push.attempted_at >= requested_at:
+        return push
+    return None
+
+
 def await_flush(
     hive: str,
     requested_at: float,
@@ -316,14 +325,27 @@ def await_flush(
     clock: Callable[[], float] = time.monotonic,
     poll_s: float = 1.0,
     path: Path | None = None,
+    fail_fast: bool = False,
 ) -> SyncOutcome | None:
     """Wait up to `timeout_s` for :func:`flushed`; ``None`` on timeout. `wait(seconds)` is the
-    pause between reads (``time.sleep`` in the CLI, a fake clock's advance in tests)."""
+    pause between reads (``time.sleep`` in the CLI, a fake clock's advance in tests).
+
+    ``fail_fast`` (the explicit flushes, bh-kptl2v) also returns the first FAILED push that
+    started after the request, rather than waiting out the loop's backoff and retries, and a
+    SKIPPED one (the loop answers a flush of a hive it does not push here, e.g. not the writer,
+    by recording the skip anew): the caller surfaces either at once. Only an attempt that started
+    at or after the request answers it (:func:`attempted`): a failure or a skip recorded before
+    it is stale and never answers a newer request. Without ``fail_fast`` only a successful push
+    answers."""
     deadline = clock() + timeout_s
     while True:
         outcome = flushed(hive, requested_at, path=path)
         if outcome is not None:
             return outcome
+        if fail_fast:
+            tried = attempted(hive, requested_at, path=path)
+            if tried is not None and tried.status in (Status.FAILED, Status.SKIPPED):
+                return tried
         remaining = deadline - clock()
         if remaining <= 0:
             return None

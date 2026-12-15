@@ -77,6 +77,30 @@ remove a scratch root, so it now supervises the command the way ``bwrap`` is sup
 process group, INT/TERM/HUP tear the group down, the exit status passes through) and declares
 G9 and G15 as well. It still sets no fence marker: the command is not fenced.
 
+**The fence proof (bh-5s1ozj, trust ADR sections 6 and 7).** When ``BH_FENCE_PROOF`` names a
+file, the adapter writes the run's proof there before the command starts: ``{state, mechanism,
+checks: {flag, home_hidden, git_readonly, network_closed}, reasons, adapters, runs}``. The
+``bwrap`` adapter runs the four checks INSIDE a fence built from the very arguments the command
+runs under (:meth:`BwrapRunner.prove`): the fence marker is set, a marker planted in the real
+``HOME`` is invisible, no file can be created in the repository's git dir, and the network
+namespace holds only loopback. The state is ``fenced`` only when all four hold and the host names
+a mechanism (:func:`fence_mechanism_of`: ``sysctl`` or ``apparmor`` on a GitHub runner); anything
+else is ``unfenced`` with its reasons. It is asserted, never inferred from the setup's
+``FENCE_STATE`` line or from bwrap having started. The ``none`` adapter runs no check and writes
+``unfenced``. The legs of one key run merge into one proof under a lock
+(:func:`record_fence_proof`): one unfenced leg makes the key unfenced. The variable is removed
+from the command's environment, so a nested front door never writes the proof. A proof that
+cannot be written is a warning, not a failure: a missing proof already reads as unfenced. A proof
+path inside one of the fence's writable binds is refused before the command starts
+(:class:`IsolationUsageError`): the command could rewrite it after the checks.
+
+**The remote validator's fence (bh-08gx1e).** ``scripts/validate_runner.py fence`` loads THIS
+module from the validator's own checkout and builds its fence around the checkout under test, so
+the proof is the validator's, never the candidate's. It sets five :class:`IsolationSpec` fields
+the front door never sets: no cache-locality helper, the container-runtime sockets masked, a
+private ``/run`` (no host unix socket under it, the user's session bus included, is reachable), a
+new session, and (for the setup's download-only containment) the host network kept.
+
 **Guarantees.** Adapters declare the guarantee ids (``G1``..``G21``) they provide. The capability
 names, the wording and the one test per guarantee are the contract kit's
 (``tests/harness/isolation_probe.py``); the kit skips a guarantee by its capability name when an
@@ -97,7 +121,9 @@ It is kept: ``LC_*`` is on the allow-list, and a UTF-8 ``LC_CTYPE`` is what the 
 
 from __future__ import annotations
 
+import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -111,7 +137,10 @@ from typing import Protocol
 __all__ = [
     "ADAPTER_NAMES",
     "BWRAP_GUARANTEES",
+    "FENCE_CHECKS",
     "FENCE_MARKER",
+    "FENCE_PROOF_ENV",
+    "FENCE_PROOF_SCHEMA",
     "FRONT_DOOR_EXIT",
     "GUARANTEE_IDS",
     "MISSING_BWRAP_WARNING",
@@ -138,13 +167,18 @@ __all__ = [
     "apply_env_policy",
     "bwrap_usable",
     "create_scratch",
+    "fence_mechanism_of",
+    "fence_proof",
     "fence_variables",
     "inside_fence",
     "load_profiles",
     "main",
+    "merge_fence_proofs",
     "opt_out_warning",
     "parse_args",
+    "parse_probe_output",
     "profile_named",
+    "record_fence_proof",
     "select_runner",
 ]
 
@@ -431,6 +465,234 @@ def fence_variables(env: Mapping[str, str], scratch: str) -> dict[str, str]:
     return variables
 
 
+# ---- the fence proof (bh-5s1ozj) --------------------------------------------------------------
+
+# The run's fence proof goes to the file this variable names, when it is set (opt-in: unset, no
+# check runs and nothing is written). The front door reads it before the allow-list and removes it
+# from the command's environment, so a nested front door never sees it.
+FENCE_PROOF_ENV = "BH_FENCE_PROOF"
+FENCE_PROOF_SCHEMA = "beadhive.fence-proof/v1"
+# The four checks of the trust ADR, section 6 (bh-q442v's fence.py), in its order.
+FENCE_CHECKS = ("flag", "home_hidden", "git_readonly", "network_closed")
+# A hang guard on the in-fence probe, not a tuning knob: a healthy probe returns at once.
+FENCE_PROBE_TIMEOUT_SECONDS = 60
+# Ubuntu's switch for unprivileged user namespaces (bh-q442v). Absent on kernels without it.
+APPARMOR_USERNS_SYSCTL = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+_PROBE_FILE_PREFIX = ".bh-fence-proof-"
+_CHECK_RESULTS = {"pass": True, "fail": False}
+
+# Runs INSIDE the fence: ``sh -c <this> fence-proof <token> <home marker> <git dir>...``. POSIX sh
+# and shell builtins only, so it needs nothing from the checkout or the host toolchain. One
+# ``<check>=pass|fail|skip`` line per check; ``skip`` (and anything unparsable) means not asserted.
+#
+# * flag: the fence marker is set.
+# * home_hidden: a marker the port planted in the real HOME, just before, is not visible.
+# * git_readonly: no file can be created in any of the repository's git dirs, each visible as a
+#   directory (a hidden one is not asserted).
+# * network_closed: the network namespace holds no interface but loopback, so there is no route
+#   out and every outbound connection is refused (ENETUNREACH) without a packet or a timeout.
+_FENCE_PROBE_SCRIPT = (
+    """
+token=$1; home_marker=$2; shift 2
+if [ "${@MARKER@:-}" = "@VALUE@" ]; then echo flag=pass; else echo flag=fail; fi
+if [ -z "$home_marker" ]; then echo home_hidden=skip
+elif [ -e "$home_marker" ]; then echo home_hidden=fail
+else echo home_hidden=pass; fi
+if [ "$#" -eq 0 ]; then git=skip; else git=pass; fi
+for dir in "$@"; do
+    if [ ! -d "$dir" ]; then [ "$git" = fail ] || git=skip; continue; fi
+    if ( : >"$dir/@PREFIX@$token" ) 2>/dev/null; then rm -f "$dir/@PREFIX@$token"; git=fail; fi
+done
+echo "git_readonly=$git"
+if [ -r /proc/net/dev ]; then
+    net=pass; n=0
+    while IFS= read -r line; do
+        n=$((n + 1)); [ "$n" -le 2 ] && continue
+        name=${line%%:*}; name=${name##* }
+        [ "$name" = lo ] || net=fail
+    done </proc/net/dev
+    echo "network_closed=$net"
+else
+    echo network_closed=skip
+fi
+""".replace("@MARKER@", FENCE_MARKER[0])
+    .replace("@VALUE@", FENCE_MARKER[1])
+    .replace("@PREFIX@", _PROBE_FILE_PREFIX)
+)
+
+
+def fence_mechanism_of(setuid_root: bool, restrict_userns: str | None) -> str | None:
+    """The name of what lets bwrap create its namespaces on this host, or None when unknown.
+
+    *setuid_root* is whether the bwrap binary is setuid root; *restrict_userns* is the content of
+    :data:`APPARMOR_USERNS_SYSCTL` (None when the file does not exist, ``""`` when it could not be
+    read). ``setuid`` wins; otherwise ``userns`` (no AppArmor restriction on this kernel),
+    ``sysctl`` (the restriction is switched off, as the GitHub runner setup does) or ``apparmor``
+    (the restriction holds, so a profile grants bwrap ``userns``). The name is only half the
+    proof: the fence counts only when the four checks hold inside it as well.
+    """
+    if setuid_root:
+        return "setuid"
+    return {None: "userns", "0": "sysctl", "1": "apparmor"}.get(restrict_userns)
+
+
+def parse_probe_output(stdout: str) -> dict[str, bool | None]:
+    """``{check: True | False | None}`` from the probe's lines; a check not reported is None."""
+    checks: dict[str, bool | None] = dict.fromkeys(FENCE_CHECKS)
+    for line in stdout.splitlines():
+        name, _, result = line.strip().partition("=")
+        if name in checks:
+            checks[name] = _CHECK_RESULTS.get(result)
+    return checks
+
+
+def _unique(items: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
+def _is_name(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 128
+        and value[0].isalnum()
+        and value.isascii()
+        and all(ch.isalnum() or ch in "._-" for ch in value)
+    )
+
+
+def _proof(
+    adapters: Sequence[str],
+    mechanism: str | None,
+    checks: Mapping[str, object],
+    reasons: Iterable[str],
+    runs: int,
+) -> dict:
+    """The proof document. ``fenced`` only when a mechanism is named, all four checks hold and
+    nothing else gave a reason; otherwise ``unfenced``, with every reason."""
+    checks = {
+        name: value if isinstance(value, bool) else None
+        for name, value in ((name, checks.get(name)) for name in FENCE_CHECKS)
+    }
+    mechanism = mechanism if _is_name(mechanism) else None
+    derived = list(reasons)
+    if mechanism is None:
+        derived.append("no fence mechanism")
+    for name, value in checks.items():
+        if value is False:
+            derived.append(f"check {name} failed")
+        elif value is None:
+            derived.append(f"check {name} was not asserted")
+    derived = _unique(derived)
+    return {
+        "schema": FENCE_PROOF_SCHEMA,
+        "state": "unfenced" if derived else "fenced",
+        "mechanism": mechanism,
+        "checks": checks,
+        "reasons": derived,
+        "adapters": _unique(adapters),
+        "runs": runs,
+    }
+
+
+def fence_proof(
+    adapter: str,
+    mechanism: str | None,
+    checks: Mapping[str, object],
+    reasons: Iterable[str] = (),
+) -> dict:
+    """One run's proof: *adapter*'s *mechanism* and the *checks* asserted inside its fence."""
+    return _proof([adapter], mechanism, checks, reasons, 1)
+
+
+def _combine(earlier: object, later: object) -> bool | None:
+    if earlier is False or later is False:
+        return False
+    return True if earlier is True and later is True else None
+
+
+def merge_fence_proofs(earlier: Mapping, later: Mapping) -> dict:
+    """The proof of a key run whose fenced legs gave *earlier* and then *later*: fenced only when
+    every leg was, under one mechanism. A failed check in any leg fails it for the run."""
+    first, second = earlier.get("mechanism"), later.get("mechanism")
+    reasons = [*earlier.get("reasons", []), *later.get("reasons", [])]
+    mechanism = first
+    if first != second:
+        mechanism = None
+        reasons.append(f"the legs disagree on the mechanism: {first or 'none'}, {second or 'none'}")
+    checks = {
+        name: _combine(earlier.get("checks", {}).get(name), later.get("checks", {}).get(name))
+        for name in FENCE_CHECKS
+    }
+    adapters = [*earlier.get("adapters", []), *later.get("adapters", [])]
+    runs = earlier.get("runs", 1) + later.get("runs", 1)
+    return _proof(adapters, mechanism, checks, reasons, runs)
+
+
+def _recorded(text: str, path: str) -> dict:
+    """An earlier leg's proof read back, or an unfenced stand-in when it does not parse."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        document = None
+    valid = (
+        isinstance(document, dict)
+        and document.get("schema") == FENCE_PROOF_SCHEMA
+        and isinstance(document.get("checks"), dict)
+        and isinstance(document.get("reasons"), list)
+        and all(isinstance(reason, str) for reason in document["reasons"])
+        and isinstance(document.get("adapters"), list)
+        and all(isinstance(adapter, str) for adapter in document["adapters"])
+        and isinstance(document.get("runs"), int)
+        and not isinstance(document.get("runs"), bool)
+        and document["runs"] >= 1
+    )
+    if not valid:
+        return _proof([], None, {}, [f"an earlier fence proof in {path} is unreadable"], 1)
+    return _proof(
+        document["adapters"],
+        document.get("mechanism"),
+        document["checks"],
+        document["reasons"],
+        document["runs"],
+    )
+
+
+def record_fence_proof(path: str, proof: Mapping) -> dict:
+    """Write *proof* to *path*, merged with the proof an earlier leg of the same key run left
+    there, under an exclusive lock so concurrent legs cannot lose each other's results. Returns
+    what was written. Raises OSError when *path* cannot be written."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    # errors="replace": an earlier file that is not UTF-8 reads as unreadable JSON, never a crash.
+    with os.fdopen(fd, "r+", encoding="utf-8", errors="replace") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        earlier = handle.read()
+        merged = merge_fence_proofs(_recorded(earlier, path), proof) if earlier.strip() else proof
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps(merged, indent=2, sort_keys=True) + "\n")
+        handle.flush()
+    return dict(merged)
+
+
+def _report_fence_proof(path: str, proof: Mapping) -> None:
+    """Record *proof* in *path*; a proof that cannot be written is a warning, never a failed run:
+    a missing proof already reads as unfenced."""
+    try:
+        written = record_fence_proof(path, proof)
+    except OSError as exc:
+        print(
+            f"isolate: cannot record the fence proof in {path}: {exc.strerror or exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if written["state"] != "fenced":
+        reasons = "; ".join(written["reasons"])
+        print(f"⚠ isolate: fence proof: unfenced ({reasons})", file=sys.stderr, flush=True)
+
+
 # ---- the port ---------------------------------------------------------------------------------
 
 
@@ -444,6 +706,26 @@ class IsolationSpec:
     toolchain) from these three, creates the scratch root (:func:`create_scratch`) under
     ``tmpdir``, the caller's ``TMPDIR`` taken before the allow-list (empty means ``/tmp``), and
     sets the fence variables (:func:`fence_variables`) before the command starts.
+
+    ``proof`` is the absolute path the run's fence proof goes to (:data:`FENCE_PROOF_ENV`), or
+    empty for no proof. The adapter records it before the command starts
+    (:func:`record_fence_proof`).
+
+    The last three fields exist for the remote validator's own fence (bh-08gx1e,
+    ``scripts/validate_runner.py fence``); the front door never sets them. ``cache_locality``
+    False skips the cache-locality helper, which runs Python from the checkout under test
+    OUTSIDE the fence (the validator never runs candidate code unfenced). ``share_network`` True
+    keeps the host network: a containment for a step that must download (the setup's
+    ``uv sync``), never a fence a proof can call fenced (its ``network_closed`` check fails).
+    ``masked`` names host paths hidden behind ``/dev/null`` when they exist: the container
+    runtime sockets, which would otherwise hand a fenced process the host. ``private_run`` True
+    lays a tmpfs over ``/run`` (and so ``/var/run``): a read-only bind still lets a process
+    ``connect()`` to every host unix socket under it -- the user's session bus and systemd
+    manager (``systemd-run --user`` runs a command OUTSIDE the fence as the host user), the
+    system bus, the gpg agent -- so the validator's fence hides them all, and re-binds only the
+    resolver file ``/etc/resolv.conf`` points into, read-only, so a download containment keeps
+    DNS. ``new_session`` True detaches the command from the caller's terminal (``setsid``), so
+    it cannot push input into it (``TIOCSTI``).
     """
 
     command: tuple[str, ...]
@@ -451,6 +733,12 @@ class IsolationSpec:
     profile: IsolationProfile
     env: Mapping[str, str]
     tmpdir: str = ""
+    proof: str = ""
+    cache_locality: bool = True
+    share_network: bool = False
+    masked: tuple[str, ...] = ()
+    private_run: bool = False
+    new_session: bool = False
 
 
 class IsolationRunner(Protocol):
@@ -497,6 +785,11 @@ class NoneRunner:
         fence.install()
         try:
             print(self.warning, file=sys.stderr, flush=True)
+            if spec.proof:
+                # Nothing is fenced, so nothing is asserted: no check runs (none would touch the
+                # real HOME or .git for a foregone answer), and the proof is unfenced.
+                reason = f"the {self.name} adapter runs the command without a fence"
+                _report_fence_proof(spec.proof, fence_proof(self.name, None, {}, [reason]))
             env = {**spec.env, **fence_variables(spec.env, scratch)}
             program = spec.command[0]
             path = program if "/" in program else shutil.which(program, path=env.get("PATH"))
@@ -535,6 +828,10 @@ class BwrapHost(Protocol):
     def cache_locality(
         self, python: str, application: str, checkout: str, target: str, env: Mapping[str, str]
     ) -> list[str]: ...
+
+    def fence_mechanism(self, bwrap: str) -> str | None: ...
+
+    def run_fence_probe(self, argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]: ...
 
 
 class LiveBwrapHost:
@@ -595,6 +892,38 @@ class LiveBwrapHost:
             lines.pop()
         return lines
 
+    def fence_mechanism(self, bwrap: str) -> str | None:
+        try:
+            info = os.stat(bwrap)
+        except OSError:
+            return None
+        setuid_root = bool(info.st_mode & 0o4000) and info.st_uid == 0
+        try:
+            with open(APPARMOR_USERNS_SYSCTL, encoding="ascii") as handle:
+                restrict: str | None = handle.read().strip()
+        except FileNotFoundError:
+            restrict = None
+        except (OSError, ValueError):
+            restrict = ""
+        return fence_mechanism_of(setuid_root, restrict)
+
+    def run_fence_probe(self, argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
+        """Run the probe; (exit status, stdout). A probe that cannot start or hangs is
+        ``(-1, "")``: nothing asserted."""
+        try:
+            result = subprocess.run(
+                list(argv),
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=FENCE_PROBE_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return -1, ""
+        return result.returncode, result.stdout.decode(errors="replace")
+
 
 @dataclass(frozen=True)
 class BwrapPlan:
@@ -612,6 +941,32 @@ def _dirs(path: str) -> list[str]:
         if component:
             dest = f"{dest}/{component}"
             args += ["--dir", dest]
+    return args
+
+
+def _writable_binds(args: Sequence[str]) -> list[str]:
+    """The destination of every writable ``--bind`` in a bwrap argv (``--ro-bind`` excluded)."""
+    return [args[i + 2] for i, arg in enumerate(args[:-2]) if arg == "--bind"]
+
+
+def _within(path: str, root: str) -> bool:
+    """Whether absolute *path* is *root* or under it (both already resolved)."""
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+#: The host's runtime directory, hidden by a validator fence's ``private_run`` tmpfs.
+RUN_DIR = "/run"
+#: The resolver configuration, the one file a ``private_run`` fence re-binds from under ``/run``.
+RESOLV_CONF = "/etc/resolv.conf"
+
+
+def _private_run(host: BwrapHost) -> list[str]:
+    """A tmpfs ``/run`` (no host socket under it stays reachable), then the file
+    ``/etc/resolv.conf`` resolves to, read-only, when it lives there (systemd-resolved's stub)."""
+    args = ["--tmpfs", RUN_DIR]
+    resolver = host.realpath(RESOLV_CONF)
+    if _within(resolver, RUN_DIR) and host.exists(resolver):
+        args += ["--ro-bind", resolver, resolver]
     return args
 
 
@@ -657,11 +1012,15 @@ class BwrapRunner:
             "--dev", "/dev",
             "--proc", "/proc",
             "--tmpfs", "/tmp",
+            # The validator's fence (bh-08gx1e): every host socket under /run hidden, ahead of
+            # the binds below so none of them is hidden with it.
+            *(_private_run(host) if spec.private_run else []),
             "--tmpfs", home,
             "--bind", scratch, scratch,
             "--bind", repo, repo,
             "--unshare-all",  # network = "loopback": every namespace, loopback up, no egress
             "--die-with-parent",
+            *(["--new-session"] if spec.new_session else []),
             # The fence variables (fence_variables): HOME, then TMPDIR and XDG_RUNTIME_DIR on the
             # writable private scratch.
             "--setenv", "HOME", fenced["HOME"],
@@ -680,7 +1039,7 @@ class BwrapRunner:
             args += _dirs(real) + ["--bind", real, real]
 
         # Cache locality: resolved before the overlays hide the host cache, rebound after them.
-        selected = _cache_application(spec.command)
+        selected = _cache_application(spec.command) if spec.cache_locality else None
         lines: list[str] = []
         if selected is not None:
             application, target_dir = selected
@@ -723,13 +1082,9 @@ class BwrapRunner:
 
         # A linked worktree's `.git` is a gitdir pointer into the main clone's common dir, which
         # the tmpfs $HOME may hide: bind it read-only too (bh-gsg8x).
-        if host.isfile(f"{repo}/.git"):
-            common = host.git_common_dir(repo, env)
-            if common and not common.startswith("/"):
-                common = f"{repo}/{common}"
-            if common and host.isdir(common):
-                common = host.realpath(common)
-                args += ["--ro-bind", common, common]
+        common = self._linked_common_dir(spec)
+        if common:
+            args += ["--ro-bind", common, common]
 
         # The toolchain, re-bound read-only after the tmpfs $HOME hid it (never all of ~/.local:
         # ~/.local/share/beadhive holds real bh and bd state).
@@ -751,7 +1106,79 @@ class BwrapRunner:
         if (selected is None or selected[0] == "uv") and len(lines) < 2 and host.exists(uv_cache):
             args += ["--bind", uv_cache, uv_cache]
 
+        # The remote validator's own fence (bh-08gx1e): the host paths it hides, last, so no
+        # earlier bind re-exposes them, and the host network for a download-only containment.
+        for path in _unique(host.realpath(path) for path in spec.masked if host.exists(path)):
+            if not (spec.private_run and _within(path, RUN_DIR)):  # already hidden by the tmpfs
+                args += ["--ro-bind", "/dev/null", path]
+        if spec.share_network:
+            args += ["--share-net"]
+
         return BwrapPlan(tuple(args), tuple(warnings))
+
+    def _linked_common_dir(self, spec: IsolationSpec) -> str:
+        """A linked worktree's git common dir (real path), or "" for a main clone or none."""
+        host, repo = self.host, spec.checkout
+        if not host.isfile(f"{repo}/.git"):
+            return ""
+        common = host.git_common_dir(repo, spec.env)
+        if common and not common.startswith("/"):
+            common = f"{repo}/{common}"
+        return host.realpath(common) if common and host.isdir(common) else ""
+
+    def _git_dirs(self, spec: IsolationSpec) -> list[str]:
+        """The repository's git dirs the ``git_readonly`` check writes to: ``.git`` itself, or a
+        linked worktree's common dir (its own gitdir lives under it)."""
+        dotgit = f"{spec.checkout}/.git"
+        if self.host.isdir(dotgit):
+            return [dotgit]
+        common = self._linked_common_dir(spec)
+        return [common] if common else []
+
+    def prove(self, spec: IsolationSpec, plan: BwrapPlan) -> dict:
+        """Run the four checks inside a fence built from *plan*, the same arguments the command
+        runs under, and return the proof. Asserted from inside, never inferred from bwrap having
+        started: a check the probe does not report passing keeps the proof unfenced."""
+        token = secrets.token_hex(8)
+        reasons: list[str] = []
+        home_marker = os.path.join(spec.env["HOME"], f"{_PROBE_FILE_PREFIX}{token}")
+        try:
+            # Planted in the real HOME; the fence must hide it.
+            with open(home_marker, "x", encoding="utf-8") as handle:
+                handle.write("planted outside the fence\n")
+        except OSError as exc:
+            reasons.append(f"cannot plant the home marker: {exc.strerror or exc}")
+            home_marker = ""
+        try:
+            argv = [self.bwrap, *plan.args, "/bin/sh", "-c", _FENCE_PROBE_SCRIPT, "fence-proof"]
+            argv += [token, home_marker, *self._git_dirs(spec)]
+            status, stdout = self.host.run_fence_probe(argv, spec.env)
+        finally:
+            if home_marker:
+                try:
+                    os.unlink(home_marker)
+                except OSError:
+                    pass
+        checks = parse_probe_output(stdout)
+        if status != 0:
+            # A probe that did not finish cleanly asserted nothing, whatever it printed, so even a
+            # reader that looks only at the checks sees an unfenced run.
+            reasons.append(f"the fence probe exited {status}")
+            checks = {}
+        mechanism = self.host.fence_mechanism(self.bwrap)
+        return fence_proof(self.name, mechanism, checks, reasons)
+
+    def writable_proof_bind(self, spec: IsolationSpec, plan: BwrapPlan) -> str:
+        """The writable bind of *plan* that holds ``spec.proof``, or "" when none does.
+
+        A proof the fenced command could rewrite after the checks proves nothing (bh-08gx1e), so
+        :meth:`run` refuses to start one.
+        """
+        proof = self.host.realpath(spec.proof) if spec.proof else ""
+        for dest in _writable_binds(plan.args) if proof else ():
+            if _within(proof, self.host.realpath(dest)):
+                return dest
+        return ""
 
     def run(self, spec: IsolationSpec) -> int:
         scratch = create_scratch(spec.tmpdir)
@@ -759,8 +1186,16 @@ class BwrapRunner:
         fence.install()
         try:
             plan = self.plan(spec, scratch)
+            exposed = self.writable_proof_bind(spec, plan)
+            if exposed:
+                raise IsolationUsageError(
+                    f"the fence proof {spec.proof} would be writable inside the fence ({exposed}):"
+                    " name a path outside the checkout, the scratch root and every cache"
+                )
             for warning in plan.warnings:
                 print(warning, file=sys.stderr, flush=True)
+            if spec.proof:
+                _report_fence_proof(spec.proof, self.prove(spec, plan))
             return fence.spawn_and_wait(
                 self.bwrap, [self.bwrap, *plan.args, *spec.command], spec.env
             )
@@ -951,9 +1386,13 @@ def main(argv: Iterable[str], *, checkout: str, env: Mapping[str, str] | None = 
         profile_name, command = parse_args(argv)
         profile = profile_named(os.path.join(checkout, PROFILES_FILE), profile_name)
         tmpdir = env.get("TMPDIR", "")
+        proof = env.get(FENCE_PROOF_ENV, "")
         env = apply_env_policy(profile, env)
+        env.pop(FENCE_PROOF_ENV, None)  # the proof is this run's; a nested front door writes none
         runner = select_runner(env, checkout)
-        spec = IsolationSpec(command, checkout, profile, env, tmpdir)
+        spec = IsolationSpec(
+            command, checkout, profile, env, tmpdir, os.path.abspath(proof) if proof else ""
+        )
         return runner.run(spec)
     except IsolationError as exc:
         print(f"isolate: {type(exc).__name__}: {exc}", file=sys.stderr)

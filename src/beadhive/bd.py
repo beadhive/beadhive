@@ -454,6 +454,12 @@ def states_for(ids, dim, cwd) -> dict[str, str]:
     if not query_ids:
         return values
 
+    reads = bound_reads(cwd)
+    served = getattr(reads, "states_for", None)
+    if served is not None:  # an open 1.4 session: ``batchGet``, else NotServed and ``bd`` answers
+        with contextlib.suppress(NotServed):
+            return served(requested, dim)
+
     rows = json(
         [
             "list",
@@ -1241,7 +1247,24 @@ def _run_one(args, cwd, cfg=None):
             "timeout_info": info,
             "env": engine.transfer_env(args, cwd, info=info),
         }
-    return run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra).returncode
+    with contextlib.ExitStack() as held:
+        if guard.is_store_publish(args):
+            # A passthrough that can push the store (`bh bd dolt push`, `bh bd sync`,
+            # `bh bd federation sync`, `bh bd sql` running DOLT_PUSH) takes the same per-store
+            # push lock Engine.push_state holds (bh-x1g80e.3), so an operator push never
+            # overlaps a managed one of the same store on this host. `state_push` is resolved
+            # at the call: it imports this module.
+            state_push = importlib.import_module("beadhive.state_push")
+            try:
+                held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                typer.echo(
+                    f"✗ cannot take this store's push lock, so the push did not run: {exc}",
+                    err=True,
+                )
+                return 1
+        res = run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra)
+    return res.returncode
 
 
 def passthrough(mode, target, args):

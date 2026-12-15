@@ -349,7 +349,7 @@ BREAK_GLASS = [
 ]
 
 
-@pytest.mark.parametrize("args", [["dolt", "push"], ["dolt", "sync"]])
+@pytest.mark.parametrize("args", [["dolt", "push"], ["sync"], ["federation", "sync"]])
 def test_publish_is_lifted_on_a_cut_over_hive_for_the_writer(
     tmp_path, hive, this_host, data, monkeypatch, args
 ):
@@ -390,7 +390,8 @@ def test_legacy_hive_keeps_0_22_publish_refusal_and_ignores_break_glass_policy(
     monkeypatch.setattr(guard, "primary_state", lambda **_k: (PREFIX, THIS, _lease(THIS, epoch=7)))
     data.local = None  # not cut over
     assert "refused" in guard.bd_write_refusal(["dolt", "push"], tmp_path)
-    assert "refused" in guard.bd_write_refusal(["dolt", "sync"], tmp_path)
+    assert "refused" in guard.bd_write_refusal(["sync"], tmp_path)
+    assert "refused" in guard.bd_write_refusal(["dolt", "--remote", "origin", "push"], tmp_path)
     # break-glass is a cut-over-only policy: a legacy primary's `vc merge` is judged as before
     assert guard.bd_write_refusal(["vc", "merge", "main"], tmp_path) == ""
 
@@ -472,6 +473,10 @@ def test_a_refused_forward_fails_closed_with_its_reason(
     ("args", "form"),
     [
         (["dolt", "push"], "dolt push"),
+        (["dolt", "--remote", "origin", "push"], "dolt push"),
+        (["federation", "sync"], "federation sync"),
+        (["sync"], "bd sync` is refused"),
+        (["sql", "CALL DOLT_PUSH('origin')"], "sql DOLT_PUSH"),
         (["dolt", "push", "--force"], "dolt push --force"),
         (["vc", "merge", "main"], "vc merge"),
     ],

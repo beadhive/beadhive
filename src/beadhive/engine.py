@@ -10,8 +10,10 @@ selects a thin implementation, not a plugin framework.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -570,6 +572,25 @@ def forwarded(cwd) -> bool:
     return _forward_noop(cwd, ["dolt", "push"]) is not None
 
 
+BD_AUTO_PUSH_ENV = "BD_DOLT_AUTO_PUSH"
+_log = logging.getLogger(__name__)
+
+
+def no_auto_push_env(env=None) -> dict:
+    """``env`` (default: the process environment) with bd's ``dolt.auto-push`` forced off.
+
+    bd's own auto-push is an unfenced pusher: it bypasses bh's push lock and coalescing, and
+    every push pays a full remote fsck (bh-hfjbtx.3 Recommendation 5). bh publishes only through
+    its managed push, so every bd process bh spawns carries ``BD_DOLT_AUTO_PUSH=false``, and a
+    user-set value is overridden (with a debug line) rather than honored."""
+    merged = dict(os.environ if env is None else env)
+    prior = merged.get(BD_AUTO_PUSH_ENV)
+    if prior is not None and prior != "false":
+        _log.debug("overriding %s=%r with 'false' for bh's bd call", BD_AUTO_PUSH_ENV, prior)
+    merged[BD_AUTO_PUSH_ENV] = "false"
+    return merged
+
+
 class Engine(Protocol):
     """The operations `bh` needs from a beads-compatible backend."""
 
@@ -873,8 +894,7 @@ class BdEngine:
             kw["text_input"] = text_input
         if pin_process_cwd:
             kw["cwd"] = cwd if cwd is None else str(cwd)
-        if env is not None:
-            kw["env"] = env
+        kw["env"] = no_auto_push_env(env)
         try:
             result = bd_mod._run(cmd, **kw)
         except subprocess.TimeoutExpired:
@@ -995,6 +1015,40 @@ class BdEngine:
         skipped = _forward_noop(cwd, ["dolt", "push"])
         if skipped is not None:
             return skipped
+        # One push per store at a time on this host, whatever the caller (bh-8jvrue); the
+        # fence_data engines' pushes and `bh bd dolt push` take the same lock (bh-x1g80e.3, see
+        # state_push), re-entering it here for the open-policy publish. The lock is
+        # keyed by the store (shared-server data dir + database), not the clone, and held around
+        # the whole push, open-policy publish included. Unconditional: two concurrent pushes of
+        # one store race on the remote's manifest and each pays a whole-store fsck. Every push
+        # it covers is logged to the one push log. `state_push` is resolved at the call, as the
+        # fence modules below are: it imports this module.
+        state_push = importlib.import_module("beadhive.state_push")
+        with contextlib.ExitStack() as held:
+            try:
+                waited = held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                return subprocess.CompletedProcess(
+                    args=["bd", "dolt", "push"],
+                    returncode=1,
+                    stdout="",
+                    stderr=f"cannot take this store's push lock, so the push did not run: {exc}",
+                )
+            started = time.monotonic()
+            result = self._push_state_locked(
+                cwd,
+                actor,
+                message,
+                remote=remote,
+                force=force,
+                extra_env=extra_env,
+                commit=commit,
+            )
+        state_push.record(cwd, message, result, elapsed=time.monotonic() - started, waited=waited)
+        return result
+
+    def _push_state_locked(self, cwd, actor, message, *, remote, force, extra_env, commit):
+        """:meth:`push_state` once this store's push lock is held."""
         diverted = self._open_policy_push(cwd, actor, message, commit=commit)
         if diverted is not None:
             return diverted
@@ -1816,7 +1870,19 @@ class BdEngine:
         if strategy:
             cmd += ["--strategy", strategy]
         cmd += ["--json"]
-        res = self.invoke(cmd, cwd=cwd, capture=True, timeout=timeout)
+        # `bd federation sync` pushes this store to each peer remote, so it holds the per-store
+        # push lock Engine.push_state and the passthrough `bh bd federation sync` hold
+        # (bh-x1g80e.3). Resolved at the call: `state_push` imports this module.
+        state_push = importlib.import_module("beadhive.state_push")
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                return SyncOutcome(
+                    ok=False,
+                    error=f"cannot take this store's push lock, so the sync did not run: {exc}",
+                )
+            res = self.invoke(cmd, cwd=cwd, capture=True, timeout=timeout)
         if res.returncode == 124:
             return SyncOutcome(ok=False, error="timeout")
         try:

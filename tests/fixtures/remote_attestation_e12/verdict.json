@@ -1,0 +1,52 @@
+{
+  "backend": "gh-actions",
+  "candidate": {
+    "commit": "ff2ef8f268f1a16d273efe9e2cb4ab4c5a9c23a5",
+    "tree": "b431eaaa898b728e7cf1972b49902d03d82e1330"
+  },
+  "cmd_hash": "a00230144882db2d",
+  "command": "just attest-hq-storage",
+  "created_at": "2026-12-13T01:30:56Z",
+  "fence": {
+    "state": "fenced"
+  },
+  "junit": {
+    "errors": 0,
+    "failures": 0,
+    "sha256": "cef992585aa2303a42cedf37ac21b3d165fc6e2f53229c583dbc32411a29c13c",
+    "skipped": 5,
+    "tests": 273
+  },
+  "key": "hq-storage",
+  "problems": [],
+  "rc": 0,
+  "repo": "beadhive/beadhive",
+  "result": "pass",
+  "runner": {
+    "arch": "X64",
+    "environment": "github-hosted",
+    "image_os": "ubuntu24",
+    "image_version": "20261129.29.1",
+    "os": "Linux"
+  },
+  "schema": "beadhive.spike.validation-verdict/v0",
+  "shards": [
+    {
+      "fence_mechanism": "sysctl",
+      "fence_state": "fenced",
+      "image_os": "ubuntu24",
+      "image_version": "20261129.29.1",
+      "name": "shard-hq-storage-1",
+      "rc": 0,
+      "testsuites": 1
+    }
+  ],
+  "workflow": {
+    "event": "push",
+    "ref": "beadhive/beadhive/.github/workflows/qpxui-verdict-sign.yaml@refs/heads/spike/gha-probe",
+    "run_attempt": "1",
+    "run_id": "49051258569",
+    "sha": "ff2ef8f268f1a16d273efe9e2cb4ab4c5a9c23a5",
+    "source_ref": "refs/heads/spike/gha-probe"
+  }
+}

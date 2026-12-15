@@ -41,6 +41,7 @@ from typer.testing import CliRunner
 
 from beadhive import config, host, prepush, release, validation_ledger, validation_records
 from beadhive.cli import app
+from harness.git_quiet import quiet_git_env
 from harness.tree_templates import worker_templates
 from harness.validation_state import age as age_verdict
 from harness.validation_state import latest as latest_verdict
@@ -96,6 +97,10 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
     two things this bead is actually for. The clone and remote are restored per test from a
     once-per-worker template."""
     templates = worker_templates(tmp_path_factory, "release-flow-hive")
+    # Every git here (the template build, the code under test) must never spawn background
+    # maintenance: it would hold maintenance.lock under the tree being snapshotted (bh-rlgnua.5).
+    for key, value in quiet_git_env().items():
+        monkeypatch.setenv(key, value)
     if "base" not in templates:
         _capture_base_hive(templates)
     templates.restore("base", into=tmp_path)

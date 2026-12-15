@@ -1551,6 +1551,10 @@ def release_cmd(hive: str = _HIVE_ARG_OPT, all_hives: bool = _ALL_HELD):
     prefix = str(entry["prefix"])
     hq_dir = _require_hq_dir()
     host_id = _require_host_id()
+    flush_failure = flush_before_handover(cfg, prefix)
+    if flush_failure:
+        typer.echo(f"✗ {prefix}: {flush_failure}", err=True)
+        raise typer.Exit(1)
 
     try:
         outcome = host_lease.release("origin", prefix, host_id=host_id, cwd=hq_dir)
@@ -1685,6 +1689,29 @@ def provision_cmd(
         typer.echo("\n✓ host fully provisioned.")
 
 
+def flush_before_handover(cfg, prefix: str) -> str:
+    """Before this host yields `prefix`'s lease (``lease release``, ``--all``, host retire), the
+    hive.sync single pusher flushes its bead state and this waits for the push (bh-kptl2v): once
+    the lease is gone this host stops being the hive's pusher, and the next holder must adopt the
+    state as it is here. Returns ``""`` to go ahead (flushed, or the key is off: nothing to
+    flush), else why the release is refused (the lease is kept, so the state can still be
+    published; fix the remote and run it again)."""
+    from . import state_pusher
+
+    try:
+        flushed = state_pusher.flush_hive(cfg, prefix, wait=True)
+    except Exception as exc:  # noqa: BLE001 - an unresolvable hive has no pusher to flush
+        return "" if not state_pusher.hive_sync_settings.configured(cfg) else str(exc)
+    if flushed.state == state_pusher.PUBLISHED:
+        typer.echo(flushed.line())
+    if flushed.ok:
+        return ""
+    return (
+        f"bead state not flushed before handover, lease kept: {flushed.detail} "
+        "(fix the push, then release again)"
+    )
+
+
 def _release_every_held(cfg: dict, hq_dir: Path, host_id: str) -> None:
     """Release every registered hive's lease THIS host currently holds — held or expiring,
     never a `free` one (nothing to release there). Mechanizes the lease-bookkeeping half of
@@ -1702,6 +1729,10 @@ def _release_every_held(cfg: dict, hq_dir: Path, host_id: str) -> None:
 
     released: list[str] = []
     for prefix, _lease in held:
+        flush_failure = flush_before_handover(cfg, prefix)
+        if flush_failure:
+            failed.append((prefix, flush_failure))
+            continue
         try:
             outcome = host_lease.release("origin", prefix, host_id=host_id, cwd=hq_dir)
         except host_lease.HostLeaseRejected as exc:

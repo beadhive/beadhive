@@ -24,6 +24,12 @@ verdicts are checked with bh-euyxw3's own ``validation_records.build_advisory_re
 reconciliation is checked through what ``fetch`` returns: a successful run's sharded keys
 reconcile (no verdict carries ``problems``), and any verdict that does is never green: it is
 recorded ``error``, or ``fail`` when the shard genuinely failed.
+
+``cancel`` (routing ADR D8) is checked by three scenarios: an open run cancelled reaches
+``completed`` with conclusion ``cancelled``; a second ``cancel`` changes nothing; and cancelling
+a completed run changes nothing.  A backend that cannot cancel raises
+``RemoteCancelUnsupported``, which those scenarios turn into a skip -- the caller then abandons
+the run instead.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from beadhive.modules.work.contracts.remote_backend import (
     CONCLUSIONS,
     RUN_STATES,
     RemoteBackend,
+    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RemoteVerdict,
     RunRef,
@@ -126,7 +133,8 @@ def submit_names_the_request(harness: BackendHarness) -> None:
     ref = harness.backend.submit(request)
     assert isinstance(ref, RunRef)
     assert ref.backend == harness.backend.name
-    assert ref.ref == validate_ref_name(request.bead, request.commit, prefix=harness.ref_prefix)
+    prefix = harness.ref_prefix
+    assert ref.ref == validate_ref_name(request.bead, request.commit, prefix=prefix, base=prefix)
     assert ref.tree == request.tree and ref.bead == request.bead
     # head_sha is the wrapper W (the request file on top of C); commit is the candidate C.
     assert ref.commit == request.commit
@@ -235,6 +243,56 @@ def sharded_keys_reconcile_or_record_errors(harness: BackendHarness) -> None:
         assert not problems, f"a successful run's sharded keys do not reconcile: {problems}"
 
 
+def _cancel(harness: BackendHarness, ref: RunRef) -> None:
+    try:
+        harness.backend.cancel(ref)
+    except RemoteCancelUnsupported as exc:
+        raise ScenarioSkipped(f"the backend cannot cancel: {exc}") from None
+
+
+def _open_run(harness: BackendHarness) -> RunStatus:
+    """Submit, then advance until the run is found; skip if it completes first."""
+    ref = harness.backend.submit(harness.request)
+    status = harness.backend.poll(ref)
+    for _ in range(harness.max_steps):
+        if status.completed or status.run.run_id is not None:
+            break
+        harness.advance(ref)
+        status = harness.backend.poll(ref)
+    if status.completed:
+        raise ScenarioSkipped("the harness's run completes before it can be cancelled")
+    return status
+
+
+def cancel_ends_an_open_run_as_cancelled(harness: BackendHarness) -> None:
+    status = _open_run(harness)
+    _cancel(harness, status.run)
+    final = _drive(harness, status.run)[-1]
+    assert final.conclusion == "cancelled", f"a cancelled run concluded {final.conclusion}"
+    assert final.run.same_request(status.run)
+    verdicts = harness.backend.fetch(final.run)
+    names = {verdict.shard.sibling("verdict") for verdict in verdicts}
+    assert names <= set(harness.request.shards()), "a cancelled run fetched unrequested shards"
+
+
+def cancel_is_idempotent(harness: BackendHarness) -> None:
+    status = _open_run(harness)
+    _cancel(harness, status.run)
+    after_first = harness.backend.poll(status.run)
+    harness.backend.cancel(status.run)  # must not raise
+    assert harness.backend.poll(status.run) == after_first, "a second cancel changed the run"
+
+
+def cancel_of_a_completed_run_changes_nothing(harness: BackendHarness) -> None:
+    ref = harness.backend.submit(harness.request)
+    final = _drive(harness, ref)[-1]
+    before = [verdict.verdict for verdict in harness.backend.fetch(final.run)]
+    _cancel(harness, final.run)
+    assert harness.backend.poll(final.run) == final, "cancel changed a completed run"
+    after = [verdict.verdict for verdict in harness.backend.fetch(final.run)]
+    assert after == before, "cancel changed a completed run's verdicts"
+
+
 SCENARIOS: tuple[Scenario, ...] = tuple(
     Scenario(fn.__name__, fn)
     for fn in (
@@ -246,6 +304,9 @@ SCENARIOS: tuple[Scenario, ...] = tuple(
         fetched_verdicts_become_advisory_records,
         a_successful_run_records_only_passes,
         sharded_keys_reconcile_or_record_errors,
+        cancel_ends_an_open_run_as_cancelled,
+        cancel_is_idempotent,
+        cancel_of_a_completed_run_changes_nothing,
     )
 )
 

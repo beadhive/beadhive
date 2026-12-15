@@ -1,0 +1,731 @@
+"""The routing executor: one gate's keys across the routing table (routing ADR D4, D6, D7).
+
+``selective_validation._run`` calls this only behind ``work.validation_routing.enabled``; off,
+nothing here is built and the gate is today's byte for byte (routing ADR D1).  The pure router
+(:mod:`.validation_routing`) decides one key at a time; this module owns everything around it,
+with every effect injected (:class:`RouterIO`): the route ledger, the remote backends, the trust
+seam, the clock, the sleeper and the console.
+
+Per gate (:meth:`ValidationRouter.start`, then :class:`RoutedGate`):
+
+1. **Static check** (:meth:`ValidationRouter.static_problems`): every key the gate runs must have
+   an entry that may take it as a gate job at every column its phase can reach; otherwise the
+   gate refuses before any key runs (exit 2).
+2. **Route** every pending key at the gate's column (``landing_boundary``'s answer, computed
+   once by the caller), charging each decision -- a shadow's too -- before the next.  A key with
+   no route is ``75``, loudly, with every entry's reason.
+3. **Dispatch remote gate keys first**, one request per remote entry.  A push or dispatch that
+   fails is a **pre-execution 75**: the entry joins the key's ``excluded`` set and the key is
+   routed again (to any type) within ``retry_unknown``; once that budget is spent it is routed
+   with every remote excluded.  A ``main-with-input`` dispatch that GitHub ACCEPTED but whose
+   run cannot be found or verified (``RemoteRunUnobserved``) may have run: it is a
+   post-execution 75 instead (every remote excluded, the request kept in the ledger).
+4. **Shadows**: one advisory request per shadow entry, never waited on, never retried, pushed
+   through the backend's ``submit_shadow`` (its own ref namespace, ``<ref_prefix>shadow/``) and,
+   on a ``main-with-input`` entry, dispatched with ``purpose=shadow`` (its own concurrency
+   group), so a shadow and a gate run of one bead never overwrite or cancel each other
+   (bh-gbbdbz; it replaces review carry-over (b)'s rule that held such a shadow back).  A
+   backend without ``submit_shadow`` gets no shadow.  A shadow of the same tree already in the
+   ledger on that entry is not sent twice.
+5. The caller runs the **local keys** by today's loop; a local ``75`` re-runs on the same entry
+   within the same ``retry_unknown`` budget (:meth:`RoutedGate.retry_local`).
+6. :meth:`RoutedGate.finish` **polls** the remote gate runs (non-blocking polls, injected
+   pacing).  Not found within ``find_within``, past the entry's ``timeout`` (cancelled where the
+   backend can, else abandoned), not fetchable, ``unknown``, ``red`` or a trust answer that is
+   advisory: a **post-execution 75** (or a remote red), handled the same way -- the key is
+   routed again with **every** remote excluded and its local run is its result.  It never moves
+   to another remote.  Only a pass that the trust seam accepts (:func:`attest_checked`) makes a
+   key ``0``, and that result is written to no local ``runs/``, ``verdicts/`` or ``carried/``
+   record: the attested store is the seam's (D4 invariant).
+7. :meth:`RoutedGate.close` releases what the gate no longer waits on, so a later
+   :meth:`~.route_ledger.RouteLedger.reclaim` pass ingests it into the advisory store.
+
+Nothing here reads config, the environment, git or a clock of its own.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from beadhive.modules.config.contracts import (
+    GhActionsRoutingBackend,
+    LocalRoutingBackend,
+    ValidationRoutingConfig,
+)
+
+from ..contracts.remote_backend import (
+    RemoteBackend,
+    RemoteBackendError,
+    RemoteCancelUnsupported,
+    RemoteRunUnobserved,
+    RunRef,
+)
+from ..contracts.trust_seam import Accepted, Column, RemoteResult, TrustPolicy
+from ..domain.remote_validation import KeyRequest, RemoteRequest
+from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked
+from .validation_routing import (
+    Durations,
+    NoRoute,
+    Observation,
+    Route,
+    RouteJob,
+    aggregate_key,
+    entry_for,
+    jobs_for,
+    route,
+    static_problems,
+)
+
+__all__ = [
+    "MAIN_WITH_INPUT",
+    "UNKNOWN",
+    "Candidate",
+    "Dispatcher",
+    "GateKey",
+    "Pacing",
+    "RoutedGate",
+    "RouterIO",
+    "ValidationRouter",
+]
+
+#: Exit 75: UNKNOWN (blocks a required key, tolerated for an optional one).
+UNKNOWN = 75
+MAIN_WITH_INPUT = "main-with-input"
+
+RoutingEntry = LocalRoutingBackend | GhActionsRoutingBackend
+
+
+@dataclass(frozen=True)
+class GateKey:
+    """One pending key: its name, the local catalog's ``cmd_hash`` of its command (never read
+    from a verdict), whether it is required, and whether its recipe may be sharded."""
+
+    name: str
+    cmd_hash: str
+    required: bool = True
+    shardable: bool = True
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """What the gate validates: the candidate commit C and its tree (from local git), the bead
+    a remote request is named for, and who asked."""
+
+    tree: str
+    commit: str
+    bead: str
+    requester: str = "bh"
+
+
+@dataclass(frozen=True)
+class Pacing:
+    """How :meth:`RoutedGate.finish` paces its polls (the landed ``PollPolicy`` defaults):
+    first wait, growth factor, cap, how long an accepted request may stay unseen, and how
+    many consecutive failed polls end a run as ``75``."""
+
+    first_delay: float = 10.0
+    factor: float = 1.5
+    max_delay: float = 60.0
+    find_within: float = 300.0
+    max_poll_errors: int = 3
+
+
+class Dispatcher(Protocol):
+    """A backend that can dispatch a ``main-with-input`` run of a pushed request; ``purpose``
+    (``gate`` or ``shadow``) keys the run's concurrency group."""
+
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef: ...
+
+
+SignedMaterial = Callable[[RemoteBackend, RunRef, str], tuple[Mapping | None, Path | None]]
+
+
+def _no_signed_material(
+    backend: RemoteBackend, ref: RunRef, key: str
+) -> tuple[Mapping | None, Path | None]:
+    fetch = getattr(backend, "signed_material", None)
+    if not callable(fetch):
+        return None, None
+    try:
+        return fetch(ref, key)
+    except (RemoteBackendError, OSError):
+        return None, None  # no signed material: the result is unsigned and runs locally
+
+
+@dataclass
+class RouterIO:
+    """Every effect the executor has (module docstring).
+
+    ``backends`` maps each enabled REMOTE entry name to its backend; ``health`` maps an entry
+    name to a value-free probe reason (``None``/absent: healthy); ``local_queued`` an entry
+    name to the engine's queued count; ``signs(name)`` whether a request on that entry asks
+    the workflow to sign (its trust mode is ``shadow`` or ``accept``); ``signed_material``
+    fetches a run's key attestation and bundle; ``new_corr`` mints a correlation id.
+    """
+
+    backends: Mapping[str, RemoteBackend]
+    clock: Callable[[], float]
+    sleep: Callable[[float], None]
+    echo: Callable[[str], None]
+    warn: Callable[[str], None]
+    health: Mapping[str, str | None] = field(default_factory=dict)
+    local_queued: Mapping[str, int] = field(default_factory=dict)
+    signs: Callable[[str], bool] = lambda _name: False
+    signed_material: SignedMaterial = _no_signed_material
+    new_corr: Callable[[], str] = lambda: str(uuid.uuid4())
+    pacing: Pacing = field(default_factory=Pacing)
+
+
+@dataclass
+class _Remote:
+    """One open remote gate request: its entry, ledger record, keys and deadlines."""
+
+    backend: RoutingEntry
+    entry: LedgerEntry
+    keys: dict[str, int]  # key -> shards
+    started: float
+    errors: int = 0
+
+
+class ValidationRouter:
+    """The executor for one hive and one gate column (module docstring)."""
+
+    def __init__(
+        self,
+        table: ValidationRoutingConfig,
+        trust: TrustPolicy,
+        ledger: RouteLedger,
+        io: RouterIO,
+        *,
+        boundary: Column,
+        durations: Durations | None = None,
+    ) -> None:
+        self.table = table
+        self.trust = trust
+        self.ledger = ledger
+        self.io = io
+        self.boundary = boundary
+        self.durations = durations or Durations()
+
+    def static_problems(
+        self, phase: str, keys: Sequence[GateKey], *, integration_branch: str
+    ) -> list[str]:
+        """The routing configuration errors for this gate's keys (routing ADR D4, row 1)."""
+        return static_problems(
+            self.table,
+            self.trust,
+            {phase: [key.name for key in keys]},
+            shardable=[key.name for key in keys if key.shardable],
+            integration_branch=integration_branch,
+        )
+
+    def observation(self) -> Observation:
+        health = {name: reason for name, reason in self.io.health.items() if reason is not None}
+        return self.ledger.observation(self.table, health=health, local_queued=self.io.local_queued)
+
+    def start(self, keys: Sequence[GateKey], candidate: Candidate) -> RoutedGate:
+        """Route ``keys``, dispatch the remote ones and the shadows; see :class:`RoutedGate`.
+
+        Anything raised part-way (a backend bug, ``KeyboardInterrupt``) closes the gate before
+        it propagates: every remote gate run already dispatched is cancelled where the backend
+        can and released, every shadow sent is released, so no run leaks unrecorded."""
+        gate = RoutedGate(self, keys, candidate)
+        try:
+            gate._place_all()
+            gate._send_shadows()
+        except BaseException:
+            with contextlib.suppress(Exception):  # the original error is the one to report
+                gate.close()
+            raise
+        return gate
+
+
+class RoutedGate:
+    """One gate in flight: what runs locally, what runs remotely, and what is already decided."""
+
+    def __init__(
+        self, router: ValidationRouter, keys: Sequence[GateKey], candidate: Candidate
+    ) -> None:
+        self.router = router
+        self.candidate = candidate
+        self.keys = {key.name: key for key in keys}
+        self.obs = router.observation()
+        self.local: list[str] = []
+        self.results: dict[str, int] = {}
+        self.remote: list[_Remote] = []
+        self.shadows: list[LedgerEntry] = []
+        self.shadow_routes: dict[str, RoutingEntry] = {}
+        self.attempts: dict[str, int] = dict.fromkeys(self.keys, 0)
+        self.excluded: dict[str, set[str]] = {name: set() for name in self.keys}
+        self.rerouted: list[str] = []
+        #: Keys whose remote request may have run (an accepted but unobserved dispatch): they
+        #: are routed with every remote excluded, without spending ``retry_unknown``.
+        self.post_execution: set[str] = set()
+
+    # ---- helpers -------------------------------------------------------------------------
+
+    @property
+    def table(self) -> ValidationRoutingConfig:
+        return self.router.table
+
+    @property
+    def io(self) -> RouterIO:
+        return self.router.io
+
+    def _remote_names(self) -> frozenset[str]:
+        return frozenset(b.name for b in self.table.backends if b.is_remote)
+
+    def _route(self, name: str, *, every_remote: bool = False) -> Route | NoRoute:
+        key = self.keys[name]
+        excluded = self._remote_names() if every_remote else frozenset(self.excluded[name])
+        job = RouteJob(
+            key=name,
+            boundary=self.router.boundary,
+            cmd_hash=key.cmd_hash,
+            excluded=excluded,
+            shardable=key.shardable,
+        )
+        return _route_one(job, self.router, self.obs)
+
+    def _charge(self, backend: RoutingEntry, key: str) -> None:
+        if backend.is_remote:
+            self.obs = self.obs.charged(backend.name, jobs_for(backend, key))
+
+    def _no_route(self, name: str, decision: NoRoute) -> None:
+        self.io.warn(f"  ? {name}: no routing entry can take it now — {decision.explain()}")
+        self.results[name] = UNKNOWN
+
+    # ---- placement (steps 2-3) -----------------------------------------------------------
+
+    def _place_all(self) -> None:
+        pending = list(self.keys)
+        while pending:
+            by_backend: dict[str, list[str]] = {}
+            entries: dict[str, RoutingEntry] = {}
+            for name in pending:
+                spent = self.attempts[name] > self.table.retry_unknown
+                decision = self._route(name, every_remote=spent or name in self.post_execution)
+                if isinstance(decision, NoRoute):
+                    self._no_route(name, decision)
+                    continue
+                self._charge(decision.backend, name)
+                if decision.shadow is not None and name not in self.shadow_routes:
+                    self.shadow_routes[name] = decision.shadow
+                    self._charge(decision.shadow, name)
+                if not decision.backend.is_remote:
+                    self.local.append(name)
+                    continue
+                by_backend.setdefault(decision.backend.name, []).append(name)
+                entries[decision.backend.name] = decision.backend
+            pending = []
+            for backend_name, names in by_backend.items():
+                failed, ran = self._dispatch_gate(entries[backend_name], names)
+                for name in failed:
+                    self.excluded[name].add(backend_name)
+                    if ran:
+                        self.post_execution.add(name)
+                    else:
+                        self.attempts[name] += 1
+                pending.extend(failed)
+
+    def _request(self, backend: RoutingEntry, names: Sequence[str]) -> RemoteRequest:
+        assert isinstance(backend, GhActionsRoutingBackend)
+        return RemoteRequest(
+            tree=self.candidate.tree,
+            commit=self.candidate.commit,
+            bead=self.candidate.bead,
+            requester=self.candidate.requester,
+            keys=tuple(KeyRequest(name, backend.shard_count(name)) for name in names),
+            max_parallel=backend.max_parallel,
+        )
+
+    def _submit(
+        self, backend: RoutingEntry, names: Sequence[str], purpose: str
+    ) -> tuple[LedgerEntry | None, str]:
+        """Push (and for main-with-input dispatch) one request; ``(ledger entry, "")`` or
+        ``(None, why)`` on a pre-execution failure (the validate ref is deleted).  A dispatch
+        that was accepted but whose run is unobserved -- or whose run the ledger cannot record
+        (an ``OSError``) -- raises :class:`RemoteRunUnobserved` with the ledger entry released
+        (kept for a later advisory ingest).  Anything else raised once the request is in the
+        ledger (a backend bug, ``KeyboardInterrupt``) cancels the run where the backend can and
+        releases the entry before it propagates."""
+        port = self.io.backends.get(backend.name)
+        if port is None:
+            return None, "no backend is configured for this entry"
+        ref: RunRef | None = None
+        entry: LedgerEntry | None = None
+        found: RunRef | None = None
+        try:
+            request = self._request(backend, names)
+            ref = _push(port, request, purpose)
+            corr = self.io.new_corr() if backend.dispatch_shape == MAIN_WITH_INPUT else None
+            entry = self.router.ledger.open(
+                ref,
+                type=backend.type,
+                purpose=purpose,  # type: ignore[arg-type]
+                keys=names,
+                jobs=sum(jobs_for(backend, name) for name in names),
+                corr=corr,
+                boundary=self.router.boundary,
+            )
+            if corr is not None:
+                dispatch = getattr(port, "dispatch", None)
+                if not callable(dispatch):
+                    raise RemoteBackendError(
+                        f"{backend.name} cannot dispatch a main-with-input run"
+                    )
+                try:
+                    found = dispatch(
+                        ref, corr=corr, sign=bool(self.io.signs(backend.name)), purpose=purpose
+                    )
+                except RemoteRunUnobserved as exc:
+                    why = f"dispatched, but its run is unobserved: {exc}"[:300]
+                    with contextlib.suppress(OSError):
+                        self.router.ledger.release(entry, why)
+                    raise RemoteRunUnobserved(why) from None
+                try:
+                    entry = self.router.ledger.update_ref(entry, found)
+                except OSError as exc:
+                    # GitHub accepted the dispatch: the run may be running.  Post-execution.
+                    why = (
+                        f"dispatched (run {found.run_id}), but the route ledger cannot record "
+                        f"it: {type(exc).__name__}"
+                    )[:300]
+                    with contextlib.suppress(OSError):
+                        self.router.ledger.release(entry, why)
+                    raise RemoteRunUnobserved(why) from None
+            return entry, ""
+        except RemoteRunUnobserved:
+            raise
+        except (RemoteBackendError, ValueError, OSError) as exc:
+            if entry is not None:
+                self.router.ledger.close(entry)
+            if ref is not None:
+                _delete_ref(port, ref)
+            return None, f"{type(exc).__name__}: {exc}"[:300]
+        except BaseException as exc:
+            with contextlib.suppress(Exception):  # the original error is the one to report
+                self._abandon(port, ref, entry, found, exc)
+            raise
+
+    def _abandon(
+        self,
+        port: RemoteBackend,
+        ref: RunRef | None,
+        entry: LedgerEntry | None,
+        found: RunRef | None,
+        exc: BaseException,
+    ) -> None:
+        """Best effort while ``exc`` propagates out of :meth:`_submit`: a request already in
+        the ledger is cancelled where the backend can and released (a later reclaim pass
+        ingests it); one pushed but never recorded has its validate ref deleted."""
+        if entry is None:
+            if ref is not None:
+                _delete_ref(port, ref)
+            return
+        why = f"the gate stopped while sending this request ({type(exc).__name__})"
+        self.router.ledger.release(entry, why, _cancel_ref(port, found or entry.ref))
+
+    def _dispatch_gate(self, backend: RoutingEntry, names: list[str]) -> tuple[list[str], bool]:
+        """Dispatch one remote gate request: ``(keys to route again, may have run)``.  A
+        pre-execution 75 routes them again (``retry_unknown``); an accepted but unobserved
+        dispatch is a post-execution 75: every remote excluded."""
+        try:
+            entry, why = self._submit(backend, names, "gate")
+        except RemoteRunUnobserved as exc:
+            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self.io.warn(
+                f"  ? {', '.join(names)}: post-execution exit 75 on {backend.name} ({exc}); "
+                "running locally"
+            )
+            return names, True
+        if entry is None:
+            self.router.ledger.record_outcome(backend.name, "unknown", self.table)
+            self.io.warn(
+                f"  ? {', '.join(names)}: pre-execution exit 75 on {backend.name} ({why}); "
+                "routing again"
+            )
+            return names, False
+        shards = {name: backend.shard_count(name) for name in names}  # type: ignore[union-attr]
+        self.remote.append(_Remote(backend, entry, shards, self.io.clock()))
+        self.io.echo(
+            f"  → {', '.join(names)}: routed to {backend.name} ({entry.ref.ref} @ "
+            f"{entry.ref.head_sha[:12]}); the gate waits for its result"
+        )
+        return [], False
+
+    # ---- shadows (step 4) ----------------------------------------------------------------
+
+    def _send_shadows(self) -> None:
+        by_backend: dict[str, list[str]] = {}
+        entries: dict[str, RoutingEntry] = {}
+        for name, target in self.shadow_routes.items():
+            by_backend.setdefault(target.name, []).append(name)
+            entries[target.name] = target
+        for backend_name, names in by_backend.items():
+            target = entries[backend_name]
+            in_ledger = self.router.ledger.entries()
+            if any(
+                e.purpose == "shadow"
+                and e.name == backend_name
+                and e.ref.bead == self.candidate.bead
+                and e.ref.tree == self.candidate.tree
+                for e in in_ledger
+            ):
+                self.io.echo(
+                    f"  · advisory shadow on {backend_name}: one for this tree is already in flight"
+                )
+                continue
+            try:
+                entry, why = self._submit(target, names, "shadow")
+            except RemoteRunUnobserved as exc:
+                self.io.warn(f"  · advisory shadow on {backend_name}: {exc}")
+                continue
+            if entry is None:
+                self.router.ledger.record_outcome(backend_name, "unknown", self.table)
+                self.io.warn(f"  · advisory shadow on {backend_name} not sent: {why}")
+                continue
+            self.shadows.append(entry)
+            self.io.echo(
+                f"  · advisory shadow of {', '.join(names)} sent to {backend_name} "
+                f"({entry.ref.ref}); not waiting (advisory only)"
+            )
+
+    # ---- local runs (step 5) -------------------------------------------------------------
+
+    def retry_local(self, name: str, rc: int, run: Callable[[], int]) -> int:
+        """A local ``75`` re-runs on the same entry while the key's ``retry_unknown`` budget
+        lasts (routing ADR D7); any other result, or a spent budget, is returned as is."""
+        while rc == UNKNOWN and self.attempts.get(name, 0) < self.table.retry_unknown:
+            self.attempts[name] = self.attempts.get(name, 0) + 1
+            self.io.warn(f"  ? {name}: exit 75 on a local entry; retrying it there")
+            rc = run()
+        return rc
+
+    # ---- remote results (step 6) ---------------------------------------------------------
+
+    def finish(
+        self,
+        run_local: Callable[[str], int],
+        *,
+        stopped: Callable[[], bool] = lambda: False,
+    ) -> dict[str, int | None]:
+        """Wait for every remote gate request, re-routing to a local entry what does not end
+        green-and-accepted.  Returns every remote or re-routed key's result (``None``: not run,
+        fail-fast).  ``run_local(name)`` runs one key on a local entry (and echoes it)."""
+        out: dict[str, int | None] = {}
+        delay = self.io.pacing.first_delay
+        while self.remote:
+            if stopped():
+                for remote in self.remote:
+                    out.update(dict.fromkeys(remote.keys))
+                self.cancel("fail-fast")
+                break
+            still: list[_Remote] = []
+            for remote in self.remote:
+                decided = self._poll(remote)
+                if decided is None:
+                    still.append(remote)
+                    continue
+                for name, rc in decided.items():
+                    if rc is None:
+                        self.rerouted.append(name)
+                    else:
+                        out[name] = rc
+            self.remote = still
+            if self.remote:
+                self.io.sleep(delay)
+                delay = min(delay * self.io.pacing.factor, self.io.pacing.max_delay)
+        for name in self.rerouted:
+            if stopped():
+                out[name] = None
+                continue
+            decision = self._route(name, every_remote=True)
+            if isinstance(decision, NoRoute):
+                self._no_route(name, decision)
+                out[name] = UNKNOWN
+                continue
+            rc = run_local(name)
+            out[name] = self.retry_local(name, rc, lambda n=name: run_local(n))
+        return out
+
+    def _poll(self, remote: _Remote) -> dict[str, int | None] | None:
+        """One poll of ``remote``: ``None`` while it is running, else each key's result
+        (``None`` = route again with every remote excluded)."""
+        port = self.io.backends[remote.backend.name]
+        elapsed = self.io.clock() - remote.started
+        try:
+            status = port.poll(remote.entry.ref)
+        except (RemoteBackendError, OSError) as exc:
+            remote.errors += 1
+            if remote.errors < self.io.pacing.max_poll_errors:
+                return None
+            return self._give_up(remote, f"polling failed: {type(exc).__name__}", "unknown")
+        remote.errors = 0
+        remote.entry = self.router.ledger.update_ref(remote.entry, status.run)
+        if status.completed:
+            return self._completed(remote, port)
+        if status.run.run_id is None and elapsed >= self.io.pacing.find_within:
+            return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
+        timeout = getattr(remote.backend, "timeout_seconds", None)
+        if timeout is not None and elapsed >= timeout:
+            return self._give_up(remote, f"run exceeded its timeout ({timeout}s)", "unknown")
+        return None
+
+    def _give_up(self, remote: _Remote, why: str, outcome: str) -> dict[str, int | None]:
+        """A post-execution 75: cancel where possible, keep the ref for a later ingest."""
+        cancel = self._cancel_one(remote)
+        self.router.ledger.release(remote.entry, why, cancel)
+        self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
+        names = ", ".join(remote.keys)
+        self.io.warn(
+            f"  ? {names}: post-execution exit 75 on {remote.backend.name} ({why}); running locally"
+        )
+        return dict.fromkeys(remote.keys)
+
+    def _cancel_one(self, remote: _Remote) -> str:
+        port = self.io.backends.get(remote.backend.name)
+        if port is None:
+            return "abandoned"
+        return _cancel_ref(port, remote.entry.ref)
+
+    def _completed(self, remote: _Remote, port: RemoteBackend) -> dict[str, int | None]:
+        ref = remote.entry.ref
+        try:
+            verdicts = tuple(port.fetch(ref))
+        except RemoteBackendError as exc:
+            return self._give_up(
+                remote, f"results cannot be fetched: {type(exc).__name__}", "unknown"
+            )
+        entry = entry_for(remote.backend)
+        out: dict[str, int | None] = {}
+        outcomes: list[str] = []
+        for name, shards in remote.keys.items():
+            aggregate = aggregate_key(ref, KeyRequest(name, shards), verdicts)
+            if aggregate.outcome == "red":
+                outcomes.append("red")
+                self.io.warn(
+                    f"  ✗ {name}: remote red on {remote.backend.name} "
+                    f"({'; '.join(aggregate.reasons)[:200]}); a remote red never blocks — "
+                    "running locally"
+                )
+                out[name] = None
+                continue
+            if aggregate.outcome != "pass":
+                outcomes.append("unknown")
+                reasons = (*_refusals(port, ref, name), *aggregate.reasons)
+                self.io.warn(
+                    f"  ? {name}: post-execution exit 75 on {remote.backend.name} "
+                    f"({'; '.join(reasons)[:200]}); running locally"
+                )
+                out[name] = None
+                continue
+            attestation, bundle = self.io.signed_material(port, ref, name)
+            result = RemoteResult(
+                ref=ref,
+                verdicts=verdicts,
+                attestation=attestation,
+                bundle=bundle if attestation is not None else None,
+                corr=remote.entry.corr,
+            )
+            decision = attest_checked(
+                self.router.ledger,
+                self.router.trust,
+                entry,
+                name,
+                self.router.boundary,
+                ref.tree,
+                self.keys[name].cmd_hash,
+                result,
+            )
+            if isinstance(decision, Accepted):
+                outcomes.append("ok")
+                self.io.echo(
+                    f"  ✓ {name}: remote green on {remote.backend.name} (run {ref.run_id}), "
+                    f"accepted at {self.router.boundary}; not recorded in the local ledger"
+                )
+                out[name] = 0
+                continue
+            outcomes.append("advisory")
+            self.io.warn(
+                f"  ? {name}: remote green on {remote.backend.name} is advisory "
+                f"({decision.reason}); running locally"
+            )
+            out[name] = None
+        worst = next((o for o in ("ok", "red", "advisory") if o in outcomes), "unknown")
+        self.router.ledger.record_outcome(remote.backend.name, worst, self.table)  # type: ignore[arg-type]
+        self.router.ledger.close(remote.entry)
+        return out
+
+    # ---- fail-fast and close (step 7) ----------------------------------------------------
+
+    def cancel(self, reason: str) -> None:
+        """Fail-fast: cancel every open remote gate run of this gate (where the backend can)
+        and release its ledger entry; the gate reads none of their results."""
+        for remote in self.remote:
+            cancel = self._cancel_one(remote)
+            self.router.ledger.release(remote.entry, reason, cancel)
+        if self.remote:
+            self.io.warn(
+                f"  · {len(self.remote)} remote gate run(s) stopped: {reason} (results ignored)"
+            )
+        self.remote = []
+
+    def close(self) -> None:
+        """Release what the gate does not wait on: every shadow (a later reclaim pass ingests
+        it once terminal) and, after an error, any remote gate run still open."""
+        for entry in self.shadows:
+            self.router.ledger.release(entry, "advisory shadow: the gate does not wait on it")
+        self.shadows = []
+        if self.remote:
+            self.cancel("the gate ended before its remote runs")
+
+
+def _route_one(job: RouteJob, router: ValidationRouter, obs: Observation) -> Route | NoRoute:
+    return route(job, router.table, obs, router.trust, router.durations)
+
+
+def _refusals(port: RemoteBackend, ref: RunRef, key: str) -> tuple[str, ...]:
+    """Why ``port``'s last fetch of ``ref`` refused ``key``'s verdicts, where it can say (the
+    routed gh-actions backend): an identity refusal leaves only a missing shard otherwise."""
+    refusals = getattr(port, "refusals", None)
+    return tuple(refusals(ref, key)) if callable(refusals) else ()
+
+
+def _cancel_ref(port: RemoteBackend, ref: RunRef) -> CancelState:
+    """Ask ``port`` to stop ``ref``'s run: what the ledger records about it."""
+    try:
+        port.cancel(ref)
+        return "cancelled"
+    except RemoteCancelUnsupported:
+        return "abandoned"
+    except RemoteBackendError:
+        return "none"
+
+
+def _push(port: RemoteBackend, request: RemoteRequest, purpose: str) -> RunRef:
+    """Push ``request`` for ``purpose``: a gate through ``submit``, a shadow through the
+    backend's ``submit_shadow`` (its own ref namespace).  A backend without one gets no shadow:
+    sharing the gate's ref would let either overwrite the other (bh-gbbdbz)."""
+    if purpose == "gate":
+        return port.submit(request)
+    submit_shadow = getattr(port, "submit_shadow", None)
+    if not callable(submit_shadow):
+        raise RemoteBackendError("this backend cannot push a shadow apart from a gate request")
+    return submit_shadow(request)
+
+
+def _delete_ref(port: RemoteBackend, ref: RunRef) -> None:
+    """Delete a pre-execution request's validate ref where the backend can (best effort)."""
+    delete = getattr(port, "delete", None)
+    if not callable(delete):
+        return
+    try:
+        delete(ref)
+    except RemoteBackendError:
+        pass

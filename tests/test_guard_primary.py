@@ -728,7 +728,16 @@ def test_reading_the_store_needs_no_lease(hq, hive, this_host, monkeypatch, args
     assert guard.bd_write_refusal(args, hq / "x", cfg={}) == ""
 
 
-@pytest.mark.parametrize("args", [["dolt", "push"], ["dolt", "sync"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["dolt", "push"],
+        ["dolt", "--remote", "origin", "push"],
+        ["sync"],
+        ["federation", "sync"],
+        ["sql", "CALL DOLT_PUSH('origin')"],
+    ],
+)
 @pytest.mark.parametrize("holder", [THIS_HOST, OTHER_HOST])
 def test_direct_store_publish_is_refused_for_every_host(
     hq, hive, this_host, monkeypatch, args, holder

@@ -1,7 +1,7 @@
 """The advisory remote-validation backend port (bh-ggzzgt.3): RemoteBackend, RunRef, RunStatus.
 
 A :class:`RemoteBackend` runs a ``RemoteRequest`` (``modules.work.domain.remote_validation``)
-somewhere else and brings its results back.  It has three operations and no others:
+somewhere else and brings its results back.  It has four operations and no others:
 
 * ``submit(request) -> RunRef`` makes the request visible to the remote (for ``gh-actions``:
   commit the request file as the wrapper commit W on the candidate C = ``request.commit`` and
@@ -27,6 +27,15 @@ somewhere else and brings its results back.  It has three operations and no othe
   (the problems attached; outcome ``error`` unless the shard genuinely failed), so ingesting
   them records an ``error`` (or ``fail``) advisory record for every shard of the key -- a shard
   set that does not reconcile is never green.
+* ``cancel(ref) -> None`` (routing ADR D8) asks the remote to stop the run, so fail-fast and
+  timeouts free remote slots.  It is idempotent: cancelling a run that is already cancelled or
+  has completed changes nothing, and never raises for that.  Cancellation is asynchronous: the
+  run reaches ``completed`` with conclusion ``cancelled`` on a later ``poll`` (unless it
+  completed first), and ``fetch`` then returns whatever verdicts were uploaded before it
+  stopped (often none; :func:`missing_shards` names the rest).  A backend that cannot cancel
+  raises :class:`RemoteCancelUnsupported`, and the caller abandons the run instead -- the run
+  finishes on its own and the gate reads no result of it.  An unknown ref is a
+  :class:`RemoteBackendError`, as for every operation.
 
 **Run identity** (bh-dv4eo Recommendation item 6).  A run is ``(repository, run_id)``; its URL
 is ``remote_validation.run_url(repository, run_id)`` -- the one canonical form the runner writes
@@ -80,7 +89,9 @@ __all__ = [
     "Conclusion",
     "RemoteBackend",
     "RemoteBackendError",
+    "RemoteCancelUnsupported",
     "RemoteRunNotComplete",
+    "RemoteRunUnobserved",
     "RemoteVerdict",
     "RunRef",
     "RunState",
@@ -107,6 +118,18 @@ class RemoteBackendError(RuntimeError):
 
 class RemoteRunNotComplete(RemoteBackendError):
     """``fetch`` was called before the run completed."""
+
+
+class RemoteCancelUnsupported(RemoteBackendError):
+    """This backend cannot cancel a run; the caller abandons it instead (routing ADR D2)."""
+
+
+class RemoteRunUnobserved(RemoteBackendError):
+    """A dispatch was ACCEPTED but its run could not be found or verified (bh-71xzhx).
+
+    Unobserved is not proof that nothing ran: the run may still appear and fail.  The router
+    treats it as a post-execution 75 (routing ADR D7) -- never retried on another remote; the
+    route ledger keeps the request so a later pass can ingest the run as advisory."""
 
 
 @dataclass(frozen=True)
@@ -341,7 +364,7 @@ def unreconciled(verdict: RemoteVerdict, problems: Iterable[str]) -> RemoteVerdi
 
 @runtime_checkable
 class RemoteBackend(Protocol):
-    """The port: submit, poll, fetch.  ``name`` is the config ``backend`` value."""
+    """The port: submit, poll, fetch, cancel.  ``name`` is the config ``backend`` value."""
 
     name: str
 
@@ -350,3 +373,5 @@ class RemoteBackend(Protocol):
     def poll(self, ref: RunRef) -> RunStatus: ...
 
     def fetch(self, ref: RunRef) -> list[RemoteVerdict]: ...
+
+    def cancel(self, ref: RunRef) -> None: ...

@@ -5,6 +5,13 @@
 //! tokens, `--`, a root option, an unknown word or flag, a missing or surplus argument, a
 //! repeated option, a value that looks like a flag, and every Click corner this parser
 //! does not reproduce. It never reports a usage error itself; Python does.
+//!
+//! The one root option it reads is the hive routing (`cli_root._root`'s `-a`/`--all` and
+//! `--hive <hive>`, bh-huzz9g), and only once, first, in front of an operation that
+//! routes ([`ROUTED`]): Python's root callback refuses routing on every other verb, and
+//! that refusal stays Python's. Two routing options, a routing option with anything else
+//! in front of the command, an empty hive (which Python reads as no routing) and a hive
+//! that looks like a flag are not recognised.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +32,44 @@ pub(crate) enum Given {
     Many(Vec<String>),
 }
 
+/// The operations the root callback lets the hive routing reach (`bd`; `git` is not
+/// native).
+const ROUTED: [&str; 1] = ["bd"];
+
+/// The root callback's hive routing (`cli_root._resolve_hive_routing_mode`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Routing {
+    /// No routing option: the current directory.
+    #[default]
+    Cwd,
+    /// `--hive <hive>`: the one hive the registry resolves the value to.
+    Hive(String),
+    /// `-a` / `--all`: every registered hive.
+    All,
+}
+
+/// A leading hive routing option and the words after it; `Routing::Cwd` and all of
+/// `args` when the first word is not one. Only the spellings Click reads exactly so
+/// (it never abbreviates a long option): `-a`, `--all`, `--hive <hive>`, `--hive=<hive>`.
+pub(crate) fn routing(args: &[String]) -> Result<(Routing, &[String]), NotRecognised> {
+    let hive = |value: &str| {
+        if value.is_empty() || value.starts_with('-') {
+            Err("an empty hive, or one that looks like a flag")
+        } else {
+            Ok(Routing::Hive(value.to_string()))
+        }
+    };
+    match args {
+        [flag, rest @ ..] if flag == "-a" || flag == "--all" => Ok((Routing::All, rest)),
+        [flag, value, rest @ ..] if flag == "--hive" => Ok((hive(value)?, rest)),
+        [flag] if flag == "--hive" => Err("`--hive` without its value"),
+        [flag, rest @ ..] if flag.starts_with("--hive=") => {
+            Ok((hive(flag.get("--hive=".len()..).unwrap_or_default())?, rest))
+        }
+        _ => Ok((Routing::Cwd, args)),
+    }
+}
+
 /// A recognised invocation.
 #[derive(Debug)]
 pub(crate) struct Invocation {
@@ -38,6 +83,8 @@ pub(crate) struct Invocation {
     /// Extra words and unknown options, in order, for a command that passes them on.
     #[allow(dead_code)] // the first readers are sibling ports (bd, work.issue/list/ready)
     pub(crate) extras: Vec<String>,
+    /// The hive routing in front of the command ([`Routing::Cwd`] without one).
+    pub(crate) routing: Routing,
 }
 
 impl Invocation {
@@ -76,6 +123,7 @@ pub(crate) fn recognise_with(
     if args.iter().any(|a| a == "--") {
         return Err("`--`");
     }
+    let (routing, args) = routing(args)?;
     if args.first().is_none_or(|a| a.starts_with('-')) {
         return Err("no command word, or a root option");
     }
@@ -84,6 +132,9 @@ pub(crate) fn recognise_with(
         return Err("not a command of the tree");
     };
     let operation = target.operation;
+    if routing != Routing::Cwd && !ROUTED.contains(&operation.name) {
+        return Err("hive routing on a verb the root callback refuses it for");
+    }
     if !owned(operation.name) {
         return Err("not native-owned");
     }
@@ -97,6 +148,7 @@ pub(crate) fn recognise_with(
         operation,
         values,
         extras,
+        routing,
     })
 }
 
@@ -267,6 +319,58 @@ mod tests {
             assert!(recognise_with(&argv(words), all).is_err(), "{words:?}");
         }
         assert_eq!(no(&["config", "get", "k", "--json"]), "an unknown option");
+    }
+
+    #[test]
+    fn one_leading_hive_routing_option_is_read_for_bd_only() {
+        for (words, want) in [
+            (
+                &["--hive", "fx", "bd", "show", "x"][..],
+                Routing::Hive("fx".into()),
+            ),
+            (
+                &["--hive=g/o/r", "bd", "list"],
+                Routing::Hive("g/o/r".into()),
+            ),
+            (&["-a", "bd", "list"], Routing::All),
+            (&["--all", "bd", "list", "--all"], Routing::All),
+            (&["bd", "list", "-a"], Routing::Cwd),
+        ] {
+            let inv = ok(words);
+            assert_eq!(inv.routing, want, "{words:?}");
+            assert_eq!(inv.operation.name, "bd", "{words:?}");
+        }
+        assert_eq!(
+            ok(&["--hive", "fx", "bd", "show", "x", "--json"]).extras,
+            argv(&["show", "x", "--json"])
+        );
+        for words in [
+            &["--hive", "fx", "config", "get", "k"][..],
+            &["-a", "work", "list"],
+            &["--hive", "fx", "--hive", "fy", "bd", "list"],
+            &["-a", "--hive", "fx", "bd", "list"],
+            &["--hive", "fx", "-a", "bd", "list"],
+            &["-a", "-a", "bd", "list"],
+            &["--hive", "", "bd", "list"],
+            &["--hive=", "bd", "list"],
+            &["--hive", "-a", "bd", "list"],
+            &["--hive"],
+            &["-a"],
+            &["-aV", "bd", "list"],
+            &["--hiv", "fx", "bd", "list"],
+            // `-r` is not a hive option (removed in bh-2l1m.5; bd 1.3.4 reads it as --reverse).
+            &["-r", "fx", "bd", "list"],
+            &["--version", "--hive", "fx", "bd", "list"],
+            &["--hive", "fx", "bd", "list", "--help"],
+            &["--hive", "fx", "bd", "--", "list"],
+        ] {
+            assert!(recognise_with(&argv(words), all).is_err(), "{words:?}");
+        }
+        assert_eq!(
+            no(&["--hive", "fx", "config", "get", "k"]),
+            "hive routing on a verb the root callback refuses it for"
+        );
+        assert_eq!(ok(&["config", "get", "k"]).routing, Routing::Cwd);
     }
 
     #[test]

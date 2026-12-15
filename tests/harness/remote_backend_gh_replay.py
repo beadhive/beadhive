@@ -95,6 +95,29 @@ class ReplayGh:
     artifacts: Path | None = None
     step: int = 0
     calls: list[list[str]] = field(default_factory=list)
+    #: ``gh run cancel`` has been accepted: every later body is the run, cancelled (see ``_body``).
+    cancelled: bool = False
+    #: A cancel is refused with this stderr (HTTP 409 / not found) instead of accepted.
+    cancel_refusal: str | None = None
+
+    def _body(self) -> dict:
+        """The current recorded step, with a cancel applied: SYNTHETIC, not recorded.
+
+        GitHub cancels asynchronously; the replay lands it at once: a run not completed becomes
+        ``completed`` / ``cancelled`` and so does each of its unfinished jobs.  A run already
+        completed is served as recorded.
+        """
+        current = copy.deepcopy(self.fixture.steps[self.step])
+        if not self.cancelled:
+            return current
+        for entry in [current["view"], *current["list"]]:
+            if entry is None or entry.get("status") == "completed":
+                continue
+            entry["status"], entry["conclusion"] = "completed", "cancelled"
+            for job in entry.get("jobs") or ():
+                if job.get("status") != "completed":
+                    job["status"], job["conclusion"] = "completed", "cancelled"
+        return current
 
     def advance(self) -> None:
         self.step = min(self.step + 1, len(self.fixture.steps) - 1)
@@ -102,7 +125,7 @@ class ReplayGh:
     def __call__(self, args: Sequence[str]) -> GhResult:
         args = list(args)
         self.calls.append(args)
-        current = self.fixture.steps[self.step]
+        current = self._body()
         if _flag(args, "-R") != self.fixture.ref["repository"]:
             return GhResult(1, "", f"replay: unexpected repository in {args}")
         if args[:2] == ["run", "list"]:
@@ -125,6 +148,15 @@ class ReplayGh:
             if view is None or args[2] != str(view["databaseId"]):
                 return GhResult(1, "", f"could not find any workflow run with ID {args[2]}")
             return self._download(Path(_flag(args, "-D") or "."), _flags(args, "-p"))
+        if args[:2] == ["run", "cancel"]:
+            if view is None or args[2] != str(view["databaseId"]):
+                return GhResult(1, "", f"could not find any workflow run with ID {args[2]}")
+            if self.cancel_refusal is not None:
+                return GhResult(1, "", self.cancel_refusal)
+            if view["status"] == "completed":
+                return GhResult(1, "", "Cannot cancel a workflow run that is completed")
+            self.cancelled = True
+            return GhResult(0, "", "")
         return GhResult(1, "", f"replay: unrecorded gh call {args}")
 
     def _download(self, dest: Path, patterns: list[str]) -> GhResult:

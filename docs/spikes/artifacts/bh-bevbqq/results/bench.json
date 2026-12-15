@@ -1,0 +1,113 @@
+{
+ "code_identity": {
+  "native_equals_python": true,
+  "native_walk_median_ms": 7.64,
+  "py_files": 675,
+  "python_in_process_ms": 7.63
+ },
+ "live_io_disk_floor": {
+  "bind_and_digest_ms": 0.046,
+  "floor_custody_ms": 4.673,
+  "get_authority_ms": 1.523,
+  "get_config_ms": 1.278,
+  "total_ms": 7.67
+ },
+ "live_io_tmpfs": {
+  "bind_and_digest_ms": 0.042,
+  "floor_custody_ms": 0.174,
+  "get_authority_ms": 1.344,
+  "get_config_ms": 1.24,
+  "total_ms": 2.805
+ },
+ "live_io_unit": "ms (median of 50)",
+ "native_hit": {
+  "answers_planted_value": true,
+  "delegated": [],
+  "max_ms": 3.82,
+  "median_ms": 2.7,
+  "min_ms": 1.73,
+  "n": 200,
+  "p90_ms": 3.14
+ },
+ "native_miss_decision": {
+  "max_ms": 3.45,
+  "median_ms": 2.58,
+  "min_ms": 1.7,
+  "n": 50,
+  "p90_ms": 3.04,
+  "reasons": [
+   "an input digest changed"
+  ]
+ },
+ "native_stderr_equals_python": true,
+ "python_cache_off": {
+  "all_live": true,
+  "answers_planted_value": true,
+  "max_ms": 3919.13,
+  "median_ms": 3510.92,
+  "min_ms": 3369.42,
+  "n": 8,
+  "p90_ms": 3919.13
+ },
+ "python_cache_on_hit": {
+  "max_ms": 3305.25,
+  "median_ms": 3052.14,
+  "min_ms": 2911.67,
+  "n": 12,
+  "p90_ms": 3203.87
+ },
+ "python_cache_on_live": {
+  "max_ms": 4016.03,
+  "median_ms": 3845.35,
+  "min_ms": 3674.67,
+  "n": 2,
+  "p90_ms": 4016.03
+ },
+ "python_stderr_lines": [
+  "⚠ HQ authority mode is TRUSTED on this frame — authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+ ],
+ "stale_scenarios": {
+  "authority-mode-env-signed": {
+   "native": "a BH_* variable outside the allow-list",
+   "python": "cache:3"
+  },
+  "baseline": {
+   "native": "answered:3",
+   "python": "cache:3"
+  },
+  "host-config-edited": {
+   "native": "an input digest changed",
+   "python": "cache:3"
+  },
+  "learned-fleet-default-changed": {
+   "native": "an input digest changed",
+   "python": "cache:3"
+  },
+  "other-BH_CONFIG": {
+   "native": "no owner-only entry",
+   "python": "cache:3"
+  },
+  "payload-release-changed": {
+   "native": "no owner-only entry",
+   "python": "cache:3"
+  },
+  "remote-publish-after-window": {
+   "native": "outside the snapshot's validity window",
+   "python": "live:5"
+  },
+  "remote-publish-inside-window": {
+   "native": "answered:3",
+   "python": "cache:3"
+  },
+  "restore-floor-rewritten": {
+   "native": "an input digest changed",
+   "python": "live:3"
+  },
+  "same-host-config-write-drops-entries": {
+   "native": "no owner-only entry",
+   "python": "live:3"
+  }
+ },
+ "world": "planted trusted+api host, 12 fleet hives, HQ checkout dir and learned fleet default present (R4, R5, R6)",
+ "writer_verdict": "written"
+}
