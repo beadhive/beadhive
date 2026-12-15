@@ -378,9 +378,10 @@ def test_a_mixed_gate_holds_every_key_identity_once_in_cmd_hash_order(hive, tmp_
         events.append(("exit", tree, digest))
 
     router, _backend = routed(tmp_path, hive, "unit", hold=hold)
-    keys = [key("unit"), key("docs"), key("lint")]
+    keys = [key("lint"), key("docs"), key("unit")]  # input order differs from cmd_hash order
+    assert [k.cmd_hash for k in keys] != sorted(k.cmd_hash for k in keys)
     gate = router.start(keys, CANDIDATE)
-    assert gate.local == ["docs", "lint"] and [r.keys for r in gate.remote] == [{"unit": 1}]
+    assert sorted(gate.local) == ["docs", "lint"] and [r.keys for r in gate.remote] == [{"unit": 1}]
     order = sorted(k.cmd_hash for k in keys)
     assert events == [("enter", TREE, digest) for digest in order]
     gate.close()
@@ -406,6 +407,26 @@ def test_a_gate_that_fails_to_take_its_identities_places_nothing(hive, tmp_path)
     with pytest.raises(OSError, match="planted"):
         router.start([key("unit"), key("docs")], CANDIDATE)
     assert taken == [] and backend._runs == {} and router.ledger.entries() == []
+
+
+def test_a_partial_acquisition_failure_releases_the_taken_identities_explicitly(
+    slots, hive, tmp_path
+):
+    """Not left to garbage collection: the raised error's traceback keeps the half-built stack
+    alive, so only an explicit release frees the identity already taken."""
+    digests = sorted(key(name).cmd_hash for name in ("unit", "docs"))
+
+    def hold(tree, digest):
+        if digest != digests[0]:
+            raise OSError("planted: the second identity is unavailable")
+        return remote_placement(hive, tree, digest)
+
+    router, _backend = routed(tmp_path, hive, "unit", "docs", hold=hold)
+    with pytest.raises(OSError, match="planted") as caught:
+        router.start([key("unit"), key("docs")], CANDIDATE)
+    assert caught.value.__traceback__ is not None  # keeps the frames, so GC cannot free the lock
+    assert held(slots) == (0, [])
+    assert list((slots / "identities").glob("*"))  # the first identity's lock file did exist
 
 
 def test_the_port_bypasses_only_the_identity_a_placement_holds(slots, hive):

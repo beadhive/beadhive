@@ -93,6 +93,10 @@ def remote_placement(hive: str | Path, tree: str, command_hash: str) -> Iterator
     already held for every thread of this process: a local fallback of the key takes only its
     host slot.  Entering it again from the thread that holds it is a caller bug and raises
     ``RuntimeError`` rather than waiting on itself.
+
+    Caveat: the held-identity bypass is process-wide (``_held`` is module state), so every
+    thread of the process skips the lock of a held identity.  That is fine for one gate per CLI
+    process; it is not a per-gate isolation boundary for several gates in one process.
     """
     identity = _identity(hive, tree, command_hash)
     with _held_guard:
