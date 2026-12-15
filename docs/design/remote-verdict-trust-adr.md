@@ -1613,11 +1613,11 @@ nothing yet"), and Amendment S1B's "An honest limit", 1b.4 and "Consequences".
 
 ### Why
 
-Condition 12 holds the three keys off `accept_keys` "until those are fixed", on `bh-q442v` E4,
-E5c, E5f and E5g, which are rows 6-12 of that spike's host-coupling table. Those rows are now
-closed in the tree (below). Until `stateful` and `root-composition` can be listed, stage 1b
-saves nothing (Amendment S1B, "An honest limit"), so the hold-out list is the next thing in the
-way.
+Condition 12 holds the three keys off `accept_keys` "until those are fixed", on `bh-q442v` E4
+(the per-key reference runs) and on E5c, E5f and E5g, which are rows 6-12 of that spike's
+host-coupling table. Those couplings are now closed in the tree (below). Until `stateful` and
+`root-composition` can be listed, stage 1b saves nothing (Amendment S1B, "An honest
+limit"), so the hold-out list is the next thing in the way.
 
 ### Evidence
 
@@ -1626,7 +1626,7 @@ now carries a dated note per row (`docs/spikes/bh-q442v-gh-runner-capability.md`
 
 | Row | Key | Fixed by | Verified in |
 |---|---|---|---|
-| 6, live config and hive registry (E5c) | `architecture-contracts` | already fixed by `bh-dyl0ba` (`26a49ca94`, `41a7c4ff7`, `fada74567`): the check reads the committed snapshot `docs/design/attest-catalog-snapshot-v1.json` | `bh-whwszb` (`872258967`): `just attest-architecture-contracts` gives the same result with an empty `BH_HOME` and with the factory's real config, and planted violations still fail. Its reviewer also ran a full runner simulation, with the same result as on the factory |
+| 6, live config and hive registry (E5c) | `architecture-contracts` | already fixed by `bh-dyl0ba` (`26a49ca94`) and `bh-phbv8n` (`41a7c4ff7`, `fada74567`): the check reads the committed snapshot `docs/design/attest-catalog-snapshot-v1.json` | `bh-whwszb` (`872258967`): `just attest-architecture-contracts` gives the same result with an empty `BH_HOME` and with the factory's real config, and planted violations still fail. Its reviewer also ran a full runner simulation, with the same result as on the factory |
 | 7, at least 12-16 CPUs (E5g) | `root-composition` | `bh-8sohkz` (`4305a611a`, landed `890cb48d7`): `cpu_count` passes through `select_engine`, `local_engine` and `describe_broker` | `bh-8sohkz`: the tests simulate a 4-CPU host and inject the count explicitly, and a guard test pins the injection. Before this, `ddd1c7801` only masked the row in the tests |
 | 8, jq not in `/usr/bin` (E5f) | `stateful` | already fixed by `ddd1c7801` (`bh-zrvral`) | `bh-x37bgk` |
 | 9, OpenSSH without DSA (E5f) | `stateful` | already fixed by `7a98360c2` (`bh-sesnwe`); signer policy unchanged | `bh-x37bgk` |
@@ -1684,9 +1684,10 @@ it is a remote red that a local run does not show, so it holds the key out all t
 1. **`stateful` and `architecture-contracts` leave condition 12's hold-out list.** Their
    `bh-q442v` couplings are fixed. Both keys were green on GitHub on the container's tree, and
    green locally on the nearest trees (above).
-2. **`root-composition` leaves it only when `bh-l3b2y8` has landed.** That also needs a GitHub
-   run of the key inside the hardened validator fence that is green with the network closed and
-   agrees with a local run of the same tree. Until then, condition 12 reads: "today
+2. **`root-composition` leaves it only when `bh-l3b2y8` has landed on `main`.** It is merged
+   only into its molecule container `bh-3rag90` (`316cf0b32`), not yet `main`. That also needs a
+   GitHub run of the key inside the hardened validator fence that is green with the network
+   closed and agrees with a local run of the same tree. Until then, condition 12 reads: "today
    `root-composition` (`bh-l3b2y8`)". When the operator accepts this amendment, the accepting
    line can take that half now, or wait for the run.
 3. **Off the hold-out list is not on `accept_keys`.** This amendment changes no configuration.
