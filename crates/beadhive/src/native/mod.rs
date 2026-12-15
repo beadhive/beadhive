@@ -13,7 +13,11 @@
 //! 2. The argv must be UTF-8 and recognised ([`argv::recognise`]): it walks the
 //!    compiled-in command tree to one operation that the ownership table lists, and
 //!    parses completely through the INTERIM overlay ([`overlay`]). Help, `--`,
-//!    completion, root options, unknown flags and parse errors are not recognised.
+//!    completion, root options, unknown flags and parse errors are not recognised. Every
+//!    operation but the `bd` passthrough then delegates, before its handler runs, when
+//!    the payload the shim would run writes its streams in a way the shim has not
+//!    measured ([`UNMEASURED`]): a write that fails after a byte could not end as it
+//!    does.
 //! 3. The operation's handler ([`ops`]) decides. It returns [`Handled::Done`] with the
 //!    bytes to print and the exit status, or [`Handled::Delegate`]. A handler decides
 //!    BEFORE anything is printed or changed: it only returns output, and this module
@@ -49,6 +53,17 @@ pub(crate) use env::Env;
 /// The variable that switches native ports off (ADR Decision 4).
 pub const NATIVE_VAR: &str = "BH_NATIVE";
 
+/// Why a recognised operation delegates before its handler runs: the payload the shim
+/// would run writes its streams in a way the shim has not measured
+/// ([`Streams::Unmeasured`]), so a write that fails after a byte could not end as that
+/// interpreter ends it (its exit words).
+pub(crate) const UNMEASURED: &str =
+    "an interpreter, locale or PYTHON* variable whose exit words the shim cannot give";
+
+/// The `bh bd` passthrough's operation: bd writes its own output on the inherited
+/// descriptors, nothing goes through Python's streams, so it needs no interpreter.
+const PASSTHROUGH: &str = "bd";
+
 /// What a handler decided.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Handled {
@@ -76,7 +91,7 @@ pub(crate) struct Finished {
     pub(crate) written: Written,
     /// The payload's interpreter, whose buffers decide when a buffered write goes out and
     /// whose words a failed flush at exit takes: a forwarding port sets it, [`decide`]
-    /// fills it in for the others when it knows it ([`interpreter`]).
+    /// fills it in for the others when it knows it ([`streams`]).
     pub(crate) interpreter: Option<pyio::Interpreter>,
 }
 
@@ -241,8 +256,9 @@ fn native_enabled(env: &Env) -> bool {
 /// The payload `print`s it without a flush, before any command tree or logging exists:
 /// the line waits in `sys.stdout` for the exit ([`Written::Printed`]), where a stdout
 /// that cannot be written makes the interpreter exit 120 in its own words. Those words
-/// need the payload's interpreter ([`interpreter`]); without it such a failure leaves the
-/// answer unwritten for the payload to write, so a written answer needs no payload.
+/// need the payload's interpreter ([`streams`]). Without it such a failure leaves the
+/// answer unwritten for the payload to write when no byte went out, and after one exits
+/// 120 without them (`docs/NATIVE.md`, residuals), so a written answer needs no payload.
 fn version(args: &[String]) -> Option<Finished> {
     match args {
         [flag] if flag == "--version" || flag == "-V" => Some(Finished {
@@ -254,22 +270,44 @@ fn version(args: &[String]) -> Option<Finished> {
     }
 }
 
-/// The payload's interpreter, when the shim knows how its standard streams behave in
-/// this environment: a measured version ([`pyio::Interpreter::of_site`]), a UTF-8 locale
-/// (the exit's words name the stream's encoding) and no `PYTHON*` variable (they change
-/// the streams' buffering and encoding).
-fn interpreter(ctx: &Context) -> Option<pyio::Interpreter> {
+/// What the shim knows of how the payload's standard streams behave in this environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Streams {
+    /// A measured interpreter ([`pyio::Interpreter::of_site`]) under a UTF-8 locale (the
+    /// exit's words name the stream's encoding) with no `PYTHON*` variable (they change
+    /// the streams' buffering and encoding).
+    Known(pyio::Interpreter),
+    /// A payload the shim would run whose words it cannot give: an interpreter it has not
+    /// measured, a locale that is not UTF-8 or a `PYTHON*` variable.
+    Unmeasured,
+    /// No payload the shim can see without installing one (a standalone channel not
+    /// installed or not warm, a debug build's checkout without its `.venv`): a delegation
+    /// would install it first (or refuse), so no Python answer is there to match.
+    Unseen,
+}
+
+impl Streams {
+    fn interpreter(self) -> Option<pyio::Interpreter> {
+        match self {
+            Self::Known(interpreter) => Some(interpreter),
+            Self::Unmeasured | Self::Unseen => None,
+        }
+    }
+}
+
+/// What the shim knows of the payload's streams in `ctx` ([`Streams`]).
+fn streams(ctx: &Context) -> Streams {
     let python_var = ctx.env.pairs().any(|(name, _)| {
         name.to_str()
             .is_none_or(|n| n.to_ascii_uppercase().starts_with("PYTHON"))
     });
     if python_var || !ctx.env.utf8_locale() {
-        return None;
+        return Streams::Unmeasured;
     }
-    ctx.entry
-        .payload_site()
-        .as_deref()
-        .and_then(pyio::Interpreter::of_site)
+    match ctx.entry.payload_site() {
+        None => Streams::Unseen,
+        Some(site) => pyio::Interpreter::of_site(&site).map_or(Streams::Unmeasured, Streams::Known),
+    }
 }
 
 /// The decision for `args` (the argv after the program name) in `ctx`, without printing.
@@ -285,13 +323,20 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
         return Handled::Delegate("an argument that is not UTF-8");
     };
     if let Some(mut answer) = version(&args) {
-        answer.interpreter = interpreter(ctx);
+        answer.interpreter = streams(ctx).interpreter();
         return Handled::Done(answer);
     }
     let invocation = match argv::recognise(&args) {
         Ok(invocation) => invocation,
         Err(reason) => return Handled::Delegate(reason),
     };
+    // Every answer but the passthrough's is written through Python's streams, whose
+    // exit words a write that fails after a byte needs: when the payload's are not ones
+    // the shim can give, delegate now, before any process runs or anything is written.
+    let streams = streams(ctx);
+    if streams == Streams::Unmeasured && invocation.operation.name != PASSTHROUGH {
+        return Handled::Delegate(UNMEASURED);
+    }
     let decided = match ops::handler(invocation.operation.name) {
         Some(handle) => handle(&invocation, ctx),
         None => Handled::Delegate("no native handler"),
@@ -306,7 +351,7 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
         done.startup.clone_from(startup);
     }
     if done.interpreter.is_none() {
-        done.interpreter = interpreter(ctx);
+        done.interpreter = streams.interpreter();
     }
     Handled::Done(done)
 }
@@ -360,13 +405,35 @@ impl Write for Descriptor<'_> {
     }
 }
 
-/// A stream every write to fails with the errno `0` (`EPIPE` for a closed pipe, `ENOSPC`
-/// for `/dev/full`).
-struct Failing(i32);
+/// A stream that takes `room` bytes (kept in `taken`), then fails every write with the
+/// errno `errno` (`EPIPE` for a closed pipe, `ENOSPC` for `/dev/full`, `EFBIG` for a file
+/// at its size limit).
+struct Failing {
+    room: usize,
+    errno: i32,
+    taken: Vec<u8>,
+}
+
+impl Failing {
+    fn new(room: usize, errno: i32) -> Self {
+        Self {
+            room,
+            errno,
+            taken: Vec::new(),
+        }
+    }
+}
 
 impl Write for Failing {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::from_raw_os_error(self.0))
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.room == 0 {
+            return Err(std::io::Error::from_raw_os_error(self.errno));
+        }
+        let took = buf.len().min(self.room);
+        self.room -= took;
+        self.taken
+            .extend_from_slice(buf.get(..took).unwrap_or_default());
+        Ok(took)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -464,7 +531,7 @@ pub fn unwritable_for_conformance(
         Handled::Done(done) => done,
         Handled::Delegate(reason) => return Err(reason),
     };
-    let (mut other, mut failing) = (Vec::new(), Failing(errno));
+    let (mut other, mut failing) = (Vec::new(), Failing::new(0, errno));
     let pipe = pyio::Descriptor::PIPE;
     let played = if stdout_fails {
         write_answer(&done, (&mut failing, pipe), (&mut other, pipe))
@@ -472,6 +539,42 @@ pub fn unwritable_for_conformance(
         write_answer(&done, (&mut other, pipe), (&mut failing, pipe))
     };
     Ok((other, exited(played).ok()))
+}
+
+/// What [`partly_writable_for_conformance`] saw: the bytes stdout took, stderr, and the
+/// exit status (`None` for an answer left unwritten).
+pub type PartlyWritten = (Vec<u8>, Vec<u8>, Option<u8>);
+
+/// [`decide_for_conformance`] written as [`run`] writes it with a stdout that takes
+/// `room` bytes and then fails every write with `errno`, as a file at its size limit does
+/// (`EFBIG`) (tests only; not part of any interface): `Ok((the bytes stdout took, stderr,
+/// Some(exit code)))` for a native answer, with `None` for one left unwritten (having
+/// written nothing); `Err(reason)` for a delegation.
+///
+/// # Errors
+///
+/// The delegation reason when the shim would hand the invocation to the payload.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn partly_writable_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+    room: usize,
+    errno: i32,
+) -> Result<PartlyWritten, &'static str> {
+    let ctx = conformance_context(vars, cwd, now, package, purelib);
+    let done = match decide(args, &ctx) {
+        Handled::Done(done) => done,
+        Handled::Delegate(reason) => return Err(reason),
+    };
+    let (mut stdout, mut stderr) = (Failing::new(room, errno), Vec::new());
+    let pipe = pyio::Descriptor::PIPE;
+    let played = write_answer(&done, (&mut stdout, pipe), (&mut stderr, pipe));
+    Ok((stdout.taken, stderr, exited(played).ok()))
 }
 
 /// [`unwritable_for_conformance`] with stderr a pipe whose reader has gone (`EPIPE`)
@@ -766,6 +869,56 @@ mod tests {
             decide(&args(&["work", "claim", "b"]), &ctx(&[])),
             Handled::Delegate("not native-owned")
         );
+    }
+
+    /// A payload whose exit words the shim cannot give (an unmeasured interpreter, a
+    /// locale that is not UTF-8, a `PYTHON*` variable) has every recognised operation but
+    /// the passthrough delegate before its handler runs (no process, nothing read), so no
+    /// write of an answer can fail after a byte without those words; `--version` still
+    /// answers, with no interpreter.
+    #[test]
+    fn an_unmeasured_payload_delegates_before_the_handler_and_version_still_answers() {
+        let at = |site: &str, pairs: &[(&str, &str)]| {
+            let mut ctx = ctx(pairs);
+            ctx.entry = config::entry::Inputs::fixed(0.0, Path::new("/v/pkg"), Path::new(site));
+            ctx
+        };
+        let measured = "/v/lib/python3.12/site-packages";
+        assert_eq!(
+            streams(&at(measured, &[("LANG", "C.UTF-8")])),
+            Streams::Known(pyio::Interpreter::of_site(Path::new(measured)).unwrap())
+        );
+        let unmeasured = [
+            at("/v/lib/python3.13/site-packages", &[]),
+            at("/v/lib/site-packages", &[]),
+            at(measured, &[("LANG", "en_US.ISO-8859-1")]),
+            at(measured, &[("LC_ALL", "de_DE"), ("LANG", "C.UTF-8")]),
+            at(measured, &[("PYTHONUNBUFFERED", "1")]),
+        ];
+        for ctx in &unmeasured {
+            assert_eq!(streams(ctx), Streams::Unmeasured, "{:?}", ctx.env);
+            for argv in [
+                &["config", "get", "work.max_commits"][..],
+                &["worktree", "path", "--bead", "wd-1"],
+                &["work", "brief", "wd-1"],
+                &["work", "list"],
+                &["hive", "context"],
+                &["config", "set", "work.max_commits", "4"],
+            ] {
+                assert_eq!(
+                    decide(&args(argv), ctx),
+                    Handled::Delegate(UNMEASURED),
+                    "{argv:?} under {:?}",
+                    ctx.env
+                );
+            }
+            let Handled::Done(version) = decide(&args(&["--version"]), ctx) else {
+                panic!("--version delegated under {:?}", ctx.env);
+            };
+            assert_eq!(version.interpreter, None);
+        }
+        // The passthrough writes nothing through Python's streams: it is not held to this.
+        assert!(ops::handler(PASSTHROUGH).is_some());
     }
 
     /// `bh --version` with a stdout that cannot be written: the interpreter's exit, in

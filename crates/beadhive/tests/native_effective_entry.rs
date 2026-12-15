@@ -98,7 +98,8 @@ use std::process::{Command, Stdio};
 use beadhive::native::config::{entry, subset};
 use beadhive::native::{
     closed_stderr_for_conformance, closed_stdout_for_conformance, decide_for_conformance,
-    decide_merged_for_conformance, raised_for_conformance, unwritable_for_conformance,
+    decide_merged_for_conformance, partly_writable_for_conformance, raised_for_conformance,
+    unwritable_for_conformance,
 };
 use serde_json::{json, Value};
 
@@ -109,6 +110,9 @@ const NOW: f64 = 1_000_000.0;
 
 /// `ENOSPC` (28 on Linux and macOS): what every write to `/dev/full` fails with.
 const ENOSPC: i32 = 28;
+
+/// `EFBIG` (27 on Linux and macOS): what a write past the file size limit fails with.
+const EFBIG: i32 = 27;
 
 const FLEET: &str = "\
 schema_version: 1
@@ -458,6 +462,17 @@ struct Ask {
     now: Option<f64>,
     /// The errnos whose `OSError` the helper words (its report's `raised`).
     errnos: Vec<i32>,
+    /// Whether each case is served once more at a file size limit.
+    limit: Limit,
+}
+
+/// Whether an oracle run serves each case once more with stdout a file that takes one
+/// byte and then fails every write with `EFBIG` (its report's `efbig_stdout`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Limit {
+    #[default]
+    None,
+    OneByte,
 }
 
 /// When the helper writes the entry.
@@ -501,6 +516,7 @@ fn oracle_asking(
         "write_once": ask.writes == Writes::Once,
         "bd_count": world.text(BD_RUNS),
         "errnos": ask.errnos,
+        "efbig": (ask.limit == Limit::OneByte).then(|| world.text("efbig-stdout")),
     });
     let spec_path = world.root.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
@@ -956,6 +972,21 @@ fn native_runs_in_a_child(
     env: &[(String, String)],
     full: bool,
 ) -> Vec<Value> {
+    native_runs_in_a_child_with(world, report, runs, env, full, false)
+}
+
+/// [`native_runs_in_a_child`]; with `partly`, each native answer also has
+/// `"partly_out"`: written with a stdout that takes one byte and then fails every write
+/// with `EFBIG`, `{"stdout": the byte it took, "stderr", "code"}` (`code` null for an
+/// answer left unwritten).
+fn native_runs_in_a_child_with(
+    world: &World,
+    report: &Value,
+    runs: &[Value],
+    env: &[(String, String)],
+    full: bool,
+    partly: bool,
+) -> Vec<Value> {
     let (package, purelib) = payload(report);
     let job = world.root.join("merged-job.json");
     let out = world.root.join("merged-out.json");
@@ -968,6 +999,7 @@ fn native_runs_in_a_child(
         "count": world.text(BD_RUNS),
         "git_count": world.text(GIT_RUNS),
         "full": full,
+        "partly": partly,
     });
     fs::write(&job, serde_json::to_vec(&spec).unwrap()).unwrap();
     let done = Command::new(std::env::current_exe().unwrap())
@@ -1078,13 +1110,9 @@ fn merged_stream_child() {
         let fields = answer.as_object_mut().unwrap();
         fields.insert("bd_runs".into(), bd_runs);
         fields.insert("git_runs".into(), git_runs);
-        let full = spec.get("full") == Some(&json!(true));
-        if full && !fields.contains_key("delegated") {
-            for (key, stdout_fails) in [("full_out", true), ("full_err", false)] {
-                let decision = (args.as_slice(), vars.as_slice(), cwd.as_path(), now);
-                let value = on_dev_full(decision, (&package, &purelib), stdout_fails);
-                fields.insert(key.into(), value);
-            }
+        if !fields.contains_key("delegated") {
+            let decision = (args.as_slice(), vars.as_slice(), cwd.as_path(), now);
+            fields.extend(failing_writes(&spec, decision, (&package, &purelib)));
         }
         answers.push(answer);
     }
@@ -1093,6 +1121,42 @@ fn merged_stream_child() {
         serde_json::to_vec(&Value::Array(answers)).unwrap(),
     )
     .unwrap();
+}
+
+/// The native answer to `decision` (`args`, `vars`, `cwd`, `now`) with the payload at
+/// `payload`, written to failing streams as the child's job asks: `"full_out"` and
+/// `"full_err"` ([`on_dev_full`]) when it is `full`, and `"partly_out"`
+/// ([`on_a_size_limit`]) when it is `partly`.
+fn failing_writes(
+    spec: &Value,
+    decision: (&[OsString], &[(String, String)], &Path, f64),
+    payload: (&Path, &Path),
+) -> Vec<(String, Value)> {
+    let mut fields = Vec::new();
+    if spec.get("full") == Some(&json!(true)) {
+        for (key, stdout_fails) in [("full_out", true), ("full_err", false)] {
+            fields.push((key.into(), on_dev_full(decision, payload, stdout_fails)));
+        }
+    }
+    if spec.get("partly") == Some(&json!(true)) {
+        fields.push(("partly_out".into(), on_a_size_limit(decision, payload)));
+    }
+    fields
+}
+
+/// The native answer to `decision` with the payload at `payload`, written with a stdout
+/// that takes one byte and then fails every write with `EFBIG`: `{"stdout": the byte it
+/// took, "stderr", "code"}`, `code` null for an answer left unwritten.
+fn on_a_size_limit(
+    (args, vars, cwd, now): (&[OsString], &[(String, String)], &Path, f64),
+    (package, purelib): (&Path, &Path),
+) -> Value {
+    let vars = os_pairs(vars);
+    let (stdout, stderr, code) =
+        partly_writable_for_conformance(args, vars, cwd, now, package, purelib, 1, EFBIG)
+            .unwrap_or_else(|reason| panic!("{args:?}: the decision changed to {reason}"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    json!({"stdout": text(&stdout), "stderr": text(&stderr), "code": code})
 }
 
 /// The native answer to `decision` (`args`, `vars`, `cwd`, `now`) with the payload at
@@ -2573,6 +2637,92 @@ fn off_a_hit_an_echoed_answer_or_refusal_is_pythons() {
     );
 }
 
+/// The reads [`off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`]
+/// writes to a stdout that takes one byte: an echo alone, an echo with a stderr line
+/// after it, and one that runs `git`.
+const PARTLY_CASES: [Case; 3] = [
+    case(&["config", "get", "work.max_commits"]),
+    case(&["config", "get", "work.max_commits", "--hive", "wd"]),
+    at_dir(&["worktree", "path", "--bead", "wd-1"], REPO),
+];
+
+/// Why every recognised operation but the passthrough delegates, before its port runs,
+/// when the payload's exit words are not ones the shim can give.
+const UNMEASURED: &str =
+    "an interpreter, locale or PYTHON* variable whose exit words the shim cannot give";
+
+/// Off a hit, with no banner: a stdout that takes one byte and then fails with `EFBIG` (a
+/// file at its size limit). Python's echo raises past click to its boundary handler: the
+/// timestamped `cli_command_error` event, `✗ OSError: [Errno 27] File too large`, the
+/// interpreter's two lines for the stdout it cannot flush at exit, status 120. The native
+/// answer is every line but the event, byte for byte, and the same status: the residual
+/// that needs operator acceptance (review of bh-6f57nv, round 2), any error other than
+/// `EPIPE` on stdout after a byte reached either stream. Under a locale that is not
+/// UTF-8, or with a payload on an unmeasured interpreter (3.13), the exit's words are not
+/// the shim's to give: each read delegates before its port runs, starting neither `bd`
+/// nor `git`.
+#[test]
+fn off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = plain_world("offhit-efbig", OFFHIT_BD);
+    let ask = Ask {
+        limit: Limit::OneByte,
+        writes: Writes::Never,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &PARTLY_CASES, &[], &ask);
+    let python = at(&report, "efbig_stdout").as_array().unwrap();
+    assert_eq!(python.len(), PARTLY_CASES.len());
+    let run = |c: &Case| json!({"argv": c.argv, "cwd": world.text(c.cwd)});
+    let latin = with_var(&world, "LANG", "en_US.ISO-8859-1");
+    let unmeasured_site = world.text("payload/lib/python3.13/site-packages");
+    let mut runs: Vec<Value> = PARTLY_CASES.iter().map(run).collect();
+    for c in &PARTLY_CASES {
+        let with = |key: &str, value: Value| {
+            let mut changed = run(c);
+            changed.as_object_mut().unwrap().insert(key.into(), value);
+            changed
+        };
+        runs.extend([
+            with("env", json!(latin)),
+            with("purelib", json!(unmeasured_site)),
+        ]);
+    }
+    let native = native_runs_in_a_child_with(&world, &report, &runs, &world.env(), false, true);
+    let (answered, unmeasured) = native.split_at(PARTLY_CASES.len());
+    let reported = "\u{2717} OSError: [Errno 27] File too large\n";
+    for ((case, python), ours) in PARTLY_CASES.iter().zip(python).zip(answered) {
+        let stdout = at(python, "stdout").as_str().unwrap();
+        let stderr = at(python, "stderr").as_str().unwrap();
+        let (events, rest): (Vec<&str>, Vec<&str>) = stderr
+            .split_inclusive('\n')
+            .partition(|line| line.contains(COMMAND_ERROR_EVENT));
+        assert_eq!(at(python, "code"), &json!(120), "{case:?}: Python {python}");
+        assert_eq!(stdout.len(), 1, "{case:?}: Python {python}");
+        assert_eq!(events.len(), 1, "{case:?}: Python {stderr:?}");
+        let rest = rest.concat();
+        assert!(rest.starts_with(reported), "{case:?}: Python {stderr:?}");
+        assert!(
+            rest.ends_with("\nOSError: [Errno 27] File too large\n"),
+            "{case:?}: Python {stderr:?}"
+        );
+        assert_eq!(
+            at(ours, "partly_out"),
+            &json!({"stdout": stdout, "stderr": rest, "code": 120}),
+            "{case:?}: native {ours}"
+        );
+    }
+    assert_eq!(unmeasured.len(), 2 * PARTLY_CASES.len());
+    for ours in unmeasured {
+        assert_eq!(
+            ours,
+            &json!({"delegated": UNMEASURED, "bd_runs": [0, 0, 0, 0], "git_runs": [0, 0, 0, 0]}),
+        );
+    }
+}
+
 /// A `git` that may record its runs (a `GIT_TRACE*` target, or configuration given
 /// through the environment) has every port that would run `git` and could still delegate
 /// after it delegate before it starts (review of bh-rl4txx, item b); so does a `GIT_*`
@@ -2825,6 +2975,7 @@ fn the_audit_tables_in_the_docs_are_the_tested_ones() {
         "the fleet layer may take part (an HQ checkout exists)",
         // `pyio::UNWRITTEN`: `--version`'s one delegation, after the decision.
         "a write that failed before any byte was written, in words the shim cannot give",
+        UNMEASURED,
     ] {
         assert!(audit.contains(reason), "the per-op audit names {reason:?}");
     }

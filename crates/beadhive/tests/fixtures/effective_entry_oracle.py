@@ -6,7 +6,7 @@ Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ...], "digest_envs": [{...}, ...], "merged": <bool, optional>, "closed_stderr": <bool,
 optional>, "closed_stdout": <bool, optional>, "full": <bool, optional>, "serve_only": <bool,
 optional>, "write_once": <bool, optional>, "bd_count": "<path, optional>", "errnos": [<int>, ...,
-optional]}``. A run is an argv list, run in
+optional], "efbig": "<path, optional>"}``. A run is an argv list, run in
 ``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
 Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
 ``config.yaml``, restore floor and state files); nothing of this process's own environment
@@ -37,6 +37,11 @@ It prints one JSON object:
 * ``full_stdout`` and ``full_stderr``: only with ``"full": true``, for each argv two more fresh
   processes served from the entry with stdout (then stderr) opened on ``/dev/full``, where every
   write fails with ``ENOSPC``: ``{"stderr", "code"}`` and ``{"stdout", "code"}``.
+* ``efbig_stdout``: only with ``"efbig"`` (a scratch file's path in the planted world), for
+  each argv one more fresh process served from the entry with stdout that file, one byte short
+  of the process's file size limit (``RLIMIT_FSIZE``, ``SIGXFSZ`` ignored), so its first write
+  takes one byte and every write after it fails with ``EFBIG``: ``{"stdout": what the file
+  took, "stderr", "code"}``.
 * ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
   the ``OSError`` this interpreter raises for it, as ``str(type(e).__name__) + ": " + str(e)``.
 
@@ -48,8 +53,8 @@ and serves every argv from it (later ``writer`` items are ``null``).
 * ``entries``: the entry files after each case's runs.
 * ``bd_runs``: only with ``"bd_count"``, the file the world's planted ``bd`` appends one line to
   each time it runs: ``{"writer", "served", "merged", "closed_stderr", "closed_stdout",
-  "full_stdout", "full_stderr"}``, each a list with how many times each case's run of that kind
-  started ``bd``.
+  "full_stdout", "full_stderr", "efbig_stdout"}``, each a list with how many times each case's
+  run of that kind started ``bd``.
 
 A test helper, not part of the shim: nothing under crates/*/src runs Python. The payload is
 this checkout's editable install, so the writer is told it is not editable (the native
@@ -60,6 +65,8 @@ from __future__ import annotations
 
 import json
 import os
+import resource
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -157,6 +164,43 @@ def run_full(spec: dict, case: list[str] | dict, full: str) -> dict:
     return {other: getattr(done, other).decode("utf-8", "replace"), "code": done.returncode}
 
 
+# The file size limit of an ``efbig`` run (bytes): roomy enough for anything else the process
+# writes, while its stdout file starts one byte short of it.
+FSIZE = 1024
+
+
+def _at_the_size_limit() -> None:
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    _soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FSIZE, hard))
+
+
+def run_efbig(spec: dict, case: list[str] | dict, scratch: Path) -> dict:
+    """One served run whose stdout is a file one byte short of the process's file size limit:
+    its first write takes one byte, every later one fails with ``EFBIG``."""
+    argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
+    scratch.write_bytes(b"z" * (FSIZE - 1))
+    with scratch.open("ab") as out:
+        done = subprocess.run(
+            [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"], *argv],
+            env=spec["env"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.PIPE,
+            preexec_fn=_at_the_size_limit,
+            timeout=300,
+            check=False,
+        )
+    took = scratch.read_bytes()[FSIZE - 1 :]
+    scratch.unlink()
+    return {
+        "stdout": took.decode("utf-8", "replace"),
+        "stderr": done.stderr.decode("utf-8", "replace"),
+        "code": done.returncode,
+    }
+
+
 def lines(path: str | None) -> int:
     if path is None:
         return 0
@@ -217,10 +261,10 @@ def main(argv: list[str]) -> int:
 
     home = Path(spec["env"]["BH_HOME"])
     writer, served, merged, closed_stderr, closed_stdout, after = [], [], [], [], [], []
-    full_stdout, full_stderr = [], []
+    full_stdout, full_stderr, efbig_stdout = [], [], []
     count = spec.get("bd_count")
     kinds = ("writer", "served", "merged", "closed_stderr", "closed_stdout")
-    bd_runs = {kind: [] for kind in (*kinds, "full_stdout", "full_stderr")}
+    bd_runs = {kind: [] for kind in (*kinds, "full_stdout", "full_stderr", "efbig_stdout")}
     for at, args in enumerate(spec["runs"]):
         writes = not spec.get("serve_only") and (at == 0 or not spec.get("write_once"))
         if writes:
@@ -247,6 +291,10 @@ def main(argv: list[str]) -> int:
             full_stderr.append(
                 counted(count, bd_runs, "full_stderr", run_full, spec, args, "stderr")
             )
+        if spec.get("efbig"):
+            efbig_stdout.append(
+                counted(count, bd_runs, "efbig_stdout", run_efbig, spec, args, Path(spec["efbig"]))
+            )
         after.append(entries(home))
     report = {
         "names": {
@@ -268,6 +316,7 @@ def main(argv: list[str]) -> int:
         "closed_stdout": closed_stdout,
         "full_stdout": full_stdout,
         "full_stderr": full_stderr,
+        "efbig_stdout": efbig_stdout,
         "entries": after,
     }
     if spec.get("errnos"):

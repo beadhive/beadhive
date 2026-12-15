@@ -27,15 +27,20 @@ from it.
 
 | Op (catalog name) | Reads | Answers when | Delegates on (reason) |
 |---|---|---|---|
-| `config get` (`config.get`) | Any key of the effective config (the host layer, or a verified entry's merged payload); `hives.<id>.<key>` through `managed_repos` (`prefix`, `provider`, `org`, `repo`, flexible match). | The payload (its `hq` aside) is in the subset, and the value is a boolean, text (any character; a CSI sequence is stripped as it is written off a terminal, as `click.echo` does), an integer, `null`, or a list or mapping (`json.dumps`: float `repr`, ASCII escapes). | `an effective config outside the native subset (its hq section aside)`; `a non-integer number` (a float scalar); `a payload integer wider than 64 bits`; a key that is not set; `--scope fleet`; `--scope host` on a hit; a `plugins` or `backfill` key with `--hive`; text outside ASCII under a locale that is not UTF-8. |
-| `worktree path` (`worktree.path`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`); `BH_WORKTREES`; without `--hive`, git's top level. | The payload is in the subset and the hive's fields are plain path segments; the payload's refusals (no hive, no managed worktree) are answered in its words. | `an effective config outside the native subset (its hq section aside)`; no `BH_WORKTREES`; without `--hive`: a `GIT_*` variable outside the allowed few, a git that may trace, a locale that is not UTF-8 (all before git runs). |
-| `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`); git's top level under `GIT_WORKSPACE`. | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. | `an effective config outside the native subset (its hq section aside)`; a `GIT_*` variable or a git that may trace; a text answer under a locale that is not UTF-8 (before git runs). |
-| `work brief` (`work.brief`) | Off a hit: `managed_repos`, `work.validate_cmd` (hive, then host). On a hit: nothing. | Off a hit, as Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit: a locale that is not UTF-8 or a git that may trace (before git runs). |
-| `work issue`, `work list`, `work ready` (`work.issue`, `work.list`, `work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as Python's buffers write a forward ([below](#writing)). | On a hit, before any process: the `bd` read reason above. Off a hit, before git: a locale that is not UTF-8, a git that may trace, an interpreter whose buffering is not measured. |
+| `config get` (`config.get`) | Any key of the effective config (the host layer, or a verified entry's merged payload); `hives.<id>.<key>` through `managed_repos` (`prefix`, `provider`, `org`, `repo`, flexible match). | The payload (its `hq` aside) is in the subset, and the value is a boolean, text (any character; a CSI sequence is stripped as it is written off a terminal, as `click.echo` does), an integer, `null`, or a list or mapping (`json.dumps`: float `repr`, ASCII escapes). | `an effective config outside the native subset (its hq section aside)`; `a non-integer number` (a float scalar); `a payload integer wider than 64 bits`; a key that is not set; `--scope fleet`; `--scope host` on a hit; a `plugins` or `backfill` key with `--hive`. |
+| `worktree path` (`worktree.path`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`); `BH_WORKTREES`; without `--hive`, git's top level. | The payload is in the subset and the hive's fields are plain path segments; the payload's refusals (no hive, no managed worktree) are answered in its words. | `an effective config outside the native subset (its hq section aside)`; no `BH_WORKTREES`; without `--hive`: a `GIT_*` variable outside the allowed few, a git that may trace (both before git runs). |
+| `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`); git's top level under `GIT_WORKSPACE`. | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. | `an effective config outside the native subset (its hq section aside)`; a `GIT_*` variable or a git that may trace (before git runs). |
+| `work brief` (`work.brief`) | Off a hit: `managed_repos`, `work.validate_cmd` (hive, then host). On a hit: nothing. | Off a hit, as Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit: a git that may trace (before git runs). |
+| `work issue`, `work list`, `work ready` (`work.issue`, `work.list`, `work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as Python's buffers write a forward ([below](#writing)). | On a hit, before any process: the `bd` read reason above. Off a hit, before git: a git that may trace. |
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
 | `bh bd` passthrough (`bd`), routed or not | The host layer only (`passthrough.bd_enabled`, `managed_repos` for routing), never an entry. | A host the native loader reads itself. | On every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
-| `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. |
+| `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. Before anything is read or written: the interpreter reason below. |
 | `bh --version` (no catalog operation) | Nothing. | Always: the embedded lockstep version, which is what the payload prints on an HQ host too, written as the payload's `print` without a flush ([below](#writing)). | Only when its write fails and the exit's words are unknown (no measured payload interpreter, a locale that is not UTF-8, a `PYTHON*` variable): `a write that failed before any byte was written, in words the shim cannot give`, after the decision. |
+
+Every op but the passthrough and `--version` also delegates as soon as it is recognised, before
+its port reads anything or starts a process, when the payload's exit words are unknown here (no
+measured payload interpreter, a locale that is not UTF-8, a `PYTHON*` variable; [below](#writing)):
+`an interpreter, locale or PYTHON* variable whose exit words the shim cannot give`.
 
 The table is checked: `crates/beadhive/tests/native_effective_entry.rs` names every native-owned
 operation of `tests/oracle/native-owned.json` (and `--version`) against this table, and holds each
@@ -108,8 +113,10 @@ command whose stream cannot be written match the payload's:
   handler (`cli_root.run`), which logs a `cli_command_error` event, echoes `✗ <class>: <error>`
   on stderr and exits 1; the stream that failed keeps its bytes, so its flush at exit fails
   again and the interpreter exits 120. When that error comes before any byte reached either
-  stream, the shim writes nothing and hands the invocation to the payload; after one, it writes
-  what the payload does except the event line ([residuals](#residuals)).
+  stream, the shim writes nothing and hands the invocation to the payload. After one (the
+  banner on a hit, or part of stdout itself when a file reaches its size limit, `EFBIG`), it
+  writes every line the payload does but the event, and exits as it does
+  ([residuals](#residuals)).
 - A stdout that still holds bytes at exit and cannot be flushed (a forward's small stdout,
   `--version`) exits 120 with the interpreter's own two lines on stderr: the stream, then the
   `OSError` subclass its errno selects with `[Errno <n>] <strerror>` (`BrokenPipeError: [Errno
@@ -118,10 +125,17 @@ command whose stream cannot be written match the payload's:
 
 These rules were measured on CPython 3.11, 3.12 and 3.14. The exit's words need the payload's
 interpreter version, read from its `site-packages` path (or a dev checkout's `.venv`), a UTF-8
-locale (they name the stream's encoding) and no `PYTHON*` variable. A forward needs them before
-`bd` starts, and delegates there without them. Any other answer is decided without them: when a
-failure needs the words and they are unknown, nothing written yet leaves the answer to the
-payload, and after a byte the shim exits 120 without them.
+locale (they name the stream's encoding) and no `PYTHON*` variable. When the shim sees a payload
+but cannot give its words (another interpreter, such as 3.13; a locale that is not UTF-8; a
+`PYTHON*` variable), every recognised operation but the `bd` passthrough delegates as soon as it
+is recognised, before its port reads anything or starts a process, so no answer can fail after a
+byte without them. A forward also needs the interpreter's buffering, and delegates before `bd`
+when it sees no payload at all. Only two answers are written without the words: `--version`,
+which needs no payload, and an echoed answer when the shim sees no payload (a standalone channel
+not installed or not warm, a debug build's checkout without its `.venv`), where a delegation
+would install the payload first or refuse. There, when a failure needs the words, nothing
+written yet leaves the answer to the payload, and after a byte the shim exits 120 without them
+([residuals](#residuals)).
 
 `off_a_hit_a_bd_forward_is_written_as_pythons_buffers_write_it` and
 `off_a_hit_an_echoed_answer_or_refusal_is_pythons` hold 31 reads to the payload, split, merged,
@@ -133,7 +147,12 @@ worktree; `hive context` in a hive, outside one and in an unregistered repositor
 get`'s refusals (`--hive` with `--scope`, a bad `--scope`). On a hit,
 `version_is_written_as_python_prints_it_on_a_hit` holds `--version` to the same columns, and
 `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` holds `/dev/full` after the
-banner to the payload's lines but its event.
+banner to the payload's lines but its event. Off a hit,
+`off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event` holds a stdout that takes
+one byte and then fails with `EFBIG` (`config get`, with and without `--hive`, and `worktree
+path`) to the same: every line but the event, and status 120. It also holds each of them to
+delegating before `git` or `bd` starts under a locale that is not UTF-8 and with a payload on
+3.13.
 `a_failed_write_is_worded_as_the_payloads_interpreter_raises_it` holds the words to the payload
 interpreter's `OSError` for errnos 1 to 140. The replay corpus
 (`tests/oracle/corpus`) was not re-recorded for them: recording builds its hive fixtures with the
@@ -165,12 +184,12 @@ What is not closed, and why:
 | A non-ASCII digit in `work ready`'s truncation notice | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
 | Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice; a native brief records one query fewer than the payload (its `_bead_kind` runs `git show-ref`). | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
-| **Unresolved, needs operator acceptance:** a write error other than `EPIPE` inside the verb after a byte was written, stdout the stream that failed (on a hit: the banner is out, then the answer's echo fails on `/dev/full`) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ OSError: [Errno 28] No space left on device`, then the interpreter's two exit lines, and exits 120. Native writes the same except the event line, and exits 120. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. |
-| A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. For a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`) `bd` has already run once, and the payload runs it again. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
+| **Unresolved, needs operator acceptance:** a write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
+| A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. `bd` has then already run once, and the payload runs it again: for a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`), and for `work brief` (its first echo on `/dev/full`), whose `bd show --json` runs twice and prints no tip in JSON mode. A forward without `--json` (`work issue`, `work list`, `work ready`) runs bd 1.3.4's `maybeShowTip` twice: the first run may print a tip (captured by the shim, never written) and record it as shown, a tip nobody saw, which the second run may then leave out. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
 | A write that fails on a terminal (`EIO` after a hangup), or with `EAGAIN` (a non-blocking stream) | Not tested. Before any byte native delegates; after one it exits as in the rows above, without the `✗` line or the exit's words for an errno it does not word (`EAGAIN`). | Not reproducible in a planted world without a terminal; a non-blocking standard stream is set by the parent. |
-| A failure after a byte when the exit's words are unknown (an echo answer under a locale that is not UTF-8, a payload interpreter other than 3.11, 3.12 or 3.14) | Not tested. Native exits 120 without the interpreter's two lines. | The words name the interpreter's version and the stream's encoding. |
+| **Unresolved, needs operator acceptance:** a write error other than `EPIPE` after a byte when the exit's words are unknown: `--version` (any payload interpreter, locale or `PYTHON*` variable the shim cannot word), or an echoed answer when the shim sees no payload at all | Python ends as above. Native exits 120 and writes the `✗` line of an echo, but neither the event line (above) nor the interpreter's two exit lines. | `--version` needs no payload (`tests/native_version.rs`), and with no payload a delegation would install it first or refuse, so neither has an interpreter to word for. Every other answer delegates before its port runs (next rows). Held by `a_stdout_that_fails_after_a_byte_ends_as_the_payload_does_but_its_event`. |
 | A `git` that is not a program (`ENOEXEC`) on a libc whose spawn runs such a file through `/bin/sh` | Not tested (Linux reports `ENOEXEC`, and the port delegates as Python raises). | The shim spawns through the platform's `posix_spawnp`. |
-| A forwarding port on an interpreter other than 3.11, 3.12 or 3.14 | Delegates before `bd`. | Unmeasured buffering and exit wording. |
+| A payload the shim sees whose exit words it cannot give (an interpreter other than 3.11, 3.12 or 3.14, such as 3.13; a locale that is not UTF-8; a `PYTHON*` variable) | Every recognised operation but the passthrough delegates as soon as it is recognised, before its port reads anything or starts `bd` or `git`; `--version` answers (row above). A forward also delegates before `bd` when it sees no payload. | Unmeasured buffering and exit wording. Held by `an_unmeasured_payload_delegates_before_the_handler_and_version_still_answers` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
 
 ## Measuring the factory's hit cost and hit rate {#measure}
 

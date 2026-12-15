@@ -51,8 +51,12 @@
 //! then the exit's words depend on the interpreter; a forward and `bh --version`'s
 //! unflushed `print` depend on it whenever stdout holds bytes at exit, so a forwarding
 //! port needs the payload's interpreter version before it runs `bd`
-//! ([`Interpreter::of_site`]). Without it, a failure whose words need it leaves the
-//! answer unwritten when nothing was written yet.
+//! ([`Interpreter::of_site`]). Native dispatch delegates every answer whose payload it
+//! sees but cannot word for before the port runs (`native::UNMEASURED`); only
+//! `--version`, and an echoed answer when no payload is seen, are played without an
+//! interpreter. There a failure whose words need it leaves the answer unwritten when
+//! nothing was written yet, and after a byte exits 120 without them (`docs/NATIVE.md`,
+//! residuals).
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -474,21 +478,29 @@ mod tests {
     type Log = Rc<RefCell<Vec<(Stream, Vec<u8>)>>>;
 
     /// A sink recording which stream wrote what, in order, into one shared log; or one
-    /// whose every write fails with the errno `fails` (a closed pipe's `EPIPE`, a full
-    /// device's `ENOSPC`).
+    /// that takes `room` bytes and then fails every write with the errno `fails` (a
+    /// closed pipe's `EPIPE`, a full device's `ENOSPC`, a file at its size limit's
+    /// `EFBIG`).
     struct Tap {
         log: Log,
         stream: Stream,
         fails: Option<i32>,
+        room: usize,
     }
 
     impl Write for Tap {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut took = buf.len();
             if let Some(errno) = self.fails {
-                return Err(io::Error::from_raw_os_error(errno));
+                if self.room == 0 {
+                    return Err(io::Error::from_raw_os_error(errno));
+                }
+                took = took.min(self.room);
+                self.room -= took;
             }
-            self.log.borrow_mut().push((self.stream, buf.to_vec()));
-            Ok(buf.len())
+            let bytes = buf.get(..took).unwrap_or_default().to_vec();
+            self.log.borrow_mut().push((self.stream, bytes));
+            Ok(took)
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -498,6 +510,7 @@ mod tests {
 
     const EPIPE: i32 = rustix::io::Errno::PIPE.raw_os_error();
     const ENOSPC: i32 = rustix::io::Errno::NOSPC.raw_os_error();
+    const EFBIG: i32 = rustix::io::Errno::FBIG.raw_os_error();
 
     struct Got {
         log: Vec<(Stream, Vec<u8>)>,
@@ -531,11 +544,28 @@ mod tests {
         out: Descriptor,
         fails: [Option<i32>; 2],
     ) -> Option<Got> {
+        played_partly(
+            ops,
+            interpreter,
+            out,
+            fails.map(|f| f.map(|errno| (0, errno))),
+        )
+    }
+
+    /// [`played_failing`], each failing stream first taking the bytes its `(room, errno)`
+    /// gives it room for.
+    fn played_partly(
+        ops: &[Op<'_>],
+        interpreter: Option<Interpreter>,
+        out: Descriptor,
+        fails: [Option<(usize, i32)>; 2],
+    ) -> Option<Got> {
         let log = Rc::new(RefCell::new(Vec::new()));
-        let tap = |stream, fails| Tap {
+        let tap = |stream, fails: Option<(usize, i32)>| Tap {
             log: Rc::clone(&log),
             stream,
-            fails,
+            fails: fails.map(|(_, errno)| errno),
+            room: fails.map_or(0, |(room, _)| room),
         };
         let [out_fails, err_fails] = fails;
         let (mut o, mut e) = (
@@ -961,5 +991,42 @@ mod tests {
         assert!(got
             .of(Stderr)
             .ends_with(b"\nOSError: [Errno 28] No space left on device\n"));
+    }
+
+    /// The ops played, the interpreter, then the stdout and stderr they write.
+    type Case<'a> = (&'a [Op<'a>], Option<Interpreter>, &'a [u8], Vec<u8>);
+
+    /// A stdout that takes one byte and then fails with another error than a broken pipe
+    /// (a file at its size limit, `EFBIG`), off a hit: the payload's boundary handler
+    /// reports the error after its timestamped `cli_command_error` event (the line the
+    /// shim leaves out, an unresolved residual in `docs/NATIVE.md`), and the interpreter
+    /// fails the flush at exit in its own words, status 120. Without the interpreter (no
+    /// payload the shim can see, or `--version` under any unknown one) those words are
+    /// left out too: the residual this pins.
+    #[test]
+    fn a_stdout_that_fails_after_a_byte_ends_as_the_payload_does_but_its_event() {
+        let known = Interpreter::of_minor(12);
+        let exit_words = known
+            .unwrap()
+            .stdout_unflushed(&io::Error::from_raw_os_error(EFBIG))
+            .unwrap();
+        let echo = [Echo(Stdout, &b"3\n"[..])];
+        let version = [W(Stdout, &b"0.49.3\n"[..])];
+        let reported = "\u{2717} OSError: [Errno 27] File too large\n".as_bytes();
+        let cases: [Case<'_>; 4] = [
+            (&echo, known, b"3", [reported, &exit_words].concat()),
+            (&echo, None, b"3", reported.to_vec()),
+            (&version, known, b"0", exit_words.clone()),
+            (&version, None, b"0", Vec::new()),
+        ];
+        for (ops, interpreter, stdout, stderr) in cases {
+            let fails = [Some((1, EFBIG)), None];
+            let got = played_partly(ops, interpreter, Descriptor::PIPE, fails).unwrap();
+            assert_eq!(
+                (got.status, got.of(Stdout), got.of(Stderr)),
+                (FLUSH_FAILED, stdout.to_vec(), stderr),
+                "{ops:?} under {interpreter:?}"
+            );
+        }
     }
 }
