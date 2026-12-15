@@ -4351,6 +4351,7 @@ def _run_config_validate(fix: bool) -> None:
         cv.validate_config(cfg)
         + cv.plugin_settings_problems(cfg)
         + cv.validation_routing_problems(cfg, host=_host_layer_or_empty())
+        + cv.validation_routing_shard_problems(cfg, host=_host_layer_or_empty())
     )
     if rejection is not None:
         problems.append(config._problem("error", rejection))
