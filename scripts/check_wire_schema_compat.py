@@ -1010,6 +1010,14 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
         "max_units": {"type": "integer"},
         "yes": {"type": "boolean"},
     },
+    # bh-d6vmbm (operator direction 2026-12-15, epic bh-eetg8k; confirm at its human review
+    # gate): `bh doctor --section NAME` (repeatable) and `--full` append two optional inputs to
+    # the existing verb. Callers that omit them keep the request and the exit codes; only the
+    # two slow default-skipped sections change, and they are reported as skipped.
+    "doctor": {
+        "section": {"type": "array", "items": {}},
+        "full": {"type": "boolean"},
+    },
     "worktree.status": {
         "local_safe": {"type": "boolean"},
         "root": {"type": "array", "items": {}},
