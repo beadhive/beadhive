@@ -55,10 +55,11 @@ from ..modules.work.application.validation_router import (
     Pacing,
     RouterIO,
     ValidationRouter,
+    finish_exact_pending,
 )
 from ..modules.work.application.validation_routing import Durations
 from ..modules.work.contracts.remote_backend import RemoteBackend, RemoteVerdict
-from ..modules.work.contracts.trust_seam import COLUMNS, RemoteResult
+from ..modules.work.contracts.trust_seam import COLUMNS, FinishCandidate, RemoteResult
 from ..modules.work.domain.landing_boundary import landing_boundary
 from ..modules.work.domain.remote_attestation import command_hash
 from .attested_validation import HiveTrustSettings, trust_policy_for_hive
@@ -69,6 +70,7 @@ __all__ = [
     "GateKey",
     "RoutingRefused",
     "backend_for",
+    "finish_in_flight",
     "gate_router",
     "nested_request",
     "reclaim_routes",
@@ -317,10 +319,13 @@ def gate_router(
     sleep: Callable[[float], None] | None = None,
     pacing: Pacing | None = None,
     ledger_now: Callable[[], float] | None = None,
+    candidate: FinishCandidate | None = None,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
-    check); ``catalog`` maps every active key to its command."""
+    check); ``catalog`` maps every active key to its command.  ``candidate`` is a top-level
+    finish's M, P and C (trust ADR Amendment S1B): it sets the gate's column
+    (``landing_boundary``'s rows 1a and 1b); ``None`` is every other gate, unchanged."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -354,8 +359,14 @@ def gate_router(
         health=health,
         signs=_signs(policy),
         pacing=pacing or Pacing(),
+        record_report=AttestedStore(hive.validation_root).write_report,
     )
-    boundary = landing_boundary(phase, target_ref, hive.integration_branch)
+    boundary = landing_boundary(
+        phase,
+        target_ref,
+        hive.integration_branch,
+        candidate=candidate.merge if candidate is not None else None,
+    )
     router = ValidationRouter(table, policy, ledger, io, boundary=boundary, durations=durations)
     refused = router.static_problems(phase, keys, integration_branch=hive.integration_branch)
     if refused:
@@ -363,6 +374,29 @@ def gate_router(
     _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
     _prune_entries(table, backends, hive.validation_root, echo, warn)
     return router
+
+
+def finish_in_flight(
+    cfg,
+    entry,
+    epic: str,
+    settings: Callable[[], HiveTrustSettings],
+    *,
+    host_work: Mapping | None = None,
+) -> bool:
+    """Whether a ``finish-exact`` request for ``epic`` is still in the route ledger under the
+    shadow-suppression rule's scope (Amendment S1B, 1b.3 step 3): a second finish of the same
+    epic then builds no candidate.  ``False`` when routing is off or the hive has no validation
+    root (no ledger entry can exist).  Raises on an unreadable input: the caller fails closed."""
+    table = routing_table(cfg, entry, host_work=host_work)
+    if not table.enabled:
+        return False
+    hive = settings()
+    if hive.validation_root is None:
+        return False
+    ledger = RouteLedger(hive.validation_root / ROUTES_DIR)
+    policy = trust_policy_for_hive(cfg, entry, hive, record=False)
+    return finish_exact_pending(ledger, policy, table, epic)
 
 
 def _prune_entries(table, backends, root: Path, echo, warn) -> None:

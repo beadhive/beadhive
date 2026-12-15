@@ -65,9 +65,15 @@ from ..contracts.remote_backend import (
     RemoteRunUnobserved,
     RunRef,
 )
-from ..contracts.trust_seam import Accepted, Column, RemoteResult, TrustPolicy
+from ..contracts.trust_seam import (
+    Accepted,
+    Column,
+    FinishCandidate,
+    RemoteResult,
+    TrustPolicy,
+)
 from ..domain.remote_validation import KeyRequest, RemoteRequest
-from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked
+from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked, producer_problem
 from .validation_routing import (
     Durations,
     NoRoute,
@@ -91,11 +97,13 @@ __all__ = [
     "RoutedGate",
     "RouterIO",
     "ValidationRouter",
+    "finish_exact_pending",
 ]
 
 #: Exit 75: UNKNOWN (blocks a required key, tolerated for an optional one).
 UNKNOWN = 75
 MAIN_WITH_INPUT = "main-with-input"
+_FINISH_EXACT: Column = "finish-exact"
 
 RoutingEntry = LocalRoutingBackend | GhActionsRoutingBackend
 
@@ -120,6 +128,9 @@ class Candidate:
     commit: str
     bead: str
     requester: str = "bh"
+    #: Trust ADR Amendment S1B: the finish candidate's M, P and C (``commit`` is then M and
+    #: ``bead`` the epic).  ``None`` -- every gate but a top-level finish -- changes nothing.
+    finish: FinishCandidate | None = None
 
 
 @dataclass(frozen=True)
@@ -177,6 +188,9 @@ class RouterIO:
     local_queued: Mapping[str, int] = field(default_factory=dict)
     signs: Callable[[str], bool] = lambda _name: False
     signed_material: SignedMaterial = _no_signed_material
+    #: Keeps one shadow evaluation's report (a ``trust_policy.TrustReport``: an evidence key's,
+    #: Amendment S1B step 3); the default keeps nothing.
+    record_report: Callable[[object], None] = lambda _report: None
     new_corr: Callable[[], str] = lambda: str(uuid.uuid4())
     pacing: Pacing = field(default_factory=Pacing)
 
@@ -187,9 +201,27 @@ class _Remote:
 
     backend: RoutingEntry
     entry: LedgerEntry
-    keys: dict[str, int]  # key -> shards
+    keys: dict[str, int]  # key -> shards (the GATE keys: the ones ``attest`` decides)
     started: float
     errors: int = 0
+    #: Amendment S1B step 3: keys that ride in this gate run only as evidence (key -> shards).
+    #: They run locally anyway; their results are recorded by the shadow evaluation, never
+    #: passed to ``attest`` and never re-routed.
+    evidence: dict[str, int] = field(default_factory=dict)
+
+
+def finish_exact_pending(
+    ledger: RouteLedger, trust: TrustPolicy, table: ValidationRoutingConfig, bead: str
+) -> bool:
+    """The shadow-suppression rule's scope (Amendment S1B, 1b.3 step 3): the ledger still holds
+    an entry for ``bead``, open or released, with boundary ``finish-exact`` on a
+    ``main-with-input`` routing entry, and ``finish-exact`` is in that entry's ``shadow_at`` or
+    ``accept_at``.  ``False`` for a trust seam that cannot say (nothing configured)."""
+    configured = getattr(trust, "finish_exact_configured", None)
+    if not callable(configured) or not bead:
+        return False
+    routed = {b.name: entry_for(b) for b in table.enabled_backends() if b.is_remote}
+    return any(configured(e.name) for e in ledger.finish_exact_entries(bead, routed))
 
 
 class ValidationRouter:
@@ -266,6 +298,11 @@ class RoutedGate:
         #: Keys whose remote request may have run (an accepted but unobserved dispatch): they
         #: are routed with every remote excluded, without spending ``retry_unknown``.
         self.post_execution: set[str] = set()
+        #: Amendment S1B step 3: keys sent as EVIDENCE in a gate request (they also run
+        #: locally), and whether each one's shadow evaluation was recorded at return time.
+        #: Gate-key results live in ``results`` / ``finish()``; these never do.
+        self.evidence_keys: set[str] = set()
+        self.evidence_recorded: dict[str, bool] = {}
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -291,6 +328,27 @@ class RoutedGate:
             shardable=key.shardable,
         )
         return _route_one(job, self.router, self.obs)
+
+    @property
+    def _finishing(self) -> bool:
+        """A ``finish-exact`` gate with its candidate (Amendment S1B): the only gate whose
+        requests carry M, P and C and whose gate run carries evidence keys."""
+        return self.candidate.finish is not None and self.router.boundary == _FINISH_EXACT
+
+    def _evidence_for(self, backend: RoutingEntry) -> list[str]:
+        """The keys that ride in ``backend``'s gate request as evidence (Amendment S1B step 3):
+        keys placed locally whose advisory shadow this entry would have taken -- admitted by its
+        ``accepts.keys`` but not counted by trust.  Only a finishing gate, only a
+        ``main-with-input`` entry; otherwise none (today's request, byte for byte)."""
+        if not self._finishing or backend.dispatch_shape != MAIN_WITH_INPUT:
+            return []
+        return [
+            name
+            for name in self.local
+            if name not in self.evidence_keys
+            and name in self.shadow_routes
+            and self.shadow_routes[name].name == backend.name
+        ]
 
     def _charge(self, backend: RoutingEntry, key: str) -> None:
         if backend.is_remote:
@@ -324,7 +382,9 @@ class RoutedGate:
                 entries[decision.backend.name] = decision.backend
             pending = []
             for backend_name, names in by_backend.items():
-                failed, ran = self._dispatch_gate(entries[backend_name], names)
+                failed, ran = self._dispatch_gate(
+                    entries[backend_name], names, self._evidence_for(entries[backend_name])
+                )
                 for name in failed:
                     self.excluded[name].add(backend_name)
                     if ran:
@@ -333,8 +393,11 @@ class RoutedGate:
                         self.attempts[name] += 1
                 pending.extend(failed)
 
-    def _request(self, backend: RoutingEntry, names: Sequence[str]) -> RemoteRequest:
+    def _request(
+        self, backend: RoutingEntry, names: Sequence[str], evidence: Sequence[str] = ()
+    ) -> RemoteRequest:
         assert isinstance(backend, GhActionsRoutingBackend)
+        names = (*names, *evidence)
         return RemoteRequest(
             tree=self.candidate.tree,
             commit=self.candidate.commit,
@@ -345,7 +408,11 @@ class RoutedGate:
         )
 
     def _submit(
-        self, backend: RoutingEntry, names: Sequence[str], purpose: str
+        self,
+        backend: RoutingEntry,
+        names: Sequence[str],
+        purpose: str,
+        evidence: Sequence[str] = (),
     ) -> tuple[LedgerEntry | None, str]:
         """Push (and for main-with-input dispatch) one request; ``(ledger entry, "")`` or
         ``(None, why)`` on a pre-execution failure (the validate ref is deleted).  A dispatch
@@ -361,17 +428,18 @@ class RoutedGate:
         entry: LedgerEntry | None = None
         found: RunRef | None = None
         try:
-            request = self._request(backend, names)
+            request = self._request(backend, names, evidence)
             ref = _push(port, request, purpose)
             corr = self.io.new_corr() if backend.dispatch_shape == MAIN_WITH_INPUT else None
             entry = self.router.ledger.open(
                 ref,
                 type=backend.type,
                 purpose=purpose,  # type: ignore[arg-type]
-                keys=names,
-                jobs=sum(jobs_for(backend, name) for name in names),
+                keys=(*names, *evidence),
+                jobs=sum(jobs_for(backend, name) for name in (*names, *evidence)),
                 corr=corr,
                 boundary=self.router.boundary,
+                candidate=self.candidate.finish if self._finishing else None,
             )
             if corr is not None:
                 dispatch = getattr(port, "dispatch", None)
@@ -431,12 +499,15 @@ class RoutedGate:
         why = f"the gate stopped while sending this request ({type(exc).__name__})"
         self.router.ledger.release(entry, why, _cancel_ref(port, found or entry.ref))
 
-    def _dispatch_gate(self, backend: RoutingEntry, names: list[str]) -> tuple[list[str], bool]:
+    def _dispatch_gate(
+        self, backend: RoutingEntry, names: list[str], evidence: Sequence[str] = ()
+    ) -> tuple[list[str], bool]:
         """Dispatch one remote gate request: ``(keys to route again, may have run)``.  A
         pre-execution 75 routes them again (``retry_unknown``); an accepted but unobserved
-        dispatch is a post-execution 75: every remote excluded."""
+        dispatch is a post-execution 75: every remote excluded.  ``evidence`` keys ride in the
+        request but are never part of the returned (re-routable) gate keys."""
         try:
-            entry, why = self._submit(backend, names, "gate")
+            entry, why = self._submit(backend, names, "gate", evidence)
         except RemoteRunUnobserved as exc:
             self.router.ledger.record_outcome(backend.name, "unknown", self.table)
             self.io.warn(
@@ -452,7 +523,9 @@ class RoutedGate:
             )
             return names, False
         shards = {name: backend.shard_count(name) for name in names}  # type: ignore[union-attr]
-        self.remote.append(_Remote(backend, entry, shards, self.io.clock()))
+        extra = {name: backend.shard_count(name) for name in evidence}  # type: ignore[union-attr]
+        self.evidence_keys.update(evidence)
+        self.remote.append(_Remote(backend, entry, shards, self.io.clock(), evidence=extra))
         self.io.echo(
             f"  → {', '.join(names)}: routed to {backend.name} ({entry.ref.ref} @ "
             f"{entry.ref.head_sha[:12]}); the gate waits for its result"
@@ -461,10 +534,27 @@ class RoutedGate:
 
     # ---- shadows (step 4) ----------------------------------------------------------------
 
+    def _shadow_suppressed(self) -> bool:
+        """Amendment S1B, 1b.3 step 3: no advisory shadow for this bead while the ledger holds
+        a ``finish-exact`` entry for it on a ``main-with-input`` entry that lists ``finish-exact``
+        in ``shadow_at`` or ``accept_at`` (the per-bead dispatch group would cancel M's run).
+        Outside that scope -- including every gate with no finish-exact configured -- ``False``."""
+        return finish_exact_pending(
+            self.router.ledger, self.router.trust, self.table, self.candidate.bead
+        )
+
     def _send_shadows(self) -> None:
         by_backend: dict[str, list[str]] = {}
         entries: dict[str, RoutingEntry] = {}
+        if self.shadow_routes and self._shadow_suppressed():
+            self.io.echo(
+                "  · advisory shadows suppressed: a finish-exact request for this bead is in "
+                "the route ledger"
+            )
+            return
         for name, target in self.shadow_routes.items():
+            if name in self.evidence_keys:
+                continue  # it rides in the gate request as evidence (step 3)
             by_backend.setdefault(target.name, []).append(name)
             entries[target.name] = target
         for backend_name, names in by_backend.items():
@@ -605,6 +695,7 @@ class RoutedGate:
         entry = entry_for(remote.backend)
         out: dict[str, int | None] = {}
         outcomes: list[str] = []
+        self._record_evidence(remote, port, verdicts)
         for name, shards in remote.keys.items():
             aggregate = aggregate_key(ref, KeyRequest(name, shards), verdicts)
             if aggregate.outcome == "red":
@@ -661,6 +752,54 @@ class RoutedGate:
         self.router.ledger.record_outcome(remote.backend.name, worst, self.table)  # type: ignore[arg-type]
         self.router.ledger.close(remote.entry)
         return out
+
+    def _record_evidence(self, remote: _Remote, port: RemoteBackend, verdicts: tuple) -> None:
+        """Record the evidence keys of a returned run through the seam's shadow evaluation
+        (ledger purpose ``gate``; Amendment S1B step 3), never through ``attest`` and never
+        re-routed: they already run locally.  Their results are kept apart from the gate keys'
+        (:attr:`evidence_recorded`).  A seam without the evaluation records nothing."""
+        if not remote.evidence:
+            return
+        ref = remote.entry.ref
+        evaluate = getattr(self.router.trust, "shadow_evaluate", None)
+        found = self.router.ledger.find(ref, purpose="gate")
+        entry = entry_for(remote.backend)
+        for name in remote.evidence:
+            self.evidence_recorded[name] = False
+            if not callable(evaluate):
+                continue
+            attestation, bundle = self.io.signed_material(port, ref, name)
+            problem = producer_problem(found, attestation)
+            if problem is not None:
+                self.io.warn(f"  · evidence {name}: identity refused: {problem}")
+                continue
+            result = RemoteResult(
+                ref=ref,
+                verdicts=verdicts,
+                attestation=attestation,
+                bundle=bundle if attestation is not None else None,
+                corr=remote.entry.corr,
+                ledger=found.facts if found is not None else None,
+            )
+            try:
+                report = evaluate(
+                    entry,
+                    name,
+                    self.router.boundary,
+                    ref.tree,
+                    self.keys[name].cmd_hash,
+                    result,
+                    purpose="gate",
+                )
+                if report is not None:
+                    self.io.record_report(report)
+                    self.evidence_recorded[name] = True
+                    self.io.echo(
+                        f"  · {name}: remote evidence on {remote.backend.name} recorded "
+                        "(shadow evaluation); it runs locally"
+                    )
+            except (OSError, ValueError, TypeError) as exc:
+                self.io.warn(f"  · evidence {name}: report not recorded: {type(exc).__name__}")
 
     # ---- fail-fast and close (step 7) ----------------------------------------------------
 
