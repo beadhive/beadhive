@@ -5117,6 +5117,20 @@ class LogConfig(_Section):
     )
 
 
+class DoctorConfig(_Section):
+    """`bh doctor` section selection (bh-eetg8k)."""
+
+    skip_sections: list[str] = Field(
+        default_factory=lambda: ["warnings", "writer_fence"],
+        description=(
+            "Doctor sections `bh doctor` does not run by default because they dominate its "
+            'runtime (about 30 minutes on a large factory). Each is reported as "skipped (... '
+            'use --full)" in text and JSON. `bh doctor --full` runs all, `--section NAME` runs '
+            "only NAME. [] runs everything by default."
+        ),
+    )
+
+
 class ArchiveConfig(_Section):
     """Soft-archive graveyard for retired hives."""
 
@@ -6898,6 +6912,7 @@ class BeadhiveConfig(BaseSettings):
     dolt: DoltConfig = Field(default_factory=DoltConfig)
     git_workspace: GitWorkspaceConfig = Field(default_factory=GitWorkspaceConfig)
     log: LogConfig = Field(default_factory=LogConfig)
+    doctor: DoctorConfig = Field(default_factory=DoctorConfig)
     passthrough: PassthroughConfig = Field(default_factory=PassthroughConfig)
     otel: OtelConfig = Field(default_factory=OtelConfig)
     observaloop: ObservaloopConfig = Field(default_factory=ObservaloopConfig)

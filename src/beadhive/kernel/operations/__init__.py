@@ -94,7 +94,7 @@ dep auth|name:string:o,check:boolean:o
 dep install|name:string:r,version:string:o,yes:boolean:o
 dep list|kind:string:o,missing:boolean:o
 dep show|name:string:r
-doctor|as_json:boolean:o,verbose:boolean:o,seats:boolean:o
+doctor|as_json:boolean:o,verbose:boolean:o,seats:boolean:o,section:array:o,full:boolean:o
 dolt down|
 dolt logs|
 dolt provision|

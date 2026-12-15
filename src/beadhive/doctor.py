@@ -3830,102 +3830,173 @@ def _adopted_unit_warnings() -> list[str]:
         return []
 
 
-def _collect(cfg, *, full_seats: bool = False) -> dict:
-    """Gather the full diagnostics dict, section by section, from the shared inputs.
+#: Sections ``bh doctor`` skips unless asked (``--full`` / ``--section``): the two whose cost
+#: dominates the report (bh-eetg8k; bh-dm3bs measured 932 s + 775 s of 1784 s). Overridable via
+#: ``doctor.skip_sections``; ``[]`` runs everything.
+DEFAULT_SKIP_SECTIONS: tuple[str, ...] = ("warnings", "writer_fence")
 
-    Reuses ``metadata.read_fleet`` / ``registry.*`` / ``gitworkspace.*`` and runs the metadata
-    rollup ONCE (Disk Usage + Fleet Health share it, so no repo is disk-walked twice). Pure data:
-    makes no ``typer.echo`` calls, returns a JSON-able dict keyed by section, plus a
-    ``timings`` key (section name -> milliseconds, plus ``total``) from a monotonic clock.
+#: Every payload section ``--section`` can select, in render order (``timings`` and the
+#: version envelope are not sections).
+SECTION_NAMES: tuple[str, ...] = (
+    "config",
+    "providers",
+    "orgs",
+    "hives",
+    "inventory",
+    "disk_usage",
+    "worktree_disk_usage",
+    "ram_backed",
+    "fleet_health",
+    "worktrees",
+    "molecules",
+    "prefix_mismatches",
+    "hq_remotes",
+    "node_id",
+    "beads_role",
+    "beads_routing",
+    "unpublished",
+    "state_unpublished",
+    "stores",
+    "store_engine",
+    "dispatch",
+    "host_daemon",
+    "group_auth",
+    "authority_expiry",
+    "trust_profile",
+    "write_policy",
+    "hq_route",
+    "mcp",
+    "harness_plugin",
+    "seats",
+    "intake_holds",
+    "intake_reports",
+    "install",
+    "observability",
+    "build_verify",
+    "tracker_adapters",
+    "link_coverage",
+    "writer_fence",
+    "forward",
+    "validation_routing",
+    "warnings",
+)
+
+
+class UnknownSectionError(ValueError):
+    """``--section`` named something that is not a doctor section."""
+
+
+def configured_skip_sections(cfg) -> list[str]:
+    """The ``doctor.skip_sections`` list (default :data:`DEFAULT_SKIP_SECTIONS`); unknown names
+    are dropped so a stale entry can never hide a real section by accident."""
+    section = (cfg or {}).get("doctor") or {}
+    raw = section.get("skip_sections") if isinstance(section, dict) else None
+    names = list(DEFAULT_SKIP_SECTIONS) if raw is None else [str(n) for n in raw]
+    return [n for n in names if n in SECTION_NAMES]
+
+
+def _skip_reason(name: str, why: str) -> str:
+    return f"skipped ({why}; use --full or --section {name})"
+
+
+def _collect(
+    cfg,
+    *,
+    full_seats: bool = False,
+    sections: list[str] | None = None,
+    full: bool = False,
+) -> dict:
+    """Gather the diagnostics dict, section by section, from the shared inputs.
+
+    Which sections run: ``sections`` (``--section``) runs exactly those, ``full`` (``--full``)
+    runs every one, otherwise everything except ``doctor.skip_sections`` runs. Every section that
+    does NOT run is named in the payload's ``skipped_sections`` map (name -> reason) so a skip is
+    never mistaken for a clean result. The shared scan / metadata rollup inputs are computed
+    lazily, only when a running section needs them. Pure data: makes no ``typer.echo`` calls,
+    returns a JSON-able dict keyed by section, plus a ``timings`` key (section name ->
+    milliseconds, plus ``total``) from a monotonic clock.
     """
     cfg, skipped = _skip_tripletless(cfg)
+    if sections:
+        unknown = [n for n in sections if n not in SECTION_NAMES]
+        if unknown:
+            raise UnknownSectionError(
+                f"unknown doctor section(s): {', '.join(unknown)} "
+                f"(valid: {', '.join(SECTION_NAMES)})"
+            )
+        run = [n for n in SECTION_NAMES if n in sections]
+        skip_map = {
+            n: _skip_reason(n, "not selected by --section") for n in SECTION_NAMES if n not in run
+        }
+    else:
+        configured = [] if full else configured_skip_sections(cfg)
+        run = [n for n in SECTION_NAMES if n not in configured]
+        skip_map = {n: _skip_reason(n, "slow; skipped by doctor.skip_sections") for n in configured}
     root = Path(workspace_root())
     hives = cfg.get("managed_repos", []) or []
     timings: dict[str, float] = {}
     t_start = time.monotonic()
+    memo: dict[str, object] = {}
 
-    # ---- inventory intermediates (also feed disk usage, fleet health, warnings) ----
-    hive_keys = {f"{e['provider']}/{e['org']}/{e['repo']}" for e in hives}
-    git_repos, nonrepo, unknown_top = _timed(
-        timings, "scan", _scan, root, registry.effective_providers(cfg)
-    )
-    tracked = _timed(timings, "tracked", _tracked, root)
-    universe = tracked if tracked is not None else git_repos
-    excluded = {k for k in git_repos if registry.is_excluded(cfg, *k.split("/"))}
-    candidates = {
-        k for k in universe if k not in hive_keys and not registry.is_excluded(cfg, *k.split("/"))
-    }
-    untracked = (git_repos - tracked) if tracked is not None else set()
+    def scan_inputs():
+        if "scan" not in memo:
+            memo["scan"] = _timed(timings, "scan", _scan, root, registry.effective_providers(cfg))
+        return memo["scan"]
 
-    inventory = {
-        "hives_registered": len(hive_keys),
-        "git_repos_on_disk": len(git_repos),
-        "onboarding_candidates": len(candidates),
-        "excluded": len(excluded),
-        "untracked_git_repos": (len(untracked) if tracked is not None else None),
-        "non_repo_folders": len(nonrepo),
-        "unrecognized_top_dirs": len(unknown_top),
-    }
+    def tracked_set():
+        if "tracked" not in memo:
+            memo["tracked"] = _timed(timings, "tracked", _tracked, root)
+        return memo["tracked"]
 
-    # ---- single metadata rollup (Disk Usage + Fleet Health share it) ----
-    hive_keys_on_disk = {
-        f"{e['provider']}/{e['org']}/{e['repo']}"
-        for e in hives
-        if (root / e["provider"] / e["org"] / e["repo"]).exists()
-    }
-    records = _timed(
-        timings,
-        "metadata_rollup",
-        metadata.read_fleet,
-        cfg,
-        sorted(git_repos | hive_keys_on_disk),
-        ttl=metadata.ttl(cfg),
-    )
+    def git_repos_set():
+        return scan_inputs()[0]
 
-    data = {
-        "config": _timed(timings, "config", _data_config, cfg, root),
-        "providers": _timed(timings, "providers", _data_providers, cfg),
-        "orgs": _timed(timings, "orgs", _data_orgs, cfg),
-        "hives": _timed(timings, "hives", _data_hives, cfg),
-        "inventory": inventory,
-        "disk_usage": _timed(timings, "disk_usage", _data_disk_usage, hives, root, records),
-        "worktree_disk_usage": _timed(
-            timings, "worktree_disk_usage", _data_worktree_disk_usage, cfg
-        ),
-        "ram_backed": _timed(timings, "ram_backed", _data_ram_backed, cfg),
-        "fleet_health": _timed(timings, "fleet_health", _data_fleet_health, records, git_repos),
-        "worktrees": _timed(timings, "worktrees", _data_worktrees, cfg),
-        "molecules": _timed(timings, "molecules", _data_molecules, cfg),
-        "prefix_mismatches": _timed(timings, "prefix_mismatches", _data_prefix_mismatches, cfg),
-        "hq_remotes": _timed(timings, "hq_remotes", _data_hq_remotes, cfg),
-        "node_id": _timed(timings, "node_id", _data_node_id, cfg),
-        "beads_role": _timed(timings, "beads_role", _data_beads_role, cfg),
-        "beads_routing": _timed(timings, "beads_routing", _data_beads_routing, cfg),
-        "unpublished": _timed(timings, "unpublished", _data_unpublished, cfg),
-        "state_unpublished": _timed(timings, "state_unpublished", _data_state_unpublished, cfg),
-        "stores": _timed(timings, "stores", _data_stores, cfg),
-        "store_engine": _timed(timings, "store_engine", _data_store_engine, cfg),
-        "dispatch": _timed(timings, "dispatch", _data_dispatch, cfg),
-        "host_daemon": _timed(timings, "host_daemon", _data_host_daemon, cfg),
-        "group_auth": _timed(timings, "group_auth", _data_group_auth, cfg),
-        "authority_expiry": _timed(timings, "authority_expiry", _data_authority_expiry),
-        "trust_profile": _timed(timings, "trust_profile", _data_trust_profile, cfg),
-        "write_policy": _timed(timings, "write_policy", _data_write_policy, cfg),
-        "hq_route": _timed(timings, "hq_route", _data_hq_route),
-        "mcp": _timed(timings, "mcp", _data_mcp, cfg),
-        "harness_plugin": _timed(timings, "harness_plugin", _data_harness_plugin, cfg),
-        "seats": _timed(timings, "seats", _data_seats, cfg, full=full_seats),
-        "intake_holds": _timed(timings, "intake_holds", _data_intake_holds, cfg),
-        "intake_reports": _timed(timings, "intake_reports", _data_intake_reports, cfg),
-        "install": _timed(timings, "install", _data_install, cfg),
-        "observability": _timed(timings, "observability", _data_observability, cfg),
-        "build_verify": _timed(timings, "build_verify", _data_build_verify, cfg),
-        "tracker_adapters": _timed(timings, "tracker_adapters", _data_tracker_adapters, cfg),
-        "link_coverage": _timed(timings, "link_coverage", _data_link_coverage, cfg),
-        "writer_fence": _timed(timings, "writer_fence", _data_writer_fence, cfg),
-        "forward": _timed(timings, "forward", _data_forward, cfg),
-        "validation_routing": _timed(timings, "validation_routing", _data_validation_routing, cfg),
-        "warnings": _timed(
+    def untracked_set():
+        tracked = tracked_set()
+        return (git_repos_set() - tracked) if tracked is not None else set()
+
+    def records():
+        if "records" not in memo:
+            hive_keys_on_disk = {
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+                for e in hives
+                if (root / e["provider"] / e["org"] / e["repo"]).exists()
+            }
+            memo["records"] = _timed(
+                timings,
+                "metadata_rollup",
+                metadata.read_fleet,
+                cfg,
+                sorted(git_repos_set() | hive_keys_on_disk),
+                ttl=metadata.ttl(cfg),
+            )
+        return memo["records"]
+
+    def inventory():
+        hive_keys = {f"{e['provider']}/{e['org']}/{e['repo']}" for e in hives}
+        git_repos, nonrepo, unknown_top = scan_inputs()
+        tracked = tracked_set()
+        universe = tracked if tracked is not None else git_repos
+        excluded = {k for k in git_repos if registry.is_excluded(cfg, *k.split("/"))}
+        candidates = {
+            k
+            for k in universe
+            if k not in hive_keys and not registry.is_excluded(cfg, *k.split("/"))
+        }
+        untracked = untracked_set()
+        return {
+            "hives_registered": len(hive_keys),
+            "git_repos_on_disk": len(git_repos),
+            "onboarding_candidates": len(candidates),
+            "excluded": len(excluded),
+            "untracked_git_repos": (len(untracked) if tracked is not None else None),
+            "non_repo_folders": len(nonrepo),
+            "unrecognized_top_dirs": len(unknown_top),
+        }
+
+    def warnings_section():
+        git_repos, nonrepo, unknown_top = scan_inputs()
+        base = _timed(
             timings,
             "warnings",
             _data_warnings,
@@ -3935,17 +4006,75 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
             git_repos,
             nonrepo,
             unknown_top,
-            untracked,
-        ),
+            untracked_set(),
+        )
+        return (
+            skipped
+            + base
+            + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+            + _timed(timings, "stale_processes", _stale_process_warnings)
+            + _timed(timings, "adopted_unit", _adopted_unit_warnings)
+            + _timed(timings, "wedged_push_locks", _wedged_push_lock_warnings, cfg)
+        )
+
+    # name -> zero-arg builder; each timed under its own name (shared inputs time themselves).
+    builders = {
+        "config": lambda: _data_config(cfg, root),
+        "providers": lambda: _data_providers(cfg),
+        "orgs": lambda: _data_orgs(cfg),
+        "hives": lambda: _data_hives(cfg),
+        "disk_usage": lambda: _data_disk_usage(hives, root, records()),
+        "worktree_disk_usage": lambda: _data_worktree_disk_usage(cfg),
+        "ram_backed": lambda: _data_ram_backed(cfg),
+        "fleet_health": lambda: _data_fleet_health(records(), git_repos_set()),
+        "worktrees": lambda: _data_worktrees(cfg),
+        "molecules": lambda: _data_molecules(cfg),
+        "prefix_mismatches": lambda: _data_prefix_mismatches(cfg),
+        "hq_remotes": lambda: _data_hq_remotes(cfg),
+        "node_id": lambda: _data_node_id(cfg),
+        "beads_role": lambda: _data_beads_role(cfg),
+        "beads_routing": lambda: _data_beads_routing(cfg),
+        "unpublished": lambda: _data_unpublished(cfg),
+        "state_unpublished": lambda: _data_state_unpublished(cfg),
+        "stores": lambda: _data_stores(cfg),
+        "store_engine": lambda: _data_store_engine(cfg),
+        "dispatch": lambda: _data_dispatch(cfg),
+        "host_daemon": lambda: _data_host_daemon(cfg),
+        "group_auth": lambda: _data_group_auth(cfg),
+        "authority_expiry": lambda: _data_authority_expiry(),
+        "trust_profile": lambda: _data_trust_profile(cfg),
+        "write_policy": lambda: _data_write_policy(cfg),
+        "hq_route": lambda: _data_hq_route(),
+        "mcp": lambda: _data_mcp(cfg),
+        "harness_plugin": lambda: _data_harness_plugin(cfg),
+        "seats": lambda: _data_seats(cfg, full=full_seats),
+        "intake_holds": lambda: _data_intake_holds(cfg),
+        "intake_reports": lambda: _data_intake_reports(cfg),
+        "install": lambda: _data_install(cfg),
+        "observability": lambda: _data_observability(cfg),
+        "build_verify": lambda: _data_build_verify(cfg),
+        "tracker_adapters": lambda: _data_tracker_adapters(cfg),
+        "link_coverage": lambda: _data_link_coverage(cfg),
+        "writer_fence": lambda: _data_writer_fence(cfg),
+        "forward": lambda: _data_forward(cfg),
+        "validation_routing": lambda: _data_validation_routing(cfg),
     }
-    data["warnings"] = (
-        skipped
-        + data["warnings"]
-        + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
-        + _timed(timings, "stale_processes", _stale_process_warnings)
-        + _timed(timings, "adopted_unit", _adopted_unit_warnings)
-        + _timed(timings, "wedged_push_locks", _wedged_push_lock_warnings, cfg)
-    )
+    data: dict = {}
+    for name in run:
+        if name == "inventory":
+            data[name] = inventory()
+        elif name == "warnings":
+            data[name] = warnings_section()
+        else:
+            data[name] = _timed(timings, name, builders[name])
+    if not sections:
+        # list-typed placeholders keep the always-present keys iterable for payload consumers
+        # (MCP, alerts); `skipped_sections` below is what says they were NOT checked.
+        if "writer_fence" in skip_map:
+            data["writer_fence"] = []
+        if "warnings" in skip_map:
+            data["warnings"] = list(skipped)
+    data["skipped_sections"] = skip_map
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
     return data
@@ -4153,7 +4282,9 @@ def _render_validation_routing(data: dict) -> None:
     render(typer.echo, data)
 
 
-def doctor_payload(*, full_seats: bool = False) -> dict:
+def doctor_payload(
+    *, full_seats: bool = False, sections: list[str] | None = None, full: bool = False
+) -> dict:
     """Structured `ws doctor` diagnostics — the data layer beneath the text render.
 
     Returns a JSON-able dict keyed by section (``config``, ``providers``, ``orgs``, ``hives``,
@@ -4186,9 +4317,16 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     — the same object, read by the same kind of consumer — without one, which is two shapes for
     one payload. This is the only place the object is built, so it is the only place that can
     carry the version.
+
+    ``warnings`` and ``writer_fence`` are skipped by default (``doctor.skip_sections``; ~95% of
+    a 30-minute run, bh-eetg8k): ``full=True`` runs everything, ``sections=[...]`` exactly those.
+    ``skipped_sections`` (name -> "skipped (... use --full ...)") names every section that did
+    not run, so an empty skipped section is never mistaken for a clean one.
     """
     return jsonout.envelope(
-        "doctor", jsonout.DOCTOR_SCHEMA, _collect(config.load(), full_seats=full_seats)
+        "doctor",
+        jsonout.DOCTOR_SCHEMA,
+        _collect(config.load(), full_seats=full_seats, sections=sections, full=full),
     )
 
 
@@ -4242,61 +4380,78 @@ def _offer_workspace_init(d: dict) -> None:
     typer.echo(f"  ✓ created {root}")
 
 
-def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
-    """Render the full `ws doctor` report from the structured payload.
+def doctor(
+    as_json: bool = False,
+    verbose: bool = False,
+    seats: bool = False,
+    sections: list[str] | None = None,
+    full: bool = False,
+):
+    """Render the `ws doctor` report from the structured payload.
 
     ``as_json`` emits :func:`doctor_payload` — the SAME object the renders below consume, not a
     parallel assembly of it — and nothing else on stdout (it always carries ``timings``).
-    ``verbose`` additionally prints the per-section timings breakdown in text mode; the default
-    text report is unchanged (bh-8nnh7). ``seats`` (bh-gqfrm) opts into the full per-seat
-    `hitch profile preflight` fanout (~2.7s) — the default report checks that hitch itself is
-    usable and says explicitly that per-seat detail was skipped, rather than silently omitting it.
+    ``verbose`` additionally prints the per-section timings breakdown in text mode.
+    ``seats`` (bh-gqfrm) opts into the full per-seat `hitch profile preflight` fanout (~2.7s).
+    ``sections`` / ``full`` choose which sections run (:func:`_collect`); a section that did not
+    run renders as an explicit "skipped" line, never as a clean one.
     """
-    data = doctor_payload(full_seats=seats)
+    data = doctor_payload(full_seats=seats, sections=sections, full=full)
     if as_json:
         jsonout.emit(data)
         return
-    _render_config(data["config"])
-    _render_providers(data["providers"])
-    _render_orgs(data["orgs"])
-    _render_hives(data["hives"])
-    _render_inventory(data["inventory"])
-    _render_disk_usage(data["disk_usage"])
-    _render_worktree_disk_usage(data["worktree_disk_usage"])
-    doctor_ram.render(data["ram_backed"])
-    _render_fleet_health(data["fleet_health"])
-    _render_worktrees(data["worktrees"])
-    _render_molecules(data["molecules"])
-    _render_prefix_mismatches(data["prefix_mismatches"])
-    _render_hq_remotes(data.get("hq_remotes") or [])
-    _render_node_id(data["node_id"])
-    _render_beads_role(data["beads_role"])
-    _render_beads_routing(data.get("beads_routing") or [])
-    _render_unpublished(data.get("unpublished") or [])
-    _render_state_unpublished(data.get("state_unpublished") or [])
-    _render_stores(data.get("stores") or [])
-    _render_store_engine(data["store_engine"])
-    _render_dispatch(data["dispatch"])
-    _render_host_daemon(data["host_daemon"])
-    _render_group_auth(data["group_auth"])
-    _render_authority_expiry(data["authority_expiry"])
-    _render_trust_profile(data["trust_profile"])
-    _render_write_policy(data["write_policy"])
-    _render_hq_route(data["hq_route"])
-    _render_mcp(data["mcp"])
-    _render_harness_plugin(data["harness_plugin"])
-    _render_seats(data["seats"])
-    _render_intake_holds(data.get("intake_holds") or [])
-    _render_intake_reports(data.get("intake_reports") or [])
-    _render_install(data["install"])
-    _render_observability(data["observability"])
-    _render_build_verify(data["build_verify"])
-    _render_tracker_adapters(data.get("tracker_adapters") or [])
-    _render_link_coverage(data.get("link_coverage") or [])
-    _render_writer_fence(data.get("writer_fence") or [])
-    _render_forward(data.get("forward") or [])
-    _render_validation_routing(data["validation_routing"])
-    _render_warnings(data["warnings"])
-    _offer_workspace_init(data["config"])
+    skipped = data.get("skipped_sections") or {}
+    renders = (
+        ("config", lambda d: _render_config(d)),
+        ("providers", lambda d: _render_providers(d)),
+        ("orgs", lambda d: _render_orgs(d)),
+        ("hives", lambda d: _render_hives(d)),
+        ("inventory", lambda d: _render_inventory(d)),
+        ("disk_usage", lambda d: _render_disk_usage(d)),
+        ("worktree_disk_usage", lambda d: _render_worktree_disk_usage(d)),
+        ("ram_backed", lambda d: doctor_ram.render(d)),
+        ("fleet_health", lambda d: _render_fleet_health(d)),
+        ("worktrees", lambda d: _render_worktrees(d)),
+        ("molecules", lambda d: _render_molecules(d)),
+        ("prefix_mismatches", lambda d: _render_prefix_mismatches(d)),
+        ("hq_remotes", lambda d: _render_hq_remotes(d or [])),
+        ("node_id", lambda d: _render_node_id(d)),
+        ("beads_role", lambda d: _render_beads_role(d)),
+        ("beads_routing", lambda d: _render_beads_routing(d or [])),
+        ("unpublished", lambda d: _render_unpublished(d or [])),
+        ("state_unpublished", lambda d: _render_state_unpublished(d or [])),
+        ("stores", lambda d: _render_stores(d or [])),
+        ("store_engine", lambda d: _render_store_engine(d)),
+        ("dispatch", lambda d: _render_dispatch(d)),
+        ("host_daemon", lambda d: _render_host_daemon(d)),
+        ("group_auth", lambda d: _render_group_auth(d)),
+        ("authority_expiry", lambda d: _render_authority_expiry(d)),
+        ("trust_profile", lambda d: _render_trust_profile(d)),
+        ("write_policy", lambda d: _render_write_policy(d)),
+        ("hq_route", lambda d: _render_hq_route(d)),
+        ("mcp", lambda d: _render_mcp(d)),
+        ("harness_plugin", lambda d: _render_harness_plugin(d)),
+        ("seats", lambda d: _render_seats(d)),
+        ("intake_holds", lambda d: _render_intake_holds(d or [])),
+        ("intake_reports", lambda d: _render_intake_reports(d or [])),
+        ("install", lambda d: _render_install(d)),
+        ("observability", lambda d: _render_observability(d)),
+        ("build_verify", lambda d: _render_build_verify(d)),
+        ("tracker_adapters", lambda d: _render_tracker_adapters(d or [])),
+        ("link_coverage", lambda d: _render_link_coverage(d or [])),
+        ("writer_fence", lambda d: _render_writer_fence(d or [])),
+        ("forward", lambda d: _render_forward(d or [])),
+        ("validation_routing", lambda d: _render_validation_routing(d)),
+        ("warnings", lambda d: _render_warnings(d)),
+    )
+    for name, render in renders:
+        if name in skipped:
+            typer.echo(f"\n# {name}\n  {skipped[name]}")
+            if name == "warnings" and data.get("warnings"):
+                render(data["warnings"])
+        elif name in data:
+            render(data[name])
+    if "config" in data:
+        _offer_workspace_init(data["config"])
     if verbose:
         _render_timings(data["timings"])
