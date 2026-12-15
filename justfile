@@ -1275,6 +1275,9 @@ oracle-record *flags:
 # child that carries from R (new behaviour: today's background child runs the legacy full gate).
 # `just release` awaits it as today. Not configured, the script prints nothing and exits 4, and
 # the bump's last line runs exactly today's foreground gate; any failure of the script does too.
+# Under STEP 2 (RX.6, the entry's own `release_push` switch) exit 0 means only B's release-exact
+# run was started: B's local gate did NOT run here, and `just release` runs, before the push, the
+# release keys that run does not prove (scripts/release_push_gate.py prepare).
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
 bump *args:
     just check-oracle-drift
@@ -1330,12 +1333,20 @@ release-preview *flags:
 # `_await-bump-gate` first, so a still-running or RED bump gate stops the release while it is
 # still fully reversible. If it stops you, `bh release recover` measures the remote and says
 # which of bh-67utw's two cases you are in.
+#
+# RELEASE-EXACT STEP 2 (trust ADR Amendment RX, RX.6), only when a trust entry sets its own
+# `release_push` switch on top of step 1: scripts/release_push_gate.py waits for the bump tree B's
+# own release-exact run, runs locally ONLY the release keys it does not prove (not accepted, red,
+# advisory, expired, unverifiable), then arms the pre-push hook for this one push of B and its tag.
+# Exit 5 means a key of B is still unproven: the release stops here, before anything leaves. Step 2
+# off, it prints nothing and exits 4, and the push meets today's local hook, as does any other exit.
 # RELEASE — the ONE-WAY DOOR: main AND its tag pushed atomically, and CI publishes from the tag.
 release tag="" remote="origin":
     @just _await-bump-gate
     @just _flush-bead-state
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
+    @uv run --locked python scripts/release_push_gate.py prepare "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" || [ $? -ne 5 ]
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------

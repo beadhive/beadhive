@@ -69,6 +69,7 @@ __all__ = [
     "may_accept_at",
     "may_shadow_at",
     "release_exact_entries",
+    "release_push_entries",
     "reuse_filter",
     "trust_inputs",
     "trust_policy_for_hive",
@@ -317,6 +318,28 @@ def release_exact_entries(cfg, entry, *, accept: bool) -> tuple[str, ...]:
         if listed:
             found.append(name)
     return tuple(found)
+
+
+def release_push_entries(cfg, entry) -> tuple[str, ...]:
+    """The entries step 2 of Amendment RX (RX.6) lets the release push read, by name: every
+    routed entry accepting ``release-exact`` (:func:`release_exact_entries` with ``accept``),
+    and only when **each** of them sets its own ``release_push`` switch.  An entry accepting
+    ``release-exact`` without the switch could otherwise count at the release push through the
+    shared column, so one such entry answers ``()`` for the hive.  A config read and nothing
+    else; a configuration that sets ``release_push`` nowhere (the default) answers ``()``
+    before anything is validated, and so does a refused one."""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping) or not any(
+        isinstance(rule, Mapping) and rule.get("release_push") is True for rule in section.values()
+    ):
+        return ()
+    accepted = release_exact_entries(cfg, entry, accept=True)
+    if not accepted:
+        return ()
+    trust = trust_inputs(cfg, entry).trust
+    if not all(getattr(trust.get(name), "release_push", False) is True for name in accepted):
+        return ()
+    return accepted
 
 
 def reuse_filter(

@@ -1510,6 +1510,28 @@ def release_exact_accepted(cfg, entry) -> bool:
     )
 
 
+def release_push_accepted(cfg, entry) -> bool:
+    """Is step 2 of trust ADR Amendment RX (RX.6) on for this hive: may the release push read
+    ``release-exact`` attestations of the bump commit B?
+
+    Its own switch, ``work.validation_trust.<entry>.release_push``, distinct from step 1's: it
+    holds only when every routed entry accepting ``release-exact`` sets it
+    (:func:`attested_validation.release_push_entries`) **and** step 1 holds
+    (:func:`release_exact_accepted`, R5 included).  A config read and nothing else; with the
+    switch set nowhere (the default) nothing past the routing switch and the raw trust section
+    is read, and anything unreadable is ``False``: the release push gate stays local."""
+    if not _routing_requested(cfg, entry):
+        return False
+    try:
+        from .bootstrap import attested_validation
+
+        if not attested_validation.release_push_entries(cfg, entry):
+            return False
+    except Exception:  # noqa: BLE001 -- unreadable config: the push gate stays local
+        return False
+    return release_exact_accepted(cfg, entry)
+
+
 @dataclasses.dataclass(frozen=True)
 class ReleaseDispatch:
     """What ``just remote-attest``'s remote half did (trust ADR Amendment RX, RX.3).
@@ -2061,6 +2083,7 @@ __all__ = [
     "record_full_gate_keys",
     "release_exact_accepted",
     "release_exact_configured",
+    "release_push_accepted",
     "required_keys",
     "reverify_finish",
     "warn_impact_fallback",
