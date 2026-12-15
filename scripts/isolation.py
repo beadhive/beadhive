@@ -96,10 +96,18 @@ path inside one of the fence's writable binds is refused before the command star
 
 **The remote validator's fence (bh-08gx1e).** ``scripts/validate_runner.py fence`` loads THIS
 module from the validator's own checkout and builds its fence around the checkout under test, so
-the proof is the validator's, never the candidate's. It sets five :class:`IsolationSpec` fields
-the front door never sets: no cache-locality helper, the container-runtime sockets masked, a
-private ``/run`` (no host unix socket under it, the user's session bus included, is reachable), a
-new session, and (for the setup's download-only containment) the host network kept.
+the proof is the validator's, never the candidate's. It sets five :class:`IsolationSpec` fields:
+no cache-locality helper, the container-runtime sockets masked, a private ``/run`` (no host unix
+socket under it, the user's session bus included, is reachable), a new session, and (for the
+setup's download-only containment) the host network kept.
+
+**The front door hides ``/run`` too (bh-jye5h0).** A local ``scripts/isolate`` run sets three of
+those five: the container-runtime sockets masked (:data:`CONTAINER_RUNTIME_SOCKETS`), a private
+``/run`` and a new session. Without them a fenced local run could ``connect()`` to the user's
+session bus or systemd manager (``systemd-run --user`` runs a command OUTSIDE the fence as the
+host user) or to the docker socket, and push input into the caller's terminal. It is not a
+profile field: no lane needs the host's runtime sockets, and a switch would only turn the fence
+off. It keeps the cache-locality helper and the closed network, as before.
 
 **Guarantees.** Adapters declare the guarantee ids (``G1``..``G21``) they provide. The capability
 names, the wording and the one test per guarantee are the contract kit's
@@ -711,8 +719,9 @@ class IsolationSpec:
     empty for no proof. The adapter records it before the command starts
     (:func:`record_fence_proof`).
 
-    The last three fields exist for the remote validator's own fence (bh-08gx1e,
-    ``scripts/validate_runner.py fence``); the front door never sets them. ``cache_locality``
+    The last five fields came with the remote validator's own fence (bh-08gx1e,
+    ``scripts/validate_runner.py fence``), which sets all five; the front door (:func:`main`)
+    sets ``masked``, ``private_run`` and ``new_session`` (bh-jye5h0). ``cache_locality``
     False skips the cache-locality helper, which runs Python from the checkout under test
     OUTSIDE the fence (the validator never runs candidate code unfenced). ``share_network`` True
     keeps the host network: a containment for a step that must download (the setup's
@@ -722,7 +731,7 @@ class IsolationSpec:
     lays a tmpfs over ``/run`` (and so ``/var/run``): a read-only bind still lets a process
     ``connect()`` to every host unix socket under it -- the user's session bus and systemd
     manager (``systemd-run --user`` runs a command OUTSIDE the fence as the host user), the
-    system bus, the gpg agent -- so the validator's fence hides them all, and re-binds only the
+    system bus, the gpg agent -- so both fences hide them all, and re-bind only the
     resolver file ``/etc/resolv.conf`` points into, read-only, so a download containment keeps
     DNS. ``new_session`` True detaches the command from the caller's terminal (``setsid``), so
     it cannot push input into it (``TIOCSTI``).
@@ -954,7 +963,7 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-#: The host's runtime directory, hidden by a validator fence's ``private_run`` tmpfs.
+#: The host's runtime directory, hidden by a ``private_run`` fence's tmpfs.
 RUN_DIR = "/run"
 #: The resolver configuration, the one file a ``private_run`` fence re-binds from under ``/run``.
 RESOLV_CONF = "/etc/resolv.conf"
@@ -1319,6 +1328,29 @@ class _FenceLifecycle:
 # ---- selection and the front door -------------------------------------------------------------
 
 
+#: The container runtimes' sockets the front door hides behind ``/dev/null`` when they exist: a
+#: fenced command that reaches one runs a container as the host. Those under ``/run`` are already
+#: hidden by the private ``/run``; the masks cover a host whose ``/var/run`` is not a link to it.
+#: The validator keeps its own copy (``scripts/validate_runner.py``'s ``HOST_ESCAPE_SOCKETS``).
+CONTAINER_RUNTIME_SOCKETS = (
+    "/run/docker.sock",
+    "/var/run/docker.sock",
+    "/run/containerd/containerd.sock",
+    "/var/run/containerd/containerd.sock",
+    "/run/podman/podman.sock",
+    "/var/run/podman/podman.sock",
+    "/run/buildkit/buildkitd.sock",
+    "/var/run/buildkit/buildkitd.sock",
+)
+
+
+def container_runtime_sockets(uid: int | None = None) -> tuple[str, ...]:
+    """:data:`CONTAINER_RUNTIME_SOCKETS` plus the rootless runtimes' sockets of *uid* (ours)."""
+    uid = os.getuid() if uid is None else uid
+    rootless = (f"/run/user/{uid}/docker.sock", f"/run/user/{uid}/podman/podman.sock")
+    return (*CONTAINER_RUNTIME_SOCKETS, *rootless)
+
+
 def select_runner(
     env: Mapping[str, str],
     checkout: str,
@@ -1391,7 +1423,16 @@ def main(argv: Iterable[str], *, checkout: str, env: Mapping[str, str] | None = 
         env.pop(FENCE_PROOF_ENV, None)  # the proof is this run's; a nested front door writes none
         runner = select_runner(env, checkout)
         spec = IsolationSpec(
-            command, checkout, profile, env, tmpdir, os.path.abspath(proof) if proof else ""
+            command,
+            checkout,
+            profile,
+            env,
+            tmpdir,
+            os.path.abspath(proof) if proof else "",
+            # bh-jye5h0: no host runtime socket (session bus, systemd, docker) and no terminal.
+            masked=container_runtime_sockets(),
+            private_run=True,
+            new_session=True,
         )
         return runner.run(spec)
     except IsolationError as exc:
