@@ -113,7 +113,7 @@ fn as_hive_sees_it(host: &HostConfig, key: &str, hive: &str) -> Result<Finished,
     Ok(Finished {
         stdout: echo(value)?,
         stderr: b"layer: config\n".to_vec(),
-        code: 0,
+        ..Finished::default()
     })
 }
 

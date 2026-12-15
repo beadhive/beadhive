@@ -3,10 +3,11 @@ of the schema-2 effective-config entry is held to.
 
 Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
-...], "digest_envs": [{...}, ...]}``. A run is an argv list, run in ``cwd``, or
-``{"argv": [...], "cwd": "..."}`` for a run in another working directory. Everything lives in
-the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host ``config.yaml``, restore
-floor and state files); nothing of this process's own environment reaches a run.
+...], "digest_envs": [{...}, ...], "merged": <bool, optional>}``. A run is an argv list, run in
+``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
+Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
+``config.yaml``, restore floor and state files); nothing of this process's own environment
+reaches a run.
 
 It prints one JSON object:
 
@@ -21,7 +22,11 @@ It prints one JSON object:
   snapshot (the restore floor, the fleet document) and writes the schema-2 entry; the second
   must be served from that entry (a live read fails it). Each is ``{"stdout", "stderr",
   "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8.
-* ``entries``: the entry files after each pair of runs.
+* ``merged``: only with ``"merged": true``, for each argv a third fresh process served from the
+  entry with stderr sent to the same pipe as stdout (``stderr=STDOUT``): ``{"merged", "code"}``,
+  both streams as one reader sees them, in the order the process wrote and flushed them (a
+  terminal, ``2>&1``, an agent's capture).
+* ``entries``: the entry files after each pair (or triple) of runs.
 
 A test helper, not part of the shim: nothing under crates/*/src runs Python. The payload is
 this checkout's editable install, so the writer is told it is not editable (the native
@@ -63,17 +68,20 @@ runpy.run_module("beadhive", run_name="__main__", alter_sys=True)
 """
 
 
-def run(phase: str, spec: dict, case: list[str] | dict) -> dict:
+def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) -> dict:
     argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
     done = subprocess.run(
         [sys.executable, "-P", "-c", BOOT, phase, repr(spec["now"]), spec["fleet"], *argv],
         env=spec["env"],
         cwd=cwd,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merged else subprocess.PIPE,
         timeout=300,
         check=False,
     )
+    if merged:
+        return {"merged": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
     return {
         "stdout": done.stdout.decode("utf-8", "replace"),
         "stderr": done.stderr.decode("utf-8", "replace"),
@@ -112,12 +120,14 @@ def main(argv: list[str]) -> int:
     from beadhive import config_store
 
     home = Path(spec["env"]["BH_HOME"])
-    writer, served, after = [], [], []
+    writer, served, merged, after = [], [], [], []
     for args in spec["runs"]:
         for item in (home / "state" / "hq-effective-config").glob("*.json"):
             item.unlink()
         writer.append(run("write", spec, args))
         served.append(run("serve", spec, args))
+        if spec.get("merged"):
+            merged.append(run("serve", spec, args, merged=True))
         after.append(entries(home))
     report = {
         "names": {
@@ -134,6 +144,7 @@ def main(argv: list[str]) -> int:
         "purelib": os.path.realpath(sysconfig.get_paths()["purelib"]),
         "writer": writer,
         "served": served,
+        "merged": merged,
         "entries": after,
     }
     print(json.dumps(report))

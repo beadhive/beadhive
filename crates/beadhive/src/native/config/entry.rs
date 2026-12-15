@@ -832,7 +832,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::native::{Context, Handled};
+    use crate::native::{Context, Handled, Stream};
 
     const FETCHED: f64 = 1_000_000.0;
     const NOW: f64 = 1_000_010.0;
@@ -1686,8 +1686,24 @@ mod tests {
             panic!("a verified entry was not answered");
         };
         assert_eq!(done.stdout, b"3\n");
-        assert_eq!(done.stderr, format!("{BANNER}\n").into_bytes());
+        // The banner is kept apart from the answer's stderr: it is written, flushed, before
+        // the answer's stdout, as Python's root callback prints it before the verb runs.
+        assert_eq!(done.startup, format!("{BANNER}\n").into_bytes());
+        assert!(done.stderr.is_empty());
         assert_eq!(done.code, 0);
+        let order: Vec<_> = done
+            .writes()
+            .iter()
+            .map(|(s, b)| (*s, b.to_vec()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (Stream::Stderr, format!("{BANNER}\n").into_bytes()),
+                (Stream::Stdout, b"3\n".to_vec()),
+                (Stream::Stderr, Vec::new()),
+            ]
+        );
         // A key that is not set: Python's refusal suggests a key; the banner is not printed
         // by a delegation either.
         assert!(matches!(

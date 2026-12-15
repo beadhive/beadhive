@@ -325,8 +325,9 @@ fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
     }
     read_verb(args)?;
     // The host layer only, never a verified effective-config entry (`config::load_read`):
-    // bd writes to the inherited stdout and stderr as it runs, so the banner such a hit
-    // must print first could not precede bd's own output here. On an HQ host this delegates.
+    // bd writes to the inherited stdout and stderr as it runs, while the banner such a hit
+    // must print first goes out only with a finished answer (`Finished::startup`), after
+    // bd is done. On an HQ host this delegates.
     let host = config::load(&ctx.env)?;
     setup_gate_passes(&ctx.env, &host)?;
     if !passthrough_enabled(&ctx.env, &host)? {

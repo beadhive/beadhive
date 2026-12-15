@@ -32,10 +32,11 @@
 //!   ([`entry`], M4 tier 1 option (b)). When the host layer is refused, a read-only port
 //!   answers from that entry if and only if it verifies: the HQ checkout (R4), the
 //!   learned authority mode (R5) and the strict subset (R6) are waived for that hit
-//!   alone, and the entry's startup lines (the authority banner) print first. The merged
-//!   payload itself must still be a document the subset admits once its `hq` section is
-//!   set aside ([`subset::payload_refusal`]), so every port reads the same shapes on a
-//!   hit as on the host layer. With no entry directory the refusal above stands.
+//!   alone, and the entry's startup lines (the authority banner) print first, on stderr
+//!   and flushed ahead of the answer's stdout as well as its stderr. The merged payload
+//!   itself must still be a document the subset admits once its `hq` section is set aside
+//!   ([`subset::payload_refusal`]), so every port reads the same shapes on a hit as on
+//!   the host layer. With no entry directory the refusal above stands.
 //!
 //! - **Probes fail closed.** Each of those existence checks reads a path as absent only
 //!   when the probe says it is (`NotFound`, or `NotADirectory` for a file in the way);
@@ -255,9 +256,9 @@ pub(crate) fn load(env: &Env) -> Result<HostConfig, Refusal> {
 /// for that hit only. The payload is still held to the subset with its `hq` section set
 /// aside ([`subset::payload_refusal`]): R6 is waived for the host file Python read, not
 /// for the shape of what a port answers from. On a hit the entry's startup lines (the
-/// authority banner) are noted on `ctx` for [`super::decide`] to print ahead of the
-/// answer. A host with no entry directory keeps [`load`]'s refusal, so it delegates
-/// exactly as before.
+/// authority banner) are noted on `ctx`; [`super::decide`] hands them on with the answer,
+/// to be written to stderr, flushed, before its stdout and stderr. A host with no entry
+/// directory keeps [`load`]'s refusal, so it delegates exactly as before.
 ///
 /// Write ports never come here: native never writes on a host Python reads through an
 /// entry ([`load`] refuses an `hq` section).

@@ -316,6 +316,7 @@ impl Captured {
             stdout: self.stdout.into_bytes(),
             stderr: self.stderr.into_bytes(),
             code: self.code,
+            ..Finished::default()
         }
     }
 }

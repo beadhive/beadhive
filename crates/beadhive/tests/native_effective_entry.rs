@@ -33,6 +33,16 @@
 //! `config get` of it, with and without `--hive`, delegate where Python prints the
 //! stripped text; one holding every other control character answers byte for byte.
 //!
+//! Python's root callback prints the authority banner to stderr, flushed, before the
+//! command body, so a reader of both streams at once (a terminal, `2>&1`, an agent's
+//! capture) sees it first (review of bh-rl4txx, B4). The helper serves each case a third
+//! time with stderr merged into stdout, and the native answer, in the order the shim
+//! writes it, must be those bytes: `config get` (plain, `--hive`), `worktree path`, `hive
+//! context` and the work reads' `bd` forwards. A forward starts `bd` through the
+//! process's own `PATH`, so the native side of that test runs in a child of this test
+//! binary whose whole environment is the planted world's, and every world's `PATH` starts
+//! at a planted `bd`.
+//!
 //! Nothing here reads the real home or the real cache: every path is under the temp
 //! world, and the helper swaps its own environment for the planted one before it imports
 //! the payload. Fail closed: no `uv`, or a helper that fails, fails. It does not run in a
@@ -48,7 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use beadhive::native::config::{entry, subset};
-use beadhive::native::decide_for_conformance;
+use beadhive::native::{decide_for_conformance, decide_merged_for_conformance};
 use serde_json::{json, Value};
 
 const HELPER: &str = "crates/beadhive/tests/fixtures/effective_entry_oracle.py";
@@ -82,6 +92,18 @@ struct Case {
 const fn case(argv: &'static [&'static str]) -> Case {
     Case { argv, cwd: "cwd" }
 }
+
+/// The planted `bd`: a fixed answer on stdout for `show`, `ready` and `list`, nothing on
+/// stderr (the order of a forward's own two streams on a pipe is not this test's
+/// subject).
+const FAKE_BD: &str = r#"#!/bin/sh
+case " $* " in
+*" show "*) printf '[{"id":"wd-1","title":"T","description":"D","acceptance_criteria":"A","status":"open","issue_type":"task"}]\n' ;;
+*" ready "*) case " $* " in *" --json "*) printf '[]\n' ;; *) printf 'ready line\n' ;; esac ;;
+*" list "*) printf 'list line\n' ;;
+esac
+exit 0
+"#;
 
 /// The registered hive's checkout under `GIT_WORKSPACE`, a git repository.
 const REPO: &str = "ws/github/planted/widgets";
@@ -206,6 +228,11 @@ impl World {
         .unwrap();
         fs::write(root.join("bh/setup-state.json"), "{\"setup\": true}").unwrap();
         fs::set_permissions(root.join("bh"), fs::Permissions::from_mode(0o700)).unwrap();
+        // The world's `bd` is a planted one, first on its PATH: nothing a world runs (the
+        // oracle's processes, a native forward in a planted child) reaches an installed bd.
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/bd"), FAKE_BD).unwrap();
+        fs::set_permissions(root.join("bin/bd"), fs::Permissions::from_mode(0o755)).unwrap();
         Self { root }
     }
 
@@ -213,7 +240,7 @@ impl World {
         vec![
             ("HOME".into(), self.text("home")),
             ("BH_HOME".into(), self.text("bh")),
-            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("PATH".into(), format!("{}:/usr/bin:/bin", self.text("bin"))),
             ("LANG".into(), "C.UTF-8".into()),
             ("GIT_WORKSPACE".into(), self.text("ws")),
             ("BH_WORKTREES".into(), self.text("wts")),
@@ -305,6 +332,19 @@ fn oracle(
     cases: &[Case],
     envs: &[Vec<(String, String)>],
 ) -> Value {
+    oracle_with(root, world, fleet, cases, envs, false)
+}
+
+/// [`oracle`], each case also served once more with stderr merged into stdout when
+/// `merged`.
+fn oracle_with(
+    root: &Path,
+    world: &World,
+    fleet: &str,
+    cases: &[Case],
+    envs: &[Vec<(String, String)>],
+    merged: bool,
+) -> Value {
     let runs: Vec<Value> = cases
         .iter()
         .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
@@ -316,6 +356,7 @@ fn oracle(
         "fleet": fleet,
         "runs": runs,
         "digest_envs": envs.iter().map(|e| as_map(e)).collect::<Vec<_>>(),
+        "merged": merged,
     });
     let spec_path = world.root.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
@@ -683,4 +724,175 @@ fn an_hq_string_holding_other_control_characters_answers() {
         "a\rb\0c\u{7}\u{7f}\td\u{85}e",
         false,
     );
+}
+
+/// What the merged-stream world runs: `config get` (plain, `--hive`, a hive's field),
+/// `worktree path`, `hive context` (plain and `--hook-json`) and the `bd` forwards of the
+/// work reads, each answered from the entry with the authority banner first.
+const MERGED_CASES: [Case; 11] = [
+    case(&["config", "get", "work.max_commits"]),
+    case(&["config", "get", "hq.route"]),
+    case(&["config", "get", "work.max_commits", "--hive", "wd"]),
+    case(&["config", "get", "hives.wd.repo"]),
+    case(&["worktree", "path", "--bead", "wd-1", "--hive", "wd"]),
+    Case {
+        argv: &["hive", "context"],
+        cwd: REPO,
+    },
+    Case {
+        argv: &["hive", "context", "--hook-json"],
+        cwd: REPO,
+    },
+    case(&["work", "issue", "wd-1", "--hive", "wd"]),
+    case(&["work", "list", "--hive", "wd"]),
+    case(&["work", "ready", "--hive", "wd"]),
+    case(&["work", "brief", "wd-1", "--hive", "wd"]),
+];
+
+/// The variable that makes [`merged_stream_child`] run (holding its job file's path).
+const CHILD_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_MERGED_JOB";
+
+/// The native answers to `cases` in `world`, decided in a child process of this test
+/// binary whose whole environment is the world's: a forward starts `bd` through the
+/// process's own `PATH` (and with its `HOME`), so only a planted process keeps it on the
+/// world's planted `bd`. Each is `{"stdout", "stderr", "merged", "code"}` or
+/// `{"delegated": reason}`.
+fn native_in_a_planted_child(world: &World, report: &Value, cases: &[Case]) -> Vec<Value> {
+    let (package, purelib) = payload(report);
+    let job = world.root.join("merged-job.json");
+    let out = world.root.join("merged-out.json");
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
+    let spec = json!({
+        "env": world.env(),
+        "package": package,
+        "purelib": purelib,
+        "runs": runs,
+        "out": out,
+    });
+    fs::write(&job, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "merged_stream_child", "--test-threads=1"])
+        .env_clear()
+        .envs(world.env())
+        .env(CHILD_JOB, &job)
+        .current_dir(world.root.join("cwd"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "the planted child failed ({}): {}{}",
+        done.status,
+        String::from_utf8_lossy(&done.stdout),
+        String::from_utf8_lossy(&done.stderr)
+    );
+    serde_json::from_slice::<Vec<Value>>(&fs::read(&out).unwrap()).unwrap()
+}
+
+/// The child half of [`native_in_a_planted_child`]: a no-op unless [`CHILD_JOB`] names a
+/// job, so it passes untouched in an ordinary run.
+#[test]
+fn merged_stream_child() {
+    let Some(job) = std::env::var_os(CHILD_JOB) else {
+        return;
+    };
+    let spec: Value = serde_json::from_slice(&fs::read(job).unwrap()).unwrap();
+    let vars: Vec<(String, String)> = serde_json::from_value(at(&spec, "env").clone()).unwrap();
+    let dir = |key: &str| PathBuf::from(at(&spec, key).as_str().unwrap());
+    let (package, purelib) = (dir("package"), dir("purelib"));
+    let mut answers = Vec::new();
+    for run in at(&spec, "runs").as_array().unwrap() {
+        let args: Vec<OsString> = strings(at(run, "argv"))
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        let cwd = PathBuf::from(at(run, "cwd").as_str().unwrap());
+        let split = decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
+        let merged =
+            decide_merged_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
+        answers.push(match (split, merged) {
+            (Ok((stdout, stderr, code)), Ok((merged, again))) => {
+                assert_eq!(code, again, "{args:?}");
+                let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+                json!({
+                    "stdout": text(stdout),
+                    "stderr": text(stderr),
+                    "merged": text(merged),
+                    "code": code,
+                })
+            }
+            (Err(reason), Err(again)) => {
+                assert_eq!(reason, again, "{args:?}");
+                json!({"delegated": reason})
+            }
+            (split, merged) => panic!("{args:?}: {split:?} then {merged:?}"),
+        });
+    }
+    fs::write(
+        dir("out"),
+        serde_json::to_vec(&Value::Array(answers)).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Python prints the authority banner to stderr, flushed, before the command runs: with
+/// stderr merged into stdout (a terminal, `2>&1`, an agent's capture) the banner comes
+/// first. The native answer is held to Python's merged bytes as well as to each stream
+/// (review of bh-rl4txx, B4), for `config get` (plain, `--hive`), `worktree path`, `hive
+/// context` and the `bd` forwards of the work reads, on a planted `bd`.
+#[test]
+fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("merged", "");
+    let report = oracle_with(&root, &world, FLEET, &MERGED_CASES, &[], true);
+    python_wrote_an_answerable_entry(&report, &world.env(), &MERGED_CASES);
+    let python = served(&report, &MERGED_CASES);
+    let merged = at(&report, "merged").as_array().unwrap();
+    assert_eq!(merged.len(), MERGED_CASES.len());
+    // The banner alone: what `config get` of a plain key prints on stderr.
+    let banner = at(python.first().unwrap(), "stderr").as_str().unwrap();
+    assert!(!banner.is_empty(), "no authority banner to order");
+    let native = native_in_a_planted_child(&world, &report, &MERGED_CASES);
+    for ((case, python), (both, ours)) in MERGED_CASES
+        .iter()
+        .zip(&python)
+        .zip(merged.iter().zip(&native))
+    {
+        let (stdout, stderr) = (
+            at(python, "stdout").as_str().unwrap(),
+            at(python, "stderr").as_str().unwrap(),
+        );
+        let both_text = at(both, "merged").as_str().unwrap();
+        assert_eq!(at(python, "code"), &json!(0), "{case:?}: {python}");
+        assert_eq!(at(both, "code"), &json!(0), "{case:?}: {both}");
+        assert!(!stdout.is_empty(), "{case:?}: no answer to order");
+        assert!(stderr.starts_with(banner), "{case:?}: {stderr:?}");
+        // Python: the banner, then the answer; stdout then stderr after it would have been
+        // a different order, so this case tells the two apart.
+        assert!(both_text.starts_with(banner), "{case:?}: {both_text:?}");
+        assert_ne!(both_text, format!("{stdout}{stderr}"), "{case:?}");
+        assert!(
+            ours.get("delegated").is_none(),
+            "{case:?} delegated: {ours}"
+        );
+        assert_eq!(
+            (
+                at(ours, "stdout"),
+                at(ours, "stderr"),
+                at(ours, "code").as_i64()
+            ),
+            (
+                at(python, "stdout"),
+                at(python, "stderr"),
+                at(python, "code").as_i64()
+            ),
+            "{case:?}: each stream"
+        );
+        assert_eq!(at(ours, "merged"), at(both, "merged"), "{case:?}: merged");
+    }
 }
