@@ -45,14 +45,20 @@ __all__ = [
 ]
 
 #: Everything in the validator except the verdict workflow file: the setup action (and the
-#: toolchain installer and pins it runs), the shard runner and shard plugin, the verdict writer
-#: (``beadhive.bootstrap.remote_validation``), the signing job's attestation writer
-#: (``beadhive.bootstrap.remote_attestation_writer``) and every ``beadhive`` module they import,
-#: package ``__init__`` files included.  ``tests/test_validator_digest.py``
-#: proves this covers the writer's import closure.
+#: toolchain installer and pins it runs), the shard runner and shard plugin, the fence the runner
+#: builds and proves around the candidate (the isolation port ``scripts/isolation.py`` and its
+#: profiles, loaded from the validator's own checkout, never the candidate's: bh-08gx1e), the
+#: verdict writer (``beadhive.bootstrap.remote_validation``), the signing job's attestation
+#: writer (``beadhive.bootstrap.remote_attestation_writer``) and every ``beadhive`` module they
+#: import, package ``__init__`` files included.  ``tests/test_validator_digest.py`` proves this
+#: covers the writer's import closure and every file the runner loads.  The candidate's own
+#: ``scripts/isolate`` and ``scripts/hermetic.sh`` are deliberately absent: the validator never
+#: runs them, and the fence it proves does not depend on them.
 VALIDATOR_TOOLING_PATHS: tuple[str, ...] = (
     ".github/actions/validate-setup/",
     "scripts/install_toolchain.py",
+    "scripts/isolation-profiles.toml",
+    "scripts/isolation.py",
     "scripts/toolchain.toml",
     "scripts/validate_runner.py",
     "scripts/validate_shard_plugin.py",
