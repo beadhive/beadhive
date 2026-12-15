@@ -985,11 +985,14 @@ root-workspace-check: root-composition-validate
     just release-smoke-check
 
 # Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy). A plain `uv build`
+# OFFLINE (bh-l3b2y8): the build reuses the synced env's hatchling (--no-build-isolation) and the
+# install resolves from the uv cache the locked sync already filled (--offline), so the key gives the
+# same result inside the validator fence (network closed) as outside it, and the fence never opens.
+# A wheel with an unresolvable dependency still fails (tests/test_release_smoke_offline.py).
 # here builds the ROOT distribution ONLY — no `--all-packages`, so uv resolves
 # `[project].dependencies` with no workspace member in scope, exactly like the release job. Not
 # run through scripts/isolate: `--isolated --no-project --with` installs into a throwaway
-# env and needs the network the same way the release job does; the fence would just make it
-# fail differently.
+# env; it is offline (see above), so it needs no network and the fence is not needed.
 #
 # v0.18.0 shipped a wheel that could not install standalone — `beadhive-pants`, an unpublished
 # `[tool.uv.workspace]` member, had leaked into `[project].dependencies` as a hard dependency,
@@ -1000,9 +1003,9 @@ root-workspace-check: root-composition-validate
 # regression fails here before a tag exists, not after one has shipped.
 release-smoke-check:
     rm -rf dist/release-smoke
-    uv build --out-dir dist/release-smoke
-    uv run --isolated --no-project --with dist/release-smoke/*.whl python -c "import beadhive"
-    uv run --isolated --no-project --with dist/release-smoke/*.whl bh --version
+    uv build --no-build-isolation --offline --out-dir dist/release-smoke
+    uv run --offline --isolated --no-project --with dist/release-smoke/*.whl python -c "import beadhive"
+    uv run --offline --isolated --no-project --with dist/release-smoke/*.whl bh --version
 
 # FENCED (bh-pxoby). Every fenced recipe runs through the isolation front door,
 # `scripts/isolate --profile gate --` (epic bh-6wwwg3; the profile is in
