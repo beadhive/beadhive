@@ -8,19 +8,34 @@ tested.  This module holds the two steps that are trust-bearing and so must neve
 candidate's tree:
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer dispatch-plan --repo <git dir>
---wrapper <W> --sha <C> --bead <id> --corr <uuid> --backend <entry name> --github-output``
+--wrapper <W> --sha <C> --bead <id> --corr <uuid> --backend <entry name>
+[--not-applicable-keys <list>] --github-output``
     The ``plan`` job's step.  ``--repo`` holds W and C as fetched objects (nothing checked out,
     nothing executed).  Checks every dispatch input's shape before any use, then that W is a
     wrapper of C (exactly one parent, C; W adds only the request file; C's tree is the
     request's) and that the request names the same commit and bead as the inputs: the runner
     refuses inputs that disagree with the request file (routing ADR, ``bh-uf4cd`` Rec. 1).
     Prints the job outputs: the contract's plan lines (:func:`remote_validation.github_output`),
-    the shard and collect matrices split from its one matrix, the request JSON, and the echoed
-    ``wrapper``, ``corr`` and ``backend``.  Exit 2 with a named error otherwise.
+    the matrices split from its one matrix (:func:`split_matrix`: the fenced shards, each with
+    its binding slot, the unfenced shards and the collect jobs), the request JSON, and the
+    echoed ``wrapper``, ``corr`` and ``backend``.  Exit 2 with a named error otherwise.
+
+``python -P -m beadhive.bootstrap.remote_attestation_writer bind --slot <n> --name <artifact>
+--artifact-id <id> --first-attempt <outcome> --github-output <file>``
+    A fenced shard job's step, after its verdict upload (bh-m0ze1f).  Appends
+    ``verdict_id_<nn>=<id>`` to the job's outputs: the id of the verdict artifact this job
+    uploaded.  Job outputs are the one channel no other job of the run can write, so the attest
+    job knows which artifact each fenced job produced.  Binds nothing when the upload failed,
+    and warns when the upload needed a retry (the retry overwrites whatever held the name).
+
+``python -P -m beadhive.bootstrap.remote_attestation_writer bound-ids --matrix <fenced matrix>
+--outputs <shard job outputs JSON>``
+    The attest job's step before the bound download: prints ``ids=<id>,...``, the artifact ids
+    the fenced shard jobs bound, for ``actions/download-artifact``'s ``artifact-ids``.
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer attestation --request <file>
---artifacts <dir> --repo <tooling checkout> --commit <C> --corr <uuid> --backend <entry name>
-[--wrapper <W>] [--not-applicable-keys <list>] --out <dir>``
+--artifacts <dir> --bound <dir> --repo <tooling checkout> --commit <C> --corr <uuid>
+--backend <entry name> [--wrapper <W>] [--not-applicable-keys <list>] --out <dir>``
     The aggregate (signing) job's step.  It never runs candidate code and restores no cache.
     For each requested key it folds the shard verdicts (``remote-verdict-v2``, relayed from the
     ``verdict-<label>`` artifacts) into one ``remote-attestation-v1`` key attestation
@@ -32,8 +47,12 @@ candidate's tree:
     ``GITHUB_WORKFLOW_SHA`` and the signer's runner.  Relayed and cross-checked: the shard
     outcomes, fence (capped by ``--not-applicable-keys``, bh-08gx1e), runner, cache and protocol
     results; every shard must name this candidate, this run, this producer and this command, and
-    every JUnit report it names must match its digest.  Anything that does not hold is a
-    problem, and a problem is never a pass.  Signing is the workflow's
+    every JUnit report it names must match its digest.  A fenced key's verdict is read only from
+    ``--bound``, the artifacts downloaded by the ids its own shard jobs bound, and it must be
+    the artifact that now holds its name in ``--artifacts`` too (:func:`bound_verdict`): an
+    unfenced job of the run can upload under any name, so a verdict no fenced job bound is
+    refused (bh-m0ze1f).  Anything that does not hold is a problem, and a problem is never a
+    pass.  Signing is the workflow's
     (``actions/attest-build-provenance``, only when the ``sign`` input is true); the signer signs
     whatever the run produced (trust ADR section 7).
 
@@ -61,18 +80,30 @@ from ..modules.work.domain import remote_validation as contract
 from .remote_validation import runner_from_env
 
 __all__ = [
+    "BIND_SLOTS",
     "DispatchPlanError",
+    "bind_output",
+    "bound_ids",
+    "bound_verdict",
     "build_key_attestation",
     "dispatch_plan",
     "main",
     "merge_junit",
     "split_matrix",
+    "split_parallel",
     "workflow_from_env",
 ]
 
 #: The backend type of this validator: a constant here, never a dispatch input (trust ADR 6b).
 PRODUCER_TYPE = "gh-actions"
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+#: Most fenced shard jobs one run can bind (bh-m0ze1f).  GitHub needs every job output named in
+#: the workflow, so the fenced shard job declares one per slot, ``verdict_id_00`` ..
+#: ``verdict_id_63`` (``tests/test_validate_dispatch_workflow.py`` pins the two together); a
+#: request with more fenced shards is refused at plan time rather than left unbound.
+BIND_SLOTS = 64
+#: An artifact id as ``actions/upload-artifact`` reports it: a positive decimal.
+_ARTIFACT_ID = re.compile(r"[1-9][0-9]{0,18}")
 
 
 class DispatchPlanError(ValueError):
@@ -111,17 +142,63 @@ def _check_inputs(*, wrapper: str, sha: str, bead: str, corr: str, backend: str)
             raise DispatchPlanError(f"dispatch input {name} is malformed: {value!r}")
 
 
-def split_matrix(planned: Mapping) -> dict[str, str]:
-    """The plan's one matrix split, never edited: shard entries, collect entries, has_collect.
+def bind_output(slot: int) -> str:
+    """The fenced shard job's output that carries slot ``slot``'s verdict artifact id."""
+    if isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot < BIND_SLOTS:
+        raise ValueError(f"a binding slot is an integer 0..{BIND_SLOTS - 1}: {slot!r}")
+    return f"verdict_id_{slot:02d}"
 
-    The collect jobs need every shard's test list, so they run as a second job after the shard
-    job (the same split ``validate.yml`` makes).
+
+def split_parallel(total: int, fenced: int, unfenced: int) -> tuple[int, int]:
+    """``(fenced, unfenced)`` max-parallel for the two shard jobs, which run side by side.
+
+    A job that is alone takes ``total``.  With both, each takes its share of ``total`` (at least
+    1, never more than it has shards), so together they stay within ``total`` whenever
+    ``total`` is 2 or more.
     """
+    if not unfenced:
+        return total, 1
+    if not fenced:
+        return 1, total
+    share = max(1, min(unfenced, total * unfenced // (fenced + unfenced)))
+    return max(1, total - share), share
+
+
+def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[str, str]:
+    """The plan's one matrix split: fenced shards (each gains ``slot``), unfenced shards, collects.
+
+    The collect jobs need every shard's test list, so they run as a later job after the shard
+    jobs (the same split ``validate.yml`` makes).  The shards of the keys the validator runs
+    unfenced (``not_applicable``, the workflow's ``FENCE_NOT_APPLICABLE_KEYS``) run in a job of
+    their own, apart from the fenced shards (bh-m0ze1f): job outputs are per job, so the fenced
+    job's outputs -- where each fenced shard binds its verdict artifact's id -- are written by
+    fenced shards only.  Each fenced entry gains ``slot``, the index of its binding output
+    (:func:`bind_output`), in plan order.  Raises :class:`DispatchPlanError` when there are
+    more fenced shards than :data:`BIND_SLOTS`.
+    """
+    unfenced_keys = frozenset(not_applicable)
     include = planned["matrix"]["include"]
     shards = [entry for entry in include if entry["job"] == "shard"]
+    fenced = [entry for entry in shards if entry["key"] not in unfenced_keys]
+    unfenced = [entry for entry in shards if entry["key"] in unfenced_keys]
     collects = [entry for entry in include if entry["job"] == "collect"]
+    if len(fenced) > BIND_SLOTS:
+        raise DispatchPlanError(
+            f"the request has {len(fenced)} fenced shard jobs; at most {BIND_SLOTS} can bind "
+            "their verdict artifacts"
+        )
+    fenced_parallel, unfenced_parallel = split_parallel(
+        int(planned["max_parallel"]), len(fenced), len(unfenced)
+    )
     return {
-        "shard_matrix": _compact({"include": shards}),
+        "fenced_matrix": _compact(
+            {"include": [{**entry, "slot": slot} for slot, entry in enumerate(fenced)]}
+        ),
+        "unfenced_matrix": _compact({"include": unfenced}),
+        "has_fenced": "true" if fenced else "false",
+        "has_unfenced": "true" if unfenced else "false",
+        "fenced_max_parallel": str(fenced_parallel),
+        "unfenced_max_parallel": str(unfenced_parallel),
         "collect_matrix": _compact({"include": collects}),
         "has_collect": "true" if collects else "false",
     }
@@ -177,9 +254,10 @@ def _cmd_dispatch_plan(args: argparse.Namespace) -> int:
         corr=args.corr,
         backend=args.backend,
     )
+    not_applicable = remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys)
     lines = [
         contract.github_output(planned),
-        *(f"{name}={value}\n" for name, value in split_matrix(planned).items()),
+        *(f"{name}={value}\n" for name, value in split_matrix(planned, not_applicable).items()),
         f"request={_compact(request.to_json())}\n",
         f"wrapper={args.wrapper}\n",
         f"corr={args.corr}\n",
@@ -187,6 +265,99 @@ def _cmd_dispatch_plan(args: argparse.Namespace) -> int:
     ]
     sys.stdout.write("".join(lines))
     return 0
+
+
+# ---- binding each fenced verdict artifact to its job (bh-m0ze1f) ------------------------------
+
+
+def _cmd_bind(args: argparse.Namespace) -> int:
+    name = contract.parse_artifact_name(args.name)
+    if name.kind != "verdict":
+        raise ValueError(f"--name is not a verdict artifact: {args.name!r}")
+    output = bind_output(args.slot)
+    if not args.artifact_id:
+        sys.stdout.write(
+            f"::warning title=infra::{name} was not uploaded, so nothing is bound: the attest "
+            "job records the key as error, never as a pass\n"
+        )
+        return 0
+    if not _ARTIFACT_ID.fullmatch(args.artifact_id):
+        raise ValueError(f"--artifact-id is not an artifact id: {args.artifact_id!r}")
+    if args.first_attempt != "success":
+        sys.stdout.write(
+            f"::warning title=verdict upload retried::{name} was uploaded on a retry that "
+            "overwrites whatever held the name. If the first attempt was refused because the "
+            "name was taken, another job of this run had squatted it and was replaced; the "
+            f"attest job counts only artifact {args.artifact_id}, bound here to this job\n"
+        )
+    with Path(args.github_output).open("a", encoding="utf-8") as handle:
+        handle.write(f"{output}={args.artifact_id}\n")
+    sys.stdout.write(f"bound {name} to artifact {args.artifact_id} ({output})\n")
+    return 0
+
+
+def bound_ids(matrix: Mapping, outputs: Mapping) -> list[int]:
+    """The artifact ids the fenced shard jobs bound, one per planned slot, in slot order.
+
+    ``matrix`` is the plan's fenced matrix and ``outputs`` the fenced shard job's outputs
+    (``toJSON(needs.shard.outputs)``).  A slot with no id (its upload failed, or the job never
+    ran) or a malformed one binds nothing; an id two slots claim binds neither.  Names that are
+    not a planned slot's output are ignored: only the fenced job declares outputs at all.
+    """
+    slots = [entry["slot"] for entry in matrix.get("include", [])]
+    claimed: dict[int, list[int]] = {}
+    for slot in slots:
+        value = outputs.get(bind_output(slot))
+        if isinstance(value, str) and _ARTIFACT_ID.fullmatch(value):
+            claimed.setdefault(int(value), []).append(slot)
+    return sorted(
+        (ident for ident, owners in claimed.items() if len(owners) == 1),
+        key=lambda ident: claimed[ident][0],
+    )
+
+
+def _cmd_bound_ids(args: argparse.Namespace) -> int:
+    try:
+        matrix, outputs = json.loads(args.matrix), json.loads(args.outputs or "{}")
+    except ValueError as exc:
+        raise ValueError(f"--matrix and --outputs must be JSON: {exc}") from None
+    if not isinstance(matrix, dict) or not isinstance(outputs, dict):
+        raise ValueError("--matrix and --outputs must be JSON objects")
+    ids = bound_ids(matrix, outputs)
+    planned = len(matrix.get("include", []))
+    if len(ids) != planned:
+        sys.stderr.write(f"{planned - len(ids)} of {planned} fenced verdicts are not bound\n")
+    sys.stdout.write(f"ids={','.join(str(ident) for ident in ids)}\n")
+    return 0
+
+
+def bound_verdict(
+    bound: Path, artifacts: Path, name: contract.ArtifactName
+) -> tuple[bytes | None, str | None]:
+    """A fenced shard's ``remote-verdict-v2`` bytes, or why there are none: ``(data, problem)``.
+
+    ``bound`` holds the artifacts downloaded by the ids the fenced shard jobs bound;
+    ``artifacts`` those downloaded by name (whoever holds each name now).  Only a bound verdict
+    counts, and only while the artifact that holds its name is that same verdict: any other
+    upload under the name -- before the fenced job's, replacing it, or in its place when its
+    upload failed -- is a squat, refused.  ``(None, None)`` when neither exists (the shard's
+    artifact is missing).
+    """
+    file = f"verdict-v2-{name.label}.json"
+    held, own = _read_bytes(artifacts / name.name / file), _read_bytes(bound / name.name / file)
+    if own is None and held is None:
+        return None, None
+    if own is None:
+        return None, (
+            f"{name} was not uploaded by its fenced job (no artifact is bound to that job): "
+            "squatted or overwritten by another job of the run, refused"
+        )
+    if held != own:
+        return None, (
+            f"the artifact now named {name} is not the one its fenced job uploaded: squatted or "
+            "overwritten by another job of the run, refused"
+        )
+    return own, None
 
 
 # ---- the workflow identity ------------------------------------------------------------------
@@ -368,11 +539,14 @@ def build_key_attestation(
     created_at: str,
     merged_junit: Path,
     fence_not_applicable: bool = False,
+    refused: Mapping[int, str] | None = None,
 ) -> dict:
     """Fold ``item``'s shard verdicts into its ``remote-attestation-v1``; validated.
 
     ``shard_files`` maps every shard index ``1..item.shards`` to its ``remote-verdict-v2`` file
-    bytes (``None`` when the artifact is missing); ``shard_reports`` to ``{file name: path}`` of
+    bytes (``None`` when the artifact is missing); ``refused`` maps a shard index to why its
+    verdict was refused before it was read (:func:`bound_verdict`: a squatted or overwritten
+    artifact), a problem in its place; ``shard_reports`` to ``{file name: path}`` of
     the JUnit reports its ``junit-<label>`` artifact holds; ``collect`` is the collect document
     of a sharded key (``None`` when missing).  ``candidate``, ``workflow``, ``validator`` and
     ``signer`` are first-hand.  The merged JUnit report is written to ``merged_junit`` when the
@@ -400,6 +574,9 @@ def build_key_attestation(
     tests_by_shard: dict[int, int] = {}
     for index in range(1, count + 1):
         label = contract.shard_label(key, index, count)
+        if refused and index in refused:
+            problems.append(f"{label}: {refused[index]}"[:4096])
+            continue
         raw = shard_files.get(index)
         if raw is None:
             problems.append(f"{label}: no remote-verdict-v2 (the shard's artifact is missing)")
@@ -587,17 +764,26 @@ def _cmd_attestation(args: argparse.Namespace) -> int:
     validator = validator_digest(workflow["sha"], workflow=workflow["path"], repo=repo).to_json()
     signer = runner_from_env()
     unfenced_keys = remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys)
-    artifacts, out = Path(args.artifacts), Path(args.out)
+    artifacts, bound, out = Path(args.artifacts), Path(args.bound), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     created_at = _now()
     for item in request.keys:
         shard_files: dict[int, bytes | None] = {}
         shard_reports: dict[int, dict[str, Path]] = {}
+        refused: dict[int, str] = {}
         for index in range(1, item.shards + 1):
             name = contract.ArtifactName("verdict", item.key, index, item.shards)
-            shard_files[index] = _read_bytes(
-                artifacts / name.name / f"verdict-v2-{name.label}.json"
-            )
+            if item.key in unfenced_keys:
+                # The key's own job runs on the bare runner and could forge its verdict anyway
+                # (bh-qpxui E10 row 2): its fence is capped not-applicable, its artifact is read
+                # by name.
+                shard_files[index] = _read_bytes(
+                    artifacts / name.name / f"verdict-v2-{name.label}.json"
+                )
+            else:
+                shard_files[index], problem = bound_verdict(bound, artifacts, name)
+                if problem is not None:
+                    refused[index] = problem
             folder = artifacts / name.sibling("junit").name
             found = sorted(folder.glob(contract.JUNIT_REPORT_GLOB)) if folder.is_dir() else []
             shard_reports[index] = {path.name: path for path in found}
@@ -622,6 +808,7 @@ def _cmd_attestation(args: argparse.Namespace) -> int:
             created_at=created_at,
             merged_junit=merged,
             fence_not_applicable=item.key in unfenced_keys,
+            refused=refused,
         )
         target = out / f"attestation-{item.key}.json"
         target.write_text(remote_attestation.attestation_text(attestation), encoding="utf-8")
@@ -644,12 +831,35 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--bead", required=True)
     p.add_argument("--corr", required=True, help="the dispatch's correlation id (a UUID)")
     p.add_argument("--backend", required=True, help="the routing entry's name")
+    p.add_argument(
+        "--not-applicable-keys",
+        default="",
+        help="the validator's keys run unfenced: their shards go to the unfenced shard job",
+    )
     p.add_argument("--github-output", action="store_true", help="(the only output format)")
     p.set_defaults(run=_cmd_dispatch_plan)
+
+    b = sub.add_parser("bind", help="bind a fenced shard job's verdict artifact id (job output)")
+    b.add_argument("--slot", required=True, type=int, help="the shard's binding slot")
+    b.add_argument("--name", required=True, help="the verdict artifact's name")
+    b.add_argument("--artifact-id", default="", help="the id the upload reported (empty: none)")
+    b.add_argument("--first-attempt", default="success", help="the first upload's outcome")
+    b.add_argument("--github-output", required=True, help="the step's $GITHUB_OUTPUT file")
+    b.set_defaults(run=_cmd_bind)
+
+    i = sub.add_parser("bound-ids", help="the artifact ids the fenced shard jobs bound")
+    i.add_argument("--matrix", required=True, help="the plan's fenced matrix (JSON)")
+    i.add_argument("--outputs", required=True, help="the fenced shard job's outputs (JSON)")
+    i.set_defaults(run=_cmd_bound_ids)
 
     a = sub.add_parser("attestation", help="write one key attestation per requested key")
     a.add_argument("--request", required=True, help="the request file the plan job checked")
     a.add_argument("--artifacts", required=True, help="the downloaded verdict/junit/collect dirs")
+    a.add_argument(
+        "--bound",
+        required=True,
+        help="the verdict artifacts downloaded by the ids the fenced shard jobs bound",
+    )
     a.add_argument("--repo", required=True, help="the tooling checkout, with C fetched into it")
     a.add_argument("--commit", required=True, help="the candidate commit C")
     a.add_argument("--corr", required=True)

@@ -44,6 +44,18 @@
 # the workflow identity and the validator itself.  This workflow cannot run for real until it is
 # on the default branch (bh-dv4eo E7); GH1 (docs/runbooks/gh1-validate-dispatch.md) is its entry
 # criterion.
+#
+# Each fenced verdict artifact is bound to the job that produced it (bh-m0ze1f; trust ADR section
+# 7, the F1 residual).  Every job of the run can upload an artifact under any name, and the
+# unfenced jobs (the FENCE_NOT_APPLICABLE_KEYS shards, the collect jobs) run candidate code on
+# the bare runner with the job's runtime token, so a name proves nothing.  The plan therefore
+# splits the shards into two jobs: `shard` runs only the fenced keys and `shard-unfenced` the
+# rest.  After its upload each fenced shard publishes the artifact's id as its own job output
+# (`verdict_id_<slot>`): job outputs are per job, so no unfenced job can write them.  The attest
+# job downloads the fenced verdicts BY THOSE IDS and counts a fenced verdict only when it is
+# bound and is still what holds its name; a squatted, overwritten or unbound one is refused
+# (error, never a pass).  An upload retry still overwrites whatever held the name, so it is the
+# fenced job's own artifact that is bound, and the bind step warns when a retry happened.
 name: validate-dispatch
 run-name: bh-validate ${{ inputs.corr }}
 
@@ -111,7 +123,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      fenced_matrix: ${{ steps.plan.outputs.fenced_matrix }}
+      unfenced_matrix: ${{ steps.plan.outputs.unfenced_matrix }}
+      has_fenced: ${{ steps.plan.outputs.has_fenced }}
+      has_unfenced: ${{ steps.plan.outputs.has_unfenced }}
+      fenced_max_parallel: ${{ steps.plan.outputs.fenced_max_parallel }}
+      unfenced_max_parallel: ${{ steps.plan.outputs.unfenced_max_parallel }}
       collect_matrix: ${{ steps.plan.outputs.collect_matrix }}
       has_collect: ${{ steps.plan.outputs.has_collect }}
       max_parallel: ${{ steps.plan.outputs.max_parallel }}
@@ -148,6 +165,7 @@ jobs:
           if ! PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
               -m beadhive.bootstrap.remote_attestation_writer dispatch-plan --repo tooling \
               --wrapper "$WRAPPER" --sha "$SHA" --bead "$BEAD" --corr "$CORR" --backend "$BACKEND" \
+              --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
               --github-output >"$planned" 2>"$RUNNER_TEMP/plan.err"; then
             echo "::error title=dispatch refused::$(tr '\n' ' ' <"$RUNNER_TEMP/plan.err")"
             exit 1
@@ -155,14 +173,302 @@ jobs:
           cat "$planned" >>"$GITHUB_OUTPUT"
 
   shard:
+    # The FENCED keys' shards only (the plan's fenced matrix).  Each leg binds its verdict
+    # artifact's id to its own slot of this job's outputs (bh-m0ze1f): GitHub merges a matrix
+    # job's outputs across its legs, a non-empty value winning, so distinct slot names all reach
+    # the attest job.  GitHub needs every output named here: one per slot, verdict_id_00 ..
+    # verdict_id_63 (remote_attestation_writer.BIND_SLOTS; the plan refuses more fenced shards).
     needs: plan
+    if: ${{ needs.plan.outputs.has_fenced == 'true' }}
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      verdict_id_00: ${{ steps.bind.outputs.verdict_id_00 }}
+      verdict_id_01: ${{ steps.bind.outputs.verdict_id_01 }}
+      verdict_id_02: ${{ steps.bind.outputs.verdict_id_02 }}
+      verdict_id_03: ${{ steps.bind.outputs.verdict_id_03 }}
+      verdict_id_04: ${{ steps.bind.outputs.verdict_id_04 }}
+      verdict_id_05: ${{ steps.bind.outputs.verdict_id_05 }}
+      verdict_id_06: ${{ steps.bind.outputs.verdict_id_06 }}
+      verdict_id_07: ${{ steps.bind.outputs.verdict_id_07 }}
+      verdict_id_08: ${{ steps.bind.outputs.verdict_id_08 }}
+      verdict_id_09: ${{ steps.bind.outputs.verdict_id_09 }}
+      verdict_id_10: ${{ steps.bind.outputs.verdict_id_10 }}
+      verdict_id_11: ${{ steps.bind.outputs.verdict_id_11 }}
+      verdict_id_12: ${{ steps.bind.outputs.verdict_id_12 }}
+      verdict_id_13: ${{ steps.bind.outputs.verdict_id_13 }}
+      verdict_id_14: ${{ steps.bind.outputs.verdict_id_14 }}
+      verdict_id_15: ${{ steps.bind.outputs.verdict_id_15 }}
+      verdict_id_16: ${{ steps.bind.outputs.verdict_id_16 }}
+      verdict_id_17: ${{ steps.bind.outputs.verdict_id_17 }}
+      verdict_id_18: ${{ steps.bind.outputs.verdict_id_18 }}
+      verdict_id_19: ${{ steps.bind.outputs.verdict_id_19 }}
+      verdict_id_20: ${{ steps.bind.outputs.verdict_id_20 }}
+      verdict_id_21: ${{ steps.bind.outputs.verdict_id_21 }}
+      verdict_id_22: ${{ steps.bind.outputs.verdict_id_22 }}
+      verdict_id_23: ${{ steps.bind.outputs.verdict_id_23 }}
+      verdict_id_24: ${{ steps.bind.outputs.verdict_id_24 }}
+      verdict_id_25: ${{ steps.bind.outputs.verdict_id_25 }}
+      verdict_id_26: ${{ steps.bind.outputs.verdict_id_26 }}
+      verdict_id_27: ${{ steps.bind.outputs.verdict_id_27 }}
+      verdict_id_28: ${{ steps.bind.outputs.verdict_id_28 }}
+      verdict_id_29: ${{ steps.bind.outputs.verdict_id_29 }}
+      verdict_id_30: ${{ steps.bind.outputs.verdict_id_30 }}
+      verdict_id_31: ${{ steps.bind.outputs.verdict_id_31 }}
+      verdict_id_32: ${{ steps.bind.outputs.verdict_id_32 }}
+      verdict_id_33: ${{ steps.bind.outputs.verdict_id_33 }}
+      verdict_id_34: ${{ steps.bind.outputs.verdict_id_34 }}
+      verdict_id_35: ${{ steps.bind.outputs.verdict_id_35 }}
+      verdict_id_36: ${{ steps.bind.outputs.verdict_id_36 }}
+      verdict_id_37: ${{ steps.bind.outputs.verdict_id_37 }}
+      verdict_id_38: ${{ steps.bind.outputs.verdict_id_38 }}
+      verdict_id_39: ${{ steps.bind.outputs.verdict_id_39 }}
+      verdict_id_40: ${{ steps.bind.outputs.verdict_id_40 }}
+      verdict_id_41: ${{ steps.bind.outputs.verdict_id_41 }}
+      verdict_id_42: ${{ steps.bind.outputs.verdict_id_42 }}
+      verdict_id_43: ${{ steps.bind.outputs.verdict_id_43 }}
+      verdict_id_44: ${{ steps.bind.outputs.verdict_id_44 }}
+      verdict_id_45: ${{ steps.bind.outputs.verdict_id_45 }}
+      verdict_id_46: ${{ steps.bind.outputs.verdict_id_46 }}
+      verdict_id_47: ${{ steps.bind.outputs.verdict_id_47 }}
+      verdict_id_48: ${{ steps.bind.outputs.verdict_id_48 }}
+      verdict_id_49: ${{ steps.bind.outputs.verdict_id_49 }}
+      verdict_id_50: ${{ steps.bind.outputs.verdict_id_50 }}
+      verdict_id_51: ${{ steps.bind.outputs.verdict_id_51 }}
+      verdict_id_52: ${{ steps.bind.outputs.verdict_id_52 }}
+      verdict_id_53: ${{ steps.bind.outputs.verdict_id_53 }}
+      verdict_id_54: ${{ steps.bind.outputs.verdict_id_54 }}
+      verdict_id_55: ${{ steps.bind.outputs.verdict_id_55 }}
+      verdict_id_56: ${{ steps.bind.outputs.verdict_id_56 }}
+      verdict_id_57: ${{ steps.bind.outputs.verdict_id_57 }}
+      verdict_id_58: ${{ steps.bind.outputs.verdict_id_58 }}
+      verdict_id_59: ${{ steps.bind.outputs.verdict_id_59 }}
+      verdict_id_60: ${{ steps.bind.outputs.verdict_id_60 }}
+      verdict_id_61: ${{ steps.bind.outputs.verdict_id_61 }}
+      verdict_id_62: ${{ steps.bind.outputs.verdict_id_62 }}
+      verdict_id_63: ${{ steps.bind.outputs.verdict_id_63 }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.fenced_max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.fenced_matrix) }}
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: check out the candidate C by sha into candidate/ (tested, never run as tooling)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - id: request
+        env:
+          REQUEST_JSON: ${{ needs.plan.outputs.request }}
+          EXPECT_TREE: ${{ needs.plan.outputs.tree }}
+          EXPECT_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/reports"
+          printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
+          echo "BH_TEST_REPORT_DIR=$work/reports" >>"$GITHUB_ENV"
+          if [ "$(git -C candidate rev-parse 'HEAD^{tree}')" != "$EXPECT_TREE" ] \
+              || [ "$(git -C candidate rev-parse HEAD)" != "$EXPECT_COMMIT" ]; then
+            echo "::error title=wrong checkout::the checkout is not the request's commit and tree"
+            exit 1
+          fi
+          # Which runner runs: the validator's, whatever the candidate's copy says.
+          echo "validator runner blob: $(git -C tooling rev-parse HEAD:scripts/validate_runner.py)"
+          echo "candidate runner blob: $(git -C candidate rev-parse HEAD:scripts/validate_runner.py 2>/dev/null || echo none)"
+      - uses: ./tooling/.github/actions/validate-setup
+        with:
+          key: ${{ matrix.key }}
+          tooling: tooling
+          candidate: candidate
+      - id: run
+        working-directory: candidate
+        env:
+          KEY: ${{ matrix.key }}
+          INDEX: ${{ matrix.index }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          # The validator's fence wraps the key and writes the proof under fence/, never in the
+          # candidate's reach (bh-08gx1e).
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" run --key "$KEY" \
+            --index "$INDEX" --count "$COUNT" --out "$RUNNER_TEMP/bh-validate/run" \
+            --proof "$RUNNER_TEMP/bh-validate/fence/fence-proof.json" \
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" --github-output "$GITHUB_OUTPUT"
+      - name: write the verdicts (the validator's CLI, with the MEASURED tree and sha)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        env:
+          KEY: ${{ matrix.key }}
+          INDEX: ${{ matrix.index }}
+          COUNT: ${{ matrix.count }}
+          BACKEND: ${{ needs.plan.outputs.backend }}
+          RC: ${{ steps.run.outputs.rc }}
+          WALL: ${{ steps.run.outputs.wall_seconds }}
+          JUNIT_EXPECTED: ${{ steps.run.outputs.junit_expected }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          args=(verdict --request "$work/request.json" --key "$KEY" --index "$INDEX" --count "$COUNT"
+            --tree "$(git -C candidate rev-parse 'HEAD^{tree}')" --sha "$(git -C candidate rev-parse HEAD)"
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+            --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
+            --backend "$BACKEND" --v2 --producer-backend "$BACKEND" --key-log "$work/run/key.log"
+            --fence-proof "$work/fence/fence-proof.json"
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS")
+          if [ -n "$RC" ]; then
+            args+=(--exit-code "$RC" --wall-seconds "$WALL")
+          else
+            args+=(--error --wall-seconds 0) # the key never ran to a result: infrastructure error
+          fi
+          if [ "$JUNIT_EXPECTED" = false ]; then args+=(--no-junit); fi
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_validation "${args[@]}"
+      - name: stage the JUnit artifact (reports, test list, log)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/junit"
+          # Regular files only (bh-08gx1e): the report drop zone is writable inside the fence,
+          # and cp would follow a symlink the candidate planted there to any file on the runner.
+          for f in "$work"/reports/pytest-*.xml "$work"/run/junit-keys.txt.gz "$work"/run/key.log; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p -- "$f" "$work/junit/"; fi
+          done
+      - name: upload artifact (attempt 1/3)
+        id: upload1a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload1b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload1c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - id: bind
+        name: bind the verdict artifact to this job (its id, a job output no other job can write)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        env:
+          SLOT: ${{ matrix.slot }}
+          NAME: ${{ matrix.verdict_artifact }}
+          ARTIFACT_ID: ${{ steps.upload1a.outputs.artifact-id || steps.upload1b.outputs.artifact-id || steps.upload1c.outputs.artifact-id }}
+          FIRST: ${{ steps.upload1a.outcome }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_attestation_writer bind --slot "$SLOT" --name "$NAME" \
+            --artifact-id "$ARTIFACT_ID" --first-attempt "$FIRST" --github-output "$GITHUB_OUTPUT"
+      - name: upload artifact (attempt 1/3)
+        id: upload2a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload2b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload2c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - name: the job fails when the key failed
+        if: ${{ !cancelled() }}
+        env:
+          RC: ${{ steps.run.outputs.rc }}
+        run: |
+          if [ "${RC:-1}" != 0 ]; then
+            echo "::error title=key failed::the key exited with ${RC:-no result}"
+            exit 1
+          fi
+
+  shard-unfenced:
+    # The keys the validator runs WITHOUT its fence (FENCE_NOT_APPLICABLE_KEYS): the same steps
+    # as `shard` but no binding and no outputs (bh-m0ze1f).  Candidate code runs on the bare
+    # runner here, so this job could write any output it declared; it declares none, and the
+    # attest job caps these keys not-applicable and reads their verdicts by name.
+    needs: plan
+    if: ${{ needs.plan.outputs.has_unfenced == 'true' }}
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
-      matrix: ${{ fromJSON(needs.plan.outputs.shard_matrix) }}
+      max-parallel: ${{ fromJSON(needs.plan.outputs.unfenced_max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.unfenced_matrix) }}
     steps:
       - name: check out the validator (this workflow's own commit) into tooling/
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -356,7 +662,7 @@ jobs:
   collect:
     # One job per sharded key, after every shard: the full selection's count and the
     # disjointness proof (validate.yml's collect job, with the validator from tooling/).
-    needs: [plan, shard]
+    needs: [plan, shard, shard-unfenced]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_collect == 'true' }}
     name: collect ${{ matrix.label }}
     runs-on: ubuntu-24.04
@@ -504,8 +810,9 @@ jobs:
     # The ONLY job that may sign.  It never checks out or executes the candidate (C is fetched
     # as objects, to resolve its tree first-hand), reads the shard artifacts as untrusted data,
     # and restores no cache.  It runs whether the keys passed or not: the signer signs whatever
-    # the run produced; acceptance is the verifier's (trust ADR section 7).
-    needs: [plan, shard, collect]
+    # the run produced; acceptance is the verifier's (trust ADR section 7).  A fenced verdict
+    # counts only as the artifact its own shard job bound (bh-m0ze1f): downloaded by id.
+    needs: [plan, shard, shard-unfenced, collect]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     name: attest (never runs candidate code)
     runs-on: ubuntu-24.04
@@ -537,6 +844,26 @@ jobs:
         with:
           pattern: collect-*
           path: ${{ runner.temp }}/bh-validate/artifacts
+      - id: bound
+        name: the verdict artifact ids the fenced shard jobs bound (their own job outputs)
+        env:
+          FENCED_MATRIX: ${{ needs.plan.outputs.fenced_matrix }}
+          BOUND: ${{ toJSON(needs.shard.outputs) }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bh-validate/bound"
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_attestation_writer bound-ids \
+            --matrix "$FENCED_MATRIX" --outputs "$BOUND" >>"$GITHUB_OUTPUT"
+      - name: download the bound fenced verdicts BY ID, never by name
+        # An id that is gone (an overwrite deleted it) leaves its key unbound: error, never a
+        # pass.  With no id left the action fails; the writer then refuses every fenced key.
+        if: ${{ steps.bound.outputs.ids != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ steps.bound.outputs.ids }}
+          path: ${{ runner.temp }}/bh-validate/bound
       - name: write the key attestations (validator digest, first-hand candidate and workflow)
         env:
           REQUEST_JSON: ${{ needs.plan.outputs.request }}
@@ -550,9 +877,10 @@ jobs:
           printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
           PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
             -m beadhive.bootstrap.remote_attestation_writer attestation \
-            --request "$work/request.json" --artifacts "$work/artifacts" --repo tooling \
-            --commit "$COMMIT" --wrapper "$WRAPPER" --corr "$CORR" --backend "$BACKEND" \
-            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" --out "$work/attestation"
+            --request "$work/request.json" --artifacts "$work/artifacts" --bound "$work/bound" \
+            --repo tooling --commit "$COMMIT" --wrapper "$WRAPPER" --corr "$CORR" \
+            --backend "$BACKEND" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+            --out "$work/attestation"
       - name: sign the key attestations (Sigstore keyless, this job's OIDC token), only on request
         id: sign
         if: ${{ inputs.sign }}

@@ -52,6 +52,9 @@ FENCED = {
 }
 
 
+UNFENCED = frozenset({"architecture-contracts", "docs", "rust", "unit"})
+
+
 @pytest.fixture
 def git_env(monkeypatch):
     # Hermetic git: no system or user config (no signing, no hooks), planted identity and dates.
@@ -122,16 +125,55 @@ def test_dispatch_plan_accepts_a_wrapper_of_the_candidate(wrapped):
     request, planned = _plan(repo, wrapper, candidate)
     assert request == contract.parse_request(body)
     assert (planned["commit"], planned["tree"]) == (candidate, tree)
-    split = writer.split_matrix(planned)
-    shards = json.loads(split["shard_matrix"])["include"]
+    split = writer.split_matrix(planned, UNFENCED)
+    fenced = json.loads(split["fenced_matrix"])["include"]
+    unfenced = json.loads(split["unfenced_matrix"])["include"]
     collects = json.loads(split["collect_matrix"])["include"]
-    assert [entry["label"] for entry in shards] == [
-        "stateful-1-of-2",
-        "stateful-2-of-2",
-        "docs-1-of-1",
+    # The fenced shards run apart from the unfenced ones, each with its binding slot
+    # (bh-m0ze1f); every entry is otherwise the contract's, unedited.
+    assert [(entry["label"], entry["slot"]) for entry in fenced] == [
+        ("stateful-1-of-2", 0),
+        ("stateful-2-of-2", 1),
     ]
+    assert [entry["label"] for entry in unfenced] == ["docs-1-of-1"]
+    assert "slot" not in unfenced[0]
+    include = planned["matrix"]["include"]
+    assert [{k: v for k, v in e.items() if k != "slot"} for e in fenced] == include[:2]
+    assert unfenced == include[2:3]
     assert [entry["label"] for entry in collects] == ["stateful-of-2"]
-    assert split["has_collect"] == "true"
+    assert (split["has_fenced"], split["has_unfenced"], split["has_collect"]) == ("true",) * 3
+    assert (split["fenced_max_parallel"], split["unfenced_max_parallel"]) == ("3", "1")
+
+
+@pytest.mark.parametrize(
+    "total,fenced,unfenced,expected",
+    [
+        (17, 21, 4, (15, 2)),
+        (4, 2, 1, (3, 1)),
+        (4, 3, 0, (4, 1)),  # alone, a job takes the whole budget
+        (4, 0, 3, (1, 4)),
+        (2, 5, 5, (1, 1)),
+        (20, 1, 30, (1, 19)),
+    ],
+)
+def test_the_two_shard_jobs_share_the_max_parallel_budget(total, fenced, unfenced, expected):
+    split = writer.split_parallel(total, fenced, unfenced)
+    assert split == expected
+    if fenced and unfenced and total >= 2:
+        assert sum(split) <= total
+
+
+def test_a_plan_with_more_fenced_shards_than_binding_slots_is_refused():
+    def planned(*extra: tuple[str, int]) -> dict:
+        keys = (("stateful", 32), ("integration", 32), ("docs", 4), *extra)
+        return contract.plan(contract.parse_request(_request("e" * 40, "f" * 40, keys=keys)))
+
+    assert writer.BIND_SLOTS == 64
+    fits = writer.split_matrix(planned(), UNFENCED)  # the unfenced docs shards take no slot
+    slots = [entry["slot"] for entry in json.loads(fits["fenced_matrix"])["include"]]
+    assert slots == list(range(writer.BIND_SLOTS))
+    with pytest.raises(writer.DispatchPlanError, match="at most 64 can bind"):
+        writer.split_matrix(planned(("lint", 1)), UNFENCED)
 
 
 @pytest.mark.parametrize(
@@ -190,7 +232,8 @@ def test_dispatch_plan_refuses_a_wrapper_that_is_not_one(wrapped):
 def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
     repo, _, candidate, tree, wrapper, body = wrapped
     argv = ["dispatch-plan", "--repo", str(repo), "--wrapper", wrapper, "--sha", candidate]
-    argv += ["--bead", "bh-x", "--corr", CORR, "--backend", "gh-fast", "--github-output"]
+    argv += ["--bead", "bh-x", "--corr", CORR, "--backend", "gh-fast"]
+    argv += ["--not-applicable-keys", "architecture-contracts docs rust unit", "--github-output"]
     assert writer.main(argv) == 0
     lines = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
     assert set(lines) == {
@@ -199,7 +242,12 @@ def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
         "tree",
         "commit",
         "bead",
-        "shard_matrix",
+        "fenced_matrix",
+        "unfenced_matrix",
+        "has_fenced",
+        "has_unfenced",
+        "fenced_max_parallel",
+        "unfenced_max_parallel",
         "collect_matrix",
         "has_collect",
         "request",
@@ -207,10 +255,12 @@ def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
         "corr",
         "backend",
     }
+    unfenced = json.loads(lines["unfenced_matrix"])["include"]
+    assert [entry["key"] for entry in unfenced] == ["docs"]
     assert (lines["commit"], lines["tree"], lines["wrapper"]) == (candidate, tree, wrapper)
     assert (lines["corr"], lines["backend"]) == (CORR, "gh-fast")
     assert contract.parse_request(json.loads(lines["request"])) == contract.parse_request(body)
-    assert writer.main([*argv[:-5], "--corr", "x", "--backend", "gh"]) == 2
+    assert writer.main([*argv[:-7], "--corr", "x", "--backend", "gh"]) == 2
     assert "corr is malformed" in capsys.readouterr().err
 
 
@@ -528,13 +578,15 @@ def test_the_attestation_cli_writes_one_signed_subject_per_key(
     }.items():
         monkeypatch.setenv(name, value)
     request = contract.parse_request(body)
-    artifacts = tmp_path / "artifacts"
+    artifacts, bound = tmp_path / "artifacts", tmp_path / "bound"
     plan = [("docs", 1, 1, None), ("stateful", 1, 2, PASSING), ("stateful", 2, 2, PASSING)]
     for key, index, count, report in plan:
         data, _ = _shard(artifacts, request, key, index, count, report=report)
         name = contract.ArtifactName("verdict", key, index, count)
-        (artifacts / name.name).mkdir(parents=True)
-        (artifacts / name.name / f"verdict-v2-{name.label}.json").write_bytes(data)
+        # Downloaded by name, and -- for a fenced key -- by the id its own job bound.
+        for folder in (artifacts, bound) if key == "stateful" else (artifacts,):
+            (folder / name.name).mkdir(parents=True)
+            (folder / name.name / f"verdict-v2-{name.label}.json").write_bytes(data)
     collect = contract.ArtifactName("collect", "stateful", 0, 2)
     (artifacts / collect.name).mkdir()
     (artifacts / collect.name / collect.collect_file).write_text(
@@ -546,6 +598,7 @@ def test_the_attestation_cli_writes_one_signed_subject_per_key(
     argv += ["--artifacts", str(artifacts), "--commit", candidate, "--wrapper", wrapper]
     argv += ["--corr", CORR, "--backend", "gh-fast", "--out", str(out)]
     argv += ["--not-applicable-keys", "architecture-contracts docs rust unit"]
+    argv += ["--bound", str(bound)]
     assert writer.main(argv) == 0, capsys.readouterr().err
     expected = validator_digest(validator_commit, workflow=WORKFLOW_PATH, repo=repo)
     fences = {"docs": "not-applicable", "stateful": "fenced"}  # the validator's cap (bh-08gx1e)
@@ -640,3 +693,122 @@ def test_a_missing_artifact_after_a_failed_upload_is_infra_never_fail_or_pass(tm
     assert attestation["exit_code"] is None
     assert attestation["outcome"] not in {"fail", "pass", "vacuous"}
     assert any("artifact is missing" in item for item in attestation["problems"])
+
+
+# ---- each fenced verdict artifact is bound to its job (bh-m0ze1f) -----------------------------
+
+
+def _verdict_dir(root: Path, name: contract.ArtifactName, data: bytes) -> None:
+    (root / name.name).mkdir(parents=True, exist_ok=True)
+    (root / name.name / f"verdict-v2-{name.label}.json").write_bytes(data)
+
+
+@pytest.mark.parametrize(
+    "held,own,expected",
+    [
+        ("real", "real", (b"real", None)),  # bound, and still what holds the name
+        (None, None, (None, None)),  # no artifact at all: missing, as before
+        ("forged", None, (None, "not uploaded by its fenced job")),  # unbound squat
+        ("forged", "real", (None, "not the one its fenced job uploaded")),  # replaced later
+        (None, "real", (None, "not the one its fenced job uploaded")),  # name deleted
+    ],
+)
+def test_a_fenced_verdict_counts_only_as_its_jobs_bound_artifact(tmp_path, held, own, expected):
+    name = contract.ArtifactName("verdict", "stateful", 1, 2)
+    artifacts, bound = tmp_path / "artifacts", tmp_path / "bound"
+    if held is not None:
+        _verdict_dir(artifacts, name, held.encode())
+    if own is not None:
+        _verdict_dir(bound, name, own.encode())
+    data, problem = writer.bound_verdict(bound, artifacts, name)
+    assert data == expected[0]
+    if expected[1] is None:
+        assert problem is None
+    else:
+        assert expected[1] in problem and "refused" in problem
+
+
+def test_a_refused_shard_is_a_problem_and_never_a_pass(tmp_path):
+    shards = {1: _shard(tmp_path, REQUEST, "stateful", 1, 2), 2: (None, {})}
+    attestation = _attest(
+        tmp_path,
+        REQUEST,
+        STATEFUL,
+        shards,
+        _collect(REQUEST, "stateful", 2, 6),
+        refused={2: "verdict-stateful-2-of-2 was not uploaded by its fenced job"},
+    )
+    assert attestation["outcome"] == "error"
+    assert (
+        "stateful-2-of-2: verdict-stateful-2-of-2 was not uploaded by its fenced job"
+        in (attestation["problems"])
+    )
+    assert [shard["index"] for shard in attestation["fence"]["shards"]] == [1]
+
+
+FENCED_MATRIX = {
+    "include": [
+        {"label": "stateful-1-of-2", "slot": 0},
+        {"label": "stateful-2-of-2", "slot": 1},
+        {"label": "integration-1-of-1", "slot": 2},
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    "outputs,ids",
+    [
+        ({"verdict_id_00": "11", "verdict_id_01": "12", "verdict_id_02": "13"}, [11, 12, 13]),
+        ({"verdict_id_02": "13", "verdict_id_00": "11"}, [11, 13]),  # slot 1 never uploaded
+        ({"verdict_id_00": "11", "verdict_id_01": "", "verdict_id_02": "x1"}, [11]),
+        ({"verdict_id_00": "11", "verdict_id_01": "11", "verdict_id_02": "13"}, [13]),  # shared
+        ({"verdict_id_03": "14", "other": "15", "verdict_id_00": "011"}, []),  # not planned
+        ({}, []),
+    ],
+)
+def test_bound_ids_take_one_well_formed_id_per_planned_slot(outputs, ids):
+    assert writer.bound_ids(FENCED_MATRIX, outputs) == ids
+
+
+def test_the_bound_ids_cli_prints_the_download_list(capsys):
+    outputs = json.dumps({"verdict_id_01": "12", "verdict_id_00": "11"})
+    argv = ["bound-ids", "--matrix", json.dumps(FENCED_MATRIX), "--outputs", outputs]
+    assert writer.main(argv) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "ids=11,12\n"
+    assert "1 of 3 fenced verdicts are not bound" in captured.err
+    assert writer.main(["bound-ids", "--matrix", "{}", "--outputs", "[]"]) == 2
+
+
+def _bind(tmp_path, *, artifact_id: str, first: str = "success", slot: str = "7") -> str:
+    output = tmp_path / "github-output"
+    argv = ["bind", "--slot", slot, "--name", "verdict-stateful-2-of-4"]
+    argv += ["--artifact-id", artifact_id, "--first-attempt", first]
+    argv += ["--github-output", str(output)]
+    code = writer.main(argv)
+    return f"{code}|{output.read_text() if output.exists() else ''}"
+
+
+def test_bind_publishes_the_uploads_id_under_the_shards_slot(tmp_path, capsys):
+    assert _bind(tmp_path, artifact_id="4242") == "0|verdict_id_07=4242\n"
+    assert "::warning" not in capsys.readouterr().out
+
+
+def test_bind_warns_when_the_upload_was_retried_over_the_name(tmp_path, capsys):
+    assert _bind(tmp_path, artifact_id="4242", first="failure") == "0|verdict_id_07=4242\n"
+    out = capsys.readouterr().out
+    assert out.startswith("::warning title=verdict upload retried::verdict-stateful-2-of-4")
+    assert "squatted" in out and "4242" in out
+
+
+def test_bind_binds_nothing_when_the_upload_failed(tmp_path, capsys):
+    assert _bind(tmp_path, artifact_id="", first="failure") == "0|"
+    assert "nothing is bound" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"artifact_id": "12; echo x"}, {"artifact_id": "4242", "slot": "64"}],
+)
+def test_bind_refuses_a_malformed_id_or_slot(tmp_path, changes):
+    assert _bind(tmp_path, **changes) == "2|"
