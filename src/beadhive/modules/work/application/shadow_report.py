@@ -55,12 +55,12 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..domain.remote_validation import is_name, is_object_id
-from . import shadow_bar
+from . import release_bar, shadow_bar
 from .attested_store import ATTESTED_DIR, ATTESTED_KIND, TRUST_REPORT_KIND, TRUST_REPORTS_DIR
 from .finish_exact import FINISH_EXACT, REPRODUCTION_DIR
 from .trust_policy import expected_checks
@@ -74,6 +74,7 @@ __all__ = [
     "ShadowReport",
     "build_report",
     "classify",
+    "read_attested_release_exact",
     "read_attested_submit_first",
     "read_finish_records",
     "read_remote_reds",
@@ -90,6 +91,7 @@ STATUSES: tuple[str, ...] = ("agree", "disagree", "contradicted_green", "unverif
 LocalVerdict = Callable[[str, str], str | None]
 
 _ADVISORY_DIR = "advisory"
+_RELEASE_EXACT = release_bar.RELEASE_EXACT
 
 
 def _required(boundary: str) -> tuple[str, ...]:
@@ -121,6 +123,8 @@ class ShadowPair:
     completed_at: str | None = None
     lag_seconds: float | None = None
     identity_refused: bool = False
+    #: ``release-exact`` only: R, the commit the run was dispatched for (the report's binding).
+    commit: str | None = None
 
     def to_json(self) -> dict:
         extra: dict = {}
@@ -128,6 +132,12 @@ class ShadowPair:
             extra = {
                 "merge": self.merge,
                 "epic": self.epic,
+                "completed_at": self.completed_at,
+                "ingest_lag_seconds": self.lag_seconds,
+            }
+        if self.boundary == _RELEASE_EXACT:
+            extra = {
+                "commit": self.commit,
                 "completed_at": self.completed_at,
                 "ingest_lag_seconds": self.lag_seconds,
             }
@@ -184,6 +194,9 @@ class ShadowReport:
     #: The S1-S8 bar (:mod:`.shadow_bar`); ``None`` unless there is ``finish-exact`` evidence,
     #: so a hive without it prints and serialises exactly what it did before.
     bar: dict | None = None
+    #: The X1-X10 bar (:mod:`.release_bar`); ``None`` unless there is ``release-exact``
+    #: evidence, for the same reason.
+    release_bar: dict | None = None
 
     @property
     def contradicted(self) -> tuple[ShadowPair, ...]:
@@ -198,6 +211,8 @@ class ShadowReport:
         }
         if self.bar is not None:
             out["bar"] = self.bar
+        if self.release_bar is not None:
+            out["release_bar"] = self.release_bar
         return out
 
 
@@ -326,6 +341,35 @@ def read_attested_submit_first(validation_root: Path) -> str | None:
     return first.isoformat() if first is not None else None
 
 
+def read_attested_release_exact(validation_root: Path) -> list[dict]:
+    """``[{"commit", "signed_at"}]`` for every attested record accepted at ``release-exact``
+    (X8, X9): R from the record's binding, the signing time from its signature.  Unreadable
+    records, a commit that is not an object id and naive timestamps are skipped."""
+    import datetime as dt
+
+    base = Path(validation_root) / ATTESTED_DIR
+    if not base.is_dir():
+        return []
+    found: list[dict] = []
+    for path in sorted(base.glob("*/*/*.json")):
+        record = _load(path)
+        if record is None or record.get("kind") != ATTESTED_KIND:
+            continue
+        if record.get("boundary") != _RELEASE_EXACT:
+            continue
+        binding, signature = record.get("binding"), record.get("signature")
+        commit = binding.get("commit") if isinstance(binding, dict) else None
+        raw = signature.get("signed_at") if isinstance(signature, dict) else None
+        try:
+            moment = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
+        except ValueError:
+            continue
+        if not is_object_id(commit) or moment is None or moment.tzinfo is None:
+            continue
+        found.append({"commit": commit, "signed_at": moment.isoformat()})
+    return found
+
+
 # ---- classifying ----------------------------------------------------------------------------
 
 
@@ -375,7 +419,7 @@ def _finish_exact_facts(report: dict, checks: list[dict]) -> dict:
     """The ``finish-exact`` fields of a pair: M and the epic from the report's ledger facts, the
     run's completion and the ingest lag from its shadow facts, and whether the run was refused
     on identity (``run-binding`` or ``request-binding`` failed).  Empty below ``finish-exact``."""
-    if report.get("boundary") != FINISH_EXACT:
+    if report.get("boundary") not in (FINISH_EXACT, _RELEASE_EXACT):
         return {}
     ledger = report.get("ledger") if isinstance(report.get("ledger"), dict) else {}
     shadow = report.get("shadow") if isinstance(report.get("shadow"), dict) else {}
@@ -385,7 +429,10 @@ def _finish_exact_facts(report: dict, checks: list[dict]) -> dict:
     refused = any(
         c.get("ok") is not True and c["name"] in ("run-binding", "request-binding") for c in checks
     )
+    binding = report.get("binding") if isinstance(report.get("binding"), dict) else {}
+    commit = binding.get("commit") if report.get("boundary") == _RELEASE_EXACT else None
     return {
+        "commit": commit if is_object_id(commit) else None,
         "merge": merge if is_object_id(merge) else None,
         "epic": ledger.get("bead") if is_name(ledger.get("bead")) else None,
         "completed_at": completed if isinstance(completed, str) else None,
@@ -403,13 +450,18 @@ def build_report(
     finishes: Iterable[dict] = (),
     stage1_first_accept: str | None = None,
     now: str | None = None,
+    release_accepts: Iterable[dict] = (),
+    release_bumps: Callable[[], Mapping[str, str]] | None = None,
 ) -> ShadowReport:
     """Pair every report with its local verdict (module docstring for the definitions).
 
     ``finishes`` are the S5 records of the shadow finishes (:func:`read_finish_records`),
     ``stage1_first_accept`` when stage 1 first accepted at ``submit``
     (:func:`read_attested_submit_first`) and ``now`` the clock for S1 (ISO, injected).  The S1-S8
-    bar (:mod:`.shadow_bar`) is built only when there is ``finish-exact`` evidence."""
+    bar (:mod:`.shadow_bar`) is built only when there is ``finish-exact`` evidence, from the
+    pairs below ``release-exact``; the X1-X10 bar (:mod:`.release_bar`) only when there is
+    ``release-exact`` evidence: a pair, or an attested record in ``release_accepts``
+    (:func:`read_attested_release_exact`).  ``release_bumps`` reads the real bumps (R to B)."""
     pairs = []
     for report in _newest(reports):
         checks = report["checks"]
@@ -453,6 +505,21 @@ def build_report(
     bar = None
     if finishes or any(pair.boundary == FINISH_EXACT for pair in pairs):
         bar = shadow_bar.build_bar(
-            tuple(pairs), finishes, stage1_first_accept=stage1_first_accept, now=now
+            tuple(p for p in pairs if p.boundary != _RELEASE_EXACT),
+            finishes,
+            stage1_first_accept=stage1_first_accept,
+            now=now,
         )
-    return ShadowReport(pairs=tuple(pairs), skipped=skipped, keys=tallies, bar=bar)
+    accepts = list(release_accepts)
+    release = None
+    if accepts or any(pair.boundary == _RELEASE_EXACT for pair in pairs):
+        release = release_bar.build_bar(
+            tuple(pairs),
+            accepts,
+            bumps=release_bumps or dict,
+            stage1_first_accept=stage1_first_accept,
+            now=now,
+        )
+    return ShadowReport(
+        pairs=tuple(pairs), skipped=skipped, keys=tallies, bar=bar, release_bar=release
+    )

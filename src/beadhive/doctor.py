@@ -4055,6 +4055,38 @@ def _render_build_verify(diagnostics: list[dict]) -> None:
         )
 
 
+def _release_bumps(hive: Path, branch: str = "HEAD") -> dict[str, str]:
+    """``{R: B}`` for every ``bump:`` commit B on ``branch`` of ``hive`` and its first parent R
+    (the release-exact bar's real bumps).  Empty when git cannot say."""
+    import subprocess
+
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [
+                "git",
+                "-C",
+                str(hive),
+                "log",
+                "--format=%H %P",
+                "-E",
+                "--grep=^bump: version",
+                branch,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found: dict[str, str] = {}
+    for line in out.stdout.splitlines() if out.returncode == 0 else ():
+        parts = line.split()
+        if len(parts) >= 2:
+            found[parts[1]] = parts[0]
+    return found
+
+
 def _local_runs(hive: Path):
     """The shadow report's reader of ``hive``'s executed local runs."""
     from . import validation_records
@@ -4066,6 +4098,7 @@ def _local_runs(hive: Path):
         ),
         is_green=validation_records.is_qualifying_green,
         infrastructure=validation_records.INFRASTRUCTURE_REASONS,
+        release_bumps=lambda: _release_bumps(hive),
     )
 
 

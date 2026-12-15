@@ -178,6 +178,8 @@ def inert_trust_notes(
     A hive with routing off routes nothing, so it has no routing notes."""
     notes = _finish_exact_notes(
         trust, landing=landing, validation=validation, integration=integration
+    ) + _release_exact_notes(
+        routing, trust, landing=landing, validation=validation, integration=integration
     )
     if not routing.enabled:
         return notes
@@ -217,6 +219,64 @@ def _finish_exact_notes(
         for name in sorted(trust)
         if "finish-exact" in (*trust[name].shadow_at, *trust[name].accept_at)
     ]
+
+
+def _release_exact_notes(
+    routing: ValidationRoutingConfig,
+    trust: Mapping[str, ValidationTrustConfig],
+    *,
+    landing: str,
+    validation: str,
+    integration: str,
+) -> list[str]:
+    """The RX notes (trust ADR Amendment RX, R5 and RX.1): a trust entry listing
+    ``release-exact`` that this hive can never use.  R5 is F5's rule (the same three reasons),
+    and the cell exists only for a routed ``gh-actions`` entry with ``dispatch:
+    main-with-input``: any other routed entry is advisory at that column.  A hive whose trust
+    names ``release-exact`` nowhere gets no note."""
+    listed = sorted(
+        name
+        for name in trust
+        if "release-exact" in (*trust[name].shadow_at, *trust[name].accept_at)
+    )
+    if not listed:
+        return []
+    reasons = [
+        reason
+        for reason, applies in (
+            (f"its effective work.landing is {landing!r}, not 'local'", landing != "local"),
+            (
+                f"its effective work.validation is {validation!r}, not 'relaxed'",
+                validation != "relaxed",
+            ),
+            (
+                "its work.integration.mode is shared (a shared land whenever the write policy "
+                "is open)",
+                integration == "shared",
+            ),
+        )
+        if applies
+    ]
+    routed = {entry.name: entry for entry in routing.backends} if routing.enabled else {}
+    found = []
+    for name in listed:
+        why = list(reasons)
+        entry = routed.get(name)
+        if entry is not None and (entry.type, entry.dispatch_shape) != (
+            "gh-actions",
+            "main-with-input",
+        ):
+            why.append(
+                f"its routed entry is {entry.type} with dispatch {entry.dispatch_shape}, and only "
+                "gh-actions with main-with-input has a release-exact cell"
+            )
+        if why:
+            found.append(
+                f"work.validation_trust.{name} lists release-exact and is inert here: "
+                f"{' and '.join(why)}, so `bh release preflight` passes no candidate and reads "
+                "the local ledger as today (trust ADR Amendment RX, R5; inert, not refused)"
+            )
+    return found
 
 
 def _unrouted_notes(

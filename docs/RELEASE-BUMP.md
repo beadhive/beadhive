@@ -72,7 +72,10 @@ The pre-push hook, `bh release await`, `bh release preview`, the bump-parent che
 stay at the `finish` column and read the local ledger only: the last local check before
 publication remains. `remote-attest` is a script for now, not `bh release attest --remote`,
 because a new flag changes the published operation catalog. It is not named `attest-remote`,
-because every `attest-*` recipe is an attest key.
+because every `attest-*` recipe is an attest key. `scripts/release_attest_remote.py <rev>
+--no-local` is its shadow-only mode (dispatch and ingest, no local run). Adding the column to
+`shadow_at`, the shadow bar (X1-X10), moving it to `accept_at` and rollback are in the
+[release-exact runbook](runbooks/release-exact.md).
 
 ## Exact-version rule
 
