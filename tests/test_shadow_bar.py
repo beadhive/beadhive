@@ -240,6 +240,30 @@ def test_a_contradicted_green_at_stage_1_stops_s1_and_s3_but_not_s2(root):
     assert _row(rep, "S2")["count"] == 1
 
 
+def test_a_submit_and_a_finish_exact_report_on_one_tree_both_survive(root):
+    _finish(root, 0)
+    tree = _oid(2000)  # the finish-exact tree of finish 0
+    store = AttestedStore(root, clock=lambda: START + dt.timedelta(days=30))
+    store.write_report(
+        TrustReport(
+            ENTRY,
+            "stateful",
+            "submit",
+            tree,
+            CMD,
+            "shadow",
+            _checks("submit"),
+            binding=Binding("o/r", 9, 1, None, "bh-s", _oid(3), _oid(4), tree),
+        )
+    )
+    # the submit report is the NEWER one on the same tree as the finish-exact report
+    rep = _build(root, {tree: "red"}, stage1_first_accept="2026-11-01T00:00:00+00:00")
+    assert sorted(p.boundary for p in rep.pairs) == ["finish-exact", "submit"]
+    assert _row(rep, "S1")["met"] is False and "1 contradicted" in _row(rep, "S1")["detail"]
+    s3 = _row(rep, "S3")
+    assert s3["count"] == 2
+
+
 # carried local verdicts are excluded from pairs --------------------------------------------
 
 
@@ -301,6 +325,36 @@ def test_a_finish_with_no_ingested_report_is_no_completed_run_and_does_not_reset
     assert any(
         "no completed run: epic bh-e1" in ln and "neither counts nor resets" in ln for ln in lines
     )
+
+
+def test_unverified_finishes_are_not_completed_runs_and_never_reach_s2(root):
+    for n in range(25):
+        _finish(root, n, drop=("candidate",))
+    s2 = _row(_build(root), "S2")
+    assert s2["count"] == 0 and s2["met"] is False
+    assert len(s2["unverified"]) == 25 and s2["resets"] == []
+    lines = []
+    report._render_bar(lines.append, _build(root).bar)
+    assert any("unverified pair: epic bh-e0" in ln for ln in lines)
+
+
+def test_unverified_finishes_neither_count_nor_reset(root):
+    _finish(root, 0)
+    _finish(root, 1, drop=("finish-landing",))
+    _finish(root, 2)
+    s2 = _row(_build(root), "S2")
+    assert s2["count"] == 2
+    assert [u["epic"] for u in s2["unverified"]] == ["bh-e1"]
+
+
+def test_s4_prints_n_of_m_keys_not_met_when_one_key_meets(root):
+    for n in range(100):
+        _finish(root, n, keys=("stateful",))
+    _finish(root, 100, keys=("unit",))
+    lines = []
+    report._render_bar(lines.append, _build(root).bar)
+    s4 = [ln for ln in lines if ln.strip().startswith("S4 agreeing")]
+    assert s4 and "1 of 2 keys meet" in s4[0] and ": met" not in s4[0]
 
 
 # gap (a): a finish-exact report missing candidate or finish-landing is never clean ----------

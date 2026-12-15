@@ -112,9 +112,14 @@ This bead and the report never perform step 3.
 Removing the column from **both** lists restores today's finish exactly: no candidate is built, no
 request is sent, nothing is recorded, and the shadow-suppression rule lifts at once.
 
+Remove only `finish-exact`; keep every other column. Read each list first (`bh config get --scope
+fleet work.validation_trust.gh-actions.shadow_at`, then `accept_at`), drop `finish-exact` from the
+value you read, and set that value back. Do not overwrite `accept_at` with a literal `["submit"]`:
+that would also drop any other column the operator accepts there.
+
 ```sh
-bh config set --scope fleet work.validation_trust.gh-actions.shadow_at '[]' --json
-bh config set --scope fleet work.validation_trust.gh-actions.accept_at '["submit"]' --json
+bh config set --scope fleet work.validation_trust.gh-actions.shadow_at '<value read, minus finish-exact>' --json
+bh config set --scope fleet work.validation_trust.gh-actions.accept_at '<value read, minus finish-exact>' --json
 ```
 
 Narrower levers, from [validation-rollback](validation-rollback.md): `accept_keys: []` (nothing

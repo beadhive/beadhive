@@ -360,10 +360,11 @@ def classify(remote: str, local: str | None) -> str:
 
 
 def _newest(reports: Iterable[dict]) -> list[dict]:
-    """One report per (entry, tree, cmd_hash, key): the newest by ``recorded_at``."""
-    chosen: dict[tuple[str, str, str, str], dict] = {}
+    """One report per (entry, tree, cmd_hash, key, boundary): the newest by ``recorded_at``."""
+    chosen: dict[tuple[str, str, str, str, str], dict] = {}
     for report in reports:
         ident = (report["entry"]["name"], report["tree"], report["cmd_hash"], report["key"])
+        ident = (*ident, str(report.get("boundary")))
         held = chosen.get(ident)
         if held is None or report["recorded_at"] >= held["recorded_at"]:
             chosen[ident] = report

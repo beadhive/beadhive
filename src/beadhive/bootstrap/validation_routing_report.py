@@ -360,6 +360,9 @@ def _render_bar(echo, bar: dict) -> None:
     echo("    finish-exact shadow bar (S1-S8; the operator decides, the report only counts)")
     for row in bar["rows"]:
         state = "met" if row["met"] else "not met"
+        if row["id"] == "S4" and row["met"]:
+            # S4 is per key: one key meeting does not make the whole row "met".
+            state = f"{row['count']} of {len(row['keys'])} keys meet"
         echo(
             f"      {row['id']} {row['name']}: {row['count']} (threshold {row['threshold']}): "
             f"{state}"
@@ -379,6 +382,11 @@ def _render_bar(echo, bar: dict) -> None:
         for gap in row.get("no_completed_run", []):
             echo(
                 f"        no completed run: epic {gap['epic']}, M {str(gap['merge'])[:12]} "
+                "(neither counts nor resets)"
+            )
+        for gap in row.get("unverified", []):
+            echo(
+                f"        unverified pair: epic {gap['epic']}, M {str(gap['merge'])[:12]} "
                 "(neither counts nor resets)"
             )
     info = bar["informational"]

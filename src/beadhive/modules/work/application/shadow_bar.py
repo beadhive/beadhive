@@ -135,6 +135,7 @@ def _s2(finishes: Sequence[dict]) -> dict:
     count = 0
     resets: list[dict] = []
     no_run: list[dict] = []
+    unverified: list[dict] = []
     for finish in finishes:
         fe_pairs = finish["pairs"]
         if not fe_pairs:
@@ -144,6 +145,10 @@ def _s2(finishes: Sequence[dict]) -> dict:
         if bad:
             count = 0
             resets.extend({"key": k, "epic": finish["epic"], "merge": finish["merge"]} for k in bad)
+        elif any(p.status == "unverified" for p in fe_pairs):
+            # The pair could not be verified (a required check failed or is missing): it is
+            # not a completed run, so it neither counts nor resets.
+            unverified.append({"epic": finish["epic"], "merge": finish["merge"]})
         else:
             count += 1
     row = _row(
@@ -153,10 +158,12 @@ def _s2(finishes: Sequence[dict]) -> dict:
         f">= {S2_RUN}",
         count >= S2_RUN,
         f"{len(no_run)} finish(es) with no completed run (neither counted nor resetting); "
+        f"{len(unverified)} finish(es) with an unverified pair (neither counted nor resetting); "
         f"{len(resets)} contradicted green reset(s)",
     )
     row["resets"] = resets
     row["no_completed_run"] = no_run
+    row["unverified"] = unverified
     return row
 
 
@@ -218,7 +225,7 @@ def _s4(pairs: Sequence) -> dict:
         ready,
         ">= 1 key meeting its per-key threshold",
         ready >= 1,
-        "the operator lists only the keys that meet it",
+        f"{ready} of {len(keys)} keys meet it; the operator lists only the keys that meet it",
         keys,
     )
 
