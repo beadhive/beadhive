@@ -971,9 +971,22 @@ def _route_durations(entry, cfg, keys: Sequence):
     return Durations(history=dict(history), declared=declared)
 
 
-def _gate_router(entry, cfg, *, keys: Sequence, pending: Sequence, phase, target_ref):
+def _gate_router(
+    entry,
+    cfg,
+    *,
+    keys: Sequence,
+    pending: Sequence,
+    phase,
+    target_ref,
+    repo: str | None = None,
+    head_rev: str | None = None,
+):
     """The routing executor for this gate (routing ADR item 5), ``None`` when routing is off,
-    or ``2`` when an enabled routing configuration is refused (printed; no key runs)."""
+    or ``2`` when an enabled routing configuration is refused (printed; no key runs).
+
+    ``repo`` and ``head_rev`` name the candidate whose recipes decide which sharded keys can be
+    sharded (bh-ep351k); without them no key is shardable."""
     if not _routing_requested(cfg, entry):
         return None
     # Only now, with routing requested, is the routed path imported (bh-6l46wa.6): this module
@@ -1013,6 +1026,9 @@ def _gate_router(entry, cfg, *, keys: Sequence, pending: Sequence, phase, target
             warn=lambda line: typer.echo(line, err=True),
             host_work=_host_work(),
             hold_identity=lambda tree, cmd_hash: remote_placement(hive, tree, cmd_hash),
+            recipe_shardability=(
+                routing.recipe_shardability(repo, head_rev) if repo and head_rev else None
+            ),
         )
     except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
         typer.echo(
@@ -1280,6 +1296,8 @@ def _run(
             pending=[by_name[name] for name, _ in pending],
             phase=phase,
             target_ref=target_ref,
+            repo=repo,
+            head_rev=head_rev,
         )
         if pending
         else None
