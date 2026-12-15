@@ -10,7 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from beadhive import config_schema, validation_admission, work_submission, worktree_verify
+from beadhive import (
+    config_schema,
+    validation_admission,
+    validation_launcher,
+    work_submission,
+    worktree_verify,
+)
 from harness.processes import process_context, wait_for_signal
 
 pytestmark = pytest.mark.reads_host(kinds=["proc"])
@@ -21,14 +27,14 @@ def test_priority_command_default_argv_applies_nice_and_ionice(monkeypatch):
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"nice", "ionice"} else None,
     )
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
-    monkeypatch.setattr(validation_admission, "_priority_prefix_available", lambda _prefix: True)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_priority_prefix_available", lambda _prefix: True)
 
-    argv, policy = validation_admission.priority_command({}, ["gate"])
+    argv, policy = validation_launcher.priority_command({}, ["gate"])
 
     assert argv == [
         "/usr/bin/ionice",
@@ -59,12 +65,12 @@ def test_priority_command_applies_configured_nice_to_real_child(monkeypatch):
 
     inherited_nice = os.getpriority(os.PRIO_PROCESS, 0)
     increment = max(0, 13 - inherited_nice)
-    if not increment or not validation_admission._priority_prefix_available(
+    if not increment or not validation_launcher._priority_prefix_available(
         [nice, "-n", str(increment)]
     ):
         pytest.skip("nice cannot lower this process to the configured proof level")
     ionice_available = bool(
-        ionice and validation_admission._priority_prefix_available([ionice, "-c2", "-n6"])
+        ionice and validation_launcher._priority_prefix_available([ionice, "-c2", "-n6"])
     )
     ionice_path = repr(ionice if ionice_available else None)
     script = (
@@ -74,7 +80,7 @@ def test_priority_command_applies_configured_nice_to_real_child(monkeypatch):
         "check=True).stdout.strip() if ionice else None); "
         "print(json.dumps({'nice':os.getpriority(os.PRIO_PROCESS,0),'ionice':io}))"
     )
-    argv, policy = validation_admission.priority_command(
+    argv, policy = validation_launcher.priority_command(
         {
             "work": {
                 "validation_priority": {
@@ -113,42 +119,42 @@ def test_priority_config_rejects_priority_raising_or_invalid_values(monkeypatch)
 
     monkeypatch.setenv("BH_VALIDATION_PRIORITY", "sometimes")
     with pytest.raises(ValueError, match="BH_VALIDATION_PRIORITY must be a boolean"):
-        validation_admission.priority_command({}, ["gate"])
+        validation_launcher.priority_command({}, ["gate"])
 
 
 def test_priority_command_supports_emergency_disable_and_graceful_degrade(monkeypatch, tmp_path):
     command = ["gate"]
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
-    monkeypatch.setattr(validation_admission.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher.shutil, "which", lambda _name: None)
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
 
     monkeypatch.setenv("BH_VALIDATION_PRIORITY", "false")
-    disabled_argv, disabled = validation_admission.priority_command({}, command)
+    disabled_argv, disabled = validation_launcher.priority_command({}, command)
     assert disabled_argv == command
     assert disabled["mechanism"] == "disabled"
     assert disabled["applied"] is False
 
     monkeypatch.delenv("BH_VALIDATION_PRIORITY")
-    configured_argv, configured = validation_admission.priority_command(
+    configured_argv, configured = validation_launcher.priority_command(
         {"work": {"validation_priority": {"enabled": False}}}, command
     )
     assert configured_argv == command
     assert configured["mechanism"] == "disabled"
 
-    unavailable_argv, unavailable = validation_admission.priority_command({}, command)
+    unavailable_argv, unavailable = validation_launcher.priority_command({}, command)
     assert unavailable_argv == command
     assert unavailable["mechanism"] == "unavailable"
     assert unavailable["enabled"] is True
 
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: None)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: None)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"nice", "ionice"} else None,
     )
-    monkeypatch.setattr(validation_admission, "_priority_prefix_available", lambda _prefix: True)
-    unknown_argv, unknown = validation_admission.priority_command({}, command)
+    monkeypatch.setattr(validation_launcher, "_priority_prefix_available", lambda _prefix: True)
+    unknown_argv, unknown = validation_launcher.priority_command({}, command)
     assert unknown_argv == ["/usr/bin/ionice", "-c2", "-n7", "gate"]
     assert unknown["mechanism"] == "ionice"
     assert unknown["inherited_nice"] is None
@@ -158,16 +164,16 @@ def test_priority_command_supports_emergency_disable_and_graceful_degrade(monkey
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     (runtime / "bus").touch()
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: (
             f"/usr/bin/{name}" if name in {"nice", "ionice", "systemd-run", "true"} else None
         ),
     )
-    monkeypatch.setattr(validation_admission, "_priority_prefix_available", lambda _prefix: True)
+    monkeypatch.setattr(validation_launcher, "_priority_prefix_available", lambda _prefix: True)
     probe_calls = []
 
     def _reject_systemd_scope(cmd, **_kwargs):
@@ -175,11 +181,11 @@ def test_priority_command_supports_emergency_disable_and_graceful_degrade(monkey
         return subprocess.CompletedProcess(cmd, 1 if cmd[0].endswith("systemd-run") else 0)
 
     monkeypatch.setattr(
-        validation_admission.subprocess,
+        validation_launcher.subprocess,
         "run",
         _reject_systemd_scope,
     )
-    fallback_argv, fallback = validation_admission.priority_command({}, command)
+    fallback_argv, fallback = validation_launcher.priority_command({}, command)
     assert fallback_argv[-1:] == command
     assert fallback["mechanism"] == "nice+ionice"
     assert probe_calls == [
@@ -201,14 +207,14 @@ def test_priority_command_uses_safe_configured_idle_class(monkeypatch):
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"nice", "ionice"} else None,
     )
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
-    monkeypatch.setattr(validation_admission, "_priority_prefix_available", lambda _prefix: True)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_priority_prefix_available", lambda _prefix: True)
 
-    argv, policy = validation_admission.priority_command(
+    argv, policy = validation_launcher.priority_command(
         {
             "work": {
                 "validation_priority": {
@@ -235,14 +241,14 @@ def test_priority_command_omits_present_but_refusing_wrappers(monkeypatch, tmp_p
     monkeypatch.delenv("BH_VALIDATION_PRIORITY", raising=False)
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: str(refusing) if name in {"nice", "ionice"} else None,
     )
 
-    argv, policy = validation_admission.priority_command({}, ["gate"])
+    argv, policy = validation_launcher.priority_command({}, ["gate"])
 
     assert argv == ["gate"]
     assert policy["applied"] is False
@@ -263,9 +269,9 @@ def test_priority_command_is_idempotent_when_nested_under_lower_priority(monkeyp
 import json
 import subprocess
 import sys
-from beadhive import validation_admission
+from beadhive import validation_launcher
 
-argv, policy = validation_admission.priority_command(
+argv, policy = validation_launcher.priority_command(
     {},
     [sys.executable, '-c', 'import os; print(os.getpriority(os.PRIO_PROCESS, 0))'],
 )
@@ -273,7 +279,7 @@ result = subprocess.run(argv, capture_output=True, text=True, check=True)
 print(json.dumps({'child_nice': int(result.stdout), 'policy': policy}))
 """
     inherited_nice = os.getpriority(os.PRIO_PROCESS, 0)
-    argv, outer_policy = validation_admission.priority_command(
+    argv, outer_policy = validation_launcher.priority_command(
         {"work": {"validation_priority": {"nice": 13}}},
         [sys.executable, "-c", nested],
     )
@@ -298,20 +304,20 @@ def test_priority_command_adds_user_systemd_scope_when_bus_is_available(monkeypa
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     monkeypatch.delenv("BH_VALIDATION_PRIORITY", raising=False)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: (
             f"/usr/bin/{name}" if name in {"nice", "ionice", "systemd-run", "true"} else None
         ),
     )
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
     monkeypatch.setattr(
-        validation_admission.subprocess,
+        validation_launcher.subprocess,
         "run",
         lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0),
     )
 
-    argv, policy = validation_admission.priority_command({}, ["gate"])
+    argv, policy = validation_launcher.priority_command({}, ["gate"])
 
     assert argv[:7] == [
         "/usr/bin/systemd-run",
@@ -357,7 +363,7 @@ print(json.dumps({
 }))
 """
     inherited_nice = os.getpriority(os.PRIO_PROCESS, 0)
-    argv, policy = validation_admission.priority_command({}, [sys.executable, "-c", script])
+    argv, policy = validation_launcher.priority_command({}, [sys.executable, "-c", script])
     if "systemd-user-scope" not in policy["mechanism"]:
         pytest.skip("user systemd scope rejected the reduced-weight probe")
     payload = json.loads(subprocess.run(argv, capture_output=True, text=True, check=True).stdout)
@@ -442,7 +448,6 @@ def _parallel_check_worker(slot_root, hive_root, cohort, results):
             integration_base=lambda *_args: "main",
             measuring_base=lambda *_args, **_kwargs: "main",
         ),
-        validation_admission=validation_admission,
         validation_ledger=worktree_verify.validation_ledger,
         selective_validation=SimpleNamespace(configured=lambda *_args: True, run=run_selective),
         otel=SimpleNamespace(set_bead=lambda *_args: None),

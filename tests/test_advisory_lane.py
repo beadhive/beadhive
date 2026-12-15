@@ -328,17 +328,20 @@ def _prune_world(tmp_path, **overrides):
         workdir=tmp_path / "fake", repository=REPOSITORY, clock=lambda: clock["now"]
     )
     stale = "refs/heads/bh/validate/bh-old-aaaaaaaaaaaa"
+    shadow = "refs/heads/bh/validate/shadow/bh-sh-cccccccccccc"
     fresh = "refs/heads/bh/validate/bh-new-bbbbbbbbbbbb"
     outside = [
         "refs/heads/main",
         "refs/heads/wt/bead/bh-x",
         "refs/tags/v1",
         "refs/heads/bh/validated/x",
+        "refs/heads/bh/validate/shadow/not-a-validate-name",
         # Legacy-base refs the one-window sweep must never take (not an exact lane name).
         "refs/heads/validate/free-form",
         "refs/heads/validate/shadow/bh-s-dddddddddddd",
     ]
     fake.remote_refs[stale] = T0 - 8 * DAY
+    fake.remote_refs[shadow] = T0 - 8 * DAY
     fake.remote_refs[fresh] = T0 - DAY
     for ref in outside:
         fake.remote_refs[ref] = T0 - 400 * DAY  # ancient, still never touched
@@ -357,7 +360,7 @@ def _prune(tmp_path, clock, fake, lane=None):
 def test_prune_deletes_only_expired_validate_refs_and_never_one_outside_the_prefix(tmp_path):
     clock, fake, stale, fresh, outside = _prune_world(tmp_path)
     result = _prune(tmp_path, clock, fake)
-    assert "pruned 1" in result.lines[0] and not result.warnings
+    assert "pruned 2" in result.lines[0] and not result.warnings
     assert set(fake.remote_refs) == {fresh, *outside}
 
 
@@ -368,7 +371,7 @@ def test_the_legacy_sweep_runs_for_one_prune_window_after_the_first_prune_then_s
     stranded = "refs/heads/validate/bh-legacy-cccccccccccc"
     fake.remote_refs[stranded] = T0 - DAY  # young: the sweep does not wait for it to expire
     result = _prune(tmp_path, clock, fake)
-    assert "pruned 2" in result.lines[0] and fake.legacy_sweeps == 1
+    assert "pruned 3" in result.lines[0] and fake.legacy_sweeps == 1
     assert set(fake.remote_refs) == {fresh, *outside}
     assert (tmp_path / "runs" / advisory_lane.LEGACY_SWEEP_STAMP).is_file()
     # Still inside the window (6 days after the first prune): a late legacy ref is swept.

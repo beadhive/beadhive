@@ -35,8 +35,9 @@ wrapper W):
     With ``--v2`` it also writes ``<dir>/verdict-v2-<key>-<i>-of-<n>.json``, the same shard's
     ``remote-verdict-v2`` (bh-fax3mh): ``--producer-backend`` (the routing entry NAME, default
     ``--backend``), ``--producer-type`` (default ``gh-actions``), ``--cmd`` (the key's command,
-    default ``just attest-<key>``), ``--fence-proof <file>`` (the isolation port's proof, see
-    :func:`fence_from_proof`), ``--key-log <file>`` (a log naming ``running UNFENCED`` or
+    default ``just attest-<key>``), ``--fence-proof <file>`` (the validator's proof, see
+    :func:`fence_from_proof`), ``--not-applicable-keys <list>`` (the validator's keys run
+    unfenced), ``--key-log <file>`` (a log naming ``running UNFENCED`` or
     ``hermetic: DISABLED`` forces ``unfenced``), ``--cache-mode`` and the runner identity from
     the ``RUNNER_*`` / ``ImageOS`` / ``ImageVersion`` environment.  The v1 file is written
     unchanged either way, so a v1 reader keeps working; ship the v2 file in the ``junit-``
@@ -131,17 +132,23 @@ def build_verdict(
 UNFENCED_MARKERS = ("running UNFENCED", "hermetic: DISABLED")
 
 
-def fence_from_proof(proof: object, *, log_text: str = "") -> dict:
+def fence_from_proof(proof: object, *, log_text: str = "", not_applicable: bool = False) -> dict:
     """The shard verdict's ``fence`` object, asserted from the four checks, never inferred.
 
-    ``proof`` is the isolation port's per-run proof: ``{"state": ..., "mechanism": name | null,
-    "checks": {flag, home_hidden, git_readonly, network_closed}}`` (each check true, false or
-    null for not run), or ``None`` when no proof exists.  ``fenced`` needs a named mechanism and
-    all four checks true and the proof's own ``state`` ``fenced``; anything weaker (a missing proof
-    included, for a key with a fenced leg) is ``unfenced``; ``not-applicable`` is kept only when
-    the proof says so (a key with no fenced leg).  A ``log_text`` naming an unfenced run forces
-    ``unfenced``.  Malformed proofs are ``unfenced`` too: fail closed, the verdict still writes.
+    ``proof`` is the VALIDATOR's per-run proof (bh-08gx1e: written by the runner's own fence
+    outside the candidate's reach, never by the candidate's isolation port): ``{"state": ...,
+    "mechanism": name | null, "checks": {flag, home_hidden, git_readonly, network_closed}}``
+    (each check true, false or null for not run), or ``None`` when no proof exists.  ``fenced``
+    needs a named mechanism and all four checks true and the proof's own ``state`` ``fenced``;
+    anything weaker (a missing proof included) is ``unfenced``.  ``not_applicable`` is the
+    validator's own call for the key (``--not-applicable-keys``): such a key is
+    ``not-applicable`` whatever the proof says, and a proof that says ``not-applicable`` for any
+    other key is ``unfenced`` (:func:`remote_attestation.fence_for_key`).  A ``log_text`` naming
+    an unfenced run forces ``unfenced``.  Malformed proofs are ``unfenced`` too: fail closed, the
+    verdict still writes.
     """
+    if not_applicable:
+        return remote_attestation.fence_for_key({}, not_applicable=True)
     checks = {name: None for name in remote_attestation.FENCE_CHECKS}
     state, mechanism = "unfenced", None
     if isinstance(proof, dict):
@@ -153,9 +160,7 @@ def fence_from_proof(proof: object, *, log_text: str = "") -> dict:
             }
         named = proof.get("mechanism")
         mechanism = named if isinstance(named, str) and contract.is_name(named) else None
-        if proof.get("state") == "not-applicable":
-            state = "not-applicable"
-        elif (
+        if (
             proof.get("state") == "fenced"  # the port's own verdict: any other state fails closed
             and mechanism is not None
             and all(value is True for value in checks.values())
@@ -293,7 +298,12 @@ def _write_verdict_v2(
         producer_backend=args.producer_backend or args.backend,
         producer_type=args.producer_type,
         cmd=args.cmd or f"just attest-{args.key}",
-        fence=fence_from_proof(proof, log_text=_read_optional(key_log)),
+        fence=fence_from_proof(
+            proof,
+            log_text=_read_optional(key_log),
+            not_applicable=args.key
+            in remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys),
+        ),
         runner=runner_from_env(),
         cache_mode=args.cache_mode,
         junit_paths=reports if verdict.get("junit") else (),
@@ -398,6 +408,11 @@ def _parser() -> argparse.ArgumentParser:
     v.add_argument("--cmd", help="the key's command (default: just attest-<key>)")
     v.add_argument("--fence-proof", help="the isolation port's fence proof (JSON file)")
     v.add_argument("--key-log", help="the key's log: scanned for an unfenced run")
+    v.add_argument(
+        "--not-applicable-keys",
+        default="",
+        help="the validator's keys run unfenced (comma or space separated): not-applicable",
+    )
     v.add_argument("--cache-mode", default="none", choices=remote_attestation.CACHE_MODES)
     v.set_defaults(run=_cmd_verdict)
 

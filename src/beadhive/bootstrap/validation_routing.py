@@ -33,6 +33,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -320,12 +321,16 @@ def gate_router(
     pacing: Pacing | None = None,
     ledger_now: Callable[[], float] | None = None,
     candidate: FinishCandidate | None = None,
+    hold_identity: Callable[[str, str], AbstractContextManager[object]] | None = None,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
     check); ``catalog`` maps every active key to its command.  ``candidate`` is a top-level
     finish's M, P and C (trust ADR Amendment S1B): it sets the gate's column
-    (``landing_boundary``'s rows 1a and 1b); ``None`` is every other gate, unchanged."""
+    (``landing_boundary``'s rows 1a and 1b); ``None`` is every other gate, unchanged.
+    ``hold_identity(tree, cmd_hash)`` is the admission port's remote placement for this hive
+    (routing ADR item 8), passed by ``selective_validation`` since this module imports no root
+    code."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -360,6 +365,7 @@ def gate_router(
         signs=_signs(policy),
         pacing=pacing or Pacing(),
         record_report=AttestedStore(hive.validation_root).write_report,
+        **({"hold_identity": hold_identity} if hold_identity is not None else {}),
     )
     boundary = landing_boundary(
         phase,
