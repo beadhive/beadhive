@@ -984,15 +984,17 @@ root-workspace-check: root-composition-validate
     ./scripts/isolate --profile gate -- uv build --package beadhive-gascity --no-build-isolation
     just release-smoke-check
 
-# Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy). A plain `uv build`
-# OFFLINE (bh-l3b2y8): the build reuses the synced env's hatchling (--no-build-isolation) and the
-# install resolves from the uv cache the locked sync already filled (--offline), so the key gives the
-# same result inside the validator fence (network closed) as outside it, and the fence never opens.
-# A wheel with an unresolvable dependency still fails (tests/test_release_smoke_offline.py).
-# here builds the ROOT distribution ONLY — no `--all-packages`, so uv resolves
-# `[project].dependencies` with no workspace member in scope, exactly like the release job. Not
-# run through scripts/isolate: `--isolated --no-project --with` installs into a throwaway
-# env; it is offline (see above), so it needs no network and the fence is not needed.
+# Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy) OFFLINE, through
+# scripts/release-smoke.sh (its header has the steps). It builds the ROOT distribution ONLY — no
+# `--all-packages`, like the release job — with the synced env's hatchling (--no-build-isolation),
+# installs the lock's runtime closure of the root with NO workspace member into a throwaway venv,
+# adds the wheel --no-deps, and runs `uv pip check`, `import beadhive` and `bh --version` there.
+# Every step reads only the uv cache the locked sync filled (bh-l3b2y8), so the key gives the same
+# result inside the validator fence (network closed) as outside it, on a cold runner too: an
+# isolated `uv run --with <wheel>` resolve needs cached index pages a locked sync never fetches
+# (bh-3rag90.3). A wheel needing a workspace member or any dist the lock does not install, a bad
+# import or a broken build still fails (tests/test_release_smoke_offline.py). Not run through
+# scripts/isolate: it is offline, so it needs no network and the fence is not needed.
 #
 # v0.18.0 shipped a wheel that could not install standalone — `beadhive-pants`, an unpublished
 # `[tool.uv.workspace]` member, had leaked into `[project].dependencies` as a hard dependency,
@@ -1002,10 +1004,7 @@ root-workspace-check: root-composition-validate
 # `work.validate.push-main` full gate that `just bump` / `bh release attest` resolve, so the same
 # regression fails here before a tag exists, not after one has shipped.
 release-smoke-check:
-    rm -rf dist/release-smoke
-    uv build --no-build-isolation --offline --out-dir dist/release-smoke
-    uv run --offline --isolated --no-project --with dist/release-smoke/*.whl python -c "import beadhive"
-    uv run --offline --isolated --no-project --with dist/release-smoke/*.whl bh --version
+    ./scripts/release-smoke.sh . dist/release-smoke beadhive bh --version
 
 # FENCED (bh-pxoby). Every fenced recipe runs through the isolation front door,
 # `scripts/isolate --profile gate --` (epic bh-6wwwg3; the profile is in
