@@ -6,7 +6,10 @@ Usage: scripts/release_bump_gate.py [--hive HIVE] [--gate CMD]
 
 Exit 0 when it took over B's gate: B's local gate runs in the background (a keys-path
 ``bh release attest --if-needed``, awaited by ``just release``) and B's own ``release-exact`` run
-was fired beside it.  Any other exit -- 4 when ``release-exact`` is not configured, which prints
+was fired beside it.  Under step 2 (RX.6, the entry's own ``release_push`` switch) exit 0 means
+only B's ``release-exact`` run was started: B's local gate did NOT run, and ``just release`` runs,
+before the push, the release keys that run does not prove (``scripts/release_push_gate.py
+prepare``).  Any other exit -- 4 when ``release-exact`` is not configured, which prints
 nothing and reads nothing past the config -- means ``just bump`` runs today's foreground
 ``bh release attest --if-needed``, so a failure here is never a skipped gate.
 

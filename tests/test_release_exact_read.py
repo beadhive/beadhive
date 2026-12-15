@@ -546,9 +546,11 @@ def _enclosing(tree: ast.AST):
 @pytest.mark.reads_repo(paths=["src/beadhive"])
 def test_only_the_preflight_passes_a_release_commit_to_the_predicate():
     """RX.1's caller invariant, structurally: across the package, ``attested_green`` receives
-    ``release_commit`` in ``_check_release_exact`` alone, which only ``_check_release(...,
-    release_exact=True)`` reaches, which only ``preflight`` asks for.  ``await``, ``preview``, the
-    bump-parent check and the pre-push hook pass neither."""
+    ``release_commit`` in ``_check_release_exact`` (step 1), which only ``_check_release(...,
+    release_exact=True)`` reaches, which only ``preflight`` asks for; and in step 2's two readers
+    of B (RX.6, bh-qe5hk5.4), ``await`` and ``_release_push_read``, whose commit comes from step
+    2's own switch (``tests/test_release_push_step2.py`` pins that).  ``preview``, the bump-parent
+    check and ``prepush`` pass neither."""
     with_r: list[str] = []
     exact_callers: list[str] = []
     for path in sorted((ROOT / "src" / "beadhive").rglob("*.py")):
@@ -563,7 +565,11 @@ def test_only_the_preflight_passes_a_release_commit_to_the_predicate():
         for call in _calls(tree, "_check_release"):
             if any(kw.arg == "release_exact" for kw in call.keywords):
                 exact_callers.append(f"{path.name}:{parents.get(call)}")
-    assert with_r == ["release.py:_check_release_exact"]
+    assert sorted(with_r) == [
+        "release.py:_check_release_exact",
+        "release.py:_release_push_read",
+        "release.py:await_cmd",
+    ]
     assert exact_callers == ["release.py:preflight"]
 
 
