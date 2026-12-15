@@ -31,6 +31,7 @@ hive's trust settings, the advisory store, the catalog, the duration history).
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -62,6 +63,7 @@ from ..modules.work.application.validation_router import (
 from ..modules.work.application.validation_routing import (
     Durations,
     RecipeUnavailable,
+    shard_problems,
     shardable_keys,
     sharded_keys,
 )
@@ -77,6 +79,7 @@ __all__ = [
     "GateKey",
     "RoutingRefused",
     "backend_for",
+    "configured_shard_problems",
     "gate_router",
     "nested_request",
     "recipe_shardability",
@@ -403,24 +406,62 @@ def recipe_shardability(repo: str, rev: str) -> Callable[[Collection[str]], froz
     key not shardable (fail closed)."""
 
     def answer(keys: Collection[str]) -> frozenset[str]:
-        try:
-            shown = subprocess.run(  # noqa: S603
-                ["git", "-C", repo, "show", f"{rev}:justfile"],  # noqa: S607
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=_DRY_RUN_TIMEOUT_S,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return frozenset()
-        if shown.returncode != 0:
-            return frozenset()
-        with tempfile.TemporaryDirectory(prefix="bh-shardable-") as scratch:
-            justfile = Path(scratch) / "justfile"
-            justfile.write_text(shown.stdout, encoding="utf-8")
-            return shardable_keys(keys, lambda recipe: _just_dry_run(justfile, recipe))
+        text = _justfile_at(repo, rev)
+        return frozenset() if text is None else _shardable_in(text, keys)
 
     return answer
+
+
+def configured_shard_problems(
+    cfg: Mapping | None, entry: Mapping | None, repo: str, *, host_work: Mapping | None = None
+) -> list[str] | None:
+    """The shard refusals every gate of the hive would print (bh-ep351k), checked before any
+    gate runs: :func:`~.validation_routing.shard_problems` over the hive's effective routing,
+    with the keys it shards judged by :func:`recipe_shardability`'s rule against the
+    ``justfile`` at the tip of the hive's ``integration_branch`` in ``repo`` (the tree every
+    candidate forks from).
+
+    ``[]`` when routing is off or does not validate (schema validation reports that), or no
+    enabled entry shards a key.  ``None`` when the check cannot run on this host -- no
+    ``just`` on ``PATH``, or no readable justfile at that branch in ``repo`` -- because a
+    missing checkout is not a configuration error; the gate still refuses at use."""
+    try:
+        table = routing_table(cfg, entry, host_work=host_work)
+    except ValueError:
+        return []
+    sharded = sharded_keys(table) if table.enabled else frozenset()
+    if not sharded:
+        return []
+    if shutil.which("just") is None:
+        return None
+    branch = routing_config.integration_branch_of(_work(cfg), _work(entry) or None)
+    text = _justfile_at(repo, branch)
+    if text is None:
+        return None
+    return shard_problems(table, _shardable_in(text, sharded))
+
+
+def _justfile_at(repo: str, rev: str) -> str | None:
+    """``git show <rev>:justfile`` in ``repo``, or ``None`` when it cannot be read."""
+    try:
+        shown = subprocess.run(  # noqa: S603
+            ["git", "-C", repo, "show", f"{rev}:justfile"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_DRY_RUN_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def _shardable_in(text: str, keys: Collection[str]) -> frozenset[str]:
+    """:func:`shardable_keys` over a justfile's ``text``, dry-run from a scratch copy."""
+    with tempfile.TemporaryDirectory(prefix="bh-shardable-") as scratch:
+        justfile = Path(scratch) / "justfile"
+        justfile.write_text(text, encoding="utf-8")
+        return shardable_keys(keys, lambda recipe: _just_dry_run(justfile, recipe))
 
 
 def _just_dry_run(justfile: Path, recipe: str) -> str:

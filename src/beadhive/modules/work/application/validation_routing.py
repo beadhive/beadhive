@@ -55,6 +55,7 @@ __all__ = [
     "jobs_for",
     "reachable_columns",
     "route",
+    "shard_problems",
     "shardable_keys",
     "sharded_keys",
     "static_problems",
@@ -370,6 +371,25 @@ def _ineligible(
     return None
 
 
+def shard_problems(table: ValidationRoutingConfig, shardable: Collection[str]) -> list[str]:
+    """Each key an enabled gh-actions entry shards (``shards`` > 1) that is not in ``shardable``
+    (:func:`shardable_keys`): the shard half of :func:`static_problems`, which refuses every
+    gate of the hive for it, whatever keys the gate runs (bh-ep351k).  ``bh config validate``
+    and ``bh doctor`` report the same messages before an operator publishes the entry.  A
+    routing section that is off has nothing to check."""
+    if not table.enabled:
+        return []
+    found = set(shardable)
+    return [
+        f"entry {entry.name!r}: key {key!r} has {count} shards but is not shardable "
+        f"(needs exactly one {PYTEST_LINE_MARKER} line)"
+        for entry in table.enabled_backends()
+        if isinstance(entry, GhActionsRoutingBackend)
+        for key, count in sorted(entry.shards.items())
+        if count > 1 and key not in found
+    ]
+
+
 def static_problems(
     table: ValidationRoutingConfig,
     trust: TrustPolicy,
@@ -394,15 +414,7 @@ def static_problems(
         return []
     entries = table.enabled_backends()
     shardable_keys = set(shardable)
-    problems: list[str] = []
-    for entry in entries:
-        if isinstance(entry, GhActionsRoutingBackend):
-            problems.extend(
-                f"entry {entry.name!r}: key {key!r} has {count} shards but is not shardable "
-                f"(needs exactly one {PYTEST_LINE_MARKER} line)"
-                for key, count in sorted(entry.shards.items())
-                if count > 1 and key not in shardable_keys
-            )
+    problems = shard_problems(table, shardable_keys)
     wanted: dict[tuple[str, Column], list[str]] = {}
     for phase in sorted(phase_keys):
         columns = reachable_columns(phase, integration_branch)
