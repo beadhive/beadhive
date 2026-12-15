@@ -13,6 +13,20 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.2 (2026-12-15)
+
+### Fix
+
+- **validation**: keep the legacy sweep exact so shadow refs are never swept
+- **ci**: retry a failed validate artifact upload up to 3 times and report a persistent failure as infra
+- **tests**: wait on a readiness line from the g21 host sentinel before scanning /proc
+- **validation**: the validator, not the candidate tree, writes the fence proof
+- **tests**: quiet git in the release-flow fixture and ignore stale maintenance locks at capture
+- **validation**: prune shadow validate refs by parsing the shadow/ tail
+- **tests**: disable git auto-gc and auto-maintenance in every test fixture repo
+- **tests**: bound frame-bridge live setup steps by the shared test budget
+- **beads-client**: harden the RemoteEndpoint session to match the Rust client
+
 ## v0.49.1 (2026-12-14)
 
 ### Feat
