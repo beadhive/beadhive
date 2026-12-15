@@ -13,6 +13,30 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.3 (2026-12-15)
+
+### Feat
+
+- **validation**: a remote gate placement takes the identity lock but no host slot
+
+### Fix
+
+- **validation**: report an unshardable routing entry in config validate and doctor
+- **validation**: routing shardability from the candidate's expanded recipe chain
+- **validation**: take identity before host slot on every gate path
+- **validation**: keep a failing shard's exit status when its JUnit upload is lost
+- **isolation**: hide /run, container sockets and the terminal from local fences
+- **ci**: bind each fenced verdict artifact to the job that produced it
+- **release-smoke**: honour UV_PYTHON when picking the interpreter
+- **tests**: quiet git settings in the test_work and test_host_lease_cli template fixtures
+- **tests**: thread the injected cpu_count through the broker engine end to end
+- **validation**: run the release smoke from the lock so a cold fenced runner passes
+- **validation**: run release-smoke offline so root-composition passes inside the fence
+
+### Refactor
+
+- **validation**: extract a typed validation-admission port over the flock host slots
+
 ## v0.49.2 (2026-12-15)
 
 ### Fix
