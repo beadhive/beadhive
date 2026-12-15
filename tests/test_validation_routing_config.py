@@ -190,6 +190,10 @@ def _problems(**fields) -> list[str]:
         ({"accept_at": ["finish-exact"]}, True),  # decision 6: needs submit
         ({"accept_at": ["merge", "finish-exact"]}, True),
         ({"accept_at": ["submit"], "shadow_at": ["finish-exact"]}, False),
+        ({"accept_at": ["release-exact"]}, True),  # RX decision 5: needs submit
+        ({"accept_at": ["merge", "release-exact"]}, True),
+        ({"accept_at": ["submit", "release-exact"]}, False),
+        ({"shadow_at": ["release-exact"]}, False),  # shadow needs no submit
         ({"shadow_at": ["finish-exact"]}, False),  # shadow needs no submit
         ({"accept_at": ["submit"], "shadow_at": ["submit"]}, True),  # overlap
         ({"accept_at": ["submit", "finish-exact"], "shadow_at": ["finish-exact"]}, True),
@@ -198,6 +202,11 @@ def _problems(**fields) -> list[str]:
 def test_finish_exact_and_shadow_at_problems(fields, refused):
     found = _problems(**fields)
     assert bool(found) is refused, found
+
+
+def test_accept_at_release_exact_without_submit_names_submit():
+    (message,) = _problems(accept_at=["release-exact"])
+    assert "release-exact without submit" in message
 
 
 def test_accept_at_finish_exact_without_submit_names_submit():

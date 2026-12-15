@@ -2453,7 +2453,8 @@ class ValidationTrustConfig(_Section):
         default_factory=list,
         description=(
             "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, "
-            "release-exact]; finish-exact requires submit; any other column is refused."
+            "release-exact]; finish-exact and release-exact require submit; any other column "
+            "is refused."
         ),
     )
     shadow_at: list[str] = Field(
@@ -2592,6 +2593,11 @@ class ValidationTrustConfig(_Section):
             found.append(
                 f"{where}.accept_at lists finish-exact without submit: the last gate before main "
                 "is the last to trust a remote verdict (trust ADR Amendment S1B, decision 6)"
+            )
+        if "release-exact" in self.accept_at and "submit" not in self.accept_at:
+            found.append(
+                f"{where}.accept_at lists release-exact without submit: the release gate is the "
+                "last to trust a remote verdict (trust ADR Amendment RX, decision 5)"
             )
         overlap = [column for column in self.shadow_at if column in self.accept_at]
         if overlap:
