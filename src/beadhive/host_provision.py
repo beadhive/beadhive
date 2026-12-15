@@ -9,7 +9,7 @@ and no way to resume a partial run::
     bh hq clone                                     # HQ config + aggregate + workspace.toml
     git workspace update                            # re-clone repos from HQ's provider list
     bh host init --role <executor|transient|viewer>  # register in the fleet roster
-    bh bd sync                                      # per hive: pull bead state
+    bh hive sync                                    # per hive: pull bead state
     chmod 700 <hive>/.beads                         # or bh warns on every command
     bh doctor
 

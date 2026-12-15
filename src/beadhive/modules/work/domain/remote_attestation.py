@@ -65,6 +65,8 @@ __all__ = [
     "RemoteVerdictV2Error",
     "attestation_text",
     "command_hash",
+    "fence_for_key",
+    "parse_fence_not_applicable_keys",
     "parse_remote_attestation",
     "parse_remote_verdict_v2",
     "published_schemas",
@@ -146,6 +148,43 @@ class RemoteAttestationError(ValueError):
 def command_hash(cmd: str) -> str:
     """``sha256(cmd)[:16]`` -- the same value as ``validation_ledger.cmd_hash(cmd)``."""
     return hashlib.sha256(cmd.encode()).hexdigest()[:16]
+
+
+# ---- the validator's fence cap (bh-08gx1e) ----------------------------------------------------
+
+
+def parse_fence_not_applicable_keys(text: str | None) -> frozenset[str]:
+    """The validator's list of keys it runs unfenced: comma- or space-separated key names.
+
+    The workflow holds the list (``FENCE_NOT_APPLICABLE_KEYS``) and hands it to the runner, the
+    verdict writer and the attestation writer; it is never read from a candidate's recipe or
+    verdict.  Raises ``ValueError`` on an entry that is not a key name.
+    """
+    keys = frozenset(part for part in re.split(r"[\s,]+", text or "") if part)
+    bad = sorted(key for key in keys if not contract.is_name(key))
+    if bad:
+        raise ValueError(f"not a key name in the fence not-applicable list: {bad}")
+    return keys
+
+
+def fence_for_key(fence: Mapping, *, not_applicable: bool) -> dict:
+    """A shard's ``fence`` object under the validator's cap (trust ADR 7, amendment F1).
+
+    A key the validator runs unfenced (``not_applicable``) is ``not-applicable`` whatever its
+    shard says: the candidate ran on the bare runner there, so anything its job wrote, the proof
+    included, may be the candidate's.  Every other key runs inside the validator's fence, so a
+    shard that says ``not-applicable`` for it is ``unfenced``, never a pass for the fence.
+    """
+    if not_applicable:
+        return {"state": "not-applicable", "mechanism": None, "checks": dict.fromkeys(FENCE_CHECKS)}
+    capped = {
+        "state": fence.get("state"),
+        "mechanism": fence.get("mechanism"),
+        "checks": dict(fence.get("checks") or {}),
+    }
+    if capped["state"] == "not-applicable":
+        capped["state"] = "unfenced"
+    return capped
 
 
 # ---- schema fragments -----------------------------------------------------------------------

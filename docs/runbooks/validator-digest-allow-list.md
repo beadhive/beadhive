@@ -67,6 +67,25 @@ the validator paths between the old and new commit first.
    bh doctor --json | jq '.validation_routing.scopes[].backends[].trust.validator_digests'
    ```
 
+## Before the first run: a validator change on a bead branch
+
+A bead that changes a validator file (the workflow, or any path in
+`modules.work.domain.validator_digest.VALIDATOR_TOOLING_PATHS`) rotates the digest before any run
+has signed it. The digest depends only on the files' blob ids, so the bead's tip already names the
+digest that `main` will carry once it lands. Record it then, so the operator can review it
+before the first signed run:
+
+1. Recompute it at the bead's tip, as in step 3 (`$TIP` is the tip commit of `wt/bead/<id>`):
+
+   ```sh
+   uv run python -c "from beadhive.modules.work.application.validator_digest import validator_digest; print(validator_digest('$TIP', workflow='.github/workflows/validate-dispatch.yml').digest)"
+   ```
+
+2. Review the validator paths it covers against the last trusted commit, as in step 4.
+3. Record the digest, the tip and the paths added or removed in the bead's NOTES field.
+4. After the land, steps 1 to 6 still apply: the first signed run must name the same digest,
+   and only the operator adds it to `validator_digests`.
+
 ## Removing a digest
 
 Drop it from the list with the same `bh config set` as step 5. An attested record is re-verified
