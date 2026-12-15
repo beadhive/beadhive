@@ -1,0 +1,54 @@
+{
+  "bead": "bh-grww7e",
+  "commit": "c3cfaca486aedf1fc060eb1fcfeffdee9f9b0458",
+  "keys": [
+    {
+      "key": "stateful",
+      "shards": 4
+    },
+    {
+      "key": "integration",
+      "shards": 8
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "unit",
+      "shards": 1
+    },
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "hq-storage",
+      "shards": 1
+    },
+    {
+      "key": "bd-cli",
+      "shards": 1
+    },
+    {
+      "key": "packages",
+      "shards": 1
+    },
+    {
+      "key": "architecture-contracts",
+      "shards": 1
+    },
+    {
+      "key": "docs",
+      "shards": 1
+    },
+    {
+      "key": "demos",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 17,
+  "requester": "dev/report",
+  "schema": 1,
+  "tree": "a608a0897562c474ac6ee167541d7d95f3229b6b"
+}
