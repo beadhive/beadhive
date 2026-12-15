@@ -28,14 +28,19 @@
 //!   same bytes: valid UTF-8 (ASCII under a locale that is not UTF-8) with no carriage
 //!   return (universal newlines rewrite it). A `bd` that cannot start, that a signal
 //!   ended, or that (or whose pipes) overran the bound delegates: the payload says what
-//!   happened in its own words. These reads change nothing, so running `bd` and then
-//!   delegating is safe; the payload simply asks again.
-//! - **The forward's two streams.** Python writes a forward's stdout with
-//!   `sys.stdout.write`, block-buffered off a terminal, and its stderr as it goes, so a
-//!   reader of both at once sees an order no native answer can promise. On a verified
-//!   entry hit a forward (`work issue`, `list`, `ready`) with output on both streams,
-//!   `work ready`'s truncation hint counting as stderr, delegates
-//!   ([`crate::native::Finished::stdout_buffered`]).
+//!   happened in its own words, and runs `bd` again to get there.
+//! - **A `bd` read is not free of effects.** bd 1.3.4's `list`, `ready` and `show`
+//!   without `--json` may print a tip and record it as shown in the store's local
+//!   metadata, so a read whose output is thrown away can take a tip from the run that
+//!   prints. Off a hit the ports above run `bd` and may still delegate afterwards, as
+//!   they did before the entry reader (the audit bead, bh-6f57nv, weighs that). On a
+//!   verified entry hit nothing does: the forwards (`work issue`, `list`, `ready`)
+//!   delegate straight after the prelude, before any `git` or `bd` starts
+//!   ([`forward_prelude`]), and `work brief` runs its one `bd` read after the banner is
+//!   written and never delegates after it (`work_brief::BriefRead`). What brief still
+//!   runs before its last delegation point is `git rev-parse` (the hive of the working
+//!   directory, the forward-marker probe): a query that records nothing, which Python
+//!   runs again in the same way.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -78,6 +83,25 @@ pub(super) fn handled(ctx: &Context, answer: Result<Finished, Refusal>) -> Handl
 pub(super) fn prelude(invocation: &Invocation, ctx: &Context) -> Result<HostConfig, Refusal> {
     let host = config::load_read(invocation, ctx)?;
     setup_gate(&ctx.env, &host)?;
+    Ok(host)
+}
+
+/// Why a `bd` forward delegates on a verified entry hit.
+pub(super) const FORWARD_ON_A_HIT: Refusal =
+    "a bd forward on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
+
+/// [`prelude`] for a `bd` forward (`work issue`, `list`, `ready`): off a hit the host
+/// config, on a verified entry hit a delegation before anything is spawned. Deciding
+/// whether a forward can answer natively there would take a `bd` run whose output (and
+/// whatever bd recorded while printing it) a delegation then throws away.
+pub(super) fn forward_prelude(
+    invocation: &Invocation,
+    ctx: &Context,
+) -> Result<HostConfig, Refusal> {
+    let host = prelude(invocation, ctx)?;
+    if host.from_entry {
+        return Err(FORWARD_ON_A_HIT);
+    }
     Ok(host)
 }
 
@@ -316,14 +340,12 @@ pub(super) struct Captured {
 }
 
 impl Captured {
-    /// `work_reads.emit_forward`: bd's output verbatim, and its exit status. Python
-    /// writes that stdout with `sys.stdout.write` ([`Finished::stdout_buffered`]).
+    /// `work_reads.emit_forward`: bd's output verbatim, and its exit status.
     pub(super) fn forwarded(self) -> Finished {
         Finished {
             stdout: self.stdout.into_bytes(),
             stderr: self.stderr.into_bytes(),
             code: self.code,
-            stdout_buffered: true,
             ..Finished::default()
         }
     }
@@ -338,7 +360,7 @@ fn absent(err: &io::Error) -> bool {
 }
 
 /// `Err` when `dir` is a checkout with a forward marker, or when that cannot be told.
-fn not_forwarded(dir: &Path) -> Result<(), Refusal> {
+pub(super) fn not_forwarded(dir: &Path) -> Result<(), Refusal> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -372,14 +394,7 @@ fn marker_absent(dir: &Path, common: &str) -> Result<(), Refusal> {
 /// the 120 s bound covering bd's exit and both pipes' ends ([`capture::capture`]).
 pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured, Refusal> {
     not_forwarded(dir)?;
-    let out = capture::capture(
-        Command::new("bd")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .stdin(Stdio::inherit()),
-        BD_TIMEOUT,
-    )?;
+    let out = run_bd(dir, args)?;
     let code = out.status.code().ok_or("bd ended by a signal")?;
     let code = u8::try_from(code).map_err(|_| "a bd exit status outside 0..=255")?;
     Ok(Captured {
@@ -387,6 +402,51 @@ pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured,
         stderr: text(ctx, out.stderr)?,
         code,
     })
+}
+
+/// `bd -C <dir> <args>` run and captured, nothing more: stdin inherited, and the 120 s
+/// bound covering bd's exit and both pipes' ends ([`capture::capture`]).
+pub(super) fn run_bd(dir: &Path, args: &[String]) -> Result<std::process::Output, Refusal> {
+    capture::capture(
+        Command::new("bd")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::inherit()),
+        BD_TIMEOUT,
+    )
+}
+
+/// `Ok` when `PATH` (as `env` holds it) names an executable file `bd`, which `bd` is
+/// started from: without one, Python narrates the missing binary in its own words.
+pub(super) fn bd_on_path(env: &Env) -> Result<(), Refusal> {
+    let path = env
+        .text("PATH")
+        .map_err(|()| "a PATH that is not UTF-8")?
+        .ok_or("no PATH (bd is looked for in a default one)")?;
+    let found = path.split(':').any(|dir| {
+        let dir = if dir.is_empty() { "." } else { dir };
+        std::fs::metadata(Path::new(dir).join("bd"))
+            .is_ok_and(|meta| meta.is_file() && executable(&meta))
+    });
+    if found {
+        Ok(())
+    } else {
+        Err("no executable bd on PATH (the payload narrates the missing binary)")
+    }
+}
+
+/// Whether a file's mode lets someone execute it.
+#[cfg(unix)]
+fn executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+/// Off Unix no mode says so: nothing counts as found, and the read delegates.
+#[cfg(not(unix))]
+fn executable(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// `bd.json(args, dir)`: bd's `--json` answer parsed, `None` when bd failed. `Err` when
@@ -655,6 +715,31 @@ mod tests {
         let latin = ctx(&[("LANG", "en_US.ISO-8859-1")], Path::new("/"));
         assert!(text(&latin, "é".as_bytes().to_vec()).is_err());
         assert!(text(&latin, b"a".to_vec()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bd_must_be_an_executable_file_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("path");
+        let (plain, dir) = (root.join("plain"), root.join("dir"));
+        fs::create_dir_all(&plain).unwrap();
+        fs::create_dir_all(dir.join("bd")).unwrap();
+        fs::write(plain.join("bd"), "#!/bin/sh\n").unwrap();
+        let path = |dirs: &[&Path]| {
+            dirs.iter()
+                .map(|d| d.to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(":")
+        };
+        let on = |value: &str| bd_on_path(&Env::of(&[("PATH", value)]));
+        // Not executable, or a directory: not found.
+        assert!(on(&path(&[&plain, &dir])).is_err());
+        assert!(bd_on_path(&Env::of(&[])).is_err());
+        fs::set_permissions(plain.join("bd"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(on(&path(&[&dir, &plain])).is_ok());
+        assert!(on(&path(&[&root])).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

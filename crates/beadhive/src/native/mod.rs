@@ -18,7 +18,10 @@
 //!    bytes to print and the exit status, or [`Handled::Delegate`]. A handler decides
 //!    BEFORE anything is printed or changed: it only returns output, and this module
 //!    writes it. So a delegation is always verbatim forwarding, never a half-answered
-//!    command.
+//!    command. On a verified entry hit a handler also decides before it starts any `bd`
+//!    read (a `bd` read is not free of effects): the forwards delegate, and `work brief`
+//!    leaves its one read to run after the startup lines are written
+//!    ([`Finished::after_startup`]), never delegating once it has.
 //!
 //! Delegation is not an error and prints nothing: the payload answers as if the shim had
 //! never looked (ADR Decision 4, "the worst a missing port can cost is the Python latency
@@ -26,7 +29,7 @@
 
 use std::cell::OnceCell;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -66,14 +69,11 @@ pub(crate) struct Finished {
     pub(crate) stderr: Vec<u8>,
     /// The exit status.
     pub(crate) code: u8,
-    /// Whether Python writes this stdout with `sys.stdout.write` (a `bd` forward,
-    /// `work_reads.emit_forward` / `forward_ready_plain`) rather than an echo that
-    /// flushes. Off a terminal that stdout is block-buffered (a single write of 8192 or
-    /// more encoded bytes goes out at once, a smaller one waits for the exit) while
-    /// stderr goes out as written, so where both streams carry output, Python's order
-    /// in a merged capture turns on the size of stdout and on whether it is a
-    /// terminal.
-    pub(crate) stdout_buffered: bool,
+    /// The rest of the answer, still to be worked out once the startup lines are
+    /// written: `work brief` on a verified entry hit, whose `bd` read Python starts only
+    /// after its banner `print` succeeded ([`ops::BriefRead`]). With it, `stdout`,
+    /// `stderr` and `code` are unused: the answer is what it finishes with.
+    pub(crate) after_startup: Option<ops::BriefRead>,
 }
 
 /// A standard stream [`run`] writes to.
@@ -109,6 +109,18 @@ impl Finished {
             .flat_map(|(_, bytes)| bytes.iter().copied())
             .collect()
     }
+
+    /// The whole answer once its startup lines are out: [`Finished::after_startup`]
+    /// worked out (it may run `bd`), its output and status in place of this one's.
+    fn completed(self, ctx: &Context) -> Self {
+        match self.after_startup {
+            None => self,
+            Some(rest) => Self {
+                startup: self.startup,
+                ..rest.finish(ctx)
+            },
+        }
+    }
 }
 
 /// What a handler may look at: the environment and the working directory of this
@@ -126,6 +138,10 @@ pub(crate) struct Context {
     /// [`decide`] moves them into a native answer's [`Finished::startup`], which [`run`]
     /// writes before the answer's stdout and stderr.
     pub(crate) startup: OnceCell<Vec<u8>>,
+    /// Whether stdout is a terminal, where `click.echo` keeps an ANSI escape it strips
+    /// off one. Only [`Finished::after_startup`] reads it; [`run`] sets it, and it is
+    /// `false` (a pipe) for every other caller.
+    pub(crate) stdout_tty: bool,
 }
 
 impl Context {
@@ -136,6 +152,7 @@ impl Context {
             cwd,
             entry: config::entry::Inputs::default(),
             startup: OnceCell::new(),
+            stdout_tty: false,
         }
     }
 }
@@ -184,34 +201,15 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
         None => Handled::Delegate("no native handler"),
     };
     match (decided, ctx.startup.get()) {
-        (Handled::Done(done), Some(startup)) => on_a_hit(done, startup),
+        (Handled::Done(mut done), Some(startup)) => {
+            // Python's root callback prints these to stderr, flushed, before the verb
+            // runs: kept apart from the answer's stderr so they are written ahead of its
+            // stdout too, not only ahead of the rest of stderr.
+            done.startup.clone_from(startup);
+            Handled::Done(done)
+        }
         (decided, _) => decided,
     }
-}
-
-/// Why a `bd` forward with output on both streams delegates on a verified entry hit.
-const BOTH_STREAMS_ON_A_HIT: &str =
-    "a bd forward with output on both streams on a hit (Python's merged order turns on its stdout buffering)";
-
-/// A native answer on a verified entry hit, whose startup lines are `startup`: the answer
-/// with them, or a delegation.
-///
-/// Python's root callback prints the startup lines to stderr, flushed, before the verb
-/// runs: kept apart from the answer's stderr so they are written ahead of its stdout too,
-/// not only ahead of the rest of stderr.
-///
-/// A `bd` forward ([`Finished::stdout_buffered`]) answers only when at most one stream
-/// carries output after them: the order Python writes its two streams in on a pipe is not
-/// the order a native answer can promise (bd's stderr, the `work ready` truncation hint,
-/// then a small stdout at exit; or a large stdout first). The forward is a read, so the
-/// payload simply runs `bd` again. Off a hit the same order question is the audit bead's
-/// (bh-6f57nv).
-fn on_a_hit(mut done: Finished, startup: &[u8]) -> Handled {
-    if done.stdout_buffered && !done.stdout.is_empty() && !done.stderr.is_empty() {
-        return Handled::Delegate(BOTH_STREAMS_ON_A_HIT);
-    }
-    done.startup = startup.to_vec();
-    Handled::Done(done)
 }
 
 /// What the startup lines' failed write exits with: Python's banner `print` raises (a
@@ -222,10 +220,12 @@ const STARTUP_UNWRITTEN: u8 = 1;
 /// Writes `finished` to `out` and `err` in [`Finished::writes`] order, each flushed; the
 /// exit status.
 ///
-/// The startup lines go first. If they cannot be written, nothing more is: Python's verb
-/// never runs then ([`STARTUP_UNWRITTEN`]). Every `bd` a native answer runs has already
-/// run by then (a read: [`decide`] runs it to know whether to delegate, and a delegation
-/// must print nothing), so none starts after a failed banner.
+/// The startup lines go first. If they cannot be written, nothing more is and nothing
+/// more runs: Python's verb never starts then ([`STARTUP_UNWRITTEN`]). That is why
+/// [`Finished::after_startup`] is worked out only here, after them: `work brief` on a
+/// verified entry hit starts its `bd` read once the banner is out, so a banner that
+/// cannot be written leaves `bd` unrun, as in Python. Every other native answer that
+/// reads `bd` is decided off a hit, where nothing precedes it.
 ///
 /// After them, a stream that cannot be written loses its bytes and the exit status is
 /// the answer's. Where that differs from Python (a closed stdout: Python's click reports
@@ -235,8 +235,17 @@ const STARTUP_UNWRITTEN: u8 = 1;
 /// A standard stream that was closed outright never reaches here as one: the Rust
 /// runtime opens `/dev/null` on a closed descriptor 0, 1 or 2 before `main`, and a
 /// delegation hands the payload that same `/dev/null`.
-fn write_answer(finished: &Finished, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    for (at, (stream, bytes)) in finished.writes().into_iter().enumerate() {
+fn write_answer(finished: Finished, ctx: &Context, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if !finished.startup.is_empty()
+        && err
+            .write_all(&finished.startup)
+            .and_then(|()| err.flush())
+            .is_err()
+    {
+        return STARTUP_UNWRITTEN;
+    }
+    let finished = finished.completed(ctx);
+    for (stream, bytes) in finished.writes().into_iter().skip(1) {
         if bytes.is_empty() {
             continue;
         }
@@ -244,10 +253,7 @@ fn write_answer(finished: &Finished, out: &mut dyn Write, err: &mut dyn Write) -
             Stream::Stdout => &mut *out,
             Stream::Stderr => &mut *err,
         };
-        let written = sink.write_all(bytes).and_then(|()| sink.flush());
-        if at == 0 && written.is_err() {
-            return STARTUP_UNWRITTEN;
-        }
+        let _ = sink.write_all(bytes).and_then(|()| sink.flush());
     }
     finished.code
 }
@@ -286,7 +292,10 @@ pub fn decide_for_conformance(
     let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
     ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
     match decide(args, &ctx) {
-        Handled::Done(done) => Ok((done.stdout.clone(), done.whole_stderr(), done.code)),
+        Handled::Done(done) => {
+            let done = done.completed(&ctx);
+            Ok((done.stdout.clone(), done.whole_stderr(), done.code))
+        }
         Handled::Delegate(reason) => Err(reason),
     }
 }
@@ -311,7 +320,10 @@ pub fn decide_merged_for_conformance(
     let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
     ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
     match decide(args, &ctx) {
-        Handled::Done(done) => Ok((done.merged(), done.code)),
+        Handled::Done(done) => {
+            let done = done.completed(&ctx);
+            Ok((done.merged(), done.code))
+        }
         Handled::Delegate(reason) => Err(reason),
     }
 }
@@ -338,7 +350,7 @@ pub fn closed_stderr_for_conformance(
     match decide(args, &ctx) {
         Handled::Done(done) => {
             let mut stdout = Vec::new();
-            let code = write_answer(&done, &mut stdout, &mut ClosedPipe);
+            let code = write_answer(done, &ctx, &mut stdout, &mut ClosedPipe);
             Ok((stdout, code))
         }
         Handled::Delegate(reason) => Err(reason),
@@ -358,7 +370,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
         );
         return None;
     };
-    let ctx = Context::new(env, cwd);
+    let mut ctx = Context::new(env, cwd);
+    ctx.stdout_tty = std::io::stdout().is_terminal();
     let decided = decide(args, &ctx);
     // The fallback counter (opt-in; a lookup in `ctx.env` while off). It records before
     // anything is printed and can never change what is.
@@ -367,7 +380,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
         Handled::Delegate(_) => None,
         Handled::Done(finished) => {
             let code = write_answer(
-                &finished,
+                finished,
+                &ctx,
                 &mut std::io::stdout().lock(),
                 &mut std::io::stderr().lock(),
             );
@@ -447,37 +461,21 @@ mod tests {
         );
     }
 
-    fn answer(stdout: &str, stderr: &str, buffered: bool) -> Finished {
+    fn answer(stdout: &str, stderr: &str) -> Finished {
         Finished {
             stdout: stdout.into(),
             stderr: stderr.into(),
             code: 4,
-            stdout_buffered: buffered,
             ..Finished::default()
         }
     }
 
     #[test]
-    fn a_bd_forward_on_a_hit_answers_only_with_at_most_one_stream() {
-        for (stdout, stderr) in [("rows\n", ""), ("", "warn"), ("", "")] {
-            let Handled::Done(done) = on_a_hit(answer(stdout, stderr, true), b"banner\n") else {
-                panic!("{stdout:?} {stderr:?} delegated");
-            };
-            assert_eq!(done.startup, b"banner\n");
-            assert_eq!(
-                done.merged(),
-                format!("banner\n{stdout}{stderr}").into_bytes()
-            );
-        }
-        assert_eq!(
-            on_a_hit(answer("rows\n", "warn", true), b"banner\n"),
-            Handled::Delegate(BOTH_STREAMS_ON_A_HIT)
-        );
-        // An answer Python echoes (each write flushed) keeps its order on both streams.
-        let Handled::Done(echoed) = on_a_hit(answer("value\n", "note\n", false), b"b\n") else {
-            panic!("an echoed answer delegated");
-        };
-        assert_eq!(echoed.merged(), b"b\nvalue\nnote\n");
+    fn on_a_hit_the_startup_lines_go_ahead_of_both_streams() {
+        let mut done = answer("value\n", "note\n");
+        done.startup = b"b\n".to_vec();
+        assert_eq!(done.merged(), b"b\nvalue\nnote\n");
+        assert_eq!(done.whole_stderr(), b"b\nnote\n");
     }
 
     /// A sink that records what it is given, or fails every write as a closed pipe.
@@ -509,17 +507,24 @@ mod tests {
 
     #[test]
     fn a_banner_that_cannot_be_written_ends_the_answer_with_status_1() {
-        let mut done = answer("value\n", "note\n", false);
-        done.startup = b"banner\n".to_vec();
+        let c = ctx(&[]);
+        let banner = || {
+            let mut done = answer("value\n", "note\n");
+            done.startup = b"banner\n".to_vec();
+            done
+        };
         let (mut out, mut err) = (sink(false), sink(true));
-        assert_eq!(write_answer(&done, &mut out, &mut err), STARTUP_UNWRITTEN);
+        assert_eq!(
+            write_answer(banner(), &c, &mut out, &mut err),
+            STARTUP_UNWRITTEN
+        );
         assert!(out.bytes.is_empty());
         let mut out = Vec::new();
-        assert_eq!(write_answer(&done, &mut out, &mut ClosedPipe), 1);
+        assert_eq!(write_answer(banner(), &c, &mut out, &mut ClosedPipe), 1);
         assert!(out.is_empty());
         // Written, the banner is followed by the answer and its own status.
         let (mut out, mut err) = (sink(false), sink(false));
-        assert_eq!(write_answer(&done, &mut out, &mut err), 4);
+        assert_eq!(write_answer(banner(), &c, &mut out, &mut err), 4);
         assert_eq!(
             (out.bytes, err.bytes),
             (b"value\n".to_vec(), b"banner\nnote\n".to_vec())
@@ -528,12 +533,18 @@ mod tests {
 
     #[test]
     fn without_a_banner_a_stream_that_cannot_be_written_loses_only_its_bytes() {
-        let done = answer("value\n", "note\n", false);
+        let c = ctx(&[]);
         let (mut out, mut err) = (sink(false), sink(true));
-        assert_eq!(write_answer(&done, &mut out, &mut err), 4);
+        assert_eq!(
+            write_answer(answer("value\n", "note\n"), &c, &mut out, &mut err),
+            4
+        );
         assert_eq!(out.bytes, b"value\n");
         let (mut out, mut err) = (sink(true), sink(false));
-        assert_eq!(write_answer(&done, &mut out, &mut err), 4);
+        assert_eq!(
+            write_answer(answer("value\n", "note\n"), &c, &mut out, &mut err),
+            4
+        );
         assert_eq!(err.bytes, b"note\n");
     }
 

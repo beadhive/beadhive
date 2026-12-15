@@ -75,7 +75,7 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 }
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(invocation, ctx)?;
+    let host = work_read::forward_prelude(invocation, ctx)?;
     let target = work_read::read_target(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     let args = widen(&invocation.extras);
     if has_flag(&args, &["--claim", "--strategy"]) {

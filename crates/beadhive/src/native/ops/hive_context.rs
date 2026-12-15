@@ -30,7 +30,9 @@
 //! - `git` is spawned by bare name with the inherited environment. A `git` that cannot be
 //!   started, ends on a signal or prints non-UTF-8 delegates; a non-zero exit is the "not
 //!   a repository" answer. A `GIT_*` variable other than the few that do not change which
-//!   repository git finds delegates.
+//!   repository git finds delegates. On a verified entry hit too, `git rev-parse` may run
+//!   before such a delegation: a query that records nothing, which Python runs again the
+//!   same way. No `bd` runs here.
 //! - A registry entry without a `kind` delegates (Python's `KeyError` is swallowed
 //!   there).
 //! - The text holds an em dash, so a non-UTF-8 locale delegates.

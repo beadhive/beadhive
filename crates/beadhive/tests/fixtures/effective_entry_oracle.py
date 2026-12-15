@@ -4,7 +4,7 @@ of the schema-2 effective-config entry is held to.
 Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
 ...], "digest_envs": [{...}, ...], "merged": <bool, optional>, "closed_stderr": <bool,
-optional>}``. A run is an argv list, run in
+optional>, "bd_count": "<path, optional>"}``. A run is an argv list, run in
 ``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
 Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
 ``config.yaml``, restore floor and state files); nothing of this process's own environment
@@ -31,6 +31,9 @@ It prints one JSON object:
   served from the entry with stderr the write end of a pipe whose read end is closed (every
   write to it fails with ``EPIPE``): ``{"stdout", "code"}``.
 * ``entries``: the entry files after each case's runs.
+* ``bd_runs``: only with ``"bd_count"``, the file the world's planted ``bd`` appends one line to
+  each time it runs: ``{"writer", "served", "merged", "closed_stderr"}``, each a list with how
+  many times each case's run of that kind started ``bd``.
 
 A test helper, not part of the shim: nothing under crates/*/src runs Python. The payload is
 this checkout's editable install, so the writer is told it is not editable (the native
@@ -113,6 +116,24 @@ def run_closed_stderr(spec: dict, case: list[str] | dict) -> dict:
     return {"stdout": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
 
 
+def lines(path: str | None) -> int:
+    if path is None:
+        return 0
+    try:
+        return len(Path(path).read_text().splitlines())
+    except FileNotFoundError:
+        return 0
+
+
+def counted(path: str | None, runs: dict, kind: str, call, *args, **kwargs):
+    """``call(*args, **kwargs)``, with how many times it started ``bd`` appended to
+    ``runs[kind]``."""
+    before = lines(path)
+    result = call(*args, **kwargs)
+    runs[kind].append(lines(path) - before)
+    return result
+
+
 def digest_under(env: dict) -> str:
     code = "from beadhive import config_store;print(config_store._selecting_env_digest(), end='')"
     done = subprocess.run(
@@ -145,15 +166,19 @@ def main(argv: list[str]) -> int:
 
     home = Path(spec["env"]["BH_HOME"])
     writer, served, merged, closed_stderr, after = [], [], [], [], []
+    count = spec.get("bd_count")
+    bd_runs = {"writer": [], "served": [], "merged": [], "closed_stderr": []}
     for args in spec["runs"]:
         for item in (home / "state" / "hq-effective-config").glob("*.json"):
             item.unlink()
-        writer.append(run("write", spec, args))
-        served.append(run("serve", spec, args))
+        writer.append(counted(count, bd_runs, "writer", run, "write", spec, args))
+        served.append(counted(count, bd_runs, "served", run, "serve", spec, args))
         if spec.get("merged"):
-            merged.append(run("serve", spec, args, merged=True))
+            merged.append(counted(count, bd_runs, "merged", run, "serve", spec, args, merged=True))
         if spec.get("closed_stderr"):
-            closed_stderr.append(run_closed_stderr(spec, args))
+            closed_stderr.append(
+                counted(count, bd_runs, "closed_stderr", run_closed_stderr, spec, args)
+            )
         after.append(entries(home))
     report = {
         "names": {
@@ -174,6 +199,8 @@ def main(argv: list[str]) -> int:
         "closed_stderr": closed_stderr,
         "entries": after,
     }
+    if count is not None:
+        report["bd_runs"] = bd_runs
     print(json.dumps(report))
     return 0
 
