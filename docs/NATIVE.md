@@ -35,7 +35,7 @@ from it.
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
 | `bh bd` passthrough (`bd`), routed or not | The host layer only (`passthrough.bd_enabled`, `managed_repos` for routing), never an entry. | A host the native loader reads itself. | On every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
 | `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. |
-| `bh --version` (no catalog operation) | Nothing. | Always: the embedded lockstep version, which is what the payload prints on an HQ host too. | (never) |
+| `bh --version` (no catalog operation) | Nothing. | Always: the embedded lockstep version, which is what the payload prints on an HQ host too, written as the payload's `print` without a flush ([below](#writing)). | Only when its write fails and the exit's words are unknown (no measured payload interpreter, a locale that is not UTF-8, a `PYTHON*` variable): `a write that failed before any byte was written, in words the shim cannot give`, after the decision. |
 
 The table is checked: `crates/beadhive/tests/native_effective_entry.rs` names every native-owned
 operation of `tests/oracle/native-owned.json` (and `--version`) against this table, and holds each
@@ -92,6 +92,9 @@ command whose stream cannot be written match the payload's:
 
 - An echo (`typer.echo`) writes and flushes, after stripping `ESC [ [;?0-9]* <letter>` when the
   stream is not a terminal. The authority banner is a flushed `print` (no strip).
+- `bh --version` is a `print` without a flush, before any command tree or logging exists
+  (`cli_entrypoint.main`): its line waits in `sys.stdout`'s buffer for the exit, as a forward's
+  stdout does.
 - A `bd` forward (`work issue`, `list`, `ready`) is `sys.stdout.write` and `sys.stderr.write`:
   the text layer holds under 8192 bytes, `sys.stderr` and a terminal's `sys.stdout` flush at a
   newline, and the buffer below holds up to its size (`st_blksize`, a pipe's 4096, on 3.11 and
@@ -99,23 +102,42 @@ command whose stream cannot be written match the payload's:
   stderr first (`logging.shutdown`), then the interpreter flushes stdout, then stderr. So a
   small forwarded stdout comes after all of bd's stderr and the `work ready` hint, and 8192
   bytes or more (128 KiB on 3.14) come first.
-- A write that fails inside the verb (a closed pipe) ends it: click exits 1 and nothing after it
-  is written (the `layer: config` line of `config get --hive` included). A forwarded stdout that
-  cannot be flushed at exit exits 120 with the interpreter's own two lines on stderr (their
-  wording differs between 3.13 and 3.14).
+- A write that fails inside the verb ends it, and nothing after it is written (the
+  `layer: config` line of `config get --hive` included). A broken pipe (`EPIPE`) is click's: it
+  exits 1. Any other error (`ENOSPC` on `/dev/full`) passes click to the payload's boundary
+  handler (`cli_root.run`), which logs a `cli_command_error` event, echoes `✗ <class>: <error>`
+  on stderr and exits 1; the stream that failed keeps its bytes, so its flush at exit fails
+  again and the interpreter exits 120. When that error comes before any byte reached either
+  stream, the shim writes nothing and hands the invocation to the payload; after one, it writes
+  what the payload does except the event line ([residuals](#residuals)).
+- A stdout that still holds bytes at exit and cannot be flushed (a forward's small stdout,
+  `--version`) exits 120 with the interpreter's own two lines on stderr: the stream, then the
+  `OSError` subclass its errno selects with `[Errno <n>] <strerror>` (`BrokenPipeError: [Errno
+  32] Broken pipe`, `OSError: [Errno 28] No space left on device`). The first line's wording
+  differs between 3.13 and 3.14.
 
-These rules were measured on CPython 3.11, 3.12 and 3.14. A forward needs the payload's
-interpreter version, read from its `site-packages` path (or a dev checkout's `.venv`) before
-`bd` starts; any other version, or no payload found, delegates there. Echo answers do not depend
-on the version.
+These rules were measured on CPython 3.11, 3.12 and 3.14. The exit's words need the payload's
+interpreter version, read from its `site-packages` path (or a dev checkout's `.venv`), a UTF-8
+locale (they name the stream's encoding) and no `PYTHON*` variable. A forward needs them before
+`bd` starts, and delegates there without them. Any other answer is decided without them: when a
+failure needs the words and they are unknown, nothing written yet leaves the answer to the
+payload, and after a byte the shim exits 120 without them.
 
 `off_a_hit_a_bd_forward_is_written_as_pythons_buffers_write_it` and
-`off_a_hit_an_echoed_answer_or_refusal_is_pythons` hold 30 reads to the payload, split, merged,
-with stderr closed and with stdout closed. Their tables (`OFFHIT_FORWARDS`, `OFFHIT_ECHOES`)
-include `worktree path` without `--hive` inside a hive, outside one and in a managed worktree;
-`hive context` in a hive, outside one and in an unregistered repository; and `config get`'s
-refusals (`--hive` with `--scope`, a bad `--scope`). The replay corpus (`tests/oracle/corpus`)
-was not re-recorded for them: recording builds its hive fixtures with the installed `bd`.
+`off_a_hit_an_echoed_answer_or_refusal_is_pythons` hold 31 reads to the payload, split, merged,
+with stderr closed, with stdout closed, and with stdout and then stderr on `/dev/full` (each
+native answer there is Python's other stream and status, or is left unwritten having written
+nothing, and the tests pin which). Their tables (`OFFHIT_FORWARDS`, `OFFHIT_ECHOES`) include
+`--version`; `worktree path` without `--hive` inside a hive, outside one and in a managed
+worktree; `hive context` in a hive, outside one and in an unregistered repository; and `config
+get`'s refusals (`--hive` with `--scope`, a bad `--scope`). On a hit,
+`version_is_written_as_python_prints_it_on_a_hit` holds `--version` to the same columns, and
+`a_verified_entry_writes_the_banner_before_the_answer_as_python_does` holds `/dev/full` after the
+banner to the payload's lines but its event.
+`a_failed_write_is_worded_as_the_payloads_interpreter_raises_it` holds the words to the payload
+interpreter's `OSError` for errnos 1 to 140. The replay corpus
+(`tests/oracle/corpus`) was not re-recorded for them: recording builds its hive fixtures with the
+installed `bd`.
 
 ## Decided before `bd` runs, and what is still open {#residuals}
 
@@ -128,8 +150,11 @@ return, `(-N) & 0xff` for a signal, the engine's timeout result (status 124,
 `bd <args> timed out after 120s`, no stdout) past the 120 s bound, `✗ no such bead` for a brief
 whose `bd show --json` failed or printed what `json.loads` refuses. Likewise every delegation a
 git query cannot change is made before git runs, and `hive context` answers every git failure as
-Python's silent exit 0. The `git` query of the hive resolution is bounded (2 minutes), as `hive
-context`'s already was.
+Python's silent exit 0. Elsewhere only a `git` that is not there is the payload's "not a
+repository" (`run.run` turns `FileNotFoundError` into exit 127); a `git` that is there but cannot
+be started (not executable, not a program) raises in the payload, so the port delegates
+(`a_git_that_cannot_be_started_delegates_where_the_payload_raises`). The `git` query of the hive
+resolution is bounded (2 minutes), as `hive context`'s already was.
 
 What is not closed, and why:
 
@@ -140,7 +165,11 @@ What is not closed, and why:
 | A non-ASCII digit in `work ready`'s truncation notice | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
 | Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice; a native brief records one query fewer than the payload (its `_bead_kind` runs `git show-ref`). | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
-| A write error other than `EPIPE` (`ENOSPC` on `/dev/full`) | Native exits as for a closed pipe (1 inside the verb, 120 at exit). | Python raises out of click's handler and prints a traceback. |
+| **Unresolved, needs operator acceptance:** a write error other than `EPIPE` inside the verb after a byte was written, stdout the stream that failed (on a hit: the banner is out, then the answer's echo fails on `/dev/full`) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ OSError: [Errno 28] No space left on device`, then the interpreter's two exit lines, and exits 120. Native writes the same except the event line, and exits 120. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. |
+| A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. For a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`) `bd` has already run once, and the payload runs it again. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
+| A write that fails on a terminal (`EIO` after a hangup), or with `EAGAIN` (a non-blocking stream) | Not tested. Before any byte native delegates; after one it exits as in the rows above, without the `✗` line or the exit's words for an errno it does not word (`EAGAIN`). | Not reproducible in a planted world without a terminal; a non-blocking standard stream is set by the parent. |
+| A failure after a byte when the exit's words are unknown (an echo answer under a locale that is not UTF-8, a payload interpreter other than 3.11, 3.12 or 3.14) | Not tested. Native exits 120 without the interpreter's two lines. | The words name the interpreter's version and the stream's encoding. |
+| A `git` that is not a program (`ENOEXEC`) on a libc whose spawn runs such a file through `/bin/sh` | Not tested (Linux reports `ENOEXEC`, and the port delegates as Python raises). | The shim spawns through the platform's `posix_spawnp`. |
 | A forwarding port on an interpreter other than 3.11, 3.12 or 3.14 | Delegates before `bd`. | Unmeasured buffering and exit wording. |
 
 ## Measuring the factory's hit cost and hit rate {#measure}
