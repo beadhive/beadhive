@@ -932,6 +932,43 @@ def _render_unpublished(findings: list[dict]) -> None:
             typer.echo(f"    fix ({line})")
 
 
+# ---- unpublished bead state (bh-aagebe) ---------------------------------------------------
+# The push log's newest outcome per store: a failed push with no success after it, shown as
+# "state unpublished since <time> (<last error>)" until the next successful push. Silent when
+# nothing is unpublished. Read from the log tail only; no dolt call.
+
+
+@_fleet_safe
+def _data_state_unpublished(cfg) -> list[dict]:
+    from . import state_push, state_unpublished
+
+    names: dict[str, str] = {}
+    for e in registry.hives(cfg):
+        try:
+            names[state_push.store_key(registry.hive_dir(e))] = (
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+            )
+        except Exception:
+            continue
+    return [
+        {
+            "hive": names.get(u.store, f"store {u.store}"),
+            "since": u.since.isoformat(timespec="seconds"),
+            "error": u.error,
+            "line": u.line(),
+        }
+        for u in state_unpublished.current()
+    ]
+
+
+def _render_state_unpublished(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# bead state not published ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['hive']}: {f['line']}")
+
+
 # ---- bd routing section (bh-5lpl9.1) -------------------------------------------
 # bd falls back to its actor-based `routing.mode auto` heuristic when `routing.mode` is unset;
 # bh routes by subject and visibility instead (docs/design/beads-methodology-divergence-adr.md),
@@ -3842,6 +3879,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "beads_role": _timed(timings, "beads_role", _data_beads_role, cfg),
         "beads_routing": _timed(timings, "beads_routing", _data_beads_routing, cfg),
         "unpublished": _timed(timings, "unpublished", _data_unpublished, cfg),
+        "state_unpublished": _timed(timings, "state_unpublished", _data_state_unpublished, cfg),
         "stores": _timed(timings, "stores", _data_stores, cfg),
         "store_engine": _timed(timings, "store_engine", _data_store_engine, cfg),
         "dispatch": _timed(timings, "dispatch", _data_dispatch, cfg),
@@ -3863,6 +3901,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "link_coverage": _timed(timings, "link_coverage", _data_link_coverage, cfg),
         "writer_fence": _timed(timings, "writer_fence", _data_writer_fence, cfg),
         "forward": _timed(timings, "forward", _data_forward, cfg),
+        "validation_routing": _timed(timings, "validation_routing", _data_validation_routing, cfg),
         "warnings": _timed(
             timings,
             "warnings",
@@ -3992,6 +4031,103 @@ def _render_build_verify(diagnostics: list[dict]) -> None:
         )
 
 
+def _local_runs(hive: Path):
+    """The shadow report's reader of ``hive``'s executed local runs."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import LocalRuns
+
+    return LocalRuns(
+        runs=lambda tree, cmd_hash: validation_records.matching_runs(
+            hive, tree=tree, command_hash=cmd_hash
+        ),
+        is_green=validation_records.is_qualifying_green,
+        infrastructure=validation_records.INFRASTRUCTURE_REASONS,
+    )
+
+
+def _data_shadow_reports(cfg) -> list[dict]:
+    """One shadow agreement report per registered hive that has trust reports."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import shadow_for_root
+
+    found = []
+    for entry in registry.hives(cfg):
+        try:
+            hive = registry.hive_dir(entry)
+            if not hive.is_dir():
+                continue
+            report = shadow_for_root(validation_records._validation_root(hive), _local_runs(hive))
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+        if report is not None:
+            found.append({"hive": registry.hive_key(entry), **report.to_json()})
+    return found
+
+
+def _validate_trigger_problems(cfg, host_layer) -> list[str]:
+    """Each registered hive whose phase-1 workflow's push trigger does not match the effective
+    validate-ref base it relies on (bh-am7yv4), with the one-line fix.  Read-only: the workflow
+    file in the hive's checkout; a hive without one (its runs live in another repository) is
+    skipped, never guessed."""
+    from .modules.config.application import validation_routing as routing_config
+
+    raw = dict(cfg) if isinstance(cfg, dict) else {}
+    global_work = raw.get("work") if isinstance(raw.get("work"), dict) else {}
+    host_work = host_layer.get("work") if isinstance(host_layer.get("work"), dict) else {}
+    found: list[str] = []
+    for entry in registry.hives(raw):
+        try:
+            hive_work = entry.get("work") if isinstance(entry.get("work"), dict) else {}
+            checks = routing_config.trigger_checks(global_work, hive_work, host_work=host_work)
+            if not checks:
+                continue
+            hive = registry.hive_dir(entry)
+            for workflow, base in checks:
+                path = hive / workflow
+                if not path.is_file():
+                    continue
+                for problem in routing_config.validate_trigger_problems(
+                    path.read_text(encoding="utf-8"), base, workflow=workflow
+                ):
+                    found.append(f"`{registry.hive_key(entry)}`: {problem}")
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+    return found
+
+
+def _data_validation_routing(cfg) -> dict:
+    """The routing table, every inert note and the shadow agreement report (routing ADR item 7).
+
+    Read-only and offline (see :mod:`beadhive.bootstrap.validation_routing_report`); silent when
+    nothing is configured."""
+    from . import config_validate as cv
+    from .bootstrap.validation_routing_report import routing_report
+    from .config_consumer_ports import work_settings
+
+    try:
+        host_layer = config.load_host() or {}
+    except Exception:  # noqa: BLE001 - no readable host layer: no host off switch
+        host_layer = {}
+    raw = dict(cfg) if isinstance(cfg, dict) else {}
+    data = routing_report(
+        raw,
+        host_layer,
+        problems=[
+            *(p["message"] for p in cv.validation_routing_problems(raw, host=host_layer)),
+            *_validate_trigger_problems(raw, host_layer),
+        ],
+        notes=cv.validation_routing_notes(raw, host=host_layer),
+        home=work_settings.home(),
+    )
+    return {**data, "shadow": _data_shadow_reports(cfg)}
+
+
+def _render_validation_routing(data: dict) -> None:
+    from .bootstrap.validation_routing_report import render
+
+    render(typer.echo, data)
+
+
 def doctor_payload(*, full_seats: bool = False) -> dict:
     """Structured `ws doctor` diagnostics — the data layer beneath the text render.
 
@@ -4003,7 +4139,7 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     ``seats``, ``intake_holds``, ``intake_reports``,
     ``install``, ``observability``, ``build_verify``, ``tracker_adapters``, ``link_coverage``,
     ``writer_fence``,
-    ``forward``, ``trust_profile``, ``write_policy``, ``warnings``), plus
+    ``forward``, ``validation_routing``, ``trust_profile``, ``write_policy``, ``warnings``), plus
     ``timings`` (section name -> milliseconds
     from a monotonic clock, plus ``total`` — bh-8nnh7, metadata for attributing doctor's cost,
     always present regardless of ``--json``/verbosity), under the ``schema_version`` / ``command``
@@ -4112,6 +4248,7 @@ def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
     _render_beads_role(data["beads_role"])
     _render_beads_routing(data.get("beads_routing") or [])
     _render_unpublished(data.get("unpublished") or [])
+    _render_state_unpublished(data.get("state_unpublished") or [])
     _render_stores(data.get("stores") or [])
     _render_store_engine(data["store_engine"])
     _render_dispatch(data["dispatch"])
@@ -4133,6 +4270,7 @@ def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
     _render_link_coverage(data.get("link_coverage") or [])
     _render_writer_fence(data.get("writer_fence") or [])
     _render_forward(data.get("forward") or [])
+    _render_validation_routing(data["validation_routing"])
     _render_warnings(data["warnings"])
     _offer_workspace_init(data["config"])
     if verbose:

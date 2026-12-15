@@ -936,3 +936,555 @@ No other bead is edited by this ADR. If the operator accepts it, these follow:
 - Whether to build the local MAC at all (section 10: it is not a dependency).
 - The exact validator path list and the file names of the new schemas, which belong to the
   implementation beads, within the rules of sections 4 and 6.
+
+## Amendment S1B (proposed 2026-12-14) — stage 1b: an exact-tree `finish` onto `main`
+
+**Date:** 2026-12-14 · **Status: Proposed.** Acceptance is the operator's. Nothing in this
+amendment applies until the operator accepts it, and until then the Accepted text above governs
+unchanged. · **Bead:** `bh-6l46wa.3` · **Molecule:** `bh-6l46wa` · **Would amend, if
+accepted:** "Terms" (one new column and two new `landing_boundary` rows), section 2 (one new
+column in the acceptance table, and the "`finish` is never remote" bullet narrowed to the
+`finish` column), section 6 ("Storage and reads", "The trust seam", and section 6b's
+`request.bead` row, which becomes part of the match at `finish-exact`), section 8 (the
+`accept_at` refusal list, a `shadow_at` field and the staging list), section 11 (new edges),
+and the "What this ADR does not decide" item "Opening `finish`". Every other rule of this ADR,
+and every section 1 condition, stands as written and applies to the new column too.
+
+This amendment is additive. It edits no text above; where it and the text above differ, the
+text above governs until the operator accepts this amendment.
+
+### Why
+
+**The heavy local load is now `finish`.** Measured 2026-12-14 by the planner, from
+`keyphase-cpu.csv`, a per-process CPU sample (`utc,comm,cpu_pct,procs,load1`) taken from 01:49Z
+by `keyphase-sampler.sh`. Both files live on the factory host in the operator's handoff
+directory, `/data/bees/beadhive/handoffs/speed-2026-12-09/`, not in this repository. Each
+top-level `bh work finish` spends about 8 minutes with about 13 of the factory's 32 cores
+on its molecule keys, which are `stateful` and `root-composition`. Under the `fast` gate profile
+of 2026-12-12, almost all of the heavy local validation is that run. Stage 1 cannot touch it:
+section 2 puts every validation whose target is the integration branch in the `finish` column,
+and that column never accepts. Section 2 also says that opening it "would need a different
+argument, not more evidence for this one". This amendment proposes that argument for one
+operation only: the top-level finish, landing a tree the remote run validated byte for byte.
+
+**What stage 1 leaves.** Stage 1 saves the `submit` runs, and a batch's `merge --group` into a
+container where exact-tree reuse misses (section 2, "Where the local load falls today"). A
+molecule's members are checked again by its finish, locally, under the merge slot
+(`work_merge.py:763-767` on this tree), and that is the run this amendment targets.
+
+**An honest limit before anything else.** The two keys that make up the finish load are the
+two that condition 12 holds out of `accept_keys` today, for open host couplings on the runner
+(`bh-q442v` E5f, E5g; rows 6-12 of its table). Until those are fixed, `stateful` and
+`root-composition` run locally at finish whatever this amendment says, and stage 1b saves
+nothing. The fixes are `bh-dv4eo` Recommendation 10. This amendment is worth accepting only
+together with them, and its shadow bar (below) cannot be met for a key that still fails on the
+runner.
+
+### Terms added
+
+- **P**: the integration branch's tip when the finish builds its candidate.
+- **C**: the container tip, `wt/bead/epic/<epic>`, that the finish lands.
+- **M**: the **finish candidate**, the `--no-ff` merge commit of C onto P (first parent P,
+  second parent C, message `chore(merge): molecule <epic>`), built and signed exactly as
+  today's land builds it (`merge_no_ff`, `worktree_merge.py:105`), but not yet on the
+  integration branch. **T_M** is its tree.
+- **`finish-exact`**: a new seventh column. It holds exactly one operation: a top-level
+  epic's `bh work finish` onto the integration branch, on the local land path, when the caller
+  validates T_M and will land M itself. Every other operation whose target is the integration
+  branch stays in `finish`: a standalone bead's merge onto `main`, a batch's `merge --group`
+  onto `main`, union and `postland` on `main`, `push-main` and `release`, the audited bypass,
+  and a finish that does not take the exact-tree path.
+
+### Options
+
+**A. `finish` stays local** (the Accepted text). Safe, and it keeps the factory's largest
+validation load local. *Kept as the default and as the rollback.*
+
+**B. Open the whole `finish` column.** *Rejected.* The column holds operations whose tree no
+remote run has seen (union and `postland` on `main`), a standalone bead's merge whose run comes
+after its land (`_postland_bead_rc`), and `push-main` and `release`, the gates before `main`
+leaves the factory. Opening them removes the last local run before publication.
+
+**C. Accept an attestation of the container tip C at finish.** *Rejected.* C is not what lands.
+When `main` moved after the container's last refresh, the land writes T_M, a tree no run has
+seen, and today's `postland` stale arm then validates T_M locally under the slot
+(`work_merge.py:417`). Accepting C's verdict would either keep that local run, which saves
+little, or make the post-land run remote too, which section 2 refuses for `postland`.
+
+**D. An exact-tree column: attest T_M, then land M itself.** *Chosen.* The remote run validates
+the exact merge commit that will land, and the land is a fast-forward to that commit, refused
+if `main` moved. The tree that reaches `main` is the tree that was validated, by construction.
+
+**E. Run less at finish.** Narrower selection (impact-scoped keys, carries) is a separate
+lever. It is complementary, not an alternative: it reduces what finish runs, wherever it runs.
+
+Within D, **where the round trip sits** is a sub-option:
+
+- **R1. Under the merge slot.** `main` cannot move through `bh` while the slot is held, so the
+  candidate almost never goes stale. The slot is held for the remote wall, about 8.5-11 minutes
+  cold (`bh-dv4eo` Recommendation 9: `stateful` at 4 shards ~460 s per job cold, a `collect`
+  job ~180-215 s estimated), instead of today's ~8 minutes local.
+- **R2. Before the slot.** *Chosen.* The slot is held for seconds: the check that `main` is
+  still P, the re-verification at use and the fast-forward. The cost is that `main` can move
+  during the remote wait, which makes the candidate stale (the fallback below).
+
+### Decision (proposed)
+
+#### 1b.1 The column and the boundary function
+
+`landing_boundary` gains one keyword-only argument, `candidate` (the commit id of M, or `None`;
+default `None`). Every existing caller passes nothing and gets exactly today's answer. Two rows
+are added **before** row 2 ("the target equals the integration branch → `finish`"):
+
+| # | Input | Column |
+|---|---|---|
+| 1a | `candidate` is a 40 or 64 hex object id, phase is `molecule`, and the normalised target equals the normalised integration branch | `finish-exact` |
+| 1b | `candidate` is anything other than `None` in any other case: another phase, another target, or a value that is not an object id | `finish` |
+
+Rows 1 (no target, or one that cannot be established) and 2-7 are unchanged. A nested epic's
+finish into its parent container passes no candidate and stays `molecule` (stage 2). The column
+is still the target's, never the phase string's alone, and never derived from `main_gate`.
+
+The function cannot see whether the caller will really land M. That is the executor's
+invariant, with its own tests (1b.3): the finish path passes `candidate` only when it validates
+T_M and lands M by a fast-forward from P.
+
+#### 1b.2 When a `finish-exact` attestation counts
+
+A remote verdict counts at `finish-exact` only if **every condition of section 1 holds at
+column `finish-exact`**, unchanged, and these hold as well:
+
+- **F1. The candidate, not only the tree.** The signed attestation's `candidate.commit` equals
+  M and its `candidate.tree` equals T_M, both computed from local git when the finish built M
+  (the run's `RunRef`), never read from the verdict. `request.bead` equals the epic: at this
+  column it is part of the match, not informational (section 6b). The route ledger entry for
+  the run has boundary `finish-exact`, names M, P and C, and has purpose `gate`. A run
+  dispatched while `finish-exact` is in `shadow_at` has purpose `shadow` instead, and is
+  evaluated as 1b.3 "In `shadow`" says. A `shadow` entry never counts, even if `finish-exact`
+  moved to `accept_at` while its run was in flight.
+- **F2. No reuse into or out of the column.** An attestation recorded at `submit` or `merge`
+  never counts at `finish-exact`, even for an equal tree. A `finish-exact` attestation never
+  counts at any other column. Neither exact-tree reuse nor a carry moves a verdict into or out
+  of `finish-exact`. Each finish dispatches its own run for its own M.
+- **F3. The same entry, the same pins, the same validator allow-list.** No new trust material
+  is introduced. The entry is the one stage 1 uses; its pins (section 5: trusted root,
+  repository id, exact identity, issuer, source ref, trigger) are unchanged; the validator
+  digest is in the same `validator_digests` allow-list, with its commit reachable from the
+  local integration branch (section 4). A stage-1b-only pin set, or a wider identity, is
+  refused.
+- **F4. Every selected key is covered.** Every key the `molecule` profile selects for T_M is
+  either accepted for T_M by this rule, or run locally on T_M before the land. No key is
+  skipped because a remote run was dispatched.
+- **F5. The local land path, under `relaxed`.** The hive lands locally (`work.landing:
+  local`), the land is not a shared land (`work_shared_land.active` is false), and the hive's
+  effective `work.validation` is `relaxed`. Condition 13 already covers `pr` and `loose`. A
+  `conservative` hive always runs `postland` on the landed tip (`work_merge.py:417`), whose
+  column is `finish`, so it would re-run every accepted key locally and save nothing: the
+  executor builds no candidate there. A
+  shared land needs a compare-and-swap on the shared remote too, which this amendment does not
+  design.
+- **F6. Stage 1's prerequisites.** GH1 (section 8), the admission identity-lock follow-up, and a
+  real fence proof, since every shard verdict says `unfenced` until one is written
+  (`.github/workflows/validate-dispatch.yml`, header comment; section 7).
+
+#### 1b.3 Exact-tree mechanics
+
+The finish runs in this order. Steps 1-5 hold no merge slot; steps 6-9 hold it.
+
+1. **Preflight, unchanged.** Today's guards run as they do now: every child closed, the land
+   base, the container refresh guard, the workspace check, the history policy, signed history,
+   and the advisory preflight lines (`work_merge.py:627-701`).
+2. **Build M.** Read P, the integration branch's tip. In a scratch worktree detached at P
+   (never the main clone's checked-out `main`), merge C with today's land command: `--no-ff`,
+   rerere disabled, the agent identity and signing (`worktree_merge.py:105-147`). `merge_no_ff`
+   itself cannot be called for this: it runs in the clone that has the base checked out,
+   refuses a dirty clone and checks the base out first (`worktree_merge.py:117-126`). Step 2
+   needs a scratch-build variant that shares the merge command (the `-c` settings, identity,
+   signing and message) with `merge_no_ff`, so the two cannot drift; S5 measures that they
+   agree. A conflict follows today's conflict path: abort, bounce the epic with the paths,
+   nothing landed. Record M, T_M, P and C.
+3. **Push M as the candidate.** Push the wrapper commit W over M to
+   `refs/heads/validate/<epic>-<short-sha>`, exactly as a stage 1 candidate is pushed, and
+   dispatch the phase-2 workflow on `main` with `sha` = M, `bead` = the epic and `sign` true.
+   Open the route ledger entry (F1). The request names every key the `molecule` profile
+   selects for T_M that the entry's `accepts.keys` admits, not only the keys in `accept_keys`,
+   so that keys not yet accepted still collect evidence (S4). Those keys still run locally
+   (step 4). In `accept`, M's ledger entry has purpose `gate`, and these evidence keys ride in
+   that gate run. Their results are not passed to `attest`. At return time (step 5) they are
+   recorded through the seam's shadow evaluation (1b.3, "In `shadow`"), and they skip routing
+   ADR D4's re-route, because they already run locally in step 4.
+
+   **The dispatch group.** The workflow's concurrency group is `bh-validate-dispatch-<bead>`
+   with `cancel-in-progress: true` (`.github/workflows/validate-dispatch.yml:66-69`), so any
+   later dispatch with `bead` = the epic cancels M's run. This amendment therefore adds a
+   **shadow-suppression rule** with an explicit scope. It applies to a bead only while both of
+   these hold:
+
+   - the route ledger still holds an entry for that bead, open or released, whose boundary is
+     `finish-exact`, on a `main-with-input` routing entry; and
+   - `finish-exact` is in the `shadow_at` or `accept_at` of the trust entry for that routing
+     entry.
+
+   While the rule applies, no advisory shadow is dispatched for that bead. Outside that scope
+   nothing changes. With `finish-exact` in neither list, no ledger entry has that boundary, so
+   the rule never fires and every dispatch, stage 1's included, is exactly today's. A resubmit's
+   advisory shadow still supersedes an older run for the same bead, as `bh-dv4eo`
+   Recommendation 2 and routing ADR D4 intend, and 1b.8's byte-for-byte rollback holds.
+   Removing `finish-exact` from both lists lifts the rule at once, even for an entry still in
+   the ledger. A later dispatch may then cancel that run, which loses one shadow's evidence and
+   nothing else. Extending the rule to stage 1 is a matter for the bead that "Open issues"
+   suggests, not for this amendment.
+
+   The dispatches the rule stops are the router's advisory shadows (`advisory_shadow`, default
+   true) of the finish's own gate jobs: the step 4 keys, the local finish on C in `shadow`, and
+   the `postland` run of the fallback. Each is at column `finish`, or is a key `finish-exact`
+   does not count, so trust stops the remote entry and the router names it as the shadow.
+   Suppressing them loses little: M's run already sends T_M's keys to the same entry, and such
+   a shadow would either repeat that run (when T_C equals T_M) or cancel it. The check reads
+   the host-wide ledger, so it holds across processes. A second `bh work finish` of the same
+   epic while M's entry is still in the ledger finds it, builds no candidate, and runs today's
+   local finish with its shadow suppressed. M keeps `bead` = the epic, because F1 matches
+   `request.bead`. A distinct `bead` value would avoid the group, but F1 would then have to
+   match a derived name, and the plan check would have to accept it.
+4. **Run the other keys locally, on T_M, meanwhile.** Keys the entry does not take as a gate job
+   at `finish-exact` (outside `accept_keys`, or skipped by the router) run locally from a clean
+   checkout of M, overlapping the remote wait, as routing ADR D4's executor already overlaps
+   remote and local keys.
+5. **Wait for the result.** Poll within the entry's `timeout`. A remote red, an unknown result,
+   or an `Advisory` answer from `attest` re-routes that key to a `local` entry on T_M (routing
+   ADR D7). `attest` runs at return time with boundary `finish-exact` and `tree` = T_M. This
+   covers the keys in `accept_keys` only. The evidence keys of step 3 are recorded through the
+   shadow evaluation and never re-routed.
+6. **Take the merge slot, then check nothing moved.** The integration branch's tip must still
+   be P, and the container tip must still be C. If either moved, the candidate is stale: M is
+   not landed, and its attestation is never used for any other tree. What happens next is the
+   fallback below.
+7. **Re-verify at use.** Under the slot, every accepted attestation is re-verified offline
+   from its retained bundle, with the pins and allow-lists re-read from config and the TTL
+   re-checked (section 5), and `counts` is re-checked at `finish-exact`. Every locally run key
+   is read back as an exact-tree verdict for T_M. Any failure is a fallback, not a land.
+8. **Land M itself, by compare-and-swap.** Under the slot, after step 6's check, in this order:
+
+   - **Precondition: the clone has `main` checked out.** The tree update runs in the worktree
+     that `clone_for_branch(entry, main)` returns (`worktree.py:726-749`): the linked worktree
+     that has `main` checked out, else the hive's main clone. That fallback may be on another
+     branch. `merge_no_ff` handles this by checking the base out itself
+     (`worktree_merge.py:121-126`). The finish's preflight does not: its workspace check,
+     `merge_workspace_issue` (`work_merge.py:651-653`), looks only for a dirty clone and for
+     untracked paths that collide with the incoming merge, never at which branch is checked
+     out. So step 8 confirms that `HEAD` in that clone is `refs/heads/main`
+     (`git symbolic-ref HEAD`). If it is not, step 8 checks `main` out there first, as
+     `merge_no_ff` does, while `main` is still P, and re-confirms. A refused checkout lands
+     nothing (the fallback). Without this precondition, the two-tree read below would rewrite
+     the working tree of whatever branch that clone has checked out.
+   - **The swap.** Move the integration branch from P to M with
+     `git update-ref refs/heads/main M P`, which refuses unless the branch is still P. That
+     closes the gap between step 6's read and the write, even against a writer outside `bh`. A
+     refused compare-and-swap lands nothing (the fallback).
+   - **The tree update.** In the same clone, run `git update-index -q --refresh`, then bring
+     the index and working tree from P to M with a two-tree read (`git read-tree -m -u P M`).
+     The refresh comes first so that stale stat data in the index cannot make the read refuse
+     a clean file as not up to date. The read refuses rather than overwrite local changes, and
+     step 1's workspace check already requires a clean clone. A refused tree update after the
+     swap is loud: the ref is at M, and the clone's working tree needs a checkout of M.
+
+   No second merge is computed, so the commit that lands is M and the tree that lands is T_M,
+   the attested tree.
+9. **After the land, skip the `postland` stale arm.** Today's arm does not stay quiet by
+   itself. `stale` is `base_of(C, main) != P` (`work_merge.py:774`), and `base_of` is
+   `git merge-base` (`worktree_git.py:376-383`). It is therefore true whenever the container is
+   behind `main`, which is exactly when T_M differs from T_C. The exact-tree path skips the
+   arm by an explicit executor rule, because the landed tree is T_M, which step 7 confirmed.
+   Its accepted keys hold verified `finish-exact` attestations for T_M, and its other keys hold
+   exact-tree local verdicts for T_M from step 4. Keeping the call would save nothing. Its
+   column is `finish`, and F2 keeps the `finish-exact` attestations out of it, so the arm would
+   re-run every accepted key locally on T_M: the run this amendment removes. Bookkeeping then
+   runs exactly as today: the merge-commit record, container pairing, the epic's close,
+   milestones, origin reports, the seat teardown, the branch delete, backfill and the durable
+   push (`work_merge.py:779-808`).
+
+**The fallback when `main` or the container moved** (step 6), or when step 7 fails: today's
+local finish, unchanged and still under the slot. It validates C, merges with `merge_no_ff`,
+and runs the `postland` stale arm when `main` moved. No remote verdict plays a part in it,
+because it passes no candidate and its column is `finish`. The fallback is never worse than
+today; it costs today's local run plus the wasted remote run. Whether the finish instead exits
+with nothing landed (exit 75, "`main` moved; re-run finish") is open decision 4.
+
+**In `shadow`** (`finish-exact` in `shadow_at`), the local side of the finish stays exactly
+today's: it validates C under the slot, lands with `merge_no_ff`, and runs `postland` as today,
+stale arm included. Steps 2 and 3 run as well; steps 4-8 do not. The plumbing:
+
+- **Ledger purpose `shadow`.** The M run's route ledger entry has purpose `shadow`, boundary
+  `finish-exact`, and names M, P and C (F1).
+- **The finish does not wait.** It dispatches M, then runs today's finish and exits, usually
+  before the remote run ends (8.5-11 minutes cold, R1 above). Nothing local waits on the
+  shadow, so it changes nothing local, as open decision 1 says.
+- **The run survives the finish.** `RouteLedger.reclaim` cancels a dead owner's run only when
+  its purpose is `gate`; a `shadow` entry is left to finish, then polled and handed to
+  `ingest` (`route_ledger.py`, `reclaim` and `_reclaim_one`, on the container tip `ffb413a42`).
+  An M run opened as `gate` would be cancelled at the next orphan pass after the finish exits,
+  which is why the shadow is not a gate run that nobody waits for.
+- **F1 and every other check are evaluated at ingest.** `attest_checked` consults only the
+  `gate` entry, by design: a shadow never feeds the gate. So the shadow is not evaluated
+  through it. The ingest of a `finish-exact` shadow entry instead runs the seam's full check
+  list at `finish-exact`, through a shadow evaluation that records each check's result and
+  returns no decision. The list is section 1's conditions, the pins, the validator digest, the
+  fence, identity (the producer cross-check against this entry) and F1-F3. F1 reads M, T_M and
+  the bead from the ledger entry, which the finish wrote when it built M, never from the
+  verdict, and requires purpose `shadow`. The same evaluation records the evidence keys of an
+  `accept`-mode M run (step 3), whose entry has purpose `gate`; for those keys F1 requires
+  purpose `gate`, and the finish calls the evaluation at return time instead of `attest`. The
+  TTL is checked as of the run's completion, since no use follows; the lag between completion
+  and ingest is recorded beside it, not counted as a verification failure (S7).
+- **The comparison is the report's.** The shadow report (`bh-dc5ova`) pairs the remote verdict
+  for (T_M, key, `cmd_hash`) with the local verdict for the same triple, for each key both
+  select, whenever both exist. That local verdict comes from the pre-land run when T_C equals
+  T_M, and from the `postland` run otherwise. Only executed local runs pair (S4). The `postland`
+  run of a stale finish carries most keys from the validated pre-land tree of C
+  (`work_merge.py:417-441`, the key model's moved-base carry). So a finish whose container was
+  behind `main` yields few executed pairs. Most `finish-exact` pairs will come from finishes
+  whose container already contained P.
+- **The dispatch group.** As in step 3, and within that rule's scope: while M's `shadow` entry
+  is still in the ledger, open or released, and `finish-exact` is in `shadow_at`, the finish's
+  own advisory shadows for the epic are suppressed, so neither run cancels the other.
+
+Shadow also records whether the tree today's land wrote equals T_M. That is how shadow tests
+that step 2 reproduces the land (S5).
+
+#### 1b.4 What stays local
+
+- **Bookkeeping**: everything in 1b.3 step 9, and the merge slot itself.
+- **The conventions checks**: the history policy, conventional subjects, signed history, the
+  child-completion guard, the container refresh guard and the workspace check (step 1). They
+  are not validation keys and never route.
+- **The staleness backstop**: the tip check of step 6, the compare-and-swap of step 8, and in
+  the fallback the `postland` stale arm. All of them run locally, under the slot.
+- **Every key not accepted at `finish-exact`**: today `stateful`, `root-composition` and
+  `architecture-contracts` (condition 12), every key in a `conservative`, `pr`, `loose` or
+  shared-land hive, and every key whose remote result is red, unknown or advisory.
+- **`push-main` and `release`.** They stay in `finish`, select every key (`all`) in this
+  fleet's profiles, and never accept. They are the local backstop before `main` leaves the
+  factory (1b.7).
+- **The audited bypass**: unchanged. It passes no candidate and consults no attested store.
+
+#### 1b.5 What `union` and `postland` remain
+
+Unchanged. Both stay out of `accept_at` and are refused there (section 8). On a container they
+are their own columns; on `main` they are `finish`, never `finish-exact`, because only a
+`molecule` validation that passes a candidate reaches row 1a. Each still validates a tree no
+remote run has seen, under the merge slot. The exact-tree path skips the `postland` stale arm
+by an explicit rule (1b.3 step 9). The arm would otherwise fire whenever the container is
+behind `main` (`work_merge.py:774`). Skipping it is safe because the landed tree is T_M, the
+tree step 7 verified, and step 6 with step 8's compare-and-swap ensures nothing else lands.
+The fallback and the shadow keep today's `postland` stale arm. The finish onto `main` does not
+use the union tier: a conflicting land aborts and bounces (`merge_container`,
+`work_merge.py:729-761`).
+
+#### 1b.6 Shadow first, then a bar with numbers
+
+A per-column shadow is needed, because `mode` is per entry: once stage 1 is in `accept` at
+`submit`, the entry's `mode` cannot also say "shadow" for `finish-exact`. So the trust entry
+gains `shadow_at`: columns at which verdicts are verified and recorded with every check's
+result, and never count, under `mode: shadow` or `mode: accept`. `shadow_at` and `accept_at`
+are disjoint. Under `mode: shadow`, `accept_at` columns behave as `shadow_at`, as today.
+
+`finish-exact` goes into `shadow_at` first. It may move to `accept_at` only when **all** of the
+following hold, read from the shadow report (implementation delta for `bh-dc5ova`):
+
+| # | Bar | Number |
+|---|---|---|
+| S1 | Stage 1 in `accept` at `submit` first | at least 14 days, with zero contradicted greens |
+| S2 | Completed `finish-exact` shadows | at least 20 top-level finishes in a row, each with a completed remote run for its M. A finish without one (stale candidate, capacity, lost run) neither counts nor resets. A contradicted green resets the count to 0 |
+| S3 | Contradicted greens | **zero**, at `finish-exact` and across every stage 1 shadow and accept record for the keys to be accepted. A contradicted green is a remote verdict that passed every check but the mode, where the local **executed** run for the same (tree, key, `cmd_hash`) is red. A flaky local test still counts; the flake is fixed, not retried away. Each one needs a root-cause bead closed before counting restarts |
+| S4 | Agreeing pairs per key to be listed in `accept_keys` | at least 100 across stage 1 and stage 1b, of which at least 20 at `finish-exact`. Carried local verdicts do not count; only executed runs do |
+| S5 | Exact-tree reproduction | in 20 of 20 shadow finishes where `main` had not moved, the tree today's land wrote equals T_M. One mismatch stops the bar: step 2 is not the land's machinery |
+| S6 | False reds (remote red, local green) per key | at most 1 in 20 at `finish-exact`, and at most 5% overall. A key above that stays out of `accept_keys`: it has an open host coupling and would save nothing |
+| S7 | Verification health | at most 10% of completed `finish-exact` runs advisory for a check failure (signature, pin, fence, TTL, identity), and no identity refusal left unexplained |
+| S8 | Rehearsal of the accept path | at least 3 end-to-end runs on a scratch hive: build M, land it by fast-forward, one forced moved-`main` fallback, and one refused re-verification at use, each with its outcome recorded on the implementation bead |
+
+**What the numbers buy.** Zero failures in 20 trials bounds the failure rate only at about 15%
+(95% upper bound, the rule of three). That is why S2 is a smoke bar for the mechanics, and S4's
+100 pairs per key, about 3% at 95%, is the agreement bar. Neither proves the absence of a
+validator flaw that is common to both stages, which is why the residual risk (1b.7) stays even
+when the bar is met.
+
+**Informational, not a bar.** The report also shows the remote candidate-to-verdict wall (p50,
+p90) and the share of finishes whose candidate went stale. If p90 is above 15 minutes or more
+than 25% of candidates go stale, R1 (the round trip under the slot) is worth reconsidering.
+
+#### 1b.7 Residual risk, stated plainly
+
+**With `finish-exact` in `accept_at`, the final gate before `main` trusts a remote verdict.**
+For every key the entry accepts, no local process runs that key on the landed tree before it
+is on `main`. The verdict is a signed record of a run on a GitHub-hosted runner the factory does
+not control, whose pass or fail the candidate's own code decided (`bh-qpxui` E10 row 2), under
+a validator `main` allow-listed. Section 2's argument, that a local run precedes every land
+that is kept, stops holding for those keys. This amendment does not restore it; it replaces it
+with a narrower one:
+
+- **The bytes are the bytes.** The landed tree is the attested tree, by the compare-and-swap
+  fast-forward of step 8 and the tip check of step 6. No merge happens after the verdict.
+- **A local gate still precedes publication.** `push-main` and `release` stay local and run
+  every key. A remote false green can reach local `main`, and every container refreshed from it
+  and every finish built on it, but not the published `main`, as long as the push gate stays
+  local. When `main` is held unpushed between releases, that window can be long, and many lands
+  can build on a bad tree before the push gate sees it. Recovery is a revert bubble or a fix
+  forward, and bisecting falls on whoever finds it.
+- **The two stages are not independent.** Stage 1 and stage 1b run the same validator, with
+  the same digest, on the same runner type. A systematic flaw, such as a key that passes
+  vacuously on the runner or a host coupling that hides a failure, passes both. Stage 1's safety
+  argument relied on the local finish being an independent run; under stage 1b, for the
+  accepted keys, it is not.
+
+The operator accepts this residual by accepting the amendment, and then again, key by key, by
+listing each key in `accept_keys` once its S4 count is met.
+
+#### 1b.8 Rollback
+
+Remove `finish-exact` from `accept_at` (or `shadow_at`). The finish then passes no candidate,
+its column is `finish`, and it behaves exactly as today, byte for byte, with no stage 1 setting
+touched. Stage 1 stays as configured. Attested records at `finish-exact` stay on disk, ignored,
+as section 8 already says of every rollback. `mode: off` still rolls back everything at once.
+
+**Order.** Roll back in the reverse of the staging order: remove `finish-exact` first, then, if
+needed, stage 1's `submit` and `merge`. The last gate to trust is the first to stop. Under open
+decision 6 the config refuses the other order, because `finish-exact` in `accept_at` requires
+`submit` there too. A rollback that should stop both at once uses `mode: off`. A finish
+already waiting when the setting is removed re-checks `counts` under the slot (1b.3 step 7),
+finds the column no longer accepted, and falls back to today's local finish.
+
+### Failure modes
+
+| Edge | Outcome |
+|---|---|
+| `main` moved between step 2 and step 6 | M is not landed; its attestation is never used for another tree; the fallback runs today's local finish (or exits 75 under open decision 4) |
+| The container tip moved between step 2 and step 6 | as above |
+| The clone `clone_for_branch` returns for `main` has another branch checked out | step 8 checks `main` out there first, as `merge_no_ff` does, and re-confirms `HEAD`; a refused checkout lands nothing (the fallback). The tree update never runs on another branch's working tree |
+| The compare-and-swap of step 8 is refused (the tip changed after the check, even by a writer outside `bh`) | nothing landed; fallback |
+| The main clone's tree update after the swap is refused | loud: the ref is at M, the land stands, and the clone needs a checkout of M; never a silent half-land |
+| The container was behind `main`, so today's `stale` is true | on the exact-tree path the `postland` stale arm is skipped (1b.3 step 9): T_M is the validated tree. The fallback and the shadow run the arm as today |
+| Any other dispatch for the epic while M's run is open (the finish's own advisory shadows, a second finish of the same epic) | the per-bead concurrency group would cancel the earlier run; within the scope of 1b.3 step 3 (a `finish-exact` ledger entry for the bead, open or released, and `finish-exact` in `shadow_at` or `accept_at`), no shadow is dispatched for the bead, and a second finish builds no candidate |
+| A dispatch for a bead with no `finish-exact` ledger entry, or with `finish-exact` in neither list | the shadow-suppression rule does not apply; the dispatch is exactly today's, including a resubmit's shadow that supersedes an older run (1b.3 step 3) |
+| The finish exits before M's shadow run ends | expected in `shadow`: the `shadow` entry survives the orphan pass and is ingested when terminal (1b.3, "In `shadow`") |
+| Step 2 conflicts | today's conflict path: abort, bounce with the paths, nothing landed |
+| Step 2's tree differs from what `merge_no_ff` would write on the same inputs | prevented by building M with the land's own command; S5 measures it in shadow; a mismatch blocks `accept` |
+| Push or dispatch fails (step 3) | pre-execution `75` (routing ADR D7): the keys run locally on T_M; the land still uses M if nothing moved |
+| Run lost, timed out, cancelled or unreconciled (step 5) | post-execution `75`: re-routed to a `local` entry on T_M, every remote excluded |
+| A remote red | never blocks; the key runs locally on T_M (section 1, "Green only") |
+| `attest` answers advisory: signature, pins, validator digest not allow-listed, fence, TTL, identity, a key outside `accept_keys`, a column outside `accept_at` | the key runs locally on T_M before the land |
+| The attestation names another commit or tree than M and T_M, or came from a `submit` or `merge` dispatch | F1, F2: advisory; never counts at `finish-exact` |
+| The attestation expires between its return and the land | step 7 re-checks the TTL under the slot: advisory; fallback |
+| The operator removes a pin or a digest from the allow-list while a finish waits | step 7 re-reads config under the slot: advisory; fallback |
+| The finish process dies after step 3 | the route ledger keeps the `RunRef`; the next orphan pass cancels a `gate` run (routing ADR failure row 18) or, in `shadow`, lets the `shadow` run finish and ingests it; nothing landed; the validate ref is pruned as usual |
+| A caller passes a candidate with another phase or target | row 1b: `finish`; nothing is accepted |
+| A `conservative`, `pr`, `loose` or shared-land hive | no candidate is built; `finish` column; today's local finish (F5, condition 13) |
+| A nested epic's finish into a container | no candidate; `molecule` column; stage 2, unchanged |
+| The audited bypass at finish | unchanged: no candidate, no attested store consulted |
+| The account's 20 concurrent jobs are taken by `submit` runs | the entry is at capacity and skipped (routing ADR D6): the keys run locally, today's cost |
+| Pushing M publishes unpushed `main` history under `validate/`, and signing enters M's and T_M's ids in Rekor | the same as every stage 1 candidate, which already carries `main`'s ancestry. Signing is on request only (section 8). Stated, not mitigated |
+| A remote false green at `finish-exact` | lands on local `main`; caught by the local `push-main` or `release` gate, or by a later local run on a descendant tree; recovered by a revert or a fix forward (1b.7) |
+
+### Consequences
+
+- **Local load at finish falls only for accepted keys.** Until `bh-q442v` rows 6-12 are fixed,
+  that is none of the finish load (`stateful`, `root-composition`). After the fixes, each
+  accepted finish moves about 8 minutes of about 13 cores off the factory.
+- **The merge slot is held for seconds on the exact-tree path**, not for the length of the
+  validation. Stale candidates fall back to today's slot hold.
+- **Finish latency may rise.** A cold phase-2 run of the molecule keys takes about 8.5-11
+  minutes against about 8 minutes locally (`bh-dv4eo` Recommendation 9; only cache `none`
+  qualifies until condition 9's seed manifest exists). Stage 1b trades finish wall time for
+  factory cores and slot time.
+- **More public record.** Every finish candidate signed in shadow or accept is a permanent
+  public Rekor entry (`bh-qpxui` E7).
+- **One more column everywhere a column is listed**: `landing_boundary`, the seam's table, the
+  config's column sets, the router's reachable columns and the shadow report.
+
+### Implementation deltas, per `bh-6l46wa` bead
+
+No code is written by this amendment. If the operator accepts it, `/bh:replan bh-6l46wa`
+applies these: as edits to open beads, and as follow-up beads for the closed ones.
+
+| Bead | State | Delta |
+|---|---|---|
+| `bh-enme9i` (shared contracts: `landing_boundary`, the seam protocol) | closed | **Follow-up bead.** `Column` and `COLUMNS` gain `finish-exact` (`modules/work/domain/landing_boundary.py`). `landing_boundary` gains the keyword-only `candidate=None` and rows 1a and 1b, before row 2. Tests: every existing row unchanged with no candidate; row 1a; row 1b for another phase, a container target, a bead branch target, `None`, and a value that is not an object id; `main` versus `refs/heads/main` under row 1a |
+| `bh-nr83ti` (config: `ValidationTrustConfig`) | closed | **Follow-up bead.** **The `accept_at` column set:** `TRUST_ACCEPT_COLUMNS` becomes `("submit", "merge", "finish-exact")` and `LANDING_COLUMNS` gains `finish-exact` (`modules/config/contracts.py:1384-1386`); `finish` itself stays refused, and the refusal message names `finish-exact` as the only main-bound column. A new `shadow_at` field (subset of the same set, disjoint from `accept_at`). If open decision 6 is taken, `problems()` refuses `finish-exact` in `accept_at` unless `submit` is there too. If open decision 4 picks a setting, its field. Regenerate the config schema and its docs |
+| `bh-or2t1w` (the pure router) | closed | **Follow-up bead.** `reachable_columns("molecule")` enumerates targets with and without a candidate, so it gains `finish-exact`. The function filters through a hard-coded column order tuple (`("submit", "merge", "molecule", "union", "postland", "finish")`, `modules/work/application/validation_routing.py:279`), so `finish-exact` must be added there too, or the new column is silently dropped. `static_problems` then needs a counting entry there, which every `local` entry is. Tests for the new reachable set, including one that fails if a `Column` value is missing from the order tuple |
+| `bh-1f99cy` (the real trust seam) | open | **Edit.** **The seam's boundary table:** `counts` gains the `finish-exact` cell, true only for `gh-actions` with `dispatch_shape: main-with-input`, `mode: accept`, `finish-exact` in `accept_at` (not in `shadow_at`), the key in `accept_keys`, condition 13, and F5 for the calling hive. `attest` at `finish-exact` adds F1 (`candidate.commit` equals the `RunRef` commit M, `request.bead` is the epic, the ledger entry's boundary is `finish-exact` and its purpose `gate`). The read filter enforces F2: no exact-tree reuse or carry into or out of `finish-exact`. **A shadow evaluation** for `shadow_at`: the same check list, F1 with purpose `shadow`, the TTL as of the run's completion, called from `ingest` for a `finish-exact` shadow entry, and from the finish at return time for the evidence keys of an `accept`-mode M run (F1 then requires purpose `gate`), recording every check's result and returning no decision (1b.3 step 3 and "In `shadow`"). Each F condition broken in a test leaves the verdict advisory, and the shadow evaluation records it as failed |
+| `bh-b311ps` (route ledger) | closed (landed on the container, `ffb413a42`) | **Follow-up bead.** `LedgerEntry` today records the `RunRef`, type, purpose, owner, keys and jobs, and no boundary; its job id is `<bead>-<W12>-<purpose>`. It gains `boundary` and, for `finish-exact`, M, P and C, serialised and read back. A query for the entries still in the ledger for a bead, open or released, with boundary `finish-exact`, on a `main-with-input` routing entry, for the scoped shadow-suppression rule (1b.3 step 3). `reclaim` is unchanged: it already cancels a dead owner's `gate` run and leaves a `shadow` run to finish and be ingested, which is what both modes need. `ingest` routes a `finish-exact` shadow entry to the seam's shadow evaluation. `attest_checked` is unchanged (gate entries only). Tests: the new fields round-trip; an old entry without them still reads; a dead owner's `finish-exact` gate run is cancelled and its shadow run is not |
+| `bh-71xzhx` (the executor) | open | **Edit. The executor's finish path:** 1b.3 steps 2-9 and the fallback, behind `finish-exact` being in `accept_at` or `shadow_at`. **Step 2** needs a scratch-build variant of `merge_no_ff`, which today checks the base out in the clone that holds it and refuses a dirty clone (`worktree_merge.py:117-126`). The variant runs the shared merge command in a scratch worktree detached at P. **Step 8** first finds the clone `clone_for_branch(entry, main)` returns, confirms its `HEAD` is `refs/heads/main` and checks `main` out there if not (the finish preflight, `work_merge.py:651-653`, checks only for a dirty clone and colliding paths). Then a compare-and-swap, `git update-ref refs/heads/main M P`, then `git update-index -q --refresh` and `git read-tree -m -u P M` in that clone; it is not a `--ff-only` merge. **Step 9** skips the `postland` stale arm on the exact-tree path, an explicit rule, since `stale` (`work_merge.py:774`) is true whenever the container is behind `main`. **The shadow-suppression rule** of step 3, scoped: no advisory shadow for a bead while the ledger holds an entry for it, open or released, with boundary `finish-exact` on a `main-with-input` routing entry, and `finish-exact` is in `shadow_at` or `accept_at`, and at no other time. **The evidence keys** of step 3 in `accept`: recorded through the seam's shadow evaluation, not `attest`, and not re-routed by D4. **The shadow variant**: dispatch M with ledger purpose `shadow`, do not wait, leave the local finish byte for byte as today, and record S5. Tests: the landed tree equals the attested tree; a moved `main` and a moved container each fall back with no remote verdict consulted; a refused compare-and-swap lands nothing, including when the tip moved after step 6's read; with the main clone on another branch, step 8 checks `main` out before the swap and lands, a refused checkout lands nothing, and no tree update ever runs on another branch's working tree; with the container behind `main`, the exact-tree path lands with no `postland` run and no local run of an accepted key, while the fallback and the shadow still run the stale arm; the finish's own advisory shadows are not dispatched while M's entry is in the ledger, open or released, and a second finish of the same epic builds no candidate; with `finish-exact` in neither `shadow_at` nor `accept_at`, a resubmit's advisory shadow is dispatched as today while an older run for the bead is live; in `accept`, an evidence key's result is recorded by the shadow evaluation and is not re-routed; the shadow finish exits without waiting and opens a `shadow`, not a `gate`, entry; a `conservative`, `pr`, `loose` or shared-land hive builds no candidate; the D4 invariant holds at `finish-exact` (no local `runs/`, `verdicts/` or `carried/` record for an accepted key) |
+| `bh-dc5ova` (doctor, shadow report, runbooks) | open | **Edit. The report's shadow bar:** S1-S8 with each count, its threshold and a met or not-met line, per key for S3, S4 and S6, plus the informational wall and staleness figures. The pairing of 1b.3 "In `shadow`": ingested `finish-exact` shadow records against executed local verdicts for the same (T_M, key, `cmd_hash`), carried verdicts excluded, with the count of stale finishes that yielded no executed pair shown separately. S7 reports the ingest lag beside the TTL result and does not count lag as a check failure. A finish whose shadow was suppressed or cancelled shows in S2 as "no completed run", which neither counts nor resets. Runbooks: adding `finish-exact` to `shadow_at`, moving it to `accept_at` (the per-key S4 check), and rollback. `bh doctor` notes a `finish-exact` setting that is inert in a hive (F5) |
+| `bh-rvl3a7` (phase-2 workflow) | closed | **No workflow change; one follow-up test.** M is an ordinary commit by sha, and the request file names the epic as `bead`, which F1 matches, so the M run keeps the per-bead concurrency group (`bh-validate-dispatch-<bead>`, `cancel-in-progress: true`, `.github/workflows/validate-dispatch.yml:66-69`). The collision is avoided on the client (1b.3 step 3), and that rule depends on the group's exact shape. So a shape test pins the group expression and `cancel-in-progress`. If the group ever changes, for example by the stage 1 fix in "Open issues", the client rule is revisited. S8 records one run whose candidate is a merge commit |
+| `bh-wdeg2j` (verifier) | in progress | None: the pins are unchanged (F3) |
+| `bh-fax3mh`, `bh-nrfte2` | closed | None. The finish already passes `target_ref=base` (`work_merge.py:765-767`); the candidate argument is the executor's |
+
+### Open issues
+
+- **The per-bead dispatch group may also bite stage 1.** The phase-2 workflow's concurrency
+  group is `bh-validate-dispatch-<bead>` with `cancel-in-progress: true`
+  (`.github/workflows/validate-dispatch.yml:66-69`). It is meant to let a newer dispatch for
+  a bead supersede an older one (`bh-dv4eo` Recommendation 2). It also cancels any two
+  dispatches for one bead that should both run. The route ledger's job id,
+  `<bead>-<W12>-<purpose>`, allows a gate request and a shadow request for the same bead at
+  once. If the executor sends them separately, as it would at `submit` when one key is accepted
+  and another is advisory only, the later dispatch cancels the earlier. A cancelled gate run is
+  a post-execution `75` and runs locally (wasted, not wrong). A cancelled shadow loses its
+  evidence, so stage 1's own shadow counts would accrue slowly too. This amendment's
+  shadow-suppression rule (1b.3 step 3) is scoped to `finish-exact`: it applies to a bead only
+  while the ledger holds a `finish-exact` entry for it and `finish-exact` is in
+  `shadow_at` or `accept_at`. Applied to every bead it would cover stage 1's shadow side, but
+  it would also stop a resubmit's shadow from superseding an older run, which changes stage 1,
+  and it would not cover two gate requests for one bead. This collision
+  probably merits its own bead against the executor (`bh-71xzhx`) and the workflow
+  (`bh-rvl3a7`), for example a `lane` input in the group, checked against the request file.
+  This amendment does not file it.
+
+### Open decisions for the operator
+
+1. **Accept stage 1b at all**, with the residual risk of 1b.7, or keep Option A. Recommended:
+   accept as **Proposed → shadow only**, and decide `accept` later against the bar. A shadow
+   costs a remote run per finish and changes nothing local.
+2. **The column's shape.** Recommended: a seventh column `finish-exact` reached through a
+   `candidate` argument to `landing_boundary` (1b.1). The alternative is a new phase string,
+   which would also need its own gate profile.
+3. **Where the round trip sits.** Recommended: R2, before the slot. R1 holds the slot for the
+   remote wall but almost never goes stale.
+4. **When `main` moved.** Recommended: fall back to today's local finish (never worse than
+   today). The alternative is to exit 75 with nothing landed, and let the operator re-run.
+5. **The bar's numbers**, S1-S8 as proposed, or others.
+6. **Order with stage 1.** Recommended: the config refuses `finish-exact` in `accept_at` unless
+   `submit` is there too, so the last gate is the last to trust.
+
+### What this amendment does not decide
+
+- Any other operation in `finish`: a standalone bead's merge onto `main`, a batch's
+  `merge --group` onto `main`, `push-main` and `release`. A batch landing on unmoved `main`
+  validates its exact tree before the land (section 2), so it could be a later candidate for
+  the same mechanics.
+- The shared-land path and `conservative` hives (F5).
+- Stage 2 (`molecule` for nested epics), unchanged.
+- A per-column `accept_keys`. One list per entry holds; a narrower list for `finish-exact` would
+  need its own field.
+
+## Amendment 2026-12-14 — the validate-ref namespace (bh-am7yv4)
+
+**Status:** Accepted 2026-12-14 by the operator (epic `bh-6fhmnu`, bead `bh-am7yv4`).
+
+Where this ADR names `refs/heads/validate/`, `validate/**` or `refs/heads/validate/<epic>-<short-sha>`
+(the landed lane in "Context", section 8's `ref_prefix`, Amendment S1B's push of M, and its
+risk table), read the effective validate-ref base: `work.validation_remote.ref_base` or a
+`gh-actions` entry's `ref_base`, default `refs/heads/bh/validate/`, with the phase-1 trigger
+`branches: ["bh/validate/**"]`. Nothing about trust moves with it:
+
+- The wrapper W, the request file, `verify_wrapper` and every verdict and attestation input are
+  unchanged; a verdict names C's commit and tree, never the ref.
+- The push choke point still refuses any computed ref outside the effective base before git runs;
+  only the root of that rule is configurable, under hard limits (a `refs/heads/` namespace with at
+  least one segment, a valid ref name, never the integration branch or `refs/heads/wt/`).
+- `validate-dispatch.yml` and `.github/actions/validate-setup` are not edited. The validator path
+  set includes `modules/work/domain/remote_validation.py`, which this change edits (the default
+  base constant), so the validator digest changes for commits that carry it: record the new
+  digest per the [allow-list runbook](../runbooks/validator-digest-allow-list.md) before a
+  phase-2 run of such a commit is expected to verify.
+- The standing operator push grant, worded for `refs/heads/validate/*`, must be restated for the
+  new base. This amendment does not restate it.

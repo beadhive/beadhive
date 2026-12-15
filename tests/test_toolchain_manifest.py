@@ -217,7 +217,10 @@ def test_installer_refuses_a_tampered_archive_and_installs_nothing(
 ) -> None:
     manifest, _ = _fixture(tmp_path, tamper=True)
     prefix = tmp_path / "out" / "bin"
-    rc = installer.main(["--manifest", str(manifest), "--prefix", str(prefix), "--arch", "x86_64"])
+    rc = installer.main(
+        ["--manifest", str(manifest), "--prefix", str(prefix), "--arch", "x86_64"],
+        sleep=lambda _s: None,
+    )
     assert rc == 1
     err = capsys.readouterr().err
     assert "sha256 mismatch" in err and "fa 1.0" in err
@@ -230,7 +233,12 @@ def test_installer_refuses_a_tampered_binary(tmp_path: Path) -> None:
     prefix = tmp_path / "out" / "bin"
     with pytest.raises(installer.DigestMismatch):
         installer.install(
-            installer.load_manifest(manifest), ["fb"], "x86_64", prefix, installer.http_fetch
+            installer.load_manifest(manifest),
+            ["fb"],
+            "x86_64",
+            prefix,
+            installer.http_fetch,
+            sleep=lambda _s: None,
         )
     assert not (prefix / "fb").exists()
 
@@ -286,6 +294,161 @@ def test_unknown_tool_and_arch_are_refused() -> None:
     with pytest.raises(installer.ToolchainError, match="unsupported architecture"):
         installer.detect_arch("riscv64")
     assert installer.detect_arch("arm64") == "aarch64"
+
+
+def _retry_fixture(tmp_path: Path) -> tuple[dict, bytes]:
+    manifest_path, served = _fixture(tmp_path)
+    return installer.load_manifest(manifest_path), served["fb"]
+
+
+def test_a_truncated_download_is_retried_then_succeeds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest, good = _retry_fixture(tmp_path)
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fetch(url: str, dest: Path) -> None:
+        assert not dest.exists()  # the bad file was deleted before the re-download
+        calls.append(1)
+        dest.write_bytes(good[:3] if len(calls) < 3 else good)  # truncated twice, then whole
+
+    lines = installer.install(
+        manifest, ["fb"], "x86_64", tmp_path / "p", fetch, sleep=sleeps.append
+    )
+    assert lines == ["fb 2.0: fake 2.0"] and len(calls) == 3
+    assert sleeps == [2.0, 4.0]
+    err = capsys.readouterr().err
+    assert err.count("re-downloading") == 2 and "sha256 mismatch" in err
+
+
+def test_a_persistent_mismatch_fails_closed_after_the_bound(tmp_path: Path) -> None:
+    manifest, good = _retry_fixture(tmp_path)
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fetch(url: str, dest: Path) -> None:
+        calls.append(1)
+        dest.write_bytes(good[:3])
+
+    prefix = tmp_path / "p"
+    with pytest.raises(installer.DigestMismatch, match="sha256 mismatch"):
+        installer.install(manifest, ["fb"], "x86_64", prefix, fetch, sleep=sleeps.append)
+    assert len(calls) == installer.DOWNLOAD_ATTEMPTS
+    assert len(sleeps) == installer.DOWNLOAD_ATTEMPTS - 1
+    assert not (prefix / "fb").exists()
+
+
+def test_the_pinned_digest_is_verified_on_every_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, good = _retry_fixture(tmp_path)
+    verified: list[int] = []
+    real = installer.verify_digest
+
+    def spy(path: Path, entry: dict, what: str) -> None:
+        verified.append(1)
+        real(path, entry, what)
+
+    monkeypatch.setattr(installer, "verify_digest", spy)
+    seq = iter([b"bad", b"worse", good])
+    installer.install(
+        manifest,
+        ["fb"],
+        "x86_64",
+        tmp_path / "p",
+        lambda url, dest: dest.write_bytes(next(seq)),
+        sleep=lambda _s: None,
+    )
+    assert len(verified) == 3
+
+
+def test_a_failed_fetch_is_not_retried_as_a_mismatch(tmp_path: Path) -> None:
+    manifest, _ = _retry_fixture(tmp_path)
+
+    def fetch(url: str, dest: Path) -> None:
+        raise OSError("connection reset")
+
+    with pytest.raises(OSError, match="connection reset"):
+        installer.install(manifest, ["fb"], "x86_64", tmp_path / "p", fetch, sleep=lambda _s: None)
+
+
+def _apt_runner(failures: int, sleeps: list[float]):
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kw: object) -> None:
+        calls.append(cmd)
+        if len(calls) <= failures:
+            raise installer.subprocess.CalledProcessError(100, cmd)
+
+    return calls, run
+
+
+def test_apt_update_failure_is_retried_with_backoff_then_succeeds(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sleeps: list[float] = []
+    calls, run = _apt_runner(2, sleeps)
+    installer.apt_with_retry(["apt-get", "update"], sleep=sleeps.append, run=run)
+    assert len(calls) == 3 and sleeps == [2.0, 4.0]
+    assert capsys.readouterr().err.count("exit 100") == 2
+
+
+def test_apt_failure_is_bounded_then_a_clear_error() -> None:
+    sleeps: list[float] = []
+    calls, run = _apt_runner(99, sleeps)
+    with pytest.raises(installer.ToolchainError, match="failed after 4 attempts"):
+        installer.apt_with_retry(["apt-get", "update"], sleep=sleeps.append, run=run)
+    assert len(calls) == installer.APT_ATTEMPTS
+    assert sleeps == [2.0, 4.0, 8.0]
+
+
+#: The fence step's retry() function is read from the composite action itself.
+_READS_SETUP_ACTION = pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+
+
+def _setup_retry_function() -> str:
+    import yaml  # local: only this test needs it
+
+    action = yaml.safe_load(
+        (
+            Path(__file__).resolve().parent.parent / ".github/actions/validate-setup/action.yml"
+        ).read_text(encoding="utf-8")
+    )
+    run = next(s["run"] for s in action["runs"]["steps"] if "retry()" in s.get("run", ""))
+    match = re.search(r"^        ?retry\(\) \{.*?^\}$", run, re.S | re.M) or re.search(
+        r"^retry\(\) \{.*?^\}$", run, re.S | re.M
+    )
+    assert match, "retry() missing from the fence step"
+    assert "retry sudo apt-get update" in run and "retry sudo DEBIAN_FRONTEND" in run
+    return match.group(0)
+
+
+def _run_retry(tmp_path: Path, failures: int) -> tuple[int, str]:
+    import subprocess
+
+    script = (
+        f'sleep() {{ echo "sleep $1"; }}\nn=0\n'
+        f"flaky() {{ n=$((n+1)); [ $n -gt {failures} ]; }}\n"
+        f'{_setup_retry_function()}\nretry flaky; echo "rc=$? calls=$n"\n'
+    )
+    done = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+@_READS_SETUP_ACTION
+def test_the_setup_action_retries_apt_with_backoff_then_succeeds(tmp_path: Path) -> None:
+    _, out = _run_retry(tmp_path, 2)
+    assert "rc=0 calls=3" in out and "sleep 2" in out and "sleep 4" in out
+    assert out.count("retry ") == 2
+
+
+@_READS_SETUP_ACTION
+def test_the_setup_action_apt_retry_is_bounded_then_fails_loudly(tmp_path: Path) -> None:
+    _, out = _run_retry(tmp_path, 99)
+    assert "rc=1 calls=4" in out and "failed after 4 attempts" in out
 
 
 # ---------------------------------------------------------------- the bd test binary (bh-2jtgy2)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import select
 import shutil
 import signal
 import sys
@@ -429,6 +430,36 @@ def test_supervision_loop_retries_after_intent_directory_io_failure(tmp_path, mo
     assert "Cannot reconcile Beads supervision intents" in caplog.text
 
 
+def _wait_exited(pid: int, timeout: float) -> bool:
+    """Block on the pid's pidfd (readable at exit, so no polling sleep) for a non-child process."""
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    try:
+        return bool(select.select([fd], [], [], timeout)[0])
+    finally:
+        os.close(fd)
+
+
+def _reap_own_child(pid_file: Path) -> None:
+    """Kill, by pid, only the stand-in child this test spawned behind bwrap; assert it is gone.
+
+    The bwrap wrapper does not forward SIGTERM, so the supervisor stopping its own pid leaves
+    the real child serving as an orphan; the child records its pid for exactly this reaping.
+    """
+    if not pid_file.exists() or not pid_file.read_text().strip():
+        return
+    pid = int(pid_file.read_text())
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    if not _wait_exited(pid, 5):
+        os.kill(pid, signal.SIGKILL)
+    assert _wait_exited(pid, 5), f"stand-in child {pid} left running"
+
+
 def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
     tmp_path, stand_in_bd, monkeypatch
 ):
@@ -445,9 +476,11 @@ def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
     gate.parent.mkdir()
     gate.touch()
     child = tmp_path / "real-bd"
+    child_pid_file = runtime / "child.pid"
     child.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
+        f"open({str(child_pid_file)!r}, 'w').write(str(os.getpid()))\n"
         "assert os.getcwd() == sys.argv[sys.argv.index('-C') + 1]\n"
         "gate_path = os.path.join(os.environ['BEADS_SHARED_SERVER_DIR'], 'dolt.gate.lock')\n"
         "with open(gate_path, 'a') as gate: gate.write('acquired\\n')\n"
@@ -480,6 +513,7 @@ def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
         assert not (main / "forbidden-write").exists()
     finally:
         supervision.shutdown()
+        _reap_own_child(child_pid_file)
 
 
 def test_daemon_component_shuts_supervisors_down_on_drain(tmp_path, stand_in_bd):

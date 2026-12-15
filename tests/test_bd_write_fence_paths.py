@@ -390,7 +390,9 @@ def test_a_global_flag_value_cannot_hide_a_break_glass_form(args):
         (["dolt", "", "push"], True, True),
         (["", "dolt", "push"], True, True),
         (["dolt", "", "pull"], False, False),  # a store sync, as `dolt pull` is
-        (["dolt", " ", "push"], False, True),  # cobra does not skip whitespace: no `push` runs
+        # cobra does not skip whitespace, so no `push` runs, but the one publish matcher
+        # (shared with the passthrough's push lock, bh-s2vdum) fails closed on it
+        (["dolt", " ", "push"], True, True),
     ],
 )
 def test_an_empty_token_cannot_hide_a_store_publish(args, publish, write):

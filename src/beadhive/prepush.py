@@ -489,6 +489,9 @@ def run_missing_keys(rev: str, hive_id: str = "", gate_cmd: str = "") -> tuple[b
             phase=PUSH_MAIN_PHASE,
             legacy_cmd=gate_cmd,
             runner=key_runner,
+            # The tree is pushed onto the integration branch: the ``finish`` column (trust ADR
+            # section 6), passed explicitly rather than left to ``None``'s fallback.
+            target_ref=config.integration_branch(cfg, entry),
         )
         if rc != 0:
             return False, f"• missing keys did not all pass (exit {rc}) — the full gate runs"

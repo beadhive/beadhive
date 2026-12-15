@@ -255,6 +255,27 @@ def _warn_retired_orca_worktrees_best_effort(ctx: typer.Context) -> None:
         pass
 
 
+def _warn_unpublished_state_best_effort(ctx: typer.Context) -> None:
+    """One stderr line when bead state has stayed unpublished past ``hive.sync.unpublished_after``
+    (bh-aagebe). Reads only the tail of the push log: no dolt call, no store open. Silent for
+    `--help`/completion, for machine output (`--json`/`-j`, `--quiet`/`-q`), for the serving
+    verbs, and for the two verbs that already show the state."""
+    if _is_help_or_completion_invocation(ctx) or ctx.invoked_subcommand in _LONG_LIVED_VERBS:
+        return
+    if ctx.invoked_subcommand == "doctor" or any(
+        arg in ("--json", "-j", "--quiet", "-q") for arg in sys.argv[1:]
+    ):
+        return
+    try:
+        from . import state_unpublished
+
+        line = state_unpublished.banner(config.load())
+        if line:
+            typer.echo(line, err=True)
+    except Exception:
+        pass
+
+
 def _announce_authority_enforcement(ctx: typer.Context) -> None:
     """``BH_HQ_AUTHORITY_ENFORCE`` (UNSUPPORTED, dev-only, bh-6pqul): print the disabled banner
     once on stderr for every command while it is ``false``, and refuse an invalid value outright
@@ -392,6 +413,7 @@ def _root(
     _warn_missing_fleet_config_best_effort(ctx)
     _warn_literal_violations_best_effort(ctx)
     _warn_retired_orca_worktrees_best_effort(ctx)
+    _warn_unpublished_state_best_effort(ctx)
     # ``host daemon serve`` owns a daemon-scoped provider for its entire outer lifespan.  Defer
     # generic CLI telemetry through the nested host/daemon callbacks so that supported entrypoint
     # does not consume the process-global SDK first.  Every other command still initializes the

@@ -1036,7 +1036,7 @@ def migrate_legacy_active(hive: str | Path) -> int:
 #                                           measured: the candidate C's, never the wrapper W's)
 #     "key": "stateful",                    required, attest key name ([A-Za-z0-9][A-Za-z0-9._-]*)
 #     "shard": {"index": 1, "count": 4},    optional, 1-based, count <= 32; default 1 of 1
-#     "backend": "gh-actions",              required, the remote backend name
+#     "backend": "gh-actions",              required, the remote backend TYPE
 #     "run_url": "https://...",             required, the run's canonical URL (run_url():
 #                                           .../actions/runs/<id>, never attempt-qualified)
 #     "run_attempt": 1,                     optional, integer >= 1, the attempt that wrote it
@@ -1089,18 +1089,29 @@ def build_advisory_record(
     junit_paths: Iterable[str | Path],
     *,
     now: Callable[[], str] | None = None,
+    backend_name: str | None = None,
 ) -> dict:
-    """One advisory record from a verdict JSON object and that key/shard's JUnit report(s)."""
+    """One advisory record from a verdict JSON object and that key/shard's JUnit report(s).
+
+    ``backend_name`` (bh-fax3mh) is the NAME of the routing entry whose run produced the verdict
+    (routing ADR D1); the record's ``backend`` stays the verdict's, the backend TYPE.  It is
+    stored as ``backend_name`` only when given, so a record written without it (every record
+    before this field) reads exactly as before.
+    """
+    if backend_name is not None and not _advisory_name(backend_name):
+        raise AdvisoryInputError("advisory backend_name must be a non-empty name")
     parsed = parse_advisory_verdict(verdict)
     paths = [Path(path) for path in junit_paths]
     junit = summarize_junit(paths)
     cross_check_junit(parsed, paths, junit)
     # The runner's own tally is only a cross-check: the record keeps the JUnit summary.
     fields = {name: field for name, field in parsed.items() if name != "counts"}
+    named = {} if backend_name is None else {"backend_name": backend_name}
     return {
         "kind": ADVISORY_KIND,
         "schema": ADVISORY_SCHEMA_VERSION,
         **fields,
+        **named,
         "junit": junit,
         "outcome": advisory_outcome(parsed, junit),
         "recorded_at": (now or _now)(),
@@ -1135,6 +1146,7 @@ def ingest_advisory(
     junit_paths: Iterable[str | Path],
     *,
     now: Callable[[], str] | None = None,
+    backend_name: str | None = None,
 ) -> dict:
     """Validate, fold, and store one advisory record; return it.
 
@@ -1150,7 +1162,7 @@ def ingest_advisory(
             verdict = json.loads(Path(verdict).read_text())
         except (OSError, ValueError) as exc:
             raise AdvisoryInputError(f"cannot read advisory verdict JSON: {exc}") from None
-    record = build_advisory_record(verdict, junit_paths, now=now)
+    record = build_advisory_record(verdict, junit_paths, now=now, backend_name=backend_name)
     directory = _advisory_dir(hive, create=True)
     if directory is None:
         raise OSError(f"no git-private root for {hive}; advisory record not stored")
@@ -1199,6 +1211,7 @@ def is_advisory_record(value: object) -> bool:
         and isinstance(value.get("run_url"), str)
         and isinstance(value.get("junit"), dict)
         and value.get("outcome") in ADVISORY_OUTCOMES
+        and ("backend_name" not in value or _advisory_name(value["backend_name"]))
     )
 
 

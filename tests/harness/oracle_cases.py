@@ -295,12 +295,33 @@ def _require_passthrough_operation(op: Mapping[str, Any]) -> None:
         )
 
 
+#: The root callback's hive-routing options (``cli_root._root``): ``-a``/``--all`` and
+#: ``--hive <hive>``. They are the only tokens a case may put before the command path, so a
+#: routed passthrough (``bh --hive fx bd show ...``, bh-huzz9g) or the payload's refusal of
+#: routing on another verb is recordable under the operation it names.
+_ROOT_ROUTING_FLAGS = frozenset({"-a", "--all"})
+_ROOT_ROUTING_VALUED = "--hive"
+
+
+def _command_args(args: Sequence[str]) -> list[str]:
+    """``args`` without a leading run of root routing options."""
+    rest = list(args)
+    while rest:
+        if rest[0] in _ROOT_ROUTING_FLAGS or rest[0].startswith(f"{_ROOT_ROUTING_VALUED}="):
+            rest = rest[1:]
+        elif rest[0] == _ROOT_ROUTING_VALUED and len(rest) > 1:
+            rest = rest[2:]
+        else:
+            break
+    return rest
+
+
 def _check_args_match_operation(op: dict[str, Any], args: Sequence[str]) -> None:
     path = op["surfaces"].get("cli", {}).get("path")
     if path is None:
         raise UnknownOperation(f"{op['name']!r} has no CLI surface to record")
     tokens = path.split()
-    if list(args[: len(tokens)]) != tokens:
+    if _command_args(args)[: len(tokens)] != tokens:
         raise UnknownOperation(f"args {list(args)!r} do not invoke {op['name']!r} ({path!r})")
 
 

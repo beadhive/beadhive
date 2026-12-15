@@ -1695,6 +1695,29 @@ def test_submit_clean_local_gate_no_push(hive, fakebd):
     assert fakebd.did("dolt", "push")  # bh-dw3e.6: submit pushes bead STATE regardless of gate
 
 
+def test_submit_with_the_single_pusher_requests_a_flush_and_never_pushes(hive, fakebd):
+    """bh-kptl2v: with ``hive.sync.single_pusher`` on, submit commits the bead state locally,
+    marks the store unpushed and requests an IMMEDIATE flush from the host daemon's pusher; it
+    never runs ``bd dolt push`` itself."""
+    from beadhive import hive_sync_state, state_unpublished
+
+    text = hive.cfg_path.read_text().replace(
+        "prefix: mr, kind: personal}",
+        "prefix: mr, kind: personal, hive: {sync: {single_pusher: true}}}",
+    )
+    hive.cfg_path.write_text(text)
+    config_store.clear_load_cache()
+    fakebd.seed("mr-4", title="t")
+    work.claim(bead="mr-4", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-4"), "feat: the change")
+    work.submit(bead="mr-4", hive="myrepo")
+    assert fakebd.states["mr-4"]["review"] == "pending"
+    assert not fakebd.did("dolt", "push")
+    assert fakebd.did("dolt", "commit")
+    assert hive_sync_state.recorded("mr").flush_requested_at is not None
+    assert len(state_unpublished.read_pending()) == 1
+
+
 def test_submit_reaps_only_the_exact_branch_refine_backups(hive, fakebd):
     fakebd.seed("mr-safety", title="t")
     work.claim(bead="mr-safety", as_="", hive="myrepo")

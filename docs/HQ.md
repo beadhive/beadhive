@@ -1259,9 +1259,18 @@ With the defaults nothing changes: `auto_commit` is `on`, and `auto_push.enabled
   non-writer records a `skipped` outcome.
 - `auto_pull.enabled: true` (default `false`) pulls on `auto_pull.interval` (default `15m`);
   on the writer under `open` it runs the [frame-ref merge](#write-policies) instead.
-- `durable_verbs` (default `[submit, finish]`) push synchronously: `submit` and `finish` always
-  do (partitioning ADR condition 18), and `close` may be added. `bh work close --await-sync`
-  waits for the daemon's flush that publishes the close.
+- `durable_verbs` (default `[submit, finish]`; `submit` and `finish` are required, `close` may be
+  added). Under the durability contract amended 2026-12-14 (DECISION `bh-8v5mxc`), a durable verb
+  returns once its state is committed locally, its work backup is pushed (partitioning ADR
+  condition 18's ordering, unchanged) and a flush is requested; it is published when the pusher's
+  next push lands. `submit` and `finish` request an immediate flush. The single pusher is
+  `hive.sync.single_pusher` (`bh-kptl2v`), opt-in and off by default; while it is off they keep
+  today's best-effort push. With it on, the daemon pushes on `auto_push.interval` (`10m` when
+  unset), early after `max_pending` commits and at once for a flush; `bh hive flush --wait`,
+  `bh hive sync --push`, `just push` / `just release`, host retire and `bh host lease release`
+  wait for that push. See [BEADS-SYNC](BEADS-SYNC.md).
+  `bh work close --await-sync` waits for the daemon's flush that publishes the close.
+  Details: [CONFIGURATION](CONFIGURATION.md), `hive.sync.durable_verbs`.
 
 A failed background push never blocks a verb. Every outcome is typed and kept in
 `$BH_HOME/state/hive-sync.json`; `bh doctor` shows pending commits, the last push, the last error

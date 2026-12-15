@@ -86,7 +86,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bd-api-v0-client"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "jiff",
  "progenitor-client",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "bd-api-v0-client-gen"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "openapiv3",
  "prettyplease",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "beadhive"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "bd-api-v0-client",
  "dirs",

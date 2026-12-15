@@ -597,7 +597,7 @@ def test_the_aggregate_read_passes_the_store_and_verb_into_its_label(tmp_path, m
     class _Ok:
         returncode = 0
 
-    def spy(cmd, *, timeout, label):
+    def spy(cmd, *, timeout, label, **_kw):
         seen["timeout"], seen["label"] = timeout, label
         return _Ok()
 
@@ -606,6 +606,32 @@ def test_the_aggregate_read_passes_the_store_and_verb_into_its_label(tmp_path, m
     assert seen["timeout"] == hub.AGGREGATE_TIMEOUT
     assert "show bh-1" in seen["label"]
     assert str(tmp_path) in seen["label"]
+
+
+@pytest.mark.parametrize("host_value", [None, "true", "1"])
+def test_the_bounded_bd_forces_bd_auto_push_off(tmp_path, monkeypatch, host_value):
+    """bh-s2vdum: `bh hq bd` writes run through ``bounded_bd`` too, so bd's own auto-push (an
+    unfenced pusher) is forced off there as on every other bd process bh spawns, whatever the
+    host environment says."""
+    from beadhive import engine
+
+    (tmp_path / ".beads").mkdir()
+    if host_value is None:
+        monkeypatch.delenv(engine.BD_AUTO_PUSH_ENV, raising=False)
+    else:
+        monkeypatch.setenv(engine.BD_AUTO_PUSH_ENV, host_value)
+    seen = {}
+
+    class _Ok:
+        returncode = 0
+
+    def spy(cmd, **kw):
+        seen.update(kw)
+        return _Ok()
+
+    monkeypatch.setattr(hub, "run_bounded", spy)
+    hub.bounded_bd(tmp_path, ["create", "--title", "x"], label="hq", missing_hint="no store")
+    assert seen["env"][engine.BD_AUTO_PUSH_ENV] == "false"
 
 
 def test_the_concurrency_ceiling_refuses_rather_than_queueing(tmp_path):

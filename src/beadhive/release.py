@@ -742,6 +742,8 @@ def attest(
                 phase="release",
                 legacy_cmd=cmd,
                 runner=CheckoutKeyRunner(worktree, entry, sha, reuse=True),
+                # A release tree is on the integration branch: the ``finish`` column.
+                target_ref=config.integration_branch(cfg, entry),
                 receipt_override=release_receipt,
             )
             if (

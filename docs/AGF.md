@@ -231,6 +231,11 @@ Parallel devs, serial merge. This runs under either harness `bh` drives (`claude
 real fan-out; `opencode`'s collapsed mode works unchanged, real fan-out is interim-gated — see
 [Per-harness support matrix](#per-harness-support-matrix)).
 
+Every gate in the loop validates locally by default. A hive can opt in to placing gate keys on
+GitHub-hosted runners and, key by key, letting a verified signed verdict stand in for the local
+run: see [Validation routing](VALIDATION-ROUTING.md) and its runbooks (off by default; `shadow`
+before `accept`; `mode: off` rolls it back).
+
 ## Role modes — launching a seat as the main loop
 
 Any AGF seat can run as the **main** agent-harness loop instead of as a task-spawned

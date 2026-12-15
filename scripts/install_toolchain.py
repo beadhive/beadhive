@@ -24,6 +24,11 @@ Usage:
     --no-version-check  skip running each tool's `version_cmd` after installing it.
     --list              print the planned tools and versions, then exit without downloading.
 
+A downloaded artifact that fails its pinned digest (a truncated or corrupted transfer) is deleted
+and re-downloaded up to DOWNLOAD_ATTEMPTS times with backoff, the pinned digest verified on every
+attempt; a persistent mismatch still fails with the same error. `apt-get update`/`install` of the
+git build deps retry APT_ATTEMPTS times with backoff, then fail.
+
 Exit status: 0 = everything requested was installed and reported its pinned version; 1 = a digest
 mismatch, a download failure, or a version mismatch (the failing tool is named on stderr).
 
@@ -52,6 +57,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -63,6 +69,14 @@ ARCHES = ("x86_64", "aarch64")
 
 #: ``fetch(url, dest)`` downloads ``url`` to the file ``dest``; injectable so tests need no network.
 Fetcher = Callable[[str, Path], None]
+
+#: ``sleep(seconds)``; injectable so tests need no real waiting (bh-6l46wa.4).
+Sleeper = Callable[[float], None]
+
+#: Bounded network-level retries (a truncated download, a flaky apt mirror); never test retries.
+DOWNLOAD_ATTEMPTS = 3
+APT_ATTEMPTS = 4
+BACKOFF_BASE_SECONDS = 2.0
 
 
 class ToolchainError(Exception):
@@ -77,6 +91,38 @@ def http_fetch(url: str, dest: Path) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "beadhive-install-toolchain"})
     with urllib.request.urlopen(request, timeout=120) as response, dest.open("wb") as out:  # noqa: S310
         shutil.copyfileobj(response, out)
+
+
+def backoff_seconds(attempt: int) -> float:
+    """Delay after failed attempt number ``attempt`` (1-based): 2s, 4s, 8s, ..."""
+    return BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)
+
+
+def apt_with_retry(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    attempts: int = APT_ATTEMPTS,
+    sleep: Sleeper = time.sleep,
+    run: Callable[..., object] = subprocess.run,
+) -> None:
+    """Run an apt-get command, retrying a bounded number of times with backoff; then raise."""
+    for attempt in range(1, attempts + 1):
+        try:
+            run(cmd, check=True, env=env)
+            return
+        except subprocess.CalledProcessError as exc:
+            if attempt == attempts:
+                raise ToolchainError(
+                    f"`{' '.join(cmd)}` failed after {attempts} attempts (exit {exc.returncode})"
+                ) from exc
+            delay = backoff_seconds(attempt)
+            print(
+                f"install-toolchain: `{' '.join(cmd)}` failed (exit {exc.returncode}), "
+                f"retry {attempt}/{attempts - 1} in {delay:g}s",
+                file=sys.stderr,
+            )
+            sleep(delay)
 
 
 def load_manifest(path: Path) -> dict:
@@ -196,14 +242,16 @@ def _install_npm(tool_name: str, tarball: Path, prefix: Path, work: Path) -> Non
     )
 
 
-def _install_git(tool: dict, tarball: Path, prefix: Path, work: Path) -> None:
+def _install_git(
+    tool: dict, tarball: Path, prefix: Path, work: Path, sleep: Sleeper = time.sleep
+) -> None:
     root = install_root(prefix)
     deps = tool.get("apt_build_deps", [])
     if deps and shutil.which("apt-get"):
         env = {"DEBIAN_FRONTEND": "noninteractive", **os.environ}
         sudo = [] if os.geteuid() == 0 else ["sudo", "-E"]
-        subprocess.run([*sudo, "apt-get", "update", "-qq"], check=True, env=env)
-        subprocess.run([*sudo, "apt-get", "install", "-y", "-qq", *deps], check=True, env=env)
+        apt_with_retry([*sudo, "apt-get", "update", "-qq"], env=env, sleep=sleep)
+        apt_with_retry([*sudo, "apt-get", "install", "-y", "-qq", *deps], env=env, sleep=sleep)
     with tarfile.open(tarball) as tar:
         try:
             tar.extractall(work, filter="data")
@@ -253,12 +301,31 @@ def install_tool(
     fetch: Fetcher,
     *,
     version_check: bool = True,
+    sleep: Sleeper = time.sleep,
+    download_attempts: int = DOWNLOAD_ATTEMPTS,
 ) -> str:
     entry = platform_entry(name, tool, arch)
     prefix = tool_prefix(tool, prefix)
     artifact = work / f"{name}.download"
-    fetch(entry["url"], artifact)
-    verify_digest(artifact, entry, f"{name} {tool['version']}")  # BEFORE any extract or install
+    what = f"{name} {tool['version']}"
+    for attempt in range(1, download_attempts + 1):
+        artifact.unlink(missing_ok=True)  # never reuse a bad or partial file
+        try:
+            fetch(entry["url"], artifact)
+            # The pinned digest is checked on EVERY attempt, BEFORE any extract or install.
+            verify_digest(artifact, entry, what)
+            break
+        except DigestMismatch as exc:
+            artifact.unlink(missing_ok=True)
+            if attempt == download_attempts:
+                raise
+            delay = backoff_seconds(attempt)
+            print(
+                f"install-toolchain: {exc}; re-downloading, retry {attempt}/"
+                f"{download_attempts - 1} in {delay:g}s",
+                file=sys.stderr,
+            )
+            sleep(delay)
     kind = tool["kind"]
     if kind == "archive":
         for member in entry["extract"]:
@@ -268,7 +335,7 @@ def install_tool(
     elif kind == "npm":
         _install_npm(name, artifact, prefix, work)
     elif kind == "git-source":
-        _install_git(tool, artifact, prefix, work)
+        _install_git(tool, artifact, prefix, work, sleep)
     else:
         raise ToolchainError(f"{name}: unknown kind {kind!r}")
     return check_version(name, tool, prefix) if version_check else tool["version"]
@@ -282,6 +349,7 @@ def install(
     fetch: Fetcher = http_fetch,
     *,
     version_check: bool = True,
+    sleep: Sleeper = time.sleep,
 ) -> list[str]:
     """Install each tool; returns one report line per tool. Raises on the first failure."""
     report: list[str] = []
@@ -289,13 +357,13 @@ def install(
         tool = manifest["tools"][name]
         with tempfile.TemporaryDirectory(prefix="install-toolchain-") as tmp:
             reported = install_tool(
-                name, tool, arch, prefix, Path(tmp), fetch, version_check=version_check
+                name, tool, arch, prefix, Path(tmp), fetch, version_check=version_check, sleep=sleep
             )
         report.append(f"{name} {tool['version']}: {reported}")
     return report
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, sleep: Sleeper = time.sleep) -> int:
     parser = argparse.ArgumentParser(
         description="Install the pinned toolchain.", prog="install_toolchain"
     )
@@ -322,6 +390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.prefix.resolve(),
             http_fetch,
             version_check=not args.no_version_check,
+            sleep=sleep,
         ):
             print(line)
     except (ToolchainError, subprocess.CalledProcessError, OSError) as exc:
