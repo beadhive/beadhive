@@ -666,49 +666,120 @@ SHARED_EFFECTIVE_SELECTING_ENV = (
 )
 
 
-def _deprecated_env_aliases() -> tuple[str, ...]:
-    """Every deprecated (non-first) alias of :class:`config_paths.Env`, in field order. Any of
-    them set to a non-empty value can draw a deprecation diagnostic from whichever read resolves
-    its field, at a point in the run no entry records, so a native reader refuses under each
-    (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`)."""
+def _env_aliases(*, deprecated_only: bool) -> tuple[str, ...]:
+    """The aliases of :class:`config_paths.Env`, in field order: every one, or only the
+    deprecated (non-first) ones. A deprecated alias set to a non-empty value can draw a
+    deprecation diagnostic from whichever read resolves its field, at a point in the run no entry
+    records, so a native reader refuses under each (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`)."""
     names: list[str] = []
     for field in config_paths.Env.model_fields.values():
         choices = getattr(field.validation_alias, "choices", ())
-        names.extend(str(name) for name in choices[1:])
+        names.extend(str(name) for name in choices[1 if deprecated_only else 0 :])
     return tuple(names)
 
 
 #: The legacy ``WS_*`` aliases under which a native reader refuses outright, derived from
 #: :class:`config_paths.Env` so an alias is covered the moment it is declared there.
-SHARED_EFFECTIVE_REFUSING_ENV = _deprecated_env_aliases()
+SHARED_EFFECTIVE_REFUSING_ENV = _env_aliases(deprecated_only=True)
+#: The names a native reader accepts in their exact upper-case spelling only: every alias of
+#: :class:`config_paths.Env` (pydantic-settings matches them case-insensitively, so ``bh_home``
+#: or ``Bh_Config`` moves Python's home or HOST file while ``env_sha256``, which hashes the exact
+#: names, does not move) and every digested ``BH_*`` name. ``HOME`` is not one: Python reads it
+#: through ``os.path.expanduser``, exact-case. A variable whose name lower-cases (``str.lower``,
+#: as pydantic-settings compares) to one of these, under any other spelling, is a refusal; an
+#: entry written under one is ``stale`` (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`).
+SHARED_EFFECTIVE_EXACT_CASE_ENV = tuple(
+    dict.fromkeys(
+        (
+            *_env_aliases(deprecated_only=False),
+            *(name for name in SHARED_EFFECTIVE_SELECTING_ENV if name.startswith("BH_")),
+        )
+    )
+)
+
+
+def off_spelling_env(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The variables of `environ` (default ``os.environ``) set under a spelling of a
+    :data:`SHARED_EFFECTIVE_EXACT_CASE_ENV` name other than its exact one, sorted."""
+    exact = {name.lower(): name for name in SHARED_EFFECTIVE_EXACT_CASE_ENV}
+    names = os.environ if environ is None else environ
+    return sorted(name for name in names if name.lower() in exact and name != exact[name.lower()])
+
+
 SHARED_EFFECTIVE_SCHEMA_DOC = r"""The schema 2 cross-process effective-config entry.
 
 Path: ``<home>/state/hq-effective-config/<name>.json`` (see also
-``docs/HQ.md#config-cache-schema-2``). ``<home>`` resolves as Python's ``config.home()`` does
-(``config_paths.Env``, which ignores EMPTY values): the first of ``BH_HOME``, ``WS_HOME`` that is
-set to a non-empty value, else ``~/.beadhive``. Set-but-empty is unset there and in every other
-rule below that reads a variable's value. ``~`` expands as Python's ``os.path.expanduser``
-does: to ``$HOME`` whenever ``HOME`` is set, EVEN TO THE EMPTY STRING (``~/.ws`` is then
-``/.ws``), and to the passwd entry's home directory only when ``HOME`` is unset (unlike a
-reader that treats an empty ``HOME`` as unset). That directory
-location, the two outright refusals below and the ``~/.ws`` refusal (under ``stderr``) are
-the only places a native reader interprets a variable itself: it never re-derives a file path
-from the environment, it digests the paths the entry names, and only once ``env_sha256`` (which
-hashes the raw values, empty or not) matched.
+``docs/HQ.md#config-cache-schema-2``).
 
-A native reader first refuses outright (reads no entry) when ``BH_HQ_CONFIG_CACHE`` is off:
-its value, stripped and lower-cased, is one of ``0``, ``off``, ``false``, ``no`` (unset or
-empty is on). Python then reuses nothing and reads live. (No entry is written under one, and
-``env_sha256`` carries the variable, so such a reader never matches an entry anyway.)
+Precondition: a native reader runs only behind the native startup environment gate
+(``crates/beadhive/src/native/env.rs``, ``Env::startup_doubt``), which hands the invocation to
+Python on a variable set twice, shell completion, any ``PYTHON*`` variable, any ``WS_*`` variable
+(compared ASCII upper-cased) and any ``BH_*`` name (compared ASCII upper-cased) other than the
+exact spellings it allows. That gate owns the settings Python reads that no entry digests: it
+passes through only the ones the native ports implement (``BH_DEBUG``, ``BH_DEV`` ...) and
+delegates on the rest (``BH_WORK__*``, ``BH_HQ_TENURE_CACHE`` ...). The rules below are in
+addition to it, never a replacement for it, and a reader without it may not answer from an
+entry at all.
 
-It also refuses outright when any legacy ``WS_*`` alias of ``config_paths.Env``
-(:data:`SHARED_EFFECTIVE_REFUSING_ENV`) is set to a non-empty value, whatever its ``BH_*``
-name holds: ``WS_HOME``, ``WS_CONFIG``, ``WS_HUB``, ``WS_HQ``, ``WS_CACHE``, ``WS_WORKTREES``,
-``WS_DEBUG``, ``WS_BD_PASS_ENABLED``, ``WS_GIT_PASS_ENABLED``, ``WS_SKIP_SETUP_CHECK``,
-``WS_ROLE``, ``WS_DEV``, ``WS_CREW``, ``WS_GENAI_MODEL``, ``WS_GENAI_SYSTEM``,
-``WS_OBSERVALOOP_PROFILE``. Python prints a deprecation warning for each wherever its field is
-first read (the setup gate, telemetry start-up, the seat identity, ...), and most of them are in
-no digest, so no entry can say whether a reader's run would print one.
+``<home>`` resolves as Python's ``config.home()`` does (``config_paths.Env``, a
+pydantic-settings model that ignores EMPTY values and matches names CASE-INSENSITIVELY): the
+first of ``BH_HOME``, ``WS_HOME`` that is set to a non-empty value, else ``~/.beadhive``. Only
+the exact upper-case spellings count here, because the off-spelling refusal below has already
+refused any other. Set-but-empty is unset there and in every other rule below that reads a
+variable's value. ``~`` expands as Python's ``os.path.expanduser`` does: to ``$HOME`` whenever
+``HOME`` is set, EVEN TO THE EMPTY STRING (``~/.ws`` is then ``/.ws``), and to the passwd
+entry's home directory only when ``HOME`` is unset (unlike a reader that treats an empty
+``HOME`` as unset); ``HOME`` itself is read exact-case. That directory location, the first
+three outright refusals below and the ``~/.ws`` refusal (under ``stderr``) are the only places a
+native reader interprets a variable itself: it never re-derives a file path from the
+environment, it digests the paths the entry names, and only once ``env_sha256`` (which hashes
+the raw values, empty or not) matched.
+
+A native reader first refuses outright (reads no entry) when any variable is set, to any value
+(empty included), under a spelling of one of the names below other than its exact upper-case
+one: when the variable's name, lower-cased with Python's ``str.lower`` (as pydantic-settings
+compares: U+212A KELVIN SIGN lower-cases to ``k``), equals one of these names lower-cased
+and is not that name (:data:`SHARED_EFFECTIVE_EXACT_CASE_ENV`). The names are every alias of
+``config_paths.Env`` and every ``BH_*`` name ``env_sha256`` digests: ``BH_HOME``, ``WS_HOME``,
+``BH_CONFIG``, ``WS_CONFIG``, ``BH_HUB``, ``WS_HUB``, ``BH_HQ``, ``WS_HQ``, ``BH_CACHE``,
+``WS_CACHE``, ``BH_WORKTREES``, ``WS_WORKTREES``, ``BH_DEBUG``, ``WS_DEBUG``,
+``BH_BD_PASS_ENABLED``, ``WS_BD_PASS_ENABLED``, ``BH_GIT_PASS_ENABLED``,
+``WS_GIT_PASS_ENABLED``, ``BH_SKIP_SETUP_CHECK``, ``WS_SKIP_SETUP_CHECK``,
+``BH_IMAGE_MANIFEST``, ``BH_PLUGIN_DIR``, ``BH_OPENCODE_SKILLS_HOME``, ``BH_CLAUDE_HOME``,
+``BH_CODEX_HOME``, ``BH_HARNESS``, ``BH_ROLE``, ``WS_ROLE``, ``BH_DEV``, ``WS_DEV``,
+``BH_CREW``, ``WS_CREW``, ``BH_GENAI_MODEL``, ``WS_GENAI_MODEL``, ``BH_GENAI_SYSTEM``,
+``WS_GENAI_SYSTEM``, ``BH_OBSERVALOOP_PROFILE``, ``WS_OBSERVALOOP_PROFILE``, ``BH_HQ_ROUTE``,
+``BH_HQ_AUTHORITY_MODE``, ``BH_HQ_AUTHORITY_ENFORCE``, ``BH_HQ_OPERATOR_SETTINGS``,
+``BH_HQ_CONFIG_CACHE``. Python honours ``bh_home``, ``Bh_Config`` or ``ws_config`` as the
+home or the HOST file (and, with both ``BH_HOME`` and ``bh_home`` set, whichever the process
+environment lists last), with no deprecation warning for a lower-case ``ws_*``, while
+``env_sha256`` hashes the exact names only, so a reader under one would match an entry whose
+files Python does not read. (Python reads the ``BH_HQ_*`` names exact-case, through
+``os.environ``; a reader refuses under their other spellings anyway.) An entry written under
+one is ``stale``.
+
+It also refuses outright when ``BH_HQ_CONFIG_CACHE`` is off: its value, stripped and
+lower-cased, is one of ``0``, ``off``, ``false``, ``no`` (unset or empty is on). Python then
+reuses nothing and reads live. (No entry is written under one, and ``env_sha256`` carries the
+variable, so such a reader never matches an entry anyway.)
+
+And it refuses outright when any legacy ``WS_*`` alias of ``config_paths.Env``
+(:data:`SHARED_EFFECTIVE_REFUSING_ENV`), compared case-insensitively (``str.lower``, as above),
+is set to a non-empty value, whatever its ``BH_*`` name holds: ``WS_HOME``, ``WS_CONFIG``,
+``WS_HUB``, ``WS_HQ``, ``WS_CACHE``, ``WS_WORKTREES``, ``WS_DEBUG``, ``WS_BD_PASS_ENABLED``,
+``WS_GIT_PASS_ENABLED``, ``WS_SKIP_SETUP_CHECK``, ``WS_ROLE``, ``WS_DEV``, ``WS_CREW``,
+``WS_GENAI_MODEL``, ``WS_GENAI_SYSTEM``, ``WS_OBSERVALOOP_PROFILE``. Python prints a deprecation
+warning for each wherever its field is first read (the setup gate, telemetry start-up, the seat
+identity, ...), and most of them are in no digest, so no entry can say whether a reader's run
+would print one.
+
+Finally it refuses outright when a per-worktree telemetry overlay, ``.bh/observability/otel.env``
+or the legacy ``.bh/otel.env`` (``observaloop_env._ENV_REL``, ``_LEGACY_ENV_REL``), exists in
+the working directory or any directory above it. Inside a managed worktree Python's startup
+loads that file's ``KEY=VALUE`` lines into its own environment (a variable already set wins)
+before the setup gate and every later read, so it can set any name these rules read, a legacy
+alias or a ``BH_*`` setting, and its content is in no digest. (The ``bh bd`` port refuses on the
+same files.)
 
 ``<name>`` is ``sha256(code + "|" + host)[:32]`` (hex): a native reader cannot compute it (it
 digests the PARSED HOST mapping), so it scans the directory, which holds at most
@@ -763,6 +834,9 @@ The native fields (schema 2; in a ``stale`` entry a digest or path may be ``null
   that file's content (``hq.authority_mode``) sets the mode: an entry written while an operator
   settings file was in force (a non-empty ``BH_HQ_OPERATOR_SETTINGS``, or an operator verb's
   in-process ``--operator-settings``, which is not in the environment at all) is ``stale``.
+  The digest reads each name in its exact upper-case spelling only; another spelling of a
+  selecting name (``bh_config``) is the off-spelling refusal above, and an entry written under
+  one is ``stale``.
 * ``inputs`` (list): the other files the answer depends on, each
   ``{"name": str, "path": str, "sha256": str | null}`` (``null``: the file is absent). The
   names: ``fleet_authority_mode`` (``<hq_home>/state/hq-fleet-authority-mode.json``),
@@ -804,10 +878,12 @@ The native fields (schema 2; in a ``stale`` entry a digest or path may be ``null
   answers only at ``0``.
 * ``stale`` (bool): ``true`` when a native input moved between the digests taken BEFORE the live
   read and the ones taken after it, the HOST bytes no longer parse to the mapping the payload
-  was derived from, the HOST path is relative, or an operator settings file resolved the
-  authority mode. A native reader treats a stale entry as a miss; Python's reader ignores the
-  native fields (its own key re-checks what it relies on). An input of Python's own key (the
-  key fields or the floor) moving under the read writes no entry at all, as in schema 1.
+  was derived from, the HOST path is relative, an operator settings file resolved the
+  authority mode, or the writer's environment held another spelling of a
+  :data:`SHARED_EFFECTIVE_EXACT_CASE_ENV` name. A native reader treats a stale entry as a
+  miss; Python's reader ignores the native fields (its own key re-checks what it relies on). An
+  input of Python's own key (the key fields or the floor) moving under the read writes no entry
+  at all, as in schema 1.
 
 Every entry is one file, so a prune (:func:`_prune_shared`) or a same-host drop
 (:func:`_drop_shared_effective`) removes its native fields with it.
@@ -1100,15 +1176,17 @@ def _native_input_paths() -> list[tuple[str, str]]:
 
 
 def _native_inputs() -> dict | None:
-    """The digests a native reader re-checks, taken now; ``None`` when any cannot be taken, or
-    when an operator settings file (``--operator-settings`` or a non-empty
-    ``$BH_HQ_OPERATOR_SETTINGS``) resolves the mode: its content sets the mode, and no digest a
-    reader re-checks carries it."""
+    """The digests a native reader re-checks, taken now; ``None`` when any cannot be taken, when
+    an operator settings file (``--operator-settings`` or a non-empty
+    ``$BH_HQ_OPERATOR_SETTINGS``) resolves the mode (its content sets the mode, and no digest a
+    reader re-checks carries it), or when a selecting name is set under another spelling
+    (:func:`off_spelling_env`: ``config_paths.Env`` honours ``bh_config``, ``env_sha256`` hashes
+    only ``BH_CONFIG``)."""
     from importlib import import_module
 
     from . import hq_authority_enforce
 
-    if hq_authority_enforce.settings_file():
+    if hq_authority_enforce.settings_file() or off_spelling_env():
         return None
     try:
         host_path = Path(import_module("beadhive.config").config_path())

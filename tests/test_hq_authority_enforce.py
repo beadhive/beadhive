@@ -354,3 +354,23 @@ def test_trusted_banner_precedes_command_output_in_mixed_streams(monkeypatch):
     lines = CliRunner().invoke(tiny, []).output.strip().splitlines()
     assert lines[0] == hq_authority_enforce.TRUSTED_BANNER
     assert json.loads(lines[-1]) == {"mode": "trusted"}
+
+
+def test_the_learned_mode_path_memo_follows_a_case_variant_home_variable(monkeypatch, tmp_path):
+    """``config_paths.Env`` honours ``bh_home`` too, so the learned-mode path memo keys on every
+    spelling of the home variables, not only the upper-case ones (bh-dxg2hd). Planted homes in
+    this test's directory only."""
+    for name in ("BH_HOME", "WS_HOME", "BH_HQ", "WS_HQ", "bh_home", "ws_home", "bh_hq", "ws_hq"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BH_CONFIG", str(tmp_path / "absent.yaml"))
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "a"))
+    hq_authority_enforce.reset_cache()
+    first = hq_authority_enforce._fleet_state_path()
+    assert first == str(tmp_path / "a" / "state" / hq_authority_enforce.FLEET_STATE)
+    # ``BH_HOME`` unchanged: Python takes the later-listed ``bh_home``.
+    monkeypatch.setenv("bh_home", str(tmp_path / "b"))
+    assert config.home() == tmp_path / "b"
+    assert hq_authority_enforce._fleet_state_path() == str(
+        tmp_path / "b" / "state" / hq_authority_enforce.FLEET_STATE
+    )

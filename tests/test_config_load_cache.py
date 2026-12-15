@@ -748,6 +748,7 @@ def api_host(tmp_path, monkeypatch, now):
         "BH_HQ_OPERATOR_SETTINGS",
         "BH_HQ_AUTHORITY_ENFORCE",
         *config_store.SHARED_EFFECTIVE_REFUSING_ENV,
+        *config_store.off_spelling_env(),
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")
@@ -1206,11 +1207,16 @@ def test_a_drop_removes_the_whole_entry(api_host):
 
 
 def _native_refuses() -> bool:
-    """``SHARED_EFFECTIVE_SCHEMA_DOC``'s outright refusals, read from this environment only: the
-    cache turned off, or any legacy ``WS_*`` alias set to a non-empty value."""
+    """``SHARED_EFFECTIVE_SCHEMA_DOC``'s outright refusals, read from this environment only:
+    another spelling of an exact-case name (any value), the cache turned off, or any legacy
+    ``WS_*`` alias, compared case-insensitively, set to a non-empty value."""
+    exact = {name.lower(): name for name in config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV}
+    legacy = {name.lower() for name in config_store.SHARED_EFFECTIVE_REFUSING_ENV}
     cache = os.environ.get(config_store.SHARED_EFFECTIVE_ENV)
-    return (cache is not None and cache.strip().lower() in ("0", "off", "false", "no")) or any(
-        os.environ.get(name) for name in config_store.SHARED_EFFECTIVE_REFUSING_ENV
+    return (
+        any(name.lower() in exact and name != exact[name.lower()] for name in os.environ)
+        or (cache is not None and cache.strip().lower() in ("0", "off", "false", "no"))
+        or any(value and name.lower() in legacy for name, value in os.environ.items())
     )
 
 
@@ -1512,3 +1518,153 @@ def test_the_telemetry_rule_refuses_wherever_python_would_start_telemetry(otel):
     payload = {} if otel is None else {"otel": otel}
     answers = (payload.get("otel") or {}).get("enabled") in (None, False)
     assert not (answers and config.otel_enabled(payload))
+
+
+# ---- names ``config_paths.Env`` matches case-insensitively (bh-dxg2hd) ----------------------
+
+
+def test_env_matches_names_case_insensitively_and_every_alias_is_exact_case_only(
+    monkeypatch, tmp_path
+):
+    """Drift guard: ``config_paths.Env`` is a pydantic-settings model that matches its names
+    case-insensitively (``bh_config`` is the HOST file to Python), so the exact-case list holds
+    every one of its aliases and every digested ``BH_*`` name, and not ``HOME`` (read exact-case
+    by ``os.path.expanduser``). A path in this test's directory only; no cache fixture runs."""
+    from beadhive import config_paths
+
+    assert config_paths.Env.model_config.get("case_sensitive", False) is False
+    monkeypatch.delenv("BH_CONFIG", raising=False)
+    monkeypatch.delenv("WS_CONFIG", raising=False)
+    monkeypatch.setenv("bh_config", str(tmp_path / "planted.yaml"))
+    assert config._env("config") == str(tmp_path / "planted.yaml")
+    every_alias = {
+        str(name)
+        for info in config_paths.Env.model_fields.values()
+        for name in info.validation_alias.choices
+    }
+    exact = config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV
+    assert len(set(exact)) == len(exact)
+    assert set(exact) == every_alias | {
+        name for name in config_store.SHARED_EFFECTIVE_SELECTING_ENV if name.startswith("BH_")
+    }
+    assert "HOME" not in exact
+    assert all(name == name.upper() for name in exact)
+
+
+def test_off_spellings_are_found_by_python_lower_casing_whatever_their_value():
+    environ = {
+        "BH_HOME": "/a",
+        "bh_home": "",
+        "Bh_Config": "/b",
+        "ws_config": "/c",
+        "BH_WORKTREES": "/d",  # KELVIN SIGN: ``str.lower`` makes it ``bh_worktrees``
+        "bh_hq_authority_mode": "trusted",
+        "home": "/e",
+        "BH_WORK__MAX_COMMITS": "7",
+    }
+    assert config_store.off_spelling_env(environ) == sorted(
+        ["bh_home", "Bh_Config", "ws_config", "BH_WORKTREES", "bh_hq_authority_mode"]
+    )
+    assert config_store.off_spelling_env({"BH_HOME": "/a", "WS_DEV": "x", "HOME": "/h"}) == []
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**", "docs/HQ.md"])
+def test_both_contracts_name_every_exact_case_name_and_the_native_gate():
+    import beadhive
+
+    hq_doc = (Path(beadhive.__file__).parents[2] / "docs" / "HQ.md").read_text()
+    doc = config_store.SHARED_EFFECTIVE_SCHEMA_DOC
+    for name in config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV:
+        assert f"``{name}``" in doc, name
+        assert f"`{name}`" in hq_doc, name
+    flat_doc, flat_hq = " ".join(doc.split()), " ".join(hq_doc.split())
+    assert "CASE-INSENSITIVELY" in flat_doc and "case-insensitively" in flat_hq
+    for text, tick in ((flat_doc, "``"), (flat_hq, "`")):
+        assert f"{tick}crates/beadhive/src/native/env.rs{tick}" in text
+        assert "startup_doubt" in text
+
+
+def _write_answerable_entry(api_host, monkeypatch) -> dict:
+    from beadhive.modules.config.contracts import SCHEMA_VERSION
+
+    store, _ = api_host
+    store.documents = (
+        FleetConfigDocument("fleet.yaml", f"schema_version: {SCHEMA_VERSION}\n{SHARED_FLEET}"),
+    )
+    result = _run_cli(monkeypatch, ["config", "get", "hq.mode"])
+    assert result.exit_code == 0, result.output
+    entry = _entry_json()
+    assert _native_answerable(entry)
+    return entry
+
+
+@pytest.mark.parametrize("name", ["bh_config", "Bh_Config", "ws_config"])
+def test_another_spelling_of_the_host_file_variable_is_refused_and_marks_a_writer_stale(
+    api_host, monkeypatch, tmp_path, name
+):
+    """Python honours ``bh_config``/``Bh_Config``/``ws_config`` (no deprecation warning for the
+    lower-case alias) as the HOST file; ``env_sha256`` does not move, so the entry still matches
+    every digest and only the off-spelling refusal stops a reader. A writer under one marks its
+    entry stale."""
+    _, path = api_host
+    entry = _write_answerable_entry(api_host, monkeypatch)
+    other = tmp_path / "other.yaml"
+    document = json.loads(path.read_text())
+    document["log"] = {"level": "error"}
+    other.write_text(json.dumps(document))
+    monkeypatch.setenv(name, str(other))
+    assert config.config_path() == other != Path(entry["host_path"])
+    assert _native_entry_matches(entry)
+    assert not _native_answerable(entry)
+
+    for stale in _entries():
+        stale.unlink()
+    _fresh_cli_process()
+    _load()
+    (written,) = [json.loads(item.read_text()) for item in _entries()]
+    assert written["stale"] is True
+
+
+def test_a_lower_case_home_variable_beside_the_upper_case_one_is_refused(
+    api_host, monkeypatch, tmp_path
+):
+    """With both ``BH_HOME`` and ``bh_home`` set Python takes whichever the environment lists
+    last (here ``bh_home``): another home. The reader looks under ``BH_HOME``, where the entry
+    still matches every digest, so the off-spelling refusal is what stops it. Both homes are in
+    this test's directory."""
+    _, path = api_host
+    entry = _write_answerable_entry(api_host, monkeypatch)
+    other = tmp_path / "other-home"
+    other.mkdir()
+    (other / "config.yaml").write_text(path.read_text().replace("hq.test", "hq-other.test"))
+    monkeypatch.setenv("bh_home", str(other))
+    assert os.environ["BH_HOME"] == str(tmp_path)
+    assert config.home() == other
+    assert _native_entry_matches(entry)
+    assert not _native_answerable(entry)
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**", "docs/HQ.md"])
+def test_both_contracts_name_the_telemetry_overlays_startup_loads_into_the_environment(
+    monkeypatch, tmp_path
+):
+    """Startup's per-worktree telemetry overlay sets any ``KEY=VALUE`` it holds (a legacy alias, a
+    ``BH_*`` setting) in Python's own environment, so both contracts make a reader refuse on the
+    exact overlay files. A planted file and planted names only."""
+    import beadhive
+    from beadhive import observaloop_env
+
+    for name in ("WS_DEV", "BH_HQ_ROUTE"):
+        monkeypatch.delenv(name, raising=False)
+    overlay = tmp_path / "otel.env"
+    overlay.write_text("WS_DEV=dev/planted\nBH_HQ_ROUTE=sql\n")
+    try:
+        observaloop_env._apply_env(overlay)
+        assert os.environ["WS_DEV"] == "dev/planted" and os.environ["BH_HQ_ROUTE"] == "sql"
+    finally:  # set behind monkeypatch's back: drop them here, it restores any original
+        os.environ.pop("WS_DEV", None)
+        os.environ.pop("BH_HQ_ROUTE", None)
+    hq_doc = (Path(beadhive.__file__).parents[2] / "docs" / "HQ.md").read_text()
+    for rel in (observaloop_env._ENV_REL, observaloop_env._LEGACY_ENV_REL):
+        assert f"``{rel.as_posix()}``" in config_store.SHARED_EFFECTIVE_SCHEMA_DOC, rel
+        assert f"`{rel.as_posix()}`" in hq_doc, rel

@@ -440,14 +440,14 @@
       {
         "facade_target": "beadhive.config._DEFAULT_HOME_NEW",
         "kind": "direct-facade",
-        "line": 1377,
+        "line": 1383,
         "path": "tests/test_config_load_cache.py",
         "target": "beadhive.config._DEFAULT_HOME_NEW"
       },
       {
         "facade_target": "beadhive.config._DEFAULT_HOME_OLD",
         "kind": "direct-facade",
-        "line": 1378,
+        "line": 1384,
         "path": "tests/test_config_load_cache.py",
         "target": "beadhive.config._DEFAULT_HOME_OLD"
       },

@@ -300,6 +300,9 @@ class AuthorityModeConflict(ValueError):
     """This frame pins ``signed`` but its fleet runs ``trusted``: it refuses to work."""
 
 
+_FLEET_PATH_ENV = frozenset({"bh_home", "ws_home", "bh_hq", "ws_hq"})
+
+
 def _fleet_state_path() -> str | None:
     """``<hq_home>/state/hq-fleet-authority-mode.json`` (``$BH_HOME`` unless HQ is relocated by
     ``hq.path`` with ``$BH_HQ`` unset), memoized on the home variables and the host config file."""
@@ -313,7 +316,9 @@ def _fleet_state_path() -> str | None:
     except Exception:  # noqa: BLE001 - no host file: the default location
         host_sig = None
     key = (
-        tuple(os.environ.get(name) for name in ("BH_HOME", "WS_HOME", "HOME", "BH_HQ", "WS_HQ")),
+        os.environ.get("HOME"),
+        # ``config_paths.Env`` matches these case-insensitively (``bh_home`` moves the home too).
+        tuple(sorted((k, v) for k, v in os.environ.items() if k.lower() in _FLEET_PATH_ENV)),
         config.home,
         host_sig,
     )
