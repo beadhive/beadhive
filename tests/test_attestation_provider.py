@@ -30,7 +30,7 @@ from beadhive import (
     host,
     test_report,
     triage_store,
-    validation_admission,
+    validation_launcher,
     validation_ledger,
     worktree,
 )
@@ -259,12 +259,12 @@ def test_bh_never_invokes_a_test_runner(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"nice", "ionice"} else None,
     )
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
-    monkeypatch.setattr(validation_admission, "_priority_prefix_available", lambda _prefix: True)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_priority_prefix_available", lambda _prefix: True)
     spawns = []
 
     def _fake_run(cmd, **kw):

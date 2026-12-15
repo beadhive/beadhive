@@ -1,11 +1,13 @@
 """The slots engine: today's host admission behind the validation broker port.
 
-:class:`SlotsEngine` implements :class:`beadhive_validation_broker.BrokerPort` over
-:func:`beadhive.validation_admission.host_slot`, so a broker client can be written once against
-the port and still get exactly the admission it gets today: the file-lock counting semaphore
-under ``validation_slots`` / ``BH_VALIDATION_SLOTS``, the ``MemAvailable`` floor, the telemetry
-and the user-facing messages. It lives root-side, not in the stdlib-only library package,
-because that behaviour is root code (``typer``, ``platformdirs``, ``otel``).
+:class:`SlotsEngine` implements :class:`beadhive_validation_broker.BrokerPort` over the
+validation-admission port's ``host_slot``
+(:func:`beadhive.validation_admission_port.admission`, today's flock host slots), so a
+broker client can be written once against the port and still get exactly the admission it gets
+today: the file-lock counting semaphore under ``validation_slots`` / ``BH_VALIDATION_SLOTS``,
+the ``MemAvailable`` floor, the telemetry and the user-facing messages. It lives root-side, not
+in the stdlib-only library package, because that behaviour is root code (``typer``,
+``platformdirs``, ``otel``).
 
 Mapping, deliberately thin:
 
@@ -53,7 +55,8 @@ from beadhive_validation_broker import (
     Usage,
 )
 
-from . import validation_admission
+from .modules.work.contracts.validation_admission import ValidationAdmission
+from .validation_admission_port import admission, host_slots_at
 
 __all__ = ["SlotsEngine"]
 
@@ -92,6 +95,7 @@ class SlotsEngine:
         self._entry = entry
         self._phase = phase
         self._root = root
+        self._admission = None if root is None else host_slots_at(root)
         self._lock = threading.RLock()
         self._jobs: dict[str, _Held] = {}
         self._events: list[BrokerEvent] = []
@@ -148,7 +152,7 @@ class SlotsEngine:
 
     def status(self) -> BrokerStatus:
         with self._lock:
-            slots = validation_admission.configured_slots(self._cfg, self._entry)
+            slots = self._admitter().configured_slots(self._cfg, self._entry)
             states = [h.state for h in self._jobs.values()]
             running = sum(
                 1
@@ -198,6 +202,10 @@ class SlotsEngine:
             BrokerEvent(len(self._events) + 1, kind, time.monotonic(), job_id, detail)
         )
 
+    def _admitter(self) -> ValidationAdmission:
+        """The engine's own slot root when it was given one, else the process's adapter."""
+        return self._admission if self._admission is not None else admission()
+
     def _grant(self, held: _Held, parent_lease: str | None) -> Grant:
         return Grant(
             lease_id=f"slots-lease-{next(self._lease_ids)}",
@@ -210,9 +218,7 @@ class SlotsEngine:
     def _hold_slot(self, held: _Held) -> None:
         """Enter today's ``host_slot`` and keep the permit until the lease ends."""
         try:
-            with validation_admission.host_slot(
-                self._cfg, self._entry, phase=self._phase, root=self._root
-            ):
+            with self._admitter().host_slot(self._cfg, self._entry, phase=self._phase):
                 with self._lock:
                     if held.cancelled:
                         return

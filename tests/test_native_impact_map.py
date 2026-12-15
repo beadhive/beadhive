@@ -666,19 +666,25 @@ def test_catalog_check_rejects_root_module_that_selects_no_root_pytest_key(tmp_p
 
 @pytest.mark.reads_repo(paths=["**"])
 def test_native_impact_map_reads_only_tracked_files_with_empty_home(tmp_path: Path) -> None:
-    """The gate runs on a runner with no bh config or fleet (bh-dyl0ba): an empty HOME passes."""
+    """The gate runs on a runner with no bh config or fleet (bh-dyl0ba): an empty HOME passes.
+
+    An explicit empty ``BH_HOME`` (no config, no registered hive) is the q442v row 6 runner
+    shape (bh-whwszb); the check must neither need nor create anything under it.
+    """
     import os
     import sys
 
     root = Path(__file__).resolve().parents[1]
     home = tmp_path / "home"
     home.mkdir()
+    bh_home = tmp_path / "bh-home"
+    bh_home.mkdir()
     env = {
         key: value
         for key, value in os.environ.items()
         if key in ("PATH", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV")
     }
-    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), BH_HOME=str(bh_home))
 
     result = subprocess.run(
         [sys.executable, "scripts/check_native_impact_map.py"],
@@ -692,6 +698,7 @@ def test_native_impact_map_reads_only_tracked_files_with_empty_home(tmp_path: Pa
     assert result.returncode == 0, result.stderr
     assert "native-impact-map: OK" in result.stdout
     assert not (home / ".beadhive").exists()
+    assert not any(bh_home.iterdir())
 
 
 def _snapshot_main(tmp_path: Path, mutate) -> subprocess.CompletedProcess[str]:
