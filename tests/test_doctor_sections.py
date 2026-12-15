@@ -121,3 +121,17 @@ def test_default_skip_list_matches_config_default():
     from beadhive.modules.config.contracts import DoctorConfig
 
     assert tuple(DoctorConfig().skip_sections) == doctor.DEFAULT_SKIP_SECTIONS
+
+
+def test_plain_doctor_still_refreshes_schema_records(hive, fakebd, counted, monkeypatch):  # noqa: F811
+    """Default `bh doctor` skips the warnings section yet still runs the per-hive bd schema
+    refresh `bh hive ready` depends on (counted calls); `--section` of another name does not."""
+    refreshes: list[int] = []
+    monkeypatch.setattr(
+        doctor, "_bd_schema_skew_warnings", lambda cfg, hives, root: refreshes.append(1) or []
+    )
+    payload = doctor._collect(_cfg())
+    assert "warnings" in payload["skipped_sections"] and counted["warnings"] == 0
+    assert refreshes == [1]
+    doctor._collect(_cfg(), sections=["config"])
+    assert refreshes == [1]

@@ -4074,6 +4074,10 @@ def _collect(
             data["writer_fence"] = []
         if "warnings" in skip_map:
             data["warnings"] = list(skipped)
+            # The per-hive bd schema records `bh hive ready` reads are refreshed by plain
+            # `bh doctor`, not by the (skippable) warnings section: keep that refresh on the
+            # always-on path. The advisories it returns are dropped here, the records persist.
+            _timed(timings, "schema_refresh", _bd_schema_skew_warnings, cfg, hives, root)
     data["skipped_sections"] = skip_map
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings

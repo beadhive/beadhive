@@ -45,8 +45,8 @@ def doctor_warnings() -> list[Alert]:
             code="doctor.warning",
             message=message,
             remediation=(
-                "Run `bh doctor` for the full diagnostic context, then address the condition "
-                "named in this alert."
+                "Run `bh doctor --section warnings` for the full diagnostic context, then "
+                "address the condition named in this alert."
             ),
         )
         for message in doctor.warning_messages()

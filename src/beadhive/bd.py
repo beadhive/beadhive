@@ -517,8 +517,8 @@ def _missing_binary_message(binary: str, *, narrating: bool) -> str:
     subject = "every bead read below is" if narrating else "this is"
     return (
         f"`{binary}` is not on PATH — {subject} a FAILED LOOKUP, not an answer about your data. "
-        f"Install it, or add its directory to PATH (`{config.BINARY_ALIAS} doctor` names the "
-        f"remedy)."
+        f"Install it, or add its directory to PATH "
+        f"(`{config.BINARY_ALIAS} doctor --section warnings` names the remedy)."
     )
 
 
