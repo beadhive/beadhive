@@ -13,6 +13,28 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.4 (2026-12-15)
+
+### Feat
+
+- **validation**: finish-exact shadow bar S1-S8, F5 doctor note and operator runbooks
+- **work**: exact-tree finish — build M, dispatch, compare-and-swap land, skip postland
+- **validation**: router evidence keys, finish-exact shadow suppression, candidate threading
+- **validation**: trust seam for finish-exact (F1/F2/F5, shadow evaluation, ledger M/P/C)
+- **validation**: finish-exact column, landing_boundary candidate rows, shadow_at config field
+- **doctor**: skip warnings and writer_fence by default; add --section and --full
+
+### Fix
+
+- **wire**: move PLUGIN_WIRE_RELEASE and conformance fixtures to wire 2.46.0
+- **tests**: give each finish-exact merge its own commit date
+- **validation**: merge main so a finish-exact gate shards by recipe and holds identity first
+- **tests**: stop the role-apply cwd leak and guard against cwd leaks
+- **validation**: merge main so a finish-exact gate holds identity through hold_identity
+- **validation**: count only verified finishes in S2 and keep every boundary's report
+- **doctor**: keep the bd schema refresh on plain doctor and point hints at the skipped sections
+- **wire**: approve doctor --section and --full as appended optional parameters
+
 ## v0.49.3 (2026-12-15)
 
 ### Feat
