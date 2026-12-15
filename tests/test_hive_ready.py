@@ -1093,3 +1093,23 @@ def test_probe_readiness_resolves_bundled_skills_and_agents_against_probed_root(
     for label in ("skills", "agents"):
         assert full_states[label] == "ok", label
         assert bare_states[label] != "ok", label
+
+
+def test_hive_ready_never_consults_doctor_sections(world, monkeypatch, capsys):
+    """bh-d6vmbm: the doctor skip list must not change `hive ready` — it neither collects the
+    doctor payload nor depends on the two sections the doctor now skips."""
+    from beadhive import doctor
+
+    calls = {"n": 0}
+
+    def boom(*a, **k):
+        calls["n"] += 1
+        raise AssertionError("hive ready must not run doctor sections")
+
+    for name in ("_collect", "doctor_payload", "_data_warnings", "_data_writer_fence"):
+        monkeypatch.setattr(doctor, name, boom)
+    _make_ready(world)
+
+    assert _run() == 0
+    assert "ready for AGF" in capsys.readouterr().out
+    assert calls["n"] == 0
