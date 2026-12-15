@@ -236,5 +236,7 @@ These are properties of the code as it stands. None is hidden by the report.
 Stage 1b, an exact-tree finish onto `main` that may accept a `gh-actions` attestation, is a
 **Proposed** amendment to the trust ADR
 ([the amendment](design/remote-verdict-trust-adr.md#amendment-s1b-proposed-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
-It is not decided and not implemented: `accept_at` accepts only `submit` and `merge`, and a
-`finish-exact` column does not exist. Nothing on this page, and none of the runbooks, applies to it.
+It is not decided. The column, its config (`accept_at` and `shadow_at` may list `finish-exact`) and
+the trust seam's checks for it (F1, F2 and F5, and the shadow evaluation) exist, but no `bh work
+finish` builds a finish candidate yet, so no validation reaches the column and nothing counts there.
+Nothing on this page, and none of the runbooks, applies to it.

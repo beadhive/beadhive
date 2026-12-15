@@ -61,7 +61,7 @@ from pathlib import Path
 
 from ..domain.remote_validation import is_name, is_object_id
 from .attested_store import TRUST_REPORT_KIND, TRUST_REPORTS_DIR
-from .trust_policy import RETURN_TIME_CHECKS
+from .trust_policy import expected_checks
 
 __all__ = [
     "POLICY_CHECKS",
@@ -86,7 +86,12 @@ STATUSES: tuple[str, ...] = ("agree", "disagree", "contradicted_green", "unverif
 LocalVerdict = Callable[[str, str], str | None]
 
 _ADVISORY_DIR = "advisory"
-_REQUIRED = tuple(name for name in RETURN_TIME_CHECKS if name not in POLICY_CHECKS)
+
+
+def _required(boundary: str) -> tuple[str, ...]:
+    """The return-time checks a clean report at ``boundary`` carries (the ``finish-exact``
+    checks only at ``finish-exact``, trust ADR Amendment S1B), the policy checks aside."""
+    return tuple(name for name in expected_checks(boundary) if name not in POLICY_CHECKS)
 
 
 @dataclass(frozen=True)
@@ -243,9 +248,9 @@ def read_remote_reds(validation_root: Path) -> set[tuple[str, str, str]]:
 # ---- classifying ----------------------------------------------------------------------------
 
 
-def _clean(checks: list[dict]) -> bool:
+def _clean(checks: list[dict], boundary: str = "submit") -> bool:
     ok = {c["name"]: c.get("ok") is True for c in checks}
-    return all(ok.get(name) is True for name in _REQUIRED) and all(
+    return all(ok.get(name) is True for name in _required(boundary)) and all(
         value for name, value in ok.items() if name not in POLICY_CHECKS
     )
 
@@ -291,7 +296,7 @@ def build_report(
     for report in _newest(reports):
         checks = report["checks"]
         name, tree, key = report["entry"]["name"], report["tree"], report["key"]
-        if _clean(checks):
+        if _clean(checks, str(report.get("boundary"))):
             remote = "green"
         elif (tree, key, name) in reds:
             remote = "red"
