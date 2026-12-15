@@ -5,7 +5,7 @@
 [workspace]
 # `crates/beadhive` is the placeholder that M1b (bh-42b8ob) grows into the `beadhive` crate, the
 # `bh` binary. `beadhive` is the ONLY crates.io name this repo publishes (ADR amendment A3).
-members = ["crates/bd-api-v0-client", "crates/bd-api-v0-client-gen", "crates/beadhive"]
+members = ["crates/bd-api-v0-client-gen", "crates/beadhive"]
 resolver = "2"
 
 [workspace.package]
@@ -75,9 +75,9 @@ install-updater = false
 # list must not name a source tarball nobody can download.
 source-tarball = false
 # Build `bh` alone (`cargo build -p beadhive`), never `--workspace`: a workspace build unifies
-# the publish=false bd-api-v0-client crates' reqwest/rustls features into `bh`'s dependency
-# graph, so the shipped binary would change (bh-euz8ao measured 5,244,704 B for -p beadhive vs
-# 5,216,760 B for --workspace) whenever a tooling crate's features move.
+# the publish=false bd-api-v0-client-gen tool's dependency features (syn, serde, sha2, ...) into
+# `bh`'s dependency graph, so the shipped binary would change (bh-euz8ao measured 5,244,704 B for
+# -p beadhive vs 5,216,760 B for --workspace) whenever a tooling crate's features move.
 precise-builds = true
 
 # The release profile of the standalone archives and the platform wheels' `bh`: cargo-dist's

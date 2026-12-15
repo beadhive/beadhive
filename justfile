@@ -306,7 +306,8 @@ rust-deny:
 # The generated bd /v0 Rust client's drift check (bh-euz8ao), a leaf of the rust key: the Rust
 # analogue of beads-client-check's regenerate.py. crates/bd-api-v0-client-gen checks the pinned
 # spec's sha256, regenerates in memory with progenitor and compares the bytes with the checked-in
-# crates/bd-api-v0-client/src/generated.rs. `--locked`: the generator's own versions are part of
+# crates/beadhive/src/bd_api_v0/generated.rs (the client module folded into `beadhive`,
+# bh-h4a82k.3). `--locked`: the generator's own versions are part of
 # the output. `just bd-api-v0-client-regen` rewrites the file after a spec or generator change.
 bd-api-v0-client-check:
     #!/usr/bin/env bash
@@ -1094,7 +1095,7 @@ test-bd-next suite="all" scope="core" workers="4" against="test":
     uv run --no-sync python scripts/test_bd_next.py "${args[@]}"
 
 # OPT-IN, never a gate (bh-gqvpkq): the Rust session layer's real-service tests
-# (crates/bd-api-v0-client/tests/real_service.rs) through the same lane: built on the host, run
+# (crates/beadhive/tests/bd_api_v0_real_service.rs) through the same lane: built on the host, run
 # inside the fence against one fresh store and its two `bd serve`. against=production is the
 # control run on the pinned bd.
 # run the Rust session's real-bd tests against the pinned bd test binary on a fresh store

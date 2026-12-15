@@ -3,7 +3,7 @@
 //! (`packages/beadhive-beads-client/src/beadhive_beads_client/session.py`).
 //!
 //! **Temporary, like `/v0` itself.** This is the policy the Python session applies around
-//! its generated client, applied around this crate's generated [`Client`]; it adds no
+//! its generated client, applied around this module's generated [`Client`]; it adds no
 //! operation wrappers and no domain types. A caller runs a generated builder through
 //! [`Session::read`], [`Session::read_gated`] or [`Session::write`], which add the
 //! capability check and turn the generated client's errors into a [`SessionError`].
@@ -34,14 +34,14 @@
 //!   `ServiceNotReady`, plus discovery's `ServiceUnavailable` / `HiveNotServable`. These
 //!   are what the Python `beads_routing.unavailable_errors()` names: the caller may
 //!   select its `bd` CLI route for the whole command, before executing anything, when
-//!   `work.beads.route` allows it ([`crate::route::Route::allows_cli_route`]). Only the
-//!   results of opening ([`Session::open`],
-//!   [`crate::discovery::HiveService::open_session`],
-//!   [`crate::discovery::HiveService::for_hive`]) and [`crate::route::Route::resolve`]
-//!   are ever session-unavailable: [`Session::read`], [`Session::read_gated`],
-//!   [`Session::write`] and [`Session::require`] never return such an error, because once
-//!   a work operation may have run, switching the command to the CLI would replay or mix
-//!   routes.
+//!   `work.beads.route` allows it ([`crate::bd_api_v0::route::Route::allows_cli_route`]).
+//!   Only the results of opening ([`Session::open`],
+//!   [`crate::bd_api_v0::discovery::HiveService::open_session`],
+//!   [`crate::bd_api_v0::discovery::HiveService::for_hive`]) and
+//!   [`crate::bd_api_v0::route::Route::resolve`] are ever session-unavailable:
+//!   [`Session::read`], [`Session::read_gated`], [`Session::write`] and
+//!   [`Session::require`] never return such an error, because once a work operation may
+//!   have run, switching the command to the CLI would replay or mix routes.
 //! - **One operation is not served here** ([`SessionError::CliCompatibilityRequired`]): a
 //!   capability-gated (bd 1.4.0) operation on a server that does not advertise it, raised
 //!   by [`Session::require_or_cli`] / [`Session::read_gated`] before anything is sent.
@@ -84,7 +84,7 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use serde_json::Value;
 
-use crate::{types, ByteStream, Client, Error, ResponseValue};
+use crate::bd_api_v0::{types, ByteStream, Client, Error, ResponseValue};
 
 /// The `ContextResponse.wire_revision` the pinned (bd 1.4.0) spec, and so this generated
 /// client, decodes. Sent on every request as `Bd-Wire-Revision`; a server whose
@@ -240,7 +240,7 @@ pub enum SessionError {
     /// the start command.
     ServiceUnavailable {
         /// `absent`, `stale`, `mismatch` or `unready`.
-        state: crate::discovery::ServiceState,
+        state: crate::bd_api_v0::discovery::ServiceState,
         /// Why, for the operator.
         detail: String,
         /// The command that starts the hive's service.
@@ -258,11 +258,11 @@ impl SessionError {
     /// Whether no capable session can be had: the errors the Python
     /// `beads_routing.unavailable_errors()` names (`IncompatibleService` and its
     /// subclasses, the service family, `SessionUnavailable`). Only opening
-    /// ([`Session::open`], [`crate::discovery::HiveService::open_session`],
-    /// [`crate::discovery::HiveService::for_hive`]) and
-    /// [`crate::route::Route::resolve`] return one, before any work operation, so the
-    /// caller may select its CLI route for the whole command when the route allows it.
-    /// A read or a write never does.
+    /// ([`Session::open`], [`crate::bd_api_v0::discovery::HiveService::open_session`],
+    /// [`crate::bd_api_v0::discovery::HiveService::for_hive`]) and
+    /// [`crate::bd_api_v0::route::Route::resolve`] return one, before any work operation,
+    /// so the caller may select its CLI route for the whole command when the route
+    /// allows it. A read or a write never does.
     #[must_use]
     pub fn is_session_unavailable(&self) -> bool {
         matches!(
@@ -588,7 +588,7 @@ impl Endpoint {
         timeout: Duration,
         project_id: Option<&str>,
     ) -> Result<reqwest::Client, SessionError> {
-        let builder = crate::http_client_builder()
+        let builder = crate::bd_api_v0::http_client_builder()
             .default_headers(self.headers(project_id)?)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeout)
@@ -1282,7 +1282,7 @@ mod tests {
             "http://{}/v0/beads/issues/bh-1",
             silent.local_addr().unwrap()
         );
-        let http = crate::http_client_builder()
+        let http = crate::bd_api_v0::http_client_builder()
             .no_proxy()
             .timeout(Duration::from_hours(1))
             .build()
@@ -1310,7 +1310,10 @@ mod tests {
     /// write alike, never indeterminate.
     #[tokio::test]
     async fn a_request_the_builder_refuses_is_invalid_not_indeterminate() {
-        let http = crate::http_client_builder().no_proxy().build().unwrap();
+        let http = crate::bd_api_v0::http_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let error = http.get("not a url").send().await.unwrap_err();
         assert!(error.is_builder(), "{error:?}");
         for mapped in [

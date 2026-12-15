@@ -115,7 +115,7 @@ def sync(root: Path) -> None:
     body = _WORKSPACE_VERSION.sub(lambda m: f'{m.group(1)}"{version}"', text[start:end], count=1)
     path.write_text(text[:start] + body + text[end:])
     # Refresh the lock offline: only the versions of the workspace members that inherit the
-    # workspace version change (beadhive and the publish=false bd-api-v0-client crates; see
+    # workspace version change (beadhive and the publish=false bd-api-v0-client-gen tool; see
     # release._cargo_bump_is_version_only).
     subprocess.run(["cargo", "update", "-p", "beadhive", "--offline"], cwd=root, check=True)
 

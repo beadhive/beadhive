@@ -33,7 +33,7 @@ Suites (``--suite``, repeatable; default all three):
   added to ``BH_FENCE_CANARY_BD_RANGE`` for this run only; the default range is not edited.
 
 ``--rust`` (opt-in, ``real-service`` only) adds the Rust session layer's real-service tests
-(``crates/bd-api-v0-client/tests/real_service.rs``, bh-gqvpkq) against the same fresh store. The
+(``crates/beadhive/tests/bd_api_v0_real_service.rs``, bh-gqvpkq) against the same fresh store. The
 host half builds that test binary with cargo (``scripts/rust-env.sh``) and copies it into the run's
 log directory, which the fence can see; the inside half runs it with ``--ignored``.
 ``--rust-only`` runs that group alone, without the pytest groups (``just test-bd-next-rust``).
@@ -81,8 +81,8 @@ WORKERS_CAP = 4
 #: The Rust real-service test binaries the host half built, ``os.pathsep``-separated (bh-gqvpkq).
 RUST_TESTS_ENV = "BH_TEST_BD_RUST_TESTS"
 #: The cargo test target the ``--rust`` group builds and runs.
-RUST_PACKAGE = "bd-api-v0-client"
-RUST_TEST = "real_service"
+RUST_PACKAGE = "beadhive"
+RUST_TEST = "bd_api_v0_real_service"
 
 #: Root integration tests whose subject is real ``bd`` (stores, claims, gates, serve, merge).
 INTEGRATION_CORE = (
@@ -229,7 +229,7 @@ def rust_build_command(root: Path = ROOT) -> list[str]:
 
 
 def rust_test_executables(messages: str) -> list[Path]:
-    """The ``--test real_service`` executables named in cargo's JSON messages."""
+    """The ``--test bd_api_v0_real_service`` executables named in cargo's JSON messages."""
     found = []
     for line in messages.splitlines():
         try:

@@ -4,14 +4,14 @@
 //! command. Mirrors the Python `beadhive_beads_client.service.status` / `resolve`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+mod bd_api_v0_support;
 
 use std::path::{Path, PathBuf};
 
-use bd_api_v0_client::discovery::{self, EndpointRecord, HiveService, ServiceState};
-use bd_api_v0_client::session::SessionError;
+use bd_api_v0_support::{context_v14, serving, with, Answer, Mock};
+use beadhive::bd_api_v0::discovery::{self, EndpointRecord, HiveService, ServiceState};
+use beadhive::bd_api_v0::session::SessionError;
 use serde_json::{json, Value};
-use support::{context_v14, serving, with, Answer, Mock};
 
 const HIVE: &str = "github/org/repo";
 const TOKEN: &str = "planted-dummy-token";
@@ -47,7 +47,7 @@ fn hive(root: &Path) -> HiveService {
 fn record(service: &HiveService, url: &str) -> Value {
     std::fs::create_dir_all(&service.service_dir).unwrap();
     let token_file = service.service_dir.join("token");
-    support::write_token_file(&token_file, &format!("{TOKEN}\n"));
+    bd_api_v0_support::write_token_file(&token_file, &format!("{TOKEN}\n"));
     let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
     let pid = i64::from(std::process::id());
     json!({
@@ -87,7 +87,7 @@ fn authenticated() -> Mock {
         if seen.path != "/healthz"
             && seen.header("authorization") != Some("Bearer planted-dummy-token")
         {
-            return Answer::Json(401, support::problem(401, "unauthorized"));
+            return Answer::Json(401, bd_api_v0_support::problem(401, "unauthorized"));
         }
         serve(seen)
     })
@@ -281,7 +281,7 @@ async fn a_live_service_that_disagrees_is_a_mismatch_and_a_silent_one_is_unready
     // The token is required by the live service: an empty token file is unready, not foreign.
     let mock = authenticated();
     publish(&service, &record(&service, &mock.url));
-    support::write_token_file(&service.service_dir.join("token"), "\n");
+    bd_api_v0_support::write_token_file(&service.service_dir.join("token"), "\n");
     let (state, message) = refused(&service).await;
     assert_eq!(state, ServiceState::Unready);
     assert!(message.contains("token file unusable"), "{message}");

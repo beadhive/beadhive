@@ -85,24 +85,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
-name = "bd-api-v0-client"
-version = "0.49.1"
-dependencies = [
- "jiff",
- "progenitor-client",
- "regress",
- "reqwest",
- "rustix",
- "rustls",
- "serde",
- "serde-saphyr",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "bd-api-v0-client-gen"
-version = "0.49.1"
+version = "0.49.2"
 dependencies = [
  "openapiv3",
  "prettyplease",
@@ -117,12 +101,16 @@ dependencies = [
 name = "beadhive"
 version = "0.49.2"
 dependencies = [
- "bd-api-v0-client",
  "dirs",
  "flate2",
+ "jiff",
  "jsonschema 0.65.0",
+ "progenitor-client",
  "regex",
+ "regress",
+ "reqwest",
  "rustix",
+ "rustls",
  "serde",
  "serde-saphyr",
  "serde_json",

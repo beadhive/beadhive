@@ -1,4 +1,4 @@
-//! Regenerate `crates/bd-api-v0-client/src/generated.rs` from the pinned bd `/v0`
+//! Regenerate `crates/beadhive/src/bd_api_v0/generated.rs` from the pinned bd `/v0`
 //! `OpenAPI` spec, or check it for drift: the Rust analogue of
 //! `packages/beadhive-beads-client/regenerate.py`.
 //!
@@ -22,7 +22,7 @@
 //!    exclusion must still match the spec (path, method, operation id and content type),
 //!    so a changed spec fails here instead of silently generating it.
 //! 3. **Inventory.** The remaining operation ids must equal [`OPERATIONS`], so an added
-//!    or removed operation is a reviewed change to this list (and the client crate's
+//!    or removed operation is a reviewed change to this list (and the client module's
 //!    docs).
 //! 4. **Generate** with progenitor (builder interface, one merged client; `date-time` as
 //!    [`DATE_TIME_TYPE`]), print with prettyplease and prepend [`header`].
@@ -42,7 +42,7 @@ const EXPECTED_SHA256: &str = "98a306c8bd63b1734488f539ddfe2ae58e9f720b422c3a70c
 /// Relative to the repository root.
 const SPEC: &str = "packages/beadhive-beads-client/spec/openapi.v0.yaml";
 const SPEC_PIN: &str = "packages/beadhive-beads-client/spec/SHA256";
-const OUTPUT: &str = "crates/bd-api-v0-client/src/generated.rs";
+const OUTPUT: &str = "crates/beadhive/src/bd_api_v0/generated.rs";
 
 /// The Rust type for `format: date-time`. typify's default is `chrono::DateTime<Utc>`,
 /// but chrono is unmaintained (RUSTSEC-2026-0543, which cargo-deny fails on for a direct
@@ -213,7 +213,8 @@ fn date_time_schema() -> SchemaObject {
 }
 
 /// The full pipeline from spec text to the bytes of `generated.rs`, with the crate
-/// dependencies progenitor says that code needs (as TOML, for the client's manifest).
+/// dependencies progenitor says that code needs (as TOML, for crates/beadhive's
+/// manifest).
 fn generate(spec: &str) -> Result<(String, String), String> {
     let mut document: OpenAPI = serde_saphyr::from_str(spec)
         .map_err(|e| format!("spec is not an OpenAPI 3.0 document: {e}"))?;

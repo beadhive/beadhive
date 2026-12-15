@@ -1381,13 +1381,12 @@ def test_receipt_refuses_a_cargo_lock_dependency_change(hive):
 
 
 def _multi_member_lock(version: str, *, gen: str | None = None, fixed: str = "0.0.0") -> str:
-    """The real workspace's lock shape: three path members (no `source`) inheriting the workspace
+    """The real workspace's lock shape: two path members (no `source`) inheriting the workspace
     version, one member on its own fixed version, and a registry dependency."""
     return (
-        f'[[package]]\nname = "bd-api-v0-client"\nversion = "{version}"\n'
-        f'dependencies = [\n "dep",\n]\n\n'
         f'[[package]]\nname = "bd-api-v0-client-gen"\nversion = "{gen or version}"\n\n'
-        f'[[package]]\nname = "beadhive"\nversion = "{version}"\n\n'
+        f'[[package]]\nname = "beadhive"\nversion = "{version}"\n'
+        f'dependencies = [\n "dep",\n]\n\n'
         f'[[package]]\nname = "dep"\nversion = "1.0.0"\n'
         f'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
         f'checksum = "aa"\n\n'
@@ -1404,8 +1403,8 @@ def _seed_then_bump_lock(hive, before: str, after: str) -> str:
 
 def test_receipt_carries_a_bump_that_moves_every_inheriting_workspace_member(hive):
     """The release hook's `cargo update -p beadhive --offline` moves EVERY member with
-    `version.workspace = true` (bd-api-v0-client and its generator too), so a version-only bump
-    changes three lock rows, not one."""
+    `version.workspace = true` (the bd-api-v0-client-gen tool too), so a version-only bump
+    changes every member's lock row, not only beadhive's."""
     bumped = _seed_then_bump_lock(hive, _multi_member_lock("0.1.0"), _multi_member_lock("0.1.1"))
     assert _receipt(hive, bumped) is not None
 

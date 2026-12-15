@@ -1,6 +1,6 @@
 [package]
 name = "bd-api-v0-client-gen"
-description = "Regenerates crates/bd-api-v0-client from the pinned bd /v0 OpenAPI spec with progenitor, or checks it for drift"
+description = "Regenerates the bd_api_v0 module of crates/beadhive from the pinned bd /v0 OpenAPI spec with progenitor, or checks it for drift"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

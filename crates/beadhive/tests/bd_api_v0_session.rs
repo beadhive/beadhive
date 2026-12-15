@@ -4,13 +4,15 @@
 //! packages/beadhive-beads-client/tests/test_session.py.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+mod bd_api_v0_support;
 
-use bd_api_v0_client::session::{
+use bd_api_v0_support::{
+    context_v13, context_v14, problem, serving, set, write_token_file, Answer, Mock,
+};
+use beadhive::bd_api_v0::session::{
     Endpoint, ExpectedContext, Session, SessionError, CLIENT_WIRE_REVISION,
 };
 use serde_json::json;
-use support::{context_v13, context_v14, problem, serving, set, write_token_file, Answer, Mock};
 
 const HANDSHAKE: [&str; 2] = ["/healthz", "/v0/beads/context"];
 const NEGOTIATION: [&str; 3] = ["/healthz", "/v0/beads/context", "/v0/beads/ready"];
@@ -203,7 +205,7 @@ async fn a_gated_operation_on_bd_1_3_is_routed_to_the_cli_before_sending() {
     let error = session
         .read_gated("issues.batchGet", |c| {
             c.batch_get_issues()
-                .body(bd_api_v0_client::types::BatchGetIssuesRequest {
+                .body(beadhive::bd_api_v0::types::BatchGetIssuesRequest {
                     ids: vec!["bh-1".into()],
                 })
                 .send()
@@ -245,13 +247,13 @@ async fn a_gated_operation_on_bd_1_4_is_sent() {
         "/v0/beads/issues:batchGet" => {
             Answer::Json(200, json!({"issues": [], "missing": ["bh-1"]}))
         }
-        _ => Answer::Json(200, support::empty_page()),
+        _ => Answer::Json(200, bd_api_v0_support::empty_page()),
     });
     let session = open(&mock).await.unwrap();
     let result = session
         .read_gated("issues.batchGet", |c| {
             c.batch_get_issues()
-                .body(bd_api_v0_client::types::BatchGetIssuesRequest {
+                .body(beadhive::bd_api_v0::types::BatchGetIssuesRequest {
                     ids: vec!["bh-1".into()],
                 })
                 .send()
@@ -281,7 +283,7 @@ async fn the_bearer_token_is_sent_and_a_refused_handshake_is_not_ready() {
             "/healthz" => Answer::Json(200, json!({"status": "ok"})),
             _ if !authorized => Answer::Json(401, problem(401, "unauthorized")),
             "/v0/beads/context" => Answer::Json(200, context_v14(2, 2)),
-            _ => Answer::Json(200, support::empty_page()),
+            _ => Answer::Json(200, bd_api_v0_support::empty_page()),
         }
     });
     let session = Session::open(
@@ -459,7 +461,7 @@ async fn off_contract() -> (Session, Mock, Mock) {
         match (seen.method.as_str(), seen.path.as_str(), title.as_str()) {
             (_, "/healthz", _) => Answer::Json(200, json!({"status": "ok"})),
             (_, "/v0/beads/context", _) => Answer::Json(200, context_v14(2, 2)),
-            (_, "/v0/beads/ready", _) => Answer::Json(200, support::empty_page()),
+            (_, "/v0/beads/ready", _) => Answer::Json(200, bd_api_v0_support::empty_page()),
             (_, "/v0/beads/issues/bh-404", _) => Answer::Json(404, problem(404, "not_found")),
             (_, "/v0/beads/issues/bh-gone", _) | ("POST", _, "lost") => Answer::Drop,
             (_, "/v0/beads/issues/bh-418", _) | ("POST", _, "teapot") => {
@@ -491,8 +493,8 @@ fn assert_never_session_unavailable(errors: &[SessionError], count: usize) {
 
 /// After negotiation: a refusal is a typed problem, a lost read is a transport failure,
 /// an answer outside the contract (a redirect included) is unexpected, and none of them
-/// is session-unavailable. (The timeout mapping is unit-tested in `src/session.rs`, with
-/// no wall-clock deadline in play.)
+/// is session-unavailable. (The timeout mapping is unit-tested in
+/// `src/bd_api_v0/session.rs`, with no wall-clock deadline in play.)
 #[tokio::test]
 async fn reads_never_fail_session_unavailable() {
     let (session, _mock, target) = off_contract().await;
@@ -604,7 +606,7 @@ async fn a_refused_write_is_a_typed_problem_not_indeterminate() {
     let mock = Mock::start(move |seen| match seen.path.as_str() {
         "/healthz" => Answer::Json(200, json!({"status": "ok"})),
         "/v0/beads/context" => Answer::Json(200, context_v13()),
-        "/v0/beads/ready" => Answer::Json(200, support::empty_page()),
+        "/v0/beads/ready" => Answer::Json(200, bd_api_v0_support::empty_page()),
         _ => Answer::Json(400, problem(400, "unknown_parameter")),
     });
     let session = open(&mock).await.unwrap();

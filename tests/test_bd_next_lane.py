@@ -123,11 +123,10 @@ def test_the_rust_build_names_the_real_service_executable_only() -> None:
     messages = "\n".join(
         [
             "not json",
-            '{"reason": "compiler-artifact", "target": {"name": "real_service"}, '
-            '"executable": "/t/debug/deps/real_service-1"}',
-            '{"reason": "compiler-artifact", "target": {"name": "bd_api_v0_client"}, '
-            '"executable": null}',
+            '{"reason": "compiler-artifact", "target": {"name": "bd_api_v0_real_service"}, '
+            '"executable": "/t/debug/deps/bd_api_v0_real_service-1"}',
+            '{"reason": "compiler-artifact", "target": {"name": "beadhive"}, "executable": null}',
             '{"reason": "build-finished", "success": true}',
         ]
     )
-    assert lane.rust_test_executables(messages) == [Path("/t/debug/deps/real_service-1")]
+    assert lane.rust_test_executables(messages) == [Path("/t/debug/deps/bd_api_v0_real_service-1")]

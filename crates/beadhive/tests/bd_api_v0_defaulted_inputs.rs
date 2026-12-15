@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use bd_api_v0_client::session::{POST_1_3_DEFAULTED_MEMBERS, POST_1_3_DEFAULTED_PARAMS};
+use beadhive::bd_api_v0::session::{POST_1_3_DEFAULTED_MEMBERS, POST_1_3_DEFAULTED_PARAMS};
 use serde_json::Value;
 
 /// Every defaulted request input the bd 1.3.0 spec already had. A 1.3.x server knows

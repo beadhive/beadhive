@@ -24,9 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-use bd_api_v0_client::discovery::HiveService;
-use bd_api_v0_client::session::{Endpoint, ExpectedContext, Session, SessionError};
-use bd_api_v0_client::{types, ClientInfo};
+use beadhive::bd_api_v0::discovery::HiveService;
+use beadhive::bd_api_v0::session::{Endpoint, ExpectedContext, Session, SessionError};
+use beadhive::bd_api_v0::{types, ClientInfo};
 
 struct Lane {
     url: String,
@@ -320,7 +320,7 @@ async fn api_printed(lane: &Lane, shape: &Shape) -> Option<String> {
     let get = |path: String| {
         let request = client
             .get(format!("{}{path}", lane.url))
-            .header("api-version", bd_api_v0_client::Client::api_version())
+            .header("api-version", beadhive::bd_api_v0::Client::api_version())
             .header("bd-wire-revision", "2")
             .header("bd-project-id", &lane.project_id);
         async move {
