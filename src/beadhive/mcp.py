@@ -728,8 +728,8 @@ def _register_config_probes(_mcp, tool, resource):
         Returns doctor.doctor_payload() as JSON — the config/providers/orgs/hives overview plus
         the inventory, disk_usage, fleet_health, worktrees, molecules, mcp, seats (hitch seat
         runnability — null when hitch is disabled/absent), observability, and warnings sections.
-        By default (`doctor.skip_sections`) ``warnings`` and ``writer_fence`` are empty and the
-        payload's ``skipped_sections`` map says they were NOT checked; it is not a clean result.
+        By default (`doctor.skip_sections`) ``warnings`` is empty and the
+        payload's ``skipped_sections`` map says it was NOT checked; it is not a clean result.
         Read-only; `bh doctor` renders from the same data builders, so this payload never drifts
         from the human output. Zero mutation.
 

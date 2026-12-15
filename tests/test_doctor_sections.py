@@ -54,14 +54,13 @@ def _cfg(skip=None):
     return cfg
 
 
-def test_default_skips_warnings_and_writer_fence_and_says_so(hive, fakebd, counted):  # noqa: F811
+def test_default_skips_warnings_and_says_so(hive, fakebd, counted):  # noqa: F811
     payload = doctor._collect(_cfg())
     assert counted["warnings"] == 0
-    assert counted["writer_fence"] == 0
-    assert set(payload["skipped_sections"]) == {"warnings", "writer_fence"}
+    assert counted["writer_fence"] == 1  # bh-6kjvwd: fast enough to run by default
+    assert set(payload["skipped_sections"]) == {"warnings"}
     for reason in payload["skipped_sections"].values():
         assert reason.startswith("skipped (") and "--full" in reason
-    assert payload["writer_fence"] == []
 
 
 def test_full_runs_every_section(hive, fakebd, counted):  # noqa: F811
@@ -86,9 +85,9 @@ def test_section_runs_only_that_section(hive, fakebd, counted):  # noqa: F811
 
 
 def test_section_can_select_a_default_skipped_section(hive, fakebd, counted):  # noqa: F811
-    payload = doctor._collect(_cfg(), sections=["writer_fence"])
-    assert counted["writer_fence"] == 1 and counted["warnings"] == 0
-    assert "writer_fence" in payload and "writer_fence" not in payload["skipped_sections"]
+    payload = doctor._collect(_cfg(), sections=["warnings"])
+    assert counted["warnings"] == 1 and counted["writer_fence"] == 0
+    assert "warnings" in payload and "warnings" not in payload["skipped_sections"]
 
 
 def test_unknown_section_is_refused(hive, fakebd):  # noqa: F811
@@ -101,14 +100,14 @@ def test_unknown_section_is_refused(hive, fakebd):  # noqa: F811
 def test_cli_text_and_json_report_skips(hive, fakebd, counted):  # noqa: F811
     text = CliRunner().invoke(cli.app, ["doctor"])
     assert text.exit_code == 0
-    assert text.output.count("skipped (") >= 2 and "--full" in text.output
+    assert text.output.count("skipped (") >= 1 and "--full" in text.output
     as_json = CliRunner().invoke(cli.app, ["doctor", "--json"])
     payload = json.loads(as_json.stdout)
-    assert set(payload["skipped_sections"]) == {"warnings", "writer_fence"}
-    assert counted["warnings"] == 0 and counted["writer_fence"] == 0
+    assert set(payload["skipped_sections"]) == {"warnings"}
+    assert counted["warnings"] == 0 and counted["writer_fence"] == 2
     full = CliRunner().invoke(cli.app, ["doctor", "--json", "--full"])
     assert json.loads(full.stdout)["skipped_sections"] == {}
-    assert counted["warnings"] == 1 and counted["writer_fence"] == 1
+    assert counted["warnings"] == 1 and counted["writer_fence"] == 3
 
 
 def test_warning_messages_still_runs_the_warnings_builder(hive, fakebd, counted):  # noqa: F811

@@ -2630,7 +2630,9 @@ def _writer_fence_status(cfg, entry, path: Path) -> dict | None:
     ``bh hive fence status`` prints. ``None`` for every legacy hive (the data switch,
     :func:`host_adopt.fence_data_for`, answers no adapter), so a fleet with no cut-over hive
     pays nothing beyond the probe the adopt-incomplete check already makes. Placement is this
-    host's cached lease (the guard's local read). Never raises: an unreadable part is a finding."""
+    host's cached lease (the guard's local read). The reads go through
+    :func:`beadhive.fence_data.read_only` (bh-6kjvwd). Never raises: an unreadable part is a
+    finding."""
     from . import fence_cutover, fence_data, fence_orphan, host_adopt, writer_adopt
 
     prefix = str(entry.get("prefix", ""))
@@ -2645,6 +2647,7 @@ def _writer_fence_status(cfg, entry, path: Path) -> dict | None:
     except Exception:  # noqa: BLE001 — the resolver never raises; belt and braces for doctor
         node = None
     if isinstance(node, fence_data.FenceNode):
+        node = fence_data.read_only(node)
         placement = None
         note: list[str] = []
         try:
@@ -2686,19 +2689,30 @@ def _writer_fence_warnings(status: dict | None) -> list[str]:
     ]
 
 
+#: Worker cap for the writer-fence section's per-hive reads (bh-6kjvwd): each hive costs one
+#: fetch plus about fifteen ``bd sql`` reads, independent of every other hive's. Below
+#: ``fleet.MAX_WORKERS`` on purpose: 8 and 16 measured the same wall time on a 28-hive factory
+#: (the reads contend for the shared server and the CPU), and 8 spawns half the processes.
+_FENCE_WORKERS = 8
+
+
 @_fleet_safe
 def _data_writer_fence(cfg) -> list[dict]:
-    """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host."""
+    """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host.
+
+    SHAPE B (``fleet.fanout``): a hive's status is a fetch of its own remote plus reads of its
+    own store, nothing the shared server holds for the fleet, so the hives run side by side
+    under :data:`_FENCE_WORKERS`; the rows keep ``managed_repos`` order."""
     root = Path(workspace_root())
-    out = []
-    for e in cfg.get("managed_repos", []) or []:
-        path = root / e["provider"] / e["org"] / e["repo"]
-        if not path.exists():
-            continue
-        status = _writer_fence_status(cfg, e, path)
-        if status is not None:
-            out.append(status)
-    return out
+    hives = [
+        (e, path)
+        for e in cfg.get("managed_repos", []) or []
+        if (path := root / e["provider"] / e["org"] / e["repo"]).exists()
+    ]
+    statuses = fleet.fanout(
+        lambda hive: _writer_fence_status(cfg, *hive), hives, workers=_FENCE_WORKERS
+    )
+    return [status for status in statuses if status is not None]
 
 
 def _render_writer_fence(items: list[dict]) -> None:
@@ -3830,10 +3844,11 @@ def _adopted_unit_warnings() -> list[str]:
         return []
 
 
-#: Sections ``bh doctor`` skips unless asked (``--full`` / ``--section``): the two whose cost
-#: dominates the report (bh-eetg8k; bh-dm3bs measured 932 s + 775 s of 1784 s). Overridable via
+#: Sections ``bh doctor`` skips unless asked (``--full`` / ``--section``): those whose cost
+#: dominates the report (bh-eetg8k; bh-dm3bs measured 932 s + 775 s of 1784 s). ``writer_fence``
+#: left the list when bh-6kjvwd fanned it out over read-only reads. Overridable via
 #: ``doctor.skip_sections``; ``[]`` runs everything.
-DEFAULT_SKIP_SECTIONS: tuple[str, ...] = ("warnings", "writer_fence")
+DEFAULT_SKIP_SECTIONS: tuple[str, ...] = ("warnings",)
 
 #: Every payload section ``--section`` can select, in render order (``timings`` and the
 #: version envelope are not sections).
@@ -4322,8 +4337,8 @@ def doctor_payload(
     one payload. This is the only place the object is built, so it is the only place that can
     carry the version.
 
-    ``warnings`` and ``writer_fence`` are skipped by default (``doctor.skip_sections``; ~95% of
-    a 30-minute run, bh-eetg8k): ``full=True`` runs everything, ``sections=[...]`` exactly those.
+    ``warnings`` is skipped by default (``doctor.skip_sections``; most of a 30-minute run,
+    bh-eetg8k): ``full=True`` runs everything, ``sections=[...]`` exactly those.
     ``skipped_sections`` (name -> "skipped (... use --full ...)") names every section that did
     not run, so an empty skipped section is never mistaken for a clean one.
     """

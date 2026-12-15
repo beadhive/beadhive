@@ -9,11 +9,11 @@ bh doctor
 
 ## Choosing sections
 
-The `warnings` and `writer_fence` sections dominate runtime (about 30 minutes on a large
-factory), so plain `bh doctor` skips them (`doctor.skip_sections`, default
-`[warnings, writer_fence]`). Every skip is named, never silent: text prints
+The `warnings` section dominates runtime (most of a 30-minute run on a large
+factory), so plain `bh doctor` skips it (`doctor.skip_sections`, default
+`[warnings]`). Every skip is named, never silent: text prints
 `skipped (... use --full)` and `--json` / the `beadhive://doctor` MCP resource carry a
-`skipped_sections` map (name -> reason); `warnings` and `writer_fence` are empty in that case,
+`skipped_sections` map (name -> reason); a skipped section is empty in that case,
 which is not a clean result.
 
 - `bh doctor --section NAME` (repeatable) runs only the named sections, e.g.
