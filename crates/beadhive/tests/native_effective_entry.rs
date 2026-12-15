@@ -28,10 +28,10 @@
 //! context` and `worktree path` are held to Python's served bytes as `config get` is.
 //!
 //! The `hq` section is set aside from that gate, so a fleet string there reaches the
-//! echo: `click.echo` strips `ESC [ [;?0-9]* <letter>` off a pipe and nothing else. A
-//! fleet `hq.authority_anchor` holding an escape (a CSI sequence; an OSC and CSI mix) has
-//! `config get` of it, with and without `--hive`, delegate where Python prints the
-//! stripped text; one holding every other control character answers byte for byte.
+//! echo: `click.echo` strips `ESC [ [;?0-9]* <letter>` off a pipe and nothing else, and
+//! so does the shim as it writes (bh-6f57nv). A fleet `hq.authority_anchor` holding an
+//! escape (a CSI sequence; an OSC and CSI mix) or any other control character has `config
+//! get` of it, with and without `--hive`, answer Python's bytes.
 //!
 //! Python's root callback prints the authority banner to stderr, flushed, before the
 //! command body, so a reader of both streams at once (a terminal, `2>&1`, an agent's
@@ -59,6 +59,22 @@
 //! counter's control): a read-only `rev-parse` the payload repeats when it is handed the
 //! invocation.
 //!
+//! The audit (bh-6f57nv, `docs/NATIVE.md`) adds, on the same planted worlds:
+//!
+//! - every row of section 6 of `docs/spikes/bh-bevbqq-native-fleet-options.md`: Python
+//!   writes one entry, and each row puts the world back, changes it (the clock, an input,
+//!   the environment, the entry file, its fields, the payload) and asks both sides;
+//!   native answers Python's served bytes or delegates for the row's reason, and the row
+//!   records whether Python still hits;
+//! - the per-op audit against a merged payload: an `hq` section holding every value shape
+//!   (`config get` answers Python's bytes, split and merged, or delegates for a named
+//!   reason), out-of-shape worlds for every op, and the ops that never read a payload;
+//! - off a hit, every read written as Python writes it, split, merged and with either
+//!   stream a closed pipe: a `bd` forward in the order Python's buffers give it, a
+//!   carriage return, a signal, the payload's refusals, and the residuals that still
+//!   delegate after `bd` ran; and the git tracing variables, which delegate before git;
+//! - the audit tables of `docs/NATIVE.md`, held to the tested rows.
+//!
 //! Nothing here reads the real home or the real cache: every path is under the temp
 //! world, and the helper swaps its own environment for the planted one before it imports
 //! the payload. Fail closed: no `uv`, or a helper that fails, fails. It does not run in a
@@ -75,7 +91,8 @@ use std::process::{Command, Stdio};
 
 use beadhive::native::config::{entry, subset};
 use beadhive::native::{
-    closed_stderr_for_conformance, decide_for_conformance, decide_merged_for_conformance,
+    closed_stderr_for_conformance, closed_stdout_for_conformance, decide_for_conformance,
+    decide_merged_for_conformance,
 };
 use serde_json::{json, Value};
 
@@ -394,7 +411,7 @@ fn oracle(
     cases: &[Case],
     envs: &[Vec<(String, String)>],
 ) -> Value {
-    oracle_with(root, world, fleet, cases, envs, false)
+    oracle_asking(root, world, fleet, cases, envs, &Ask::default())
 }
 
 /// [`oracle`], each case also served once more with stderr merged into stdout, and once
@@ -407,19 +424,67 @@ fn oracle_with(
     envs: &[Vec<(String, String)>],
     streams: bool,
 ) -> Value {
+    let ask = Ask {
+        streams,
+        ..Ask::default()
+    };
+    oracle_asking(root, world, fleet, cases, envs, &ask)
+}
+
+/// What an oracle run asks of the helper besides writing and serving each case.
+#[derive(Clone, Debug, Default)]
+struct Ask {
+    /// Serve each case once more with stderr merged into stdout, and once more with
+    /// stderr a closed pipe.
+    streams: bool,
+    /// Serve each case once more with stdout a closed pipe.
+    closed_stdout: bool,
+    /// When the helper writes the entry.
+    writes: Writes,
+    /// The runs' whole environment, instead of the world's.
+    env: Option<Vec<(String, String)>>,
+    /// The runs' clock, instead of [`NOW`].
+    now: Option<f64>,
+}
+
+/// When the helper writes the entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Writes {
+    /// Before each case.
+    #[default]
+    Each,
+    /// For the first case only: every case is served from it.
+    Once,
+    /// Never: each case is served in the world as the test left it.
+    Never,
+}
+
+/// [`oracle`] as `ask` says.
+fn oracle_asking(
+    root: &Path,
+    world: &World,
+    fleet: &str,
+    cases: &[Case],
+    envs: &[Vec<(String, String)>],
+    ask: &Ask,
+) -> Value {
     let runs: Vec<Value> = cases
         .iter()
         .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
         .collect();
+    let env = ask.env.clone().unwrap_or_else(|| world.env());
     let spec = json!({
-        "env": as_map(&world.env()),
+        "env": as_map(&env),
         "cwd": world.text("cwd"),
-        "now": NOW,
+        "now": ask.now.unwrap_or(NOW),
         "fleet": fleet,
         "runs": runs,
         "digest_envs": envs.iter().map(|e| as_map(e)).collect::<Vec<_>>(),
-        "merged": streams,
-        "closed_stderr": streams,
+        "merged": ask.streams,
+        "closed_stderr": ask.streams,
+        "closed_stdout": ask.closed_stdout,
+        "serve_only": ask.writes == Writes::Never,
+        "write_once": ask.writes == Writes::Once,
         "bd_count": world.text(BD_RUNS),
     });
     let spec_path = world.root.join("spec.json");
@@ -617,6 +682,19 @@ fn every_read_port_delegates(
             "{name} {case:?}"
         );
     }
+    // The ops that never read the merged payload do what they do on every HQ host.
+    for (case, verdict) in &HOST_ONLY_OPS {
+        let got = native(&world, &report, case, NOW);
+        match verdict {
+            Verdict::Delegates(why) => assert_eq!(got, Err(*why), "{name} {case:?}"),
+            Verdict::Answers => assert!(got.is_ok(), "{name} {case:?}: {got:?}"),
+        }
+    }
+    assert_eq!(
+        native(&world, &report, &case(&["work", "show", "wd-1"]), NOW),
+        Err("not native-owned"),
+        "{name}"
+    );
 }
 
 /// `git_workspace.hive_match: triplet`: Python resolves a hive by `provider/org/repo`
@@ -670,6 +748,34 @@ fn a_factory_hq_hive_delegates_every_read_port() {
     );
 }
 
+/// A hive name outside the subset's characters (a space, a letter outside ASCII), a
+/// validation command holding a tab, and a float where the subset reads an integer: each
+/// is a value Python accepts and a port's shape does not.
+#[test]
+fn a_payload_value_outside_its_shape_delegates_every_read_port() {
+    for (name, fleet) in [
+        (
+            "oddname",
+            format!(
+                "{FLEET}- provider: github\n  org: planted\n  repo: w\u{ef}dgets two\n  prefix: w2\n"
+            ),
+        ),
+        (
+            "tabcmd",
+            FLEET.replace("  review_gate: human\n", "  review_gate: human\n  validate_cmd: \"a\\tb\"\n"),
+        ),
+        ("nullkind", FLEET.replace("  kind: org-native\n", "  kind: null\n")),
+    ] {
+        every_read_port_delegates(
+            name,
+            "",
+            &fleet,
+            &[(case(&["config", "get", "work.max_commits"]), 0)],
+            subset::PAYLOAD_OUTSIDE,
+        );
+    }
+}
+
 /// An integer wider than 64 bits: `serde_json` would read it as a float, and a container
 /// holding it would print `1.8446744073709552e+19` where Python prints the integer.
 #[test]
@@ -683,9 +789,6 @@ fn a_payload_integer_wider_than_64_bits_delegates_every_read_port() {
         entry::WIDE_INTEGER,
     );
 }
-
-/// What `click.echo` gives up on: the reason a native echo delegates on an escape.
-const ANSI_ESCAPE: &str = "an ANSI escape (click.echo strips it off a terminal)";
 
 /// The `hq` cases an escape world runs: the string itself, as a hive sees it, and the
 /// section that holds it (`json.dumps` escapes ESC there).
@@ -716,10 +819,10 @@ fn answers_as_python(world: &World, report: &Value, case: &Case, python: &Value)
 
 /// A world whose fleet sets `hq.authority_anchor` to the YAML double-quoted `anchor`
 /// (the `hq` section is exempt from the payload gate, so a fleet string reaches the
-/// echo): Python serves `printed` for the string, plain and with `--hive`; the native
-/// side delegates on an escape (`escaped`) and otherwise prints the same bytes. The whole
-/// section answers either way.
-fn an_hq_string_prints_as_click_echo_does(name: &str, anchor: &str, printed: &str, escaped: bool) {
+/// echo): Python serves `printed` for the string, plain and with `--hive`, and so does
+/// the native answer, written to a pipe as the shim writes it (`click.echo`'s strip of a
+/// CSI sequence off a terminal included). The whole section answers too.
+fn an_hq_string_prints_as_click_echo_does(name: &str, anchor: &str, printed: &str) {
     let Some(root) = checkout_root() else {
         return skipped();
     };
@@ -738,15 +841,7 @@ fn an_hq_string_prints_as_click_echo_does(name: &str, anchor: &str, printed: &st
             &json!(format!("{printed}\n")),
             "{name} {case:?}"
         );
-        if escaped {
-            assert_eq!(
-                native(&world, &report, case, NOW),
-                Err(ANSI_ESCAPE),
-                "{name} {case:?}"
-            );
-        } else {
-            answers_as_python(&world, &report, case, python);
-        }
+        answers_as_python(&world, &report, case, python);
     }
     let hive = at(python.get(1).unwrap(), "stderr").as_str().unwrap();
     assert!(hive.ends_with("layer: config\n"), "{name}: {hive}");
@@ -759,22 +854,21 @@ fn an_hq_string_prints_as_click_echo_does(name: &str, anchor: &str, printed: &st
 }
 
 /// An escape and a CSI sequence after it (review of bh-rl4txx, B3): Python strips the
-/// sequence off a pipe, so `a\e[b` prints `a`.
+/// sequence off a pipe, so `a\e[b` prints `a`, and so does the shim (bh-6f57nv).
 #[test]
-fn an_hq_string_holding_a_csi_sequence_delegates() {
-    an_hq_string_prints_as_click_echo_does("esc-csi", "a\\e[b", "a", true);
+fn an_hq_string_holding_a_csi_sequence_answers_it_stripped() {
+    an_hq_string_prints_as_click_echo_does("esc-csi", "a\\e[b", "a");
 }
 
 /// Plain text with a CSI reset, an OSC 8 hyperlink and private-mode CSIs: click strips
 /// only `ESC [ [;?0-9]* <letter>`, so the OSC sequence and its string terminator (lone
-/// escapes) survive. Either way the native side delegates.
+/// escapes) survive, on both sides.
 #[test]
-fn an_hq_string_mixing_osc_and_csi_sequences_delegates() {
+fn an_hq_string_mixing_osc_and_csi_sequences_answers_only_the_csi_stripped() {
     an_hq_string_prints_as_click_echo_does(
         "esc-osc",
         "plain\\e[0m \\e]8;;x\\e\\\\link\\e[2K\\e[?25l",
         "plain \u{1b}]8;;x\u{1b}\\link",
-        true,
     );
 }
 
@@ -786,7 +880,6 @@ fn an_hq_string_holding_other_control_characters_answers() {
         "ctl",
         "a\\rb\\0c\\a\\x7f\\td\\x85e",
         "a\rb\0c\u{7}\u{7f}\td\u{85}e",
-        false,
     );
 }
 
@@ -816,18 +909,26 @@ const CHILD_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_MERGED_JOB";
 /// binary whose whole environment is the world's: `bd` and `git` start through the
 /// process's own `PATH` (and with its `HOME`), so only a planted process keeps them on
 /// the world's planted ones. Each is `{"stdout", "stderr", "merged", "code",
-/// "closed_stdout", "closed_code", "bd_runs", "git_runs"}` (`closed_*` written with
-/// stderr a closed pipe) or `{"delegated": reason, "bd_runs", "git_runs"}`, `bd_runs`
-/// (`git_runs`) holding how many times each of the three decisions (split, merged,
-/// stderr closed) started the planted `bd` (`git`).
+/// "closed_stdout", "closed_code", "closed_out_stderr", "closed_out_code", "bd_runs",
+/// "git_runs"}` (`closed_*` written with stderr a closed pipe, `closed_out_*` with stdout
+/// one) or `{"delegated": reason, "bd_runs", "git_runs"}`, `bd_runs` (`git_runs`) holding
+/// how many times each of the four decisions (split, merged, stderr closed, stdout
+/// closed) started the planted `bd` (`git`).
 fn native_in_a_planted_child(world: &World, report: &Value, cases: &[Case]) -> Vec<Value> {
-    let (package, purelib) = payload(report);
-    let job = world.root.join("merged-job.json");
-    let out = world.root.join("merged-out.json");
     let runs: Vec<Value> = cases
         .iter()
         .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
         .collect();
+    native_runs_in_a_planted_child(world, report, &runs)
+}
+
+/// [`native_in_a_planted_child`] for `runs`, each `{"argv", "cwd"}` and optionally its
+/// own decision environment (`"env"`, pairs), clock (`"now"`) or payload (`"package"`,
+/// `"purelib"`). A process a decision starts still runs in the world's environment.
+fn native_runs_in_a_planted_child(world: &World, report: &Value, runs: &[Value]) -> Vec<Value> {
+    let (package, purelib) = payload(report);
+    let job = world.root.join("merged-job.json");
+    let out = world.root.join("merged-out.json");
     let spec = json!({
         "env": world.env(),
         "package": package,
@@ -878,27 +979,46 @@ fn merged_stream_child() {
             .map(OsString::from)
             .collect();
         let cwd = PathBuf::from(at(run, "cwd").as_str().unwrap());
-        let before = runs_of();
-        let split = decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
-        let after_split = runs_of();
+        let vars: Vec<(String, String)> = run.get("env").map_or_else(
+            || vars.clone(),
+            |env| serde_json::from_value(env.clone()).unwrap(),
+        );
+        let now = run.get("now").and_then(Value::as_f64).unwrap_or(NOW);
+        let path_of = |key: &str, or: &Path| {
+            run.get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| or.to_path_buf(), PathBuf::from)
+        };
+        let (package, purelib) = (path_of("package", &package), path_of("purelib", &purelib));
+        let mut counts = vec![runs_of()];
+        let split = decide_for_conformance(&args, os_pairs(&vars), &cwd, now, &package, &purelib);
+        counts.push(runs_of());
         let merged =
-            decide_merged_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
-        let after_merged = runs_of();
+            decide_merged_for_conformance(&args, os_pairs(&vars), &cwd, now, &package, &purelib);
+        counts.push(runs_of());
         let closed =
-            closed_stderr_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
-        let after_closed = runs_of();
-        let bd_runs = json!([
-            after_split.0 - before.0,
-            after_merged.0 - after_split.0,
-            after_closed.0 - after_merged.0
-        ]);
-        let git_runs = json!([
-            after_split.1 - before.1,
-            after_merged.1 - after_split.1,
-            after_closed.1 - after_merged.1
-        ]);
-        let mut answer = match (split, merged, closed) {
-            (Ok((stdout, stderr, code)), Ok((merged, again)), Ok((closed, closed_code))) => {
+            closed_stderr_for_conformance(&args, os_pairs(&vars), &cwd, now, &package, &purelib);
+        counts.push(runs_of());
+        let closed_out =
+            closed_stdout_for_conformance(&args, os_pairs(&vars), &cwd, now, &package, &purelib);
+        counts.push(runs_of());
+        let deltas = |pick: fn(&(usize, usize)) -> usize| {
+            json!(counts
+                .windows(2)
+                .map(|w| match w {
+                    [before, after] => pick(after) - pick(before),
+                    _ => 0,
+                })
+                .collect::<Vec<_>>())
+        };
+        let (bd_runs, git_runs) = (deltas(|c| c.0), deltas(|c| c.1));
+        let mut answer = match (split, merged, closed, closed_out) {
+            (
+                Ok((stdout, stderr, code)),
+                Ok((merged, again)),
+                Ok((closed, closed_code)),
+                Ok((closed_err, closed_out_code)),
+            ) => {
                 assert_eq!(code, again, "{args:?}");
                 let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
                 json!({
@@ -908,14 +1028,20 @@ fn merged_stream_child() {
                     "code": code,
                     "closed_stdout": text(closed),
                     "closed_code": closed_code,
+                    "closed_out_stderr": text(closed_err),
+                    "closed_out_code": closed_out_code,
                 })
             }
-            (Err(reason), Err(again), Err(closed)) => {
-                assert_eq!((reason, reason), (again, closed), "{args:?}");
+            (Err(reason), Err(again), Err(closed), Err(closed_out)) => {
+                assert_eq!(
+                    (reason, reason, reason),
+                    (again, closed, closed_out),
+                    "{args:?}"
+                );
                 json!({"delegated": reason})
             }
-            (split, merged, closed) => {
-                panic!("{args:?}: {split:?} then {merged:?} then {closed:?}")
+            (split, merged, closed, closed_out) => {
+                panic!("{args:?}: {split:?} then {merged:?} then {closed:?} then {closed_out:?}")
             }
         };
         let fields = answer.as_object_mut().unwrap();
@@ -990,7 +1116,7 @@ fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
         let git = i32::from(case.argv.first() == Some(&"hive"));
         assert_eq!(
             (at(ours, "bd_runs"), at(ours, "git_runs")),
-            (&json!([0, 0, 0]), &json!([git, git, git])),
+            (&json!([0, 0, 0, 0]), &json!([git, git, git, git])),
             "{case:?}: processes started"
         );
     }
@@ -1085,7 +1211,7 @@ const BD_READ_ON_A_HIT: &str =
 
 /// A native delegation on a hit that started neither `bd` nor `git` in any decision.
 fn delegated_unspawned() -> Value {
-    json!({"delegated": BD_READ_ON_A_HIT, "bd_runs": [0, 0, 0], "git_runs": [0, 0, 0]})
+    json!({"delegated": BD_READ_ON_A_HIT, "bd_runs": [0, 0, 0, 0], "git_runs": [0, 0, 0, 0]})
 }
 
 /// How many times each case's runs of `kind` started the planted `bd`, as the oracle
@@ -1195,4 +1321,1093 @@ fn work_brief_on_a_hit_delegates_before_any_process_runs() {
     // What Python prints of a title that is not a string: `str()` of it.
     let str_title = at(python.last().unwrap(), "stdout").as_str().unwrap();
     assert!(str_title.starts_with("# wd-6  7\n"), "{str_title}");
+}
+
+// ---- Section 6: every row, Python against native (bh-6f57nv) -------------------------
+
+/// The one entry file Python wrote in `world` (32 hex digits and `.json`).
+fn entry_file(world: &World) -> PathBuf {
+    let dir = world.root.join("bh/state").join(entry::DIR);
+    let mut found: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".json"))
+                .is_some_and(|stem| stem.len() == 32 && !stem.starts_with("host-"))
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one entry in {}", dir.display());
+    found.pop().unwrap()
+}
+
+/// `from` copied to `to` (which must not exist): directories, files with their modes, and
+/// symbolic links as links.
+fn copy_tree(from: &Path, to: &Path) {
+    let meta = fs::symlink_metadata(from).unwrap();
+    if meta.file_type().is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from).unwrap(), to).unwrap();
+    } else if meta.is_dir() {
+        fs::create_dir(to).unwrap();
+        for item in fs::read_dir(from).unwrap() {
+            let item = item.unwrap();
+            copy_tree(&item.path(), &to.join(item.file_name()));
+        }
+        fs::set_permissions(to, meta.permissions()).unwrap();
+    } else {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// The world's `BH_HOME` put back as `pristine` holds it.
+fn restore(world: &World, pristine: &Path) {
+    let home = world.root.join("bh");
+    let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
+    let entries = home.join("state").join(entry::DIR);
+    let _ = fs::set_permissions(&entries, fs::Permissions::from_mode(0o700));
+    fs::remove_dir_all(&home).unwrap();
+    copy_tree(pristine, &home);
+}
+
+/// The entry rewritten with `field` set to `value` (its mode kept).
+fn set_entry_field(world: &World, field: &str, value: Value) {
+    let path = entry_file(world);
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc.as_object_mut().unwrap().insert(field.into(), value);
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+}
+
+/// The world's environment with `name` set to `value`.
+fn with_var(world: &World, name: &str, value: &str) -> Vec<(String, String)> {
+    let mut env = world.env();
+    env.retain(|(k, _)| k != name);
+    env.push((name.into(), value.into()));
+    env
+}
+
+/// One row of the section 6 tables of `docs/spikes/bh-bevbqq-native-fleet-options.md`:
+/// how the test changes the world after Python wrote its entry, the decision's
+/// environment and clock, and what each side does then.
+struct Row {
+    name: &'static str,
+    change: fn(&World),
+    env: fn(&World) -> Vec<(String, String)>,
+    now: f64,
+    /// The native decision runs against another payload (another release's code).
+    other_payload: bool,
+    /// `None`: native answers, byte for byte Python's served answer. `Some(reason)`: it
+    /// delegates for that reason.
+    native: Option<&'static str>,
+    /// Whether Python serves the entry (`Some(true)`), reads live instead
+    /// (`Some(false)`), or cannot be run against the row (`None`).
+    python_hits: Option<bool>,
+}
+
+fn unchanged(_: &World) {}
+
+/// A row that changes nothing, at [`NOW`], in the world's environment.
+fn row(name: &'static str, native: Option<&'static str>, python_hits: Option<bool>) -> Row {
+    Row {
+        name,
+        change: unchanged,
+        env: World::env,
+        now: NOW,
+        other_payload: false,
+        native,
+        python_hits,
+    }
+}
+
+/// Every row, in the order `docs/NATIVE.md` lists them.
+fn section_6_rows() -> Vec<Row> {
+    [
+        window_and_input_rows(),
+        environment_rows(),
+        entry_rows(),
+        entry_field_rows(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The baseline, the window, and the inputs an entry is digested against.
+fn window_and_input_rows() -> Vec<Row> {
+    let window = Some("outside the entry's validity window");
+    vec![
+        row("baseline", None, Some(true)),
+        Row {
+            now: NOW + 29.0,
+            ..row(
+                "fleet published from another host, inside the window",
+                None,
+                Some(true),
+            )
+        },
+        Row {
+            now: NOW + 30.0,
+            ..row(
+                "fleet published from another host, after the window",
+                window,
+                Some(false),
+            )
+        },
+        Row {
+            now: NOW - 1.0,
+            ..row("a clock behind the entry's fetch", window, Some(false))
+        },
+        Row {
+            change: |w| {
+                let path = w.root.join("bh/config.yaml");
+                let mut text = fs::read_to_string(&path).unwrap();
+                text.push_str("# edited\n");
+                fs::write(path, text).unwrap();
+            },
+            ..row(
+                "host config edited (a comment)",
+                Some("HOST file bytes that are not the entry's"),
+                Some(true),
+            )
+        },
+        Row {
+            change: |w| {
+                private(
+                    &w.root.join("bh/state/api-floor.json"),
+                    b"{\"head\": \"moved\"}",
+                );
+            },
+            ..row(
+                "restore floor rewritten",
+                Some("a restore floor that moved"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| {
+                fs::set_permissions(
+                    w.root.join("bh/state/api-floor.json"),
+                    fs::Permissions::from_mode(0o644),
+                )
+                .unwrap();
+            },
+            ..row(
+                "restore floor open to others",
+                Some("a restore floor that is not an owner-only regular file"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| {
+                private(
+                    &w.root.join("bh/state/hq-fleet-authority-mode.json"),
+                    br#"{"config_head": "cccccccccccccccccccccccccccccccccccccccc", "learned_at": 1, "mode": "trusted", "via": "api"}"#,
+                );
+            },
+            ..row(
+                "learned fleet default changed",
+                Some("a fleet state input that changed"),
+                Some(true),
+            )
+        },
+    ]
+}
+
+/// The variables that select, route or switch off the cache.
+fn environment_rows() -> Vec<Row> {
+    vec![
+        Row {
+            env: |w| with_var(w, "BH_HQ_AUTHORITY_MODE", "signed"),
+            ..row(
+                "BH_HQ_AUTHORITY_MODE=signed",
+                Some("a BH_* variable the native ports do not implement"),
+                Some(false),
+            )
+        },
+        Row {
+            env: |w| with_var(w, "BH_HQ_ROUTE", "api"),
+            ..row(
+                "BH_HQ_ROUTE set",
+                Some("a BH_* variable the native ports do not implement"),
+                Some(true),
+            )
+        },
+        Row {
+            env: |w| with_var(w, "BH_HQ_CONFIG_CACHE", "off"),
+            ..row(
+                "BH_HQ_CONFIG_CACHE=off",
+                Some("a BH_* variable the native ports do not implement"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| {
+                fs::copy(w.root.join("bh/config.yaml"), w.root.join("bh/other.yaml")).unwrap();
+            },
+            env: |w| with_var(w, "BH_CONFIG", &w.text("bh/other.yaml")),
+            ..row(
+                "another BH_CONFIG",
+                Some("an entry written under another selecting environment"),
+                Some(true),
+            )
+        },
+    ]
+}
+
+/// The entry file and its directory.
+fn entry_rows() -> Vec<Row> {
+    vec![
+        Row {
+            change: |w| fs::remove_file(entry_file(w)).unwrap(),
+            ..row(
+                "same-host config write (entries dropped)",
+                Some("no entry in the entry directory"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| fs::write(entry_file(w), "{\"schema\": 2,").unwrap(),
+            ..row(
+                "entry unparsable",
+                Some("an entry that does not parse as a JSON object"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| {
+                fs::set_permissions(entry_file(w), fs::Permissions::from_mode(0o644)).unwrap();
+            },
+            ..row(
+                "entry open to others",
+                Some("an entry that is not an owner-only regular file"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| {
+                let path = entry_file(w);
+                let real = path.with_extension("real");
+                fs::rename(&path, &real).unwrap();
+                std::os::unix::fs::symlink(&real, &path).unwrap();
+            },
+            ..row(
+                "entry a symbolic link",
+                Some("an entry that is not an owner-only regular file"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| {
+                fs::set_permissions(
+                    w.root.join("bh/state").join(entry::DIR),
+                    fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            },
+            ..row(
+                "entry directory open to others",
+                Some("an entry directory that is not this uid's, a symlink, or open to others"),
+                Some(true),
+            )
+        },
+    ]
+}
+
+/// The entry's own fields, the payload it was derived from, and the fallback.
+fn entry_field_rows() -> Vec<Row> {
+    vec![
+        Row {
+            change: |w| set_entry_field(w, "stale", json!(true)),
+            ..row("stale entry", Some("a stale entry"), Some(true))
+        },
+        Row {
+            change: |w| set_entry_field(w, "editable", json!(true)),
+            ..row(
+                "editable payload",
+                Some("an entry an editable payload wrote"),
+                Some(true),
+            )
+        },
+        Row {
+            change: |w| set_entry_field(w, "nudges", json!(1)),
+            ..row(
+                "startup nudges recorded",
+                Some("an entry whose writer printed, or has not counted, config diagnostics"),
+                Some(true),
+            )
+        },
+        Row {
+            change: |w| set_entry_field(w, "payload_sha256", json!("0".repeat(64))),
+            ..row(
+                "payload digest mismatch",
+                Some("a payload that does not match its digest"),
+                Some(false),
+            )
+        },
+        Row {
+            change: |w| set_entry_field(w, "schema", json!(1)),
+            ..row(
+                "schema 1 entry",
+                Some("an entry of another schema"),
+                Some(false),
+            )
+        },
+        Row {
+            other_payload: true,
+            ..row(
+                "payload release changed",
+                Some("an entry another payload derived"),
+                None,
+            )
+        },
+        Row {
+            env: |w| with_var(w, "BH_NATIVE", "0"),
+            ..row(
+                "BH_NATIVE=0 (the fallback)",
+                Some("BH_NATIVE forces the Python payload"),
+                Some(true),
+            )
+        },
+    ]
+}
+
+/// Every row of the section 6 tables, on one planted world (review of bh-rl4txx; Rust ADR
+/// Decision 9): Python writes the entry once, then for each row the world is put back,
+/// changed as the row says, and both sides decide. Native answers Python's served bytes
+/// or delegates, never anything else, and where it delegates the row says whether Python
+/// still hits (native is stricter there) or reads live. The rows are the ones
+/// `docs/NATIVE.md` tabulates.
+#[test]
+fn every_section_6_row_answers_as_python_serves_or_delegates() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("sec6", "");
+    let case = case(&["config", "get", "work.max_commits"]);
+    let report = oracle(&root, &world, FLEET, &[case], &[]);
+    python_wrote_an_answerable_entry(&report, &world.env(), &[case]);
+    let baseline = served(&report, &[case]).pop().unwrap();
+    assert_eq!(at(&baseline, "stdout"), &json!("3\n"));
+    let pristine = world.root.join("pristine-bh");
+    copy_tree(&world.root.join("bh"), &pristine);
+    // Another release's payload: a package with code of its own.
+    let other = world.root.join("other-payload/beadhive");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("config_store.py"), "# another release\n").unwrap();
+    let mut problems = Vec::new();
+    for row in section_6_rows() {
+        restore(&world, &pristine);
+        (row.change)(&world);
+        let env = (row.env)(&world);
+        if let Some(hits) = row.python_hits {
+            let ask = Ask {
+                writes: Writes::Never,
+                env: Some(env.clone()),
+                now: Some(row.now),
+                ..Ask::default()
+            };
+            let python = oracle_asking(&root, &world, FLEET, &[case], &[], &ask);
+            let python = at(&python, "served")
+                .as_array()
+                .unwrap()
+                .first()
+                .unwrap()
+                .clone();
+            if (python == baseline) != hits {
+                problems.push(format!("{}: Python served {python}", row.name));
+            }
+        }
+        let mut run = json!({"argv": case.argv, "cwd": world.text(case.cwd), "env": env,
+                             "now": row.now});
+        if row.other_payload {
+            run.as_object_mut()
+                .unwrap()
+                .insert("package".into(), json!(other));
+        }
+        let ours = native_runs_in_a_planted_child(&world, &report, &[run])
+            .pop()
+            .unwrap();
+        let answered = || {
+            ours.get("delegated").is_none()
+                && (at(&ours, "stdout"), at(&ours, "stderr"), at(&ours, "code"))
+                    == (
+                        at(&baseline, "stdout"),
+                        at(&baseline, "stderr"),
+                        at(&baseline, "code"),
+                    )
+        };
+        let as_row_says = match row.native {
+            None => answered(),
+            Some(reason) => ours.get("delegated") == Some(&json!(reason)),
+        };
+        if !as_row_says {
+            problems.push(format!("{}: native {ours}", row.name));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---- The per-op shape audit against a merged payload (bh-6f57nv)
+// -----------------------
+
+/// A fleet whose `hq` section (the one section of a merged payload a port reads free of
+/// the strict subset) holds every value shape `config get` meets: text with non-ASCII,
+/// quotes, a backslash, a newline, a tab and a control character; a float, a large float,
+/// a null and a boolean; a nested mapping.
+const SHAPES_FLEET: &str = "\
+schema_version: 1
+hq:
+  mode: dolt-server
+  authority_anchor: \"h\\u00e9llo \\u2713 \\u4e2d 'single' \\\"double\\\" back\\\\slash\"
+  remote: \"line one\\nline two\\tafter a tab \\x01 after a control\"
+  tenure: 2.5
+  tenure_refresh: null
+  session_via_port: true
+  authority_expiry_recheck_s: 1.0e+16
+work:
+  max_commits: 3
+  review_gate: human
+managed_repos:
+- provider: github
+  org: planted
+  repo: widgets
+  prefix: wd
+  kind: org-native
+";
+
+/// What a native decision must come to: Python's served answer, or a delegation for this
+/// reason.
+#[derive(Clone, Copy, Debug)]
+enum Verdict {
+    Answers,
+    Delegates(&'static str),
+}
+
+/// The reason `config get` delegates on a scalar that is not an integer.
+const NON_INTEGER: &str = "a non-integer number";
+
+/// The shapes world's cases Python serves (none of them writes), with what native does.
+const SHAPE_READS: [(Case, Verdict); 16] = [
+    (
+        case(&["config", "get", "hq.authority_anchor"]),
+        Verdict::Answers,
+    ),
+    (case(&["config", "get", "hq.remote"]), Verdict::Answers),
+    (
+        case(&["config", "get", "hq.tenure"]),
+        Verdict::Delegates(NON_INTEGER),
+    ),
+    (
+        case(&["config", "get", "hq.authority_expiry_recheck_s"]),
+        Verdict::Delegates(NON_INTEGER),
+    ),
+    (
+        case(&["config", "get", "hq.tenure_refresh"]),
+        Verdict::Answers,
+    ),
+    (
+        case(&["config", "get", "hq.session_via_port"]),
+        Verdict::Answers,
+    ),
+    (case(&["config", "get", "hq.api"]), Verdict::Answers),
+    (case(&["config", "get", "hq"]), Verdict::Answers),
+    (
+        case(&["config", "get", "hq.remote", "--hive", "wd"]),
+        Verdict::Answers,
+    ),
+    (case(&["config", "get", "managed_repos"]), Verdict::Answers),
+    (case(&["--version"]), Verdict::Answers),
+    (
+        case(&["worktree", "path", "--bead", "wd-1", "--hive", "wd"]),
+        Verdict::Answers,
+    ),
+    (
+        Case {
+            argv: &["hive", "context"],
+            cwd: REPO,
+        },
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        Verdict::Delegates(BD_READ_ON_A_HIT),
+    ),
+    (
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+        Verdict::Delegates(BD_READ_ON_A_HIT),
+    ),
+    (
+        case(&["work", "show", "wd-1"]),
+        Verdict::Delegates("not native-owned"),
+    ),
+];
+
+/// The native ops that never read a merged payload, with what each does on an HQ host
+/// whatever the payload holds: the bd passthrough and the host-config writes read the
+/// host layer alone (an `hq` section is outside the subset), and `--version` reads no
+/// config at all. Python is not run for the writes (it would write).
+const HOST_ONLY_OPS: [(Case, Verdict); 4] = [
+    (
+        case(&["bd", "show", "wd-1"]),
+        Verdict::Delegates("the fleet layer may take part (an HQ checkout exists)"),
+    ),
+    (
+        case(&["config", "set", "work.max_commits", "4"]),
+        Verdict::Delegates("the fleet layer may take part (an HQ checkout exists)"),
+    ),
+    (
+        case(&["config", "unset", "work.review_gate"]),
+        Verdict::Delegates("the fleet layer may take part (an HQ checkout exists)"),
+    ),
+    (case(&["--version"]), Verdict::Answers),
+];
+
+/// The per-op audit (`docs/NATIVE.md`, "Per-op audit") against a merged payload whose
+/// `hq` section holds every value shape: each read answers byte for byte as Python serves
+/// it from the entry, split and with both streams merged, or delegates for the reason
+/// the audit names; the ops that never read the payload delegate (or, for `--version`,
+/// answer) whatever it holds.
+#[test]
+fn every_op_reads_a_merged_payload_as_python_does_or_delegates() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("shapes", "");
+    let cases: Vec<Case> = SHAPE_READS.iter().map(|(c, _)| *c).collect();
+    let ask = Ask {
+        streams: true,
+        writes: Writes::Once,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, SHAPES_FLEET, &cases, &[], &ask);
+    let python = at(&report, "served").as_array().unwrap().clone();
+    let merged = at(&report, "merged").as_array().unwrap().clone();
+    let mut all: Vec<Case> = cases.clone();
+    all.extend(HOST_ONLY_OPS.iter().map(|(c, _)| *c));
+    let native = native_in_a_planted_child(&world, &report, &all);
+    let verdicts = SHAPE_READS.iter().chain(&HOST_ONLY_OPS).map(|(_, v)| *v);
+    let mut problems = Vec::new();
+    for (at_case, ((case, verdict), ours)) in all.iter().zip(verdicts).zip(&native).enumerate() {
+        match verdict {
+            Verdict::Delegates(reason) => {
+                if ours.get("delegated") != Some(&json!(reason)) {
+                    problems.push(format!(
+                        "{case:?}: native {ours}, not delegated for {reason}"
+                    ));
+                }
+            }
+            Verdict::Answers if at_case >= python.len() => {
+                // `--version` among the host-only ops: the same answer as among the reads.
+                let read = native.get(cases.iter().position(|c| c.argv == case.argv).unwrap());
+                if read.map(|r| at(r, "stdout")) != Some(at(ours, "stdout")) {
+                    problems.push(format!("{case:?}: native {ours}"));
+                }
+            }
+            Verdict::Answers => {
+                let (python, both) = (python.get(at_case).unwrap(), merged.get(at_case).unwrap());
+                let split = |v: &Value| {
+                    (
+                        v.get("stdout").cloned(),
+                        v.get("stderr").cloned(),
+                        v.get("code").and_then(Value::as_i64),
+                    )
+                };
+                if ours.get("delegated").is_some()
+                    || split(ours) != split(python)
+                    || ours.get("merged") != both.get("merged")
+                {
+                    problems.push(format!("{case:?}: native {ours}, Python {python} {both}"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    // The shapes reached the payload as planted (the cases are not vacuous).
+    let anchor = at(python.first().unwrap(), "stdout").as_str().unwrap();
+    assert!(
+        anchor.starts_with("héllo ✓ 中 'single' \"double\" back\\slash"),
+        "{anchor}"
+    );
+}
+
+// ---- Off a hit: every read answers as Python writes it (bh-6f57nv)
+// ---------------------
+
+/// The planted `bd` of the off-hit world. `list --status <s>` prints, by `s`: a line on
+/// each stream (`both`), stderr without its newline (`partial`), 10000 bytes on stdout
+/// (`big`), carriage returns (`cr`), a line and then a SIGKILL (`sig`), a byte that is
+/// not UTF-8 (`bin`). `ready` prints the truncation notice (on stderr under `--json`) and
+/// a warning without a newline. `show` answers each brief bead (`wd-1` plain, `wd-2` not
+/// JSON, `wd-3` killed, `wd-4` ANSI escapes and carriage returns, `wd-6` fields that are
+/// not text, `wd-7` a list title) and anything else with a line on each stream.
+const OFFHIT_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+case " $* " in
+*" list"*" --status both "*) printf 'list line\n'; printf 'bd-warn: list\n' >&2 ;;
+*" list"*" --status partial "*) printf 'list line\n'; printf 'bd-warn: no newline' >&2 ;;
+*" list"*" --status big "*) head -c 10000 /dev/zero | tr '\0' x; printf '\n'; printf 'bd-warn: big\n' >&2 ;;
+*" list"*" --status cr "*) printf 'a\r\nb\rc\n' ;;
+*" list"*" --status sig "*) printf 'partial\n'; kill -9 $$ ;;
+*" list"*" --status bin "*) printf 'bad \377 byte\n' ;;
+*" list "*) printf 'list line\n' ;;
+*" ready"*" --json "*) printf '[]\n'; printf 'Showing 2 of 5 ready issues\n' >&2 ;;
+*" ready "*) printf 'a\nShowing 2 of 5 ready issues\n'; printf 'bd-warn: ready' >&2 ;;
+*" show wd-1 --json "*) printf '[{"id":"wd-1","title":"T","description":"D"}]\n' ;;
+*" show wd-2 --json "*) printf 'not json\n' ;;
+*" show wd-3 --json "*) kill -9 $$ ;;
+*" show wd-4 --json "*) printf '[{"id":"wd-4","title":"T\\u001b[1mB\\u001b[0m","description":"x\\r\\ny"}]\r\n' ;;
+*" show wd-6 --json "*) printf '[{"id":"wd-6","title":7,"description":null,"design":2.5}]\n' ;;
+*" show wd-7 --json "*) printf '[{"id":"wd-7","title":["l"]}]\n' ;;
+*" show "*) printf 'wd-1 T\n'; printf 'bd-warn: show\n' >&2 ;;
+esac
+exit 0
+"#;
+
+/// A plain host (no `hq` section, no HQ checkout, no learned authority): the host layer
+/// the native loader reads itself.
+const PLAIN_HOST: &str = "\
+schema_version: 1
+work:
+  max_commits: 3
+managed_repos:
+  - provider: github
+    org: planted
+    repo: widgets
+    prefix: wd
+    kind: org-native
+";
+
+/// An unregistered repository of the plain world, under the workspace.
+const OTHER_REPO: &str = "ws/github/planted/other";
+
+/// `git init` of `dir`, in the planted world only.
+fn git_init(world: &World, dir: &str) {
+    let init = Command::new("git")
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
+        .arg(world.root.join(dir))
+        .env_clear()
+        .env("HOME", world.root.join("home"))
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "git init {dir}");
+}
+
+/// A world whose host is [`PLAIN_HOST`] and whose `bd` is `bd`.
+fn plain_world(name: &str, bd: &str) -> World {
+    let world = World::with_bd(name, "", bd);
+    fs::write(world.root.join("bh/config.yaml"), PLAIN_HOST).unwrap();
+    fs::remove_dir_all(world.root.join("bh/hq")).unwrap();
+    fs::remove_file(world.root.join("bh/state/hq-fleet-authority-mode.json")).unwrap();
+    fs::create_dir_all(world.root.join(OTHER_REPO)).unwrap();
+    git_init(&world, OTHER_REPO);
+    world
+}
+
+const fn at_dir(argv: &'static [&'static str], cwd: &'static str) -> Case {
+    Case { argv, cwd }
+}
+
+/// An off-hit read: Python's exit status (`None`: not held, a residual) and what native
+/// does.
+type OffHit = (Case, Option<i64>, Verdict);
+
+/// The off-hit world's `bd` forwards.
+const OFFHIT_FORWARDS: [OffHit; 10] = [
+    (
+        case(&["work", "list", "--hive", "wd", "--status", "both"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "list", "--hive", "wd", "--status", "partial"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "list", "--hive", "wd", "--status", "big"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "list", "--hive", "wd", "--status", "cr"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "list", "--hive", "wd", "--status", "sig"]),
+        Some(247),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "list", "--hive", "wd", "--status", "bin"]),
+        None,
+        Verdict::Delegates("output that is not UTF-8"),
+    ),
+    (
+        case(&["work", "ready", "--hive", "wd"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&[
+            "work", "ready", "--hive", "wd", "--json", "--sort", "priority",
+        ]),
+        Some(3),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        at_dir(&["work", "list", "--status", "both"], REPO),
+        Some(0),
+        Verdict::Answers,
+    ),
+];
+
+/// The off-hit world's echoed answers: `work brief`, `worktree path`, `hive context` and
+/// `config get`, their refusals included.
+const OFFHIT_ECHOES: [OffHit; 20] = [
+    (
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "brief", "wd-2", "--hive", "wd"]),
+        Some(1),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "brief", "wd-3", "--hive", "wd"]),
+        Some(1),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "brief", "wd-4", "--hive", "wd"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "brief", "wd-6", "--hive", "wd"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "brief", "wd-7", "--hive", "wd"]),
+        Some(0),
+        Verdict::Delegates("a list or a mapping Python would print through repr()"),
+    ),
+    (case(&["work", "brief", "wd-1"]), Some(1), Verdict::Answers),
+    (
+        at_dir(&["worktree", "path", "--bead", "wd-1"], REPO),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        at_dir(&["worktree", "path", "--bead", "wd-9"], REPO),
+        Some(1),
+        Verdict::Answers,
+    ),
+    (
+        case(&["worktree", "path", "--bead", "wd-1"]),
+        Some(1),
+        Verdict::Answers,
+    ),
+    (
+        at_dir(
+            &["worktree", "path", "--bead", "wd-1"],
+            "wts/github/planted",
+        ),
+        Some(1),
+        Verdict::Answers,
+    ),
+    (
+        at_dir(&["wt", "path", "wd-1"], "wts/github/planted/widgets/wd-1"),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        at_dir(&["hive", "context"], REPO),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        at_dir(&["hive", "context", "--hook-json"], REPO),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (case(&["hive", "context"]), Some(0), Verdict::Answers),
+    (
+        at_dir(&["hive", "context", "--hook-json"], OTHER_REPO),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["config", "get", "work.max_commits"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["config", "get", "work.max_commits", "--hive", "wd"]),
+        Some(0),
+        Verdict::Answers,
+    ),
+    (
+        case(&["config", "get", "work", "--hive", "wd", "--scope", "host"]),
+        Some(1),
+        Verdict::Answers,
+    ),
+    (
+        case(&["config", "get", "work", "--scope", "nope"]),
+        Some(1),
+        Verdict::Answers,
+    ),
+];
+
+/// Off a verified entry (a host the native loader reads itself) every read of `reads` the
+/// shim answers is Python's, byte for byte, read alone or with both streams on one pipe,
+/// and with either stream a pipe whose reader has gone (review of bh-rl4txx, items a and
+/// d). Every delegation is made before `bd` starts, except the residuals the rows name,
+/// and the shim starts `bd` exactly as often as Python does. Python's merged answers.
+fn off_a_hit_reads_answer_as_python_writes_them(name: &str, reads: &[OffHit]) -> Vec<Value> {
+    let Some(root) = checkout_root() else {
+        skipped();
+        return Vec::new();
+    };
+    let world = plain_world(name, OFFHIT_BD);
+    let cases: Vec<Case> = reads.iter().map(|(c, _, _)| *c).collect();
+    let ask = Ask {
+        streams: true,
+        closed_stdout: true,
+        writes: Writes::Never,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    let kinds = ["served", "merged", "closed_stderr", "closed_stdout"];
+    let column = |key: &str| at(&report, key).as_array().unwrap().clone();
+    let (python, merged, closed_err, closed_out) = (
+        column("served"),
+        column("merged"),
+        column("closed_stderr"),
+        column("closed_stdout"),
+    );
+    let bd_runs: Vec<Vec<i64>> = kinds.iter().map(|k| python_runs(&report, k)).collect();
+    let native = native_in_a_planted_child(&world, &report, &cases);
+    let mut problems = Vec::new();
+    for (n, ((case, code, verdict), ours)) in reads.iter().zip(&native).enumerate() {
+        let py = |list: &[Value]| list.get(n).unwrap().clone();
+        let python = py(&python);
+        if let Some(code) = code {
+            if at(&python, "code") != &json!(code) {
+                problems.push(format!("{case:?}: Python {python}"));
+            }
+        }
+        let python_bd: Vec<i64> = bd_runs.iter().map(|k| *k.get(n).unwrap()).collect();
+        match verdict {
+            Verdict::Delegates(reason) => {
+                if ours.get("delegated") != Some(&json!(reason)) {
+                    problems.push(format!(
+                        "{case:?}: native {ours}, not delegated for {reason}"
+                    ));
+                }
+            }
+            Verdict::Answers => {
+                let (both, err_closed, out_closed) =
+                    (py(&merged), py(&closed_err), py(&closed_out));
+                let same = |ours_key: &str, theirs: &Value, key: &str| {
+                    ours.get(ours_key) == theirs.get(key)
+                };
+                let held = ours.get("delegated").is_none()
+                    && same("stdout", &python, "stdout")
+                    && same("stderr", &python, "stderr")
+                    && same("code", &python, "code")
+                    && same("merged", &both, "merged")
+                    && same("closed_stdout", &err_closed, "stdout")
+                    && same("closed_code", &err_closed, "code")
+                    && same("closed_out_stderr", &out_closed, "stderr")
+                    && same("closed_out_code", &out_closed, "code")
+                    && at(ours, "bd_runs") == &json!(python_bd);
+                if !held {
+                    problems.push(format!(
+                        "{case:?}: native {ours}\n  Python {python}\n  merged {both}\n  \
+                         stderr closed {err_closed}\n  stdout closed {out_closed}\n  \
+                         Python bd runs {python_bd:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert_eq!(closed_out.len(), reads.len());
+    merged
+}
+
+/// The `bd` forwards: a forward's small stdout waits in Python's buffer until the exit,
+/// after all of bd's stderr, and goes out at once from 8192 bytes; a stdout that cannot
+/// be flushed at exit exits 120 in the interpreter's words; a carriage return, a signal
+/// and output that is not UTF-8 (a residual) are each Python's.
+#[test]
+fn off_a_hit_a_bd_forward_is_written_as_pythons_buffers_write_it() {
+    let merged = off_a_hit_reads_answer_as_python_writes_them("offhit-fwd", &OFFHIT_FORWARDS);
+    if merged.is_empty() {
+        return;
+    }
+    // The cases tell the orders apart: a small stdout comes after bd's stderr line, a large
+    // one before it.
+    let both = |n: usize| {
+        at(merged.get(n).unwrap(), "merged")
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(both(0).starts_with("bd-warn: list\n"), "{}", both(0));
+    assert!(both(1).starts_with("bd-warn: no newline"), "{}", both(1));
+    assert!(both(2).starts_with("xxxx"), "{}", both(2));
+}
+
+/// The echoed answers and the payload's refusals (`no --hive given`, `no managed
+/// worktree`, `--hive and --scope cannot be combined`, a bad `--scope`), and `hive
+/// context`'s silence outside a hive and in an unregistered repository: a failed echo
+/// exits 1 and writes nothing after it (`config get --hive`'s layer line).
+#[test]
+fn off_a_hit_an_echoed_answer_or_refusal_is_pythons() {
+    off_a_hit_reads_answer_as_python_writes_them("offhit-echo", &OFFHIT_ECHOES);
+}
+
+/// A `git` that may record its runs (a `GIT_TRACE*` target, or configuration given
+/// through the environment) has every port that would run `git` and could still delegate
+/// after it delegate before it starts (review of bh-rl4txx, item b); so does a `GIT_*`
+/// variable that changes which repository `worktree path` finds. Nothing is started.
+#[test]
+fn a_git_that_may_trace_delegates_before_git_runs() {
+    let world = plain_world("gittrace", OFFHIT_BD);
+    // The payload is never asked: every decision delegates before any process.
+    let report =
+        json!({"package": world.text("cwd"), "purelib": "/e/lib/python3.12/site-packages"});
+    let trace = world.text("trace.json");
+    let mut runs = Vec::new();
+    for (var, value) in [
+        ("GIT_TRACE2_EVENT", trace.as_str()),
+        ("GIT_TRACE", "1"),
+        ("GIT_CONFIG_COUNT", "0"),
+    ] {
+        for (argv, cwd) in [
+            (&["worktree", "path", "--bead", "wd-1"][..], REPO),
+            (&["hive", "context"], REPO),
+            (&["work", "list"], REPO),
+            (&["work", "list", "--hive", "wd"], "cwd"),
+            (&["work", "brief", "wd-1"], REPO),
+        ] {
+            runs.push(json!({"argv": argv, "cwd": world.text(cwd),
+                             "env": with_var(&world, var, value)}));
+        }
+    }
+    runs.push(
+        json!({"argv": ["worktree", "path", "--bead", "wd-1"], "cwd": world.text(REPO),
+                     "env": with_var(&world, "GIT_DIR", &world.text("cwd"))}),
+    );
+    let native = native_runs_in_a_planted_child(&world, &report, &runs);
+    for (run, ours) in runs.iter().zip(&native) {
+        assert!(ours.get("delegated").is_some(), "{run}: {ours}");
+        assert_eq!(
+            (at(ours, "bd_runs"), at(ours, "git_runs")),
+            (&json!([0, 0, 0, 0]), &json!([0, 0, 0, 0])),
+            "{run}: {ours}"
+        );
+    }
+    assert!(!Path::new(&trace).exists());
+}
+
+// ---- The audit's tables in docs/NATIVE.md are the tested ones
+// --------------------------
+
+/// The part of `doc` under the `## <heading>` line, up to the next `## ` heading.
+fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
+    let start = doc
+        .find(&format!("\n## {heading}"))
+        .unwrap_or_else(|| panic!("docs/NATIVE.md has no `## {heading}`"));
+    let rest = doc.get(start + 1..).unwrap();
+    let end = rest
+        .get(3..)
+        .and_then(|r| r.find("\n## "))
+        .map_or(rest.len(), |at| at + 3);
+    rest.get(..end).unwrap()
+}
+
+/// The first cell of each table row of `text` (backticks dropped), with the whole row.
+fn table_rows(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter(|line| line.starts_with("| ") && !line.starts_with("| ---"))
+        .map(|line| {
+            let first = line
+                .trim_start_matches("| ")
+                .split(" | ")
+                .next()
+                .unwrap_or_default();
+            (first.replace('`', ""), line.replace('`', ""))
+        })
+        .collect()
+}
+
+/// `docs/NATIVE.md` names every native-owned operation (and `--version`) once in its
+/// per-op audit, with the delegation reasons the tests above hold the ops to, and lists
+/// every section 6 row with what each side does there.
+#[test]
+fn the_audit_tables_in_the_docs_are_the_tested_ones() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let doc = fs::read_to_string(root.join("docs/NATIVE.md")).unwrap();
+    let audit = section(&doc, "Per-op audit");
+    let ops: Vec<String> = table_rows(audit).into_iter().map(|(op, _)| op).collect();
+    for op in beadhive::catalog::native_owned()
+        .iter()
+        .copied()
+        .chain(["--version"])
+    {
+        let named = ops
+            .iter()
+            .filter(|cell| {
+                cell.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+                    .any(|word| word == op)
+            })
+            .count();
+        assert_eq!(named, 1, "the per-op audit names {op} once: {ops:?}");
+    }
+    for reason in [
+        subset::PAYLOAD_OUTSIDE,
+        BD_READ_ON_A_HIT,
+        NON_INTEGER,
+        entry::WIDE_INTEGER,
+        "not native-owned",
+        "the fleet layer may take part (an HQ checkout exists)",
+    ] {
+        assert!(audit.contains(reason), "the per-op audit names {reason:?}");
+    }
+    let rows = table_rows(section(&doc, "Section 6"));
+    for row in section_6_rows() {
+        let (_, line) = rows
+            .iter()
+            .find(|(name, _)| name.starts_with(row.name))
+            .unwrap_or_else(|| panic!("docs/NATIVE.md has no section 6 row {:?}", row.name));
+        let python = match row.python_hits {
+            Some(true) => "| hits",
+            Some(false) => "| reads live",
+            None => "| not run",
+        };
+        assert!(line.contains(python), "{}: {line}", row.name);
+        match row.native {
+            None => assert!(line.ends_with("| answers |"), "{}: {line}", row.name),
+            Some(reason) => assert!(
+                line.contains(reason) || line.contains("delegates: the same"),
+                "{}: {line}",
+                row.name
+            ),
+        }
+    }
 }

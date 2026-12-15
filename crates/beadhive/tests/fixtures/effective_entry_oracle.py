@@ -4,7 +4,8 @@ of the schema-2 effective-config entry is held to.
 Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
 ...], "digest_envs": [{...}, ...], "merged": <bool, optional>, "closed_stderr": <bool,
-optional>, "bd_count": "<path, optional>"}``. A run is an argv list, run in
+optional>, "closed_stdout": <bool, optional>, "serve_only": <bool, optional>, "write_once":
+<bool, optional>, "bd_count": "<path, optional>"}``. A run is an argv list, run in
 ``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
 Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
 ``config.yaml``, restore floor and state files); nothing of this process's own environment
@@ -30,6 +31,14 @@ It prints one JSON object:
 * ``closed_stderr``: only with ``"closed_stderr": true``, for each argv one more fresh process
   served from the entry with stderr the write end of a pipe whose read end is closed (every
   write to it fails with ``EPIPE``): ``{"stdout", "code"}``.
+* ``closed_stdout``: only with ``"closed_stdout": true``, the same with stdout the closed
+  pipe: ``{"stderr", "code"}``.
+
+``"serve_only": true`` runs no writer and leaves the entry directory as the test planted it
+(each ``writer`` item is ``null``): the served runs say what Python makes of a world the test
+changed after an earlier report wrote its entry (a hit prints the answer; a miss is the live
+read the served run forbids). ``"write_once": true`` writes the entry for the first argv only
+and serves every argv from it (later ``writer`` items are ``null``).
 * ``entries``: the entry files after each case's runs.
 * ``bd_runs``: only with ``"bd_count"``, the file the world's planted ``bd`` appends one line to
   each time it runs: ``{"writer", "served", "merged", "closed_stderr"}``, each a list with how
@@ -96,24 +105,27 @@ def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) ->
     }
 
 
-def run_closed_stderr(spec: dict, case: list[str] | dict) -> dict:
+def run_closed(spec: dict, case: list[str] | dict, closed: str) -> dict:
+    """One served run with ``closed`` (``"stdout"`` or ``"stderr"``) the write end of a pipe
+    whose read end is closed; the other stream captured."""
     argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
     read_end, write_end = os.pipe()
     os.close(read_end)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, closed: write_end}
     try:
         done = subprocess.run(
             [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"], *argv],
             env=spec["env"],
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=write_end,
             timeout=300,
             check=False,
+            **streams,
         )
     finally:
         os.close(write_end)
-    return {"stdout": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+    other = "stderr" if closed == "stdout" else "stdout"
+    return {other: getattr(done, other).decode("utf-8", "replace"), "code": done.returncode}
 
 
 def lines(path: str | None) -> int:
@@ -148,9 +160,19 @@ def digest_under(env: dict) -> str:
 
 
 def entries(home: Path) -> list[dict]:
+    """The entries in the directory, as Python wrote them (a planted file that is not one, a
+    link or unparsable bytes, is left out: the test planted it)."""
     directory = home / "state" / "hq-effective-config"
     found = sorted(p for p in directory.glob("*.json") if not p.name.startswith("host-"))
-    return [json.loads(p.read_text()) for p in found]
+    parsed = []
+    for path in found:
+        if path.is_symlink():
+            continue
+        try:
+            parsed.append(json.loads(path.read_text()))
+        except (OSError, ValueError):
+            continue
+    return parsed
 
 
 def main(argv: list[str]) -> int:
@@ -165,19 +187,27 @@ def main(argv: list[str]) -> int:
     from beadhive import config_store
 
     home = Path(spec["env"]["BH_HOME"])
-    writer, served, merged, closed_stderr, after = [], [], [], [], []
+    writer, served, merged, closed_stderr, closed_stdout, after = [], [], [], [], [], []
     count = spec.get("bd_count")
-    bd_runs = {"writer": [], "served": [], "merged": [], "closed_stderr": []}
-    for args in spec["runs"]:
-        for item in (home / "state" / "hq-effective-config").glob("*.json"):
-            item.unlink()
-        writer.append(counted(count, bd_runs, "writer", run, "write", spec, args))
+    bd_runs = {"writer": [], "served": [], "merged": [], "closed_stderr": [], "closed_stdout": []}
+    for at, args in enumerate(spec["runs"]):
+        writes = not spec.get("serve_only") and (at == 0 or not spec.get("write_once"))
+        if writes:
+            for item in (home / "state" / "hq-effective-config").glob("*.json"):
+                item.unlink()
+            writer.append(counted(count, bd_runs, "writer", run, "write", spec, args))
+        else:
+            writer.append(None)
         served.append(counted(count, bd_runs, "served", run, "serve", spec, args))
         if spec.get("merged"):
             merged.append(counted(count, bd_runs, "merged", run, "serve", spec, args, merged=True))
         if spec.get("closed_stderr"):
             closed_stderr.append(
-                counted(count, bd_runs, "closed_stderr", run_closed_stderr, spec, args)
+                counted(count, bd_runs, "closed_stderr", run_closed, spec, args, "stderr")
+            )
+        if spec.get("closed_stdout"):
+            closed_stdout.append(
+                counted(count, bd_runs, "closed_stdout", run_closed, spec, args, "stdout")
             )
         after.append(entries(home))
     report = {
@@ -197,6 +227,7 @@ def main(argv: list[str]) -> int:
         "served": served,
         "merged": merged,
         "closed_stderr": closed_stderr,
+        "closed_stdout": closed_stdout,
         "entries": after,
     }
     if count is not None:
