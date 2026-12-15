@@ -25,8 +25,8 @@ def test_doctor_warnings_are_normalized_alerts(monkeypatch):
             "code": "doctor.warning",
             "message": "missing required dependency: bd",
             "remediation": (
-                "Run `bh doctor` for the full diagnostic context, then address the condition "
-                "named in this alert."
+                "Run `bh doctor --section warnings` for the full diagnostic context, then "
+                "address the condition named in this alert."
             ),
         }
     ]

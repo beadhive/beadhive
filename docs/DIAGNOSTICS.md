@@ -7,6 +7,23 @@ stray folders (module: `doctor.py`). It's **informational** — always exits 0.
 bh doctor
 ```
 
+## Choosing sections
+
+The `warnings` and `writer_fence` sections dominate runtime (about 30 minutes on a large
+factory), so plain `bh doctor` skips them (`doctor.skip_sections`, default
+`[warnings, writer_fence]`). Every skip is named, never silent: text prints
+`skipped (... use --full)` and `--json` / the `beadhive://doctor` MCP resource carry a
+`skipped_sections` map (name -> reason); `warnings` and `writer_fence` are empty in that case,
+which is not a clean result.
+
+- `bh doctor --section NAME` (repeatable) runs only the named sections, e.g.
+  `bh doctor --section warnings` for the full warning list.
+- `bh doctor --full` runs every section.
+- `doctor.skip_sections: []` runs everything by default.
+
+Plain `bh doctor` still refreshes the per-hive bd schema records that `bh hive ready` reads, on
+an always-on path independent of the warnings section.
+
 ## What it shows
 
 - **Config** — resolved `config.yaml` path, the workspace root, and which
