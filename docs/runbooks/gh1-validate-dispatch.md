@@ -197,6 +197,17 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    next change needs a new entry (see the allow-list runbook). The next step is
    [enabling `shadow`](validation-shadow.md).
 
+## After GH1: the finish
+
+GH1 is a stage 1 step and says nothing about the exact-tree `finish` (stage 1b). The column
+`finish-exact` stays off until the operator lists it in `shadow_at`, and a finish dispatches its
+candidate M through the same signed phase-2 workflow (`bead` = the epic, a per-bead concurrency
+group, `cancel-in-progress: true`), so the GH1 run above is also the proof that run depends on.
+Adding it, the S1-S8 bar, moving it to `accept_at` and the rollback are in the
+[finish-exact runbook](finish-exact.md). Any change to `validate-dispatch.yml` or a validator file
+changes the digest: [allow-list it](validator-digest-allow-list.md) before the next shadow, or
+every `finish-exact` pair is `unverified`.
+
 ## Residuals to carry
 
 - A shard reports `fenced` only from the isolation port's fence proof. A missing or weaker proof

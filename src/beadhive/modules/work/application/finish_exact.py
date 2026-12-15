@@ -81,6 +81,9 @@ class Built:
     tree: str
     ref: str
     outcomes: dict = field(default_factory=dict, compare=False)
+    #: When M was built (ISO, UTC): the start of the candidate-to-verdict wall time the shadow
+    #: report shows.  Not part of the candidate's identity.
+    built_at: str = field(default="", compare=False)
 
     @property
     def merge(self) -> str:
@@ -248,7 +251,8 @@ def prepare(
         f"({candidate.container[:12]}) --no-ff onto {base} ({candidate.parent[:12]}), "
         f"tree {scratch.tree[:12]}"
     )
-    return Built(variant, candidate, scratch.tree, ref)
+    built_at = dt.datetime.now(dt.UTC).isoformat()
+    return Built(variant, candidate, scratch.tree, ref, built_at=built_at)
 
 
 def _branch(base: str) -> str:
@@ -439,6 +443,7 @@ def record_reproduction(api, entry, main, built: Built, *, base: str, pre: str) 
         "landed_tree": landed_tree,
         "base_moved": moved,
         "equal": equal,
+        "candidate_at": built.built_at or None,
         "recorded_at": dt.datetime.now(dt.UTC).isoformat(),
     }
     verdict = "equals" if equal else "DIFFERS FROM"

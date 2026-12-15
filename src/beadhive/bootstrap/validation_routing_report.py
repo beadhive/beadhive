@@ -22,6 +22,7 @@ Silent when nothing is configured: routing off everywhere, no trust entry, nothi
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -247,20 +248,25 @@ def _imported(run: dict) -> bool:
 
 
 def shadow_for_root(
-    validation_root: Path | None, local: LocalRuns
+    validation_root: Path | None, local: LocalRuns, *, now: dt.datetime | None = None
 ) -> shadow_report.ShadowReport | None:
     """The shadow report under one hive's ``<git-private>/validation``, or ``None`` when it has
-    no trust report (or no such directory)."""
+    no trust report and no shadow finish record (or no such directory).  ``now`` is S1's clock
+    (default: the current time); the S1-S8 bar is built only with ``finish-exact`` evidence."""
     if validation_root is None:
         return None
     reports, skipped = shadow_report.read_trust_reports(validation_root)
-    if not reports and not skipped:
+    finishes = shadow_report.read_finish_records(validation_root)
+    if not reports and not skipped and not finishes:
         return None
     return shadow_report.build_report(
         reports,
         shadow_report.read_remote_reds(validation_root),
         local_verdict_reader(local),
         skipped=skipped,
+        finishes=finishes,
+        stage1_first_accept=shadow_report.read_attested_submit_first(validation_root),
+        now=(now or dt.datetime.now(dt.UTC)).isoformat(),
     )
 
 
@@ -339,4 +345,52 @@ def _render_shadow(echo, shadow: dict) -> None:
         echo(
             f"    ✗ contradicted green: {pair['entry']}/{pair['key']} tree {pair['tree'][:12]} "
             f"cmd_hash {pair['cmd_hash']}"
+        )
+    if shadow.get("bar"):
+        _render_bar(echo, shadow["bar"])
+
+
+def _seconds(value) -> str:
+    return "n/a" if value is None else f"{value:.0f}s"
+
+
+def _render_bar(echo, bar: dict) -> None:
+    """The finish-exact shadow bar (trust ADR Amendment S1B, 1b.6): every row with its count,
+    its threshold and met / not met; S3, S4 and S6 per key; the informational figures."""
+    echo("    finish-exact shadow bar (S1-S8; the operator decides, the report only counts)")
+    for row in bar["rows"]:
+        state = "met" if row["met"] else "not met"
+        echo(
+            f"      {row['id']} {row['name']}: {row['count']} (threshold {row['threshold']}): "
+            f"{state}"
+        )
+        if row["detail"]:
+            echo(f"        {row['detail']}")
+        for key in row["keys"]:
+            echo(
+                f"        {row['id']} {key['key']}: {key['count']} (threshold {key['threshold']}): "
+                f"{'met' if key['met'] else 'not met'}; {key['detail']}"
+            )
+        for reset in row.get("resets", []):
+            echo(
+                f"        ✗ reset by contradicted green: {reset['key']} (epic {reset['epic']}, "
+                f"M {str(reset['merge'])[:12]})"
+            )
+        for gap in row.get("no_completed_run", []):
+            echo(
+                f"        no completed run: epic {gap['epic']}, M {str(gap['merge'])[:12]} "
+                "(neither counts nor resets)"
+            )
+    info = bar["informational"]
+    share = info["stale_share"]
+    echo(
+        f"      informational: candidate-to-verdict p50 {_seconds(info['wall_p50_s'])}, "
+        f"p90 {_seconds(info['wall_p90_s'])} ({info['wall_samples']} sample(s)); stale share "
+        f"{'n/a' if share is None else f'{share:.0%}'} "
+        f"({info['stale_finishes']} of {info['finishes_recorded']} finish(es))"
+    )
+    for gap in info["stale_without_executed_pair"]:
+        echo(
+            f"      stale finish with no executed pair (not agreement): epic {gap['epic']}, "
+            f"M {str(gap['merge'])[:12]}"
         )
