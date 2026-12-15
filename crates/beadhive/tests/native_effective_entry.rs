@@ -69,10 +69,16 @@
 //! - the per-op audit against a merged payload: an `hq` section holding every value shape
 //!   (`config get` answers Python's bytes, split and merged, or delegates for a named
 //!   reason), out-of-shape worlds for every op, and the ops that never read a payload;
-//! - off a hit, every read written as Python writes it, split, merged and with either
-//!   stream a closed pipe: a `bd` forward in the order Python's buffers give it, a
-//!   carriage return, a signal, the payload's refusals, and the residuals that still
-//!   delegate after `bd` ran; and the git tracing variables, which delegate before git;
+//! - off a hit, every read written as Python writes it, split, merged, with either stream
+//!   a closed pipe and with either on `/dev/full`: a `bd` forward in the order Python's
+//!   buffers give it, a carriage return, a signal, the payload's refusals, `--version`'s
+//!   unflushed `print`, and the residuals that still delegate after `bd` ran; the git
+//!   tracing variables, which delegate before git; and a `git` that is on `PATH` but
+//!   cannot be started, which the payload raises on;
+//! - on a hit, `--version` the same way, and `/dev/full` after the banner, where the shim
+//!   leaves out only the payload's timestamped `cli_command_error` event;
+//! - the words of a failed write, held to the payload interpreter's `OSError` for every
+//!   errno;
 //! - the audit tables of `docs/NATIVE.md`, held to the tested rows.
 //!
 //! Nothing here reads the real home or the real cache: every path is under the temp
@@ -92,7 +98,7 @@ use std::process::{Command, Stdio};
 use beadhive::native::config::{entry, subset};
 use beadhive::native::{
     closed_stderr_for_conformance, closed_stdout_for_conformance, decide_for_conformance,
-    decide_merged_for_conformance,
+    decide_merged_for_conformance, raised_for_conformance, unwritable_for_conformance,
 };
 use serde_json::{json, Value};
 
@@ -100,6 +106,9 @@ const HELPER: &str = "crates/beadhive/tests/fixtures/effective_entry_oracle.py";
 
 /// The planted clock: any fixed instant; both sides read it, nothing sleeps.
 const NOW: f64 = 1_000_000.0;
+
+/// `ENOSPC` (28 on Linux and macOS): what every write to `/dev/full` fails with.
+const ENOSPC: i32 = 28;
 
 const FLEET: &str = "\
 schema_version: 1
@@ -439,12 +448,16 @@ struct Ask {
     streams: bool,
     /// Serve each case once more with stdout a closed pipe.
     closed_stdout: bool,
+    /// Serve each case twice more, with stdout and then stderr on `/dev/full`.
+    full: bool,
     /// When the helper writes the entry.
     writes: Writes,
     /// The runs' whole environment, instead of the world's.
     env: Option<Vec<(String, String)>>,
     /// The runs' clock, instead of [`NOW`].
     now: Option<f64>,
+    /// The errnos whose `OSError` the helper words (its report's `raised`).
+    errnos: Vec<i32>,
 }
 
 /// When the helper writes the entry.
@@ -483,9 +496,11 @@ fn oracle_asking(
         "merged": ask.streams,
         "closed_stderr": ask.streams,
         "closed_stdout": ask.closed_stdout,
+        "full": ask.full,
         "serve_only": ask.writes == Writes::Never,
         "write_once": ask.writes == Writes::Once,
         "bd_count": world.text(BD_RUNS),
+        "errnos": ask.errnos,
     });
     let spec_path = world.root.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
@@ -926,6 +941,21 @@ fn native_in_a_planted_child(world: &World, report: &Value, cases: &[Case]) -> V
 /// own decision environment (`"env"`, pairs), clock (`"now"`) or payload (`"package"`,
 /// `"purelib"`). A process a decision starts still runs in the world's environment.
 fn native_runs_in_a_planted_child(world: &World, report: &Value, runs: &[Value]) -> Vec<Value> {
+    native_runs_in_a_child(world, report, runs, &world.env(), false)
+}
+
+/// [`native_runs_in_a_planted_child`] in a child whose whole environment is `env`. With
+/// `full`, each native answer also has `"full_out"` and `"full_err"`: written with stdout
+/// (then stderr) failing every write with `ENOSPC`, as on `/dev/full`, each `{"other":
+/// the other stream's bytes, "code"}`, or `{"unwritten": true}` for an answer left
+/// unwritten having written nothing (those decisions are not counted in `bd_runs`).
+fn native_runs_in_a_child(
+    world: &World,
+    report: &Value,
+    runs: &[Value],
+    env: &[(String, String)],
+    full: bool,
+) -> Vec<Value> {
     let (package, purelib) = payload(report);
     let job = world.root.join("merged-job.json");
     let out = world.root.join("merged-out.json");
@@ -937,12 +967,13 @@ fn native_runs_in_a_planted_child(world: &World, report: &Value, runs: &[Value])
         "out": out,
         "count": world.text(BD_RUNS),
         "git_count": world.text(GIT_RUNS),
+        "full": full,
     });
     fs::write(&job, serde_json::to_vec(&spec).unwrap()).unwrap();
     let done = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "merged_stream_child", "--test-threads=1"])
         .env_clear()
-        .envs(world.env())
+        .envs(env.iter().cloned())
         .env(CHILD_JOB, &job)
         .current_dir(world.root.join("cwd"))
         .stdin(Stdio::null())
@@ -1047,6 +1078,14 @@ fn merged_stream_child() {
         let fields = answer.as_object_mut().unwrap();
         fields.insert("bd_runs".into(), bd_runs);
         fields.insert("git_runs".into(), git_runs);
+        let full = spec.get("full") == Some(&json!(true));
+        if full && !fields.contains_key("delegated") {
+            for (key, stdout_fails) in [("full_out", true), ("full_err", false)] {
+                let decision = (args.as_slice(), vars.as_slice(), cwd.as_path(), now);
+                let value = on_dev_full(decision, (&package, &purelib), stdout_fails);
+                fields.insert(key.into(), value);
+            }
+        }
         answers.push(answer);
     }
     fs::write(
@@ -1054,6 +1093,37 @@ fn merged_stream_child() {
         serde_json::to_vec(&Value::Array(answers)).unwrap(),
     )
     .unwrap();
+}
+
+/// The native answer to `decision` (`args`, `vars`, `cwd`, `now`) with the payload at
+/// `payload`, written with stdout (`stdout_fails`) or stderr failing every write with
+/// `ENOSPC`: `{"other": the other stream's bytes, "code"}`, or `{"unwritten": true}` for
+/// an answer left unwritten having written nothing.
+fn on_dev_full(
+    (args, vars, cwd, now): (&[OsString], &[(String, String)], &Path, f64),
+    (package, purelib): (&Path, &Path),
+    stdout_fails: bool,
+) -> Value {
+    let written = unwritable_for_conformance(
+        args,
+        os_pairs(vars),
+        cwd,
+        now,
+        package,
+        purelib,
+        stdout_fails,
+        ENOSPC,
+    );
+    match written {
+        Ok((other, Some(code))) => {
+            json!({"other": String::from_utf8(other).unwrap(), "code": code})
+        }
+        Ok((other, None)) => {
+            assert!(other.is_empty(), "{args:?}: unwritten after {other:?}");
+            json!({"unwritten": true})
+        }
+        Err(reason) => panic!("{args:?}: the decision changed to {reason}"),
+    }
 }
 
 /// Python prints the authority banner to stderr, flushed, before the command runs: with
@@ -1068,7 +1138,12 @@ fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
         return skipped();
     };
     let world = World::new("merged", "");
-    let report = oracle_with(&root, &world, FLEET, &MERGED_CASES, &[], true);
+    let ask = Ask {
+        streams: true,
+        full: true,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &MERGED_CASES, &[], &ask);
     python_wrote_an_answerable_entry(&report, &world.env(), &MERGED_CASES);
     let python = served(&report, &MERGED_CASES);
     let merged = at(&report, "merged").as_array().unwrap();
@@ -1076,7 +1151,11 @@ fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
     // The banner alone: what `config get` of a plain key prints on stderr.
     let banner = at(python.first().unwrap(), "stderr").as_str().unwrap();
     assert!(!banner.is_empty(), "no authority banner to order");
-    let native = native_in_a_planted_child(&world, &report, &MERGED_CASES);
+    let runs: Vec<Value> = MERGED_CASES
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
+    let native = native_runs_in_a_child(&world, &report, &runs, &world.env(), true);
     for ((case, python), (both, ours)) in MERGED_CASES
         .iter()
         .zip(&python)
@@ -1121,6 +1200,122 @@ fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
         );
     }
     stderr_closed_as_python(&report, &MERGED_CASES, &native);
+    full_device_after_the_banner(&report, &MERGED_CASES, &native);
+}
+
+/// The one line Python writes that the shim leaves out: the boundary handler's
+/// `cli_command_error` event (it carries a timestamp).
+const COMMAND_ERROR_EVENT: &str = "\"event\": \"cli_command_error\"";
+
+/// With stdout on `/dev/full` after the banner, Python's echo raises `OSError` (`ENOSPC`)
+/// past click to its boundary handler: the `cli_command_error` event, `✗ OSError: [Errno
+/// 28] No space left on device`, then at exit the interpreter's words for stdout and
+/// status 120. The native answer writes all of it but the event line (review of
+/// bh-6f57nv, B3: an unresolved divergence, `docs/NATIVE.md` residuals). With stderr on
+/// `/dev/full` the banner itself fails, before any byte: native leaves the answer
+/// unwritten, for the payload to write.
+fn full_device_after_the_banner(report: &Value, cases: &[Case], native: &[Value]) {
+    let full_stdout = at(report, "full_stdout").as_array().unwrap();
+    assert_eq!(full_stdout.len(), cases.len());
+    for ((case, python), ours) in cases.iter().zip(full_stdout).zip(native) {
+        let stderr = at(python, "stderr").as_str().unwrap();
+        let (events, rest): (Vec<&str>, Vec<&str>) = stderr
+            .split_inclusive('\n')
+            .partition(|line| line.contains(COMMAND_ERROR_EVENT));
+        assert_eq!(events.len(), 1, "{case:?}: Python {stderr:?}");
+        assert!(
+            stderr.contains("\u{2717} OSError: [Errno 28] No space left on device\n"),
+            "{case:?}: Python {stderr:?}"
+        );
+        assert_eq!(at(python, "code"), &json!(120), "{case:?}");
+        let full = at(ours, "full_out");
+        assert_eq!(
+            (full.get("other"), full.get("code")),
+            (Some(&json!(rest.concat())), Some(&json!(120))),
+            "{case:?}: stdout on /dev/full"
+        );
+        assert_eq!(
+            at(ours, "full_err"),
+            &json!({"unwritten": true}),
+            "{case:?}: stderr on /dev/full"
+        );
+    }
+}
+
+/// `bh --version` on a host with a verified entry: Python prints it without a flush
+/// before any command tree, so there is no banner, and a stdout that cannot be written
+/// fails at exit, 120 in the interpreter's words for the real error (review of
+/// bh-6f57nv, B1). The native answer is Python's, split, merged, with either stream a
+/// closed pipe and with either on `/dev/full`.
+#[test]
+fn version_is_written_as_python_prints_it_on_a_hit() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("version-hit", "");
+    // The first case writes the entry and shows the world is a hit (its banner).
+    let cases = [
+        *MERGED_CASES.first().unwrap(),
+        Case {
+            argv: &["--version"],
+            cwd: "cwd",
+        },
+    ];
+    let ask = Ask {
+        streams: true,
+        closed_stdout: true,
+        full: true,
+        writes: Writes::Once,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    let cell = |key: &str, n: usize| at(&report, key).as_array().unwrap().get(n).unwrap().clone();
+    assert_ne!(at(&cell("served", 0), "stderr"), &json!(""), "not a hit");
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
+    let native = native_runs_in_a_child(&world, &report, &runs, &world.env(), true);
+    let ours = native.get(1).unwrap();
+    let python = |key: &str| cell(key, 1);
+    assert_eq!(
+        (
+            at(&python("served"), "stderr"),
+            at(&python("served"), "code")
+        ),
+        (&json!(""), &json!(0))
+    );
+    let closed_out = python("closed_stdout");
+    assert_eq!(at(&closed_out, "code"), &json!(120));
+    assert!(at(&closed_out, "stderr")
+        .as_str()
+        .unwrap()
+        .ends_with("\nBrokenPipeError: [Errno 32] Broken pipe\n"));
+    let full_out = python("full_stdout");
+    assert_eq!(at(&full_out, "code"), &json!(120));
+    assert!(at(&full_out, "stderr")
+        .as_str()
+        .unwrap()
+        .ends_with("\nOSError: [Errno 28] No space left on device\n"));
+    // Each native field (a path into the answer) against Python's column and field.
+    let columns: [(&[&str], &str, &str); 12] = [
+        (&["stdout"], "served", "stdout"),
+        (&["stderr"], "served", "stderr"),
+        (&["code"], "served", "code"),
+        (&["merged"], "merged", "merged"),
+        (&["closed_stdout"], "closed_stderr", "stdout"),
+        (&["closed_code"], "closed_stderr", "code"),
+        (&["closed_out_stderr"], "closed_stdout", "stderr"),
+        (&["closed_out_code"], "closed_stdout", "code"),
+        (&["full_out", "other"], "full_stdout", "stderr"),
+        (&["full_out", "code"], "full_stdout", "code"),
+        (&["full_err", "other"], "full_stderr", "stdout"),
+        (&["full_err", "code"], "full_stderr", "code"),
+    ];
+    for (path, column, key) in columns {
+        let native = path.iter().fold(ours, |value, step| at(value, step));
+        assert_eq!(native, at(&python(column), key), "{path:?}: native {ours}");
+    }
 }
 
 /// With stderr a closed pipe Python's banner `print` fails before the verb runs: click
@@ -2070,8 +2265,9 @@ const OFFHIT_FORWARDS: [OffHit; 10] = [
 ];
 
 /// The off-hit world's echoed answers: `work brief`, `worktree path`, `hive context` and
-/// `config get`, their refusals included.
-const OFFHIT_ECHOES: [OffHit; 20] = [
+/// `config get`, their refusals included; and `--version`, printed without a flush.
+const OFFHIT_ECHOES: [OffHit; 21] = [
+    (case(&["--version"]), Some(0), Verdict::Answers),
     (
         case(&["work", "brief", "wd-1", "--hive", "wd"]),
         Some(0),
@@ -2169,21 +2365,33 @@ const OFFHIT_ECHOES: [OffHit; 20] = [
     ),
 ];
 
+/// What [`off_a_hit_reads_answer_as_python_writes_them`] saw: Python's merged answers,
+/// and each `(case, stream)` whose native answer was left unwritten with that stream on
+/// `/dev/full` (`"stdout"` or `"stderr"`).
+#[derive(Default)]
+struct OffHitSeen {
+    merged: Vec<Value>,
+    unwritten: Vec<(Case, &'static str)>,
+}
+
 /// Off a verified entry (a host the native loader reads itself) every read of `reads` the
 /// shim answers is Python's, byte for byte, read alone or with both streams on one pipe,
 /// and with either stream a pipe whose reader has gone (review of bh-rl4txx, items a and
 /// d). Every delegation is made before `bd` starts, except the residuals the rows name,
-/// and the shim starts `bd` exactly as often as Python does. Python's merged answers.
-fn off_a_hit_reads_answer_as_python_writes_them(name: &str, reads: &[OffHit]) -> Vec<Value> {
+/// and the shim starts `bd` exactly as often as Python does. With either stream on
+/// `/dev/full` (`ENOSPC`) a native answer is Python's other stream and status, or is left
+/// unwritten having written nothing (review of bh-6f57nv, B3).
+fn off_a_hit_reads_answer_as_python_writes_them(name: &str, reads: &[OffHit]) -> OffHitSeen {
     let Some(root) = checkout_root() else {
         skipped();
-        return Vec::new();
+        return OffHitSeen::default();
     };
     let world = plain_world(name, OFFHIT_BD);
     let cases: Vec<Case> = reads.iter().map(|(c, _, _)| *c).collect();
     let ask = Ask {
         streams: true,
         closed_stdout: true,
+        full: true,
         writes: Writes::Never,
         ..Ask::default()
     };
@@ -2196,8 +2404,14 @@ fn off_a_hit_reads_answer_as_python_writes_them(name: &str, reads: &[OffHit]) ->
         column("closed_stderr"),
         column("closed_stdout"),
     );
+    let (full_out, full_err) = (column("full_stdout"), column("full_stderr"));
     let bd_runs: Vec<Vec<i64>> = kinds.iter().map(|k| python_runs(&report, k)).collect();
-    let native = native_in_a_planted_child(&world, &report, &cases);
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
+    let native = native_runs_in_a_child(&world, &report, &runs, &world.env(), true);
+    let mut unwritten = Vec::new();
     let mut problems = Vec::new();
     for (n, ((case, code, verdict), ours)) in reads.iter().zip(&native).enumerate() {
         let py = |list: &[Value]| list.get(n).unwrap().clone();
@@ -2239,12 +2453,35 @@ fn off_a_hit_reads_answer_as_python_writes_them(name: &str, reads: &[OffHit]) ->
                          Python bd runs {python_bd:?}"
                     ));
                 }
+                for (key, stream, other, theirs) in [
+                    ("full_out", "stdout", "stderr", py(&full_out)),
+                    ("full_err", "stderr", "stdout", py(&full_err)),
+                ] {
+                    let full = ours.get(key).unwrap_or(&Value::Null);
+                    if full.get("unwritten") == Some(&json!(true)) {
+                        unwritten.push((*case, stream));
+                    } else if full.get("other") != theirs.get(other)
+                        || full.get("code") != theirs.get("code")
+                    {
+                        problems.push(format!(
+                            "{case:?}: {stream} on /dev/full: native {full}, Python {theirs}"
+                        ));
+                    }
+                }
             }
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert_eq!(closed_out.len(), reads.len());
-    merged
+    OffHitSeen { merged, unwritten }
+}
+
+/// The `(argv, stream)` pairs of `seen.unwritten`.
+fn unwritten_argvs(seen: &OffHitSeen) -> Vec<(Vec<&'static str>, &'static str)> {
+    seen.unwritten
+        .iter()
+        .map(|(case, stream)| (case.argv.to_vec(), *stream))
+        .collect()
 }
 
 /// The `bd` forwards: a forward's small stdout waits in Python's buffer until the exit,
@@ -2253,10 +2490,29 @@ fn off_a_hit_reads_answer_as_python_writes_them(name: &str, reads: &[OffHit]) ->
 /// and output that is not UTF-8 (a residual) are each Python's.
 #[test]
 fn off_a_hit_a_bd_forward_is_written_as_pythons_buffers_write_it() {
-    let merged = off_a_hit_reads_answer_as_python_writes_them("offhit-fwd", &OFFHIT_FORWARDS);
+    let seen = off_a_hit_reads_answer_as_python_writes_them("offhit-fwd", &OFFHIT_FORWARDS);
+    let merged = &seen.merged;
     if merged.is_empty() {
         return;
     }
+    // On /dev/full: a forward's first write that fails before any byte leaves it
+    // unwritten (bd's stderr line, or a large stdout); one at exit, after bd's stderr,
+    // exits 120 in the interpreter's words for ENOSPC (held above).
+    let list = |status: &'static str| vec!["work", "list", "--hive", "wd", "--status", status];
+    assert_eq!(
+        unwritten_argvs(&seen),
+        [
+            (list("both"), "stderr"),
+            (list("big"), "stdout"),
+            (vec!["work", "ready", "--hive", "wd"], "stderr"),
+            (
+                vec!["work", "ready", "--hive", "wd", "--json", "--sort", "priority"],
+                "stderr"
+            ),
+            (vec!["work", "issue", "wd-1", "--hive", "wd"], "stderr"),
+            (vec!["work", "list", "--status", "both"], "stderr"),
+        ]
+    );
     // The cases tell the orders apart: a small stdout comes after bd's stderr line, a large
     // one before it.
     let both = |n: usize| {
@@ -2273,10 +2529,48 @@ fn off_a_hit_a_bd_forward_is_written_as_pythons_buffers_write_it() {
 /// The echoed answers and the payload's refusals (`no --hive given`, `no managed
 /// worktree`, `--hive and --scope cannot be combined`, a bad `--scope`), and `hive
 /// context`'s silence outside a hive and in an unregistered repository: a failed echo
-/// exits 1 and writes nothing after it (`config get --hive`'s layer line).
+/// exits 1 and writes nothing after it (`config get --hive`'s layer line). `--version` is
+/// a `print` without a flush: a stdout that cannot be written fails at exit, 120 in the
+/// interpreter's words. On /dev/full every answer whose first echo fails is left
+/// unwritten; `config get --hive` with stderr full has echoed its value first, and exits
+/// 120 as Python does.
 #[test]
 fn off_a_hit_an_echoed_answer_or_refusal_is_pythons() {
-    off_a_hit_reads_answer_as_python_writes_them("offhit-echo", &OFFHIT_ECHOES);
+    let seen = off_a_hit_reads_answer_as_python_writes_them("offhit-echo", &OFFHIT_ECHOES);
+    if seen.merged.is_empty() {
+        return;
+    }
+    let brief = |bead: &'static str| vec!["work", "brief", bead, "--hive", "wd"];
+    let path = |bead: &'static str| vec!["worktree", "path", "--bead", bead];
+    let get = vec!["config", "get", "work.max_commits"];
+    assert_eq!(
+        unwritten_argvs(&seen),
+        [
+            (brief("wd-1"), "stdout"),
+            (brief("wd-2"), "stderr"),
+            (brief("wd-3"), "stderr"),
+            (brief("wd-4"), "stdout"),
+            (brief("wd-6"), "stdout"),
+            (vec!["work", "brief", "wd-1"], "stderr"),
+            (path("wd-1"), "stdout"),
+            (path("wd-9"), "stderr"),
+            (path("wd-1"), "stderr"),
+            (path("wd-1"), "stderr"),
+            (vec!["wt", "path", "wd-1"], "stdout"),
+            (vec!["hive", "context"], "stdout"),
+            (vec!["hive", "context", "--hook-json"], "stdout"),
+            (get.clone(), "stdout"),
+            (
+                get.iter().copied().chain(["--hive", "wd"]).collect(),
+                "stdout"
+            ),
+            (
+                vec!["config", "get", "work", "--hive", "wd", "--scope", "host"],
+                "stderr"
+            ),
+            (vec!["config", "get", "work", "--scope", "nope"], "stderr"),
+        ]
+    );
 }
 
 /// A `git` that may record its runs (a `GIT_TRACE*` target, or configuration given
@@ -2321,6 +2615,149 @@ fn a_git_that_may_trace_delegates_before_git_runs() {
         );
     }
     assert!(!Path::new(&trace).exists());
+}
+
+/// The reads that start `git` (`rev-parse --show-toplevel`) to find the working
+/// directory's hive, in a hive's checkout, in a managed worktree and outside every hive.
+const GIT_FIRST_READS: [Case; 8] = [
+    at_dir(&["worktree", "path", "--bead", "wd-1"], REPO),
+    at_dir(
+        &["worktree", "path", "--bead", "wd-1"],
+        "wts/github/planted/widgets/wd-1",
+    ),
+    case(&["worktree", "path", "--bead", "wd-1"]),
+    at_dir(&["work", "list", "--status", "both"], REPO),
+    at_dir(&["work", "issue", "wd-1"], REPO),
+    at_dir(&["work", "brief", "wd-1"], REPO),
+    at_dir(&["hive", "context"], REPO),
+    at_dir(&["hive", "context", "--hook-json"], REPO),
+];
+
+/// A `git` on `PATH` that cannot be started (review of bh-6f57nv, B2). The payload's
+/// `run.run` turns only a missing binary (`FileNotFoundError`) into exit 127; a `git`
+/// that is there but not executable (`EACCES`) or not a program (`ENOEXEC`) raises,
+/// and the payload reports it (`✗ PermissionError: ...`, exit 1). So `worktree path`
+/// (in a hive's checkout, in a managed worktree, outside every hive), the `bd` forwards
+/// and `work brief` delegate there, having started neither `bd` nor `git`; `hive
+/// context` swallows every failure, and answers Python's silent exit 0.
+#[test]
+fn a_git_that_cannot_be_started_delegates_where_the_payload_raises() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let mut kinds = vec![(
+        "noexec",
+        0o644,
+        "#!/bin/sh\nexit 0\n",
+        "PermissionError: [Errno 13] Permission denied",
+    )];
+    // `ENOEXEC` as measured on Linux, where the spawn reports it; a libc whose spawn
+    // runs such a file through `/bin/sh` is not covered (`docs/NATIVE.md`, residuals).
+    if cfg!(target_os = "linux") {
+        kinds.push((
+            "badexec",
+            0o755,
+            "not a program\n",
+            "OSError: [Errno 8] Exec format error",
+        ));
+    }
+    for (name, mode, program, raised) in kinds {
+        let world = plain_world(&format!("git-{name}"), OFFHIT_BD);
+        // The only `git` on PATH is this one; `bd` is the planted one.
+        let only = world.root.join("only");
+        fs::create_dir_all(&only).unwrap();
+        fs::copy(world.root.join("bin/bd"), only.join("bd")).unwrap();
+        fs::write(only.join("git"), program).unwrap();
+        fs::set_permissions(only.join("git"), fs::Permissions::from_mode(mode)).unwrap();
+        let env: Vec<(String, String)> = world
+            .env()
+            .into_iter()
+            .map(|(k, v)| match k.as_str() {
+                "PATH" => (k, world.text("only")),
+                _ => (k, v),
+            })
+            .collect();
+        let ask = Ask {
+            env: Some(env.clone()),
+            writes: Writes::Never,
+            ..Ask::default()
+        };
+        let report = oracle_asking(&root, &world, FLEET, &GIT_FIRST_READS, &[], &ask);
+        let python = at(&report, "served").as_array().unwrap().clone();
+        let runs: Vec<Value> = GIT_FIRST_READS
+            .iter()
+            .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd), "env": env}))
+            .collect();
+        let native = native_runs_in_a_child(&world, &report, &runs, &env, false);
+        for ((case, python), ours) in GIT_FIRST_READS.iter().zip(&python).zip(&native) {
+            if case.argv.first() == Some(&"hive") {
+                assert_eq!(
+                    python,
+                    &json!({"stdout": "", "stderr": "", "code": 0}),
+                    "{name} {case:?}"
+                );
+                assert_eq!(
+                    (at(ours, "stdout"), at(ours, "stderr"), at(ours, "code")),
+                    (&json!(""), &json!(""), &json!(0)),
+                    "{name} {case:?}: {ours}"
+                );
+                continue;
+            }
+            assert_eq!(at(python, "code"), &json!(1), "{name} {case:?}: {python}");
+            assert!(
+                at(python, "stderr").as_str().unwrap().contains(raised),
+                "{name} {case:?}: {python}"
+            );
+            assert_eq!(
+                ours.get("delegated"),
+                Some(&json!(
+                    "a git that cannot be started, and is there (the payload raises)"
+                )),
+                "{name} {case:?}: {ours}"
+            );
+            assert_eq!(
+                (at(ours, "bd_runs"), at(ours, "git_runs")),
+                (&json!([0, 0, 0, 0]), &json!([0, 0, 0, 0])),
+                "{name} {case:?}"
+            );
+        }
+    }
+}
+
+/// The words of a failed write ([`raised_for_conformance`]) are the `OSError` the
+/// payload's interpreter raises for each errno: the subclass its errno selects, then
+/// `[Errno <n>] <strerror>`. The two the shim does not word are a buffered write's own
+/// (`EAGAIN`, `EINTR`).
+#[test]
+fn a_failed_write_is_worded_as_the_payloads_interpreter_raises_it() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = plain_world("raised", OFFHIT_BD);
+    let errnos: Vec<i32> = (1..=140).collect();
+    let ask = Ask {
+        writes: Writes::Never,
+        errnos: errnos.clone(),
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &[], &[], &ask);
+    let raised = at(&report, "raised");
+    let mut unworded = Vec::new();
+    for errno in errnos {
+        let python = at(raised, &errno.to_string()).as_str().unwrap();
+        match raised_for_conformance(errno) {
+            Some(ours) => assert_eq!(ours, python, "errno {errno}"),
+            None => unworded.push(python.to_string()),
+        }
+    }
+    assert_eq!(unworded.len(), 2, "{unworded:?}");
+    assert!(
+        unworded
+            .iter()
+            .all(|python| python.starts_with("BlockingIOError: ")
+                || python.starts_with("InterruptedError: ")),
+        "{unworded:?}"
+    );
 }
 
 // ---- The audit's tables in docs/NATIVE.md are the tested ones
@@ -2386,6 +2823,8 @@ fn the_audit_tables_in_the_docs_are_the_tested_ones() {
         entry::WIDE_INTEGER,
         "not native-owned",
         "the fleet layer may take part (an HQ checkout exists)",
+        // `pyio::UNWRITTEN`: `--version`'s one delegation, after the decision.
+        "a write that failed before any byte was written, in words the shim cannot give",
     ] {
         assert!(audit.contains(reason), "the per-op audit names {reason:?}");
     }

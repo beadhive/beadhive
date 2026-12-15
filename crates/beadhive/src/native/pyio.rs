@@ -5,11 +5,12 @@
 //! once (a terminal, `2>&1`, an agent's capture) in Python's order, and ends as Python's
 //! does when a stream cannot be written.
 //!
-//! **The three writes.** A flushed `print` (the authority banner) writes and flushes its
-//! stream. An echo (`typer.echo`, which is `click.echo`) does the same after stripping
-//! what looks like an ANSI CSI sequence (`ESC [ [;?0-9]* <letter>`) when the stream is
-//! not a terminal ([`strip_ansi`]). A `bd` forward writes bd's captured output with
-//! `sys.stdout.write` and `sys.stderr.write` (`work_reads.emit_forward`,
+//! **The writes.** A flushed `print` (the authority banner) writes and flushes its
+//! stream; `bh --version`'s `print` does not flush, so it is buffered like a forward's
+//! writes ([`Op::Write`]). An echo (`typer.echo`, which is `click.echo`) does the same
+//! after stripping what looks like an ANSI CSI sequence (`ESC [ [;?0-9]* <letter>`) when
+//! the stream is not a terminal ([`strip_ansi`]). A `bd` forward writes bd's captured
+//! output with `sys.stdout.write` and `sys.stderr.write` (`work_reads.emit_forward`,
 //! `forward_ready_plain`), which flush nothing themselves.
 //!
 //! **The buffers** (measured on Python 3.11, 3.12 and 3.14; `_io.TextIOWrapper.write`,
@@ -32,18 +33,26 @@
 //! and the `work ready` hint, while 8192 bytes or more go out at once on 3.11 and 3.12,
 //! and 128 KiB or more on 3.14.
 //!
-//! **A stream that cannot be written.** A failed write inside the verb raises out of it:
-//! the rest of the answer is not written, click's handler for a broken pipe exits 1, and
-//! at exit both streams are flushed with that error ignored. A failed flush at exit makes
-//! the interpreter exit 120 instead of the verb's status, and a failed `sys.stdout` flush
-//! is reported on stderr in the interpreter's own words
-//! ([`Interpreter::stdout_unflushed`]). A write error other than a broken pipe (a full
-//! device) is taken as one: Python would print a traceback there, which the shim cannot
-//! reproduce (`docs/NATIVE.md`).
+//! **A stream that cannot be written.** A failed write inside the verb raises out of it,
+//! and nothing more of the answer is written. A broken pipe (`EPIPE`) is click's to
+//! handle: it exits 1 and makes both streams ignore that error when they are flushed at
+//! exit. Any other error (`ENOSPC` on `/dev/full`) leaves click and reaches the payload's
+//! boundary handler (`cli_root.run`): it logs a `cli_command_error` event, echoes
+//! `✗ <class>: <error>` to stderr and exits 1. That event carries a timestamp, so the
+//! shim cannot write it: when such an error comes before any byte reached either stream
+//! the answer is left unwritten and the payload is handed the invocation
+//! ([`Played::Unwritten`]); after one, the event is the one line the shim leaves out
+//! (`docs/NATIVE.md`, residuals). A failed flush at exit makes the interpreter exit 120
+//! instead of the verb's status, and a failed `sys.stdout` flush is reported on stderr in
+//! the interpreter's own words, from the error's errno
+//! ([`Interpreter::stdout_unflushed`]).
 //!
-//! An answer made only of echoes does not depend on the interpreter (each echo flushes,
-//! so nothing is left for the exit); a forward does, so a port that forwards needs the
-//! payload's interpreter version, known before it runs `bd` ([`Interpreter::of_site`]).
+//! An answer made only of echoes keeps nothing for the exit unless a write failed, and
+//! then the exit's words depend on the interpreter; a forward and `bh --version`'s
+//! unflushed `print` depend on it whenever stdout holds bytes at exit, so a forwarding
+//! port needs the payload's interpreter version before it runs `bd`
+//! ([`Interpreter::of_site`]). Without it, a failure whose words need it leaves the
+//! answer unwritten when nothing was written yet.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -73,9 +82,11 @@ pub(crate) struct Interpreter {
 
 impl Interpreter {
     /// The interpreter of the payload whose `site-packages` (or `purelib`) is `site`: the
-    /// `python3.<minor>` component of the path, when that minor version is a known one.
+    /// last `python3.<minor>` component of the path (`.../lib/python3.<minor>/...`; one
+    /// further up, a directory a user named so, says nothing), when that minor version is
+    /// a known one.
     pub(crate) fn of_site(site: &Path) -> Option<Self> {
-        let minor = site.components().find_map(|part| {
+        let minor = site.components().rev().find_map(|part| {
             part.as_os_str()
                 .to_str()?
                 .strip_prefix("python3.")?
@@ -114,14 +125,17 @@ impl Interpreter {
     }
 
     /// What the interpreter prints on stderr when flushing `sys.stdout` at exit fails
-    /// with a broken pipe (the default unraisable hook; the stream's encoding is
-    /// UTF-8, the only locale a forwarding port answers under).
-    fn stdout_unflushed(self) -> &'static [u8] {
-        if self.minor >= 14 {
-            b"Exception ignored while flushing sys.stdout:\nBrokenPipeError: [Errno 32] Broken pipe\n"
+    /// with `error` (the default unraisable hook), or `None` when the shim cannot say
+    /// ([`raised`]). The stream's encoding is UTF-8: [`crate::native::decide`] knows the
+    /// interpreter only under a UTF-8 locale.
+    pub(crate) fn stdout_unflushed(self, error: &io::Error) -> Option<Vec<u8>> {
+        let raised = raised(error)?;
+        let head = if self.minor >= 14 {
+            "Exception ignored while flushing sys.stdout:"
         } else {
-            b"Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nBrokenPipeError: [Errno 32] Broken pipe\n"
-        }
+            "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>"
+        };
+        Some(format!("{head}\n{raised}\n").into_bytes())
     }
 }
 
@@ -165,7 +179,8 @@ pub(crate) enum Op<'a> {
     Print(Stream, &'a [u8]),
     /// `click.echo`: stripped of CSI sequences off a terminal, written and flushed.
     Echo(Stream, &'a [u8]),
-    /// `sys.<stream>.write`: buffered as the stream buffers.
+    /// `sys.<stream>.write`, or a `print` without a flush: buffered as the stream
+    /// buffers.
     Write(Stream, &'a [u8]),
 }
 
@@ -180,6 +195,8 @@ struct PyStream<'s> {
     text: Vec<u8>,
     /// What the buffer below it holds.
     buffered: Vec<u8>,
+    /// Whether any byte reached the sink.
+    wrote: bool,
 }
 
 impl<'s> PyStream<'s> {
@@ -197,6 +214,7 @@ impl<'s> PyStream<'s> {
             interpreter,
             text: Vec::new(),
             buffered: Vec::new(),
+            wrote: false,
         }
     }
 
@@ -258,14 +276,28 @@ impl<'s> PyStream<'s> {
         self.raw(&bytes)
     }
 
-    /// Writes `bytes` through; on failure they stay buffered, as `BufferedWriter` keeps
-    /// what it could not write.
+    /// Writes `bytes` through, retrying an interrupted write as Python does (PEP 475); on
+    /// failure what was not written stays buffered, as `BufferedWriter` keeps it.
     fn raw(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let written = self.sink.write_all(bytes).and_then(|()| self.sink.flush());
-        if written.is_err() {
-            self.buffered = bytes.to_vec();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            match self.sink.write(rest) {
+                Ok(0) => {
+                    self.buffered = rest.to_vec();
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                Ok(n) => {
+                    self.wrote = true;
+                    rest = rest.get(n..).unwrap_or_default();
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    self.buffered = rest.to_vec();
+                    return Err(error);
+                }
+            }
         }
-        written
+        self.sink.flush()
     }
 }
 
@@ -296,24 +328,87 @@ pub(crate) fn strip_ansi(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// What the exit status is when a write inside the verb failed: click's handler for a
-/// broken pipe (`sys.exit(1)`).
+/// broken pipe (`sys.exit(1)`), or the payload's boundary handler for any other error
+/// (`raise SystemExit(1)`).
 pub(crate) const WRITE_FAILED: u8 = 1;
 
 /// What the interpreter exits with when flushing a standard stream at exit failed.
 pub(crate) const FLUSH_FAILED: u8 = 120;
 
+/// Why an answer is left unwritten ([`Played::Unwritten`]).
+pub(crate) const UNWRITTEN: &str =
+    "a write that failed before any byte was written, in words the shim cannot give";
+
+/// How playing an answer ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Played {
+    /// Written as Python writes it; the process's exit status.
+    Exited(u8),
+    /// Nothing reached either stream, and what Python would write next is not something
+    /// the shim can: a write failed with an error other than a broken pipe inside the
+    /// verb (the payload's `cli_command_error` event carries a timestamp), or at exit
+    /// without the interpreter or the error's words the exit message needs. The payload,
+    /// handed the invocation, writes it.
+    Unwritten,
+}
+
+/// Whether `error` is a broken pipe (`EPIPE`): the one write error click handles.
+fn broken_pipe(error: &io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(raw) => raw == rustix::io::Errno::PIPE.raw_os_error(),
+        None => error.kind() == io::ErrorKind::BrokenPipe,
+    }
+}
+
+/// `str(type(exc).__name__) + ": " + str(exc)` for the `OSError` the payload raises when
+/// a write fails with `error`: the subclass its errno selects, then `[Errno <n>]
+/// <strerror>`. `None` for an error without an errno, and for the two a buffered write
+/// treats apart: `EAGAIN` (a `BlockingIOError` with its own words) and `EINTR` (retried).
+pub(crate) fn raised(error: &io::Error) -> Option<String> {
+    use rustix::io::Errno;
+    let raw = match error.raw_os_error() {
+        Some(raw) => raw,
+        None if error.kind() == io::ErrorKind::BrokenPipe => Errno::PIPE.raw_os_error(),
+        None => return None,
+    };
+    let class = match Errno::from_raw_os_error(raw) {
+        Errno::AGAIN | Errno::INTR => return None,
+        Errno::PERM | Errno::ACCESS => "PermissionError",
+        Errno::NOENT => "FileNotFoundError",
+        Errno::SRCH => "ProcessLookupError",
+        Errno::CHILD => "ChildProcessError",
+        Errno::EXIST => "FileExistsError",
+        Errno::NOTDIR => "NotADirectoryError",
+        Errno::ISDIR => "IsADirectoryError",
+        Errno::PIPE | Errno::SHUTDOWN => "BrokenPipeError",
+        Errno::CONNABORTED => "ConnectionAbortedError",
+        Errno::CONNRESET => "ConnectionResetError",
+        Errno::TIMEDOUT => "TimeoutError",
+        Errno::CONNREFUSED => "ConnectionRefusedError",
+        Errno::ALREADY | Errno::INPROGRESS => "BlockingIOError",
+        _ => "OSError",
+    };
+    // `strerror`, as `std::io::Error` words it before its own ` (os error <n>)`.
+    let words = io::Error::from_raw_os_error(raw).to_string();
+    let strerror = words
+        .strip_suffix(&format!(" (os error {raw})"))
+        .unwrap_or(&words);
+    Some(format!("{class}: [Errno {raw}] {strerror}"))
+}
+
 /// Plays `ops` as the payload would, on `out` and `err` as Python sees them, then the
-/// verb's exit with `code`; the process's exit status. `interpreter` is needed only when
-/// `ops` holds a [`Op::Write`].
+/// verb's exit with `code`. `interpreter` decides how a [`Op::Write`] is buffered and how
+/// the exit words a failed `sys.stdout` flush.
 pub(crate) fn play(
     ops: &[Op<'_>],
     code: u8,
     interpreter: Option<Interpreter>,
     out: (&mut dyn Write, Descriptor),
     err: (&mut dyn Write, Descriptor),
-) -> u8 {
+) -> Played {
     let mut stdout = PyStream::new(out, false, interpreter);
     let mut stderr = PyStream::new(err, true, interpreter);
+    let wrote = |stdout: &PyStream<'_>, stderr: &PyStream<'_>| stdout.wrote || stderr.wrote;
     let mut status = code;
     let mut pacified = false;
     for op in ops {
@@ -325,29 +420,44 @@ pub(crate) fn play(
             Op::Write(Stream::Stdout, bytes) => stdout.write(bytes),
             Op::Write(Stream::Stderr, bytes) => stderr.write(bytes),
         };
-        if done.is_err() {
-            // The error leaves the verb: nothing more of it is written, click exits 1 and
-            // wraps both streams so that their flush at exit ignores a broken pipe.
-            status = WRITE_FAILED;
+        let Err(error) = done else {
+            continue;
+        };
+        // The error leaves the verb: nothing more of it is written.
+        if broken_pipe(&error) {
+            // Click exits 1 and wraps both streams so that their flush at exit ignores a
+            // broken pipe.
             pacified = true;
-            break;
+        } else if !wrote(&stdout, &stderr) {
+            return Played::Unwritten;
+        } else if let Some(raised) = raised(&error) {
+            // Past click, the payload's boundary handler logs `cli_command_error` (left
+            // out: its timestamp), echoes this and exits 1. If stderr is the stream that
+            // failed, the echo fails too, and so does stderr's flush at exit.
+            let _ = stderr.echo(format!("\u{2717} {raised}\n").as_bytes());
         }
+        status = WRITE_FAILED;
+        break;
     }
     // `logging.shutdown` (an `atexit` hook) flushes the stderr handler, errors ignored.
     let _ = stderr.flush();
     // `flush_std_files`: stdout, then stderr.
-    if stdout.flush().is_err() && !pacified {
-        if let Some(interpreter) = interpreter {
-            let _ = stderr
-                .write(interpreter.stdout_unflushed())
-                .and_then(|()| stderr.flush());
+    if let Err(error) = stdout.flush() {
+        if !pacified {
+            match interpreter.and_then(|i| i.stdout_unflushed(&error)) {
+                Some(words) => {
+                    let _ = stderr.write(&words).and_then(|()| stderr.flush());
+                }
+                None if !wrote(&stdout, &stderr) => return Played::Unwritten,
+                None => {}
+            }
+            status = FLUSH_FAILED;
         }
-        status = FLUSH_FAILED;
     }
     if stderr.flush().is_err() && !pacified {
         status = FLUSH_FAILED;
     }
-    status
+    Played::Exited(status)
 }
 
 #[cfg(test)]
@@ -360,40 +470,41 @@ mod tests {
 
     use super::*;
 
-    /// A sink recording which stream wrote what, in order, into one shared log; or one
-    /// whose every write fails as a closed pipe's does.
     /// Which stream wrote what, in order.
     type Log = Rc<RefCell<Vec<(Stream, Vec<u8>)>>>;
 
+    /// A sink recording which stream wrote what, in order, into one shared log; or one
+    /// whose every write fails with the errno `fails` (a closed pipe's `EPIPE`, a full
+    /// device's `ENOSPC`).
     struct Tap {
         log: Log,
         stream: Stream,
-        closed: bool,
+        fails: Option<i32>,
     }
 
     impl Write for Tap {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.closed {
-                return Err(io::ErrorKind::BrokenPipe.into());
+            if let Some(errno) = self.fails {
+                return Err(io::Error::from_raw_os_error(errno));
             }
             self.log.borrow_mut().push((self.stream, buf.to_vec()));
             Ok(buf.len())
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            if self.closed {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
             Ok(())
         }
     }
 
-    struct Played {
+    const EPIPE: i32 = rustix::io::Errno::PIPE.raw_os_error();
+    const ENOSPC: i32 = rustix::io::Errno::NOSPC.raw_os_error();
+
+    struct Got {
         log: Vec<(Stream, Vec<u8>)>,
         status: u8,
     }
 
-    impl Played {
+    impl Got {
         fn merged(&self) -> Vec<u8> {
             self.log.iter().flat_map(|(_, b)| b.clone()).collect()
         }
@@ -407,26 +518,45 @@ mod tests {
         }
     }
 
-    fn played(ops: &[Op<'_>], minor: u32, out: Descriptor, closed: [bool; 2]) -> Played {
+    fn played(ops: &[Op<'_>], minor: u32, out: Descriptor, closed: [bool; 2]) -> Got {
+        let fails = closed.map(|closed| closed.then_some(EPIPE));
+        played_failing(ops, Interpreter::of_minor(minor), out, fails).unwrap()
+    }
+
+    /// `ops` played with each stream failing with its errno, if it has one; `None` for an
+    /// answer left unwritten.
+    fn played_failing(
+        ops: &[Op<'_>],
+        interpreter: Option<Interpreter>,
+        out: Descriptor,
+        fails: [Option<i32>; 2],
+    ) -> Option<Got> {
         let log = Rc::new(RefCell::new(Vec::new()));
-        let tap = |stream, closed| Tap {
+        let tap = |stream, fails| Tap {
             log: Rc::clone(&log),
             stream,
-            closed,
+            fails,
         };
+        let [out_fails, err_fails] = fails;
         let (mut o, mut e) = (
-            tap(Stream::Stdout, closed[0]),
-            tap(Stream::Stderr, closed[1]),
+            tap(Stream::Stdout, out_fails),
+            tap(Stream::Stderr, err_fails),
         );
-        let status = play(
+        let played = play(
             ops,
             4,
-            Interpreter::of_minor(minor),
+            interpreter,
             (&mut o, out),
             (&mut e, Descriptor::PIPE),
         );
         let log = log.borrow().clone();
-        Played { log, status }
+        match played {
+            Played::Exited(status) => Some(Got { log, status }),
+            Played::Unwritten => {
+                assert!(log.is_empty(), "left unwritten after writing {log:?}");
+                None
+            }
+        }
     }
 
     use Op::{Echo, Print, Write as W};
@@ -440,9 +570,15 @@ mod tests {
             Interpreter::of_minor(12)
         );
         assert_eq!(site("/e/lib/python3.14/site-packages").unwrap().minor, 14);
+        // The last version component counts: a directory further up named so does not.
+        assert_eq!(
+            site("/home/python3.14/env/lib/python3.12/site-packages"),
+            Interpreter::of_minor(12)
+        );
         // Unmeasured, or no version in the path: unknown.
         for path in [
             "/e/lib/python3.13/site-packages",
+            "/python3.12/e/lib/python3.13/site-packages",
             "/e/lib/site-packages",
             "/e/python3.x",
         ] {
@@ -626,7 +762,11 @@ mod tests {
             );
             assert_eq!(got.status, FLUSH_FAILED, "3.{minor}");
             let mut want = b"warn".to_vec();
-            want.extend_from_slice(Interpreter::of_minor(minor).unwrap().stdout_unflushed());
+            let words = Interpreter::of_minor(minor)
+                .unwrap()
+                .stdout_unflushed(&io::Error::from_raw_os_error(EPIPE))
+                .unwrap();
+            want.extend_from_slice(&words);
             assert_eq!(got.of(Stderr), want, "3.{minor}");
         }
         // A large stdout fails inside the verb: status 1, and bd's stderr is never written.
@@ -664,5 +804,162 @@ mod tests {
             (got.status, got.of(Stdout)),
             (FLUSH_FAILED, b"rows\n".to_vec())
         );
+    }
+
+    #[test]
+    fn a_failed_write_is_worded_by_its_errno_as_python_raises_it() {
+        let raised_by = |errno| raised(&io::Error::from_raw_os_error(errno));
+        assert_eq!(
+            raised_by(EPIPE).as_deref(),
+            Some("BrokenPipeError: [Errno 32] Broken pipe")
+        );
+        assert_eq!(
+            raised_by(ENOSPC).as_deref(),
+            Some("OSError: [Errno 28] No space left on device")
+        );
+        assert_eq!(
+            raised_by(rustix::io::Errno::ACCESS.raw_os_error()).as_deref(),
+            Some("PermissionError: [Errno 13] Permission denied")
+        );
+        // A buffered write's EAGAIN and EINTR are not worded, nor an error without errno.
+        for errno in [rustix::io::Errno::AGAIN, rustix::io::Errno::INTR] {
+            assert_eq!(raised_by(errno.raw_os_error()), None);
+        }
+        assert_eq!(raised(&io::ErrorKind::WriteZero.into()), None);
+        for minor in KNOWN_MINORS {
+            let words = Interpreter::of_minor(minor)
+                .unwrap()
+                .stdout_unflushed(&io::Error::from_raw_os_error(ENOSPC))
+                .unwrap();
+            assert!(
+                words.ends_with(b":\nOSError: [Errno 28] No space left on device\n")
+                    || words.ends_with(b">\nOSError: [Errno 28] No space left on device\n"),
+                "3.{minor}: {}",
+                String::from_utf8_lossy(&words)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unflushed_print_fails_at_exit_with_status_120_in_the_interpreters_words() {
+        // `bh --version`: a `print` without a flush, so stdout holds it until the exit.
+        for minor in KNOWN_MINORS {
+            for errno in [EPIPE, ENOSPC] {
+                let got = played_failing(
+                    &[W(Stdout, b"0.1.0\n")],
+                    Interpreter::of_minor(minor),
+                    Descriptor::PIPE,
+                    [Some(errno), None],
+                )
+                .unwrap();
+                let words = Interpreter::of_minor(minor)
+                    .unwrap()
+                    .stdout_unflushed(&io::Error::from_raw_os_error(errno))
+                    .unwrap();
+                assert_eq!(
+                    (got.status, got.of(Stderr)),
+                    (FLUSH_FAILED, words),
+                    "3.{minor} errno {errno}"
+                );
+            }
+        }
+        // Without the interpreter the words are unknown, and nothing was written: the
+        // payload writes it.
+        let unwritten = played_failing(
+            &[W(Stdout, b"0.1.0\n")],
+            None,
+            Descriptor::PIPE,
+            [Some(EPIPE), None],
+        );
+        assert!(unwritten.is_none());
+        // Written, it needs no interpreter.
+        let got = played_failing(&[W(Stdout, b"0.1.0\n")], None, Descriptor::PIPE, [None; 2]);
+        assert_eq!(
+            got.map(|g| (g.merged(), g.status)),
+            Some((b"0.1.0\n".to_vec(), 4))
+        );
+    }
+
+    #[test]
+    fn a_write_error_other_than_a_broken_pipe_before_any_byte_leaves_the_answer_unwritten() {
+        let interpreter = Interpreter::of_minor(12);
+        // An echo first, on either stream.
+        for (first, fails) in [
+            (Echo(Stdout, b"7\n"), [Some(ENOSPC), None]),
+            (Echo(Stderr, b"layer\n"), [None, Some(ENOSPC)]),
+        ] {
+            let ops = [first, Echo(Stderr, b"layer\n")];
+            assert!(
+                played_failing(&ops, interpreter, Descriptor::PIPE, fails).is_none(),
+                "{fails:?}"
+            );
+        }
+        // A forward whose stderr line fails while its stdout is still buffered.
+        let got = played_failing(
+            &[W(Stdout, b"rows\n"), W(Stderr, b"warn\n")],
+            interpreter,
+            Descriptor::PIPE,
+            [None, Some(ENOSPC)],
+        );
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn a_write_error_other_than_a_broken_pipe_after_a_byte_is_reported_as_the_payload_does() {
+        let interpreter = Interpreter::of_minor(12);
+        // Stdout full after the banner: the boundary handler's echo (its timestamped event
+        // left out), then the exit's words for stdout, and status 120.
+        let got = played_failing(
+            &[Print(Stderr, b"banner\n"), Echo(Stdout, b"7\n")],
+            interpreter,
+            Descriptor::PIPE,
+            [Some(ENOSPC), None],
+        )
+        .unwrap();
+        let mut want =
+            b"banner\n\xe2\x9c\x97 OSError: [Errno 28] No space left on device\n".to_vec();
+        want.extend(
+            interpreter
+                .unwrap()
+                .stdout_unflushed(&io::Error::from_raw_os_error(ENOSPC))
+                .unwrap(),
+        );
+        assert_eq!((got.status, got.of(Stderr)), (FLUSH_FAILED, want));
+        // Stderr full after stdout was echoed: nothing more reaches stderr, and its flush
+        // at exit fails (status 120).
+        let got = played_failing(
+            &[Echo(Stdout, b"7\n"), Echo(Stderr, b"layer\n")],
+            interpreter,
+            Descriptor::PIPE,
+            [None, Some(ENOSPC)],
+        )
+        .unwrap();
+        assert_eq!(
+            (got.status, got.of(Stdout)),
+            (FLUSH_FAILED, b"7\n".to_vec())
+        );
+        // A forward's large stdout went out before its stderr line failed: the same.
+        let big = vec![b'x'; CHUNK];
+        let got = played_failing(
+            &[W(Stdout, &big), W(Stderr, b"warn\n")],
+            interpreter,
+            Descriptor::PIPE,
+            [None, Some(ENOSPC)],
+        )
+        .unwrap();
+        assert_eq!((got.status, got.of(Stdout)), (FLUSH_FAILED, big));
+        // A forward whose small stdout fails only at exit, after its stderr: the exit's
+        // words name the real error.
+        let got = played_failing(
+            &[W(Stdout, b"rows\n"), W(Stderr, b"warn\n")],
+            interpreter,
+            Descriptor::PIPE,
+            [Some(ENOSPC), None],
+        )
+        .unwrap();
+        assert_eq!(got.status, FLUSH_FAILED);
+        assert!(got
+            .of(Stderr)
+            .ends_with(b"\nOSError: [Errno 28] No space left on device\n"));
     }
 }

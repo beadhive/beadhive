@@ -1703,7 +1703,7 @@ mod tests {
         assert_eq!(done.code, 0);
         assert_eq!(
             done.merged(),
-            (format!("{BANNER}\n3\n").into_bytes(), 0),
+            Ok((format!("{BANNER}\n3\n").into_bytes(), 0)),
             "the banner, then the answer"
         );
         // A key that is not set: Python's refusal suggests a key; the banner is not printed

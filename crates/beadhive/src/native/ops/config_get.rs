@@ -236,14 +236,14 @@ mod tests {
         // The answer holds the escape; written to a pipe, click's strip removes `ESC [b`.
         let anchor = get(&h, "hq.anchor", "").unwrap();
         assert_eq!(out(&anchor).0, "a\u{1b}[b\n");
-        assert_eq!(anchor.split().0, b"a\n");
+        assert_eq!(anchor.split().unwrap().0, b"a\n");
         assert_eq!(
             as_hive_sees_it(&h, "hq.anchor", "xy").unwrap().split(),
-            (b"a\n".to_vec(), b"layer: config\n".to_vec(), 0)
+            Ok((b"a\n".to_vec(), b"layer: config\n".to_vec(), 0))
         );
         // An OSC sequence is not a CSI one: it survives.
         assert_eq!(
-            get(&h, "hq.osc", "").unwrap().split().0,
+            get(&h, "hq.osc", "").unwrap().split().unwrap().0,
             b"\x1b]8;;x\x1b\\l\n"
         );
         assert_eq!(

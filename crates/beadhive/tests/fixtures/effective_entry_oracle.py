@@ -4,8 +4,9 @@ of the schema-2 effective-config entry is held to.
 Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
 ``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
 ...], "digest_envs": [{...}, ...], "merged": <bool, optional>, "closed_stderr": <bool,
-optional>, "closed_stdout": <bool, optional>, "serve_only": <bool, optional>, "write_once":
-<bool, optional>, "bd_count": "<path, optional>"}``. A run is an argv list, run in
+optional>, "closed_stdout": <bool, optional>, "full": <bool, optional>, "serve_only": <bool,
+optional>, "write_once": <bool, optional>, "bd_count": "<path, optional>", "errnos": [<int>, ...,
+optional]}``. A run is an argv list, run in
 ``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
 Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
 ``config.yaml``, restore floor and state files); nothing of this process's own environment
@@ -33,6 +34,11 @@ It prints one JSON object:
   write to it fails with ``EPIPE``): ``{"stdout", "code"}``.
 * ``closed_stdout``: only with ``"closed_stdout": true``, the same with stdout the closed
   pipe: ``{"stderr", "code"}``.
+* ``full_stdout`` and ``full_stderr``: only with ``"full": true``, for each argv two more fresh
+  processes served from the entry with stdout (then stderr) opened on ``/dev/full``, where every
+  write fails with ``ENOSPC``: ``{"stderr", "code"}`` and ``{"stdout", "code"}``.
+* ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
+  the ``OSError`` this interpreter raises for it, as ``str(type(e).__name__) + ": " + str(e)``.
 
 ``"serve_only": true`` runs no writer and leaves the entry directory as the test planted it
 (each ``writer`` item is ``null``): the served runs say what Python makes of a world the test
@@ -41,8 +47,9 @@ read the served run forbids). ``"write_once": true`` writes the entry for the fi
 and serves every argv from it (later ``writer`` items are ``null``).
 * ``entries``: the entry files after each case's runs.
 * ``bd_runs``: only with ``"bd_count"``, the file the world's planted ``bd`` appends one line to
-  each time it runs: ``{"writer", "served", "merged", "closed_stderr"}``, each a list with how
-  many times each case's run of that kind started ``bd``.
+  each time it runs: ``{"writer", "served", "merged", "closed_stderr", "closed_stdout",
+  "full_stdout", "full_stderr"}``, each a list with how many times each case's run of that kind
+  started ``bd``.
 
 A test helper, not part of the shim: nothing under crates/*/src runs Python. The payload is
 this checkout's editable install, so the writer is told it is not editable (the native
@@ -128,6 +135,28 @@ def run_closed(spec: dict, case: list[str] | dict, closed: str) -> dict:
     return {other: getattr(done, other).decode("utf-8", "replace"), "code": done.returncode}
 
 
+def run_full(spec: dict, case: list[str] | dict, full: str) -> dict:
+    """One served run with ``full`` (``"stdout"`` or ``"stderr"``) opened on ``/dev/full``
+    (every write fails with ``ENOSPC``); the other stream captured."""
+    argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
+    device = os.open("/dev/full", os.O_WRONLY)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, full: device}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"], *argv],
+            env=spec["env"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            timeout=300,
+            check=False,
+            **streams,
+        )
+    finally:
+        os.close(device)
+    other = "stderr" if full == "stdout" else "stdout"
+    return {other: getattr(done, other).decode("utf-8", "replace"), "code": done.returncode}
+
+
 def lines(path: str | None) -> int:
     if path is None:
         return 0
@@ -188,8 +217,10 @@ def main(argv: list[str]) -> int:
 
     home = Path(spec["env"]["BH_HOME"])
     writer, served, merged, closed_stderr, closed_stdout, after = [], [], [], [], [], []
+    full_stdout, full_stderr = [], []
     count = spec.get("bd_count")
-    bd_runs = {"writer": [], "served": [], "merged": [], "closed_stderr": [], "closed_stdout": []}
+    kinds = ("writer", "served", "merged", "closed_stderr", "closed_stdout")
+    bd_runs = {kind: [] for kind in (*kinds, "full_stdout", "full_stderr")}
     for at, args in enumerate(spec["runs"]):
         writes = not spec.get("serve_only") and (at == 0 or not spec.get("write_once"))
         if writes:
@@ -208,6 +239,13 @@ def main(argv: list[str]) -> int:
         if spec.get("closed_stdout"):
             closed_stdout.append(
                 counted(count, bd_runs, "closed_stdout", run_closed, spec, args, "stdout")
+            )
+        if spec.get("full"):
+            full_stdout.append(
+                counted(count, bd_runs, "full_stdout", run_full, spec, args, "stdout")
+            )
+            full_stderr.append(
+                counted(count, bd_runs, "full_stderr", run_full, spec, args, "stderr")
             )
         after.append(entries(home))
     report = {
@@ -228,8 +266,16 @@ def main(argv: list[str]) -> int:
         "merged": merged,
         "closed_stderr": closed_stderr,
         "closed_stdout": closed_stdout,
+        "full_stdout": full_stdout,
+        "full_stderr": full_stderr,
         "entries": after,
     }
+    if spec.get("errnos"):
+        raised = {}
+        for number in spec["errnos"]:
+            error = OSError(number, os.strerror(number))
+            raised[str(number)] = f"{type(error).__name__}: {error}"
+        report["raised"] = raised
     if count is not None:
         report["bd_runs"] = bd_runs
     print(json.dumps(report))

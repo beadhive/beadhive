@@ -68,9 +68,19 @@ fn a_grandchild_holding_the_pipes_cannot_hang_the_capture() {
 
 #[test]
 fn a_child_that_cannot_start_refuses() {
+    // Not there (Python's `FileNotFoundError`) is told apart from any other failure to
+    // start it (a file that is not executable: `EACCES`).
     let mut command = Command::new("/nonexistent/bh-native-capture-stub");
     assert_eq!(
         capture(&mut command, Duration::ZERO).unwrap_err(),
-        capture::NOT_STARTED
+        capture::NOT_FOUND
     );
+    let dir = std::env::temp_dir().join(format!("bh-native-capture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("not-executable");
+    std::fs::write(&plain, "#!/bin/sh\nexit 0\n").unwrap();
+    let mut command = Command::new(&plain);
+    let refused = capture(&mut command, Duration::ZERO).unwrap_err();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused, capture::NOT_STARTED);
 }

@@ -163,7 +163,7 @@ fn git_toplevel(cwd: &Path) -> Result<Toplevel, &'static str> {
         GIT_BOUND,
     ) {
         Ok(out) => out,
-        Err(capture::NOT_STARTED) => return Ok(Toplevel::None),
+        Err(capture::NOT_FOUND | capture::NOT_STARTED) => return Ok(Toplevel::None),
         Err(reason) => return Err(reason),
     };
     if !out.status.success() {

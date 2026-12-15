@@ -52,7 +52,7 @@ use serde_json::{json, Value};
 use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::pyio::Interpreter;
-use crate::native::{capture, Context, Env, Finished, Forward, Handled};
+use crate::native::{capture, Context, Env, Finished, Forward, Handled, Written};
 
 /// `bd.run`'s default bound (`timeout=120.0`).
 const BD_TIMEOUT: Duration = Duration::from_mins(2);
@@ -347,10 +347,12 @@ fn absent_root(worktrees: &str) -> Result<Option<Hive>, Refusal> {
 /// `identity.workspace_identity()`: `(provider, org, repo)` of the working directory's
 /// git top level under `root`, or `None`.
 ///
-/// The payload runs `git` through `run.run(check=False)`: a `git` that cannot start comes
-/// back as exit 127, and one a signal ended as a negative status, both "not zero", so
-/// both are `None` here too. Output that is not UTF-8 raises in Python's decode, and a
-/// `git` past [`GIT_BOUND`] would still hold the payload: both delegate.
+/// The payload runs `git` through `run.run(check=False)`: a `git` that is not there
+/// (`FileNotFoundError`) comes back as exit 127, and one a signal ended as a negative
+/// status, both "not zero", so both are `None` here too. Any other failure to start it
+/// (`EACCES` for a `git` that is not executable, `ENOEXEC`) raises out of `run.run`, and
+/// output that is not UTF-8 raises in Python's decode: both delegate, as does a `git`
+/// past [`GIT_BOUND`], which would still hold the payload.
 fn workspace_identity(cwd: &Path, root: &str) -> Result<Option<(String, String, String)>, Refusal> {
     let out = match capture::capture(
         Command::new("git")
@@ -360,7 +362,10 @@ fn workspace_identity(cwd: &Path, root: &str) -> Result<Option<(String, String, 
         GIT_BOUND,
     ) {
         Ok(out) => out,
-        Err(capture::NOT_STARTED) => return Ok(None),
+        Err(capture::NOT_FOUND) => return Ok(None),
+        Err(capture::NOT_STARTED) => {
+            return Err("a git that cannot be started, and is there (the payload raises)")
+        }
         Err(_) => return Err("a git query that overran its bound"),
     };
     if !out.status.success() {
@@ -421,10 +426,8 @@ impl Captured {
             stdout: self.stdout.into_bytes(),
             stderr: self.stderr.into_bytes(),
             code: exit_status(self.code),
-            forward: Some(Forward {
-                interpreter,
-                echoed_from,
-            }),
+            written: Written::Forwarded(Forward { echoed_from }),
+            interpreter: Some(interpreter),
             ..Finished::default()
         }
     }
