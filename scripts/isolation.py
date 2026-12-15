@@ -90,7 +90,16 @@ else is ``unfenced`` with its reasons. It is asserted, never inferred from the s
 ``unfenced``. The legs of one key run merge into one proof under a lock
 (:func:`record_fence_proof`): one unfenced leg makes the key unfenced. The variable is removed
 from the command's environment, so a nested front door never writes the proof. A proof that
-cannot be written is a warning, not a failure: a missing proof already reads as unfenced.
+cannot be written is a warning, not a failure: a missing proof already reads as unfenced. A proof
+path inside one of the fence's writable binds is refused before the command starts
+(:class:`IsolationUsageError`): the command could rewrite it after the checks.
+
+**The remote validator's fence (bh-08gx1e).** ``scripts/validate_runner.py fence`` loads THIS
+module from the validator's own checkout and builds its fence around the checkout under test, so
+the proof is the validator's, never the candidate's. It sets five :class:`IsolationSpec` fields
+the front door never sets: no cache-locality helper, the container-runtime sockets masked, a
+private ``/run`` (no host unix socket under it, the user's session bus included, is reachable), a
+new session, and (for the setup's download-only containment) the host network kept.
 
 **Guarantees.** Adapters declare the guarantee ids (``G1``..``G21``) they provide. The capability
 names, the wording and the one test per guarantee are the contract kit's
@@ -701,6 +710,22 @@ class IsolationSpec:
     ``proof`` is the absolute path the run's fence proof goes to (:data:`FENCE_PROOF_ENV`), or
     empty for no proof. The adapter records it before the command starts
     (:func:`record_fence_proof`).
+
+    The last three fields exist for the remote validator's own fence (bh-08gx1e,
+    ``scripts/validate_runner.py fence``); the front door never sets them. ``cache_locality``
+    False skips the cache-locality helper, which runs Python from the checkout under test
+    OUTSIDE the fence (the validator never runs candidate code unfenced). ``share_network`` True
+    keeps the host network: a containment for a step that must download (the setup's
+    ``uv sync``), never a fence a proof can call fenced (its ``network_closed`` check fails).
+    ``masked`` names host paths hidden behind ``/dev/null`` when they exist: the container
+    runtime sockets, which would otherwise hand a fenced process the host. ``private_run`` True
+    lays a tmpfs over ``/run`` (and so ``/var/run``): a read-only bind still lets a process
+    ``connect()`` to every host unix socket under it -- the user's session bus and systemd
+    manager (``systemd-run --user`` runs a command OUTSIDE the fence as the host user), the
+    system bus, the gpg agent -- so the validator's fence hides them all, and re-binds only the
+    resolver file ``/etc/resolv.conf`` points into, read-only, so a download containment keeps
+    DNS. ``new_session`` True detaches the command from the caller's terminal (``setsid``), so
+    it cannot push input into it (``TIOCSTI``).
     """
 
     command: tuple[str, ...]
@@ -709,6 +734,11 @@ class IsolationSpec:
     env: Mapping[str, str]
     tmpdir: str = ""
     proof: str = ""
+    cache_locality: bool = True
+    share_network: bool = False
+    masked: tuple[str, ...] = ()
+    private_run: bool = False
+    new_session: bool = False
 
 
 class IsolationRunner(Protocol):
@@ -914,6 +944,32 @@ def _dirs(path: str) -> list[str]:
     return args
 
 
+def _writable_binds(args: Sequence[str]) -> list[str]:
+    """The destination of every writable ``--bind`` in a bwrap argv (``--ro-bind`` excluded)."""
+    return [args[i + 2] for i, arg in enumerate(args[:-2]) if arg == "--bind"]
+
+
+def _within(path: str, root: str) -> bool:
+    """Whether absolute *path* is *root* or under it (both already resolved)."""
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+#: The host's runtime directory, hidden by a validator fence's ``private_run`` tmpfs.
+RUN_DIR = "/run"
+#: The resolver configuration, the one file a ``private_run`` fence re-binds from under ``/run``.
+RESOLV_CONF = "/etc/resolv.conf"
+
+
+def _private_run(host: BwrapHost) -> list[str]:
+    """A tmpfs ``/run`` (no host socket under it stays reachable), then the file
+    ``/etc/resolv.conf`` resolves to, read-only, when it lives there (systemd-resolved's stub)."""
+    args = ["--tmpfs", RUN_DIR]
+    resolver = host.realpath(RESOLV_CONF)
+    if _within(resolver, RUN_DIR) and host.exists(resolver):
+        args += ["--ro-bind", resolver, resolver]
+    return args
+
+
 def _cache_application(command: Sequence[str]) -> tuple[str, str] | None:
     """hermetic.sh's ``case " $* "``: pnpm wins over uv; a bare word match on the joined argv."""
     joined = " " + " ".join(command) + " "
@@ -956,11 +1012,15 @@ class BwrapRunner:
             "--dev", "/dev",
             "--proc", "/proc",
             "--tmpfs", "/tmp",
+            # The validator's fence (bh-08gx1e): every host socket under /run hidden, ahead of
+            # the binds below so none of them is hidden with it.
+            *(_private_run(host) if spec.private_run else []),
             "--tmpfs", home,
             "--bind", scratch, scratch,
             "--bind", repo, repo,
             "--unshare-all",  # network = "loopback": every namespace, loopback up, no egress
             "--die-with-parent",
+            *(["--new-session"] if spec.new_session else []),
             # The fence variables (fence_variables): HOME, then TMPDIR and XDG_RUNTIME_DIR on the
             # writable private scratch.
             "--setenv", "HOME", fenced["HOME"],
@@ -979,7 +1039,7 @@ class BwrapRunner:
             args += _dirs(real) + ["--bind", real, real]
 
         # Cache locality: resolved before the overlays hide the host cache, rebound after them.
-        selected = _cache_application(spec.command)
+        selected = _cache_application(spec.command) if spec.cache_locality else None
         lines: list[str] = []
         if selected is not None:
             application, target_dir = selected
@@ -1046,6 +1106,14 @@ class BwrapRunner:
         if (selected is None or selected[0] == "uv") and len(lines) < 2 and host.exists(uv_cache):
             args += ["--bind", uv_cache, uv_cache]
 
+        # The remote validator's own fence (bh-08gx1e): the host paths it hides, last, so no
+        # earlier bind re-exposes them, and the host network for a download-only containment.
+        for path in _unique(host.realpath(path) for path in spec.masked if host.exists(path)):
+            if not (spec.private_run and _within(path, RUN_DIR)):  # already hidden by the tmpfs
+                args += ["--ro-bind", "/dev/null", path]
+        if spec.share_network:
+            args += ["--share-net"]
+
         return BwrapPlan(tuple(args), tuple(warnings))
 
     def _linked_common_dir(self, spec: IsolationSpec) -> str:
@@ -1100,12 +1168,30 @@ class BwrapRunner:
         mechanism = self.host.fence_mechanism(self.bwrap)
         return fence_proof(self.name, mechanism, checks, reasons)
 
+    def writable_proof_bind(self, spec: IsolationSpec, plan: BwrapPlan) -> str:
+        """The writable bind of *plan* that holds ``spec.proof``, or "" when none does.
+
+        A proof the fenced command could rewrite after the checks proves nothing (bh-08gx1e), so
+        :meth:`run` refuses to start one.
+        """
+        proof = self.host.realpath(spec.proof) if spec.proof else ""
+        for dest in _writable_binds(plan.args) if proof else ():
+            if _within(proof, self.host.realpath(dest)):
+                return dest
+        return ""
+
     def run(self, spec: IsolationSpec) -> int:
         scratch = create_scratch(spec.tmpdir)
         fence = _FenceLifecycle(scratch)
         fence.install()
         try:
             plan = self.plan(spec, scratch)
+            exposed = self.writable_proof_bind(spec, plan)
+            if exposed:
+                raise IsolationUsageError(
+                    f"the fence proof {spec.proof} would be writable inside the fence ({exposed}):"
+                    " name a path outside the checkout, the scratch root and every cache"
+                )
             for warning in plan.warnings:
                 print(warning, file=sys.stderr, flush=True)
             if spec.proof:

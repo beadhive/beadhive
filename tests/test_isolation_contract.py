@@ -971,10 +971,21 @@ def test_g21_fresh_dev_proc_and_namespaces(adapter, tmpdir_root):
     require(adapter, "G21")
     token = _token("G21")
     sentinel = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.buffer.read()", token],
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('ready', flush=True); sys.stdin.buffer.read()",
+            token,
+        ],
         stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
     )
     try:
+        # Popen returns after fork, before exec: until the interpreter is running, /proc shows the
+        # parent's argv and the token scan finds nothing. Block on the sentinel's own readiness
+        # line (printed only once exec'd and running) instead of racing the scan against startup.
+        assert sentinel.stdout is not None
+        assert sentinel.stdout.readline() == b"ready\n", "the host sentinel never became ready"
         assert pids_with_argv(token) == [sentinel.pid], "the host sentinel is not visible"
         run = run_probe(
             adapter, "facts", "--token", token, "--stat", "/dev", env=_env(adapter, tmpdir_root)
@@ -983,6 +994,8 @@ def test_g21_fresh_dev_proc_and_namespaces(adapter, tmpdir_root):
         assert sentinel.stdin is not None
         sentinel.stdin.close()
         sentinel.wait(timeout=HANG_GUARD_SECONDS)
+        assert sentinel.stdout is not None
+        sentinel.stdout.close()
 
     assert run.returncode == 0, run.stderr
     facts = run.facts

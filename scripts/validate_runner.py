@@ -17,11 +17,36 @@ names) lives in ``beadhive.bootstrap.remote_validation`` and is never redefined 
     selection is :mod:`validate_shard_plugin` (``-p``, on the lane's own command line, never in
     ``PYTEST_ADDOPTS``: the suite starts nested pytest runs that inherit the environment).
     Prints and appends ``rc=``, ``wall_seconds=`` and ``junit_expected=`` to ``--github-output``.
-    ``BH_FENCE_PROOF`` points the isolation port at ``DIR/fence-proof.json`` (removed first): each
-    fenced leg of the key writes the four checks it asserted inside its fence there, and the
-    verdict step reads it (``--fence-proof``).  A key whose recipe has no fenced leg gets a
-    ``not-applicable`` proof from the runner itself; a missing proof for any other key is unfenced.
     Exits 0 whatever the key's result so the verdict is always written; exit 2 = usage error.
+
+    **The validator writes the fence proof, never the candidate (bh-08gx1e, trust ADR 7).**  The
+    proof goes to ``--proof FILE`` (default ``DIR/fence-proof.json``; removed first), a path the
+    candidate cannot write.  For every key NOT in ``--not-applicable-keys``, every command the
+    key runs from the candidate's tree -- its recipe expansion (``just --dry-run``, whose
+    backticks are candidate code) included -- runs inside THIS script's own fence (``fence``
+    below), and that fence writes the four checks it asserted to ``FILE`` before the command
+    starts.  The candidate's own ``scripts/isolate`` still fences its legs inside it, but its
+    proof is never asked for: ``BH_FENCE_PROOF`` is removed from the key's environment, and the
+    candidate's ``scripts/isolation.py`` never runs as the validator.  A key in
+    ``--not-applicable-keys`` (the validator's list, never the candidate's recipe) runs
+    unfenced, gets a ``not-applicable`` proof written by this script, and neither
+    ``BH_FENCE_PROOF`` nor ``FILE`` is in its environment.
+
+``fence --checkout DIR [--proof FILE] [--tmpdir T] [--share-network] -- CMD...``
+    Runs CMD in a bubblewrap fence around the checkout DIR, built by the isolation port
+    (``isolation.py``) and the ``gate`` profile (``isolation-profiles.toml``) that sit beside THIS
+    script -- the validator's copies, in the validator path set -- never the checkout's.  bwrap
+    is required (an explicit ``bwrap`` selection: no unfenced fallback, exit 125 without it).
+    No cache-locality helper (it would run the checkout's Python outside the fence), the
+    container-runtime sockets hidden, a tmpfs over ``/run`` (a read-only ``/`` still lets the
+    command ``connect()`` to the host user's session bus, and ``systemd-run --user`` would run
+    a command outside the fence as the host user: every host socket under ``/run`` is hidden;
+    only the resolver file ``/etc/resolv.conf`` points into is re-bound, read-only), and a new
+    session (no terminal input injection).  With ``--proof`` the four checks run inside the same
+    fence first and FILE records them; FILE must not be writable inside the fence.
+    ``--share-network`` keeps the host network: the containment the setup action runs the
+    candidate's ``uv sync`` in, so its build hooks never run on the bare runner.  Exit status is
+    CMD's.
 
 ``collect --key K --count N --out DIR [--github-output FILE]``
     The same expanded lines with ``--collect-only -q`` appended to the pytest line: the key's
@@ -39,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import importlib.util
 import json
 import os
 import re
@@ -64,11 +90,32 @@ DEFAULT_TMPDIR = "/tmp/bh-validate-tmp"  # noqa: S108 - short on purpose (unix s
 SHARD_DIR = Path("/opt/bh-validate/pyextra")
 SHARD_DURATIONS = Path("/opt/bh-validate/durations.json")
 DURATIONS_SOURCE = Path("tests/harness/test_durations.json")
-#: The isolation port writes the key run's fence proof to the file this names (bh-5s1ozj).
+#: The candidate's isolation port would write a proof to the file this names (bh-5s1ozj); the
+#: validator never sets it for the key (bh-08gx1e) and removes it when the runner inherits it.
 FENCE_PROOF_ENV = "BH_FENCE_PROOF"
 FENCE_PROOF_FILE = "fence-proof.json"
-#: A recipe line that runs through the isolation front door is a fenced leg (trust ADR 7).
+#: A recipe line that runs through the isolation front door is a fenced leg (trust ADR 7).  Only
+#: a test reads it now: it pins the workflows' not-applicable lists to this repo's recipes.
 _FENCE_FRONT_DOORS = re.compile(r"scripts/isolate\b|isolation\.py|hermetic\.sh")
+#: The validator's own fence (bh-08gx1e): the port and profiles beside THIS script.
+ISOLATION_PORT = "isolation.py"
+ISOLATION_PROFILES = "isolation-profiles.toml"
+FENCE_PROFILE = "gate"
+#: The parent of the validator fence's scratch root.  Short: the candidate's own fence nests its
+#: scratch root under it, and unix socket paths are capped at 108 bytes.
+FENCE_TMPDIR = "/tmp"  # noqa: S108
+#: Container-runtime sockets: a fenced process that reaches one owns the host (it can start a
+#: privileged container), so the validator's fence hides them behind /dev/null.  Those under
+#: /run are already hidden by the fence's private /run; the masks cover a host that keeps one
+#: elsewhere.
+HOST_ESCAPE_SOCKETS = (
+    "/run/docker.sock",
+    "/var/run/docker.sock",
+    "/run/containerd/containerd.sock",
+    "/run/podman/podman.sock",
+    "/run/buildkit/buildkitd.sock",
+)
+_KEY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class RunnerError(Exception):
@@ -110,18 +157,89 @@ def write_not_applicable_proof(path: Path) -> None:
     path.write_text(json.dumps(document, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def just_dry_run(recipe: str) -> str:
+def just_dry_run(recipe: str, env: Mapping[str, str] | None = None) -> str:
+    """The recipe's dry run, UNFENCED: only for a key the validator does not fence."""
     done = subprocess.run(  # noqa: S603
         ["just", "--dry-run", recipe],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
+        env=None if env is None else dict(env),
     )
     if done.returncode != 0:
         raise RunnerError(
             f"just --dry-run {recipe} failed ({done.returncode}): {done.stderr.strip()}"
         )
     return done.stderr  # just prints a dry run's lines to stderr
+
+
+def parse_keys(text: str) -> frozenset[str]:
+    """A comma- or space-separated key list (``--not-applicable-keys``); RunnerError on a bad
+    name."""
+    keys = frozenset(part for part in re.split(r"[\s,]+", text or "") if part)
+    bad = sorted(key for key in keys if not _KEY_NAME.match(key))
+    if bad:
+        raise RunnerError(f"--not-applicable-keys names a key that is not a key name: {bad}")
+    return keys
+
+
+def host_escape_sockets(uid: int | None = None) -> tuple[str, ...]:
+    """:data:`HOST_ESCAPE_SOCKETS` plus the rootless runtimes' sockets of *uid* (default: ours)."""
+    uid = os.getuid() if uid is None else uid
+    rootless = (f"/run/user/{uid}/docker.sock", f"/run/user/{uid}/podman/podman.sock")
+    return (*HOST_ESCAPE_SOCKETS, *rootless)
+
+
+def fence_prefix(checkout: str, proof: Path | None, tmpdir: str = FENCE_TMPDIR) -> list[str]:
+    """The argv that runs a command in the validator's own fence (this script's ``fence``).
+
+    ``-I``: the interpreter ignores ``PYTHON*`` variables, the user site and the cwd, so nothing
+    the environment or the checkout holds runs as the validator.
+    """
+    argv = [sys.executable, "-I", str(Path(__file__).resolve()), "fence", "--checkout", checkout]
+    if proof is not None:
+        argv += ["--proof", str(proof)]
+    return [*argv, "--tmpdir", tmpdir, "--"]
+
+
+def fenced_dry_run(prefix: Sequence[str], env: Mapping[str, str]) -> Callable[[str], str]:
+    """:func:`just_dry_run` inside the validator's fence: a justfile's backticks are candidate
+    code, and a dry run evaluates them."""
+
+    def dry_run(recipe: str) -> str:
+        script = 'exec just --dry-run "$1" 2>&1 >/dev/null'  # the listing on stdout, alone
+        done = subprocess.run(  # noqa: S603
+            [*prefix, "sh", "-c", script, "sh", recipe],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=dict(env),
+        )
+        if done.returncode != 0:
+            detail = f"{done.stdout.strip()} {done.stderr.strip()}".strip()
+            raise RunnerError(
+                f"just --dry-run {recipe} failed in the validator's fence"
+                f" ({done.returncode}): {detail}"
+            )
+        return done.stdout
+
+    return dry_run
+
+
+def load_isolation_port(directory: Path | None = None):
+    """The isolation port beside THIS script (the validator's copy), loaded by file path.
+
+    Never the checkout's: the module is registered under its own name, so a candidate's
+    ``scripts/isolation.py`` (importable as ``isolation`` from its tree) is never consulted.
+    """
+    path = (directory or Path(__file__).resolve().parent) / ISOLATION_PORT
+    spec = importlib.util.spec_from_file_location("bh_validator_isolation", path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise RunnerError(f"the validator's isolation port {path} is missing")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module by name
+    spec.loader.exec_module(module)
+    return module
 
 
 def pytest_lines(lines: Sequence[str]) -> list[int]:
@@ -309,17 +427,36 @@ def _install_plugin(env: dict[str, str]) -> None:
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(SHARD_DIR), env.get("PYTHONPATH", "")]))
 
 
+def _proof_path(args: argparse.Namespace, out: Path) -> Path:
+    proof = Path(args.proof).resolve() if args.proof else out.resolve() / FENCE_PROOF_FILE
+    if _within_path(proof, Path.cwd().resolve()):
+        raise RunnerError(f"--proof {proof} is inside the checkout under test, which it can write")
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.unlink(missing_ok=True)  # only this run's validator fence may speak for it
+    return proof
+
+
+def _within_path(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     env, reports = _prepare_environment(args)
+    env.pop(FENCE_PROOF_ENV, None)  # the candidate never names, or learns, the proof's path
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    proof = out.resolve() / FENCE_PROOF_FILE
-    proof.unlink(missing_ok=True)  # only this run's legs may speak for its fence
-    env[FENCE_PROOF_ENV] = str(proof)
+    proof = _proof_path(args, out)
     recipe = f"attest-{args.key}"
-    lines = expand(recipe, just_dry_run)
-    if not any(_FENCE_FRONT_DOORS.search(line) for line in lines):
-        write_not_applicable_proof(proof)  # no fenced leg: nothing can write one (ADR 7)
+    fenced = args.key not in parse_keys(args.not_applicable_keys)
+    prefix: list[str] = []
+    if fenced:
+        # Every command of the key, its dry run included, runs in the validator's own fence,
+        # and that fence alone writes the proof.
+        prefix = fence_prefix(os.getcwd(), proof, args.fence_tmpdir)
+        lines = expand(recipe, fenced_dry_run(prefix, env))
+    else:
+        write_not_applicable_proof(proof)  # the validator's call, before any candidate code
+        lines = expand(recipe, lambda name: just_dry_run(name, env))
     junit_expected = bool(pytest_lines(lines))
     if args.count > 1:
         mapped = shard_durations(DURATIONS_SOURCE, SHARD_DURATIONS)
@@ -328,12 +465,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             lines, shard_arguments(args.count, args.index, SHARD_DURATIONS), key=args.key
         )
         _install_plugin(env)
-        steps: list[Sequence[str] | str] = list(lines)
+        steps: list[Sequence[str] | str] = (
+            [[*prefix, "sh", "-cu", line] for line in lines] if fenced else list(lines)
+        )
+        shown = list(lines)
     else:
-        steps = [["just", recipe]]
-    sys.stdout.write(f"== validate_runner: {args.key} shard {args.index}/{args.count}\n")
-    for step in steps:
-        sys.stdout.write(f"   {step if isinstance(step, str) else ' '.join(step)}\n")
+        steps = [[*prefix, "just", recipe]]
+        shown = [f"just {recipe}"]
+    where = "in the validator's fence" if fenced else "unfenced (not-applicable)"
+    sys.stdout.write(f"== validate_runner: {args.key} shard {args.index}/{args.count}, {where}\n")
+    for line in shown:
+        sys.stdout.write(f"   {line}\n")
     rc = 0
     started = time.monotonic()
     with (out / "key.log").open("w", encoding="utf-8") as log:
@@ -397,9 +539,41 @@ def cmd_disjoint(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fence(args: argparse.Namespace) -> int:
+    """Run ``args.command`` in the validator's fence; its exit status, 125 when none is built."""
+    port = load_isolation_port()
+    checkout = os.path.abspath(args.checkout)
+    profiles = Path(__file__).resolve().with_name(ISOLATION_PROFILES)
+    try:
+        profile = port.profile_named(str(profiles), FENCE_PROFILE)
+        env = port.apply_env_policy(profile, os.environ)
+        env.pop(FENCE_PROOF_ENV, None)  # the command never learns where the proof goes
+        # bwrap or nothing: an explicit selection never degrades to an unfenced run.
+        selection = {k: v for k, v in env.items() if k != port.HERMETIC_ENV}
+        selection[port.ISOLATION_ENV] = "bwrap"
+        runner = port.select_runner(selection, checkout)
+        spec = port.IsolationSpec(
+            tuple(args.command),
+            checkout,
+            profile,
+            env,
+            args.tmpdir,
+            os.path.abspath(args.proof) if args.proof else "",
+            cache_locality=False,
+            share_network=args.share_network,
+            masked=host_escape_sockets(),
+            private_run=True,
+            new_session=True,
+        )
+        return runner.run(spec)
+    except port.IsolationError as exc:
+        sys.stderr.write(f"validate_runner: fence: {type(exc).__name__}: {exc}\n")
+        return port.FRONT_DOOR_EXIT
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="validate_runner.py", description=__doc__.split("\n")[0])
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="subcommand", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--key", required=True)
@@ -411,6 +585,13 @@ def _parser() -> argparse.ArgumentParser:
     common(run)
     run.add_argument("--index", type=int, required=True)
     run.add_argument("--count", type=int, required=True)
+    run.add_argument("--proof", help="the fence proof file (default: --out/fence-proof.json)")
+    run.add_argument(
+        "--not-applicable-keys",
+        default="",
+        help="keys the validator runs unfenced (comma or space separated); every other is fenced",
+    )
+    run.add_argument("--fence-tmpdir", default=FENCE_TMPDIR, help=argparse.SUPPRESS)
     run.set_defaults(run=cmd_run)
 
     coll = sub.add_parser("collect", help="collect a sharded key's full selection")
@@ -425,15 +606,31 @@ def _parser() -> argparse.ArgumentParser:
     dis.add_argument("--ids", required=True)
     dis.add_argument("--github-output")
     dis.set_defaults(run=cmd_disjoint)
+
+    fen = sub.add_parser("fence", help="run a command in the validator's own fence")
+    fen.add_argument("--checkout", required=True, help="the checkout under test")
+    fen.add_argument("--proof", help="record the fence proof here (outside the fence)")
+    fen.add_argument("--tmpdir", default=FENCE_TMPDIR, help="the scratch root's parent")
+    fen.add_argument("--share-network", action="store_true", help="a download containment")
+    fen.add_argument("command", nargs=argparse.REMAINDER)
+    fen.set_defaults(run=cmd_fence)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command != "disjoint" and (args.count < 1 or not args.out):
+    if args.subcommand == "fence":
+        command = list(args.command)
+        if command[:1] == ["--"]:
+            command = command[1:]
+        if not command:
+            sys.stderr.write("validate_runner: fence needs -- and a command\n")
+            return 2
+        args.command = command
+    elif args.subcommand != "disjoint" and (args.count < 1 or not args.out):
         sys.stderr.write("validate_runner: --out and a positive --count are required\n")
         return 2
-    if args.command == "run" and not 1 <= args.index <= args.count:
+    if args.subcommand == "run" and not 1 <= args.index <= args.count:
         sys.stderr.write("validate_runner: --index must be within 1..--count\n")
         return 2
     try:
