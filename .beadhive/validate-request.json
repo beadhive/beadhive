@@ -1,0 +1,22 @@
+{
+  "bead": "bh-3rag90.5",
+  "commit": "75aaa656301201535e514f66c20e6f427fbb2a39",
+  "keys": [
+    {
+      "key": "architecture-contracts",
+      "shards": 1
+    },
+    {
+      "key": "unit",
+      "shards": 1
+    },
+    {
+      "key": "docs",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 17,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "7020139492836ab4d382f3fd444d65f9152faf5e"
+}
