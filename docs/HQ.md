@@ -1328,6 +1328,10 @@ entry in an owner-only (`0700`) directory that is not stale, records `0` nudges,
 entry, an input of Python's own key that moves under the read writes no entry, and a prune
 or drop removes the whole file. The per-code HOST verdict file (`host-*.json`) stays schema 1.
 
+What each native op reads of the merged payload, how every row of the spike's section 6 behaves
+on both sides, the residuals still open and the procedure for measuring the factory's real hit
+rate and per-call hit cost are in [NATIVE.md](NATIVE.md).
+
 ### Batch bead sync {#hive-sync}
 
 `hive.sync.*` (`bh-midl0`; fleet default, per-hive override) gives the host daemon a sync loop.
