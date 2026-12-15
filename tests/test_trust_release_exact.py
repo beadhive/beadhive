@@ -475,8 +475,11 @@ def test_the_release_exact_column_is_a_valid_column_and_the_lists_stay_disjoint(
 
 
 def test_r3_no_release_only_pin_set_identity_or_key_list():
+    """R3 refuses release-only trust MATERIAL.  The one release field is step 2's own switch
+    (RX.6, ``release_push``): a bool, never a pin set, an identity or a key list."""
     fields = ValidationTrustConfig.model_fields
-    assert not [n for n in fields if "release" in n]
+    assert [n for n in fields if "release" in n] == ["release_push"]
+    assert fields["release_push"].annotation is bool and fields["release_push"].default is False
     assert [n for n in fields if "digest" in n] == ["validator_digests"]
 
 

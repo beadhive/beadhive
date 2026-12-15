@@ -6457,6 +6457,12 @@
           "$ref": "#/$defs/GhActionsTrustPins",
           "description": "The verifier's identity pins for this entry (trust ADR section 5)."
         },
+        "release_push": {
+          "default": false,
+          "description": "Step 2 of trust ADR Amendment RX (RX.6), its own switch: the release push (`just release`'s atomic push of the bump commit with its tag) may accept a re-verified release-exact attestation of that commit for an accepted key instead of running it locally. Needs mode accept with release-exact in accept_at, and every entry accepting release-exact must set it. False (the default) or removed is the rollback: the push gate is local.",
+          "title": "Release Push",
+          "type": "boolean"
+        },
         "shadow_at": {
           "description": "Columns at which verdicts are verified and recorded but never count, under mode shadow or accept: a subset of [submit, merge, finish-exact, release-exact], disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the default) changes nothing.",
           "items": {

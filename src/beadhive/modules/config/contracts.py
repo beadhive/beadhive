@@ -2470,6 +2470,17 @@ class ValidationTrustConfig(_Section):
         default_factory=list,
         description="Attest keys whose verdicts may count; empty (the default) counts none.",
     )
+    release_push: bool = Field(
+        False,
+        description=(
+            "Step 2 of trust ADR Amendment RX (RX.6), its own switch: the release push "
+            "(`just release`'s atomic push of the bump commit with its tag) may accept a "
+            "re-verified release-exact attestation of that commit for an accepted key instead "
+            "of running it locally. Needs mode accept with release-exact in accept_at, and "
+            "every entry accepting release-exact must set it. False (the default) or removed "
+            "is the rollback: the push gate is local."
+        ),
+    )
     max_age: str | None = Field(
         None,
         description=(
@@ -2598,6 +2609,12 @@ class ValidationTrustConfig(_Section):
             found.append(
                 f"{where}.accept_at lists release-exact without submit: the release gate is the "
                 "last to trust a remote verdict (trust ADR Amendment RX, decision 5)"
+            )
+        if self.release_push and not (self.mode == "accept" and "release-exact" in self.accept_at):
+            found.append(
+                f"{where}.release_push is set without release-exact accepted (mode accept, "
+                "release-exact in accept_at): the release push accepts only on top of step 1 "
+                "(trust ADR Amendment RX, RX.6 and RX.8 X8)"
             )
         overlap = [column for column in self.shadow_at if column in self.accept_at]
         if overlap:
