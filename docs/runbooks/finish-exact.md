@@ -1,7 +1,7 @@
 # Stage 1b: `finish-exact` in `shadow_at`, then `accept_at`, and back
 
 `finish-exact` is the column of the exact-tree `bh work finish` onto `main`
-([Amendment S1B](../design/remote-verdict-trust-adr.md#amendment-s1b-proposed-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
+([Amendment S1B](../design/remote-verdict-trust-adr.md#amendment-s1b-accepted-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
 It is **off until a global trust entry lists it**, and with it listed nowhere `bh work finish` and
 `bh doctor` are today's, byte for byte. Overview and definitions:
 [VALIDATION-ROUTING.md](../VALIDATION-ROUTING.md).
