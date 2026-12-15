@@ -784,6 +784,7 @@ def run(
     target_ref: str | None = None,
     bead: str | None = None,
     candidate=None,
+    outcomes: dict | None = None,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
@@ -818,7 +819,12 @@ def run(
     it makes the gate's column ``finish-exact`` (``landing_boundary`` row 1a), is threaded to the
     boundary read filter and the routing executor, and is dropped -- the gate then runs as
     today's local finish -- while the route ledger already holds a ``finish-exact`` request for
-    the same epic.  ``None`` (every other caller) changes nothing.
+    the same epic, or when ``head_rev`` is not M or the request is not named for the epic.
+    ``None`` (every other caller) changes nothing.
+
+    ``outcomes``, when given, receives every evaluated key's result (``0`` green, a non-zero
+    exit, ``None`` not run) once the gate has run its keys: the exact-tree finish re-verifies
+    them at use (:func:`reverify_finish`).  It changes nothing about the run.
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
@@ -841,6 +847,7 @@ def run(
             target_ref=target_ref,
             bead=bead,
             candidate=candidate,
+            outcomes_out=outcomes,
         )
 
 
@@ -917,33 +924,130 @@ def _attested_reuse(entry, cfg, phase: str | None, target_ref: str | None, candi
         return None
 
 
-def _unless_in_flight(entry, cfg, candidate):
-    """A second finish of the same epic builds no candidate (Amendment S1B, 1b.3 step 3): while
-    the route ledger holds a ``finish-exact`` request for the epic under the suppression rule's
-    scope, the candidate is dropped and today's local finish runs.  ``None`` stays ``None``
-    and reads nothing; a ledger that cannot be read fails closed (no candidate)."""
-    if candidate is None or not _routing_requested(cfg, entry):
-        return candidate
+def finish_in_flight(entry, cfg, epic: str) -> str:
+    """Why a finish of ``epic`` may build no candidate now (Amendment S1B, 1b.3 step 3), or
+    ``""``: while the route ledger holds a ``finish-exact`` request for the epic under the
+    suppression rule's scope, a second finish runs today's local finish.  Routing off reads
+    nothing and answers ``""``; a ledger that cannot be read fails closed (a reason)."""
+    if not _routing_requested(cfg, entry):
+        return ""
     try:
         from .bootstrap import validation_routing as routing
 
         if routing.finish_in_flight(
             cfg,
             entry,
-            candidate.epic,
+            epic,
             lambda: hive_trust_settings(cfg, entry),
             host_work=_host_work(),
         ):
-            typer.echo(
-                f"  · finish candidate dropped: a finish-exact request for {candidate.epic} is "
-                "already in the route ledger; running today's local finish",
-                err=True,
-            )
-            return None
+            return f"a finish-exact request for {epic} is already in the route ledger"
     except Exception as exc:  # noqa: BLE001 -- unreadable: no candidate, today's local run
-        typer.echo(f"  · finish candidate dropped: {type(exc).__name__}: {exc}"[:300], err=True)
+        return f"{type(exc).__name__}: {exc}"[:300]
+    return ""
+
+
+def _unless_in_flight(entry, cfg, candidate):
+    """A second finish of the same epic builds no candidate (Amendment S1B, 1b.3 step 3): while
+    the route ledger holds a ``finish-exact`` request for the epic under the suppression rule's
+    scope, the candidate is dropped and today's local finish runs.  ``None`` stays ``None``
+    and reads nothing; a ledger that cannot be read fails closed (no candidate)."""
+    if candidate is None:
+        return candidate
+    why = finish_in_flight(entry, cfg, candidate.epic)
+    if why:
+        typer.echo(
+            f"  · finish candidate dropped: {why}; running today's local finish"[:300], err=True
+        )
         return None
     return candidate
+
+
+def _unless_head_is_m(repo: str, head_rev: str, name: str, candidate):
+    """The finish candidate only for a gate whose head IS M and whose request is named for the
+    epic (Amendment S1B, F1); otherwise ``None`` -- before anything reads the column -- so no
+    filter, router or ledger entry of this gate claims M's identity or ``finish-exact``."""
+    if candidate is None:
+        return None
+    commit = (_git_out(repo, "rev-parse", "--verify", f"{head_rev}^{{commit}}") or "").strip()
+    if commit != candidate.merge:
+        typer.echo("  · finish candidate: the gate's head is not M; no candidate", err=True)
+        return None
+    if name != candidate.epic:
+        typer.echo(
+            "  · finish candidate: the gate's request is not named for the epic; no candidate",
+            err=True,
+        )
+        return None
+    return candidate
+
+
+def reverify_finish(
+    entry,
+    cfg,
+    *,
+    head_rev: str,
+    tree: str,
+    target_ref: str,
+    candidate,
+    outcomes: Mapping[str, int | None],
+) -> list[str]:
+    """Re-verify a validated finish candidate at use (Amendment S1B, 1b.3 step 7); ``[]`` when
+    every green key still stands, else one problem per key that does not.
+
+    ``cfg`` is the configuration read NOW (the pins, allow-lists and trust modes re-read), and
+    ``outcomes`` the run's key results on M (:func:`run`'s ``outcomes``).  For each key that
+    ended ``0``: a local exact-tree verdict for M's tree (current and qualifying, or carried)
+    stands; a key with no local verdict stands only on a stored ``finish-exact`` attestation
+    that the boundary read filter re-verifies now, against this candidate (F1, F2, the TTL and
+    the pins as configured now).  No green key at all is a problem: nothing would back the land.
+    Reads only; fails closed."""
+    if not any(rc == 0 for rc in outcomes.values()):
+        return ["no key of the run on M ended green"]
+    try:
+        keys = {key.name: key for key in attest_keys(config.attest_config(cfg, entry))}
+    except Exception as exc:  # noqa: BLE001 -- unreadable catalog: nothing re-verifies
+        return [f"the attest catalog cannot be read: {type(exc).__name__}"]
+    attested = None
+    reuse_built = False
+    problems: list[str] = []
+    for name, rc in sorted(outcomes.items()):
+        if rc != 0:
+            continue
+        key = keys.get(name)
+        if key is None or key.is_disabled():
+            problems.append(f"{name}: no longer an active key of the catalog")
+            continue
+        try:
+            verdict = validation_ledger.key_verdict(entry, head_rev, key, cfg=cfg)
+        except (KeyError, OSError, ValueError) as exc:
+            problems.append(f"{name}: its verdict cannot be read ({type(exc).__name__})")
+            continue
+        if verdict.tree != tree:
+            problems.append(f"{name}: {head_rev} is not M's tree")
+            continue
+        if verdict.state == validation_ledger.KeyVerdictState.CARRIED or (
+            verdict.state == validation_ledger.KeyVerdictState.CURRENT
+            and validation_ledger.is_qualifying_green(verdict.record or {})
+        ):
+            continue
+        if verdict.state != validation_ledger.KeyVerdictState.ABSENT:
+            problems.append(f"{name}: its local verdict for M's tree is not green")
+            continue
+        if not reuse_built:
+            attested = _attested_reuse(entry, cfg, "molecule", target_ref, candidate)
+            reuse_built = True
+        if attested is None or attested.boundary != "finish-exact":
+            problems.append(f"{name}: no trust entry accepts finish-exact now")
+            continue
+        try:
+            hit = attested.lookup(name, verdict.command_hash, tree)
+        except Exception as exc:  # noqa: BLE001 -- fail closed
+            problems.append(f"{name}: re-verification failed closed ({type(exc).__name__})")
+            continue
+        if hit is None:
+            problems.append(f"{name}: its finish-exact attestation does not re-verify now")
+    return problems
 
 
 def _reuse_attested(attested, key, verdict, outcomes: dict) -> bool:
@@ -1120,6 +1224,55 @@ def _start_gate(
     return router.start([_gate_key(key) for key in keys], candidate)
 
 
+def dispatch_finish_shadow(
+    entry, cfg, *, head_rev: str, target_ref: str, candidate, repo_path: str | None = None
+) -> str:
+    """Send a finish candidate M as a ``shadow`` request and return without waiting (trust ADR
+    Amendment S1B, 1b.3 "In ``shadow``"); the one-line outcome, for the finish to print.
+
+    The ``molecule`` profile's keys are routed at ``finish-exact`` with the candidate: under
+    ``shadow_at`` no remote entry counts there, so each key's advisory shadow is the M request
+    (ledger purpose ``shadow``, boundary ``finish-exact``, M, P and C recorded).  No key runs
+    here, nothing is waited on, and anything a remote entry took as a gate job is cancelled:
+    the local finish stays today's.  Routing off sends nothing."""
+    from . import registry
+
+    repo = repo_path or str(registry.hive_dir(entry))
+    candidate = _unless_head_is_m(repo, head_rev, candidate.epic, candidate)
+    candidate = _unless_in_flight(entry, cfg, candidate)
+    if candidate is None:
+        return "no shadow of M sent (no candidate)"
+    if not _routing_requested(cfg, entry):
+        return "no shadow of M sent (validation routing is off)"
+    keys = attest_keys(config.attest_config(cfg, entry))
+    pending = [key for key in required_keys(entry, cfg, "molecule") if not key.is_disabled()]
+    if not pending:
+        return "no shadow of M sent (the molecule profile selects no active key)"
+    router = _gate_router(
+        entry,
+        cfg,
+        keys=keys,
+        pending=pending,
+        phase="molecule",
+        target_ref=target_ref,
+        candidate=candidate,
+    )
+    if router is None or isinstance(router, int):
+        return "no shadow of M sent (no router for this gate)"
+    gate = _start_gate(router, entry, repo, head_rev, candidate.epic, None, pending, candidate)
+    try:
+        sent = [
+            entry.ref.ref
+            for entry in gate.shadows
+            if getattr(entry, "boundary", None) == ("finish-exact")
+        ]
+    finally:
+        gate.close()  # releases the shadows (ingested once terminal); cancels any gate run
+    if not sent:
+        return "no shadow of M sent (no remote entry took it)"
+    return f"shadow of M sent ({', '.join(sent)}); not waiting"
+
+
 def _profile_keys(entry, cfg, keys: Sequence, phase: str | None, main_gate: bool):
     """The phase profile's key names under ``model: keys``, or ``None`` for every active key.
 
@@ -1160,7 +1313,15 @@ def _run(
     target_ref: str | None = None,
     bead: str | None = None,
     candidate=None,
+    outcomes_out: dict | None = None,
 ) -> int:
+    if candidate is not None:
+        from . import registry
+
+        name = bead or (getattr(runner, "kwargs", None) or {}).get("bead") or ""
+        candidate = _unless_head_is_m(
+            repo_path or str(registry.hive_dir(entry)), head_rev, str(name), candidate
+        )
     candidate = _unless_in_flight(entry, cfg, candidate)
     attest = config.attest_config(cfg, entry)
     keys = attest_keys(attest)
@@ -1416,6 +1577,8 @@ def _run(
             gate=gate,
         )
     finally:
+        if outcomes_out is not None:
+            outcomes_out.update(outcomes)
         if gate is not None:
             gate.close()
 
@@ -1532,8 +1695,10 @@ __all__ = [
     "attested_green",
     "cheapest_first",
     "configured",
+    "dispatch_finish_shadow",
     "error_unresolved_impact",
     "fail_fast_enabled",
+    "finish_in_flight",
     "high_water_carry",
     "historical_costs",
     "hive_trust_settings",
@@ -1541,5 +1706,6 @@ __all__ = [
     "run",
     "record_full_gate_keys",
     "required_keys",
+    "reverify_finish",
     "warn_impact_fallback",
 ]

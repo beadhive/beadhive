@@ -142,6 +142,25 @@ def test_an_evidence_key_with_no_shadow_evaluation_is_recorded_nowhere(tmp_path)
     assert gate.evidence_recorded == {"docs": False}
 
 
+def test_an_unexpected_shadow_evaluation_error_never_aborts_the_gate_keys(tmp_path):
+    """Router review follow-up (bh-g17egp): evidence is advisory, so a seam error recording it
+    -- any exception, not only ``OSError`` / ``ValueError`` / ``TypeError`` -- records nothing
+    for that key and the gate key's result is still decided."""
+    remote, tbl = _phase2(tmp_path)
+
+    class Raising(ExactTrust):
+        def shadow_evaluate(self, *args, **kwargs):
+            raise RuntimeError("planted seam bug")
+
+    trust = Raising("gh-m")
+    r, _clock, lines = router(tmp_path, tbl, trust, remote, boundary=EXACT)
+    gate = r.start([key("unit"), key("docs")], EXACT_CANDIDATE)
+    assert gate.finish(LocalRuns()) == {"unit": 0}
+    assert gate.evidence_recorded == {"docs": False}
+    assert [a[1] for a in trust.attested] == ["unit"]
+    assert any("evidence docs: report not recorded: RuntimeError" in line for line in lines)
+
+
 def test_an_advisory_gate_answer_reroutes_only_the_gate_key_never_the_evidence(tmp_path):
     remote, tbl = _phase2(tmp_path)
     trust = ExactTrust("gh-m", decision="advisory")
@@ -395,6 +414,213 @@ def test_no_candidate_through_run_is_todays_gate(hive, fleet, monkeypatch, capsy
     rc, ran = _gate(entry, cfg)
     assert rc == 0 and trust.attested != [] and ran == []
     capsys.readouterr()
+
+
+# ---- the candidate is dropped before any column read when the gate is not M's (bh-g17egp) -----
+
+
+def _column_spies(monkeypatch):
+    """Record the candidate every column-reading step of the gate receives."""
+    from beadhive import selective_validation
+
+    seen: dict[str, list] = {"reuse": [], "router": []}
+    reuse, gate_router = selective_validation._attested_reuse, selective_validation._gate_router
+
+    def spy_reuse(entry, cfg, phase, target_ref, candidate=None):
+        seen["reuse"].append(candidate)
+        return reuse(entry, cfg, phase, target_ref, candidate)
+
+    def spy_router(entry, cfg, **kwargs):
+        seen["router"].append(kwargs.get("candidate"))
+        return gate_router(entry, cfg, **kwargs)
+
+    monkeypatch.setattr(selective_validation, "_attested_reuse", spy_reuse)
+    monkeypatch.setattr(selective_validation, "_gate_router", spy_router)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("merge", "epic"), [("e" * 40, BEAD), (None, "bh-other")], ids=["head-not-m", "not-the-epic"]
+)
+def test_a_gate_that_is_not_ms_drops_the_candidate_before_any_column_read(
+    hive, fleet, monkeypatch, capsys, merge, epic
+):
+    """Router review follow-up: the candidate is compared with the gate's head (and the request's
+    bead with the epic) at the top of the run, so the boundary read filter, the router and the
+    ledger never see ``finish-exact`` for a gate that is not M's."""
+    from beadhive.bootstrap import validation_routing as routing
+
+    entry, repo = hive
+    fleet.classes["gh-m"] = DispatchFake
+    trust = _GateTrust("gh-m")
+    monkeypatch.setattr(routing, "trust_policy_for_hive", lambda *a, **k: trust)
+    seen = _column_spies(monkeypatch)
+    candidate = FinishCandidate(epic, merge or _head(repo), PARENT, CONTAINER)
+    rc, ran = _finish_gate(entry, _finish_cfg(), candidate)
+    err = capsys.readouterr().err
+    assert rc == 0 and "finish candidate:" in err
+    assert seen["reuse"] == [None] and seen["router"] == [None]
+    assert sorted(ran) == ["just attest-docs", "just attest-unit"]  # column finish: all local
+    assert trust.attested == []
+    from beadhive import private_paths
+    from beadhive.modules.work.application.route_ledger import RouteLedger
+
+    ledger = RouteLedger(private_paths.git_private_root(repo) / "validation" / "routes")
+    assert all(e.boundary != EXACT for e in ledger.entries())
+
+
+def test_a_gate_whose_head_is_m_keeps_the_candidate(hive, fleet, monkeypatch, capsys):
+    from beadhive.bootstrap import validation_routing as routing
+
+    entry, repo = hive
+    fleet.classes["gh-m"] = DispatchFake
+    monkeypatch.setattr(routing, "trust_policy_for_hive", lambda *a, **k: _GateTrust("gh-m"))
+    monkeypatch.setattr(routing.AttestedStore, "write_report", lambda _s, _report: None)
+    seen = _column_spies(monkeypatch)
+    candidate = FinishCandidate(BEAD, _head(repo), PARENT, CONTAINER)
+    rc, _ran = _finish_gate(entry, _finish_cfg(), candidate)
+    assert rc == 0 and seen["reuse"] == [candidate] and seen["router"] == [candidate]
+    assert "finish candidate:" not in capsys.readouterr().err
+
+
+# ---- the shadow variant's dispatch (bh-g17egp) -------------------------------------------------
+
+
+class _ShadowTrust(ExactTrust):
+    """``finish-exact`` in ``shadow_at``: no remote entry counts there."""
+
+    def counts(self, entry, key, boundary) -> bool:
+        return entry.type == "local"
+
+
+def test_the_shadow_dispatch_opens_a_shadow_entry_for_m_and_runs_nothing(
+    hive, fleet, monkeypatch, capsys
+):
+    from beadhive import private_paths, selective_validation
+    from beadhive.bootstrap import validation_routing as routing
+    from beadhive.modules.work.application.route_ledger import RouteLedger
+
+    entry, repo = hive
+    fleet.classes["gh-m"] = DispatchFake
+    monkeypatch.setattr(routing, "trust_policy_for_hive", lambda *a, **k: _ShadowTrust("gh-m"))
+    cfg = _finish_cfg()
+    candidate = FinishCandidate(BEAD, _head(repo), PARENT, CONTAINER)
+    line = selective_validation.dispatch_finish_shadow(
+        entry, cfg, head_rev="HEAD", target_ref="main", candidate=candidate
+    )
+    assert line.startswith("shadow of M sent") and "not waiting" in line
+    ledger = RouteLedger(private_paths.git_private_root(repo) / "validation" / "routes")
+    (shadow,) = ledger.entries()
+    assert (shadow.purpose, shadow.boundary) == ("shadow", EXACT)
+    assert shadow.facts.candidate == candidate and sorted(shadow.keys) == ["docs", "unit"]
+    fake_backend = fleet.fakes["gh-m"]
+    assert [purpose for purpose, _ref in fake_backend.purposes] == ["shadow"]
+    (run,) = fake_backend._runs.values()
+    assert run.request.commit == candidate.merge and run.request.bead == BEAD
+    # nothing ran locally and nothing was recorded for M's tree
+    validation = private_paths.git_private_root(repo) / "validation"
+    assert not (validation / "verdicts").exists() and not (validation / "runs").exists()
+    # the epic's later dispatches are now in the suppression rule's scope (1b.3 step 3)
+    assert selective_validation.finish_in_flight(entry, cfg, BEAD)
+
+
+def test_the_shadow_dispatch_sends_nothing_with_routing_off(hive, monkeypatch):
+    from beadhive import selective_validation
+
+    entry, repo = hive
+    cfg = _cfg(None)
+    candidate = FinishCandidate(BEAD, _head(repo), PARENT, CONTAINER)
+    line = selective_validation.dispatch_finish_shadow(
+        entry, cfg, head_rev="HEAD", target_ref="main", candidate=candidate
+    )
+    assert line == "no shadow of M sent (validation routing is off)"
+
+
+# ---- the re-verification at use (bh-g17egp, 1b.3 step 7) ---------------------------------------
+
+
+class _Reuse:
+    """A boundary read filter at ``finish-exact`` whose lookup answers ``hit`` (or raises)."""
+
+    boundary = EXACT
+
+    def __init__(self, hit) -> None:
+        self.hit = hit
+        self.looked: list[tuple] = []
+
+    def lookup(self, key, cmd_hash, tree):
+        self.looked.append((key, cmd_hash, tree))
+        if isinstance(self.hit, Exception):
+            raise self.hit
+        return self.hit
+
+
+def _reverify(entry, cfg, repo, outcomes, monkeypatch, reuse):
+    from beadhive import selective_validation
+
+    calls: list = []
+
+    def fake_reuse(entry, cfg, phase, target_ref, candidate=None):
+        calls.append((phase, target_ref, candidate))
+        return reuse
+
+    monkeypatch.setattr(selective_validation, "_attested_reuse", fake_reuse)
+    candidate = FinishCandidate(BEAD, _head(repo), PARENT, CONTAINER)
+    problems = selective_validation.reverify_finish(
+        entry,
+        cfg,
+        head_rev="HEAD",
+        tree=_sh(repo, "rev-parse", "HEAD^{tree}"),
+        target_ref="main",
+        candidate=candidate,
+        outcomes=outcomes,
+    )
+    return problems, calls, candidate
+
+
+def test_reverify_reads_a_local_key_back_and_reverifies_an_accepted_one(hive, monkeypatch):
+    from beadhive import validation_ledger
+
+    entry, repo = hive
+    cfg = _cfg(None)
+    validation_ledger.record(entry, "HEAD", "just attest-docs", 0, cfg=cfg)
+    reuse = _Reuse(hit=object())
+    problems, calls, candidate = _reverify(
+        entry, cfg, repo, {"docs": 0, "unit": 0}, monkeypatch, reuse
+    )
+    assert problems == []
+    assert calls == [("molecule", "main", candidate)]
+    tree = _sh(repo, "rev-parse", "HEAD^{tree}")
+    assert reuse.looked == [("unit", command_hash("just attest-unit"), tree)]  # docs: local
+
+
+@pytest.mark.parametrize(
+    ("reuse", "why"),
+    [
+        (_Reuse(hit=None), "does not re-verify now"),  # TTL passed, pin or digest removed
+        (_Reuse(hit=RuntimeError("planted")), "failed closed"),
+        (None, "no trust entry accepts finish-exact now"),
+    ],
+    ids=["ttl-or-removed-pin", "lookup-raises", "column-no-longer-accepted"],
+)
+def test_reverify_refuses_an_accepted_key_that_does_not_reverify_now(hive, monkeypatch, reuse, why):
+    entry, repo = hive
+    problems, _calls, _candidate = _reverify(
+        entry, _cfg(None), repo, {"unit": 0}, monkeypatch, reuse
+    )
+    assert len(problems) == 1 and why in problems[0] and problems[0].startswith("unit:")
+
+
+def test_reverify_refuses_a_run_with_no_green_key_and_a_red_local_verdict(hive, monkeypatch):
+    from beadhive import validation_ledger
+
+    entry, repo = hive
+    cfg = _cfg(None)
+    problems, _c, _m = _reverify(entry, cfg, repo, {"unit": None}, monkeypatch, _Reuse(None))
+    assert problems == ["no key of the run on M ended green"]
+    validation_ledger.record(entry, "HEAD", "just attest-docs", 1, cfg=cfg)
+    problems, _c, _m = _reverify(entry, cfg, repo, {"docs": 0}, monkeypatch, _Reuse(None))
+    assert problems == ["docs: its local verdict for M's tree is not green"]
 
 
 # ---- the workflow's concurrency group (read only) ---------------------------------------------
