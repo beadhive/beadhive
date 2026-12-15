@@ -186,7 +186,9 @@ def accepting_columns(entry_type: str, dispatch_shape: str) -> tuple[str, ...]:
     """
     if (entry_type, dispatch_shape) not in ACCEPTING_SHAPES:
         return ()
-    return tuple(config_contracts.TRUST_ACCEPT_COLUMNS)
+    # ``finish-exact`` is configurable (Amendment S1B) but the seam counts nowhere at it until
+    # the F1-F5 conditions are implemented (bh-1f99cy): an unimplemented column never counts.
+    return tuple(c for c in config_contracts.TRUST_ACCEPT_COLUMNS if c != "finish-exact")
 
 
 def retained_junit_path(bundle: Path, key: str) -> Path:

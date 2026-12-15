@@ -112,6 +112,55 @@ def test_d4_landing_boundary_rows(phase, target, integration, column):
     assert landing_boundary(phase, target, integration) == column
 
 
+SHA1 = "c" * 40
+SHA256 = "d" * 64
+
+
+@pytest.mark.parametrize(
+    ("phase", "target", "integration", "candidate", "column"),
+    [
+        ("molecule", "main", "main", SHA1, "finish-exact"),  # 1a
+        ("molecule", "refs/heads/main", "main", SHA256, "finish-exact"),
+        ("molecule", "main", "refs/heads/main", SHA1, "finish-exact"),
+        ("merge", "main", "main", SHA1, "finish"),  # 1b: another phase
+        ("postland", "main", "main", SHA1, "finish"),
+        ("molecule", CONTAINER, "main", SHA1, "finish"),  # 1b: a container target
+        ("molecule", BEAD, "main", SHA1, "finish"),  # 1b: a bead branch
+        ("molecule", "main", "main", "c" * 39, "finish"),  # 1b: not an object id
+        ("molecule", "main", "main", "C" * 40, "finish"),
+        ("molecule", "main", "main", "main", "finish"),
+        ("molecule", "main", "main", "", "finish"),
+        ("molecule", None, "main", SHA1, "finish"),  # row 1 still first
+        ("molecule", "main", "refs/tags/main", SHA1, "finish"),
+        ("molecule", "main", "main", None, "finish"),  # no candidate: row 2
+        ("molecule", CONTAINER, "main", None, "molecule"),  # no candidate: row 5, unchanged
+    ],
+)
+def test_finish_exact_candidate_rows(phase, target, integration, candidate, column):
+    assert landing_boundary(phase, target, integration, candidate=candidate) == column
+
+
+def test_a_none_candidate_is_every_pre_existing_row():
+    from beadhive.modules.work.domain.landing_boundary import COLUMNS as ALL
+
+    for phase in ("check", "review", "submit", "merge", "molecule", "union", "postland", "x"):
+        for target in ("main", None, CONTAINER, BEAD, BATCH, "refs/tags/v1"):
+            assert landing_boundary(phase, target, "main", candidate=None) == landing_boundary(
+                phase, target, "main"
+            )
+            assert landing_boundary(phase, target, "main") in ALL
+            assert landing_boundary(phase, target, "main") != "finish-exact"
+
+
+def test_columns_config_and_router_order_agree():
+    from beadhive.modules.config import contracts
+    from beadhive.modules.work.application.validation_routing import COLUMN_ORDER
+
+    assert tuple(contracts.LANDING_COLUMNS) == tuple(COLUMNS)
+    assert tuple(COLUMN_ORDER) == tuple(COLUMNS)  # fails when any Column lacks an order slot
+    assert set(contracts.TRUST_ACCEPT_COLUMNS) == {"submit", "merge", "finish-exact"}
+
+
 @pytest.mark.parametrize("integration", ["main", "refs/heads/main"])
 @pytest.mark.parametrize("target", ["main", "refs/heads/main", None])
 def test_row4_merge_onto_main_never_routes_to_a_remote_that_accepts_at_merge(target, integration):

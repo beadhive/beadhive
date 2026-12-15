@@ -1883,7 +1883,8 @@ equal to the routing entry's):
 |---|---|---|
 | `type` | required | `gh-actions`. `local` is refused: a local entry counts at every column with no trust entry. |
 | `mode` | `off` | `off` (today's behaviour), `shadow` (verify and record, never count) or `accept` (may satisfy `accept_at`). Rollback: `off`. |
-| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`. Any other is refused. |
+| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`, `finish-exact` (the top-level epic finish onto the integration branch; refused unless `submit` is also listed). `finish`, `molecule`, `union` and `postland` are refused. |
+| `shadow_at` | `[]` | Columns at which verdicts are verified and recorded but never count, under `shadow` or `accept`: a subset of the `accept_at` columns, disjoint from `accept_at`. Empty changes nothing. |
 | `accept_keys` | `[]` | Keys whose verdicts may count. Empty counts none. |
 | `max_age` | global TTL | ISO-8601 duration; may only shorten the TTL. |
 | `fence_mechanisms`, `fence_exempt_keys` | `[]` | Mechanisms that count as fenced; keys with no fenced leg. |

@@ -58,6 +58,7 @@ __all__ = [
     "HiveTrustSettings",
     "TrustInputs",
     "may_accept_at",
+    "may_shadow_at",
     "reuse_filter",
     "trust_inputs",
     "trust_policy_for_hive",
@@ -230,6 +231,22 @@ def may_accept_at(cfg, boundary: str | None) -> bool:
         and rule.get("mode") == "accept"
         and isinstance(rule.get("accept_at"), list)
         and (boundary in rule["accept_at"] if boundary is not None else bool(rule["accept_at"]))
+        for rule in section.values()
+    )
+
+
+def may_shadow_at(cfg, boundary: str | None) -> bool:
+    """Cheap pre-check: does any global trust entry (``mode: shadow`` or ``accept``) list
+    ``boundary`` in ``shadow_at``?  ``boundary=None`` asks for any column at all.  Absent
+    ``shadow_at`` everywhere (the default) is ``False``."""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping):
+        return False
+    return any(
+        isinstance(rule, Mapping)
+        and rule.get("mode") in ("shadow", "accept")
+        and isinstance(rule.get("shadow_at"), list)
+        and (boundary in rule["shadow_at"] if boundary is not None else bool(rule["shadow_at"]))
         for rule in section.values()
     )
 

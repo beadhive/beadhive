@@ -381,9 +381,10 @@ def test_the_policy_satisfies_the_seam_protocol(world):
 
 def test_accept_at_and_the_seam_table_are_one_definition():
     # The seam's accepting columns ARE the config's accept_at allow-list, read at call time.
+    # finish-exact is configurable but the seam counts nowhere at it until F1-F5 exist.
     assert accepting_columns("gh-actions", "main-with-input") == ("submit", "merge")
     assert accepting_columns("gh-actions", "main-with-input") == tuple(
-        config_contracts.TRUST_ACCEPT_COLUMNS
+        c for c in config_contracts.TRUST_ACCEPT_COLUMNS if c != "finish-exact"
     )
     assert ACCEPTING_SHAPES == {("gh-actions", "main-with-input")}
     for entry in REMOTE_ENTRIES:
@@ -1470,3 +1471,20 @@ def test_an_acceptance_that_cannot_be_recorded_is_advisory(world):
 
     decision = _attest(world.policy(recorder=Broken()), world.run())
     assert isinstance(decision, Advisory) and "could not be written" in decision.reason
+
+
+def test_may_shadow_at_reads_only_shadow_at_of_a_live_mode():
+    from beadhive.bootstrap import attested_validation as av
+
+    def cfg(rule):
+        return {"work": {"validation_trust": {"e": rule}}}
+
+    on = {"mode": "shadow", "shadow_at": ["finish-exact"]}
+    assert av.may_shadow_at(cfg(on), "finish-exact") is True
+    assert av.may_shadow_at(cfg(on), None) is True
+    assert av.may_shadow_at(cfg(on), "submit") is False
+    assert av.may_shadow_at(cfg({**on, "mode": "accept"}), "finish-exact") is True
+    assert av.may_shadow_at(cfg({**on, "mode": "off"}), "finish-exact") is False
+    assert av.may_shadow_at(cfg({"mode": "accept", "accept_at": ["submit"]}), None) is False
+    assert av.may_shadow_at({"work": {}}, None) is False
+    assert av.may_shadow_at({}, "finish-exact") is False
