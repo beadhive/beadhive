@@ -81,6 +81,11 @@ pub mod entry {
         pub(crate) fn fixed(_now: f64, _package: &Path, _purelib: &Path) -> Self {
             Self
         }
+
+        /// No installed payload is looked for off Unix.
+        pub(crate) fn payload_site(&self) -> Option<std::path::PathBuf> {
+            None
+        }
     }
 
     /// Never a hit.

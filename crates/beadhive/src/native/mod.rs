@@ -39,6 +39,7 @@ pub mod counter;
 mod env;
 mod ops;
 pub mod overlay;
+pub(crate) mod pyio;
 
 pub(crate) use env::Env;
 
@@ -68,40 +69,98 @@ pub(crate) struct Finished {
     pub(crate) stderr: Vec<u8>,
     /// The exit status.
     pub(crate) code: u8,
+    /// `None` when Python echoes the answer (stdout, then stderr, each written and
+    /// flushed); a `bd` forward otherwise, which Python writes with `sys.stdout.write`
+    /// and `sys.stderr.write` and leaves to its buffers ([`pyio`]).
+    pub(crate) forward: Option<Forward>,
 }
 
-/// A standard stream [`run`] writes to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stream {
-    Stdout,
-    Stderr,
+/// How Python writes a `bd` forward (`work_reads.emit_forward`, `forward_ready_plain`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Forward {
+    /// The payload's interpreter, whose buffers decide when each write goes out.
+    pub(crate) interpreter: pyio::Interpreter,
+    /// Where the echoed tail of stderr starts (the `work ready` hint): what comes before
+    /// it is bd's own stderr, written with `sys.stderr.write`.
+    pub(crate) echoed_from: usize,
 }
 
 impl Finished {
-    /// What [`run`] writes, in order, each flushed before the next. The startup lines
-    /// come first, as Python's `emit_banner` prints them flushed before the command
-    /// body; so a reader of both streams at once (a terminal, `2>&1`, an agent's
-    /// capture) sees the banner ahead of the answer, as it does from the payload.
-    /// Then stdout, then stderr.
-    pub(crate) fn writes(&self) -> [(Stream, &[u8]); 3] {
-        [
-            (Stream::Stderr, &self.startup),
-            (Stream::Stdout, &self.stdout),
-            (Stream::Stderr, &self.stderr),
-        ]
+    /// The writes Python makes for this answer, in order: the startup lines first, as
+    /// Python's `emit_banner` prints them flushed before the command body, then the
+    /// answer ([`pyio::play`] plays them).
+    fn ops(&self) -> Vec<pyio::Op<'_>> {
+        use pyio::Op::{Echo, Print, Write};
+        use pyio::Stream::{Stderr, Stdout};
+        let mut ops = Vec::new();
+        if !self.startup.is_empty() {
+            ops.push(Print(Stderr, &self.startup));
+        }
+        match self.forward {
+            None => {
+                if !self.stdout.is_empty() {
+                    ops.push(Echo(Stdout, &self.stdout));
+                }
+                if !self.stderr.is_empty() {
+                    ops.push(Echo(Stderr, &self.stderr));
+                }
+            }
+            Some(forward) => {
+                if !self.stdout.is_empty() {
+                    ops.push(Write(Stdout, &self.stdout));
+                }
+                let at = forward.echoed_from.min(self.stderr.len());
+                let (written, echoed) = self.stderr.split_at(at);
+                if !written.is_empty() {
+                    ops.push(Write(Stderr, written));
+                }
+                if !echoed.is_empty() {
+                    ops.push(Echo(Stderr, echoed));
+                }
+            }
+        }
+        ops
     }
 
-    /// Everything this answer writes to stderr, in order.
-    fn whole_stderr(&self) -> Vec<u8> {
-        [self.startup.as_slice(), &self.stderr].concat()
+    /// Each stream as a reader of it alone sees it when both are pipes, and the exit
+    /// status.
+    pub(crate) fn split(&self) -> (Vec<u8>, Vec<u8>, u8) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = write_answer(
+            self,
+            (&mut out, pyio::Descriptor::PIPE),
+            (&mut err, pyio::Descriptor::PIPE),
+        );
+        (out, err, code)
     }
 
-    /// Both streams as one reader of them would see the writes, in order.
-    fn merged(&self) -> Vec<u8> {
-        self.writes()
-            .iter()
-            .flat_map(|(_, bytes)| bytes.iter().copied())
-            .collect()
+    /// Both streams as one reader of them sees the writes when both are one pipe, and
+    /// the exit status.
+    pub(crate) fn merged(&self) -> (Vec<u8>, u8) {
+        let shared = Shared::default();
+        let (mut out, mut err) = (shared.clone(), shared.clone());
+        let code = write_answer(
+            self,
+            (&mut out, pyio::Descriptor::PIPE),
+            (&mut err, pyio::Descriptor::PIPE),
+        );
+        let bytes = shared.0.borrow().clone();
+        (bytes, code)
+    }
+}
+
+/// One pipe both standard streams write to (the merged conformance seam).
+#[derive(Clone, Default)]
+struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl Write for Shared {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -189,51 +248,39 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
     }
 }
 
-/// What the startup lines' failed write exits with: Python's banner `print` raises (a
-/// closed stderr pipe's `EPIPE`, or any other error), and click exits 1 before the verb
-/// runs, its stdout empty.
-const STARTUP_UNWRITTEN: u8 = 1;
-
-/// Writes `finished` to `out` and `err` in [`Finished::writes`] order, each flushed; the
-/// exit status.
+/// Writes `finished` to `out` and `err` as Python would write it to those descriptors
+/// ([`pyio::play`]); the exit status.
 ///
 /// The startup lines go first. If they cannot be written, nothing more is and nothing
-/// more runs: Python's verb never starts then ([`STARTUP_UNWRITTEN`]). No native answer
-/// with startup lines ran a process Python would not: every port that reads `bd`
-/// delegates on a hit, and the answers left there (`config get`, `worktree path`,
-/// `hive context`) print what they decided without running `bd`.
+/// more runs: Python's verb never starts then, and click exits 1. No native answer with
+/// startup lines ran a process Python would not: every port that reads `bd` delegates on
+/// a hit, and the answers left there (`config get`, `worktree path`, `hive context`)
+/// print what they decided without running `bd`.
 ///
-/// After them, a stream that cannot be written loses its bytes and the exit status is
-/// the answer's. Where that differs from Python (a closed stdout: Python's click reports
-/// `EPIPE` its own way, or a buffered `sys.stdout.write` fails at exit with status 120)
-/// it does so with or without an entry hit: those are the audit bead's (bh-6f57nv).
+/// After them the answer is written as Python writes it: echoed, or for a `bd` forward
+/// left to Python's buffers, which decide the order a reader of both streams sees. A
+/// write that fails ends the answer as it ends Python's verb (exit 1), and a buffered
+/// stream that cannot be flushed at exit ends it as the interpreter does (exit 120, with
+/// its own words for stdout).
 ///
 /// A standard stream that was closed outright never reaches here as one: the Rust
 /// runtime opens `/dev/null` on a closed descriptor 0, 1 or 2 before `main`, and a
 /// delegation hands the payload that same `/dev/null`.
-fn write_answer(finished: &Finished, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    if !finished.startup.is_empty()
-        && err
-            .write_all(&finished.startup)
-            .and_then(|()| err.flush())
-            .is_err()
-    {
-        return STARTUP_UNWRITTEN;
-    }
-    for (stream, bytes) in finished.writes().into_iter().skip(1) {
-        if bytes.is_empty() {
-            continue;
-        }
-        let sink: &mut dyn Write = match stream {
-            Stream::Stdout => &mut *out,
-            Stream::Stderr => &mut *err,
-        };
-        let _ = sink.write_all(bytes).and_then(|()| sink.flush());
-    }
-    finished.code
+fn write_answer(
+    finished: &Finished,
+    out: (&mut dyn Write, pyio::Descriptor),
+    err: (&mut dyn Write, pyio::Descriptor),
+) -> u8 {
+    pyio::play(
+        &finished.ops(),
+        finished.code,
+        finished.forward.map(|forward| forward.interpreter),
+        out,
+        err,
+    )
 }
 
-/// A stderr every write to fails as a closed pipe's does (`EPIPE`).
+/// A stream every write to fails as a closed pipe's does (`EPIPE`).
 struct ClosedPipe;
 
 impl Write for ClosedPipe {
@@ -267,7 +314,7 @@ pub fn decide_for_conformance(
     let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
     ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
     match decide(args, &ctx) {
-        Handled::Done(done) => Ok((done.stdout.clone(), done.whole_stderr(), done.code)),
+        Handled::Done(done) => Ok(done.split()),
         Handled::Delegate(reason) => Err(reason),
     }
 }
@@ -292,7 +339,7 @@ pub fn decide_merged_for_conformance(
     let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
     ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
     match decide(args, &ctx) {
-        Handled::Done(done) => Ok((done.merged(), done.code)),
+        Handled::Done(done) => Ok(done.merged()),
         Handled::Delegate(reason) => Err(reason),
     }
 }
@@ -319,8 +366,45 @@ pub fn closed_stderr_for_conformance(
     match decide(args, &ctx) {
         Handled::Done(done) => {
             let mut stdout = Vec::new();
-            let code = write_answer(&done, &mut stdout, &mut ClosedPipe);
+            let code = write_answer(
+                &done,
+                (&mut stdout, pyio::Descriptor::PIPE),
+                (&mut ClosedPipe, pyio::Descriptor::PIPE),
+            );
             Ok((stdout, code))
+        }
+        Handled::Delegate(reason) => Err(reason),
+    }
+}
+
+/// [`decide_for_conformance`] written as [`run`] writes it with stdout a pipe whose
+/// reader has gone, every write to it failing with `EPIPE` (tests only; not part of any
+/// interface): `Ok((stderr bytes, exit code))` for a native answer, `Err(reason)` for a
+/// delegation.
+///
+/// # Errors
+///
+/// The delegation reason when the shim would hand the invocation to the payload.
+#[doc(hidden)]
+pub fn closed_stdout_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Result<(Vec<u8>, u8), &'static str> {
+    let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
+    ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
+    match decide(args, &ctx) {
+        Handled::Done(done) => {
+            let mut stderr = Vec::new();
+            let code = write_answer(
+                &done,
+                (&mut ClosedPipe, pyio::Descriptor::PIPE),
+                (&mut stderr, pyio::Descriptor::PIPE),
+            );
+            Ok((stderr, code))
         }
         Handled::Delegate(reason) => Err(reason),
     }
@@ -347,10 +431,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     match decided {
         Handled::Delegate(_) => None,
         Handled::Done(finished) => {
+            let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+            let (out, err) = (pyio::Descriptor::of(&stdout), pyio::Descriptor::of(&stderr));
             let code = write_answer(
                 &finished,
-                &mut std::io::stdout().lock(),
-                &mut std::io::stderr().lock(),
+                (&mut stdout.lock(), out),
+                (&mut stderr.lock(), err),
             );
             Some(ExitCode::from(code))
         }
@@ -441,8 +527,11 @@ mod tests {
     fn on_a_hit_the_startup_lines_go_ahead_of_both_streams() {
         let mut done = answer("value\n", "note\n");
         done.startup = b"b\n".to_vec();
-        assert_eq!(done.merged(), b"b\nvalue\nnote\n");
-        assert_eq!(done.whole_stderr(), b"b\nnote\n");
+        assert_eq!(done.merged(), (b"b\nvalue\nnote\n".to_vec(), 4));
+        assert_eq!(
+            done.split(),
+            (b"value\n".to_vec(), b"b\nnote\n".to_vec(), 4)
+        );
     }
 
     /// A sink that records what it is given, or fails every write as a closed pipe.
@@ -472,6 +561,14 @@ mod tests {
         }
     }
 
+    fn written(done: &Finished, out: &mut Sink, err: &mut Sink) -> u8 {
+        write_answer(
+            done,
+            (out, pyio::Descriptor::PIPE),
+            (err, pyio::Descriptor::PIPE),
+        )
+    }
+
     #[test]
     fn a_banner_that_cannot_be_written_ends_the_answer_with_status_1() {
         let banner = || {
@@ -480,17 +577,11 @@ mod tests {
             done
         };
         let (mut out, mut err) = (sink(false), sink(true));
-        assert_eq!(
-            write_answer(&banner(), &mut out, &mut err),
-            STARTUP_UNWRITTEN
-        );
+        assert_eq!(written(&banner(), &mut out, &mut err), pyio::WRITE_FAILED);
         assert!(out.bytes.is_empty());
-        let mut out = Vec::new();
-        assert_eq!(write_answer(&banner(), &mut out, &mut ClosedPipe), 1);
-        assert!(out.is_empty());
         // Written, the banner is followed by the answer and its own status.
         let (mut out, mut err) = (sink(false), sink(false));
-        assert_eq!(write_answer(&banner(), &mut out, &mut err), 4);
+        assert_eq!(written(&banner(), &mut out, &mut err), 4);
         assert_eq!(
             (out.bytes, err.bytes),
             (b"value\n".to_vec(), b"banner\nnote\n".to_vec())
@@ -498,19 +589,40 @@ mod tests {
     }
 
     #[test]
-    fn without_a_banner_a_stream_that_cannot_be_written_loses_only_its_bytes() {
-        let (mut out, mut err) = (sink(false), sink(true));
-        assert_eq!(
-            write_answer(&answer("value\n", "note\n"), &mut out, &mut err),
-            4
-        );
-        assert_eq!(out.bytes, b"value\n");
+    fn an_echoed_answer_whose_stream_cannot_be_written_stops_there_with_status_1() {
+        // Stdout closed: Python's echo raises, click exits 1 and the stderr line after it
+        // (`config get --hive`'s layer) is never written.
         let (mut out, mut err) = (sink(true), sink(false));
         assert_eq!(
-            write_answer(&answer("value\n", "note\n"), &mut out, &mut err),
-            4
+            written(&answer("value\n", "note\n"), &mut out, &mut err),
+            pyio::WRITE_FAILED
         );
-        assert_eq!(err.bytes, b"note\n");
+        assert!(err.bytes.is_empty());
+        let (mut out, mut err) = (sink(false), sink(true));
+        assert_eq!(
+            written(&answer("value\n", "note\n"), &mut out, &mut err),
+            pyio::WRITE_FAILED
+        );
+        assert_eq!(out.bytes, b"value\n");
+        // Nothing to write on the closed stream: the answer's own status.
+        let (mut out, mut err) = (sink(true), sink(false));
+        assert_eq!(written(&answer("", "note\n"), &mut out, &mut err), 4);
+    }
+
+    #[test]
+    fn a_forward_is_written_as_pythons_buffers_write_it() {
+        let interpreter =
+            pyio::Interpreter::of_site(Path::new("/v/lib/python3.12/site-packages")).unwrap();
+        let mut done = answer("rows\n", "warn\nhint\n");
+        done.forward = Some(Forward {
+            interpreter,
+            echoed_from: 5,
+        });
+        // A small stdout waits for the exit; bd's stderr line and the echoed hint do not.
+        assert_eq!(done.merged(), (b"warn\nhint\nrows\n".to_vec(), 4));
+        let (mut out, mut err) = (sink(true), sink(false));
+        assert_eq!(written(&done, &mut out, &mut err), pyio::FLUSH_FAILED);
+        assert!(err.bytes.starts_with(b"warn\nhint\nException ignored in: "));
     }
 
     #[test]

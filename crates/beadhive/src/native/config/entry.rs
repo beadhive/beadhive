@@ -223,6 +223,16 @@ impl Inputs {
         }
     }
 
+    /// A directory of the payload the shim would exec that names the interpreter it runs
+    /// on (`.../python3.<minor>/...`): the fixed `purelib`, else
+    /// [`crate::payload_interpreter_dir`].
+    pub(crate) fn payload_site(&self) -> Option<PathBuf> {
+        match &self.payload {
+            Some((_, purelib)) => Some(purelib.clone()),
+            None => crate::payload_interpreter_dir(),
+        }
+    }
+
     /// The code identity of the payload the shim would exec.
     fn code(&self) -> Result<String, Refusal> {
         if let Some((package, purelib)) = &self.payload {
@@ -832,7 +842,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::native::{Context, Handled, Stream};
+    use crate::native::{Context, Handled};
 
     const FETCHED: f64 = 1_000_000.0;
     const NOW: f64 = 1_000_010.0;
@@ -1691,18 +1701,10 @@ mod tests {
         assert_eq!(done.startup, format!("{BANNER}\n").into_bytes());
         assert!(done.stderr.is_empty());
         assert_eq!(done.code, 0);
-        let order: Vec<_> = done
-            .writes()
-            .iter()
-            .map(|(s, b)| (*s, b.to_vec()))
-            .collect();
         assert_eq!(
-            order,
-            [
-                (Stream::Stderr, format!("{BANNER}\n").into_bytes()),
-                (Stream::Stdout, b"3\n".to_vec()),
-                (Stream::Stderr, Vec::new()),
-            ]
+            done.merged(),
+            (format!("{BANNER}\n3\n").into_bytes(), 0),
+            "the banner, then the answer"
         );
         // A key that is not set: Python's refusal suggests a key; the banner is not printed
         // by a delegation either.
