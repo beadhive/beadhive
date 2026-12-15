@@ -35,12 +35,18 @@ from it.
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
 | `bh bd` passthrough (`bd`), routed or not | The host layer only (`passthrough.bd_enabled`, `managed_repos` for routing), never an entry. | A host the native loader reads itself. | On every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
 | `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. Before anything is read or written: the interpreter reason below. |
-| `bh --version` (no catalog operation) | Nothing. | Always: the embedded lockstep version, which is what the payload prints on an HQ host too, written as the payload's `print` without a flush ([below](#writing)). | Only when its write fails and the exit's words are unknown (no measured payload interpreter, a locale that is not UTF-8, a `PYTHON*` variable): `a write that failed before any byte was written, in words the shim cannot give`, after the decision. |
+| `bh --version` (no catalog operation) | Nothing. | Always: the embedded lockstep version, which is what the payload prints on an HQ host too, written as the payload's `print` without a flush ([below](#writing)). | Only when its write fails and the exit's words are unknown (no payload in sight, a payload on an interpreter other than 3.11, 3.12 or 3.14, a locale that is not UTF-8, a `PYTHON*` variable): `a write that failed before any byte was written, in words the shim cannot give`, after the decision. |
 
 Every op but the passthrough and `--version` also delegates as soon as it is recognised, before
-its port reads anything or starts a process, when the payload's exit words are unknown here (no
-measured payload interpreter, a locale that is not UTF-8, a `PYTHON*` variable; [below](#writing)):
-`an interpreter, locale or PYTHON* variable whose exit words the shim cannot give`.
+its port reads anything or starts a process, when the payload's exit words are unknown here (a
+payload on an interpreter other than 3.11, 3.12 or 3.14; a locale that is not UTF-8 or a
+`PYTHON*` variable, with or without a payload in sight; [below](#writing)):
+`an interpreter, locale or PYTHON* variable whose exit words the shim cannot give`. The
+passthrough is exempt only because, in its current-directory form (`bh bd ...`), bd writes on
+the descriptors it inherits and nothing goes through Python's streams. Its routed form
+(`--hive`, `-a`) is not like that: on the payload's side its frames, skip lines and summary go
+through Python's streams, and the native fan-out drops their write errors
+([residuals](#residuals)).
 
 The table is checked: `crates/beadhive/tests/native_effective_entry.rs` names every native-owned
 operation of `tests/oracle/native-owned.json` (and `--version`) against this table, and holds each
@@ -123,19 +129,25 @@ command whose stream cannot be written match the payload's:
   32] Broken pipe`, `OSError: [Errno 28] No space left on device`). The first line's wording
   differs between 3.13 and 3.14.
 
-These rules were measured on CPython 3.11, 3.12 and 3.14. The exit's words need the payload's
-interpreter version, read from its `site-packages` path (or a dev checkout's `.venv`), a UTF-8
-locale (they name the stream's encoding) and no `PYTHON*` variable. When the shim sees a payload
-but cannot give its words (another interpreter, such as 3.13; a locale that is not UTF-8; a
-`PYTHON*` variable), every recognised operation but the `bd` passthrough delegates as soon as it
-is recognised, before its port reads anything or starts a process, so no answer can fail after a
-byte without them. A forward also needs the interpreter's buffering, and delegates before `bd`
-when it sees no payload at all. Only two answers are written without the words: `--version`,
-which needs no payload, and an echoed answer when the shim sees no payload (a standalone channel
-not installed or not warm, a debug build's checkout without its `.venv`), where a delegation
-would install the payload first or refuse. There, when a failure needs the words, nothing
-written yet leaves the answer to the payload, and after a byte the shim exits 120 without them
-([residuals](#residuals)).
+These rules were measured on CPython 3.11, 3.12 and 3.14. The exit's words need a UTF-8 locale
+(they name the stream's encoding), no `PYTHON*` variable, and the payload's interpreter version,
+read from its `site-packages` path (or a dev checkout's `.venv`). The shim checks the locale and
+the `PYTHON*` variables first, before it looks for a payload: either one makes every recognised
+operation but the `bd` passthrough (and `--version`) delegate as soon as it is recognised, before
+its port reads anything or starts a process, with the reason `an interpreter, locale or PYTHON*
+variable whose exit words the shim cannot give`. That holds with no payload in sight too, and the
+delegation may then try to install the payload first, or refuse (exit 69 when there is no `uv`).
+A payload it sees on another interpreter (such as 3.13) delegates the same way. So no answer
+through Python's streams can fail after a byte without the words. The passthrough is exempt
+because its current-directory form writes nothing through them (bd writes on the inherited
+descriptors); its routed form's frames, skip lines and summary do, and that is an open residual
+([residuals](#residuals)). A forward also needs the interpreter's buffering, and delegates before
+`bd` when it sees no payload at all. Only two answers are written without the words:
+`--version`, which needs no payload, and an echoed answer when the shim sees no payload under a
+UTF-8 locale with no `PYTHON*` variable (a standalone channel not installed or not warm, a debug
+build's checkout without its `.venv`), where a delegation would install the payload first or
+refuse. There, when a failure needs the words, nothing written yet leaves the answer to the
+payload, and after a byte the shim exits 120 without them ([residuals](#residuals)).
 
 `off_a_hit_a_bd_forward_is_written_as_pythons_buffers_write_it` and
 `off_a_hit_an_echoed_answer_or_refusal_is_pythons` hold 31 reads to the payload, split, merged,
@@ -187,9 +199,10 @@ What is not closed, and why:
 | **Unresolved, needs operator acceptance:** a write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
 | A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. `bd` has then already run once, and the payload runs it again: for a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`), and for `work brief` (its first echo on `/dev/full`), whose `bd show --json` runs twice and prints no tip in JSON mode. A forward without `--json` (`work issue`, `work list`, `work ready`) runs bd 1.3.4's `maybeShowTip` twice: the first run may print a tip (captured by the shim, never written) and record it as shown, a tip nobody saw, which the second run may then leave out. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
 | A write that fails on a terminal (`EIO` after a hangup), or with `EAGAIN` (a non-blocking stream) | Not tested. Before any byte native delegates; after one it exits as in the rows above, without the `✗` line or the exit's words for an errno it does not word (`EAGAIN`). | Not reproducible in a planted world without a terminal; a non-blocking standard stream is set by the parent. |
-| **Unresolved, needs operator acceptance:** a write error other than `EPIPE` after a byte when the exit's words are unknown: `--version` (any payload interpreter, locale or `PYTHON*` variable the shim cannot word), or an echoed answer when the shim sees no payload at all | Python ends as above. Native exits 120 and writes the `✗` line of an echo, but neither the event line (above) nor the interpreter's two exit lines. | `--version` needs no payload (`tests/native_version.rs`), and with no payload a delegation would install it first or refuse, so neither has an interpreter to word for. Every other answer delegates before its port runs (next rows). Held by `a_stdout_that_fails_after_a_byte_ends_as_the_payload_does_but_its_event`. |
+| **Unresolved, needs operator acceptance:** a write error other than `EPIPE` after a byte when the exit's words are unknown: `--version` (any payload interpreter, locale or `PYTHON*` variable the shim cannot word), or an echoed answer when the shim sees no payload at all, under a UTF-8 locale with no `PYTHON*` variable | Python ends as above. Native exits 120 and writes the `✗` line of an echo, but neither the event line (above) nor the interpreter's two exit lines. | `--version` needs no payload (`tests/native_version.rs`), and with no payload a delegation would install it first or refuse, so neither has an interpreter to word for. Every other answer delegates before its port runs (next rows). Held by `a_stdout_that_fails_after_a_byte_ends_as_the_payload_does_but_its_event`. |
 | A `git` that is not a program (`ENOEXEC`) on a libc whose spawn runs such a file through `/bin/sh` | Not tested (Linux reports `ENOEXEC`, and the port delegates as Python raises). | The shim spawns through the platform's `posix_spawnp`. |
-| A payload the shim sees whose exit words it cannot give (an interpreter other than 3.11, 3.12 or 3.14, such as 3.13; a locale that is not UTF-8; a `PYTHON*` variable) | Every recognised operation but the passthrough delegates as soon as it is recognised, before its port reads anything or starts `bd` or `git`; `--version` answers (row above). A forward also delegates before `bd` when it sees no payload. | Unmeasured buffering and exit wording. Held by `an_unmeasured_payload_delegates_before_the_handler_and_version_still_answers` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
+| Exit words the shim cannot give: a payload it sees on an interpreter other than 3.11, 3.12 or 3.14 (such as 3.13); or a locale that is not UTF-8 or a `PYTHON*` variable, whether or not it sees a payload (checked first) | Every recognised operation but the passthrough delegates as soon as it is recognised, before its port reads anything or starts `bd` or `git`, for the reason `an interpreter, locale or PYTHON* variable whose exit words the shim cannot give`; `--version` answers (row above). With no payload in sight that delegation may then try to install the payload, or refuse (exit 69 when there is no `uv`). A forward also delegates before `bd` when it sees no payload. | Unmeasured buffering and exit wording. Held by `an_unmeasured_payload_delegates_before_the_handler_and_version_still_answers` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
+| **Unresolved, needs operator acceptance:** the routed `bd` passthrough (`bh --hive <hive> bd ...`, `bh -a bd ...`) with stdout unwritable (`/dev/full`, a closed pipe) | Python's `typer.echo` of the first frame (`route.fan_out`) raises before its runner starts `bd`: on `/dev/full` exit 120 with its `cli_command_error` event, `✗ OSError: [Errno 28] No space left on device` and the interpreter's two exit lines on stderr; on a closed pipe exit 1 with nothing on stderr. `bd` never runs. Native answers (the passthrough reads the host layer only, never an entry): the fan-out's `echo` (`crates/beadhive/src/native/ops/bd/route.rs`) drops the write error, so `bd` runs once. On `/dev/full` `bd` succeeds and the summary exits 0; on a closed pipe `bd` dies of SIGPIPE writing its own line and the summary exits 1. | Pre-existing (bh-huzz9g's routing; this audit changes no routing code). Deferred follow-up: make the routed form conform, delegating when a frame write fails before any byte was written and before any `bd` ran, and stopping the fan-out (with the payload's exit) when one fails after. Held by `an_unwritable_stdout_still_runs_routed_bd_where_the_payload_raises_first` (`crates/beadhive/tests/native_bd.rs`: `bd` runs 1 native, 0 Python; exits 0 against 120 and 1 against 1). |
 
 ## Measuring the factory's hit cost and hit rate {#measure}
 
