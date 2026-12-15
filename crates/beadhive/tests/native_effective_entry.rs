@@ -27,6 +27,12 @@
 //! `hive context`, `worktree path`) must delegate there. In the in-shape world `hive
 //! context` and `worktree path` are held to Python's served bytes as `config get` is.
 //!
+//! The `hq` section is set aside from that gate, so a fleet string there reaches the
+//! echo: `click.echo` strips `ESC [ [;?0-9]* <letter>` off a pipe and nothing else. A
+//! fleet `hq.authority_anchor` holding an escape (a CSI sequence; an OSC and CSI mix) has
+//! `config get` of it, with and without `--hive`, delegate where Python prints the
+//! stripped text; one holding every other control character answers byte for byte.
+//!
 //! Nothing here reads the real home or the real cache: every path is under the temp
 //! world, and the helper swaps its own environment for the planted one before it imports
 //! the payload. Fail closed: no `uv`, or a helper that fails, fails. It does not run in a
@@ -570,5 +576,111 @@ fn a_payload_integer_wider_than_64_bits_delegates_every_read_port() {
         &fleet,
         &[(case(&["config", "get", "work"]), 0)],
         entry::WIDE_INTEGER,
+    );
+}
+
+/// What `click.echo` gives up on: the reason a native echo delegates on an escape.
+const ANSI_ESCAPE: &str = "an ANSI escape (click.echo strips it off a terminal)";
+
+/// The `hq` cases an escape world runs: the string itself, as a hive sees it, and the
+/// section that holds it (`json.dumps` escapes ESC there).
+const ANCHOR_CASES: [Case; 3] = [
+    case(&["config", "get", "hq.authority_anchor"]),
+    case(&["config", "get", "hq.authority_anchor", "--hive", "wd"]),
+    case(&["config", "get", "hq"]),
+];
+
+/// The native answer to `case` is Python's served `python`, byte for byte.
+fn answers_as_python(world: &World, report: &Value, case: &Case, python: &Value) {
+    let (stdout, stderr, code) = native(world, report, case, NOW)
+        .unwrap_or_else(|reason| panic!("{case:?} delegated: {reason}"));
+    assert_eq!(
+        (
+            String::from_utf8(stdout).unwrap(),
+            String::from_utf8(stderr).unwrap(),
+            i64::from(code)
+        ),
+        (
+            at(python, "stdout").as_str().unwrap().to_string(),
+            at(python, "stderr").as_str().unwrap().to_string(),
+            at(python, "code").as_i64().unwrap()
+        ),
+        "{case:?}"
+    );
+}
+
+/// A world whose fleet sets `hq.authority_anchor` to the YAML double-quoted `anchor`
+/// (the `hq` section is exempt from the payload gate, so a fleet string reaches the
+/// echo): Python serves `printed` for the string, plain and with `--hive`; the native
+/// side delegates on an escape (`escaped`) and otherwise prints the same bytes. The whole
+/// section answers either way.
+fn an_hq_string_prints_as_click_echo_does(name: &str, anchor: &str, printed: &str, escaped: bool) {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new(name, "");
+    let fleet = FLEET.replace(
+        "  mode: dolt-server\n",
+        &format!("  mode: dolt-server\n  authority_anchor: \"{anchor}\"\n"),
+    );
+    let report = oracle(&root, &world, &fleet, &ANCHOR_CASES, &[]);
+    python_wrote_an_answerable_entry(&report, &world.env(), &ANCHOR_CASES);
+    let python = served(&report, &ANCHOR_CASES);
+    for (case, python) in ANCHOR_CASES.iter().zip(&python).take(2) {
+        assert_eq!(at(python, "code"), &json!(0), "{name} {case:?}: {python}");
+        assert_eq!(
+            at(python, "stdout"),
+            &json!(format!("{printed}\n")),
+            "{name} {case:?}"
+        );
+        if escaped {
+            assert_eq!(
+                native(&world, &report, case, NOW),
+                Err(ANSI_ESCAPE),
+                "{name} {case:?}"
+            );
+        } else {
+            answers_as_python(&world, &report, case, python);
+        }
+    }
+    let hive = at(python.get(1).unwrap(), "stderr").as_str().unwrap();
+    assert!(hive.ends_with("layer: config\n"), "{name}: {hive}");
+    answers_as_python(
+        &world,
+        &report,
+        ANCHOR_CASES.last().unwrap(),
+        python.last().unwrap(),
+    );
+}
+
+/// An escape and a CSI sequence after it (review of bh-rl4txx, B3): Python strips the
+/// sequence off a pipe, so `a\e[b` prints `a`.
+#[test]
+fn an_hq_string_holding_a_csi_sequence_delegates() {
+    an_hq_string_prints_as_click_echo_does("esc-csi", "a\\e[b", "a", true);
+}
+
+/// Plain text with a CSI reset, an OSC 8 hyperlink and private-mode CSIs: click strips
+/// only `ESC [ [;?0-9]* <letter>`, so the OSC sequence and its string terminator (lone
+/// escapes) survive. Either way the native side delegates.
+#[test]
+fn an_hq_string_mixing_osc_and_csi_sequences_delegates() {
+    an_hq_string_prints_as_click_echo_does(
+        "esc-osc",
+        "plain\\e[0m \\e]8;;x\\e\\\\link\\e[2K\\e[?25l",
+        "plain \u{1b}]8;;x\u{1b}\\link",
+        true,
+    );
+}
+
+/// Every other control character goes through click untouched off a terminal (CR, NUL,
+/// BEL, TAB, DEL, C1 NEL): the native side prints the same bytes.
+#[test]
+fn an_hq_string_holding_other_control_characters_answers() {
+    an_hq_string_prints_as_click_echo_does(
+        "ctl",
+        "a\\rb\\0c\\a\\x7f\\td\\x85e",
+        "a\rb\0c\u{7}\u{7f}\td\u{85}e",
+        false,
     );
 }
