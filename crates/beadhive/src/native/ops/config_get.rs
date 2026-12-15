@@ -22,11 +22,12 @@
 //!   (`difflib` over the schema's key list), which the shim does not carry.
 //! - The value prints as `_echo_value` prints it: `true`/`false`, a string or an integer
 //!   as is, anything else as `json.dumps` (ASCII, `", "` and `": "` separators).
-//! - A string holding an escape (U+001B) delegates: `typer.echo` strips what looks like
-//!   an ANSI CSI sequence (`ESC [ [;?0-9]* <letter>`) when stdout is not a terminal, and
-//!   the `hq` section a verified entry carries is free text (review of bh-rl4txx). Every
-//!   other character, control characters, CR and NUL included, is written as is; a
-//!   `json.dumps` container escapes ESC (`\u001b`), so it answers.
+//! - The answer is echoed: `typer.echo` strips what looks like an ANSI CSI sequence (`ESC
+//!   [ [;?0-9]* <letter>`) when the stream is not a terminal, and the shim does the same
+//!   as it writes ([`crate::native::pyio`]): the `hq` section a verified entry carries is
+//!   free text (review of bh-rl4txx). Every other character, control characters, CR and
+//!   NUL included, is written as is; a `json.dumps` container escapes ESC (`\u001b`).
+//! - Under a locale that is not UTF-8 an answer holding text outside ASCII delegates.
 
 use serde_json::Value;
 
@@ -155,9 +156,6 @@ fn echo(value: &Value) -> Result<Vec<u8>, &'static str> {
     let text = match value {
         Value::Bool(true) => "true".to_string(),
         Value::Bool(false) => "false".to_string(),
-        Value::String(s) if s.contains('\u{1b}') => {
-            return Err("an ANSI escape (click.echo strips it off a terminal)");
-        }
         Value::String(s) => s.clone(),
         Value::Number(n) if n.is_i64() => n.to_string(),
         Value::Number(_) => return Err("a non-integer number"),
@@ -229,16 +227,25 @@ mod tests {
     }
 
     #[test]
-    fn a_string_holding_an_escape_delegates_and_other_control_characters_print() {
+    fn strings_are_answered_whole_and_stripped_as_they_are_written() {
         let h = host(json!({
             "hq": {"anchor": "a\u{1b}[b", "ctl": "a\rb\u{0}c\u{7}\u{7f}",
                    "osc": "\u{1b}]8;;x\u{1b}\\l"},
             "managed_repos": [{"provider": "gh", "org": "o", "repo": "r", "prefix": "xy"}],
         }));
-        let reason = "an ANSI escape (click.echo strips it off a terminal)";
-        assert_eq!(get(&h, "hq.anchor", "").unwrap_err(), reason);
-        assert_eq!(get(&h, "hq.osc", "").unwrap_err(), reason);
-        assert_eq!(as_hive_sees_it(&h, "hq.anchor", "xy").unwrap_err(), reason);
+        // The answer holds the escape; written to a pipe, click's strip removes `ESC [b`.
+        let anchor = get(&h, "hq.anchor", "").unwrap();
+        assert_eq!(out(&anchor).0, "a\u{1b}[b\n");
+        assert_eq!(anchor.split().unwrap().0, b"a\n");
+        assert_eq!(
+            as_hive_sees_it(&h, "hq.anchor", "xy").unwrap().split(),
+            Ok((b"a\n".to_vec(), b"layer: config\n".to_vec(), 0))
+        );
+        // An OSC sequence is not a CSI one: it survives.
+        assert_eq!(
+            get(&h, "hq.osc", "").unwrap().split().unwrap().0,
+            b"\x1b]8;;x\x1b\\l\n"
+        );
         assert_eq!(
             out(&get(&h, "hq.ctl", "").unwrap()).0,
             "a\rb\u{0}c\u{7}\u{7f}\n"

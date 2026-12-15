@@ -360,6 +360,29 @@ pub(crate) fn payload_site_packages() -> Option<PathBuf> {
     })
 }
 
+/// A directory of the payload this run would hand over to that names its interpreter
+/// (`.../lib/python3.<minor>/...`), read-only: the installed payload's `site-packages`
+/// ([`payload_site_packages`]), or for a debug build's editable checkout the one
+/// `lib/python3.*` directory of its `.venv`. `None` when there is no such directory, or
+/// more than one. A native `bd` forward needs the interpreter's version to write as its
+/// buffers would (`native::pyio`).
+#[cfg(unix)]
+pub(crate) fn payload_interpreter_dir() -> Option<PathBuf> {
+    let Some(checkout) = dev_checkout() else {
+        return payload_site_packages();
+    };
+    let lib = checkout.join(".venv").join("lib");
+    let mut found = std::fs::read_dir(lib).ok()?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        name.to_str()?.starts_with("python3.").then(|| entry.path())
+    });
+    match (found.next(), found.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
 /// Holds `.inuse` when `own` (links resolved) is `$BH_HOME/releases/<v>/bin/bh`.
 #[cfg(unix)]
 fn release_inuse(own: &Path) -> Result<InUse, PayloadError> {

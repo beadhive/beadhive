@@ -23,6 +23,9 @@
 //!   exit status, and the empty metadata cache a fleet run leaves), delegate where it
 //!   refuses (an unknown hive), and a SIGINT mid-fan-out kills bd, runs no further hive
 //!   and still empties the cache, as the payload's `finally` does.
+//! - An unwritable stdout under routing (bh-6f57nv, UNRESOLVED, `docs/NATIVE.md`
+//!   residuals): native still runs bd once where the payload's first frame raises before
+//!   bd; the test pins the exit statuses and bd's run count on both sides.
 //!
 //! Before `bd` is native-owned (its ownership commit) every case must delegate.
 #![cfg(target_os = "linux")]
@@ -444,13 +447,27 @@ static PAYLOAD_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 /// `bh <args>` on the payload, one run per world, each with exactly the environment
 /// given: `(stdout, stderr, exit)` in case order.
 fn payload_runs_of(root: &Path, runs: &[PayloadRun<'_>]) -> Vec<(String, String, i32)> {
+    payload_runs_to(root, runs, &vec![None; runs.len()])
+}
+
+/// [`payload_runs_of`], each run's stdout `"full"` (`/dev/full`) or `"epipe"` (a pipe
+/// whose read end is closed) instead of captured where `stdouts` names one; that run's
+/// stdout is then `""`.
+fn payload_runs_to(
+    root: &Path,
+    runs: &[PayloadRun<'_>],
+    stdouts: &[Option<&str>],
+) -> Vec<(String, String, i32)> {
+    assert_eq!(runs.len(), stdouts.len());
     let spec: Vec<serde_json::Value> = runs
         .iter()
-        .map(|(world, env, args)| {
+        .zip(stdouts)
+        .map(|((world, env, args), stdout)| {
             serde_json::json!({
                 "args": args,
                 "env": env.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
                 "cwd": world.root.join("cwd").display().to_string(),
+                "stdout": stdout,
             })
         })
         .collect();
@@ -763,4 +780,157 @@ fn a_sigint_mid_fan_out_kills_bd_runs_no_further_hive_and_empties_the_cache() {
     assert_eq!((status.code(), rest.as_str()), (Some(1), ""));
     let cache = metadata_cache(&world).expect("the payload's finally empties the cache");
     assert!(cache.contains("\"repos\": {}"), "{cache}");
+}
+
+/// A routed world whose fake bd first appends a line to `<world>/bd-runs`.
+fn counting_world(name: &str) -> World {
+    let world = routed_world(name, false);
+    let count = format!(
+        "#!/bin/sh\necho run >> '{}'\n",
+        world.root.join("bd-runs").display()
+    );
+    support::write_script(
+        &world.root.join("bin/bd"),
+        &FAKE_BD.replacen("#!/bin/sh\n", &count, 1),
+    );
+    world
+}
+
+/// How many times the world's fake bd started.
+fn bd_runs(world: &World) -> usize {
+    fs::read_to_string(world.root.join("bd-runs")).map_or(0, |runs| runs.lines().count())
+}
+
+/// The native shim's stdout for `target`: `/dev/full`, or a pipe whose read end is
+/// closed.
+fn unwritable(target: &str) -> Stdio {
+    match target {
+        "full" => Stdio::from(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        ),
+        "epipe" => {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            Stdio::from(writer)
+        }
+        other => panic!("unknown stdout target {other}"),
+    }
+}
+
+/// bh-6f57nv, UNRESOLVED (needs operator acceptance; `docs/NATIVE.md`, residuals): with
+/// stdout unwritable, the routed passthrough runs bd where the payload does not. Python's
+/// `typer.echo` of the first frame (`route.fan_out`) raises before its runner starts bd:
+/// on `/dev/full` exit 120 with its `OSError` report on stderr, on a closed pipe exit 1,
+/// and bd never runs. The native fan-out's `echo` (`ops/bd/route.rs`) drops the write
+/// error, so bd runs once: on `/dev/full` bd succeeds and the summary exits 0; on a
+/// closed pipe bd dies of SIGPIPE writing its own line, and the summary exits 1. This
+/// pins that difference exactly; the deferred follow-up (delegate on a frame write that
+/// fails before any byte and before any bd, stop the fan-out after one) turns it into a
+/// match.
+#[test]
+fn an_unwritable_stdout_still_runs_routed_bd_where_the_payload_raises_first() {
+    let Some(root) = checkout_root() else {
+        eprintln!("SKIPPED: not in a repository checkout; the payload parity runs from the workspace only");
+        return;
+    };
+    // (name, args, stdout target, native exit, Python exit)
+    let cases: [(&str, &[&str], &str, i32, i32); 4] = [
+        (
+            "hive-full",
+            &["--hive", "fx", "bd", "comments", "ok"],
+            "full",
+            0,
+            120,
+        ),
+        (
+            "hive-epipe",
+            &["--hive", "fx", "bd", "comments", "ok"],
+            "epipe",
+            1,
+            1,
+        ),
+        (
+            "fleet-full",
+            &["-a", "bd", "comments", "ok"],
+            "full",
+            0,
+            120,
+        ),
+        (
+            "fleet-epipe",
+            &["-a", "bd", "comments", "ok"],
+            "epipe",
+            1,
+            1,
+        ),
+    ];
+    let pairs: Vec<(World, World)> = cases
+        .iter()
+        .map(|(name, ..)| {
+            (
+                counting_world(&format!("unwritable-py-{name}")),
+                counting_world(&format!("unwritable-rs-{name}")),
+            )
+        })
+        .collect();
+    let runs: Vec<PayloadRun<'_>> = cases
+        .iter()
+        .zip(&pairs)
+        .map(|((_, args, ..), (py, _))| (py, py.env(), args.to_vec()))
+        .collect();
+    let targets: Vec<Option<&str>> = cases.iter().map(|case| Some(case.2)).collect();
+    let python = payload_runs_to(&root, &runs, &targets);
+    let mut problems = Vec::new();
+    for (((name, args, target, native_exit, python_exit), (py_world, rs_world)), py) in
+        cases.iter().zip(&pairs).zip(python)
+    {
+        let (_, py_stderr, py_code) = py;
+        let mut cmd = rs_world.command(bh(), args);
+        cmd.stdin(Stdio::null()).stdout(unwritable(target));
+        let rs = support::spawning(|| cmd.output()).unwrap();
+        let rs_stderr = String::from_utf8_lossy(&rs.stderr);
+        if !owned() {
+            if rs.status.code() != Some(i32::from(EXIT_PAYLOAD_UNAVAILABLE)) {
+                problems.push(format!(
+                    "{name}: expected a delegation, got {:?}",
+                    rs.status
+                ));
+            }
+            continue;
+        }
+        let got = (rs.status.code(), bd_runs(rs_world));
+        if got != (Some(*native_exit), 1) {
+            problems.push(format!("{name}: native (exit, bd runs) {got:?}"));
+        }
+        let want = (py_code, bd_runs(py_world));
+        if want != (*python_exit, 0) {
+            problems.push(format!("{name}: Python (exit, bd runs) {want:?}"));
+        }
+        // On /dev/full Python reports the error (its event, the `✗` line, the interpreter's
+        // exit lines); native reports nothing of its own (bd's shell may complain). On a
+        // closed pipe neither writes to stderr.
+        let reported = "\u{2717} OSError: [Errno 28] No space left on device\n";
+        let (py_ok, rs_ok) = if *target == "full" {
+            (
+                py_stderr.contains(reported),
+                !rs_stderr.contains('\u{2717}'),
+            )
+        } else {
+            (py_stderr.is_empty(), rs_stderr.is_empty())
+        };
+        if !(py_ok && rs_ok) {
+            problems.push(format!(
+                "{name}: stderr native {rs_stderr:?}, Python {py_stderr:?}"
+            ));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
 }

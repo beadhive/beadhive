@@ -223,6 +223,16 @@ impl Inputs {
         }
     }
 
+    /// A directory of the payload the shim would exec that names the interpreter it runs
+    /// on (`.../python3.<minor>/...`): the fixed `purelib`, else
+    /// [`crate::payload_interpreter_dir`].
+    pub(crate) fn payload_site(&self) -> Option<PathBuf> {
+        match &self.payload {
+            Some((_, purelib)) => Some(purelib.clone()),
+            None => crate::payload_interpreter_dir(),
+        }
+    }
+
     /// The code identity of the payload the shim would exec.
     fn code(&self) -> Result<String, Refusal> {
         if let Some((package, purelib)) = &self.payload {
@@ -832,7 +842,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::native::{Context, Handled, Stream};
+    use crate::native::{Context, Handled};
 
     const FETCHED: f64 = 1_000_000.0;
     const NOW: f64 = 1_000_010.0;
@@ -876,16 +886,16 @@ mod tests {
                 "bh/state",
                 "bh/hq",
                 "cwd",
-                "payload/site/beadhive/sub",
-                "payload/site/beadhive/__pycache__",
+                "payload/lib/python3.12/site/beadhive/sub",
+                "payload/lib/python3.12/site/beadhive/__pycache__",
             ] {
                 fs::create_dir_all(root.join(dir)).unwrap();
             }
             for file in [
-                "payload/site/beadhive/config_store.py",
-                "payload/site/beadhive/sub/x.py",
-                "payload/site/beadhive/__pycache__/y.py",
-                "payload/site/beadhive/data.json",
+                "payload/lib/python3.12/site/beadhive/config_store.py",
+                "payload/lib/python3.12/site/beadhive/sub/x.py",
+                "payload/lib/python3.12/site/beadhive/__pycache__/y.py",
+                "payload/lib/python3.12/site/beadhive/data.json",
             ] {
                 fs::write(root.join(file), "x").unwrap();
             }
@@ -938,8 +948,8 @@ mod tests {
         fn inputs_at(&self, now: f64) -> Inputs {
             Inputs::fixed(
                 now,
-                &self.path("payload/site/beadhive"),
-                &self.path("payload/site"),
+                &self.path("payload/lib/python3.12/site/beadhive"),
+                &self.path("payload/lib/python3.12/site"),
             )
         }
 
@@ -949,8 +959,8 @@ mod tests {
             let digest = |rel: &str| file_digest(&self.path(rel)).unwrap();
             let input = |name: &str, rel: &str| json!({"name": name, "path": path(rel), "sha256": digest(rel)});
             let code = code_identity(
-                &self.path("payload/site/beadhive"),
-                &self.path("payload/site"),
+                &self.path("payload/lib/python3.12/site/beadhive"),
+                &self.path("payload/lib/python3.12/site"),
             );
             let entry = json!({
                 "code": code.unwrap(),
@@ -1041,19 +1051,31 @@ mod tests {
     #[test]
     fn section6_code_a_payload_edit_or_a_new_dependency_delegates() {
         let w = World::new("code");
-        fs::write(w.path("payload/site/beadhive/sub/x.py"), "edited").unwrap();
+        fs::write(
+            w.path("payload/lib/python3.12/site/beadhive/sub/x.py"),
+            "edited",
+        )
+        .unwrap();
         assert_eq!(w.refusal(), "an entry another payload derived");
         // A dependency added or upgraded moves purelib's mtime (set here, not waited for).
         let w = World::new("code-purelib");
-        File::open(w.path("payload/site"))
+        File::open(w.path("payload/lib/python3.12/site"))
             .unwrap()
             .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(7))
             .unwrap();
         assert_eq!(w.refusal(), "an entry another payload derived");
         // A file outside `*.py` and anything under `__pycache__` are not part of the code.
         let w = World::new("code-data");
-        fs::write(w.path("payload/site/beadhive/data.json"), "changed").unwrap();
-        fs::write(w.path("payload/site/beadhive/__pycache__/y.py"), "changed").unwrap();
+        fs::write(
+            w.path("payload/lib/python3.12/site/beadhive/data.json"),
+            "changed",
+        )
+        .unwrap();
+        fs::write(
+            w.path("payload/lib/python3.12/site/beadhive/__pycache__/y.py"),
+            "changed",
+        )
+        .unwrap();
         assert!(w.read().is_ok());
     }
 
@@ -1691,18 +1713,10 @@ mod tests {
         assert_eq!(done.startup, format!("{BANNER}\n").into_bytes());
         assert!(done.stderr.is_empty());
         assert_eq!(done.code, 0);
-        let order: Vec<_> = done
-            .writes()
-            .iter()
-            .map(|(s, b)| (*s, b.to_vec()))
-            .collect();
         assert_eq!(
-            order,
-            [
-                (Stream::Stderr, format!("{BANNER}\n").into_bytes()),
-                (Stream::Stdout, b"3\n".to_vec()),
-                (Stream::Stderr, Vec::new()),
-            ]
+            done.merged(),
+            Ok((format!("{BANNER}\n3\n").into_bytes(), 0)),
+            "the banner, then the answer"
         );
         // A key that is not set: Python's refusal suggests a key; the banner is not printed
         // by a delegation either.
