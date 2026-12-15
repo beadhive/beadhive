@@ -47,6 +47,7 @@ one.  Planted dummy values only.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 from types import SimpleNamespace
 
@@ -745,3 +746,25 @@ def test_the_merge_command_is_shared(hive):
     assert cmd[:5] == ["git", "-C", "/x", "-c", "rerere.enabled=false"]
     assert cmd[-5:] == ["merge", "--no-ff", "-m", "m", "b"]
     assert "commit.gpgsign=true" in cmd and "user.name=n" in cmd and "user.email=e" in cmd
+
+
+@pytest.fixture(autouse=True)
+def _merge_dates(monkeypatch):
+    """Every ``--no-ff`` merge is stamped with a fixed date (the product scrubs ambient ``GIT_*``
+    from its git calls, so the stamp is injected at the ``worktree.run`` seam).  Same-second
+    merges of the same inputs are the same commit (same identity, parents, tree and message), so
+    each merge gets its own second: M (scratch) and today's merge_no_ff then always differ, and
+    the tests that mean "a different commit" never race the wall clock (bh-b0nm4d)."""
+    real, ticks = worktree.run, itertools.count()
+
+    def run(args, **kw):
+        if "--no-ff" in args:
+            when = f"@{1_700_000_000 + next(ticks)} +0000"
+            kw["env"] = {
+                **(kw.get("env") or {}),
+                "GIT_AUTHOR_DATE": when,
+                "GIT_COMMITTER_DATE": when,
+            }
+        return real(args, **kw)
+
+    monkeypatch.setattr(worktree, "run", run)
