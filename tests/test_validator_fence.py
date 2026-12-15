@@ -15,9 +15,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -219,6 +221,32 @@ def _host_sockets(limit: int = 200) -> list[str]:
     return found[:limit]
 
 
+#: The prefix of a socket directory a test plants under the gate fence's private ``/run``
+#: (``tests/test_isolate_private_run.py`` skips it when it lists that ``/run``).
+PLANTED_PREFIX = "bh-planted-"
+
+
+@pytest.fixture
+def run_sockets():
+    """The host sockets the validator's fence must hide: the host's own, as this process sees
+    them, or, inside the gate's fence (whose ``/run`` is a private tmpfs with none left), a
+    listening socket planted in that tmpfs, so the escape test runs inside the gate too. Never
+    planted outside a fence: the host's ``/run`` is not the test's to write."""
+    found = _host_sockets()
+    if found or not (isolation.inside_fence() and os.access(isolation.RUN_DIR, os.W_OK)):
+        yield found
+        return
+    directory = tempfile.mkdtemp(prefix=PLANTED_PREFIX, dir=isolation.RUN_DIR)
+    path = os.path.join(directory, "bus")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(path)
+            server.listen(1)
+            yield [path]
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 #: Candidate code: name every host socket it can still see, then try the reviewer's escape --
 #: ``systemd-run --user`` through the host user's bus, a command that would run OUTSIDE the
 #: fence as the host user and leave a marker the fence cannot write.
@@ -234,16 +262,17 @@ exit 0
 """
 
 
-def test_the_validator_fence_cannot_reach_the_host_users_runtime_sockets(tmp_path):
+def test_the_validator_fence_cannot_reach_the_host_users_runtime_sockets(tmp_path, run_sockets):
     """The forgery the bh-08gx1e review found: a read-only ``/`` left the host user's session
     bus (``/run/user/<uid>/bus``) connectable, and ``systemd-run --user`` ran a command outside
     the fence that rewrote the validator's proof.  The validator's fence lays a tmpfs over
     ``/run``: no socket of the host runtime directory, nor the system bus, is visible inside it,
     the escape writes nothing, and the proof stays the fence's own.  Skipped where the host has
-    no such socket to hide (a validator runner whose ``/run`` is already private)."""
-    sockets = _host_sockets()
+    no such socket to hide and no private ``/run`` to plant one in; inside the gate's fence the
+    socket is a planted one (:func:`run_sockets`)."""
+    sockets = run_sockets
     if not sockets:
-        pytest.skip("no host runtime-directory or system-bus socket to hide here")
+        pytest.skip("no host socket visible to hide here, nor a private /run to plant one in")
     proof = tmp_path / "runner" / "fence" / "fence-proof.json"
     proof.parent.mkdir(parents=True)
     checkout, _ = _candidate(tmp_path, proof)

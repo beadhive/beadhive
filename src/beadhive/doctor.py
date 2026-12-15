@@ -4138,6 +4138,7 @@ def _data_validation_routing(cfg) -> dict:
         host_layer,
         problems=[
             *(p["message"] for p in cv.validation_routing_problems(raw, host=host_layer)),
+            *(p["message"] for p in cv.validation_routing_shard_problems(raw, host=host_layer)),
             *_validate_trigger_problems(raw, host_layer),
         ],
         notes=cv.validation_routing_notes(raw, host=host_layer),

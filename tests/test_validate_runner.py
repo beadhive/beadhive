@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -17,9 +18,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts import isolation
 from scripts import validate_runner as runner
 from scripts import validate_shard_plugin as plugin
 
+from beadhive.modules.work.application import validation_routing as routing
 from harness import duration_order
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -332,7 +335,10 @@ def _suite(tmp_path: Path) -> Path:
     return suite
 
 
-def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
+def _collect_ids(
+    suite: Path, extra: list[str], env_dir: Path, *, empty_ok: bool = False
+) -> list[str]:
+    """The node ids pytest collects; ``empty_ok`` accepts a shard left with nothing (exit 5)."""
     env = {**os.environ, "PYTHONPATH": str(env_dir)}
     env.pop("PYTEST_ADDOPTS", None)
     done = subprocess.run(  # noqa: S603
@@ -353,6 +359,8 @@ def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
         cwd=suite,
         check=False,
     )
+    if empty_ok and done.returncode == 5:  # pytest's "no tests collected"
+        return []
     assert done.returncode == 0, done.stdout + done.stderr
     return runner.collected_ids(done.stdout)
 
@@ -378,6 +386,115 @@ def test_shards_selected_by_the_plugin_partition_a_real_collection(tmp_path: Pat
     ]
     assert sorted(sum(shards, [])) == sorted(full)  # nothing lost, nothing doubled
     assert all(shards)
+
+
+# ---- the router's shardability is the runner's (bh-ep351k) ------------------------------------
+
+
+def _scratch_justfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A copy of this repo's justfile in a scratch cwd: a dry run only expands recipes, so
+    `just` never starts in the checkout."""
+    text = (ROOT / "justfile").read_text(encoding="utf-8")
+    scratch = tmp_path / "just"
+    scratch.mkdir()
+    (scratch / "justfile").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(scratch)
+    return text
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_routing_expands_every_real_key_exactly_as_the_runner_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The routing check and the shard runner agree on every attest key of the real justfile:
+    the same expanded lines, the same marker, so the same shardable answer."""
+    text = _scratch_justfile(tmp_path, monkeypatch)
+    assert routing.PYTEST_LINE_MARKER == runner.PYTEST_LINE_MARKER
+    assert routing._JUST_CALL.pattern == runner._JUST_CALL.pattern
+    keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
+    shardable = routing.shardable_keys(keys, runner.just_dry_run)
+    for key in keys:
+        lines = runner.expand(f"attest-{key}", runner.just_dry_run)
+        assert routing.expand_recipe(f"attest-{key}", runner.just_dry_run) == lines, key
+        assert (key in shardable) is (len(runner.pytest_lines(lines)) == 1), key
+    assert {"stateful", "integration"} <= shardable
+
+
+def _marked_suite(tmp_path: Path) -> Path:
+    """Tests under every marker the stateful and integration selections name, unmarked ones
+    and a parametrized one."""
+    suite = tmp_path / "marked"
+    suite.mkdir()
+    (suite / "conftest.py").write_text(
+        "def pytest_configure(config):\n"
+        "    for name in ('integration', 'pants_profile'):\n"
+        "        config.addinivalue_line('markers', name + ': planted')\n",
+        encoding="utf-8",
+    )
+    for module in range(4):
+        body = "import pytest\n\n"
+        for n in range(4):
+            body += f"def test_plain_{n}():\n    pass\n\n"
+            body += f"@pytest.mark.integration\ndef test_int_{n}():\n    pass\n\n"
+            body += f"@pytest.mark.pants_profile\ndef test_pants_{n}():\n    pass\n\n"
+        body += "@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_param(x):\n    pass\n"
+        (suite / f"test_m{module}.py").write_text(body, encoding="utf-8")
+    return suite
+
+
+@pytest.mark.reads_repo(paths=["justfile", "scripts/validate_shard_plugin.py"])
+@pytest.mark.parametrize(("key", "count"), [("stateful", 4), ("integration", 8)])
+def test_a_sharded_real_key_runs_exactly_its_unsharded_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, count: int
+) -> None:
+    """Acceptance row 3: the union of a key's shards is its unsharded selection.
+
+    Against the real justfile: sharding changes only the key's ONE pytest line, by appending
+    the shard plugin's arguments, so every other step runs exactly as unsharded.  The plugin,
+    under the key's own marker expression from that line, then splits the collection into
+    ``count`` parts whose multiset union is the unsharded collection (nothing lost, nothing
+    run twice)."""
+    _scratch_justfile(tmp_path, monkeypatch)
+    lines = runner.expand(f"attest-{key}", runner.just_dry_run)
+    (hit,) = runner.pytest_lines(lines)
+    suite = _marked_suite(tmp_path)
+    # Inside the suite: pytest takes an existing path argument into its rootdir choice.
+    durations = suite / "durations.json"
+    durations.write_text("{}", encoding="utf-8")
+    for index in range(1, count + 1):
+        extra = runner.shard_arguments(count, index, durations)
+        sharded = runner.command_lines(lines, extra, key=key)
+        assert sharded[:hit] + sharded[hit + 1 :] == lines[:hit] + lines[hit + 1 :]
+        assert sharded[hit] == f"{lines[hit]} {extra}"
+
+    tokens = shlex.split(lines[hit])
+    after = tokens[tokens.index(next(t for t in tokens if t.endswith(runner.PYTEST_LINE_MARKER))) :]
+    marker = ["-m", after[after.index("-m") + 1]]
+    shard_dir = tmp_path / "pyextra"
+    shard_dir.mkdir()
+    (shard_dir / "validate_shard_plugin.py").write_text(
+        (ROOT / "scripts" / "validate_shard_plugin.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    full = _collect_ids(suite, marker, shard_dir)
+    assert full  # a selection that is not vacuous
+    shards = [
+        _collect_ids(
+            suite,
+            [
+                *marker,
+                *shlex.split(runner.shard_arguments(count, index, durations)),
+            ],
+            shard_dir,
+            empty_ok=True,
+        )
+        for index in range(1, count + 1)
+    ]
+    # The plugin assigns the collection before ``-m`` deselects, so on this small suite a shard
+    # may keep no selected test; on the real suite none does.  Either way: a real split, and
+    # the multiset union is exactly the unsharded selection.
+    assert sum(1 for shard in shards if shard) > 1
+    assert sorted(sum(shards, [])) == sorted(full)
 
 
 # ---- run through a fake `just` ----------------------------------------------------------------
@@ -608,6 +725,69 @@ def test_the_validator_loads_its_own_isolation_port_never_the_checkouts(
         runner.ISOLATION_PORT
     )
     assert hasattr(port, "BwrapRunner") and not sentinel.exists()
+
+
+@pytest.mark.reads_repo(paths=["scripts/isolation.py", "scripts/isolation-profiles.toml"])
+@pytest.mark.parametrize("share_network", [False, True])
+def test_the_validator_fence_hides_run_masks_the_runtime_sockets_and_detaches(
+    share_network: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The validator's fence spec, non-live (bh-jye5h0 review): the live escape tests find no
+    host socket to hide inside the gate, whose own fence already hides ``/run``, so this pins
+    what ``fence`` asks of its port. A private ``/run``, a new session, every runtime socket
+    masked, no cache-locality helper (it would run checkout code unfenced), and the host network
+    only on request."""
+    port = runner.load_isolation_port()
+    calls: list[tuple[dict[str, str], str]] = []
+    specs: list = []
+
+    class Recorder:
+        name = "recorder"
+
+        def capabilities(self) -> frozenset[str]:
+            return frozenset()
+
+        def run(self, spec) -> int:
+            specs.append(spec)
+            return 0
+
+    def select(env, checkout: str) -> Recorder:
+        calls.append((dict(env), checkout))
+        return Recorder()
+
+    monkeypatch.setattr(port, "select_runner", select)
+    monkeypatch.setattr(runner, "load_isolation_port", lambda: port)
+    argv = ["fence", "--checkout", str(tmp_path), "--tmpdir", str(tmp_path)]
+    argv += [*(["--share-network"] if share_network else []), "--", "true"]
+
+    assert runner.main(argv) == 0
+
+    assert len(calls) == 1 and len(specs) == 1
+    selection, checkout = calls[0]
+    assert selection[port.ISOLATION_ENV] == "bwrap"  # an explicit bwrap: never a degraded run
+    assert checkout == str(tmp_path)
+    spec = specs[0]
+    assert tuple(spec.command) == ("true",)
+    assert spec.private_run is True
+    assert spec.new_session is True
+    assert spec.masked == runner.host_escape_sockets()
+    assert f"/run/user/{os.getuid()}/docker.sock" in spec.masked
+    assert spec.cache_locality is False
+    assert spec.share_network is share_network
+
+
+def test_the_validator_masks_no_socket_the_front_door_leaves_unmasked() -> None:
+    """Drift between the two copies (bh-jye5h0): the validator keeps its own socket list (it
+    never imports the candidate's port), the front door's list holds every entry of it, and both
+    add the same rootless runtimes' sockets for a uid."""
+    assert set(runner.HOST_ESCAPE_SOCKETS) <= set(isolation.CONTAINER_RUNTIME_SOCKETS)
+    for uid in (None, 4242):
+        validator = runner.host_escape_sockets(uid)
+        front_door = isolation.container_runtime_sockets(uid)
+        assert validator[: len(runner.HOST_ESCAPE_SOCKETS)] == runner.HOST_ESCAPE_SOCKETS
+        rootless = front_door[len(isolation.CONTAINER_RUNTIME_SOCKETS) :]
+        assert validator[len(runner.HOST_ESCAPE_SOCKETS) :] == rootless
+        assert len(rootless) == 2
 
 
 @pytest.mark.reads_repo(

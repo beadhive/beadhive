@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -251,6 +251,7 @@ class ValidationRouter:
         *,
         boundary: Column,
         durations: Durations | None = None,
+        shardable: Collection[str] | None = None,
     ) -> None:
         self.table = table
         self.trust = trust
@@ -258,16 +259,30 @@ class ValidationRouter:
         self.io = io
         self.boundary = boundary
         self.durations = durations or Durations()
+        #: The catalog fact (bh-ep351k): the keys whose ``attest-<key>`` recipe the shard runner
+        #: can shard (:func:`~.validation_routing.shardable_keys`), answered for every key an
+        #: entry shards, not only this gate's.  ``None`` (no recipe source) falls back to each
+        #: :class:`GateKey`'s own ``shardable`` flag.
+        self.shardable = None if shardable is None else frozenset(shardable)
+
+    def is_shardable(self, key: GateKey) -> bool:
+        """Whether ``key`` may be sharded: the catalog fact when the router has one."""
+        return key.shardable if self.shardable is None else key.name in self.shardable
 
     def static_problems(
         self, phase: str, keys: Sequence[GateKey], *, integration_branch: str
     ) -> list[str]:
         """The routing configuration errors for this gate's keys (routing ADR D4, row 1)."""
+        shardable = (
+            [key.name for key in keys if key.shardable]
+            if self.shardable is None
+            else self.shardable
+        )
         return static_problems(
             self.table,
             self.trust,
             {phase: [key.name for key in keys]},
-            shardable=[key.name for key in keys if key.shardable],
+            shardable=shardable,
             integration_branch=integration_branch,
         )
 
@@ -342,7 +357,7 @@ class RoutedGate:
             boundary=self.router.boundary,
             cmd_hash=key.cmd_hash,
             excluded=excluded,
-            shardable=key.shardable,
+            shardable=self.router.is_shardable(key),
         )
         return _route_one(job, self.router, self.obs)
 

@@ -1134,10 +1134,22 @@ def _route_durations(entry, cfg, keys: Sequence):
 
 
 def _gate_router(
-    entry, cfg, *, keys: Sequence, pending: Sequence, phase, target_ref, candidate=None
+    entry,
+    cfg,
+    *,
+    keys: Sequence,
+    pending: Sequence,
+    phase,
+    target_ref,
+    candidate=None,
+    repo: str | None = None,
+    head_rev: str | None = None,
 ):
     """The routing executor for this gate (routing ADR item 5), ``None`` when routing is off,
-    or ``2`` when an enabled routing configuration is refused (printed; no key runs)."""
+    or ``2`` when an enabled routing configuration is refused (printed; no key runs).
+
+    ``repo`` and ``head_rev`` name the candidate whose recipes decide which sharded keys can be
+    sharded (bh-ep351k); without them no key is shardable."""
     if not _routing_requested(cfg, entry):
         return None
     # Only now, with routing requested, is the routed path imported (bh-6l46wa.6): this module
@@ -1178,6 +1190,9 @@ def _gate_router(
             host_work=_host_work(),
             hold_identity=lambda tree, cmd_hash: remote_placement(hive, tree, cmd_hash),
             **({"candidate": candidate} if candidate is not None else {}),
+            recipe_shardability=(
+                routing.recipe_shardability(repo, head_rev) if repo and head_rev else None
+            ),
         )
     except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
         typer.echo(
@@ -1258,6 +1273,8 @@ def dispatch_finish_shadow(
         phase="molecule",
         target_ref=target_ref,
         candidate=candidate,
+        repo=repo,
+        head_rev=head_rev,
     )
     if router is None or isinstance(router, int):
         return "no shadow of M sent (no router for this gate)"
@@ -1502,87 +1519,113 @@ def _run(
         if not reuse_exact_tree(by_name[name]):
             pending.append((name, False))
 
-    router = (
-        _gate_router(
-            entry,
-            cfg,
-            keys=keys,
-            pending=[by_name[name] for name, _ in pending],
-            phase=phase,
-            target_ref=target_ref,
-            candidate=candidate,
-        )
-        if pending
-        else None
-    )
-    if isinstance(router, int):
-        return router  # routing refused before any key ran (exit 2)
-
-    fail_fast = fail_fast_enabled(cfg, entry)
-    stopped_after = ""
-    precheck_red = False
-    precheck = precheck_cmd(cfg, entry) if pending else ""
-    if precheck:
-        started = time.perf_counter()
-        rc = runner(precheck)
-        elapsed = time.perf_counter() - started
-        if rc == 0:
-            typer.echo(f"  ✓ precheck: ran green ({elapsed:.3f}s)")
-        else:
-            precheck_red = True
-            typer.echo(f"  ✗ precheck: ran red (exit {rc}) ({elapsed:.3f}s)")
-            typer.echo(
-                f"    `{precheck}` found this tree cannot pass: re-run the generator it names "
-                "above, commit the result, and validate again."
-            )
-            if fail_fast:
-                stopped_after = "precheck"
-
-    unaffected_run = dict(pending)
-    names = [name for name, _ in pending]
-    gate = None
-    if router is not None and not stopped_after:
-        try:
-            gate = _start_gate(
-                router,
+    def dispatch(pending: list[tuple[str, bool]]) -> int:
+        """Route, precheck and run the pending keys (the gate's routing snapshot)."""
+        router = (
+            _gate_router(
                 entry,
-                repo,
-                head_rev,
-                bead,
-                runner,
-                [by_name[n] for n in names],
-                candidate,
+                cfg,
+                keys=keys,
+                pending=[by_name[name] for name, _ in pending],
+                phase=phase,
+                target_ref=target_ref,
+                candidate=candidate,
+                repo=repo,
+                head_rev=head_rev,
             )
-        except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
-            typer.echo(
-                f"  ! validation routing failed ({type(exc).__name__}: {exc}"[:300]
-                + "); running every key locally",
-                err=True,
-            )
-        if gate is not None:
-            outcomes.update(gate.results)
-            names = [name for name in names if name in set(gate.local)]
-    try:
-        return _run_keys(
-            entry,
-            cfg,
-            runner,
-            by_name=by_name,
-            names=names,
-            active_keys=active_keys,
-            outcomes=outcomes,
-            unaffected_run=unaffected_run,
-            fail_fast=fail_fast,
-            stopped_after=stopped_after,
-            precheck_red=precheck_red,
-            validation_started=validation_started,
-            gate=gate,
+            if pending
+            else None
         )
-    finally:
-        if outcomes_out is not None:
-            outcomes_out.update(outcomes)
-        if gate is not None:
-            gate.close()
+        if isinstance(router, int):
+            return router  # routing refused before any key ran (exit 2)
+
+        fail_fast = fail_fast_enabled(cfg, entry)
+        stopped_after = ""
+        precheck_red = False
+        precheck = precheck_cmd(cfg, entry) if pending else ""
+        if precheck:
+            started = time.perf_counter()
+            rc = runner(precheck)
+            elapsed = time.perf_counter() - started
+            if rc == 0:
+                typer.echo(f"  ✓ precheck: ran green ({elapsed:.3f}s)")
+            else:
+                precheck_red = True
+                typer.echo(f"  ✗ precheck: ran red (exit {rc}) ({elapsed:.3f}s)")
+                typer.echo(
+                    f"    `{precheck}` found this tree cannot pass: re-run the generator it names "
+                    "above, commit the result, and validate again."
+                )
+                if fail_fast:
+                    stopped_after = "precheck"
+
+        unaffected_run = dict(pending)
+        names = [name for name, _ in pending]
+        gate = None
+        if router is not None and not stopped_after:
+            try:
+                gate = _start_gate(
+                    router,
+                    entry,
+                    repo,
+                    head_rev,
+                    bead,
+                    runner,
+                    [by_name[n] for n in names],
+                    candidate,
+                )
+            except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
+                typer.echo(
+                    f"  ! validation routing failed ({type(exc).__name__}: {exc}"[:300]
+                    + "); running every key locally",
+                    err=True,
+                )
+            if gate is not None:
+                outcomes.update(gate.results)
+                names = [name for name in names if name in set(gate.local)]
+        try:
+            return _run_keys(
+                entry,
+                cfg,
+                runner,
+                by_name=by_name,
+                names=names,
+                active_keys=active_keys,
+                outcomes=outcomes,
+                unaffected_run=unaffected_run,
+                fail_fast=fail_fast,
+                stopped_after=stopped_after,
+                precheck_red=precheck_red,
+                validation_started=validation_started,
+                gate=gate,
+            )
+        finally:
+            if outcomes_out is not None:
+                outcomes_out.update(outcomes)
+            if gate is not None:
+                gate.close()
+
+    from .validation_admission_port import held_host_permit, hold_identities
+
+    if not pending or held_host_permit() is None:
+        return dispatch(pending)
+    # Identity before host slot (bh-3rag90.4): this gate runs under a lifecycle permit (`bh work
+    # check`), so it takes every identity it may run, precheck included, before it dispatches
+    # anything, without waiting under the permit (the port gives it back for a wait).  After a
+    # wait another gate of this tree has just finished: re-observe, so its verdict is reused
+    # instead of routing and running from the snapshot taken before the wait.
+    precheck = precheck_cmd(cfg, entry)
+    hashes = [validation_ledger.cmd_hash(by_name[name].cmd) for name, _ in pending]
+    if precheck:
+        hashes.append(validation_ledger.cmd_hash(precheck))
+    tree = validation_ledger.tree_of(entry, head_rev)
+    with hold_identities(registry.hive_dir(entry), tree, hashes) as waited:
+        if waited:
+            typer.echo(
+                "  · waited for another gate's run of this tree; re-observing before dispatch"
+            )
+            pending = [(name, why) for name, why in pending if not reuse_exact_tree(by_name[name])]
+        return dispatch(pending)
 
 
 def _run_keys(

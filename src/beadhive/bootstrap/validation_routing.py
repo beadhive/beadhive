@@ -23,6 +23,9 @@ nothing itself.  This module is where it meets the world (routing ADR D1-D9, bh-
   of the run's completion and the ingest lag recorded.
 * **Backends** are built per remote entry by :data:`backend_for` (tests swap it for
   ``FakeRemoteBackend``); health is each backend's local ``probe()``.
+* **Shardability is the candidate's recipe** (bh-ep351k): every key an enabled entry shards is
+  checked by :func:`recipe_shardability` -- the candidate tree's ``justfile``, expanded with the
+  shard runner's rule -- and a key it cannot shard is refused before any key runs.
 
 Legacy modules are never imported here: ``selective_validation`` passes what it owns (the
 hive's trust settings, the advisory store, the catalog, the duration history).
@@ -31,8 +34,11 @@ hive's trust settings, the advisory store, the catalog, the duration history).
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,7 +64,13 @@ from ..modules.work.application.validation_router import (
     ValidationRouter,
     finish_exact_pending,
 )
-from ..modules.work.application.validation_routing import Durations
+from ..modules.work.application.validation_routing import (
+    Durations,
+    RecipeUnavailable,
+    shard_problems,
+    shardable_keys,
+    sharded_keys,
+)
 from ..modules.work.contracts.remote_backend import RemoteBackend, RemoteVerdict
 from ..modules.work.contracts.trust_seam import COLUMNS, FinishCandidate, RemoteResult
 from ..modules.work.domain.landing_boundary import landing_boundary
@@ -71,9 +83,11 @@ __all__ = [
     "GateKey",
     "RoutingRefused",
     "backend_for",
+    "configured_shard_problems",
     "finish_in_flight",
     "gate_router",
     "nested_request",
+    "recipe_shardability",
     "reclaim_routes",
     "routing_table",
     "unnamed_bead_health",
@@ -322,6 +336,7 @@ def gate_router(
     ledger_now: Callable[[], float] | None = None,
     candidate: FinishCandidate | None = None,
     hold_identity: Callable[[str, str], AbstractContextManager[object]] | None = None,
+    recipe_shardability: Callable[[Collection[str]], frozenset[str]] | None = None,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
@@ -330,7 +345,9 @@ def gate_router(
     (``landing_boundary``'s rows 1a and 1b); ``None`` is every other gate, unchanged.
     ``hold_identity(tree, cmd_hash)`` is the admission port's remote placement for this hive
     (routing ADR item 8), passed by ``selective_validation`` since this module imports no root
-    code."""
+    code.  ``recipe_shardability(keys)`` answers which of the keys the enabled entries shard the
+    candidate's recipes can shard (:func:`recipe_shardability`); without it no sharded key is
+    shardable, so a ``shards`` entry above 1 is refused (fail closed)."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -373,7 +390,17 @@ def gate_router(
         hive.integration_branch,
         candidate=candidate.merge if candidate is not None else None,
     )
-    router = ValidationRouter(table, policy, ledger, io, boundary=boundary, durations=durations)
+    sharded = sharded_keys(table)
+    shardable = recipe_shardability(sharded) if sharded and recipe_shardability else frozenset()
+    router = ValidationRouter(
+        table,
+        policy,
+        ledger,
+        io,
+        boundary=boundary,
+        durations=durations,
+        shardable=shardable,
+    )
     refused = router.static_problems(phase, keys, integration_branch=hive.integration_branch)
     if refused:
         return RoutingRefused(tuple(refused))
@@ -403,6 +430,96 @@ def finish_in_flight(
     ledger = RouteLedger(hive.validation_root / ROUTES_DIR)
     policy = trust_policy_for_hive(cfg, entry, hive, record=False)
     return finish_exact_pending(ledger, policy, table, epic)
+
+
+#: Bound on one ``just --dry-run`` (a listing, never a run of the recipe).
+_DRY_RUN_TIMEOUT_S = 60
+
+
+def recipe_shardability(repo: str, rev: str) -> Callable[[Collection[str]], frozenset[str]]:
+    """Which keys the shard runner can shard at ``rev``: :func:`shardable_keys` over the
+    ``justfile`` of that commit (``git show <rev>:justfile``), dry-run in a scratch directory.
+
+    The candidate's tree, not the working directory's: the remote runner expands the
+    candidate's ``attest-<key>``.  A dry run only lists commands, so a copy of the justfile
+    is enough; nothing starts in the checkout.  No justfile, or a dry run that fails, makes the
+    key not shardable (fail closed)."""
+
+    def answer(keys: Collection[str]) -> frozenset[str]:
+        text = _justfile_at(repo, rev)
+        return frozenset() if text is None else _shardable_in(text, keys)
+
+    return answer
+
+
+def configured_shard_problems(
+    cfg: Mapping | None, entry: Mapping | None, repo: str, *, host_work: Mapping | None = None
+) -> list[str] | None:
+    """The shard refusals every gate of the hive would print (bh-ep351k), checked before any
+    gate runs: :func:`~.validation_routing.shard_problems` over the hive's effective routing,
+    with the keys it shards judged by :func:`recipe_shardability`'s rule against the
+    ``justfile`` at the tip of the hive's ``integration_branch`` in ``repo`` (the tree every
+    candidate forks from).
+
+    ``[]`` when routing is off or does not validate (schema validation reports that), or no
+    enabled entry shards a key.  ``None`` when the check cannot run on this host -- no
+    ``just`` on ``PATH``, or no readable justfile at that branch in ``repo`` -- because a
+    missing checkout is not a configuration error; the gate still refuses at use."""
+    try:
+        table = routing_table(cfg, entry, host_work=host_work)
+    except ValueError:
+        return []
+    sharded = sharded_keys(table) if table.enabled else frozenset()
+    if not sharded:
+        return []
+    if shutil.which("just") is None:
+        return None
+    branch = routing_config.integration_branch_of(_work(cfg), _work(entry) or None)
+    text = _justfile_at(repo, branch)
+    if text is None:
+        return None
+    return shard_problems(table, _shardable_in(text, sharded))
+
+
+def _justfile_at(repo: str, rev: str) -> str | None:
+    """``git show <rev>:justfile`` in ``repo``, or ``None`` when it cannot be read."""
+    try:
+        shown = subprocess.run(  # noqa: S603
+            ["git", "-C", repo, "show", f"{rev}:justfile"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_DRY_RUN_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def _shardable_in(text: str, keys: Collection[str]) -> frozenset[str]:
+    """:func:`shardable_keys` over a justfile's ``text``, dry-run from a scratch copy."""
+    with tempfile.TemporaryDirectory(prefix="bh-shardable-") as scratch:
+        justfile = Path(scratch) / "justfile"
+        justfile.write_text(text, encoding="utf-8")
+        return shardable_keys(keys, lambda recipe: _just_dry_run(justfile, recipe))
+
+
+def _just_dry_run(justfile: Path, recipe: str) -> str:
+    """``just --dry-run recipe``'s listing (just prints it on stderr), or RecipeUnavailable."""
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["just", "--justfile", str(justfile), "--dry-run", recipe],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=justfile.parent,
+            timeout=_DRY_RUN_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RecipeUnavailable(f"just --dry-run {recipe}: {type(exc).__name__}") from exc
+    if done.returncode != 0:
+        raise RecipeUnavailable(f"just --dry-run {recipe} exited {done.returncode}")
+    return done.stderr
 
 
 def _prune_entries(table, backends, root: Path, echo, warn) -> None:
