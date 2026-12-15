@@ -20,10 +20,11 @@ import platformdirs
 import typer
 
 from . import otel, validation_disk, validation_memory, validation_records, validation_uv_reclaim
-from .modules.work.contracts.validation_admission import Permit
+from .modules.work.contracts.validation_admission import IdentityBusy, Permit
 
 __all__ = [
     "FlockHostSlots",
+    "IdentityBusy",
     "Permit",
     "configured_slots",
     "host_slot",
@@ -173,18 +174,34 @@ def host_slot(cfg: dict, entry=None, *, phase: str = "validation", root: Path | 
 
 
 @contextlib.contextmanager
-def identity_lock(hive: str | Path, tree: str, command_hash: str, *, root: Path | None = None):
-    """Serialize one hive/tree/command identity without consuming a host permit."""
+def identity_lock(
+    hive: str | Path,
+    tree: str,
+    command_hash: str,
+    *,
+    root: Path | None = None,
+    blocking: bool = True,
+):
+    """Serialize one hive/tree/command identity without consuming a host permit.
+
+    ``blocking=False`` never waits: entering raises :class:`IdentityBusy` when any other open
+    file description (this process's included) holds the identity's lock."""
     lock_root = (slot_root() / "identities") if root is None else Path(root)
     lock_root.mkdir(parents=True, exist_ok=True)
     hive_key = str(Path(hive).resolve())
     key = hashlib.sha256(f"{hive_key}\0{tree}\0{command_hash}".encode()).hexdigest()
     handle = (lock_root / key).open("a+")
+    mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(handle.fileno(), mode)
+        except BlockingIOError:
+            raise IdentityBusy(f"identity {key[:12]} is held") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     finally:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         handle.close()
 
 
@@ -207,7 +224,8 @@ class FlockHostSlots:
             return host_slot(cfg, entry, phase=phase)
         return host_slot(cfg, entry, phase=phase, root=self._root)
 
-    def identity_lock(self, hive: str | Path, tree: str, command_hash: str):
+    def identity_lock(self, hive: str | Path, tree: str, command_hash: str, *, blocking=True):
+        wait = {} if blocking else {"blocking": False}
         if self._root is None:
-            return identity_lock(hive, tree, command_hash)
-        return identity_lock(hive, tree, command_hash, root=self._root / "identities")
+            return identity_lock(hive, tree, command_hash, **wait)
+        return identity_lock(hive, tree, command_hash, root=self._root / "identities", **wait)
