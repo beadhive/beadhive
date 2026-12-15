@@ -126,11 +126,27 @@ def test_every_f_condition_holding_is_accepted_at_finish_exact(world, tmp_path):
     decision = _attest(policy, exact_run(world))
     assert decision == Accepted(ENTRY, KEY, EXACT, TREE, CMD_HASH)
     (path,) = (tmp_path / "validation" / ATTESTED_DIR / TREE / CMD_HASH).glob(
-        f"{BACKEND}-*[0-9].json"
+        f"{BACKEND}-*[0-9]-finish-exact.json"
     )
     record = json.loads(path.read_text())
     assert record["boundary"] == EXACT and record["ledger"] == FACTS.to_json()
     assert {c["name"] for c in record["checks"]} >= {"finish-landing", "candidate"}
+
+
+def test_a_finish_exact_record_stem_names_its_column_and_an_old_stem_still_reads(world, tmp_path):
+    """Seam review follow-up (bh-g17egp): a ``finish-exact`` record's file stem carries the column
+    (``<entry>-<run>-finish-exact``), every other column's stem is unchanged, and a record kept
+    under the old ``<entry>-<run>`` stem is still found by the reader."""
+    store = AttestedStore(tmp_path / "validation", clock=lambda: NOW)
+    policy = exact_policy(world, recorder=store)
+    assert _attest(policy, exact_run(world)) == Accepted(ENTRY, KEY, EXACT, TREE, CMD_HASH)
+    folder = tmp_path / "validation" / ATTESTED_DIR / TREE / CMD_HASH
+    (path,) = [p for p in folder.glob("*.json") if not p.name.endswith(".attestation.json")]
+    assert path.name.endswith(f"-{EXACT}.json")
+    old = path.with_name(path.name.removesuffix(f"-{EXACT}.json") + ".json")
+    path.rename(old)
+    (found,) = store.find(TREE, CMD_HASH, KEY, boundary=EXACT)
+    assert found.path == old and found.boundary == EXACT
 
 
 # ---- F1: the candidate, not only the tree ------------------------------------------------------

@@ -236,7 +236,22 @@ These are properties of the code as it stands. None is hidden by the report.
 Stage 1b, an exact-tree finish onto `main` that may accept a `gh-actions` attestation, is a
 **Proposed** amendment to the trust ADR
 ([the amendment](design/remote-verdict-trust-adr.md#amendment-s1b-proposed-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
-It is not decided. The column, its config (`accept_at` and `shadow_at` may list `finish-exact`) and
-the trust seam's checks for it (F1, F2 and F5, and the shadow evaluation) exist, but no `bh work
-finish` builds a finish candidate yet, so no validation reaches the column and nothing counts there.
-Nothing on this page, and none of the runbooks, applies to it.
+It is not decided. The column, its config (`accept_at` and `shadow_at` may list `finish-exact`), the
+trust seam's checks for it (F1, F2 and F5, and the shadow evaluation) and the finish path itself
+exist, and all of it is off until a global trust entry lists `finish-exact`. With it listed nowhere,
+`bh work finish` is unchanged. Nothing else on this page, and none of the runbooks, applies to it.
+
+When a trust entry does list it, a top-level `bh work finish` on a hive that lands locally, under
+`work.validation: relaxed`, with no shared land and no validation override, builds the candidate
+M: the `--no-ff` merge of the container onto the current `main`, in a scratch worktree, with the
+land's own merge command. A temporary ref, `refs/bh/finish-exact/<epic>`, keeps M reachable.
+
+- **`shadow_at`.** The finish sends M as a `shadow` request and does not wait for it. Its local
+  side is unchanged. It then records whether the tree its land wrote equals M's tree, under the
+  hive's `<git-private>/validation/finish-exact/`.
+- **`accept_at`.** The finish validates M's tree first: routed keys run as M, and the other keys
+  run locally from a checkout of M. Under the merge slot it checks that `main` and the container
+  have not moved, re-verifies every green key with the config re-read, and lands M with
+  `git update-ref refs/heads/main M P` and a two-tree `git read-tree` in the clone that has `main`
+  checked out. It skips the `postland` re-validation, because the landed tree is the validated
+  one. Anything that moved or failed falls back to today's finish.

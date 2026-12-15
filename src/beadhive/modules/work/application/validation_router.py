@@ -757,49 +757,70 @@ class RoutedGate:
         """Record the evidence keys of a returned run through the seam's shadow evaluation
         (ledger purpose ``gate``; Amendment S1B step 3), never through ``attest`` and never
         re-routed: they already run locally.  Their results are kept apart from the gate keys'
-        (:attr:`evidence_recorded`).  A seam without the evaluation records nothing."""
+        (:attr:`evidence_recorded`).  A seam without the evaluation records nothing.
+
+        Evidence is advisory: any error recording one key (an unexpected seam or ledger error
+        included) records nothing for it -- fail closed -- and never stops the gate keys'
+        results being decided (``_completed`` goes on)."""
         if not remote.evidence:
             return
-        ref = remote.entry.ref
         evaluate = getattr(self.router.trust, "shadow_evaluate", None)
-        found = self.router.ledger.find(ref, purpose="gate")
-        entry = entry_for(remote.backend)
+        found: LedgerEntry | None = None
+        try:
+            found = self.router.ledger.find(remote.entry.ref, purpose="gate")
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            self.io.warn(
+                f"  · evidence not recorded: the ledger cannot be read ({type(exc).__name__})"
+            )
+            evaluate = None
         for name in remote.evidence:
             self.evidence_recorded[name] = False
             if not callable(evaluate):
                 continue
-            attestation, bundle = self.io.signed_material(port, ref, name)
-            problem = producer_problem(found, attestation)
-            if problem is not None:
-                self.io.warn(f"  · evidence {name}: identity refused: {problem}")
-                continue
-            result = RemoteResult(
-                ref=ref,
-                verdicts=verdicts,
-                attestation=attestation,
-                bundle=bundle if attestation is not None else None,
-                corr=remote.entry.corr,
-                ledger=found.facts if found is not None else None,
-            )
             try:
-                report = evaluate(
-                    entry,
-                    name,
-                    self.router.boundary,
-                    ref.tree,
-                    self.keys[name].cmd_hash,
-                    result,
-                    purpose="gate",
-                )
-                if report is not None:
-                    self.io.record_report(report)
-                    self.evidence_recorded[name] = True
-                    self.io.echo(
-                        f"  · {name}: remote evidence on {remote.backend.name} recorded "
-                        "(shadow evaluation); it runs locally"
-                    )
-            except (OSError, ValueError, TypeError) as exc:
+                self._record_one_evidence(remote, port, verdicts, name, found, evaluate)
+            except Exception as exc:  # noqa: BLE001 -- see the docstring
                 self.io.warn(f"  · evidence {name}: report not recorded: {type(exc).__name__}")
+
+    def _record_one_evidence(
+        self,
+        remote: _Remote,
+        port: RemoteBackend,
+        verdicts: tuple,
+        name: str,
+        found: LedgerEntry | None,
+        evaluate: Callable[..., object],
+    ) -> None:
+        ref = remote.entry.ref
+        attestation, bundle = self.io.signed_material(port, ref, name)
+        problem = producer_problem(found, attestation)
+        if problem is not None:
+            self.io.warn(f"  · evidence {name}: identity refused: {problem}")
+            return
+        result = RemoteResult(
+            ref=ref,
+            verdicts=verdicts,
+            attestation=attestation,
+            bundle=bundle if attestation is not None else None,
+            corr=remote.entry.corr,
+            ledger=found.facts if found is not None else None,
+        )
+        report = evaluate(
+            entry_for(remote.backend),
+            name,
+            self.router.boundary,
+            ref.tree,
+            self.keys[name].cmd_hash,
+            result,
+            purpose="gate",
+        )
+        if report is not None:
+            self.io.record_report(report)
+            self.evidence_recorded[name] = True
+            self.io.echo(
+                f"  · {name}: remote evidence on {remote.backend.name} recorded "
+                "(shadow evaluation); it runs locally"
+            )
 
     # ---- fail-fast and close (step 7) ----------------------------------------------------
 

@@ -3,7 +3,8 @@
 Two sibling trees under the hive's ``<git-private>/validation`` root, neither of which any local
 reader (``runs/``, ``verdicts/``, ``carried/``, ``advisory/``) ever looks in:
 
-* ``attested/<tree>/<cmd_hash>/<backend>-<run_id>.json`` -- one record per ACCEPTED key
+* ``attested/<tree>/<cmd_hash>/<backend>-<run_id>.json`` (``<backend>-<run_id>-finish-exact.json``
+  at ``finish-exact``) -- one record per ACCEPTED key
   attestation (section 6c), written only for an ``Accepted`` report.  Beside it the exact bytes
   the verification read: ``.attestation.json`` (the signed subject), ``.sigstore.jsonl`` (the
   bundle) and, when the run had one, ``.junit.xml`` (the merged report it digests).  The record
@@ -122,8 +123,12 @@ class AttestedStore:
 
     @staticmethod
     def _stem(report: TrustReport) -> str:
+        """``<entry>-<run>``; a ``finish-exact`` report adds ``-finish-exact`` (Amendment S1B),
+        so a record or report of that column never shares a file name with another column's.
+        Every other stem is unchanged, and readers glob every name, so old files still read."""
         run = report.binding.run_id if report.binding is not None else None
-        return f"{report.entry.name}-{run if run is not None else 'norun'}"
+        stem = f"{report.entry.name}-{run if run is not None else 'norun'}"
+        return f"{stem}-{FINISH_EXACT}" if report.boundary == FINISH_EXACT else stem
 
     # ---- the recorder --------------------------------------------------------------------
 
