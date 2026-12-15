@@ -16,6 +16,7 @@ Everything here is opt-in and every step has a rollback:
 | Turn on `shadow` | [validation-shadow](runbooks/validation-shadow.md) |
 | Move a key to `accept` | [validation-accept](runbooks/validation-accept.md) |
 | Roll back | [validation-rollback](runbooks/validation-rollback.md) |
+| Stage 1b: `finish-exact` in `shadow_at`, `accept_at`, rollback | [finish-exact](runbooks/finish-exact.md) |
 
 The older advisory lane, `work.validation_remote`, keeps working unchanged; see
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions).
@@ -170,8 +171,30 @@ shadow agreement, github/beadhive/beadhive (3 pair(s), 0 unreadable)
   ✗ contradicted green: gh-actions/docs tree aaaaaaaaaaaa cmd_hash 0000000000000000
 ```
 
-The report states counts. It does not state a bar; how many agreeing pairs to wait for is the
-operator's call (the [accept runbook](runbooks/validation-accept.md) suggests one).
+The report states counts. For stage 1 it does not state a bar; how many agreeing pairs to wait for
+is the operator's call (the [accept runbook](runbooks/validation-accept.md) suggests one).
+
+**The `finish-exact` bar (S1-S8).** When a hive has `finish-exact` evidence (a shadow finish's
+record under `validation/finish-exact/`, or a `finish-exact` trust report), the section also
+prints the bar of the trust ADR's Amendment S1B (1b.6): each row S1 to S8 with its count, its
+threshold and `met` or `not met`; S3, S4 and S6 per key; and the informational p50 and p90
+candidate-to-verdict wall time and the stale share. The pairing, the reset rule for a contradicted
+green, the "no completed run" finishes and the stale finishes with no executed pair are in the
+[finish-exact runbook](runbooks/finish-exact.md). With no `finish-exact` evidence the section is
+the one above, unchanged. In `bh doctor --json` the bar is `.validation_routing.shadow[].bar`.
+
+```text
+    finish-exact shadow bar (S1-S8; the operator decides, the report only counts)
+      S1 stage 1 in accept at submit first: 19 (threshold >= 14 days and 0 contradicted greens): met
+      S2 completed finish-exact shadows in a row: 2 (threshold >= 20): not met
+        ✗ reset by contradicted green: stateful (epic bh-e2, M 0000000003f2)
+      S4 agreeing pairs per key to be listed in accept_keys: 0 (threshold >= 1 key meeting its per-key threshold): not met
+        S4 stateful: 20 (threshold >= 100 total, >= 20 at finish-exact): not met; 20 total, 20 at finish-exact (executed local runs only)
+```
+
+`bh doctor` also notes, as `• inert:`, a `finish-exact` listed by a trust entry in a hive that can
+never use it: `work.landing` not `local`, `work.validation` not `relaxed`, or
+`work.integration.mode` `shared` (F5). It is never a refusal.
 
 ## Known limits
 
@@ -255,3 +278,6 @@ land's own merge command. A temporary ref, `refs/bh/finish-exact/<epic>`, keeps 
   `git update-ref refs/heads/main M P` and a two-tree `git read-tree` in the clone that has `main`
   checked out. It skips the `postland` re-validation, because the landed tree is the validated
   one. Anything that moved or failed falls back to today's finish.
+
+Adding the column to `shadow_at`, reading the bar, moving it to `accept_at` (the operator's
+decision, per key) and rolling back are in the [finish-exact runbook](runbooks/finish-exact.md).

@@ -2,12 +2,12 @@
   "after": {
     "classes": 172,
     "cyclomatic_max": 25,
-    "cyclomatic_mean": 4.184,
-    "cyclomatic_sum": 1527,
-    "functions": 365,
+    "cyclomatic_mean": 4.191,
+    "cyclomatic_sum": 1538,
+    "functions": 367,
     "functions_over_10": 20,
-    "nonblank_lines": 9097,
-    "physical_lines": 10464,
+    "nonblank_lines": 9147,
+    "physical_lines": 10519,
     "python_files": 20
   },
   "before": {
@@ -25,12 +25,12 @@
   "delta": {
     "classes": 108,
     "cyclomatic_max": 0,
-    "cyclomatic_mean": 0.53,
-    "cyclomatic_sum": 1231,
-    "functions": 284,
+    "cyclomatic_mean": 0.537,
+    "cyclomatic_sum": 1242,
+    "functions": 286,
     "functions_over_10": 18,
-    "nonblank_lines": 6755,
-    "physical_lines": 7674,
+    "nonblank_lines": 6805,
+    "physical_lines": 7729,
     "python_files": 6
   },
   "metric_definition": {
