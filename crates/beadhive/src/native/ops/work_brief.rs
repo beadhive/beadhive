@@ -21,6 +21,10 @@
 //! - A value Python would print through `str()` (anything but a string where one is
 //!   printed) delegates, as does an ANSI escape (`click.echo` strips those when stdout is
 //!   not a terminal) and non-ASCII text under a non-UTF-8 locale.
+//! - On a verified schema-2 entry hit it delegates straight after the prelude, before any
+//!   `git` or `bd` starts ([`work_read::bd_read_prelude`]), as the `bd` forwards do: a
+//!   `bd` read is not free of effects, and only the payload, which prints the authority
+//!   banner first, runs it.
 //!
 //! What the prelude, the hive resolution and the `bd` run delegate on is in
 //! [`super::work_read`].
@@ -44,7 +48,7 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 }
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(ctx)?;
+    let host = work_read::bd_read_prelude(invocation, ctx)?;
     let bead = invocation.text("bead").ok_or("no bead")?;
     if !plain_id(bead) {
         return Err("a bead id outside the plain characters");
@@ -250,6 +254,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 

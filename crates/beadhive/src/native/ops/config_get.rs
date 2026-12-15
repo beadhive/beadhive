@@ -5,8 +5,10 @@
 //! M4 tier 1, lands). It mirrors `cli.config_get`, `config_edit.get_value` and
 //! `backfill_effective.effective_view`:
 //!
-//! - The host document is loaded first ([`config::load`]); every refusal there delegates,
-//!   because Python's startup reads the same document before the command body runs.
+//! - The config is loaded first ([`config::load_read`]: the host layer, else the
+//!   effective config of a verified schema-2 entry held to the same strict subset, its
+//!   `hq` section aside); every refusal there delegates, because Python's startup reads
+//!   the same config before the command body runs.
 //! - `--hive` with `--scope` is refused (`✗ --hive and --scope cannot be combined`, exit
 //!   1), and a `--scope` other than `fleet`/`host` is refused with Python's wording.
 //!   `--scope fleet` reads the fleet layer: it delegates.
@@ -20,6 +22,11 @@
 //!   (`difflib` over the schema's key list), which the shim does not carry.
 //! - The value prints as `_echo_value` prints it: `true`/`false`, a string or an integer
 //!   as is, anything else as `json.dumps` (ASCII, `", "` and `": "` separators).
+//! - A string holding an escape (U+001B) delegates: `typer.echo` strips what looks like
+//!   an ANSI CSI sequence (`ESC [ [;?0-9]* <letter>`) when stdout is not a terminal, and
+//!   the `hq` section a verified entry carries is free text (review of bh-rl4txx). Every
+//!   other character, control characters, CR and NUL included, is written as is; a
+//!   `json.dumps` container escapes ESC (`\u001b`), so it answers.
 
 use serde_json::Value;
 
@@ -33,7 +40,7 @@ const SCOPE_HOST: &str = "host";
 
 /// Answers `bh config get`, or delegates.
 pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
-    let host = match config::load(&ctx.env) {
+    let host = match config::load_read(invocation, ctx) {
         Ok(host) => host,
         Err(reason) => return Handled::Delegate(reason),
     };
@@ -75,6 +82,9 @@ fn refusal(message: &str) -> Finished {
 fn get(host: &HostConfig, key: &str, scope: &str) -> Result<Finished, &'static str> {
     let host_only = match scope {
         "" => false,
+        // Python reads the host layer alone (`load_host`); a verified entry holds the
+        // merged effective config, not that layer.
+        SCOPE_HOST if host.from_entry => return Err("--scope host reads the host layer alone"),
         SCOPE_HOST => true,
         SCOPE_FLEET => return Err("--scope fleet reads the fleet layer"),
         other => {
@@ -103,7 +113,7 @@ fn as_hive_sees_it(host: &HostConfig, key: &str, hive: &str) -> Result<Finished,
     Ok(Finished {
         stdout: echo(value)?,
         stderr: b"layer: config\n".to_vec(),
-        code: 0,
+        ..Finished::default()
     })
 }
 
@@ -145,6 +155,9 @@ fn echo(value: &Value) -> Result<Vec<u8>, &'static str> {
     let text = match value {
         Value::Bool(true) => "true".to_string(),
         Value::Bool(false) => "false".to_string(),
+        Value::String(s) if s.contains('\u{1b}') => {
+            return Err("an ANSI escape (click.echo strips it off a terminal)");
+        }
         Value::String(s) => s.clone(),
         Value::Number(n) if n.is_i64() => n.to_string(),
         Value::Number(_) => return Err("a non-integer number"),
@@ -175,6 +188,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&crate::native::Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 
@@ -212,6 +226,29 @@ mod tests {
         assert_eq!(got(".work..max_commits."), "7\n");
         assert_eq!(got("hives.xy.work.review_gate"), "gh:pr\n");
         assert_eq!(got("hives.o/r.repo"), "r\n");
+    }
+
+    #[test]
+    fn a_string_holding_an_escape_delegates_and_other_control_characters_print() {
+        let h = host(json!({
+            "hq": {"anchor": "a\u{1b}[b", "ctl": "a\rb\u{0}c\u{7}\u{7f}",
+                   "osc": "\u{1b}]8;;x\u{1b}\\l"},
+            "managed_repos": [{"provider": "gh", "org": "o", "repo": "r", "prefix": "xy"}],
+        }));
+        let reason = "an ANSI escape (click.echo strips it off a terminal)";
+        assert_eq!(get(&h, "hq.anchor", "").unwrap_err(), reason);
+        assert_eq!(get(&h, "hq.osc", "").unwrap_err(), reason);
+        assert_eq!(as_hive_sees_it(&h, "hq.anchor", "xy").unwrap_err(), reason);
+        assert_eq!(
+            out(&get(&h, "hq.ctl", "").unwrap()).0,
+            "a\rb\u{0}c\u{7}\u{7f}\n"
+        );
+        // json.dumps escapes ESC: a container holding one answers.
+        assert_eq!(
+            out(&get(&h, "hq", "").unwrap()).0,
+            "{\"anchor\": \"a\\u001b[b\", \"ctl\": \"a\\rb\\u0000c\\u0007\\u007f\", \
+             \"osc\": \"\\u001b]8;;x\\u001b\\\\l\"}\n"
+        );
     }
 
     #[test]

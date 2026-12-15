@@ -18,15 +18,18 @@
 //!    bytes to print and the exit status, or [`Handled::Delegate`]. A handler decides
 //!    BEFORE anything is printed or changed: it only returns output, and this module
 //!    writes it. So a delegation is always verbatim forwarding, never a half-answered
-//!    command.
+//!    command. On a verified entry hit a handler also decides before it starts any `bd`
+//!    read (a `bd` read is not free of effects): every port that reads `bd` delegates
+//!    there, before any process starts.
 //!
 //! Delegation is not an error and prints nothing: the payload answers as if the shim had
 //! never looked (ADR Decision 4, "the worst a missing port can cost is the Python latency
 //! of today").
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 pub(crate) mod argv;
@@ -55,20 +58,80 @@ pub(crate) enum Handled {
 /// A finished native answer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Finished {
+    /// Bytes for stderr that go out, flushed, before anything else: the startup lines
+    /// Python's root callback prints before the verb runs (the authority banner of a
+    /// verified entry hit). Handlers leave this empty; [`decide`] fills it in.
+    pub(crate) startup: Vec<u8>,
     /// Bytes for stdout.
     pub(crate) stdout: Vec<u8>,
-    /// Bytes for stderr.
+    /// Bytes for stderr, after stdout.
     pub(crate) stderr: Vec<u8>,
     /// The exit status.
     pub(crate) code: u8,
 }
 
+/// A standard stream [`run`] writes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Finished {
+    /// What [`run`] writes, in order, each flushed before the next. The startup lines
+    /// come first, as Python's `emit_banner` prints them flushed before the command
+    /// body; so a reader of both streams at once (a terminal, `2>&1`, an agent's
+    /// capture) sees the banner ahead of the answer, as it does from the payload.
+    /// Then stdout, then stderr.
+    pub(crate) fn writes(&self) -> [(Stream, &[u8]); 3] {
+        [
+            (Stream::Stderr, &self.startup),
+            (Stream::Stdout, &self.stdout),
+            (Stream::Stderr, &self.stderr),
+        ]
+    }
+
+    /// Everything this answer writes to stderr, in order.
+    fn whole_stderr(&self) -> Vec<u8> {
+        [self.startup.as_slice(), &self.stderr].concat()
+    }
+
+    /// Both streams as one reader of them would see the writes, in order.
+    fn merged(&self) -> Vec<u8> {
+        self.writes()
+            .iter()
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+}
+
 /// What a handler may look at: the environment and the working directory of this
-/// invocation.
+/// invocation, and what the schema-2 effective-config entry reader takes from outside
+/// them.
 #[derive(Debug)]
 pub(crate) struct Context {
     pub(crate) env: Env,
     pub(crate) cwd: PathBuf,
+    /// The wall clock and the payload the entry reader checks an entry against
+    /// ([`config::entry::Inputs`]): the real ones, unless a test fixed them.
+    pub(crate) entry: config::entry::Inputs,
+    /// The startup lines Python would print on stderr, flushed, before the command's own
+    /// output (the authority banner of a verified entry hit, [`config::load_read`]).
+    /// [`decide`] moves them into a native answer's [`Finished::startup`], which [`run`]
+    /// writes before the answer's stdout and stderr.
+    pub(crate) startup: OnceCell<Vec<u8>>,
+}
+
+impl Context {
+    /// The context of an invocation in `env` and `cwd`, with the real clock and payload.
+    pub(crate) fn new(env: Env, cwd: PathBuf) -> Self {
+        Self {
+            env,
+            cwd,
+            entry: config::entry::Inputs::default(),
+            startup: OnceCell::new(),
+        }
+    }
 }
 
 /// Whether `BH_NATIVE` lets native ports run.
@@ -110,9 +173,156 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
         Ok(invocation) => invocation,
         Err(reason) => return Handled::Delegate(reason),
     };
-    match ops::handler(invocation.operation.name) {
+    let decided = match ops::handler(invocation.operation.name) {
         Some(handle) => handle(&invocation, ctx),
         None => Handled::Delegate("no native handler"),
+    };
+    match (decided, ctx.startup.get()) {
+        (Handled::Done(mut done), Some(startup)) => {
+            // Python's root callback prints these to stderr, flushed, before the verb
+            // runs: kept apart from the answer's stderr so they are written ahead of its
+            // stdout too, not only ahead of the rest of stderr.
+            done.startup.clone_from(startup);
+            Handled::Done(done)
+        }
+        (decided, _) => decided,
+    }
+}
+
+/// What the startup lines' failed write exits with: Python's banner `print` raises (a
+/// closed stderr pipe's `EPIPE`, or any other error), and click exits 1 before the verb
+/// runs, its stdout empty.
+const STARTUP_UNWRITTEN: u8 = 1;
+
+/// Writes `finished` to `out` and `err` in [`Finished::writes`] order, each flushed; the
+/// exit status.
+///
+/// The startup lines go first. If they cannot be written, nothing more is and nothing
+/// more runs: Python's verb never starts then ([`STARTUP_UNWRITTEN`]). No native answer
+/// with startup lines ran a process Python would not: every port that reads `bd`
+/// delegates on a hit, and the answers left there (`config get`, `worktree path`,
+/// `hive context`) print what they decided without running `bd`.
+///
+/// After them, a stream that cannot be written loses its bytes and the exit status is
+/// the answer's. Where that differs from Python (a closed stdout: Python's click reports
+/// `EPIPE` its own way, or a buffered `sys.stdout.write` fails at exit with status 120)
+/// it does so with or without an entry hit: those are the audit bead's (bh-6f57nv).
+///
+/// A standard stream that was closed outright never reaches here as one: the Rust
+/// runtime opens `/dev/null` on a closed descriptor 0, 1 or 2 before `main`, and a
+/// delegation hands the payload that same `/dev/null`.
+fn write_answer(finished: &Finished, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if !finished.startup.is_empty()
+        && err
+            .write_all(&finished.startup)
+            .and_then(|()| err.flush())
+            .is_err()
+    {
+        return STARTUP_UNWRITTEN;
+    }
+    for (stream, bytes) in finished.writes().into_iter().skip(1) {
+        if bytes.is_empty() {
+            continue;
+        }
+        let sink: &mut dyn Write = match stream {
+            Stream::Stdout => &mut *out,
+            Stream::Stderr => &mut *err,
+        };
+        let _ = sink.write_all(bytes).and_then(|()| sink.flush());
+    }
+    finished.code
+}
+
+/// A stderr every write to fails as a closed pipe's does (`EPIPE`).
+struct ClosedPipe;
+
+impl Write for ClosedPipe {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+/// The conformance seam (tests only; not part of any interface): the native decision for
+/// `args` under exactly `vars` in `cwd`, with the schema-2 entry reader's wall clock
+/// fixed at `now` and the payload it checks an entry's `code` against fixed at `package`
+/// (the resolved package directory) and `purelib`. `Ok((stdout, stderr, exit code))` for
+/// a native answer, `Err(reason)` for a delegation.
+///
+/// # Errors
+///
+/// The delegation reason when the shim would hand the invocation to the payload.
+#[doc(hidden)]
+pub fn decide_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
+    let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
+    ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
+    match decide(args, &ctx) {
+        Handled::Done(done) => Ok((done.stdout.clone(), done.whole_stderr(), done.code)),
+        Handled::Delegate(reason) => Err(reason),
+    }
+}
+
+/// [`decide_for_conformance`] with both streams merged into one, in the order [`run`]
+/// writes them (tests only; not part of any interface): `Ok((merged bytes, exit code))`
+/// for a native answer, `Err(reason)` for a delegation. This is what a terminal, a
+/// `2>&1` or an agent capturing both streams on one pipe reads.
+///
+/// # Errors
+///
+/// The delegation reason when the shim would hand the invocation to the payload.
+#[doc(hidden)]
+pub fn decide_merged_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Result<(Vec<u8>, u8), &'static str> {
+    let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
+    ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
+    match decide(args, &ctx) {
+        Handled::Done(done) => Ok((done.merged(), done.code)),
+        Handled::Delegate(reason) => Err(reason),
+    }
+}
+
+/// [`decide_for_conformance`] written as [`run`] writes it with stderr a pipe whose
+/// reader has gone, every write to it failing with `EPIPE` (tests only; not part of any
+/// interface): `Ok((stdout bytes, exit code))` for a native answer, `Err(reason)` for a
+/// delegation.
+///
+/// # Errors
+///
+/// The delegation reason when the shim would hand the invocation to the payload.
+#[doc(hidden)]
+pub fn closed_stderr_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Result<(Vec<u8>, u8), &'static str> {
+    let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
+    ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
+    match decide(args, &ctx) {
+        Handled::Done(done) => {
+            let mut stdout = Vec::new();
+            let code = write_answer(&done, &mut stdout, &mut ClosedPipe);
+            Ok((stdout, code))
+        }
+        Handled::Delegate(reason) => Err(reason),
     }
 }
 
@@ -129,7 +339,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
         );
         return None;
     };
-    let ctx = Context { env, cwd };
+    let ctx = Context::new(env, cwd);
     let decided = decide(args, &ctx);
     // The fallback counter (opt-in; a lookup in `ctx.env` while off). It records before
     // anything is printed and can never change what is.
@@ -137,15 +347,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     match decided {
         Handled::Delegate(_) => None,
         Handled::Done(finished) => {
-            // Python writes as it goes and ignores nothing it is told to print; a stream
-            // that cannot be written (a closed pipe) loses the bytes, as it would there.
-            let mut stdout = std::io::stdout().lock();
-            let _ = stdout.write_all(&finished.stdout);
-            let _ = stdout.flush();
-            let mut stderr = std::io::stderr().lock();
-            let _ = stderr.write_all(&finished.stderr);
-            let _ = stderr.flush();
-            Some(ExitCode::from(finished.code))
+            let code = write_answer(
+                &finished,
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            );
+            Some(ExitCode::from(code))
         }
     }
 }
@@ -157,10 +364,7 @@ mod tests {
     use super::*;
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: PathBuf::from("/"),
-        }
+        Context::new(Env::of(pairs), PathBuf::from("/"))
     }
 
     fn args(words: &[&str]) -> Vec<OsString> {
@@ -222,6 +426,91 @@ mod tests {
             decide(&bad, &ctx(&[])),
             Handled::Delegate("an argument that is not UTF-8")
         );
+    }
+
+    fn answer(stdout: &str, stderr: &str) -> Finished {
+        Finished {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            code: 4,
+            ..Finished::default()
+        }
+    }
+
+    #[test]
+    fn on_a_hit_the_startup_lines_go_ahead_of_both_streams() {
+        let mut done = answer("value\n", "note\n");
+        done.startup = b"b\n".to_vec();
+        assert_eq!(done.merged(), b"b\nvalue\nnote\n");
+        assert_eq!(done.whole_stderr(), b"b\nnote\n");
+    }
+
+    /// A sink that records what it is given, or fails every write as a closed pipe.
+    struct Sink {
+        bytes: Vec<u8>,
+        closed: bool,
+    }
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.closed {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn sink(closed: bool) -> Sink {
+        Sink {
+            bytes: Vec::new(),
+            closed,
+        }
+    }
+
+    #[test]
+    fn a_banner_that_cannot_be_written_ends_the_answer_with_status_1() {
+        let banner = || {
+            let mut done = answer("value\n", "note\n");
+            done.startup = b"banner\n".to_vec();
+            done
+        };
+        let (mut out, mut err) = (sink(false), sink(true));
+        assert_eq!(
+            write_answer(&banner(), &mut out, &mut err),
+            STARTUP_UNWRITTEN
+        );
+        assert!(out.bytes.is_empty());
+        let mut out = Vec::new();
+        assert_eq!(write_answer(&banner(), &mut out, &mut ClosedPipe), 1);
+        assert!(out.is_empty());
+        // Written, the banner is followed by the answer and its own status.
+        let (mut out, mut err) = (sink(false), sink(false));
+        assert_eq!(write_answer(&banner(), &mut out, &mut err), 4);
+        assert_eq!(
+            (out.bytes, err.bytes),
+            (b"value\n".to_vec(), b"banner\nnote\n".to_vec())
+        );
+    }
+
+    #[test]
+    fn without_a_banner_a_stream_that_cannot_be_written_loses_only_its_bytes() {
+        let (mut out, mut err) = (sink(false), sink(true));
+        assert_eq!(
+            write_answer(&answer("value\n", "note\n"), &mut out, &mut err),
+            4
+        );
+        assert_eq!(out.bytes, b"value\n");
+        let (mut out, mut err) = (sink(true), sink(false));
+        assert_eq!(
+            write_answer(&answer("value\n", "note\n"), &mut out, &mut err),
+            4
+        );
+        assert_eq!(err.bytes, b"note\n");
     }
 
     #[test]

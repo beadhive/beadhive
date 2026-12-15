@@ -1,0 +1,209 @@
+"""The Python side of tests/native_effective_entry.rs (bh-rl4txx): the oracle the native reader
+of the schema-2 effective-config entry is held to.
+
+Usage: ``python effective_entry_oracle.py SPEC.json``. ``SPEC.json`` is
+``{"env": {...}, "cwd": "...", "now": <epoch seconds>, "fleet": "<fleet.yaml>", "runs": [[...],
+...], "digest_envs": [{...}, ...], "merged": <bool, optional>, "closed_stderr": <bool,
+optional>, "bd_count": "<path, optional>"}``. A run is an argv list, run in
+``cwd``, or ``{"argv": [...], "cwd": "..."}`` for a run in another working directory.
+Everything lives in the planted world the Rust test built (its ``HOME``, ``BH_HOME``, host
+``config.yaml``, restore floor and state files); nothing of this process's own environment
+reaches a run.
+
+It prints one JSON object:
+
+* ``names``: ``config_store``'s name tables (selecting, exact-case and refusing variables) and
+  the native input names, for the Rust constants to be compared with.
+* ``digests``: ``_selecting_env_digest()`` under each of ``digest_envs`` (the ``env_sha256``
+  byte format), each computed with exactly that environment.
+* ``code``, ``package``, ``purelib``: this payload's ``_code_identity()`` and the two
+  directories it walks, for the Rust walk to recompute.
+* ``writer`` and ``served``: for each argv of ``runs``, two fresh ``bh`` processes in the
+  planted world with the wall clock fixed at ``now``: the first reads HQ "live" from a planted
+  snapshot (the restore floor, the fleet document) and writes the schema-2 entry; the second
+  must be served from that entry (a live read fails it). Each is ``{"stdout", "stderr",
+  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8.
+* ``merged``: only with ``"merged": true``, for each argv a third fresh process served from the
+  entry with stderr sent to the same pipe as stdout (``stderr=STDOUT``): ``{"merged", "code"}``,
+  both streams as one reader sees them, in the order the process wrote and flushed them (a
+  terminal, ``2>&1``, an agent's capture).
+* ``closed_stderr``: only with ``"closed_stderr": true``, for each argv one more fresh process
+  served from the entry with stderr the write end of a pipe whose read end is closed (every
+  write to it fails with ``EPIPE``): ``{"stdout", "code"}``.
+* ``entries``: the entry files after each case's runs.
+* ``bd_runs``: only with ``"bd_count"``, the file the world's planted ``bd`` appends one line to
+  each time it runs: ``{"writer", "served", "merged", "closed_stderr"}``, each a list with how
+  many times each case's run of that kind started ``bd``.
+
+A test helper, not part of the shim: nothing under crates/*/src runs Python. The payload is
+this checkout's editable install, so the writer is told it is not editable (the native
+reader refuses an editable payload, and the Rust test points it at this checkout instead).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+# One fresh `bh` process: the wall clock fixed, the HQ read planted (`write`) or forbidden
+# (`serve`), then the payload's own module entry with the given argv.
+BOOT = r"""
+import sys
+phase, now, fleet = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+argv = sys.argv[4:]
+from beadhive import config_store
+from beadhive.modules.config.domain.ports import FleetConfigDocument, FleetConfigSnapshot
+
+config_store._wall_clock = lambda: now
+if phase == "write":
+    snapshot = FleetConfigSnapshot(
+        "api:planted", "a" * 40, "planted", now, now + 30.0,
+        (FleetConfigDocument("fleet.yaml", fleet),),
+    )
+    config_store._sql_attachment = lambda api, host=None, **_: (None, snapshot)
+    config_store._editable_payload = lambda: False
+else:
+    def _live(*_args, **_kwargs):
+        raise SystemExit("the served run read HQ live: no entry was reused")
+    config_store._sql_attachment = _live
+sys.argv = ["bh", *argv]
+import runpy
+runpy.run_module("beadhive", run_name="__main__", alter_sys=True)
+"""
+
+
+def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) -> dict:
+    argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
+    done = subprocess.run(
+        [sys.executable, "-P", "-c", BOOT, phase, repr(spec["now"]), spec["fleet"], *argv],
+        env=spec["env"],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merged else subprocess.PIPE,
+        timeout=300,
+        check=False,
+    )
+    if merged:
+        return {"merged": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+    return {
+        "stdout": done.stdout.decode("utf-8", "replace"),
+        "stderr": done.stderr.decode("utf-8", "replace"),
+        "code": done.returncode,
+    }
+
+
+def run_closed_stderr(spec: dict, case: list[str] | dict) -> dict:
+    argv, cwd = (case["argv"], case["cwd"]) if isinstance(case, dict) else (case, spec["cwd"])
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"], *argv],
+            env=spec["env"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=write_end,
+            timeout=300,
+            check=False,
+        )
+    finally:
+        os.close(write_end)
+    return {"stdout": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+
+
+def lines(path: str | None) -> int:
+    if path is None:
+        return 0
+    try:
+        return len(Path(path).read_text().splitlines())
+    except FileNotFoundError:
+        return 0
+
+
+def counted(path: str | None, runs: dict, kind: str, call, *args, **kwargs):
+    """``call(*args, **kwargs)``, with how many times it started ``bd`` appended to
+    ``runs[kind]``."""
+    before = lines(path)
+    result = call(*args, **kwargs)
+    runs[kind].append(lines(path) - before)
+    return result
+
+
+def digest_under(env: dict) -> str:
+    code = "from beadhive import config_store;print(config_store._selecting_env_digest(), end='')"
+    done = subprocess.run(
+        [sys.executable, "-P", "-c", code],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=300,
+        check=True,
+    )
+    return done.stdout.decode()
+
+
+def entries(home: Path) -> list[dict]:
+    directory = home / "state" / "hq-effective-config"
+    found = sorted(p for p in directory.glob("*.json") if not p.name.startswith("host-"))
+    return [json.loads(p.read_text()) for p in found]
+
+
+def main(argv: list[str]) -> int:
+    import sysconfig
+
+    spec = json.loads(Path(argv[1]).read_text())
+    # This process imports the payload too (for its tables and digests): only ever in the
+    # planted world, never in the environment `uv run` started it with.
+    os.environ.clear()
+    os.environ.update(spec["env"])
+    os.chdir(spec["cwd"])
+    from beadhive import config_store
+
+    home = Path(spec["env"]["BH_HOME"])
+    writer, served, merged, closed_stderr, after = [], [], [], [], []
+    count = spec.get("bd_count")
+    bd_runs = {"writer": [], "served": [], "merged": [], "closed_stderr": []}
+    for args in spec["runs"]:
+        for item in (home / "state" / "hq-effective-config").glob("*.json"):
+            item.unlink()
+        writer.append(counted(count, bd_runs, "writer", run, "write", spec, args))
+        served.append(counted(count, bd_runs, "served", run, "serve", spec, args))
+        if spec.get("merged"):
+            merged.append(counted(count, bd_runs, "merged", run, "serve", spec, args, merged=True))
+        if spec.get("closed_stderr"):
+            closed_stderr.append(
+                counted(count, bd_runs, "closed_stderr", run_closed_stderr, spec, args)
+            )
+        after.append(entries(home))
+    report = {
+        "names": {
+            "selecting": list(config_store.SHARED_EFFECTIVE_SELECTING_ENV),
+            "exact_case": list(config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV),
+            "refusing": list(config_store.SHARED_EFFECTIVE_REFUSING_ENV),
+            "schema": config_store.SHARED_EFFECTIVE_SCHEMA,
+            "dir": config_store.SHARED_EFFECTIVE_DIR,
+            "inputs": [name for name, _ in config_store._native_input_paths()],
+        },
+        "digests": [digest_under(env) for env in spec["digest_envs"]],
+        "code": config_store._code_identity(),
+        "package": str(Path(config_store.__file__).resolve().parent),
+        "purelib": os.path.realpath(sysconfig.get_paths()["purelib"]),
+        "writer": writer,
+        "served": served,
+        "merged": merged,
+        "closed_stderr": closed_stderr,
+        "entries": after,
+    }
+    if count is not None:
+        report["bd_runs"] = bd_runs
+    print(json.dumps(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

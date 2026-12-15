@@ -4,11 +4,12 @@
 //!
 //! It mirrors:
 //!
-//! - **The prelude.** `config.load()` ([`config::load`], which also stands for every
-//!   startup warning) and the root callback's setup gate
-//!   (`cli_root._enforce_setup_gate`): `work` is a gated verb, so it runs only when
-//!   `BH_SKIP_SETUP_CHECK` is truthy or the setup cache (`<home>/setup-state.json`) says
-//!   `"setup": true`. Anything else delegates: the payload prints the refusal.
+//! - **The prelude.** `config.load()` ([`config::load_read`]: the host layer, which also
+//!   stands for every startup warning, else a verified schema-2 entry's effective config
+//!   held to the same strict subset, its `hq` section aside) and the root callback's
+//!   setup gate (`cli_root._enforce_setup_gate`): `work` is a gated verb, so it runs only
+//!   when `BH_SKIP_SETUP_CHECK` is truthy or the setup cache (`<home>/setup-state.json`)
+//!   says `"setup": true`. Anything else delegates: the payload prints the refusal.
 //! - **The hive** (`registry.hive_dir_for`, `worktree._resolve_entry`). `--hive` resolves
 //!   through the registry ([`config::resolve_hive`]); without it the hive is the one
 //!   owning the working directory: its git top level under the workspace root
@@ -27,8 +28,15 @@
 //!   same bytes: valid UTF-8 (ASCII under a locale that is not UTF-8) with no carriage
 //!   return (universal newlines rewrite it). A `bd` that cannot start, that a signal
 //!   ended, or that (or whose pipes) overran the bound delegates: the payload says what
-//!   happened in its own words. These reads change nothing, so running `bd` and then
-//!   delegating is safe; the payload simply asks again.
+//!   happened in its own words, and runs `bd` again to get there.
+//! - **A `bd` read is not free of effects.** bd 1.3.4's `list`, `ready` and `show`
+//!   without `--json` may print a tip and record it as shown in the store's local
+//!   metadata, so a read whose output is thrown away can take a tip from the run that
+//!   prints. Off a hit the ports above run `bd` and may still delegate afterwards, as
+//!   they did before the entry reader (the audit bead, bh-6f57nv, weighs that). On a
+//!   verified entry hit nothing does: every port here that reads `bd` (`work brief`,
+//!   `issue`, `list`, `ready`) delegates straight after the prelude, before any `git` or
+//!   `bd` starts ([`bd_read_prelude`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,6 +45,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::{capture, Context, Env, Finished, Handled};
 
@@ -65,10 +74,33 @@ pub(super) fn handled(ctx: &Context, answer: Result<Finished, Refusal>) -> Handl
     }
 }
 
-/// The host config, once the prelude lets the command run.
-pub(super) fn prelude(ctx: &Context) -> Result<HostConfig, Refusal> {
-    let host = config::load(&ctx.env)?;
+/// The host config, once the prelude lets the command run: the host layer, or the
+/// effective config of a verified schema-2 entry ([`config::load_read`]).
+pub(super) fn prelude(invocation: &Invocation, ctx: &Context) -> Result<HostConfig, Refusal> {
+    let host = config::load_read(invocation, ctx)?;
     setup_gate(&ctx.env, &host)?;
+    Ok(host)
+}
+
+/// Why a port that reads `bd` delegates on a verified entry hit.
+pub(super) const BD_READ_ON_A_HIT: Refusal =
+    "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
+
+/// [`prelude`] for a port that reads `bd` (`work brief`, `issue`, `list`, `ready`): off
+/// a hit the host config, on a verified entry hit a delegation before anything is
+/// spawned. Answering natively there would mean the authority banner, then a `bd` run
+/// whose every outcome the port would have to print as the payload does, with no way
+/// left to delegate (the payload would print the banner and run `bd` again); deciding
+/// first would take a `bd` run whose output (and whatever bd recorded while printing
+/// it) a delegation then throws away.
+pub(super) fn bd_read_prelude(
+    invocation: &Invocation,
+    ctx: &Context,
+) -> Result<HostConfig, Refusal> {
+    let host = prelude(invocation, ctx)?;
+    if host.from_entry {
+        return Err(BD_READ_ON_A_HIT);
+    }
     Ok(host)
 }
 
@@ -313,6 +345,7 @@ impl Captured {
             stdout: self.stdout.into_bytes(),
             stderr: self.stderr.into_bytes(),
             code: self.code,
+            ..Finished::default()
         }
     }
 }
@@ -416,10 +449,7 @@ mod tests {
     use super::*;
 
     fn ctx(pairs: &[(&str, &str)], cwd: &Path) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: cwd.to_path_buf(),
-        }
+        Context::new(Env::of(pairs), cwd.to_path_buf())
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -537,6 +567,7 @@ mod tests {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", root.to_str().unwrap())]))
                 .unwrap(),
             doc: json!({"schema_version": 1}),
+            from_entry: false,
         };
         for flag in ["1", "TRUE", " yes ", "on"] {
             assert!(setup_gate(&Env::of(&[("BH_SKIP_SETUP_CHECK", flag)]), &host).is_ok());
@@ -583,6 +614,7 @@ mod tests {
             doc: json!({"schema_version": 1, "managed_repos": [
                 {"provider": "github", "org": "o", "repo": "r", "prefix": "fx"},
             ]}),
+            from_entry: false,
         };
         let env = Env::of(&[("GIT_WORKSPACE", root.to_str().unwrap())]);
         let hive = named_hive(&host, &env, "fx").unwrap();
@@ -608,6 +640,7 @@ mod tests {
         let host = HostConfig {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc: json!({"schema_version": 1}),
+            from_entry: false,
         };
         let (ws, wts_text) = (ws.to_str().unwrap(), wts.to_str().unwrap());
         let hive = worktree_hive(&host, ws, &leaf, wts_text).unwrap().unwrap();
