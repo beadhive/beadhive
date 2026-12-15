@@ -24,8 +24,9 @@
 #   5. `import <module>` and `<cli> [cli-args...]` from the throwaway venv.
 #
 # The fence stays closed: every step is --offline and reads only the uv cache and the checkout.
-# The interpreter is the one `uv python find` names for the project (its synced venv, or UV_PYTHON),
-# so the throwaway venv never needs a Python download.
+# The interpreter is UV_PYTHON when set (`uv python find` itself ignores UV_PYTHON, so it is passed
+# to it as the request), else the one `uv python find` names for the project (its synced venv), so
+# the throwaway venv never needs a Python download.
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then
@@ -38,10 +39,16 @@ module="$3"
 shift 3
 
 cd "$project"
+case "$out" in
+    "" | / | . | .. | "$HOME" | "$project" | "$(pwd)")
+        echo "release-smoke: refusing to clear unsafe out-dir '$out'" >&2
+        exit 2
+        ;;
+esac
 rm -rf "$out"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-python="$(uv python find --offline)"
+python="$(uv python find --offline ${UV_PYTHON:+"$UV_PYTHON"})"
 
 echo "release-smoke: build (offline, no build isolation, $python)" >&2
 uv build --no-build-isolation --offline --python "$python" --out-dir "$out"
