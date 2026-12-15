@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ..contracts.validation_admission import Permit
+from ..contracts.validation_admission import IdentityBusy, Permit
 
 __all__ = ["InMemoryAdmission"]
 
@@ -28,7 +28,8 @@ class InMemoryAdmission:
             raise ValueError("validation slots must be a non-negative integer")
         self.slots = slots
         #: ``(event, detail)`` in the order they happened: ``host-enter``/``host-exit`` carry
-        #: ``(phase, slot)``, ``identity-enter``/``identity-exit`` carry the identity key.
+        #: ``(phase, slot)``, ``identity-enter``/``identity-exit`` carry the identity key, and so
+        #: does ``identity-busy``: a non-blocking ``identity_lock`` that found it held.
         self.events: list[tuple[str, Any]] = []
         self._state = threading.Condition()
         self._held: set[int] = set()
@@ -69,16 +70,23 @@ class InMemoryAdmission:
                 self._state.notify_all()
 
     @contextmanager
-    def identity_lock(self, hive: str | Path, tree: str, command_hash: str) -> Iterator[None]:
+    def identity_lock(
+        self, hive: str | Path, tree: str, command_hash: str, *, blocking: bool = True
+    ) -> Iterator[None]:
         key = (str(hive), tree, command_hash)
         with self._state:
             lock = self._identities.setdefault(key, threading.Lock())
-        with lock:
+        if not lock.acquire(blocking=blocking):
+            self._record("identity-busy", key)
+            raise IdentityBusy(f"identity {key} is held")
+        try:
             self._record("identity-enter", key)
             try:
                 yield
             finally:
                 self._record("identity-exit", key)
+        finally:
+            lock.release()
 
     def _record(self, event: str, detail: Any) -> None:
         with self._state:

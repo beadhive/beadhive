@@ -1102,7 +1102,31 @@ def test_a_new_session_detaches_the_validator_fence_from_the_terminal():
     assert list(plan.args) == [*BASE[:after], "--new-session", *BASE[after:]]
 
 
-def test_the_front_door_keeps_the_host_run_and_its_session():
-    """The front door never sets the validator's fields: a local gate run keeps its terminal."""
-    plan = _plan(host=_private_host())
-    assert "/run" not in plan.args and "--new-session" not in plan.args
+def test_the_front_door_hides_the_host_run_and_detaches_its_session(tmp_path, monkeypatch):
+    """bh-jye5h0: a local gate run gets the validator's private ``/run``, container-socket masks
+    and new session (the live escape is tests/test_isolate_private_run.py); it keeps the cache
+    locality helper and the closed network."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / isolation.PROFILES_FILE).write_text(GATE_TOML)
+    seen = []
+
+    class Recorder:
+        name = "recorder"
+
+        def capabilities(self):
+            return frozenset()
+
+        def run(self, spec):
+            seen.append(spec)
+            return 0
+
+    monkeypatch.setattr(isolation, "select_runner", lambda env, checkout: Recorder())
+    argv = ["--profile", "gate", "--", "true"]
+    assert isolation.main(argv, checkout=str(tmp_path), env={"PATH": os.defpath}) == 0
+
+    spec = seen[0]
+    assert spec.private_run and spec.new_session
+    assert spec.masked == isolation.container_runtime_sockets()
+    assert f"/run/user/{os.getuid()}/docker.sock" in spec.masked
+    assert {"/run/docker.sock", "/var/run/docker.sock"} <= set(spec.masked)
+    assert spec.cache_locality and not spec.share_network

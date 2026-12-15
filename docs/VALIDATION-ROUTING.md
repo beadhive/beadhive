@@ -103,7 +103,11 @@ is silent when nothing is configured. It shows:
 - each scope's effective routing table, in priority order, with the trust entry beside every
   remote entry: mode, `accept_at`, `accept_keys`, how many validator digests, and whether the
   pinned trusted root is installed on this host;
-- every refusal the router and the seam would act on;
+- every refusal the router and the seam would act on, including a key an enabled `gh-actions`
+  entry shards (`shards` above 1) that the hive cannot shard: its `attest-<key>` recipe, in the
+  justfile at the tip of the hive's integration branch, does not expand to exactly one
+  `scripts/pytest_with_report.py` line. That entry would refuse every gate of the hive.
+  `bh config validate` reports the same problem and exits 1;
 - every **inert note**: a trust name no routing entry of that hive carries, and an `accept`-mode
   remote entry in a hive whose `work.landing` is `pr` or whose `work.validation` is `loose`
   (operator decision OD1: inert, not refused);
@@ -111,8 +115,13 @@ is silent when nothing is configured. It shows:
   entry with a `token_ref` (known limit 5);
 - the shadow agreement report of each hive that has trust reports.
 
-The section reads config and local files only. It starts no run and opens no connection. `bh
-doctor` as a whole is slow on a large host, so read the section from `bh doctor --json`:
+The section reads config and local files and opens no connection. It starts no validation run.
+For the shardability check only, when an entry shards a key, it reads the justfile with
+`git show <integration branch>:justfile` in the hive's checkout and lists each `attest-<key>`
+recipe with `just --dry-run` from a scratch copy; a dry run prints commands and runs none. When
+this host has no checkout of the hive, no justfile on that branch, or no `just`, the check is
+skipped and the gate still refuses at use. `bh doctor` as a whole is slow on a large host, so read
+the section from `bh doctor --json`:
 
 ```sh
 bh doctor --json | jq '.validation_routing'
