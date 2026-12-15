@@ -77,6 +77,17 @@ and re-verification is exactly what it was (:func:`expected_checks`):
   record attested elsewhere never counts at ``finish-exact`` (the attested store's read filter
   skips them first; ``reverify`` refuses them when handed one anyway).
 
+**release-exact** (trust ADR Amendment RX, RX.2).  The eighth column is the second exact column
+and takes the same three checks, so its cell is F5/R5 (``finish-landing``: local, relaxed, not
+a shared land), R1 and R2.  **R1** (``candidate``): the route ledger entry's boundary is
+``release-exact`` and its purpose the caller's (``gate`` for ``attest``); the run's commit
+(``Binding.commit``, from the ledger's RunRef) is R, and the run's bead and the signed
+``request.bead`` are R's release label (``release_label``); the signed ``candidate.commit`` is R
+(the tree match is the document checks').  At use the reader names its own R and the record's
+commit must be it.  **R2** (``column``): a record counts at ``release-exact`` only if it was
+accepted there, and a ``release-exact`` record counts at no other column, ``finish-exact``
+included.  R3: no pin set, identity or allow-list is added.
+
 ``shadow_at`` columns never count: their ``accept-at`` check fails with that reason.
 :meth:`ConfiguredTrustPolicy.shadow_evaluate` is the shadow evaluation of 1b.3 ("In
 ``shadow``"): the same check list, F1 with the purpose the caller names, the TTL as of the
