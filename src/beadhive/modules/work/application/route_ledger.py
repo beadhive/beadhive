@@ -26,6 +26,10 @@ open remote request under ``<root>/<backend>/<job>.json`` (``<root>`` is
 * **Producer cross-check.**  :func:`producer_problem` / :func:`attest_checked` compare a signed
   attestation's ``producer.backend`` / ``producer.type`` with the ledger entry BEFORE the trust
   seam's verifier runs; a mismatch is an ``Advisory`` (a post-execution 75, an identity failure).
+* **Finish-exact** (trust ADR Amendment S1B).  An entry may record a finish candidate's M, P and
+  C (:class:`LedgerEntry`); :meth:`RouteLedger.finish_exact_entries` is the scoped query of the
+  shadow-suppression rule (1b.3 step 3), and :func:`attest_checked` keeps a verdict from moving
+  into or out of ``finish-exact`` (F2) and hands the seam the entry's facts there (F1).
 
 All clocks, process probes and backends are injected; nothing reads the environment.
 """
@@ -58,10 +62,13 @@ from ..contracts.trust_seam import (
     Advisory,
     BackendEntry,
     Column,
+    FinishCandidate,
+    LedgerFacts,
     RemoteResult,
     TrustDecision,
     TrustPolicy,
 )
+from ..domain.remote_validation import is_object_id
 from .validation_routing import Observation
 
 __all__ = [
@@ -89,6 +96,10 @@ CancelState = Literal["none", "cancelled", "abandoned"]
 
 BREAKER_FILE = ".breaker.json"
 _LOCK_FILE = ".lock"
+#: The exact-tree finish column (trust ADR Amendment S1B, 1b.1).
+FINISH_EXACT = "finish-exact"
+#: The dispatch shape whose requests a ``finish-exact`` entry can be (Amendment S1B, F1).
+_MAIN_WITH_INPUT = "main-with-input"
 
 
 # --- owners ------------------------------------------------------------------------------
@@ -185,6 +196,11 @@ class LedgerEntry:
     ``corr`` is the correlation id a ``main-with-input`` request was dispatched with (the trust
     seam binds the signed ``request.corr`` to it) and ``boundary`` the gate's column; both are
     optional (``None`` for a request that has neither), added by bh-71xzhx.
+
+    ``merge`` / ``parent`` / ``container`` are a ``finish-exact`` request's M, P and C (trust ADR
+    Amendment S1B, F1): all three or none, each an object id.  They are serialised under a
+    ``candidate`` object only when set, so every other entry's file is exactly what it was, and
+    an entry written before them still reads (as ``None``).
     """
 
     job: str
@@ -200,12 +216,42 @@ class LedgerEntry:
     cancel: CancelState = "none"
     corr: str | None = None
     boundary: str | None = None
+    merge: str | None = None
+    parent: str | None = None
+    container: str | None = None
+
+    def __post_init__(self) -> None:
+        parts = (self.merge, self.parent, self.container)
+        if any(part is not None for part in parts) and not all(is_object_id(p) for p in parts):
+            raise ValueError("a ledger entry records M, P and C together, as object ids")
 
     @property
     def name(self) -> str:
         return self.ref.backend
 
+    @property
+    def facts(self) -> LedgerFacts:
+        """What the trust seam's F1 reads of this entry (:class:`LedgerFacts`)."""
+        return LedgerFacts(
+            boundary=self.boundary,
+            purpose=self.purpose,
+            bead=self.ref.bead,
+            merge=self.merge,
+            parent=self.parent,
+            container=self.container,
+        )
+
     def to_json(self) -> dict:
+        data = self._base_json()
+        if self.merge is not None:
+            data["candidate"] = {
+                "merge": self.merge,
+                "parent": self.parent,
+                "container": self.container,
+            }
+        return data
+
+    def _base_json(self) -> dict:
         return {
             "job": self.job,
             "ref": _ref_json(self.ref),
@@ -234,6 +280,14 @@ class LedgerEntry:
         corr, boundary = data.get("corr"), data.get("boundary")
         if not isinstance(corr, str | None) or not isinstance(boundary, str | None):
             raise ValueError("malformed ledger entry")
+        candidate = data.get("candidate")
+        if candidate is not None and not isinstance(candidate, Mapping):
+            raise ValueError("malformed ledger entry")
+        merge, parent, container = (
+            (candidate.get("merge"), candidate.get("parent"), candidate.get("container"))
+            if candidate is not None
+            else (None, None, None)
+        )
         return cls(
             job=str(data["job"]),
             ref=RunRef(**data["ref"]),
@@ -248,6 +302,9 @@ class LedgerEntry:
             cancel=cancel,
             corr=corr,
             boundary=boundary,
+            merge=merge,
+            parent=parent,
+            container=container,
         )
 
 
@@ -368,11 +425,16 @@ class RouteLedger:
         jobs: int,
         corr: str | None = None,
         boundary: str | None = None,
+        candidate: FinishCandidate | None = None,
     ) -> LedgerEntry:
         """Record a request just submitted (the requesting process is its owner).  ``corr`` and
-        ``boundary`` are kept for a later ingest (see :class:`LedgerEntry`)."""
+        ``boundary`` are kept for a later ingest (see :class:`LedgerEntry`).  ``candidate`` is
+        a ``finish-exact`` request's M, P and C; it needs ``boundary`` ``finish-exact`` and the
+        epic as the ref's bead (F1 matches both)."""
         if jobs < 1:
             raise ValueError("a ledger entry charges at least one job")
+        if candidate is not None and (boundary != FINISH_EXACT or candidate.epic != ref.bead):
+            raise ValueError("a finish candidate is recorded only at finish-exact, for its epic")
         entry = LedgerEntry(
             job=self.job_id(ref, purpose),
             ref=ref,
@@ -384,6 +446,9 @@ class RouteLedger:
             opened_at=self._now(),
             corr=corr,
             boundary=boundary,
+            merge=candidate.merge if candidate is not None else None,
+            parent=candidate.parent if candidate is not None else None,
+            container=candidate.container if candidate is not None else None,
         )
         with self._locked():
             self._write(self._path(entry.name, entry.job), entry.to_json())
@@ -398,6 +463,33 @@ class RouteLedger:
             found = [e for p in self._files() if (e := self._read(p)) is not None]
         found = [e for e in found if name is None or e.name == name]
         return sorted(found, key=lambda e: (e.opened_at, e.job))
+
+    def finish_exact_entries(
+        self, bead: str, routed: Mapping[str, BackendEntry]
+    ) -> list[LedgerEntry]:
+        """The entries still in the ledger for ``bead``, open or released, whose boundary is
+        ``finish-exact``, on a ``main-with-input`` routing entry (Amendment S1B, 1b.3 step 3).
+
+        **Scope.**  A ledger entry records its routing entry's name and type but not its
+        dispatch shape, so the shape is DERIVED FROM THE ROUTING TABLE: ``routed`` is the
+        hive's enabled routing entries by name (``trust_policy.ConfiguredTrustPolicy.routed``),
+        and an entry counts only when its name is routed there with dispatch
+        ``main-with-input`` and the same type.  An entry whose routing entry is gone, renamed to
+        another type or reshaped is outside the scope.  Whether ``finish-exact`` is in that
+        entry's ``shadow_at`` or ``accept_at`` (the rule's second half) is the trust seam's
+        (``ConfiguredTrustPolicy.finish_exact_configured``).  Oldest first."""
+        found = []
+        for entry in self.entries():
+            routing = routed.get(entry.name)
+            if (
+                entry.ref.bead == bead
+                and entry.boundary == FINISH_EXACT
+                and routing is not None
+                and routing.dispatch_shape == _MAIN_WITH_INPUT
+                and routing.type == entry.type
+            ):
+                found.append(entry)
+        return found
 
     def find(self, ref: RunRef, purpose: Purpose | None = None) -> LedgerEntry | None:
         """The entry for ``ref``'s request (ignoring which attempt/run was found).  ``purpose``
@@ -711,7 +803,13 @@ def attest_checked(
     Run binding (``bh-1f99cy``): for a signed result the ledger entry must hold the same run
     (``run_id`` and ``run_attempt``) as ``result.ref``, so the run the seam binds the signed
     ``workflow`` to is the one this client recorded.  The caller keeps the ledger current with
-    ``update_ref`` after its last poll, before it calls this."""
+    ``update_ref`` after its last poll, before it calls this.
+
+    ``finish-exact`` (Amendment S1B): F2 -- a run dispatched for ``finish-exact`` is attested
+    at no other column, and a run dispatched for another column (or recorded with no column)
+    is never attested at ``finish-exact`` -- is an ``Advisory`` here, before the seam.  At
+    ``finish-exact`` the gate entry's :class:`LedgerFacts` ride on the result for F1.  At every
+    other column with a non-``finish-exact`` entry nothing here changes."""
     found = ledger.find(result.ref, purpose="gate")
     problem = producer_problem(found, result.attestation)
     if (
@@ -724,4 +822,11 @@ def attest_checked(
         problem = run_binding_problem(found, result.ref)
     if problem is not None:
         return Advisory(f"identity refused: {problem}")
+    if found is not None and (found.boundary == FINISH_EXACT) != (boundary == FINISH_EXACT):
+        return Advisory(
+            f"S1B F2: a run dispatched for {found.boundary or 'no column'} never counts at "
+            f"{boundary}; no verdict moves into or out of finish-exact"
+        )
+    if boundary == FINISH_EXACT:
+        result = replace(result, ledger=found.facts if found is not None else None)
     return policy.attest(entry, key, boundary, tree, cmd_hash, result)

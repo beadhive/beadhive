@@ -839,6 +839,8 @@ def test_apply_role_workspace_hive_only_chdirs_to_hive_root(monkeypatch, tmp_pat
 def test_apply_role_workspace_bead_only_resolves_exact_bead_hive_and_claims(monkeypatch, tmp_path):
     from beadhive import cli
 
+    monkeypatch.chdir(tmp_path)  # the call under test os.chdirs; monkeypatch restores the cwd
+
     entry = {"provider": "github", "org": "acme", "repo": "core", "prefix": "bh"}
     monkeypatch.setattr(cli.config, "load", lambda: {})
     monkeypatch.setattr(

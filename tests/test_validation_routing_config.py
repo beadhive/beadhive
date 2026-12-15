@@ -165,10 +165,58 @@ def test_a_complete_routing_and_trust_config_validates_with_no_findings():
 
 
 @pytest.mark.parametrize("column", ["molecule", "union", "postland", "finish", "deploy"])
-def test_trust_refuses_a_column_outside_submit_and_merge(column):
+def test_trust_refuses_a_column_outside_the_accept_columns(column):
     message = _refused(ValidationTrustConfig, _trust(accept_at=["submit", column]))
-    assert "accept_at" in message and "['submit', 'merge']" in message
+    assert "accept_at" in message and "['submit', 'merge', 'finish-exact']" in message
     assert "refused at index [1]" in message
+    assert "finish-exact" in message  # names the only main-bound column
+
+
+# ---- Amendment S1B: finish-exact and shadow_at (outcome table) ---------------------------------
+
+
+def _problems(**fields) -> list[str]:
+    return ValidationTrustConfig.model_validate(_trust(**fields)).problems("e")
+
+
+@pytest.mark.parametrize(
+    ("fields", "refused"),
+    [
+        ({}, False),  # nothing configured
+        ({"accept_at": ["submit", "finish-exact"]}, False),
+        ({"accept_at": ["finish-exact", "submit"]}, False),
+        ({"accept_at": ["finish-exact"]}, True),  # decision 6: needs submit
+        ({"accept_at": ["merge", "finish-exact"]}, True),
+        ({"accept_at": ["submit"], "shadow_at": ["finish-exact"]}, False),
+        ({"shadow_at": ["finish-exact"]}, False),  # shadow needs no submit
+        ({"accept_at": ["submit"], "shadow_at": ["submit"]}, True),  # overlap
+        ({"accept_at": ["submit", "finish-exact"], "shadow_at": ["finish-exact"]}, True),
+    ],
+)
+def test_finish_exact_and_shadow_at_problems(fields, refused):
+    found = _problems(**fields)
+    assert bool(found) is refused, found
+
+
+def test_accept_at_finish_exact_without_submit_names_submit():
+    (message,) = _problems(accept_at=["finish-exact"])
+    assert "finish-exact without submit" in message
+
+
+@pytest.mark.parametrize("column", ["finish", "molecule", "union", "postland", "deploy"])
+@pytest.mark.parametrize("field", ["accept_at", "shadow_at"])
+def test_finish_molecule_and_unknown_columns_stay_refused(field, column):
+    message = _refused(ValidationTrustConfig, _trust(**{field: [column]}))
+    assert field in message and "finish-exact" in message
+
+
+def test_shadow_at_refuses_a_repeated_column():
+    message = _refused(ValidationTrustConfig, _trust(shadow_at=["merge", "merge"]))
+    assert "shadow_at must not repeat" in message
+
+
+def test_shadow_at_defaults_empty():
+    assert ValidationTrustConfig.model_validate(_trust()).shadow_at == []
 
 
 def test_trust_refuses_local_as_a_type():

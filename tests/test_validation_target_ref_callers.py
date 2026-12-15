@@ -242,11 +242,16 @@ def test_check_passes_its_own_branch_or_the_batch_branch(monkeypatch, tmp_path, 
 
 
 def test_finish_passes_the_base_it_lands_on_to_the_molecule_validation():
-    """`impl__merge_molecule` (finish) hands ``base`` to the molecule validation, on both arms."""
+    """`impl__merge_molecule` (finish) hands ``base`` to the molecule validation, on both arms
+    (its land half, ``_land_molecule``, holds today's validation since bh-g17egp)."""
     import ast
     import inspect
 
-    tree = ast.parse(inspect.getsource(work_merge.impl__merge_molecule))
+    tree = ast.parse(
+        inspect.getsource(work_merge.impl__merge_molecule)
+        + "\n"
+        + inspect.getsource(work_merge._land_molecule)
+    )
     calls = [
         n
         for n in ast.walk(tree)
