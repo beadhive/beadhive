@@ -1243,6 +1243,91 @@ verified read of the committed snapshot per process, as before.
 A byte-identical HOST file is also schema-checked once per installed code instead of once per
 command. `BH_HQ_CONFIG_CACHE=off` turns both off.
 
+#### Schema 2: the fields a native reader re-checks {#config-cache-schema-2}
+
+From bh-dxg2hd the entry is schema 2. Besides Python's own fields it records what a native `bh`
+command needs to answer from the entry without starting Python (M4 tier 1, option (b) of
+[the native fleet options spike](spikes/bh-bevbqq-native-fleet-options.md)). The exact contract
+is `SHARED_EFFECTIVE_SCHEMA_DOC` in `src/beadhive/config_store.py`. A native reader runs only
+behind the native startup environment gate (`Env::startup_doubt` in
+`crates/beadhive/src/native/env.rs`), which hands the invocation to Python on any `WS_*`
+variable, any `BH_*` name other than the exact spellings it allows, any `PYTHON*` variable,
+shell completion or a variable set twice; the rules below are in addition to that gate, never a
+replacement for it. The native fields are:
+
+- `host_path`, the HOST file the writer read (as `config_path()` resolved it), and
+  `host_sha256`, the digest of its bytes (stricter than the parsed mapping). A native reader
+  digests that named path and never resolves the HOST file from the environment itself; a
+  relative path (a relative `BH_CONFIG`) makes the entry `stale`;
+- `env_sha256`, the digest of the variables that select the files, resolve the route and the
+  authority mode, or turn reuse off: `BH_HOME`, `WS_HOME`, `BH_CONFIG`, `WS_CONFIG`, `BH_HQ`,
+  `WS_HQ`, `HOME`, `BH_HQ_ROUTE`, `BH_HQ_AUTHORITY_MODE`, `BH_HQ_AUTHORITY_ENFORCE`,
+  `BH_HQ_OPERATOR_SETTINGS` and `BH_HQ_CONFIG_CACHE` (an entry written under
+  `BH_HQ_AUTHORITY_MODE=trusted` never matches a reader without it). It covers the operator
+  settings file's path, not its content, so an entry written under that file is `stale`;
+- `inputs`, the digest (or absence) of each learned fleet state file: the authority mode, the
+  trust profile and the admission policy;
+- `editable`, whether the payload runs from a checkout rather than an installed distribution;
+- `stderr`, the authority banner startup prints, and only that: the reader handles the
+  unpublished-state line and the pending `~/.ws` home migration itself (it refuses when
+  `BH_HOME` and `WS_HOME` are each unset or empty while `~/.ws` is a directory), the setup gate
+  (for a verb other than `setup`, `config`, `doctor`, `harness` and `dep` it refuses unless
+  `<home>/setup-state.json` is a JSON object whose `setup` is `true`) and telemetry (it refuses
+  unless the payload's `otel.enabled` is absent, `false` or `null`);
+- `nudges`, the count of config diagnostics the writing process emitted through its CLI
+  root's startup: `null` (a miss) until that root records the true count, `0` included, as its
+  last step, after the diagnostics, telemetry start-up and the setup gate. The
+  count depends on argv: with `--help`, `-h` or `--dry-run` anywhere in argv, or for shell
+  completion, the root skips those diagnostics and records nothing, so the entry stays `null`;
+- `stale`, set when a native input moved between the digests taken before the live read and
+  after it, when the HOST bytes no longer parse to the mapping the payload came from, or when
+  an operator settings file (a non-empty `BH_HQ_OPERATOR_SETTINGS`, or an operator verb's
+  `--operator-settings`) resolved the authority mode: that file's `hq.authority_mode` sets the
+  mode, and no digest a reader re-checks carries it; or when the writer's environment held
+  another spelling of a name the reader takes exact-case only (below).
+
+Python's reader ignores the native fields. `config_paths.Env` is a pydantic-settings model that
+ignores empty values and matches names case-insensitively: Python honours `bh_home`,
+`Bh_Config` or `ws_config` as the home or the HOST file (with both `BH_HOME` and `bh_home` set,
+whichever the process environment lists last), and prints no deprecation warning for a
+lower-case `ws_*`, while `env_sha256` hashes the exact upper-case names only. So a native
+reader refuses outright, reading no entry, when any variable is set (to any value, empty
+included) under a spelling other than the exact upper-case one of: every alias of
+`config_paths.Env`, which are `BH_HOME`, `WS_HOME`, `BH_CONFIG`, `WS_CONFIG`, `BH_HUB`,
+`WS_HUB`, `BH_HQ`, `WS_HQ`, `BH_CACHE`, `WS_CACHE`, `BH_WORKTREES`, `WS_WORKTREES`,
+`BH_DEBUG`, `WS_DEBUG`, `BH_BD_PASS_ENABLED`, `WS_BD_PASS_ENABLED`, `BH_GIT_PASS_ENABLED`,
+`WS_GIT_PASS_ENABLED`, `BH_SKIP_SETUP_CHECK`, `WS_SKIP_SETUP_CHECK`, `BH_IMAGE_MANIFEST`,
+`BH_PLUGIN_DIR`, `BH_OPENCODE_SKILLS_HOME`, `BH_CLAUDE_HOME`, `BH_CODEX_HOME`, `BH_HARNESS`,
+`BH_ROLE`, `WS_ROLE`, `BH_DEV`, `WS_DEV`, `BH_CREW`, `WS_CREW`, `BH_GENAI_MODEL`,
+`WS_GENAI_MODEL`, `BH_GENAI_SYSTEM`, `WS_GENAI_SYSTEM`, `BH_OBSERVALOOP_PROFILE` and
+`WS_OBSERVALOOP_PROFILE`; and every digested `BH_*` name, `BH_HQ_ROUTE`,
+`BH_HQ_AUTHORITY_MODE`, `BH_HQ_AUTHORITY_ENFORCE`, `BH_HQ_OPERATOR_SETTINGS` and
+`BH_HQ_CONFIG_CACHE` (`SHARED_EFFECTIVE_EXACT_CASE_ENV`; names compare after Python's
+`str.lower`, as pydantic-settings does). `HOME` is read exact-case, by `os.path.expanduser`.
+
+Like `config_paths.Env`, a native reader treats a variable set to the empty string as unset
+wherever it reads a value: the home that holds the entries is the first non-empty `BH_HOME` or
+`WS_HOME`, else `~/.beadhive`, with `~` expanded as Python's `os.path.expanduser` does (`$HOME`
+whenever it is set, even when empty; the passwd home only when `HOME` is unset). It reads
+values only for that directory, the cache switch, the legacy aliases and the `~/.ws` rule;
+`env_sha256` hashes the raw values, empty or not, and every other path comes from the entry. A
+native reader also refuses outright when `BH_HQ_CONFIG_CACHE` is off (stripped and
+case-insensitive `0`, `off`, `false` or `no`), as Python then reads live, and when any legacy
+`WS_*` alias of `config_paths.Env`, compared case-insensitively, is set to a non-empty value:
+`WS_HOME`, `WS_CONFIG`, `WS_HUB`, `WS_HQ`, `WS_CACHE`, `WS_WORKTREES`, `WS_DEBUG`,
+`WS_BD_PASS_ENABLED`, `WS_GIT_PASS_ENABLED`, `WS_SKIP_SETUP_CHECK`, `WS_ROLE`, `WS_DEV`,
+`WS_CREW`, `WS_GENAI_MODEL`, `WS_GENAI_SYSTEM` and `WS_OBSERVALOOP_PROFILE`
+(`SHARED_EFFECTIVE_REFUSING_ENV`, derived from `config_paths.Env`). Python prints a deprecation
+warning for each wherever its field is first read, which no entry can predict. It refuses, too,
+when a per-worktree telemetry overlay (`.bh/observability/otel.env` or the legacy
+`.bh/otel.env`) exists in the working directory or any directory above it: inside a managed
+worktree Python's startup loads that file into its own environment before the setup gate and
+every later read, and its content is in no digest. Otherwise it answers only from an owner-only
+entry in an owner-only (`0700`) directory that is not stale, records `0` nudges, is on
+`hq.route: api` and matches every digest now. As before, `signed` mode writes and reads no
+entry, an input of Python's own key that moves under the read writes no entry, and a prune
+or drop removes the whole file. The per-code HOST verdict file (`host-*.json`) stays schema 1.
+
 ### Batch bead sync {#hive-sync}
 
 `hive.sync.*` (`bh-midl0`; fleet default, per-hive override) gives the host daemon a sync loop.

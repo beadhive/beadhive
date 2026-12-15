@@ -20,7 +20,7 @@ from pathlib import Path
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
-from . import config_publish_signal
+from . import config_paths, config_publish_signal
 from .modules.config.adapters.yaml_store import RoundTripYamlStore, round_trip_yaml
 from .modules.config.application.resolution import deep_merge
 from .modules.config.domain.ports import ConfigScope, FleetConfigDocument
@@ -633,10 +633,261 @@ def _derive_sql(api, host, snapshot) -> str:
 # degraded snapshot never does), and only with no fleet transaction active. A same-host publish
 # or config write drops every entry (:func:`clear_load_cache`). ``BH_HQ_CONFIG_CACHE=off``
 # turns the cache off (the variable is unset by default).
+#
+# Schema 2 (bh-dxg2hd) also stamps each entry with what a NATIVE reader needs to answer from it
+# without starting Python (M4 tier 1, option (b) of docs/spikes/bh-bevbqq-native-fleet-options.md).
+# The contract is :data:`SHARED_EFFECTIVE_SCHEMA_DOC`; Python's own reader ignores those fields.
 
 SHARED_EFFECTIVE_ENV = "BH_HQ_CONFIG_CACHE"
 SHARED_EFFECTIVE_DIR = "hq-effective-config"
-SHARED_EFFECTIVE_SCHEMA = 1
+SHARED_EFFECTIVE_SCHEMA = 2
+#: The per-code HOST verdict file (``host-<code[:32]>.json``) keeps its own schema: it carries no
+#: payload, so a reader scanning for effective-config entries skips it on the schema alone.
+SHARED_HOST_VERDICT_SCHEMA = 1
+#: The variables that select which files a read uses (home, HOST file, HQ checkout, ``~``, and
+#: their legacy ``WS_*`` aliases), how it resolves the HQ route and the authority mode, or
+#: whether it may reuse an entry at all (:data:`SHARED_EFFECTIVE_ENV`), in the order
+#: :func:`_selecting_env_digest` hashes them. A writer run under any of them never lets a reader
+#: without it answer. A non-empty ``BH_HQ_OPERATOR_SETTINGS`` names a file whose CONTENT sets
+#: the mode, so an entry written under one is also ``stale``.
+SHARED_EFFECTIVE_SELECTING_ENV = (
+    "BH_HOME",
+    "WS_HOME",
+    "BH_CONFIG",
+    "WS_CONFIG",
+    "BH_HQ",
+    "WS_HQ",
+    "HOME",
+    "BH_HQ_ROUTE",
+    "BH_HQ_AUTHORITY_MODE",
+    "BH_HQ_AUTHORITY_ENFORCE",
+    "BH_HQ_OPERATOR_SETTINGS",
+    SHARED_EFFECTIVE_ENV,
+)
+
+
+def _env_aliases(*, deprecated_only: bool) -> tuple[str, ...]:
+    """The aliases of :class:`config_paths.Env`, in field order: every one, or only the
+    deprecated (non-first) ones. A deprecated alias set to a non-empty value can draw a
+    deprecation diagnostic from whichever read resolves its field, at a point in the run no entry
+    records, so a native reader refuses under each (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`)."""
+    names: list[str] = []
+    for field in config_paths.Env.model_fields.values():
+        choices = getattr(field.validation_alias, "choices", ())
+        names.extend(str(name) for name in choices[1 if deprecated_only else 0 :])
+    return tuple(names)
+
+
+#: The legacy ``WS_*`` aliases under which a native reader refuses outright, derived from
+#: :class:`config_paths.Env` so an alias is covered the moment it is declared there.
+SHARED_EFFECTIVE_REFUSING_ENV = _env_aliases(deprecated_only=True)
+#: The names a native reader accepts in their exact upper-case spelling only: every alias of
+#: :class:`config_paths.Env` (pydantic-settings matches them case-insensitively, so ``bh_home``
+#: or ``Bh_Config`` moves Python's home or HOST file while ``env_sha256``, which hashes the exact
+#: names, does not move) and every digested ``BH_*`` name. ``HOME`` is not one: Python reads it
+#: through ``os.path.expanduser``, exact-case. A variable whose name lower-cases (``str.lower``,
+#: as pydantic-settings compares) to one of these, under any other spelling, is a refusal; an
+#: entry written under one is ``stale`` (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`).
+SHARED_EFFECTIVE_EXACT_CASE_ENV = tuple(
+    dict.fromkeys(
+        (
+            *_env_aliases(deprecated_only=False),
+            *(name for name in SHARED_EFFECTIVE_SELECTING_ENV if name.startswith("BH_")),
+        )
+    )
+)
+
+
+def off_spelling_env(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The variables of `environ` (default ``os.environ``) set under a spelling of a
+    :data:`SHARED_EFFECTIVE_EXACT_CASE_ENV` name other than its exact one, sorted."""
+    exact = {name.lower(): name for name in SHARED_EFFECTIVE_EXACT_CASE_ENV}
+    names = os.environ if environ is None else environ
+    return sorted(name for name in names if name.lower() in exact and name != exact[name.lower()])
+
+
+SHARED_EFFECTIVE_SCHEMA_DOC = r"""The schema 2 cross-process effective-config entry.
+
+Path: ``<home>/state/hq-effective-config/<name>.json`` (see also
+``docs/HQ.md#config-cache-schema-2``).
+
+Precondition: a native reader runs only behind the native startup environment gate
+(``crates/beadhive/src/native/env.rs``, ``Env::startup_doubt``), which hands the invocation to
+Python on a variable set twice, shell completion, any ``PYTHON*`` variable, any ``WS_*`` variable
+(compared ASCII upper-cased) and any ``BH_*`` name (compared ASCII upper-cased) other than the
+exact spellings it allows. That gate owns the settings Python reads that no entry digests: it
+passes through only the ones the native ports implement (``BH_DEBUG``, ``BH_DEV`` ...) and
+delegates on the rest (``BH_WORK__*``, ``BH_HQ_TENURE_CACHE`` ...). The rules below are in
+addition to it, never a replacement for it, and a reader without it may not answer from an
+entry at all.
+
+``<home>`` resolves as Python's ``config.home()`` does (``config_paths.Env``, a
+pydantic-settings model that ignores EMPTY values and matches names CASE-INSENSITIVELY): the
+first of ``BH_HOME``, ``WS_HOME`` that is set to a non-empty value, else ``~/.beadhive``. Only
+the exact upper-case spellings count here, because the off-spelling refusal below has already
+refused any other. Set-but-empty is unset there and in every other rule below that reads a
+variable's value. ``~`` expands as Python's ``os.path.expanduser`` does: to ``$HOME`` whenever
+``HOME`` is set, EVEN TO THE EMPTY STRING (``~/.ws`` is then ``/.ws``), and to the passwd
+entry's home directory only when ``HOME`` is unset (unlike a reader that treats an empty
+``HOME`` as unset); ``HOME`` itself is read exact-case. That directory location, the first
+three outright refusals below and the ``~/.ws`` refusal (under ``stderr``) are the only places a
+native reader interprets a variable itself: it never re-derives a file path from the
+environment, it digests the paths the entry names, and only once ``env_sha256`` (which hashes
+the raw values, empty or not) matched.
+
+A native reader first refuses outright (reads no entry) when any variable is set, to any value
+(empty included), under a spelling of one of the names below other than its exact upper-case
+one: when the variable's name, lower-cased with Python's ``str.lower`` (as pydantic-settings
+compares: U+212A KELVIN SIGN lower-cases to ``k``), equals one of these names lower-cased
+and is not that name (:data:`SHARED_EFFECTIVE_EXACT_CASE_ENV`). The names are every alias of
+``config_paths.Env`` and every ``BH_*`` name ``env_sha256`` digests: ``BH_HOME``, ``WS_HOME``,
+``BH_CONFIG``, ``WS_CONFIG``, ``BH_HUB``, ``WS_HUB``, ``BH_HQ``, ``WS_HQ``, ``BH_CACHE``,
+``WS_CACHE``, ``BH_WORKTREES``, ``WS_WORKTREES``, ``BH_DEBUG``, ``WS_DEBUG``,
+``BH_BD_PASS_ENABLED``, ``WS_BD_PASS_ENABLED``, ``BH_GIT_PASS_ENABLED``,
+``WS_GIT_PASS_ENABLED``, ``BH_SKIP_SETUP_CHECK``, ``WS_SKIP_SETUP_CHECK``,
+``BH_IMAGE_MANIFEST``, ``BH_PLUGIN_DIR``, ``BH_OPENCODE_SKILLS_HOME``, ``BH_CLAUDE_HOME``,
+``BH_CODEX_HOME``, ``BH_HARNESS``, ``BH_ROLE``, ``WS_ROLE``, ``BH_DEV``, ``WS_DEV``,
+``BH_CREW``, ``WS_CREW``, ``BH_GENAI_MODEL``, ``WS_GENAI_MODEL``, ``BH_GENAI_SYSTEM``,
+``WS_GENAI_SYSTEM``, ``BH_OBSERVALOOP_PROFILE``, ``WS_OBSERVALOOP_PROFILE``, ``BH_HQ_ROUTE``,
+``BH_HQ_AUTHORITY_MODE``, ``BH_HQ_AUTHORITY_ENFORCE``, ``BH_HQ_OPERATOR_SETTINGS``,
+``BH_HQ_CONFIG_CACHE``. Python honours ``bh_home``, ``Bh_Config`` or ``ws_config`` as the
+home or the HOST file (and, with both ``BH_HOME`` and ``bh_home`` set, whichever the process
+environment lists last), with no deprecation warning for a lower-case ``ws_*``, while
+``env_sha256`` hashes the exact names only, so a reader under one would match an entry whose
+files Python does not read. (Python reads the ``BH_HQ_*`` names exact-case, through
+``os.environ``; a reader refuses under their other spellings anyway.) An entry written under
+one is ``stale``.
+
+It also refuses outright when ``BH_HQ_CONFIG_CACHE`` is off: its value, stripped and
+lower-cased, is one of ``0``, ``off``, ``false``, ``no`` (unset or empty is on). Python then
+reuses nothing and reads live. (No entry is written under one, and ``env_sha256`` carries the
+variable, so such a reader never matches an entry anyway.)
+
+And it refuses outright when any legacy ``WS_*`` alias of ``config_paths.Env``
+(:data:`SHARED_EFFECTIVE_REFUSING_ENV`), compared case-insensitively (``str.lower``, as above),
+is set to a non-empty value, whatever its ``BH_*`` name holds: ``WS_HOME``, ``WS_CONFIG``,
+``WS_HUB``, ``WS_HQ``, ``WS_CACHE``, ``WS_WORKTREES``, ``WS_DEBUG``, ``WS_BD_PASS_ENABLED``,
+``WS_GIT_PASS_ENABLED``, ``WS_SKIP_SETUP_CHECK``, ``WS_ROLE``, ``WS_DEV``, ``WS_CREW``,
+``WS_GENAI_MODEL``, ``WS_GENAI_SYSTEM``, ``WS_OBSERVALOOP_PROFILE``. Python prints a deprecation
+warning for each wherever its field is first read (the setup gate, telemetry start-up, the seat
+identity, ...), and most of them are in no digest, so no entry can say whether a reader's run
+would print one.
+
+Finally it refuses outright when a per-worktree telemetry overlay, ``.bh/observability/otel.env``
+or the legacy ``.bh/otel.env`` (``observaloop_env._ENV_REL``, ``_LEGACY_ENV_REL``), exists in
+the working directory or any directory above it. Inside a managed worktree Python's startup
+loads that file's ``KEY=VALUE`` lines into its own environment (a variable already set wins)
+before the setup gate and every later read, so it can set any name these rules read, a legacy
+alias or a ``BH_*`` setting, and its content is in no digest. (The ``bh bd`` port refuses on the
+same files.)
+
+``<name>`` is ``sha256(code + "|" + host)[:32]`` (hex): a native reader cannot compute it (it
+digests the PARSED HOST mapping), so it scans the directory, which holds at most
+:data:`SHARED_EFFECTIVE_MAX_ENTRIES` entries, skips every name that is not 32 hex digits plus
+``.json`` (``host-*.json`` verdict files, ``.entry-*.tmp`` temporaries), and considers a file
+only when it is an owner-only regular file (opened ``O_NOFOLLOW``, then ``fstat`` on the
+descriptor: this uid, no group or world bits) that parses as a JSON object with ``schema == 2``.
+Entries are ``0600``, written by temp file plus ``os.replace``, and only into a directory that is
+this uid's with no group or world bits (``0700``): the writer creates it so and writes nothing
+into one that is not. A native reader checks the directory the same way.
+
+Python's fields (schema 1, unchanged; Python's reader checks every one of them):
+
+* ``schema`` (int, ``2``).
+* ``code`` (str): :func:`_code_identity`, the sha256 hex of ``"|".join(sorted(parts))`` (UTF-8),
+  where ``parts`` is the resolved package directory, one ``"<path>:<st_size>:<st_mtime_ns>"``
+  per ``*.py`` file below it (``os.scandir`` paths under that directory, ``lstat``; directories
+  are not followed through symlinks and ``__pycache__`` is skipped), and
+  ``"<realpath(purelib)>:<st_mtime_ns>"`` of the interpreter's ``purelib``. A native reader
+  recomputes it from the payload the shim would exec, never from paths an entry names.
+* ``route`` (str): the HQ route; a native reader answers only for ``"api"``.
+* ``host`` (str): sha256 hex of the validated HOST mapping as compact sorted-key JSON.
+* ``authority_mode`` (str): always ``"trusted"`` (no entry is written or read under ``signed``).
+* ``floor_path`` (str, absolute) and ``floor`` (str): the restore floor file and the sha256 hex
+  of its bytes; the floor must be owner-only, like the entry.
+* ``revision`` (str or null): the committed revision read.
+* ``fetched_at``, ``valid_until`` (float, epoch seconds): served only while
+  ``fetched_at <= now < valid_until`` and ``valid_until - fetched_at <= 300``.
+* ``payload`` (str): the merged effective config, compact JSON; ``payload_sha256`` (str): the
+  sha256 hex of its UTF-8 bytes.
+
+The native fields (schema 2; in a ``stale`` entry a digest or path may be ``null`` and
+``inputs`` empty):
+
+* ``host_path`` (str, absolute): the HOST file the writer read, as Python's ``config_path()``
+  resolved it: the first of ``BH_CONFIG``, ``WS_CONFIG`` set to a non-empty value (``~``
+  expanded), else ``<home>/config.yaml``. A native reader digests THIS path; it never resolves
+  the HOST file from the environment itself. The path is a function of the environment
+  ``env_sha256`` covers, so a reader whose environment matched resolves the same file Python
+  would. A relative path (a relative ``BH_CONFIG`` resolves against the working directory, which
+  no digest carries) makes the entry ``stale``.
+* ``host_sha256`` (str): sha256 hex of the bytes of the file at ``host_path`` (read through
+  symlinks), stricter than ``host``: a comment edit is a native miss.
+* ``env_sha256`` (str): sha256 hex of the selecting environment, one line per name of
+  :data:`SHARED_EFFECTIVE_SELECTING_ENV` in that order: ``NAME=value\n`` when set (even to the
+  empty string; the raw value bytes), ``NAME\n`` when unset. The names, in order: ``BH_HOME``,
+  ``WS_HOME``, ``BH_CONFIG``, ``WS_CONFIG``, ``BH_HQ``, ``WS_HQ``, ``HOME``, ``BH_HQ_ROUTE``,
+  ``BH_HQ_AUTHORITY_MODE``, ``BH_HQ_AUTHORITY_ENFORCE``, ``BH_HQ_OPERATOR_SETTINGS``,
+  ``BH_HQ_CONFIG_CACHE``. They select the files read, resolve the route and the authority mode,
+  or turn reuse off, so an entry written under, say, ``BH_HQ_AUTHORITY_MODE=trusted`` never
+  matches a reader without it. The digest covers the operator settings file's PATH only, and
+  that file's content (``hq.authority_mode``) sets the mode: an entry written while an operator
+  settings file was in force (a non-empty ``BH_HQ_OPERATOR_SETTINGS``, or an operator verb's
+  in-process ``--operator-settings``, which is not in the environment at all) is ``stale``.
+  The digest reads each name in its exact upper-case spelling only; another spelling of a
+  selecting name (``bh_config``) is the off-spelling refusal above, and an entry written under
+  one is ``stale``.
+* ``inputs`` (list): the other files the answer depends on, each
+  ``{"name": str, "path": str, "sha256": str | null}`` (``null``: the file is absent). The
+  names: ``fleet_authority_mode`` (``<hq_home>/state/hq-fleet-authority-mode.json``),
+  ``fleet_trust_profile`` (``<home>/state/hq-fleet-trust-profile.json``) and
+  ``fleet_admission_policy`` (``<home>/state/hq-fleet-admission-policy.json``). Each path is a
+  function of the environment and the HOST bytes, so a reader may digest the named path only
+  after ``env_sha256`` and ``host_sha256`` matched; it must digest every listed input and refuse
+  an entry that lists an input it does not know.
+* ``editable`` (bool): the payload package is not installed in ``purelib`` (an editable or dev
+  checkout).
+* ``stderr`` (list of str): the authority banner startup prints on stderr (the trusted banner,
+  after the deprecation warning when ``BH_HQ_AUTHORITY_ENFORCE=false`` set the mode), each line
+  without its newline, for every invocation that reaches the CLI root (``-V``/``--version``
+  exits before it and prints none). Only that: the reader must still produce or refuse on its
+  own the other startup output, which depends on more than this entry. Namely the
+  unpublished-state line (``state_unpublished.banner``, printed unless ``--help``/``-h``/
+  ``--dry-run``/``--json``/``-j``/``--quiet``/``-q`` is anywhere in argv, shell completion,
+  ``doctor`` or a serving verb), and the pending ``~/.ws`` home migration (``BH_HOME`` and
+  ``WS_HOME`` each unset OR EMPTY, as Python's ``config._env("home") is None``, while ``~/.ws``,
+  with ``~`` expanded as above, is a directory): a native reader refuses there, since Python
+  would move the home first. And the setup gate: for any verb other than ``setup``,
+  ``config``, ``doctor``, ``harness`` and ``dep`` (``cli_root._SETUP_GATE_ALLOW``) a native
+  reader refuses unless ``<home>/setup-state.json`` parses as a JSON object whose ``setup`` is
+  ``true`` (Python would otherwise print the gate's refusal, or honour ``BH_SKIP_SETUP_CHECK``,
+  which no digest carries). And telemetry: a native reader refuses unless the payload's
+  ``otel.enabled`` is absent, ``false`` or ``null`` (Python would start OpenTelemetry, and warn
+  on stderr when its SDK is not installed).
+* ``nudges`` (int or null): the structured config diagnostics the writing process emitted
+  (``config._warning``; they carry a timestamp, so no reader can reproduce them) through the end
+  of its CLI root's startup. ``null`` until that writer's CLI root records the true count, ``0``
+  included, as its LAST step (:func:`note_startup_nudges`), after the diagnostics, telemetry
+  start-up and the setup gate, so every diagnostic startup emits is counted. The count depends
+  on argv: an invocation with ``--help``, ``-h`` or ``--dry-run`` anywhere in argv, or shell
+  completion, skips those diagnostics, so its CLI root records nothing and the entry stays
+  ``null``. The writer stays the writer while it re-serves the exact bytes it wrote (its CLI
+  root's own config reads do), so a full invocation records its count. A process the entry only
+  served raises a recorded count to its own (a full invocation only) and never fills in a
+  ``null``: its environment may differ from the writer's. ``null`` is a miss: a native reader
+  answers only at ``0``.
+* ``stale`` (bool): ``true`` when a native input moved between the digests taken BEFORE the live
+  read and the ones taken after it, the HOST bytes no longer parse to the mapping the payload
+  was derived from, the HOST path is relative, an operator settings file resolved the
+  authority mode, or the writer's environment held another spelling of a
+  :data:`SHARED_EFFECTIVE_EXACT_CASE_ENV` name. A native reader treats a stale entry as a
+  miss; Python's reader ignores the native fields (its own key re-checks what it relies on). An
+  input of Python's own key (the key fields or the floor) moving under the read writes no entry
+  at all, as in schema 1.
+
+Every entry is one file, so a prune (:func:`_prune_shared`) or a same-host drop
+(:func:`_drop_shared_effective`) removes its native fields with it.
+"""
 #: Hard ceiling on one entry's reuse, whatever validity a snapshot names (``hq.sql.cache_ttl``'s
 #: own maximum).
 SHARED_EFFECTIVE_MAX_S = 300.0
@@ -647,6 +898,11 @@ SHARED_HOST_VERDICTS_MAX = 8
 #: Injectable wall clock (snapshot validity is wall-clock); tests fake it, nothing sleeps.
 _wall_clock: Callable[[], float] = time.time
 _code_identity_memo: list[str] = []
+#: Structured config diagnostics this process emitted (:func:`count_nudge`), and the entry this
+#: process served or wrote: its path, exact bytes, and whether this process wrote it
+#: (:func:`note_startup_nudges`).
+_nudge_count = 0
+_entry_in_use: tuple[Path, bytes, bool] | None = None
 
 
 def _shared_enabled() -> bool:
@@ -781,10 +1037,9 @@ def _shared_effective(host) -> tuple[str | None, tuple | None]:
     if path is None:
         return None, None
     floor = _owner_only_bytes(Path(key["floor_path"]))
-    before = (key, floor)
     raw = _owner_only_bytes(path)
     if raw is None or floor is None:
-        return None, before
+        return None, (key, floor, _native_inputs())
     try:
         entry = json.loads(raw)
         payload = entry["payload"]
@@ -798,15 +1053,18 @@ def _shared_effective(host) -> tuple[str | None, tuple | None]:
             and entry["payload_sha256"] == _digest_text(payload)
         )
     except (ValueError, KeyError, TypeError, AttributeError):
-        return None, before
+        return None, (key, floor, _native_inputs())
     now = _wall_clock()
     if (
         not matches
         or valid_until - fetched_at > SHARED_EFFECTIVE_MAX_S
         or not fetched_at <= now < valid_until
     ):
-        return None, before
-    return payload, before
+        # Taken BEFORE the live read that follows, so the seeding read can tell whether a native
+        # input moved under it (:func:`_remember_shared_effective`).
+        return None, (key, floor, _native_inputs())
+    _use_entry(path, raw, wrote=False)
+    return payload, (key, floor, None)
 
 
 def _remember_shared_effective(
@@ -816,7 +1074,12 @@ def _remember_shared_effective(
 
     Only when nothing moved under the read: the same key (authority mode included) and the
     same restore-floor bytes before and after it. A read that moved the floor (a new revision,
-    or a concurrent reader's) seeds nothing; the next read on the settled floor does."""
+    or a concurrent reader's) seeds nothing; the next read on the settled floor does.
+
+    The entry is schema 2 (:data:`SHARED_EFFECTIVE_SCHEMA_DOC`): it also carries the native
+    fields, taken before the read (`before`) and re-taken here. A native input that moved, or
+    HOST bytes that no longer parse to `host`, still seeds the entry for Python (its key holds)
+    but marks it ``stale``, which a native reader treats as a miss."""
     if before is None or not _shared_enabled():
         return
     fetched_at = getattr(snapshot, "fetched_at", None)
@@ -832,12 +1095,16 @@ def _remember_shared_effective(
     valid_until = min(float(valid_until), float(fetched_at) + SHARED_EFFECTIVE_MAX_S)
     if not fetched_at <= _wall_clock() < valid_until:
         return
+    # Re-resolve the authority mode from the files as they are now, not the per-process memo:
+    # that memo is keyed on mtimes, so a learned-mode file swapped within the same mtime tick
+    # would otherwise still read as the mode taken before the read.
+    _forget_authority_memo()
     key = _shared_key(host)
     path = _shared_path(key) if key is not None else None
     if path is None:
         return
     floor = _owner_only_bytes(Path(key["floor_path"]))
-    if floor is None or (key, floor) != before:
+    if floor is None or (key, floor) != tuple(before[:2]):
         return
     if key["route"] != "api":
         # The live read just advanced the floor to this revision; another head means a
@@ -856,33 +1123,229 @@ def _remember_shared_effective(
         "valid_until": valid_until,
         "payload": payload,
         "payload_sha256": _digest_text(payload),
+        **_native_fields(key, before[2] if len(before) > 2 else None),
     }
-    _write_shared(path, entry)
+    written = _write_shared(path, entry)
+    if written is not None:
+        _use_entry(path, written, wrote=True)
 
 
-def _write_shared(path: Path, entry: dict) -> None:
+def _forget_authority_memo() -> None:
+    from . import hq_authority_enforce
+
+    hq_authority_enforce.reset_cache()
+
+
+def _file_digest(path: Path) -> str | None:
+    """sha256 hex of `path`'s bytes (read through symlinks, as the payload reads them); ``None``
+    when it is absent. Any other failure raises ``OSError``: doubt, never "absent"."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _selecting_env_digest() -> str:
+    """``env_sha256`` of :data:`SHARED_EFFECTIVE_SCHEMA_DOC`: the raw bytes of each
+    :data:`SHARED_EFFECTIVE_SELECTING_ENV` variable, in order."""
+    environ = getattr(os, "environb", None)
+    lines = []
+    for name in SHARED_EFFECTIVE_SELECTING_ENV:
+        if environ is not None:
+            value = environ.get(name.encode())
+        else:  # no byte environment (Windows): the text one
+            text = os.environ.get(name)
+            value = None if text is None else text.encode("utf-8", "surrogateescape")
+        lines.append(name.encode() + (b"\n" if value is None else b"=" + value + b"\n"))
+    return hashlib.sha256(b"".join(lines)).hexdigest()
+
+
+def _native_input_paths() -> list[tuple[str, str]]:
+    """``(name, path)`` of each native input file, in :data:`SHARED_EFFECTIVE_SCHEMA_DOC` order.
+    Raises when a path cannot be resolved (the entry is then stale)."""
+    from . import hq_authority_enforce, hq_trust_profile
+
+    paths = [
+        ("fleet_authority_mode", hq_authority_enforce._fleet_state_path()),
+        ("fleet_trust_profile", hq_trust_profile._state_path()),
+        ("fleet_admission_policy", hq_trust_profile._admission_path()),
+    ]
+    if not all(isinstance(path, str) and Path(path).is_absolute() for _, path in paths):
+        raise ValueError("a native input path cannot be resolved")
+    return paths
+
+
+def _native_inputs() -> dict | None:
+    """The digests a native reader re-checks, taken now; ``None`` when any cannot be taken, when
+    an operator settings file (``--operator-settings`` or a non-empty
+    ``$BH_HQ_OPERATOR_SETTINGS``) resolves the mode (its content sets the mode, and no digest a
+    reader re-checks carries it), or when a selecting name is set under another spelling
+    (:func:`off_spelling_env`: ``config_paths.Env`` honours ``bh_config``, ``env_sha256`` hashes
+    only ``BH_CONFIG``)."""
+    from importlib import import_module
+
+    from . import hq_authority_enforce
+
+    if hq_authority_enforce.settings_file() or off_spelling_env():
+        return None
+    try:
+        host_path = Path(import_module("beadhive.config").config_path())
+        if not host_path.is_absolute():
+            # A relative ``$BH_CONFIG`` resolves against the working directory, which no
+            # digest a reader re-checks carries.
+            raise ValueError("the HOST file path is relative")
+        inputs = [
+            {"name": name, "path": path, "sha256": _file_digest(Path(path))}
+            for name, path in _native_input_paths()
+        ]
+        return {
+            "host_sha256": _file_digest(host_path),
+            "host_path": str(host_path),
+            "env_sha256": _selecting_env_digest(),
+            "inputs": inputs,
+        }
+    except Exception:  # noqa: BLE001 - any doubt marks the entry stale, never answerable
+        return None
+
+
+def _host_bytes_parse_to(path: str, host_digest: str) -> bool:
+    """Whether the HOST file's bytes now parse to the mapping whose digest is `host_digest`
+    (``host`` of the key): the payload was derived from that mapping, so its byte digest may
+    stand for it."""
+    try:
+        text = Path(path).read_bytes().decode("utf-8")
+        document = round_trip_yaml().load(text) or CommentedMap()
+        return _digest_text(json.dumps(document, sort_keys=True, separators=(",", ":"))) == (
+            host_digest
+        )
+    except Exception:  # noqa: BLE001 - unparsable or unreadable: not the same mapping
+        return False
+
+
+def _editable_payload() -> bool:
+    """Whether this package runs from outside the interpreter's ``purelib`` (an editable or dev
+    checkout) rather than from an installed distribution."""
+    import sysconfig
+
+    try:
+        root = Path(__file__).resolve().parent
+        purelib = Path(os.path.realpath(sysconfig.get_paths()["purelib"]))
+        return not root.is_relative_to(purelib)
+    except (OSError, KeyError, ValueError):
+        return True
+
+
+def _startup_lines() -> list[str]:
+    from . import hq_authority_enforce
+
+    return hq_authority_enforce.banner_lines()
+
+
+def _native_fields(key: Mapping, before: dict | None) -> dict:
+    """The schema 2 native fields of an entry keyed on `key`: re-taken now, compared with the
+    ones taken `before` the live read (``stale`` on any difference or doubt)."""
+    after = _native_inputs()
+    stale = before is None or after is None or after != before
+    if not stale:
+        stale = after["host_sha256"] is None or not _host_bytes_parse_to(
+            after["host_path"], key["host"]
+        )
+    fields = after or {"host_sha256": None, "host_path": None, "env_sha256": None, "inputs": []}
+    try:
+        stderr = _startup_lines()
+    except Exception:  # noqa: BLE001 - unknown startup output: not answerable natively
+        stderr, stale = [], True
+    return {
+        **fields,
+        "editable": _editable_payload(),
+        "stderr": stderr,
+        # Unknown until startup's diagnostics have run: a miss until the CLI root records it.
+        "nudges": None,
+        "stale": stale,
+    }
+
+
+def _use_entry(path: Path, raw: bytes, *, wrote: bool) -> None:
+    """Remember the entry this process now uses. Serving the exact bytes this process wrote
+    keeps it the writer (the CLI root's own config reads re-serve the entry the import-time
+    read wrote), so the count :func:`note_startup_nudges` records is still its true one."""
+    global _entry_in_use
+    if not wrote and _entry_in_use == (path, raw, True):
+        return
+    _entry_in_use = (path, raw, wrote)
+
+
+def count_nudge() -> None:
+    """Count one structured config diagnostic (``config._warning``) this process emitted."""
+    global _nudge_count
+    _nudge_count += 1
+
+
+def note_startup_nudges() -> None:
+    """Startup's config diagnostics have run (the CLI root, for a full invocation only: never
+    ``--help``/``-h``/``--dry-run``/completion, which skip them): record ``nudges`` on the entry
+    this process wrote or served, so a native reader never answers without lines Python printed.
+
+    The process that wrote the entry records its true count, ``0`` included (until then the
+    entry says ``null``, a native miss). A process the entry only served raises a recorded
+    count to its own and never fills in a ``null``: its environment may differ from the
+    writer's. Only while the entry still holds the exact bytes this process saw: a rewritten
+    entry belongs to its own writer, and a dropped one is gone. Never raises."""
+    used = _entry_in_use
+    if used is None or not _shared_enabled():
+        return
+    path, raw, wrote = used
+    try:
+        entry = json.loads(raw)
+        if entry.get("schema") != SHARED_EFFECTIVE_SCHEMA:
+            return
+        recorded = entry.get("nudges")
+        if recorded is None:
+            if not wrote:
+                return
+        elif not isinstance(recorded, int) or recorded >= _nudge_count:
+            return
+    except (ValueError, AttributeError):
+        return
+    if _owner_only_bytes(path) != raw:
+        return
+    written = _write_shared(path, dict(entry, nudges=_nudge_count))
+    if written is not None:
+        _use_entry(path, written, wrote=wrote)
+
+
+def _write_shared(path: Path, entry: dict) -> bytes | None:
+    """Write `entry` owner-only and atomically; the bytes written, or ``None``. Never raises."""
     import stat as _stat
 
     directory = path.parent
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = os.lstat(directory)
-        if not _stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
-            return  # a directory others can write is no place to keep a verified read
+        if (
+            not _stat.S_ISDIR(info.st_mode)
+            or info.st_mode & 0o077
+            or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+        ):
+            # Owner-only (0700) and this uid's, or no entry: a directory others can enter is
+            # no place to keep a verified read.
+            return None
         fd, temporary = tempfile.mkstemp(dir=directory, prefix=".entry-", suffix=".tmp")
     except OSError:
-        return
+        return None
+    data = json.dumps(entry, separators=(",", ":")).encode("utf-8")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:  # mkstemp: 0600, this uid
-            json.dump(entry, handle, separators=(",", ":"))
+        with os.fdopen(fd, "wb") as handle:  # mkstemp: 0600, this uid
+            handle.write(data)
         os.replace(temporary, path)
     except OSError:
         try:
             os.unlink(temporary)
         except OSError:
             pass
-        return
+        return None
     _prune_shared(directory)
+    return data
 
 
 def _prune_shared(directory: Path) -> None:
@@ -925,7 +1388,7 @@ def _host_verdicts(path: Path) -> list[str]:
         return []
     try:
         entry = json.loads(raw)
-        if entry["schema"] != SHARED_EFFECTIVE_SCHEMA or entry["code"] != _code_identity():
+        if entry["schema"] != SHARED_HOST_VERDICT_SCHEMA or entry["code"] != _code_identity():
             return []
         return [str(item) for item in entry["validated"]][-SHARED_HOST_VERDICTS_MAX:]
     except (ValueError, KeyError, TypeError):
@@ -944,7 +1407,7 @@ def _remember_host_validated(digest: str) -> None:
         return
     validated = [item for item in _host_verdicts(path) if item != digest] + [digest]
     entry = {
-        "schema": SHARED_EFFECTIVE_SCHEMA,
+        "schema": SHARED_HOST_VERDICT_SCHEMA,
         "code": _code_identity(),
         "validated": validated[-SHARED_HOST_VERDICTS_MAX:],
     }
