@@ -25,6 +25,7 @@ from pathlib import Path
 from beadhive import host
 from beadhive.run import ps_argv, run
 from harness.dolt_root import seed_dolt_root
+from harness.git_quiet import QUIET_GIT_CONFIG
 
 
 def free_port() -> int:
@@ -419,7 +420,7 @@ class World:
         # global excludes file independent of this config's own contents, so a developer's
         # personal ignore rules (e.g. a `.beads/` rule) would otherwise leak into git calls
         # meant to be hermetic. Pin it here rather than relying on GIT_CONFIG_GLOBAL being empty.
-        self.gitconfig.write_text("[core]\n\texcludesFile = /dev/null\n")
+        self.gitconfig.write_text("[core]\n\texcludesFile = /dev/null\n" + QUIET_GIT_CONFIG)
 
         for k, v in {
             "GIT_WORKSPACE": str(self.ws_root),

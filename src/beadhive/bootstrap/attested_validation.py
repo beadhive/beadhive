@@ -27,6 +27,15 @@ itself.  This module is where it meets the world (trust ADR sections 5, 6 and 8)
   accepts that column and key, and only after re-verification at use.  With no ``accept``-mode
   trust entry listing that column the filter is ``None`` before any hive setting is read: the
   gate reads nothing new, today's behaviour byte for byte.
+* **finish-exact** (trust ADR Amendment S1B).  Only a caller that names its finish candidate
+  (``reuse_filter(..., finish=)``) can reach the column, and the filter then reads only records
+  accepted at ``finish-exact`` and re-verifies them against that candidate (F1, F2).  F5's
+  shared-land input is :attr:`HiveTrustSettings.shared_land`.
+* **release-exact** (trust ADR Amendment RX).  Only a caller that names its release commit R
+  (``reuse_filter(..., release_commit=)``, phase ``release`` onto the integration branch) can
+  reach the column; the filter then reads only records accepted at ``release-exact`` and
+  re-verifies them against R (R1, R2).  With ``release-exact`` not configured the filter is
+  ``None`` before anything is read, as at every column.
 """
 
 from __future__ import annotations
@@ -48,7 +57,7 @@ from ..modules.work.application.trust_policy import (
     keyless_factory,
 )
 from ..modules.work.application.validation_routing import entry_for
-from ..modules.work.contracts.trust_seam import BackendEntry, Column
+from ..modules.work.contracts.trust_seam import BackendEntry, Column, FinishCandidate
 from ..modules.work.domain.landing_boundary import landing_boundary
 
 __all__ = [
@@ -58,6 +67,7 @@ __all__ = [
     "HiveTrustSettings",
     "TrustInputs",
     "may_accept_at",
+    "may_shadow_at",
     "reuse_filter",
     "trust_inputs",
     "trust_policy_for_hive",
@@ -100,7 +110,9 @@ class HiveTrustSettings:
     ``landing`` and ``validation`` the hive's effective ``work.landing`` / ``work.validation``
     (condition 13); ``repo`` the hive's repository (the validator digest is recomputed there);
     ``validation_root`` its ``<git-private>/validation`` (``None`` without one); ``home`` the
-    ``bh`` home the trusted roots are installed under.
+    ``bh`` home the trusted roots are installed under.  ``shared_land`` is whether a land onto
+    the integration branch is a shared land (Amendment S1B, F5): ``None`` when not resolved,
+    which refuses ``finish-exact`` and changes no other column.
     """
 
     integration_branch: str
@@ -110,6 +122,7 @@ class HiveTrustSettings:
     repo: Path
     validation_root: Path | None
     home: Path
+    shared_land: bool | None = None
 
 
 def _work(document) -> Mapping:
@@ -181,22 +194,28 @@ def trust_policy_for_hive(
         verifier_factory=factory,
         problems=inputs.problems,
         recorder=recorder,
+        shared_land=settings.shared_land,
         **({"clock": clock} if clock is not None else {}),
     )
 
 
 @dataclass(frozen=True)
 class AttestedReuse:
-    """The boundary read filter for one gate: ``boundary`` is the target's column."""
+    """The boundary read filter for one gate: ``boundary`` is the target's column and
+    ``candidate`` the gate's own finish candidate (``finish-exact`` only, F1 at use)."""
 
     policy: ConfiguredTrustPolicy
     store: AttestedStore
     boundary: Column
+    candidate: FinishCandidate | None = None
+    #: The gate's own release commit R (``release-exact`` only, R1 at use).
+    release_commit: str | None = None
 
     def lookup(self, key: str, cmd_hash: str, tree: str) -> TrustReport | None:
         """An accepted re-verification of a stored attested record of ``key`` at ``tree`` and
-        ``cmd_hash`` (the local catalog's), at this gate's column; ``None`` when none counts."""
-        for found in self.store.find(tree, cmd_hash, key):
+        ``cmd_hash`` (the local catalog's), at this gate's column; ``None`` when none counts.
+        Records on the other side of ``finish-exact`` are never read (F2)."""
+        for found in self.store.find(tree, cmd_hash, key, boundary=self.boundary):
             entry = self.policy.routed.get(found.entry_name)
             if entry is None or found.record["entry"].get("type") != entry.type:
                 continue
@@ -211,6 +230,10 @@ class AttestedReuse:
                 binding=found.binding,
                 material=found.material,
                 digests=found.digests,
+                recorded_boundary=found.boundary,
+                ledger=found.ledger,
+                candidate=self.candidate,
+                release_commit=self.release_commit,
             )
             if report.accepted:
                 return report
@@ -234,6 +257,22 @@ def may_accept_at(cfg, boundary: str | None) -> bool:
     )
 
 
+def may_shadow_at(cfg, boundary: str | None) -> bool:
+    """Cheap pre-check: does any global trust entry (``mode: shadow`` or ``accept``) list
+    ``boundary`` in ``shadow_at``?  ``boundary=None`` asks for any column at all.  Absent
+    ``shadow_at`` everywhere (the default) is ``False``."""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping):
+        return False
+    return any(
+        isinstance(rule, Mapping)
+        and rule.get("mode") in ("shadow", "accept")
+        and isinstance(rule.get("shadow_at"), list)
+        and (boundary in rule["shadow_at"] if boundary is not None else bool(rule["shadow_at"]))
+        for rule in section.values()
+    )
+
+
 def reuse_filter(
     cfg,
     entry,
@@ -245,16 +284,30 @@ def reuse_filter(
     clock: Callable[[], dt.datetime] | None = None,
     material: TrustMaterial | None = None,
     verifier_factory: VerifierFactory | None = None,
+    finish: FinishCandidate | None = None,
+    release_commit: str | None = None,
 ) -> AttestedReuse | None:
     """The boundary read filter for a gate under ``phase`` onto ``target_ref``, or ``None``.
 
     ``None`` -- read nothing -- unless some global trust entry is in ``accept`` mode at the
     column ``landing_boundary(phase, target_ref, integration_branch)`` gives; only then is
     ``settings()`` read.  Also ``None`` when the hive has no validation root or its policy has a
-    trust problem."""
+    trust problem.  ``finish`` is the caller's finish candidate: its M is ``landing_boundary``'s
+    ``candidate`` (row 1a or 1b), and the filter re-verifies against it (Amendment S1B).
+    ``release_commit`` is the release preflight's R (Amendment RX): with ``phase`` ``release`` onto
+    the integration branch it is ``landing_boundary``'s ``candidate`` (row 1c), the filter reads
+    only ``release-exact`` records (R2) and re-verifies them against R (R1).  A caller passing
+    both ``finish`` and ``release_commit`` is refused: a gate has one candidate."""
     if not isinstance(phase, str) or not isinstance(cfg, Mapping):
         return None
-    boundary = landing_boundary(phase, target_ref, integration_branch)
+    if finish is not None and release_commit is not None:
+        return None
+    boundary = landing_boundary(
+        phase,
+        target_ref,
+        integration_branch,
+        candidate=finish.merge if finish is not None else release_commit,
+    )
     if not may_accept_at(cfg, boundary):
         return None
     hive = settings()
@@ -272,5 +325,9 @@ def reuse_filter(
     if policy.problems:
         return None
     return AttestedReuse(
-        policy=policy, store=AttestedStore(hive.validation_root), boundary=boundary
+        policy=policy,
+        store=AttestedStore(hive.validation_root),
+        boundary=boundary,
+        candidate=finish if boundary == "finish-exact" else None,
+        release_commit=release_commit if boundary == "release-exact" else None,
     )

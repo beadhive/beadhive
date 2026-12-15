@@ -197,15 +197,46 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    next change needs a new entry (see the allow-list runbook). The next step is
    [enabling `shadow`](validation-shadow.md).
 
+## After GH1: the finish
+
+GH1 is a stage 1 step and says nothing about the exact-tree `finish` (stage 1b). The column
+`finish-exact` stays off until the operator lists it in `shadow_at`, and a finish dispatches its
+candidate M through the same signed phase-2 workflow (`bead` = the epic, a per-bead concurrency
+group, `cancel-in-progress: true`), so the GH1 run above is also the proof that run depends on.
+Adding it, the S1-S8 bar, moving it to `accept_at` and the rollback are in the
+[finish-exact runbook](finish-exact.md). Any change to `validate-dispatch.yml` or a validator file
+changes the digest: [allow-list it](validator-digest-allow-list.md) before the next shadow, or
+every `finish-exact` pair is `unverified`.
+
 ## Residuals to carry
 
-- A shard reports `fenced` only from the isolation port's fence proof. A missing or weaker proof
-  is `unfenced`, and an unfenced or mixed attestation is advisory under section 7 however it
-  verifies.
+- A shard reports `fenced` only from the validator's fence proof: the runner from `tooling/`
+  runs the key in its own fence and writes the proof outside the candidate's reach (bh-08gx1e).
+  A missing or weaker proof is `unfenced`, and an unfenced or mixed attestation is advisory
+  under section 7 however it verifies. The validator's fence nests the candidate's own
+  bubblewrap legs inside it; rerun GH1 after bh-08gx1e lands to confirm that nesting on a
+  hosted runner.
+- The validator's fence lays a tmpfs over `/run`, so no host socket under it is reachable from a
+  key (bh-08gx1e: through the runner user's session bus, `systemd-run --user` ran a command
+  outside the fence that rewrote the proof). On the GH1 rerun, probe from inside a fenced key
+  that `/run/user/1001/bus` (the hosted runner user's bus), `/run/user/1001/systemd/private` and
+  `/run/dbus/system_bus_socket` are absent, and from the runner itself whether the bus exists at
+  all. Record both on the bead: the live test
+  (`tests/test_validator_fence.py::test_the_validator_fence_cannot_reach_the_host_users_runtime_sockets`)
+  skips where the host has no such socket, which includes a key running inside the fence.
 - Candidate code in a shard job holds that job's runtime token, so it can forge its own shard
   verdict or upload artifacts. The attest job re-derives the candidate, the command, the merged
   JUnit digest, the workflow identity and the validator itself, and it refuses any shard that
   does not agree. The candidate still decides its own pass or fail (`bh-qpxui` E10 row 2).
+- A fenced key's verdict counts only as the artifact its own shard job bound (bh-m0ze1f). The
+  fenced shards run in the `shard` job and the `not-applicable` keys in `shard-unfenced`. Each
+  fenced shard writes its verdict artifact's id to its own `verdict_id_<slot>` output, and the
+  attest job downloads the fenced verdicts by those ids. So an unfenced job that uploads under a
+  fenced key's name gets that key refused. This relies on GitHub merging a matrix job's outputs
+  across its legs, with a non-empty value winning. On the first GH1 rerun after the land, check
+  the attest job's `bound` step: its `ids=` must list one id per fenced shard, and the
+  `--bound` download must take that many artifacts. Then check that no fenced attestation lists
+  a problem saying it was not uploaded by its fenced job.
 - The `attest` and `plan` jobs fetch C and W anonymously (`persist-credentials: false`). That
   works for this public repository. A private one needs an authenticated fetch.
 - Phase 2 runs cold: no cache step until a signed seed manifest exists (section 1,

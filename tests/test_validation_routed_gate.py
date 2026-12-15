@@ -72,6 +72,7 @@ from beadhive.modules.work.domain.remote_validation import (
 TREE = "a" * 40
 COMMIT = "b" * 40
 BEAD = "bh-x"
+MARKER = "scripts/pytest_with_report.py"
 REPOSITORY = "example/example"
 CANDIDATE = Candidate(tree=TREE, commit=COMMIT, bead=BEAD)
 
@@ -1275,6 +1276,173 @@ def test_a_routing_configuration_error_refuses_before_any_key_runs(hive, fleet, 
     assert rc == 2 and ran == []
     err = capsys.readouterr().err
     assert "validation routing refused before any key ran" in err and "column finish" in err
+
+
+# ---- shardability from the candidate's recipes (bh-ep351k) ------------------------------------
+
+ROOT = Path(__file__).resolve().parents[1]
+#: The routing entry the operator wants (the shadow config refused by 0.49.2).
+SHARDED = {"stateful": 4, "integration": 8}
+
+
+def test_the_router_judges_shards_by_its_catalog_fact_not_the_gate_keys(tmp_path):
+    """A gate that does not run a sharded key is not refused for it when the catalog fact says
+    the key can be sharded; without the fact the GateKey flag decides, as before."""
+    tbl = table(gh("gh-a", shards={"unit": 4}), local())
+    ledger = RouteLedger(tmp_path / "routes", now=lambda: 1000.0)
+    io = RouterIO(backends={}, clock=lambda: 0.0, sleep=lambda _s: None, echo=print, warn=print)
+    facts = ValidationRouter(tbl, Trust(), ledger, io, boundary="submit", shardable={"unit"})
+    assert facts.static_problems("check", [key("docs")], integration_branch="main") == []
+    assert facts.is_shardable(key("unit")) and not facts.is_shardable(key("docs"))
+    none = ValidationRouter(tbl, Trust(), ledger, io, boundary="submit", shardable=())
+    (problem,) = none.static_problems("check", [key("unit")], integration_branch="main")
+    assert "'unit' has 4 shards but is not shardable" in problem
+    legacy = ValidationRouter(tbl, Trust(), ledger, io, boundary="submit")
+    assert legacy.static_problems("check", [key("unit")], integration_branch="main") == []
+
+
+def _commit_justfile(repo: Path, text: str | None) -> None:
+    if text is None:
+        return
+    (repo / "justfile").write_text(text, encoding="utf-8")
+    _sh(repo, "add", "justfile")
+    _sh(repo, "commit", "-q", "--no-gpg-sign", "-m", "justfile")
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+@pytest.mark.parametrize("keys", [("unit", "docs"), ("unit", "docs", "stateful", "integration")])
+def test_the_real_justfile_admits_stateful_4_and_integration_8(hive, fleet, capsys, keys):
+    """Acceptance row 1, against this repo's own justfile: a gh-actions entry with shards
+    {stateful: 4, integration: 8} passes the static problems and gate admission -- whether the
+    gate runs those keys or not (0.49.2 refused a gate that did not)."""
+    entry, repo = hive
+    _commit_justfile(repo, (ROOT / "justfile").read_text(encoding="utf-8"))
+    backends = [gh("gh-actions", dispatch="main-with-input", shards=SHARDED), local()]
+    cfg = _cfg({"enabled": True, "advisory_shadow": False, "backends": backends}, keys=keys)
+    rc, ran = _gate(entry, cfg)
+    err = capsys.readouterr().err
+    assert "not shardable" not in err and "refused" not in err
+    assert rc == 0 and sorted(ran) == sorted(cmd(name) for name in keys)
+
+
+_TWO_LINES = f"""\
+attest-stateful:
+    just lane-a
+    just lane-b
+
+lane-a:
+    uv run python {MARKER} tests/a
+
+lane-b:
+    uv run python {MARKER} tests/b
+
+attest-integration:
+    uv run ruff check
+"""
+
+
+@pytest.mark.parametrize("justfile", [_TWO_LINES, None], ids=["two-and-zero-lines", "no-justfile"])
+def test_a_truly_unshardable_key_is_still_refused(hive, fleet, capsys, justfile):
+    """Acceptance row 2: stateful expands to two pytest lines and integration to none (no
+    sound split), or the candidate has no justfile at all: the gate is refused before any key
+    runs, naming both keys -- even though the gate runs them (0.49.2 never read a recipe and
+    took any key the gate ran as shardable)."""
+    entry, repo = hive
+    _commit_justfile(repo, justfile)
+    backends = [gh("gh-actions", dispatch="main-with-input", shards=SHARDED), local()]
+    keys = ("unit", "docs", "stateful", "integration")
+    rc, ran = _gate(entry, _cfg({"enabled": True, "backends": backends}, keys=keys))
+    err = capsys.readouterr().err
+    assert rc == 2 and ran == []
+    assert "'integration' has 8 shards but is not shardable" in err
+    assert "'stateful' has 4 shards but is not shardable" in err
+
+
+def _published(entry: dict, shards: dict | None = SHARDED) -> dict:
+    """The config an operator would publish: the hive registered, the gh-actions entry sharding
+    ``shards`` (none when ``None``), the four keys in the catalog."""
+    fields = {} if shards is None else {"shards": shards}
+    backends = [gh("gh-actions", dispatch="main-with-input", **fields), local()]
+    cfg = _cfg(
+        {"enabled": True, "backends": backends}, keys=("unit", "docs", "stateful", "integration")
+    )
+    return {**cfg, "managed_repos": [entry]}
+
+
+def _before_publish(cfg: dict, monkeypatch, capsys) -> tuple[list[str], list[str], int, str]:
+    """What an operator sees before publishing ``cfg``: the shard problems, ``bh doctor
+    --json``'s ``validation_routing.problems``, and ``bh config validate``'s exit code and
+    output (no host layer)."""
+    import typer
+
+    from beadhive import cli, config_validate, doctor
+
+    monkeypatch.setattr(doctor.config, "load_host", lambda: {})
+    monkeypatch.setattr(cli, "_host_layer_or_empty", lambda: {})
+    monkeypatch.setattr(cli, "_load_config_or_exit", lambda: (cfg, None))
+    found = [p["message"] for p in config_validate.validation_routing_shard_problems(cfg)]
+    doctored = doctor._data_validation_routing(cfg)["problems"]
+    capsys.readouterr()
+    try:
+        cli._run_config_validate(False)
+        rc = 0
+    except typer.Exit as stop:
+        rc = stop.exit_code
+    captured = capsys.readouterr()
+    return found, doctored, rc, captured.out + captured.err
+
+
+@pytest.mark.parametrize("justfile", [_TWO_LINES, ""], ids=["two-and-zero-lines", "no-recipe"])
+def test_an_unshardable_entry_is_caught_before_it_is_published(hive, monkeypatch, capsys, justfile):
+    """Added acceptance item: an entry that would refuse every gate -- stateful expands to two
+    pytest lines and integration to none, or the hive's justfile has no attest recipe -- is a
+    problem in ``bh config validate`` (exit 1) and in ``bh doctor --json``'s
+    ``validation_routing.problems``, with the router's own message, before any gate runs."""
+    entry, repo = hive
+    _commit_justfile(repo, justfile)
+    found, doctored, rc, out = _before_publish(_published(entry), monkeypatch, capsys)
+    assert len(found) == 2
+    assert "'integration' has 8 shards but is not shardable" in found[0]
+    assert "'stateful' has 4 shards but is not shardable" in found[1]
+    assert all(p.startswith("`managed_repos[0] (repo)`: ") for p in found)
+    assert [p for p in doctored if "not shardable" in p] == found
+    assert rc == 1 and all(p in out for p in found)  # the router's message, verbatim
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_the_real_justfile_with_stateful_4_and_integration_8_is_clean_before_publish(
+    hive, monkeypatch, capsys
+):
+    """The real justfile with shards {stateful: 4, integration: 8}: no shard problem in
+    either surface, nor in ``bh config validate``'s output (this minimal test config has other,
+    schema-level findings, so its exit code is not the point here)."""
+    entry, repo = hive
+    _commit_justfile(repo, (ROOT / "justfile").read_text(encoding="utf-8"))
+    found, doctored, rc, out = _before_publish(_published(entry), monkeypatch, capsys)
+    assert found == [] and not [p for p in doctored if "shard" in p]
+    assert "shard" not in out, out
+
+
+def test_shardability_is_skipped_when_it_cannot_be_checked_here(hive, monkeypatch, capsys):
+    """Nothing sharded reads no justfile and starts no process; a sharded entry is skipped,
+    not refused, when the hive's integration branch has no justfile on this host or this
+    host has no ``just``."""
+    import shutil
+    import subprocess as sp
+
+    from beadhive import config_validate
+
+    entry, repo = hive
+    started: list = []
+    real = sp.run
+    monkeypatch.setattr(sp, "run", lambda *a, **k: started.append(a) or real(*a, **k))
+    assert config_validate.validation_routing_shard_problems(_published(entry, None)) == []
+    assert config_validate.validation_routing_shard_problems(_cfg(None)) == []
+    assert started == []
+    assert config_validate.validation_routing_shard_problems(_published(entry)) == []  # no file
+    _commit_justfile(repo, _TWO_LINES)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert config_validate.validation_routing_shard_problems(_published(entry)) == []
 
 
 def test_submit_with_a_shadow_entry_records_shadow_results(hive, fleet, monkeypatch, capsys):

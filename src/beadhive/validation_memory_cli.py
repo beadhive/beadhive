@@ -7,7 +7,7 @@ scope, and a peak report — for ad-hoc test runs::
 
 It takes **no** host validation slot, so never wrap ``bh work check``/``submit`` (which admit
 themselves) with it.  Kept apart from :mod:`beadhive.validation_memory` so the policy module
-never depends on the launcher in :mod:`beadhive.validation_admission`.
+never depends on the launcher in :mod:`beadhive.validation_launcher`.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from . import validation_admission
+from . import validation_launcher
 from .config_consumer_ports import work_settings as config
 from .validation_memory import (
     MemoryAdmissionTimeout,
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         return 75
     with tempfile.TemporaryDirectory(prefix="bh-memory-guard-") as scratch:
         report_path = Path(scratch) / "memory.json"
-        argv_, _priority, record = validation_admission.guarded_command(
+        argv_, _priority, record = validation_launcher.guarded_command(
             cfg, command, report_path=report_path, policy=policy
         )
         try:

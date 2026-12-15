@@ -117,7 +117,7 @@ def test_every_job_runs_the_validator_from_its_own_commit_and_tests_the_candidat
             if step["with"]["path"] == "candidate":
                 assert step["with"]["ref"] == CANDIDATE, name
         candidate = [s for s in checkouts if s["with"]["path"] == "candidate"]
-        assert bool(candidate) == (name in ("shard", "collect")), name
+        assert bool(candidate) == (name in ("shard", "shard-unfenced", "collect")), name
     # The setup action comes from the validator's checkout, never the candidate's.
     setups = [s for _, s in _steps(document) if "validate-setup" in str(s.get("uses", ""))]
     assert setups and all(
@@ -144,7 +144,7 @@ def test_every_script_and_module_runs_from_the_tooling_path():
 @reads_workflow
 def test_the_signing_job_never_checks_out_or_runs_the_candidate_and_signs_only_on_request():
     attest = _workflow()["jobs"]["attest"]
-    assert attest["needs"] == ["plan", "shard", "collect"]
+    assert attest["needs"] == ["plan", "shard", "shard-unfenced", "collect"]
     text = yaml.safe_dump(attest)
     assert "validate-setup" not in text and "validate_runner" not in text
     assert "actions/cache" not in text
@@ -272,6 +272,7 @@ def _run_step(step: dict, env: dict, workspace: Path, job_env: dict | None = Non
     python3.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
     python3.chmod(0o755)
     base = {
+        **{name: str(value) for name, value in _workflow()["env"].items()},  # workflow env:
         "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(workspace.parent),
         "GITHUB_WORKSPACE": str(workspace),
@@ -374,11 +375,106 @@ def test_a_non_default_entry_name_passes_the_identity_check_end_to_end(tmp_path,
 @reads_workflow
 def test_the_shard_and_collect_matrices_are_the_contracts():
     document = _workflow()
-    shard = document["jobs"]["shard"]["strategy"]
-    assert shard["matrix"] == "${{ fromJSON(needs.plan.outputs.shard_matrix) }}"
-    assert shard["max-parallel"] == "${{ fromJSON(needs.plan.outputs.max_parallel) }}"
-    collect = document["jobs"]["collect"]["strategy"]
-    assert collect["matrix"] == "${{ fromJSON(needs.plan.outputs.collect_matrix) }}"
+    for job, kind in (("shard", "fenced"), ("shard-unfenced", "unfenced")):
+        spec = document["jobs"][job]
+        assert (
+            spec["strategy"]["matrix"] == f"${{{{ fromJSON(needs.plan.outputs.{kind}_matrix) }}}}"
+        )
+        assert spec["strategy"]["max-parallel"] == (
+            f"${{{{ fromJSON(needs.plan.outputs.{kind}_max_parallel) }}}}"
+        )
+        assert spec["if"] == f"${{{{ needs.plan.outputs.has_{kind} == 'true' }}}}"
+        assert spec["needs"] == "plan" and spec["name"] == "${{ matrix.label }}"
+    collect = document["jobs"]["collect"]
+    assert collect["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.collect_matrix) }}"
+    assert collect["needs"] == ["plan", "shard", "shard-unfenced"]
+
+
+# ---- each fenced verdict artifact is bound to the job that produced it (bh-m0ze1f) -------------
+
+
+@reads_workflow
+def test_the_plan_splits_the_shards_by_the_validators_own_fence_list():
+    plan = _workflow()["jobs"]["plan"]
+    script = next(s["run"] for s in plan["steps"] if s.get("id") == "plan")
+    assert '--not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"' in script
+    for name in ("fenced", "unfenced"):
+        for output in (f"{name}_matrix", f"has_{name}", f"{name}_max_parallel"):
+            assert plan["outputs"][output] == f"${{{{ steps.plan.outputs.{output} }}}}"
+    assert "shard_matrix" not in plan["outputs"]
+
+
+@reads_workflow
+def test_only_the_fenced_shard_job_declares_outputs_one_binding_slot_each():
+    """Job outputs are per job: an unfenced job cannot write the fenced job's.  GitHub needs
+    every output named, so the fenced job declares exactly the writer's slots."""
+    from beadhive.bootstrap.remote_attestation_writer import BIND_SLOTS, bind_output
+
+    jobs = _workflow()["jobs"]
+    with_outputs = {name for name, job in jobs.items() if "outputs" in job}
+    assert with_outputs == {"plan", "shard"}
+    names = [bind_output(slot) for slot in range(BIND_SLOTS)]
+    assert jobs["shard"]["outputs"] == {
+        name: f"${{{{ steps.bind.outputs.{name} }}}}" for name in names
+    }
+
+
+@reads_workflow
+def test_the_unfenced_shard_job_is_the_fenced_one_without_the_binding():
+    jobs = _workflow()["jobs"]
+    fenced, unfenced = jobs["shard"]["steps"], jobs["shard-unfenced"]["steps"]
+    assert [step for step in fenced if step.get("id") != "bind"] == unfenced
+    assert jobs["shard"]["timeout-minutes"] == jobs["shard-unfenced"]["timeout-minutes"]
+    assert jobs["shard"]["runs-on"] == jobs["shard-unfenced"]["runs-on"]
+
+
+@reads_workflow
+def test_the_fenced_job_binds_the_id_its_own_verdict_upload_reported():
+    steps = _workflow()["jobs"]["shard"]["steps"]
+    ids = [step.get("id") for step in steps]
+    bind = steps[ids.index("bind")]
+    assert ids.index("upload1c") < ids.index("bind") < ids.index("upload2a")
+    assert bind["if"] == "${{ !cancelled() && steps.request.outcome == 'success' }}"
+    assert bind["env"] == {
+        "SLOT": "${{ matrix.slot }}",
+        "NAME": "${{ matrix.verdict_artifact }}",
+        "ARTIFACT_ID": (
+            "${{ steps.upload1a.outputs.artifact-id || steps.upload1b.outputs.artifact-id"
+            " || steps.upload1c.outputs.artifact-id }}"
+        ),
+        "FIRST": "${{ steps.upload1a.outcome }}",
+    }
+    assert "remote_attestation_writer bind" in bind["run"]
+    assert '--github-output "$GITHUB_OUTPUT"' in bind["run"]
+    for upload in ("upload1a", "upload1b", "upload1c"):
+        step = steps[ids.index(upload)]
+        assert step["with"]["name"] == "${{ matrix.verdict_artifact }}"
+
+
+@reads_workflow
+def test_the_attest_job_counts_fenced_verdicts_only_by_the_ids_their_jobs_bound():
+    steps = _workflow()["jobs"]["attest"]["steps"]
+    ids = [step.get("id") for step in steps]
+    bound = steps[ids.index("bound")]
+    assert bound["env"] == {
+        "FENCED_MATRIX": "${{ needs.plan.outputs.fenced_matrix }}",
+        "BOUND": "${{ toJSON(needs.shard.outputs) }}",
+    }
+    assert "remote_attestation_writer bound-ids" in bound["run"]
+    (by_id,) = [step for step in steps if "artifact-ids" in step.get("with", {})]
+    # An empty artifact-ids would make the action download EVERY artifact of the run.
+    assert by_id["if"] == "${{ steps.bound.outputs.ids != '' }}"
+    assert by_id["continue-on-error"] is True
+    assert by_id["with"] == {
+        "artifact-ids": "${{ steps.bound.outputs.ids }}",
+        "path": "${{ runner.temp }}/bh-validate/bound",
+    }
+    assert ids.index("bound") < steps.index(by_id)
+    write = next(s for s in steps if "remote_attestation_writer attestation" in s.get("run", ""))
+    assert steps.index(by_id) < steps.index(write)
+    assert '--bound "$work/bound"' in write["run"]
+    by_name = [s for s in steps if "pattern" in s.get("with", {})]
+    assert all(s["with"]["path"].endswith("/bh-validate/artifacts") for s in by_name)
 
 
 def test_the_workflow_path_is_a_validator_workflow():
@@ -411,3 +507,129 @@ def test_the_setup_action_disables_the_microsoft_apt_source_before_apt_get_updat
     removal = run.index("rm -f /etc/apt/sources.list.d/microsoft-prod.list")
     assert removal < run.index("retry sudo apt-get update")
     assert "retry sudo apt-get update" in run
+
+
+# ---- the validator writes the fence proof (bh-08gx1e) -----------------------------------------
+
+
+def _job_step(document: dict, job: str, predicate) -> dict:
+    return next(step for step in document["jobs"][job]["steps"] if predicate(step))
+
+
+@reads_workflow
+def test_the_validators_fence_writes_the_proof_out_of_the_candidates_reach_for_the_verdict():
+    document = _workflow()
+    run = _job_step(document, "shard", lambda s: s.get("id") == "run")["run"]
+    verdict = _job_step(
+        document, "shard", lambda s: str(s.get("name", "")).startswith("write the verdicts")
+    )["run"]
+    proof = "$RUNNER_TEMP/bh-validate/fence/fence-proof.json"
+    assert "python3 -I " in run  # no PYTHON* variable, user site or cwd runs as the validator
+    assert f'--proof "{proof}"' in run
+    assert '--fence-proof "$work/fence/fence-proof.json"' in verdict
+    # Not in the candidate's checkout, nor in the report drop zone the fence binds writable.
+    assert "candidate" not in proof and "reports" not in proof
+    for text in (run, verdict):
+        assert '--not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"' in text
+    attest = _job_step(
+        document, "attest", lambda s: str(s.get("name", "")).startswith("write the key")
+    )["run"]
+    assert '--not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"' in attest
+
+
+@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+def test_the_candidates_uv_sync_runs_in_the_validators_containment_after_the_fence_is_up():
+    """The sync builds the candidate's packages (their build hooks are candidate code): never on
+    the bare runner, where it could rewrite the validator or the proof (bh-08gx1e)."""
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    names = [str(step.get("name", "")) for step in action["runs"]["steps"]]
+    fence = next(i for i, n in enumerate(names) if n.startswith("enable the fence"))
+    sync = names.index("uv sync (venv, and an offline cache for the --offline package legs)")
+    assert fence < sync
+    run = action["runs"]["steps"][sync]["run"]
+    assert (
+        'contain=(python3 -I "$GITHUB_WORKSPACE/$TOOLING/scripts/validate_runner.py" fence'
+        ' --share-network --checkout "$PWD" --)'
+    ) in " ".join(run.split())
+    commands = [line.strip() for line in run.splitlines() if "uv sync" in line]
+    assert commands and all(
+        line.startswith('"${contain[@]}"') or line.startswith("'UV_PROJECT_ENVIRONMENT")
+        for line in commands
+        if not line.startswith("#")
+    ), commands
+
+
+@reads_workflow
+def test_the_junit_staging_copies_regular_files_only(tmp_path):
+    """The report drop zone is writable inside the fence: a symlink the candidate plants there
+    (to a runner file) is never followed into the uploaded artifact (bh-08gx1e)."""
+    step = _job_step(
+        _workflow(), "shard", lambda s: str(s.get("name", "")).startswith("stage the JUnit")
+    )
+    work = tmp_path / "runner" / "bh-validate"
+    (work / "reports").mkdir(parents=True)
+    (work / "run").mkdir()
+    secret = tmp_path / "runner-file"
+    secret.write_text("planted-dummy-not-a-secret\n", encoding="utf-8")
+    (work / "reports" / "pytest-real.xml").write_text("<testsuites/>\n", encoding="utf-8")
+    (work / "reports" / "pytest-planted.xml").symlink_to(secret)
+    (work / "run" / "key.log").symlink_to(secret)
+    (work / "run" / "junit-keys.txt.gz").write_bytes(b"keys")
+
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "RUNNER_TEMP": str(tmp_path / "runner")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    staged = sorted(path.name for path in (work / "junit").iterdir())
+    assert staged == ["junit-keys.txt.gz", "pytest-real.xml"]
+
+
+RETRY_WORKFLOWS = (WORKFLOW_PATH, ".github/workflows/validate.yml")
+
+
+def _upload_groups(path: str):
+    """Each upload site as its (attempt 1, 2, 3, infra) steps, in job order."""
+    document = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    for job in document["jobs"].values():
+        steps = job["steps"]
+        for pos, step in enumerate(steps):
+            if str(step.get("id", "")).startswith("upload") and step["id"].endswith("a"):
+                yield job, steps[pos : pos + 6]
+
+
+@pytest.mark.reads_repo(paths=list(RETRY_WORKFLOWS))
+@pytest.mark.parametrize("path", RETRY_WORKFLOWS)
+def test_every_artifact_upload_is_retried_boundedly_and_never_reruns_the_tests(path):
+    """bh-rlgnua.4: a transient upload error re-runs the upload step only, at most 3 attempts."""
+    document = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    uploads = [
+        step
+        for job in document["jobs"].values()
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    groups = list(_upload_groups(path))
+    assert uploads and len(uploads) == 3 * len(groups)  # exactly three attempts per site
+    for _job, (first, wait2, second, wait3, third, infra) in groups:
+        sid = first["id"][:-1]
+        assert first["continue-on-error"] and second["continue-on-error"]
+        assert third["continue-on-error"]
+        assert f"steps.{sid}a.outcome == 'failure'" in second["if"]
+        assert f"steps.{sid}b.outcome == 'failure'" in third["if"]
+        assert f"steps.{sid}c.outcome == 'failure'" in infra["if"]
+        assert second["with"]["overwrite"] and third["with"]["overwrite"]
+        for retry in (second, third):  # the same artifact, same files
+            assert {k: v for k, v in retry["with"].items() if k != "overwrite"} == first["with"]
+        assert "sleep" in wait2["run"] and "sleep" in wait3["run"]
+        # Infra is reported, never a red job and never a pass: the step cannot fail the job.
+        assert "::warning" in infra["run"] and "unknown" in infra["run"]
+        assert "exit 1" not in infra["run"]
+    # The tests are never re-run by the retry: the key run is a single step of each shard job.
+    for name, job in document["jobs"].items():
+        runs = [step for step in job["steps"] if step.get("id") == "run"]
+        assert len(runs) == (1 if name in ("shard", "shard-unfenced") else 0), name

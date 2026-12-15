@@ -292,7 +292,7 @@ warmed explicitly, because it is outside `uv sync --all-packages`.
 *Root cause:* the cache choice is by device (`cache_locality.py:383`), not by warmth, so an
 empty managed cache beats a warm one on a single-disk host.
 
-**E5c.** **`architecture-contracts` reads live host config.** **Open.**
+**E5c.** **`architecture-contracts` reads live host config.** **Fixed** (bh-dyl0ba, after this record).
 `scripts/check_native_impact_map.py:135-140` calls `config.load()` and
 `registry.current_hive()`. On a runner the first raises
 `FileNotFoundError: bh config not found at /home/runner/.beadhive/config.yaml`. A scratch
@@ -304,6 +304,13 @@ config, not only on the tree. The other 19 leaves pass on the runner
 (`architecture-contracts-residual`).
 *Root cause:* `check_native_impact_map.py:136-137` reads the operator's live config and hive
 registry instead of an input that is part of the tree.
+*Fixed after this record* (bh-dyl0ba, `26a49ca94`; bh-phbv8n, `41a7c4ff7`, `fada74567`; verified in
+bh-whwszb): the check reads the committed snapshot `docs/design/attest-catalog-snapshot-v1.json`
+and compares it with the tracked catalog only. `scripts/generate_attest_catalog_snapshot.py`
+(`--write`, `--compare-live`) is the one live-config reader, and no attest key runs it.
+`just attest-architecture-contracts` gives the same result with an empty `BH_HOME` and no
+registered hive as with the factory's config, and the GitHub lane's `architecture-contracts`
+job is green (run 49403431752, 2026-12-14).
 
 **E5d.** **The oracle corpus pins the host's git version.** With the image's git 2.56.1,
 `test_every_case_records_the_tool_versions_it_was_recorded_with` (stateful) and
@@ -381,6 +388,14 @@ shape). Every one of the 8 is attributed below, from its JUnit message in run 7 
   failed in runs 3 and 6 and passed in runs 4, 7 and 8. Not attributed: no run captured a
   cause.
 
+*Fixed after this record (note, 2026-12-15).* Tests 1-8 were already fixed in the tree when
+bh-x37bgk and bh-5claop checked them on 2026-12-14: tests 1-2 and 4-5 by `ddd1c7801`
+(bh-zrvral), test 3 by `7a98360c2` (bh-sesnwe; signer policy unchanged), and tests 6-8 by
+`bd4f69e74` (bh-rbvkgv). bh-x37bgk ran the files for rows 8-11 (568 tests) with no jq in
+`/usr/bin`, no `git-workspace` and no `herdr` on `PATH`, and none of those tests failed.
+bh-5claop ran the `HqDeadline` test with a frozen monotonic clock of 1000.0, 0.5 and 1000000.0,
+and it passed each time. All four `stateful` shards were green on GHA run 49425373032.
+
 **E5g.** **Two root-composition tests assume a big host.** **Open.**
 `test_validation_broker_engine.py::test_an_uncapped_host_lets_the_hive_pick_its_budget`
 (`:407-413`) and `::test_hive_engine_and_budget_apply_only_to_that_hive` (`:330-345`) expect a
@@ -391,6 +406,13 @@ that port. Both fail on any host with fewer than 12 or 16 CPUs.
 `os.cpu_count` (`src/beadhive/validation_broker_engine.py:108`, `:146-150`). The first test
 calls it without a `cpu_count`, and `local_engine` calls it without passing its probe's
 (`:341`).
+
+*Fixed after this record (note, 2026-12-15).* From `ddd1c7801` (bh-zrvral, 2026-12-12) on, the tests
+patched the default to 16 CPUs. That hid the row in the tests but did not fix the engine. bh-8sohkz
+(`4305a611a`, landed `890cb48d7`, 2026-12-14) passes `cpu_count` through `select_engine`,
+`local_engine` and `describe_broker` to `resolve_broker`. The tests now simulate a 4-CPU host
+and inject the count explicitly, and a guard test pins the injection. `root-composition` was
+green on GHA run 49425373032 (job 152136336842).
 
 ### E6. Vacuity
 
@@ -547,14 +569,26 @@ workaround unnecessary.
 | 3 | `TMPDIR` outside `$HOME` | `test_internal_default_derives_from_bh_home_not_tilde` fails (E5e) | the test asserts `tmp_path` is not under `Path.home()` (`tests/test_workspace_root.py:97`) | worked around (`TMPDIR=/tmp/...`) |
 | 4 | a short `TMPDIR` (unix socket path ≤ 108 bytes) | 93 integration errors, `Git broker failed to start`, socket path 123 bytes (E5e) | the broker socket sits under the pytest tmp tree (`scripts/hermetic.sh:70`; `tests/test_hq_authority_backend.py:137`, `:177-180`) with no length check | worked around (short `TMPDIR`) |
 | 5 | the recording host's git version | 2 oracle-corpus tests refuse on git 2.56.1 (E5d) | each case records `git --version` and refuses a difference (`tests/harness/oracle_corpus.py:103`, `:450-456`) | worked around (git 2.55.0 source build) |
-| 6 | live operator config and a registered hive | `architecture-contracts` rc 1 (E5c) | `scripts/check_native_impact_map.py:136-137` reads `config.load()` and the hive registry; `scripts/check_attest_catalog.py:102-111` fails closed on an empty live catalog | **open** |
-| 7 | ≥ 12-16 CPUs | 2 root-composition tests get budget 4.0 (E5g) | `resolve_broker` caps at `os.cpu_count` (`src/beadhive/validation_broker_engine.py:108`, `:146-150`); the tests' injected `cpu_count` does not reach it (`:341`) | **open** |
-| 8 | jq not in `/usr/bin` | stateful 1-2 (E5f) | the test hides jq with `PATH=<stub>:/usr/bin:/bin` (`tests/test_osv_license_gate.py:214-226`); the image's jq is `/usr/bin/jq` | **open** |
-| 9 | an OpenSSH without DSA | stateful 3 (E5f) | the test requires `ssh -Q key` ⊆ `_KEY_TYPES` (`tests/unit/modules/config/test_document_validation.py:408-414`); `src/beadhive/signer_policy.py:32-43` has no DSA | **open** |
-| 10 | every always-required dep installed (doctor) | stateful 4-5 (E5f) | the tests hide only `bd` (`tests/test_doctor.py:2762`, `:2783`); doctor checks every always-required dep (`src/beadhive/doctor.py:3428`), including `git-workspace` (`src/beadhive/deps.py:303-308`) | **open** |
-| 11 | a `herdr` binary on `PATH` | stateful 6-7 (E5f) | `spawn` / `ps` / `watch` gate on `shutil.which("herdr")` (`src/beadhive/integrations/herdr/application_services.py:918-923`, `:2955`, `:3821`, `:4535`); the two tests do not stub it. Read from the code, not reproduced | **open** |
-| 12 | host uptime over ~985 s | stateful 8, `HqDeadline` (E5f) | the test freezes the adapter's clock at 1000.0 but not `hq_control_plane`'s, whose deadline is real `time.monotonic()` + 15 s (`src/beadhive/hq_control_plane.py:3862`, `:3563`; `tests/test_hq_api_e2e.py:68`, `:210-211`). Read from the code, not reproduced; no-timing-dependent-tests rule (bh-91j1j) | **open** |
+| 6 | live operator config and a registered hive | `architecture-contracts` rc 1 (E5c) | `scripts/check_native_impact_map.py:136-137` reads `config.load()` and the hive registry; `scripts/check_attest_catalog.py:102-111` fails closed on an empty live catalog | **open** at this record. *2026-12-14:* **already fixed** by bh-dyl0ba (committed snapshot: `26a49ca94`) and bh-phbv8n (`41a7c4ff7`, `fada74567`); evidence in bh-whwszb (E5c) |
+| 7 | ≥ 12-16 CPUs | 2 root-composition tests get budget 4.0 (E5g) | `resolve_broker` caps at `os.cpu_count` (`src/beadhive/validation_broker_engine.py:108`, `:146-150`); the tests' injected `cpu_count` does not reach it (`:341`) | **open** at this record. *2026-12-15:* **fixed** by bh-8sohkz (`4305a611a`, landed `890cb48d7`); masked in the tests since `ddd1c7801` (bh-zrvral) |
+| 8 | jq not in `/usr/bin` | stateful 1-2 (E5f) | the test hides jq with `PATH=<stub>:/usr/bin:/bin` (`tests/test_osv_license_gate.py:214-226`); the image's jq is `/usr/bin/jq` | **open** at this record. *2026-12-15:* **already fixed** by `ddd1c7801` (bh-zrvral); evidence in bh-x37bgk |
+| 9 | an OpenSSH without DSA | stateful 3 (E5f) | the test requires `ssh -Q key` ⊆ `_KEY_TYPES` (`tests/unit/modules/config/test_document_validation.py:408-414`); `src/beadhive/signer_policy.py:32-43` has no DSA | **open** at this record. *2026-12-15:* **already fixed** by `7a98360c2` (bh-sesnwe), signer policy unchanged; evidence in bh-x37bgk |
+| 10 | every always-required dep installed (doctor) | stateful 4-5 (E5f) | the tests hide only `bd` (`tests/test_doctor.py:2762`, `:2783`); doctor checks every always-required dep (`src/beadhive/doctor.py:3428`), including `git-workspace` (`src/beadhive/deps.py:303-308`) | **open** at this record. *2026-12-15:* **already fixed** by `ddd1c7801` (bh-zrvral); evidence in bh-x37bgk |
+| 11 | a `herdr` binary on `PATH` | stateful 6-7 (E5f) | `spawn` / `ps` / `watch` gate on `shutil.which("herdr")` (`src/beadhive/integrations/herdr/application_services.py:918-923`, `:2955`, `:3821`, `:4535`); the two tests do not stub it. Read from the code, not reproduced | **open** at this record. *2026-12-15:* **already fixed** by `bd4f69e74` (bh-rbvkgv); evidence in bh-x37bgk |
+| 12 | host uptime over ~985 s | stateful 8, `HqDeadline` (E5f) | the test freezes the adapter's clock at 1000.0 but not `hq_control_plane`'s, whose deadline is real `time.monotonic()` + 15 s (`src/beadhive/hq_control_plane.py:3862`, `:3563`; `tests/test_hq_api_e2e.py:68`, `:210-211`). Read from the code, not reproduced; no-timing-dependent-tests rule (bh-91j1j) | **open** at this record. *2026-12-15:* **already fixed** by `bd4f69e74` (bh-rbvkgv); evidence in bh-5claop |
 | — | Pants launcher binary present | collection error, `tests/test_beadhive_pants_artifacts.py:16` (E7) | collection-time `launcher()` call | **Pants: being deprecated, out of scope** |
+
+*Note, 2026-12-15 (bh-vkfjje, epic bh-kc14z0).* Rows 6-12 are closed in the tree; the cells
+above keep the status at this record and add the fix. Every fixing commit landed after this
+record (2026-12-12 21:16Z). Run
+[49425373032](https://github.com/beadhive/beadhive/actions/runs/49425373032) (2026-12-15) tested
+`9c284db2b`, the merge of container tip `4a2c6d978` with `main` at `1d0fda527`, and every job
+was green: `architecture-contracts-1-of-1` (job 152136336796; row 6), `root-composition-1-of-1`
+(job 152136336842; row 7) and `stateful-1-of-4` to `-4-of-4` (jobs 152136336805, 152136336937,
+152136336855, 152136336875; collect 152140914583; rows 8-12). The trust ADR's Amendment C12
+(`docs/design/remote-verdict-trust-adr.md`, proposed 2026-12-15) cites this. It also records a
+caveat on `root-composition` that is not one of these rows: the validator fence's closed network
+(bh-rlgnua) stops its release-smoke step from reaching PyPI, which bh-l3b2y8 addresses.
 
 Two more observations do not need a bead from this spike: `/var/tmp` is read-only inside the
 fence (E5e, a probe choice), and

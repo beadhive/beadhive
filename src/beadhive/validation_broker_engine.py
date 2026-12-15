@@ -186,10 +186,16 @@ def broker_settings(cfg: dict, entry=None) -> ValidationBrokerConfig:
     return resolve_broker(cfg, entry).settings
 
 
-def describe_broker(cfg: dict, entry=None, environ: Mapping[str, str] | None = None) -> dict:
+def describe_broker(
+    cfg: dict,
+    entry=None,
+    environ: Mapping[str, str] | None = None,
+    *,
+    cpu_count: Callable[[], int | None] = os.cpu_count,
+) -> dict:
     """Effective broker settings plus a ``sources`` map (``python -m
     beadhive.validation_broker_engine`` prints it)."""
-    resolution = resolve_broker(cfg, entry)
+    resolution = resolve_broker(cfg, entry, cpu_count=cpu_count)
     env = os.environ if environ is None else environ
     sources = dict(resolution.sources)
     if (env.get(ENGINE_ENV) or "").strip():
@@ -291,6 +297,7 @@ def select_engine(
     warn: Callable[[str], None] = _warn,
     disk_space: DiskSpace = statvfs_free,
     memory_backed: Callable[[Path], bool] = _memory_backed,
+    cpu_count: Callable[[], int | None] = os.cpu_count,
 ) -> BrokerPort:
     """The configured validation broker engine, falling back to slots loudly."""
 
@@ -307,6 +314,7 @@ def select_engine(
         warn=warn,
         disk_space=disk_space,
         memory_backed=memory_backed,
+        cpu_count=cpu_count,
     )
     if local is None:
         return slots()
@@ -324,6 +332,7 @@ def local_engine(
     warn: Callable[[str], None] = _warn,
     disk_space: DiskSpace = statvfs_free,
     memory_backed: Callable[[Path], bool] = _memory_backed,
+    cpu_count: Callable[[], int | None] = os.cpu_count,
 ) -> LocalEngine | None:
     """The probed local engine when it is the configured engine, else ``None``.
 
@@ -338,7 +347,7 @@ def local_engine(
     if name == "slots":
         return None
     try:
-        resolution = resolve_broker(cfg, entry)
+        resolution = resolve_broker(cfg, entry, cpu_count=cpu_count)
         local = build_local_engine(
             resolution.settings,
             memory_ceiling=resolution.memory_ceiling,

@@ -13,6 +13,71 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.3 (2026-12-15)
+
+### Feat
+
+- **validation**: a remote gate placement takes the identity lock but no host slot
+
+### Fix
+
+- **validation**: report an unshardable routing entry in config validate and doctor
+- **validation**: routing shardability from the candidate's expanded recipe chain
+- **validation**: take identity before host slot on every gate path
+- **validation**: keep a failing shard's exit status when its JUnit upload is lost
+- **isolation**: hide /run, container sockets and the terminal from local fences
+- **ci**: bind each fenced verdict artifact to the job that produced it
+- **release-smoke**: honour UV_PYTHON when picking the interpreter
+- **tests**: quiet git settings in the test_work and test_host_lease_cli template fixtures
+- **tests**: thread the injected cpu_count through the broker engine end to end
+- **validation**: run the release smoke from the lock so a cold fenced runner passes
+- **validation**: run release-smoke offline so root-composition passes inside the fence
+
+### Refactor
+
+- **validation**: extract a typed validation-admission port over the flock host slots
+
+## v0.49.2 (2026-12-15)
+
+### Fix
+
+- **validation**: keep the legacy sweep exact so shadow refs are never swept
+- **ci**: retry a failed validate artifact upload up to 3 times and report a persistent failure as infra
+- **tests**: wait on a readiness line from the g21 host sentinel before scanning /proc
+- **validation**: the validator, not the candidate tree, writes the fence proof
+- **tests**: quiet git in the release-flow fixture and ignore stale maintenance locks at capture
+- **validation**: prune shadow validate refs by parsing the shadow/ tail
+- **tests**: disable git auto-gc and auto-maintenance in every test fixture repo
+- **tests**: bound frame-bridge live setup steps by the shared test budget
+- **beads-client**: harden the RemoteEndpoint session to match the Rust client
+
+## v0.49.1 (2026-12-14)
+
+### Feat
+
+- **beads**: report a wedged push lock in doctor and hive ready
+- **validation**: add work.validation_remote.ref_base (default refs/heads/bh/validate/) and root every validate ref, trigger and prune at it
+- **native**: route bh --hive/-a bd reads to the named or every hive
+- **validation**: carry the fence proof into v2 shard verdicts and the aggregate
+- **validation**: point the key run's fenced legs at DIR/fence-proof.json
+- **isolation**: run the four fence checks inside each key run and write fence-proof.json
+- **validation**: carry the advisory lane's prune and timeout settings into routed entries
+
+### Fix
+
+- **state_push**: name watched push processes so the bd boundary scan ignores them
+- **beads**: key push-lock re-entry by file identity in the canonical module
+- **native**: allow BH_DEV, BH_BD_PASS_ENABLED and BH_DEBUG through the native allow-list (bh-8snmro)
+- **test**: declare the justfile read and run just in a scratch copy for the unfenced-set test
+- **ci**: pass --backend in validate-dispatch verdict steps and keep gate and shadow runs apart
+- **work**: return at once from close --await-sync in a forwarded checkout
+- **guard**: share one store-publish matcher between the guard and the bd passthrough
+- **hub**: force bd auto-push off in the bounded aggregate bd call
+- **tests**: wait for the reaped child via pidfd instead of a sleep poll
+- **tests**: reap the bwrap-wrapped stand-in child by pid in the supervised-child test
+- **ci**: disable the microsoft apt source before apt-get update in validate-setup
+- **beads-client**: refuse userinfo in RemoteEndpoint URLs, closing the loopback-prefix bypass
+
 ## v0.49.0 (2026-12-14)
 
 ### Feat

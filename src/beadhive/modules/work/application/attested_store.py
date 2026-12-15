@@ -3,7 +3,8 @@
 Two sibling trees under the hive's ``<git-private>/validation`` root, neither of which any local
 reader (``runs/``, ``verdicts/``, ``carried/``, ``advisory/``) ever looks in:
 
-* ``attested/<tree>/<cmd_hash>/<backend>-<run_id>.json`` -- one record per ACCEPTED key
+* ``attested/<tree>/<cmd_hash>/<backend>-<run_id>.json`` (``<backend>-<run_id>-finish-exact.json``
+  at ``finish-exact``, ``-release-exact`` at ``release-exact``) -- one record per ACCEPTED key
   attestation (section 6c), written only for an ``Accepted`` report.  Beside it the exact bytes
   the verification read: ``.attestation.json`` (the signed subject), ``.sigstore.jsonl`` (the
   bundle) and, when the run had one, ``.junit.xml`` (the merged report it digests).  The record
@@ -17,6 +18,18 @@ reader (``runs/``, ``verdicts/``, ``carried/``, ``advisory/``) ever looks in:
 :class:`AttestedStore` is the recorder ``attest`` writes through and the reader the boundary
 read filter re-verifies from (:meth:`AttestedStore.find`).  A record is only ever a candidate:
 :meth:`~.trust_policy.ConfiguredTrustPolicy.reverify` decides at every use.
+
+**finish-exact** (trust ADR Amendment S1B, F2).  Every record keeps the column it was accepted
+at.  :meth:`AttestedStore.find` given the reader's column compares it: a reader at
+``finish-exact`` sees only records accepted at ``finish-exact``, and a reader at any other
+column never sees one, even for an equal tree (T_M often equals an already-attested T_C).  A
+``finish-exact`` record also keeps the route ledger facts F1 matched (``ledger``), and a shadow
+evaluation's report its ``shadow`` facts; neither key is written for any other record.
+
+**release-exact** (trust ADR Amendment RX, R2).  The same rule, with the column a reader asks
+for: a reader at ``release-exact`` sees only records accepted at ``release-exact`` (not even a
+``finish-exact`` one), and a reader at any other column, ``finish-exact`` included, never sees a
+``release-exact`` record.
 
 Files are written atomically (temp file + rename); a store that cannot be written raises
 ``OSError`` to the caller, never a silent pass.
@@ -34,9 +47,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..contracts.trust_seam import BackendEntry
+from ..contracts.trust_seam import BackendEntry, LedgerFacts
 from ..domain.remote_validation import is_name, is_object_id
-from .trust_policy import Binding, RetainedMaterial, TrustReport
+from .trust_policy import EXACT_COLUMNS, Binding, RetainedMaterial, TrustReport
 
 __all__ = [
     "ATTESTED_DIR",
@@ -83,7 +96,10 @@ def _json(value: dict) -> bytes:
 
 @dataclass(frozen=True)
 class AttestedRecord:
-    """One stored attested record, as read back: its file, document and retained bytes."""
+    """One stored attested record, as read back: its file, document and retained bytes.
+
+    ``boundary`` is the column it was accepted at (``None`` when the record names none) and
+    ``ledger`` the route ledger facts a ``finish-exact`` record kept (``None`` otherwise)."""
 
     path: Path
     record: dict
@@ -92,6 +108,8 @@ class AttestedRecord:
     binding: Binding
     material: RetainedMaterial
     digests: dict[str, str | None]
+    boundary: str | None = None
+    ledger: LedgerFacts | None = None
 
 
 class AttestedStore:
@@ -110,8 +128,13 @@ class AttestedStore:
 
     @staticmethod
     def _stem(report: TrustReport) -> str:
+        """``<entry>-<run>``; a ``finish-exact`` or ``release-exact`` report adds ``-<column>``
+        (Amendments S1B and RX), so a record or report of that column never shares a file name
+        with another column's.
+        Every other stem is unchanged, and readers glob every name, so old files still read."""
         run = report.binding.run_id if report.binding is not None else None
-        return f"{report.entry.name}-{run if run is not None else 'norun'}"
+        stem = f"{report.entry.name}-{run if run is not None else 'norun'}"
+        return f"{stem}-{report.boundary}" if report.boundary in EXACT_COLUMNS else stem
 
     # ---- the recorder --------------------------------------------------------------------
 
@@ -128,26 +151,26 @@ class AttestedStore:
             self._folder(TRUST_REPORTS_DIR, report.tree, report.cmd_hash)
             / f"{self._stem(report)}.json"
         )
-        _atomic_write(
-            path,
-            _json(
-                {
-                    "kind": TRUST_REPORT_KIND,
-                    "schema": RECORD_SCHEMA,
-                    "entry": _entry_json(report.entry),
-                    "key": report.key,
-                    "boundary": report.boundary,
-                    "tree": report.tree,
-                    "cmd_hash": report.cmd_hash,
-                    "mode": report.mode,
-                    "accepted": report.accepted,
-                    "reason": report.reason,
-                    "checks": [check.to_json() for check in report.checks],
-                    "binding": report.binding.to_json() if report.binding else None,
-                    "recorded_at": self.clock().isoformat(),
-                }
-            ),
-        )
+        body = {
+            "kind": TRUST_REPORT_KIND,
+            "schema": RECORD_SCHEMA,
+            "entry": _entry_json(report.entry),
+            "key": report.key,
+            "boundary": report.boundary,
+            "tree": report.tree,
+            "cmd_hash": report.cmd_hash,
+            "mode": report.mode,
+            "accepted": report.accepted,
+            "reason": report.reason,
+            "checks": [check.to_json() for check in report.checks],
+            "binding": report.binding.to_json() if report.binding else None,
+            "recorded_at": self.clock().isoformat(),
+        }
+        if report.ledger is not None:
+            body["ledger"] = report.ledger.to_json()
+        if report.shadow is not None:
+            body["shadow"] = report.shadow.to_json()
+        _atomic_write(path, _json(body))
         return path
 
     def write_attested(self, report: TrustReport) -> Path:
@@ -201,19 +224,26 @@ class AttestedStore:
             },
             "checks": [check.to_json() for check in report.checks],
         }
+        if report.ledger is not None:
+            record["ledger"] = report.ledger.to_json()
         path = folder / f"{stem}.json"
         _atomic_write(path, _json(record))
         return path
 
     # ---- the reader ----------------------------------------------------------------------
 
-    def find(self, tree: str, cmd_hash: str, key: str) -> Iterator[AttestedRecord]:
+    def find(
+        self, tree: str, cmd_hash: str, key: str, *, boundary: str | None = None
+    ) -> Iterator[AttestedRecord]:
         """Every readable attested record for ``(tree, cmd_hash)`` naming ``key``, newest first.
 
         A record that does not parse, names another tree, command or key, has no
         timezone-aware ``signature.signed_at``, or whose retained files are missing is skipped:
         it can never count, and it never stops another record of the key being read.  Reading
         is all this does; whether a record counts is the policy's ``reverify``.
+
+        ``boundary`` is the reader's column (F2, module docstring): given, a record on the other
+        side of ``finish-exact`` is skipped.  ``None`` reads every record, as before.
         """
         try:
             folder = self._folder(ATTESTED_DIR, tree, cmd_hash)
@@ -226,10 +256,17 @@ class AttestedStore:
             if path.name.endswith(_SUFFIXES["attestation"]):
                 continue
             read = _read_record(path, tree=tree, cmd_hash=cmd_hash, key=key)
-            if read is not None:
+            if read is not None and (boundary is None or _same_side(boundary, read.boundary)):
                 found.append(read)
         found.sort(key=lambda r: (r.signed_at, r.path.name))
         yield from reversed(found)
+
+
+def _same_side(reader: str, recorded: str | None) -> bool:
+    """F2: whether a record accepted at ``recorded`` may be read at ``reader`` at all."""
+    if reader in EXACT_COLUMNS:
+        return recorded == reader  # R2: not even the other exact column's record
+    return recorded not in EXACT_COLUMNS
 
 
 def _entry_json(entry: BackendEntry) -> dict:
@@ -269,6 +306,11 @@ def _read_record(path: Path, *, tree: str, cmd_hash: str, key: str) -> AttestedR
             digests[part] = str(entry["sha256"])
         if data["attestation"] is None or data["bundle"] is None:
             return None
+        boundary = record.get("boundary")
+        if not isinstance(boundary, str | None):
+            return None
+        ledger = record.get("ledger")
+        facts = LedgerFacts.from_json(ledger) if isinstance(ledger, dict) else None
         return AttestedRecord(
             path=path,
             record=record,
@@ -279,6 +321,8 @@ def _read_record(path: Path, *, tree: str, cmd_hash: str, key: str) -> AttestedR
                 attestation=data["attestation"], bundle=data["bundle"], junit=data["junit"]
             ),
             digests=digests,
+            boundary=boundary,
+            ledger=facts,
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
