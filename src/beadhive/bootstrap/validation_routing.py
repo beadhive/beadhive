@@ -371,9 +371,7 @@ def gate_router(
     )
     boundary = landing_boundary(phase, target_ref, hive.integration_branch)
     sharded = sharded_keys(table)
-    shardable = (
-        recipe_shardability(sharded) if sharded and recipe_shardability else frozenset()
-    )
+    shardable = recipe_shardability(sharded) if sharded and recipe_shardability else frozenset()
     router = ValidationRouter(
         table,
         policy,

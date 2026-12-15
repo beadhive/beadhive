@@ -72,6 +72,7 @@ from beadhive.modules.work.domain.remote_validation import (
 TREE = "a" * 40
 COMMIT = "b" * 40
 BEAD = "bh-x"
+MARKER = "scripts/pytest_with_report.py"
 REPOSITORY = "example/example"
 CANDIDATE = Candidate(tree=TREE, commit=COMMIT, bead=BEAD)
 
@@ -1275,6 +1276,86 @@ def test_a_routing_configuration_error_refuses_before_any_key_runs(hive, fleet, 
     assert rc == 2 and ran == []
     err = capsys.readouterr().err
     assert "validation routing refused before any key ran" in err and "column finish" in err
+
+
+# ---- shardability from the candidate's recipes (bh-ep351k) ------------------------------------
+
+ROOT = Path(__file__).resolve().parents[1]
+#: The routing entry the operator wants (the shadow config refused by 0.49.2).
+SHARDED = {"stateful": 4, "integration": 8}
+
+
+def test_the_router_judges_shards_by_its_catalog_fact_not_the_gate_keys(tmp_path):
+    """A gate that does not run a sharded key is not refused for it when the catalog fact says
+    the key can be sharded; without the fact the GateKey flag decides, as before."""
+    tbl = table(gh("gh-a", shards={"unit": 4}), local())
+    ledger = RouteLedger(tmp_path / "routes", now=lambda: 1000.0)
+    io = RouterIO(backends={}, clock=lambda: 0.0, sleep=lambda _s: None, echo=print, warn=print)
+    facts = ValidationRouter(tbl, Trust(), ledger, io, boundary="submit", shardable={"unit"})
+    assert facts.static_problems("check", [key("docs")], integration_branch="main") == []
+    assert facts.is_shardable(key("unit")) and not facts.is_shardable(key("docs"))
+    none = ValidationRouter(tbl, Trust(), ledger, io, boundary="submit", shardable=())
+    (problem,) = none.static_problems("check", [key("unit")], integration_branch="main")
+    assert "'unit' has 4 shards but is not shardable" in problem
+    legacy = ValidationRouter(tbl, Trust(), ledger, io, boundary="submit")
+    assert legacy.static_problems("check", [key("unit")], integration_branch="main") == []
+
+
+def _commit_justfile(repo: Path, text: str | None) -> None:
+    if text is None:
+        return
+    (repo / "justfile").write_text(text, encoding="utf-8")
+    _sh(repo, "add", "justfile")
+    _sh(repo, "commit", "-q", "--no-gpg-sign", "-m", "justfile")
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+@pytest.mark.parametrize("keys", [("unit", "docs"), ("unit", "docs", "stateful", "integration")])
+def test_the_real_justfile_admits_stateful_4_and_integration_8(hive, fleet, capsys, keys):
+    """Acceptance row 1, against this repo's own justfile: a gh-actions entry with shards
+    {stateful: 4, integration: 8} passes the static problems and gate admission -- whether the
+    gate runs those keys or not (0.49.2 refused a gate that did not)."""
+    entry, repo = hive
+    _commit_justfile(repo, (ROOT / "justfile").read_text(encoding="utf-8"))
+    backends = [gh("gh-actions", dispatch="main-with-input", shards=SHARDED), local()]
+    cfg = _cfg({"enabled": True, "advisory_shadow": False, "backends": backends}, keys=keys)
+    rc, ran = _gate(entry, cfg)
+    err = capsys.readouterr().err
+    assert "not shardable" not in err and "refused" not in err
+    assert rc == 0 and sorted(ran) == sorted(cmd(name) for name in keys)
+
+
+_TWO_LINES = f"""\
+attest-stateful:
+    just lane-a
+    just lane-b
+
+lane-a:
+    uv run python {MARKER} tests/a
+
+lane-b:
+    uv run python {MARKER} tests/b
+
+attest-integration:
+    uv run ruff check
+"""
+
+
+@pytest.mark.parametrize("justfile", [_TWO_LINES, None], ids=["two-and-zero-lines", "no-justfile"])
+def test_a_truly_unshardable_key_is_still_refused(hive, fleet, capsys, justfile):
+    """Acceptance row 2: stateful expands to two pytest lines and integration to none (no
+    sound split), or the candidate has no justfile at all: the gate is refused before any key
+    runs, naming both keys -- even though the gate runs them (0.49.2 never read a recipe and
+    took any key the gate ran as shardable)."""
+    entry, repo = hive
+    _commit_justfile(repo, justfile)
+    backends = [gh("gh-actions", dispatch="main-with-input", shards=SHARDED), local()]
+    keys = ("unit", "docs", "stateful", "integration")
+    rc, ran = _gate(entry, _cfg({"enabled": True, "backends": backends}, keys=keys))
+    err = capsys.readouterr().err
+    assert rc == 2 and ran == []
+    assert "'integration' has 8 shards but is not shardable" in err
+    assert "'stateful' has 4 shards but is not shardable" in err
 
 
 def test_submit_with_a_shadow_entry_records_shadow_results(hive, fleet, monkeypatch, capsys):
