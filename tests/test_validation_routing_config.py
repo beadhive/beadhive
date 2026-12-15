@@ -167,9 +167,11 @@ def test_a_complete_routing_and_trust_config_validates_with_no_findings():
 @pytest.mark.parametrize("column", ["molecule", "union", "postland", "finish", "deploy"])
 def test_trust_refuses_a_column_outside_the_accept_columns(column):
     message = _refused(ValidationTrustConfig, _trust(accept_at=["submit", column]))
-    assert "accept_at" in message and "['submit', 'merge', 'finish-exact']" in message
+    assert (
+        "accept_at" in message and "['submit', 'merge', 'finish-exact', 'release-exact']" in message
+    )
     assert "refused at index [1]" in message
-    assert "finish-exact" in message  # names the only main-bound column
+    assert "finish-exact" in message  # names a main-bound column
 
 
 # ---- Amendment S1B: finish-exact and shadow_at (outcome table) ---------------------------------

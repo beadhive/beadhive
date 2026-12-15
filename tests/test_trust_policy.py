@@ -393,6 +393,7 @@ def test_accept_at_and_the_seam_table_are_one_definition():
         "submit",
         "merge",
         "finish-exact",
+        "release-exact",
     )
     assert accepting_columns("gh-actions", "main-with-input") == tuple(
         config_contracts.TRUST_ACCEPT_COLUMNS
@@ -416,9 +417,10 @@ def test_opening_a_column_is_one_change_to_trust_accept_columns(world, monkeypat
 
 
 @pytest.mark.parametrize(
-    "column", [c for c in COLUMNS if c not in ("submit", "merge", "finish-exact")]
+    "column",
+    [c for c in COLUMNS if c not in ("submit", "merge", "finish-exact", "release-exact")],
 )
-def test_nothing_outside_submit_merge_and_finish_exact_ever_counts(world, column):
+def test_nothing_outside_the_accept_columns_ever_counts(world, column):
     forced = world.rule().model_copy(update={"accept_at": list(COLUMNS)})
     policy = world.policy(forced)
     assert not policy.counts(ENTRY, KEY, column)

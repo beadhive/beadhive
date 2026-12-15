@@ -162,7 +162,12 @@ def test_columns_config_and_router_order_agree():
 
     assert tuple(contracts.LANDING_COLUMNS) == tuple(COLUMNS)
     assert tuple(COLUMN_ORDER) == tuple(COLUMNS)  # fails when any Column lacks an order slot
-    assert set(contracts.TRUST_ACCEPT_COLUMNS) == {"submit", "merge", "finish-exact"}
+    assert set(contracts.TRUST_ACCEPT_COLUMNS) == {
+        "submit",
+        "merge",
+        "finish-exact",
+        "release-exact",
+    }
 
 
 @pytest.mark.parametrize("integration", ["main", "refs/heads/main"])
@@ -408,7 +413,7 @@ REACHABLE = {
     "union": ("union", "finish"),
     "postland": ("postland", "finish"),
     "push-main": ("finish",),
-    "release": ("finish",),
+    "release": ("finish", "release-exact"),
 }
 
 
