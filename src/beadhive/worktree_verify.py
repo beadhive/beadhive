@@ -42,7 +42,7 @@ from . import (
     worktree_init_adapters,
 )
 from .config_consumer_ports import work_settings as config
-from .validation_admission_port import admission
+from .validation_admission_port import admission, hold_identities
 
 VERIFY_LEAF_PREFIX = "verify-"
 VERIFY_MARKER = ".bh-verify.json"  # legacy in-checkout marker; read-only since bh-odqgy
@@ -1271,8 +1271,10 @@ def _impl_clean_checkout_scoped(
         command_hash = validation_ledger.cmd_hash(cmd)
         # The caller already owns host admission for the enclosing validation lifecycle. Keep
         # exact-key serialization, but do not request a second permit and deadlock parallel
-        # checks whose outer lifecycles consume every available host slot.
-        with admission().identity_lock(main, tree, command_hash):
+        # checks whose outer lifecycles consume every available host slot (bh-cesc7). Nor wait
+        # for the identity under that permit (bh-3rag90.4): the gate normally holds it already;
+        # otherwise it is taken without waiting, or the permit is given back for the wait.
+        with hold_identities(main, tree, [command_hash], permit=permit):
             return _impl_clean_checkout_unadmitted(
                 entry,
                 branch,
