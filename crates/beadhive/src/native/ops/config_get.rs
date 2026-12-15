@@ -33,7 +33,7 @@ const SCOPE_HOST: &str = "host";
 
 /// Answers `bh config get`, or delegates.
 pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
-    let host = match config::load(&ctx.env) {
+    let host = match config::load_read(invocation, ctx) {
         Ok(host) => host,
         Err(reason) => return Handled::Delegate(reason),
     };
@@ -75,6 +75,9 @@ fn refusal(message: &str) -> Finished {
 fn get(host: &HostConfig, key: &str, scope: &str) -> Result<Finished, &'static str> {
     let host_only = match scope {
         "" => false,
+        // Python reads the host layer alone (`load_host`); a verified entry holds the
+        // merged effective config, not that layer.
+        SCOPE_HOST if host.from_entry => return Err("--scope host reads the host layer alone"),
         SCOPE_HOST => true,
         SCOPE_FLEET => return Err("--scope fleet reads the fleet layer"),
         other => {
@@ -175,6 +178,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&crate::native::Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 

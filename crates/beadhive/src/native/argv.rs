@@ -74,7 +74,6 @@ pub(crate) fn routing(args: &[String]) -> Result<(Routing, &[String]), NotRecogn
 #[derive(Debug)]
 pub(crate) struct Invocation {
     /// The command path it named (`config get`, or an alias such as `wt path`).
-    #[allow(dead_code)] // read by the tests; the first port reader is a sibling's
     pub(crate) path: &'static str,
     /// The operation the path runs.
     pub(crate) operation: &'static Operation,
@@ -85,9 +84,18 @@ pub(crate) struct Invocation {
     pub(crate) extras: Vec<String>,
     /// The hive routing in front of the command ([`Routing::Cwd`] without one).
     pub(crate) routing: Routing,
+    /// The whole argv after the program name, as given: what Python's startup scans for
+    /// `--json`, `--dry-run` and the like (`sys.argv[1:]`).
+    pub(crate) argv: Vec<String>,
 }
 
 impl Invocation {
+    /// The top-level command word Python's root callback sees (`ctx.invoked_subcommand`):
+    /// `config` for `config get`, `wt` for `wt path`.
+    pub(crate) fn verb(&self) -> &'static str {
+        self.path.split(' ').next().unwrap_or_default()
+    }
+
     /// The text value of `name`, when given.
     pub(crate) fn text(&self, name: &str) -> Option<&str> {
         match self.values.get(name) {
@@ -117,6 +125,7 @@ pub(crate) fn recognise_with(
     args: &[String],
     owned: impl Fn(&str) -> bool,
 ) -> Result<Invocation, NotRecognised> {
+    let all = args;
     if args.iter().any(|a| HELP.contains(&a.as_str())) {
         return Err("a help token");
     }
@@ -149,6 +158,7 @@ pub(crate) fn recognise_with(
         values,
         extras,
         routing,
+        argv: all.to_vec(),
     })
 }
 

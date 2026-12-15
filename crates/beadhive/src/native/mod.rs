@@ -24,9 +24,10 @@
 //! never looked (ADR Decision 4, "the worst a missing port can cost is the Python latency
 //! of today").
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 pub(crate) mod argv;
@@ -64,11 +65,31 @@ pub(crate) struct Finished {
 }
 
 /// What a handler may look at: the environment and the working directory of this
-/// invocation.
+/// invocation, and what the schema-2 effective-config entry reader takes from outside
+/// them.
 #[derive(Debug)]
 pub(crate) struct Context {
     pub(crate) env: Env,
     pub(crate) cwd: PathBuf,
+    /// The wall clock and the payload the entry reader checks an entry against
+    /// ([`config::entry::Inputs`]): the real ones, unless a test fixed them.
+    pub(crate) entry: config::entry::Inputs,
+    /// The startup lines Python would print on stderr before the command's own output
+    /// (the authority banner of a verified entry hit, [`config::load_read`]).
+    /// [`decide`] writes them ahead of a native answer's stderr.
+    pub(crate) startup: OnceCell<Vec<u8>>,
+}
+
+impl Context {
+    /// The context of an invocation in `env` and `cwd`, with the real clock and payload.
+    pub(crate) fn new(env: Env, cwd: PathBuf) -> Self {
+        Self {
+            env,
+            cwd,
+            entry: config::entry::Inputs::default(),
+            startup: OnceCell::new(),
+        }
+    }
 }
 
 /// Whether `BH_NATIVE` lets native ports run.
@@ -110,9 +131,43 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
         Ok(invocation) => invocation,
         Err(reason) => return Handled::Delegate(reason),
     };
-    match ops::handler(invocation.operation.name) {
+    let decided = match ops::handler(invocation.operation.name) {
         Some(handle) => handle(&invocation, ctx),
         None => Handled::Delegate("no native handler"),
+    };
+    match (decided, ctx.startup.get()) {
+        (Handled::Done(mut done), Some(startup)) => {
+            // Python's root callback prints these before the verb runs.
+            done.stderr.splice(0..0, startup.iter().copied());
+            Handled::Done(done)
+        }
+        (decided, _) => decided,
+    }
+}
+
+/// The conformance seam (tests only; not part of any interface): the native decision for
+/// `args` under exactly `vars` in `cwd`, with the schema-2 entry reader's wall clock
+/// fixed at `now` and the payload it checks an entry's `code` against fixed at `package`
+/// (the resolved package directory) and `purelib`. `Ok((stdout, stderr, exit code))` for
+/// a native answer, `Err(reason)` for a delegation.
+///
+/// # Errors
+///
+/// The delegation reason when the shim would hand the invocation to the payload.
+#[doc(hidden)]
+pub fn decide_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
+    let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
+    ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
+    match decide(args, &ctx) {
+        Handled::Done(done) => Ok((done.stdout, done.stderr, done.code)),
+        Handled::Delegate(reason) => Err(reason),
     }
 }
 
@@ -129,7 +184,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
         );
         return None;
     };
-    let ctx = Context { env, cwd };
+    let ctx = Context::new(env, cwd);
     let decided = decide(args, &ctx);
     // The fallback counter (opt-in; a lookup in `ctx.env` while off). It records before
     // anything is printed and can never change what is.
@@ -157,10 +212,7 @@ mod tests {
     use super::*;
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: PathBuf::from("/"),
-        }
+        Context::new(Env::of(pairs), PathBuf::from("/"))
     }
 
     fn args(words: &[&str]) -> Vec<OsString> {

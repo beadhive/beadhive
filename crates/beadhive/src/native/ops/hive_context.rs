@@ -83,7 +83,7 @@ fn handle_with(
     ctx: &Context,
     toplevel: impl Fn(&Path) -> Result<Toplevel, &'static str>,
 ) -> Handled {
-    let host = match work_read::prelude(ctx) {
+    let host = match work_read::prelude(invocation, ctx) {
         Ok(host) => host,
         Err(reason) => return Handled::Delegate(reason),
     };
@@ -368,10 +368,7 @@ mod tests {
                 vec!["hive".into(), "context".into()]
             };
             let invocation = recognise_with(&words, |_| true).unwrap();
-            let ctx = Context {
-                env,
-                cwd: self.root.join(cwd),
-            };
+            let ctx = Context::new(env, self.root.join(cwd));
             // No process is spawned: `ws/github/o/<repo>` stand for repository roots, any
             // other directory for "not a repository".
             let top = |dir: &Path| -> Result<Toplevel, &'static str> {
@@ -530,10 +527,7 @@ mod tests {
         assert_eq!(invocation.operation.name, "hive.context");
         // `decide` is the layer that honours BH_NATIVE and answers before any handler
         // runs, so the check is on the switch itself.
-        let ctx = Context {
-            env: w.env(&[("BH_NATIVE", "0")]),
-            cwd: w.root.join("ws/github/o/r"),
-        };
+        let ctx = Context::new(w.env(&[("BH_NATIVE", "0")]), w.root.join("ws/github/o/r"));
         let decided =
             crate::native::decide(&["hive", "context"].map(std::ffi::OsString::from), &ctx);
         assert_eq!(

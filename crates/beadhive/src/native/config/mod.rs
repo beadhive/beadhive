@@ -26,15 +26,23 @@
 //!   lead there: a `~/.ws` with no `BH_HOME`, a learned fleet authority mode
 //!   (`<home>/state/hq-fleet-authority-mode.json`), and any host document outside the
 //!   strict [`subset`].
+//! - **A verified entry instead** ([`load_read`], read-only ports only). On a trusted
+//!   `hq.route: api` host Python caches the effective config it derived from a live,
+//!   verified read in a schema-2 entry stamped with every digest a native reader needs
+//!   ([`entry`], M4 tier 1 option (b)). When the host layer is refused, a read-only port
+//!   answers from that entry if and only if it verifies: the HQ checkout (R4), the
+//!   learned authority mode (R5) and the strict subset (R6) are waived for that hit
+//!   alone, and the entry's startup lines (the authority banner) print first. With no
+//!   entry directory the refusal above stands.
 //!
 //! - **Probes fail closed.** Each of those existence checks reads a path as absent only
 //!   when the probe says it is (`NotFound`, or `NotADirectory` for a file in the way);
 //!   any other error, such as a directory it may not search, delegates ([`absent`]):
 //!   Python's `Path.is_file` / `is_dir` raise on those, so only the payload may answer.
 //!
-//! What it does not do: write anything. Python remembers a validated host document's
-//! digest under `<home>/state/hq-effective-config/`, a cache whose absence only costs it
-//! a re-validation; the native read leaves it alone.
+//! What it does not do: write anything. Python keeps its effective-config entries and its
+//! validated host-document verdicts under `<home>/state/hq-effective-config/`; the native
+//! read only reads them.
 
 use std::fs::Metadata;
 use std::io;
@@ -42,11 +50,54 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::Env;
+use super::argv::Invocation;
+use super::{Context, Env};
 
 pub mod edit;
+#[cfg(unix)]
+pub mod entry;
 pub mod subset;
 mod yaml;
+
+/// Off Unix there is no entry reader (it needs `O_NOFOLLOW` and the owning uid): every
+/// command the host layer cannot answer delegates, as before.
+#[cfg(not(unix))]
+pub mod entry {
+    use std::path::Path;
+
+    use super::{Paths, Refusal};
+    use crate::native::Env;
+
+    pub(crate) const NO_ENTRY: Refusal = "no effective-config entry reader off Unix";
+
+    /// Nothing to fix off Unix.
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct Inputs;
+
+    impl Inputs {
+        pub(crate) fn fixed(_now: f64, _package: &Path, _purelib: &Path) -> Self {
+            Self
+        }
+    }
+
+    /// Never a hit.
+    #[derive(Debug)]
+    pub(crate) struct Hit {
+        pub(crate) paths: Paths,
+        pub(crate) doc: serde_json::Value,
+        pub(crate) stderr: Vec<u8>,
+    }
+
+    pub(crate) fn read(
+        _env: &Env,
+        _cwd: &Path,
+        _verb: &str,
+        _argv: &[String],
+        _inputs: &Inputs,
+    ) -> Result<Hit, Refusal> {
+        Err(NO_ENTRY)
+    }
+}
 
 pub use subset::sample_documents;
 
@@ -139,15 +190,19 @@ fn present(probe: io::Result<Metadata>) -> Result<Option<Metadata>, Refusal> {
     }
 }
 
-/// A host document a native port may read.
+/// A host document a native port may read, or the effective config of a verified schema-2
+/// entry.
 #[derive(Debug)]
 pub(crate) struct HostConfig {
     /// The paths it was read through.
-    #[allow(dead_code)] // the first readers are sibling ports (hive.context, worktree.path)
     pub(crate) paths: Paths,
-    /// The document, keys in file order. It is also the effective config: the fleet layer
-    /// does not take part (or the load would have been refused).
+    /// The document, keys in file order. It is also the effective config: either the
+    /// fleet layer does not take part (or the load would have been refused), or it is
+    /// the merged payload Python cached ([`HostConfig::from_entry`]).
     pub(crate) doc: Value,
+    /// Whether `doc` is a verified entry's effective config rather than the host layer
+    /// itself: a read of the host layer alone (`config get --scope host`) delegates then.
+    pub(crate) from_entry: bool,
 }
 
 impl HostConfig {
@@ -185,7 +240,46 @@ pub(crate) fn load(env: &Env) -> Result<HostConfig, Refusal> {
     if let Some(refusal) = subset::refusal(&doc) {
         return Err(refusal);
     }
-    Ok(HostConfig { paths, doc })
+    Ok(HostConfig {
+        paths,
+        doc,
+        from_entry: false,
+    })
+}
+
+/// The config a read-only command answers from: the host layer when [`load`] accepts it,
+/// else the effective config of a verified schema-2 entry ([`entry::read`]), which waives
+/// the HQ checkout (R4), the learned authority mode (R5) and the strict host subset (R6)
+/// for that hit only. On a hit the entry's startup lines (the authority banner) are noted
+/// on `ctx` for [`super::decide`] to print ahead of the answer. A host with no entry
+/// directory keeps [`load`]'s refusal, so it delegates exactly as before.
+///
+/// Write ports never come here: native never writes on a host Python reads through an
+/// entry ([`load`] refuses an `hq` section).
+pub(crate) fn load_read(invocation: &Invocation, ctx: &Context) -> Result<HostConfig, Refusal> {
+    let strict = match load(&ctx.env) {
+        Ok(host) => return Ok(host),
+        Err(refusal) => refusal,
+    };
+    match entry::read(
+        &ctx.env,
+        &ctx.cwd,
+        invocation.verb(),
+        &invocation.argv,
+        &ctx.entry,
+    ) {
+        Ok(hit) => {
+            // Set once per invocation; a second read of the same entry notes the same lines.
+            let _ = ctx.startup.set(hit.stderr);
+            Ok(HostConfig {
+                paths: hit.paths,
+                doc: hit.doc,
+                from_entry: true,
+            })
+        }
+        Err(entry::NO_ENTRY) => Err(strict),
+        Err(miss) => Err(miss),
+    }
 }
 
 /// The host document at `path`, parsed, or a refusal.

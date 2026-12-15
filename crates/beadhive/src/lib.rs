@@ -321,6 +321,45 @@ fn payload_python(
     payload_env(entry).map(|env| (home::python(&env), none))
 }
 
+/// The `site-packages` directory of the payload this run would hand over to, found the
+/// way [`payload_python`] finds it but read-only: no install, no lock, no stamp written
+/// and no Python started. `None` whenever the hand-over would not run an installed
+/// payload as it is: a debug build's editable checkout, a wheel channel that refuses, or
+/// a standalone environment that is not warm (no stamp, an install marker, another
+/// version or wire release, or a `RECORD` whose `stat` moved), which the shim would
+/// install or refuse first. The native reader of the schema-2 effective-config entry
+/// recomputes the payload's code identity from it (`native::config::entry`).
+#[cfg(unix)]
+pub(crate) fn payload_site_packages() -> Option<PathBuf> {
+    if dev_checkout().is_some() {
+        return None;
+    }
+    if let Some(own) = env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+    {
+        match wheel::detect(&own, PACKAGE_VERSION) {
+            Ok(wheel::Channel::Wheel { .. }) => return wheel::payload_site(&own, PACKAGE_VERSION),
+            Ok(wheel::Channel::Standalone) => {}
+            Err(_) => return None,
+        }
+    }
+    let root = home::payload_root(&home::bh_home(&|name| env::var_os(name))?);
+    let env_dir = root.join(PACKAGE_VERSION);
+    let stamp = stamp::Stamp::read(&env_dir)?;
+    let warm = !root.join(format!("{PACKAGE_VERSION}.installing")).exists()
+        && stamp.package == PACKAGE_VERSION
+        && stamp.wire == WIRE_RELEASE
+        && !DEPRECATED_WIRE_RELEASES.contains(&stamp.wire.as_str())
+        && stamp::RecordState::of(&stamp.record_path(&env_dir)) == Some(stamp.state);
+    warm.then(|| {
+        env_dir
+            .join("lib")
+            .join(format!("python{}", stamp.python))
+            .join("site-packages")
+    })
+}
+
 /// Holds `.inuse` when `own` (links resolved) is `$BH_HOME/releases/<v>/bin/bh`.
 #[cfg(unix)]
 fn release_inuse(own: &Path) -> Result<InUse, PayloadError> {

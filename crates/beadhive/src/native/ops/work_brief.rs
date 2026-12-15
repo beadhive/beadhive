@@ -44,7 +44,7 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 }
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(ctx)?;
+    let host = work_read::prelude(invocation, ctx)?;
     let bead = invocation.text("bead").ok_or("no bead")?;
     if !plain_id(bead) {
         return Err("a bead id outside the plain characters");
@@ -250,6 +250,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 

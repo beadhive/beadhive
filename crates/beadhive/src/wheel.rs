@@ -232,6 +232,22 @@ pub(crate) fn detect(own_exe: &Path, package: &str) -> Result<Channel, PayloadEr
     )
 }
 
+/// The `site-packages` directory holding the payload the wheel channel runs, when
+/// [`detect`] picks the wheel channel for `own_exe` (resolved) with nothing to refuse;
+/// `None` otherwise. Reads the file system only, like [`detect`].
+pub(crate) fn payload_site(own_exe: &Path, package: &str) -> Option<PathBuf> {
+    let bin = own_exe.parent()?;
+    if bin.file_name() != Some(OsStr::new(scripts_dir_name())) {
+        return None;
+    }
+    let (version, site) = owner(bin.parent()?, own_exe)?;
+    if !same_version(&version, package) {
+        return None;
+    }
+    interpreter(bin, site.minor.as_deref())?;
+    Some(site.dir)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

@@ -324,6 +324,9 @@ fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
         return Err("the inherited descriptors can only be listed on Linux");
     }
     read_verb(args)?;
+    // The host layer only, never a verified effective-config entry (`config::load_read`):
+    // bd writes to the inherited stdout and stderr as it runs, so the banner such a hit
+    // must print first could not precede bd's own output here. On an HQ host this delegates.
     let host = config::load(&ctx.env)?;
     setup_gate_passes(&ctx.env, &host)?;
     if !passthrough_enabled(&ctx.env, &host)? {
@@ -1137,6 +1140,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&env(&[("BH_HOME", home)])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 
@@ -1413,10 +1417,7 @@ mod tests {
     }
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: PathBuf::from("/"),
-        }
+        Context::new(Env::of(pairs), PathBuf::from("/"))
     }
 
     fn invocation(list: &[&str]) -> Invocation {

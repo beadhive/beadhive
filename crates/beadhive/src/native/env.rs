@@ -72,6 +72,12 @@ impl Env {
         }
     }
 
+    /// An environment of exactly `vars`, in this order (the conformance seam,
+    /// [`crate::native::decide_for_conformance`]).
+    pub(crate) fn from_vars(vars: Vec<(OsString, OsString)>) -> Self {
+        Self { vars }
+    }
+
     /// An environment of exactly `pairs` (tests).
     #[cfg(test)]
     pub(crate) fn of(pairs: &[(&str, &str)]) -> Self {
@@ -113,6 +119,13 @@ impl Env {
     /// Every variable name.
     fn names(&self) -> impl Iterator<Item = &OsStr> {
         self.vars.iter().map(|(k, _)| k.as_os_str())
+    }
+
+    /// Every variable, name and value, in the order the OS gave them.
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.vars
+            .iter()
+            .map(|(k, v)| (k.as_os_str(), v.as_os_str()))
     }
 
     /// Why the payload, started with this environment, might not run a read-only native

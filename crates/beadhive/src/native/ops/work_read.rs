@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::{capture, Context, Env, Finished, Handled};
 
@@ -65,9 +66,10 @@ pub(super) fn handled(ctx: &Context, answer: Result<Finished, Refusal>) -> Handl
     }
 }
 
-/// The host config, once the prelude lets the command run.
-pub(super) fn prelude(ctx: &Context) -> Result<HostConfig, Refusal> {
-    let host = config::load(&ctx.env)?;
+/// The host config, once the prelude lets the command run: the host layer, or the
+/// effective config of a verified schema-2 entry ([`config::load_read`]).
+pub(super) fn prelude(invocation: &Invocation, ctx: &Context) -> Result<HostConfig, Refusal> {
+    let host = config::load_read(invocation, ctx)?;
     setup_gate(&ctx.env, &host)?;
     Ok(host)
 }
@@ -416,10 +418,7 @@ mod tests {
     use super::*;
 
     fn ctx(pairs: &[(&str, &str)], cwd: &Path) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: cwd.to_path_buf(),
-        }
+        Context::new(Env::of(pairs), cwd.to_path_buf())
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -537,6 +536,7 @@ mod tests {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", root.to_str().unwrap())]))
                 .unwrap(),
             doc: json!({"schema_version": 1}),
+            from_entry: false,
         };
         for flag in ["1", "TRUE", " yes ", "on"] {
             assert!(setup_gate(&Env::of(&[("BH_SKIP_SETUP_CHECK", flag)]), &host).is_ok());
@@ -583,6 +583,7 @@ mod tests {
             doc: json!({"schema_version": 1, "managed_repos": [
                 {"provider": "github", "org": "o", "repo": "r", "prefix": "fx"},
             ]}),
+            from_entry: false,
         };
         let env = Env::of(&[("GIT_WORKSPACE", root.to_str().unwrap())]);
         let hive = named_hive(&host, &env, "fx").unwrap();
@@ -608,6 +609,7 @@ mod tests {
         let host = HostConfig {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc: json!({"schema_version": 1}),
+            from_entry: false,
         };
         let (ws, wts_text) = (ws.to_str().unwrap(), wts.to_str().unwrap());
         let hive = worktree_hive(&host, ws, &leaf, wts_text).unwrap().unwrap();

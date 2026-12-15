@@ -50,7 +50,7 @@ fn target_of(invocation: &Invocation) -> Result<&str, &'static str> {
 }
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(ctx)?;
+    let host = work_read::prelude(invocation, ctx)?;
     let target = target_of(invocation)?;
     let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     let root = worktree_root(ctx)?;
@@ -163,10 +163,7 @@ mod tests {
     }
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: PathBuf::from("/"),
-        }
+        Context::new(Env::of(pairs), PathBuf::from("/"))
     }
 
     #[test]
