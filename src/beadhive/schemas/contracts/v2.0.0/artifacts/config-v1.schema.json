@@ -1987,6 +1987,22 @@
       "title": "DispatchConfig",
       "type": "object"
     },
+    "DoctorConfig": {
+      "additionalProperties": false,
+      "description": "`bh doctor` section selection (bh-eetg8k).",
+      "properties": {
+        "skip_sections": {
+          "description": "Doctor sections `bh doctor` does not run by default because they dominate its runtime (about 30 minutes on a large factory). Each is reported as \"skipped (... use --full)\" in text and JSON. `bh doctor --full` runs all, `--section NAME` runs only NAME. [] runs everything by default.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Sections",
+          "type": "array"
+        }
+      },
+      "title": "DoctorConfig",
+      "type": "object"
+    },
     "DoltConfig": {
       "additionalProperties": false,
       "description": "Optional Dolt SQL server backend (bh's own docker-compose-managed one — `dolt.py` /\ndocs/DOLT.md — NOT bd's shared `dolt sql-server`, which is a different subsystem).\n\nDeliberately still ONE field after `bh-areg.3` (store-engine liveness reporting): bd\nalready owns its own server's mode/endpoint declaration (`shared-server: true` /\n`BEADS_DOLT_SHARED_SERVER=1`, `BEADS_DOLT_SERVER_HOST`/`_PORT`, and the persisted\n`dolt_mode` in `.beads/metadata.json`) — a bh-side mirror here would be a second place to\ndeclare the same fact, with no mechanism keeping the two in sync. See\ndocs/design/dolt-store-engine-liveness-adr.md for the detection-over-configuration\nreasoning; `dolt_health.py` reads bd's own signals directly instead of adding keys here.",
@@ -5365,13 +5381,13 @@
       "properties": {
         "channel_stale_days": {
           "default": 14,
-          "description": "Days the oldest unpromoted release may sit before `bh doctor` reports `stable` as stale; 0 disables. Default sits just above the widest gap between two consecutive beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a quiet period. Reporting only — doctor never gates.",
+          "description": "Days the oldest unpromoted release may sit before `bh doctor --section warnings` reports `stable` as stale; 0 disables. Default sits just above the widest gap between two consecutive beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a quiet period. Reporting only — doctor never gates.",
           "title": "Channel Stale Days",
           "type": "integer"
         },
         "channel_stale_releases": {
           "default": 0,
-          "description": "Releases `stable` may trail `latest` by before `bh doctor` reports it as stale. Default 0 (off): at beadhive's cadence three releases can land in 0.1 days, so a count threshold fires on every ordinary patch burst. Set >0 for a slow-cadence hive.",
+          "description": "Releases `stable` may trail `latest` by before `bh doctor --section warnings` reports it as stale. Default 0 (off): at beadhive's cadence three releases can land in 0.1 days, so a count threshold fires on every ordinary patch burst. Set >0 for a slow-cadence hive.",
           "title": "Channel Stale Releases",
           "type": "integer"
         },
@@ -7035,6 +7051,9 @@
       "description": "Non-identity label dimensions (orthogonal axes).",
       "title": "Dimensions",
       "type": "object"
+    },
+    "doctor": {
+      "$ref": "#/$defs/DoctorConfig"
     },
     "dolt": {
       "$ref": "#/$defs/DoltConfig"
