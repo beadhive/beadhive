@@ -292,8 +292,27 @@ def test_the_validation_bypass_leaves_the_push_to_todays_hook(hive, monkeypatch)
     assert not _record_path(hive).exists()
 
 
-def test_prepare_waits_for_bs_running_remote_run(hive, monkeypatch, capsys):
-    """The wait reads B's run record and polls its liveness; no wall clock is involved."""
+class _FakeClock:
+    """The injected time provider: ``monotonic`` advances only through ``sleep``."""
+
+    def __init__(self, tick: float = 0.0):
+        self.now = 1000.0
+        self.tick = tick  # extra time each monotonic read costs: 0 fast, large slow
+        self.slept: list = []
+
+    def monotonic(self) -> float:
+        self.now += self.tick
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.mark.parametrize("tick", [0.0, 0.5], ids=["fast-clock", "slow-clock"])
+def test_prepare_waits_for_bs_running_remote_run(hive, monkeypatch, capsys, tick):
+    """The wait reads B's run record and polls its liveness on the injected clock alone: the
+    sleep sequence is deterministic, and no real ``time.sleep`` is reachable."""
     bumped = _bumped(hive)
     _step(monkeypatch, step2=True)
     _reuse(monkeypatch, {"unit": _Hit(), "docs": _Hit()})
@@ -302,12 +321,38 @@ def test_prepare_waits_for_bs_running_remote_run(hive, monkeypatch, capsys):
     record.write_text(f'{{"sha": "{bumped}", "pid": {os.getpid()}, "log": "b.log"}}\n')
     alive = iter([True, True, False])
     monkeypatch.setattr(release, "_still_running", lambda _marker: next(alive))
-    slept: list = []
-    monkeypatch.setattr(release.time, "sleep", slept.append)
 
-    assert release.release_push_prepare(TAG, "mr", GATE_CMD, timeout=1e9, poll=7) == 0
-    assert slept == [7, 7]
+    def real_sleep(seconds):
+        pytest.fail(f"a real time.sleep({seconds}) is reachable from the wait")
+
+    monkeypatch.setattr(release.time, "sleep", real_sleep)
+    clock = _FakeClock(tick)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0
+    assert clock.slept == [7, 7]
     assert "waiting for B's release-exact run" in capsys.readouterr().out
+
+
+def test_await_remote_run_deadline_is_on_the_injected_clock(hive, monkeypatch):
+    """A run that never ends stops at the deadline on the fake clock: timeout/poll polls."""
+    bumped = _bumped(hive)
+    record = release._remote_run_path(hive["repo"], bumped, ".json")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f'{{"sha": "{bumped}", "pid": {os.getpid()}, "log": "b.log"}}\n')
+    monkeypatch.setattr(release, "_still_running", lambda _marker: True)
+    monkeypatch.setattr(release.time, "sleep", lambda s: pytest.fail("real sleep"))
+    monkeypatch.setattr(release.time, "monotonic", lambda: pytest.fail("real monotonic"))
+    clock = _FakeClock()
+
+    release._await_remote_run(
+        hive["repo"], bumped, 30, 10, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert clock.slept == [10, 10, 10]
 
 
 # ---- step 2 off: today's (step 1's) push gate, byte for byte -------------------------------
