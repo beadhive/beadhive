@@ -26,8 +26,6 @@ mod work_ready;
 mod work_show;
 mod worktree_path;
 
-pub(crate) use work_brief::BriefRead;
-
 /// A native handler.
 pub(crate) type Handler = fn(&Invocation, &Context) -> Handled;
 

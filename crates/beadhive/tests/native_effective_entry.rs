@@ -37,25 +37,27 @@
 //! command body, so a reader of both streams at once (a terminal, `2>&1`, an agent's
 //! capture) sees it first (review of bh-rl4txx, B4). The helper serves each case a third
 //! time with stderr merged into stdout, and the native answer, in the order the shim
-//! writes it, must be those bytes: `config get` (plain, `--hive`), `worktree path`, `hive
-//! context` and `work brief`. `work brief` starts `bd` through the process's own `PATH`,
-//! so the native side of that test runs in a child of this test binary whose whole
-//! environment is the planted world's, and every world's `PATH` starts at a planted `bd`.
-//! The same cases are served once more with stderr a pipe whose reader has gone (review
-//! of bh-rl4txx, round 4): Python's banner `print` fails, click exits 1 and stdout stays
-//! empty, and the native answer written as the shim writes it must too.
+//! writes it, must be those bytes: `config get` (plain, `--hive`), `worktree path` and
+//! `hive context`. The native side of that test runs in a child of this test binary
+//! whose whole environment is the planted world's (a process it starts goes through the
+//! world's own `PATH`), and every world's `PATH` starts at a planted `bd` and a planted
+//! `git`. The same cases are served once more with stderr a pipe whose reader has gone
+//! (review of bh-rl4txx, round 4): Python's banner `print` fails, click exits 1 and
+//! stdout stays empty, and the native answer written as the shim writes it must too.
 //!
-//! A `bd` read is not free of effects (bd 1.3.4 may print a tip and record it shown), so
-//! on a hit native never runs `bd` and then delegates (review of bh-rl4txx, round 5).
-//! Every planted `bd` appends a line to a counter file in its world, and both sides count
-//! the runs of each case: the forwards (`work issue`, `list`, `ready`, with a `bd`
-//! writing to one stream, both or neither) delegate for one exact reason having started
-//! `bd` no times, where Python starts it once; `work brief` starts it once, split and
-//! merged, and not at all with stderr closed, as Python does, and answers Python's bytes
-//! for a bead with stderr noise, a failing `bd`, one a signal ends, an empty object and
-//! output with carriage returns and ANSI escapes. A field Python prints through `str()`
-//! is the one outcome the shim cannot print after the banner: it says so, having run `bd`
-//! once.
+//! A `bd` read is not free of effects (bd 1.3.4 may print a tip and record it shown), and
+//! once the banner is out a native answer can no longer delegate, so on a hit every port
+//! that reads `bd` delegates before any process starts (review of bh-rl4txx, rounds 5
+//! and 6). The planted `bd` and `git` each append a line to a counter file in their
+//! world, and the child counts each case's runs of both in the split, merged and
+//! closed-stderr decisions: `work brief` (beads Python answers with stderr noise, a
+//! failing `bd`, one a signal ends, an empty object, carriage returns and ANSI escapes,
+//! and a title it prints through `str()`) and the forwards (`work issue`, `list`,
+//! `ready`, with a `bd` writing to one stream, both or neither) delegate for one exact
+//! reason having started neither, where Python starts `bd` once (none with stderr
+//! closed, for brief). `hive context` starts `git` once per decision (the planted
+//! counter's control): a read-only `rev-parse` the payload repeats when it is handed the
+//! invocation.
 //!
 //! Nothing here reads the real home or the real cache: every path is under the temp
 //! world, and the helper swaps its own environment for the planted one before it imports
@@ -127,6 +129,26 @@ const REPO: &str = "ws/github/planted/widgets";
 
 /// The counter file under a world's root: one line per run of its planted `bd`.
 const BD_RUNS: &str = "bd-runs";
+
+/// The counter file under a world's root: one line per run of its planted `git`.
+const GIT_RUNS: &str = "git-runs";
+
+/// The planted `git`: it appends a line to the world's counter file (`@COUNT@`), then
+/// runs the system's git (`@GIT@`) with the same arguments.
+const COUNTING_GIT: &str = "#!/bin/sh\necho \"$*\" >> '@COUNT@'\nexec '@GIT@' \"$@\"\n";
+
+/// The system git the planted one runs: the first executable `git` on this process's
+/// `PATH`.
+fn system_git() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| {
+            fs::metadata(git)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .expect("no git on PATH for the planted git to run")
+}
 
 /// What the in-shape world serves: every case answers natively, byte for byte.
 const CASES: [Case; 8] = [
@@ -253,8 +275,9 @@ impl World {
         .unwrap();
         fs::write(root.join("bh/setup-state.json"), "{\"setup\": true}").unwrap();
         fs::set_permissions(root.join("bh"), fs::Permissions::from_mode(0o700)).unwrap();
-        // The world's `bd` is a planted one, first on its PATH: nothing a world runs (the
-        // oracle's processes, a native forward in a planted child) reaches an installed bd.
+        // The world's `bd` and `git` are planted ones, first on its PATH: nothing a world
+        // runs (the oracle's processes, a native read in a planted child) reaches an
+        // installed bd, and every git it starts is counted.
         fs::create_dir_all(root.join("bin")).unwrap();
         let count = root.join(BD_RUNS);
         fs::write(
@@ -263,6 +286,15 @@ impl World {
         )
         .unwrap();
         fs::set_permissions(root.join("bin/bd"), fs::Permissions::from_mode(0o755)).unwrap();
+        let git_count = root.join(GIT_RUNS);
+        fs::write(
+            root.join("bin/git"),
+            COUNTING_GIT
+                .replace("@COUNT@", git_count.to_str().unwrap())
+                .replace("@GIT@", system_git().to_str().unwrap()),
+        )
+        .unwrap();
+        fs::set_permissions(root.join("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
         Self { root }
     }
 
@@ -759,9 +791,9 @@ fn an_hq_string_holding_other_control_characters_answers() {
 }
 
 /// What the merged-stream world runs: `config get` (plain, `--hive`, a hive's field),
-/// `worktree path`, `hive context` (plain and `--hook-json`) and `work brief`, each
-/// answered from the entry with the authority banner first.
-const MERGED_CASES: [Case; 8] = [
+/// `worktree path` and `hive context` (plain and `--hook-json`), each answered from the
+/// entry with the authority banner first.
+const MERGED_CASES: [Case; 7] = [
     case(&["config", "get", "work.max_commits"]),
     case(&["config", "get", "hq.route"]),
     case(&["config", "get", "work.max_commits", "--hive", "wd"]),
@@ -775,19 +807,19 @@ const MERGED_CASES: [Case; 8] = [
         argv: &["hive", "context", "--hook-json"],
         cwd: REPO,
     },
-    case(&["work", "brief", "wd-1", "--hive", "wd"]),
 ];
 
 /// The variable that makes [`merged_stream_child`] run (holding its job file's path).
 const CHILD_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_MERGED_JOB";
 
 /// The native answers to `cases` in `world`, decided in a child process of this test
-/// binary whose whole environment is the world's: `bd` starts through the process's own
-/// `PATH` (and with its `HOME`), so only a planted process keeps it on the world's
-/// planted `bd`. Each is `{"stdout", "stderr", "merged", "code", "closed_stdout",
-/// "closed_code", "bd_runs"}` (`closed_*` written with stderr a closed pipe) or
-/// `{"delegated": reason, "bd_runs"}`, `bd_runs` holding how many times each of the three
-/// decisions (split, merged, stderr closed) started the planted `bd`.
+/// binary whose whole environment is the world's: `bd` and `git` start through the
+/// process's own `PATH` (and with its `HOME`), so only a planted process keeps them on
+/// the world's planted ones. Each is `{"stdout", "stderr", "merged", "code",
+/// "closed_stdout", "closed_code", "bd_runs", "git_runs"}` (`closed_*` written with
+/// stderr a closed pipe) or `{"delegated": reason, "bd_runs", "git_runs"}`, `bd_runs`
+/// (`git_runs`) holding how many times each of the three decisions (split, merged,
+/// stderr closed) started the planted `bd` (`git`).
 fn native_in_a_planted_child(world: &World, report: &Value, cases: &[Case]) -> Vec<Value> {
     let (package, purelib) = payload(report);
     let job = world.root.join("merged-job.json");
@@ -803,6 +835,7 @@ fn native_in_a_planted_child(world: &World, report: &Value, cases: &[Case]) -> V
         "runs": runs,
         "out": out,
         "count": world.text(BD_RUNS),
+        "git_count": world.text(GIT_RUNS),
     });
     fs::write(&job, serde_json::to_vec(&spec).unwrap()).unwrap();
     let done = Command::new(std::env::current_exe().unwrap())
@@ -835,8 +868,9 @@ fn merged_stream_child() {
     let vars: Vec<(String, String)> = serde_json::from_value(at(&spec, "env").clone()).unwrap();
     let dir = |key: &str| PathBuf::from(at(&spec, key).as_str().unwrap());
     let (package, purelib) = (dir("package"), dir("purelib"));
-    let count = dir("count");
-    let runs_of = || fs::read_to_string(&count).map_or(0, |text| text.lines().count());
+    let (count, git_count) = (dir("count"), dir("git_count"));
+    let lines = |file: &Path| fs::read_to_string(file).map_or(0, |text| text.lines().count());
+    let runs_of = || (lines(&count), lines(&git_count));
     let mut answers = Vec::new();
     for run in at(&spec, "runs").as_array().unwrap() {
         let args: Vec<OsString> = strings(at(run, "argv"))
@@ -852,10 +886,16 @@ fn merged_stream_child() {
         let after_merged = runs_of();
         let closed =
             closed_stderr_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib);
+        let after_closed = runs_of();
         let bd_runs = json!([
-            after_split - before,
-            after_merged - after_split,
-            runs_of() - after_merged
+            after_split.0 - before.0,
+            after_merged.0 - after_split.0,
+            after_closed.0 - after_merged.0
+        ]);
+        let git_runs = json!([
+            after_split.1 - before.1,
+            after_merged.1 - after_split.1,
+            after_closed.1 - after_merged.1
         ]);
         let mut answer = match (split, merged, closed) {
             (Ok((stdout, stderr, code)), Ok((merged, again)), Ok((closed, closed_code))) => {
@@ -878,10 +918,9 @@ fn merged_stream_child() {
                 panic!("{args:?}: {split:?} then {merged:?} then {closed:?}")
             }
         };
-        answer
-            .as_object_mut()
-            .unwrap()
-            .insert("bd_runs".into(), bd_runs);
+        let fields = answer.as_object_mut().unwrap();
+        fields.insert("bd_runs".into(), bd_runs);
+        fields.insert("git_runs".into(), git_runs);
         answers.push(answer);
     }
     fs::write(
@@ -894,8 +933,9 @@ fn merged_stream_child() {
 /// Python prints the authority banner to stderr, flushed, before the command runs: with
 /// stderr merged into stdout (a terminal, `2>&1`, an agent's capture) the banner comes
 /// first. The native answer is held to Python's merged bytes as well as to each stream
-/// (review of bh-rl4txx, B4), for `config get` (plain, `--hive`), `worktree path`, `hive
-/// context` and the `bd` forwards of the work reads, on a planted `bd`.
+/// (review of bh-rl4txx, B4), for `config get` (plain, `--hive`), `worktree path` and
+/// `hive context`. None of them starts `bd`; `hive context` starts the planted `git`
+/// once per decision, the counter's control for the reads that must start none.
 #[test]
 fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
     let Some(root) = checkout_root() else {
@@ -947,6 +987,12 @@ fn a_verified_entry_writes_the_banner_before_the_answer_as_python_does() {
             "{case:?}: each stream"
         );
         assert_eq!(at(ours, "merged"), at(both, "merged"), "{case:?}: merged");
+        let git = i32::from(case.argv.first() == Some(&"hive"));
+        assert_eq!(
+            (at(ours, "bd_runs"), at(ours, "git_runs")),
+            (&json!([0, 0, 0]), &json!([git, git, git])),
+            "{case:?}: processes started"
+        );
     }
     stderr_closed_as_python(&report, &MERGED_CASES, &native);
 }
@@ -1033,9 +1079,14 @@ const FORWARDS: [(Case, i64, [bool; 2]); 8] = [
     ),
 ];
 
-/// The reason a `bd` forward delegates on a hit.
-const FORWARD_ON_A_HIT: &str =
-    "a bd forward on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
+/// The reason a port that reads `bd` delegates on a hit.
+const BD_READ_ON_A_HIT: &str =
+    "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
+
+/// A native delegation on a hit that started neither `bd` nor `git` in any decision.
+fn delegated_unspawned() -> Value {
+    json!({"delegated": BD_READ_ON_A_HIT, "bd_runs": [0, 0, 0], "git_runs": [0, 0, 0]})
+}
 
 /// How many times each case's runs of `kind` started the planted `bd`, as the oracle
 /// counted them.
@@ -1050,7 +1101,8 @@ fn python_runs(report: &Value, kind: &str) -> Vec<i64> {
 
 /// On a hit a forward delegates before anything is spawned (review of bh-rl4txx, round
 /// 5): deciding natively would take a `bd` run whose output a delegation throws away,
-/// with whatever bd recorded while printing it. Python starts `bd` once for each.
+/// with whatever bd recorded while printing it. Python starts `bd` once for each; native
+/// starts neither `bd` nor `git`, split, merged or with stderr closed.
 #[test]
 fn a_bd_forward_delegates_on_a_hit_before_bd_runs() {
     let Some(root) = checkout_root() else {
@@ -1079,11 +1131,7 @@ fn a_bd_forward_delegates_on_a_hit_before_bd_runs() {
             "{case:?}: {python}"
         );
         assert_eq!(*runs, 1, "{case:?}: Python's bd runs");
-        assert_eq!(
-            ours,
-            &json!({"delegated": FORWARD_ON_A_HIT, "bd_runs": [0, 0, 0]}),
-            "{case:?}"
-        );
+        assert_eq!(ours, &delegated_unspawned(), "{case:?}");
     }
 }
 
@@ -1104,33 +1152,33 @@ esac
 exit 0
 "#;
 
-/// The brief world's cases Python and the shim answer alike, with Python's exit status.
-const BRIEFS: [(Case, i64); 5] = [
+/// The brief world's cases, with Python's exit status: each prints after the banner,
+/// and one (`wd-6`) prints a title through `str()`.
+const BRIEFS: [(Case, i64); 6] = [
     (case(&["work", "brief", "wd-1", "--hive", "wd"]), 0),
     (case(&["work", "brief", "wd-2", "--hive", "wd"]), 1),
     (case(&["work", "brief", "wd-3", "--hive", "wd"]), 1),
     (case(&["work", "brief", "wd-4", "--hive", "wd"]), 0),
     (case(&["work", "brief", "wd-5", "--hive", "wd"]), 1),
+    (case(&["work", "brief", "wd-6", "--hive", "wd"]), 0),
 ];
 
-/// The brief whose title Python prints through `str()`.
-const STR_TITLE: Case = case(&["work", "brief", "wd-6", "--hive", "wd"]);
-
-/// On a hit `work brief` runs its one `bd` read after the banner is written (review of
-/// bh-rl4txx, round 5): once, split and merged, and not at all when stderr is closed,
-/// as Python does; and never delegates after it. Its answers are Python's, each stream,
-/// merged and with stderr closed.
+/// On a hit `work brief` delegates before any process starts (review of bh-rl4txx, round
+/// 6): Python prints the banner, then whatever its one `bd` read comes to, so a native
+/// answer would have to print every outcome as Python does with no way left to delegate
+/// (the payload would print the banner and run `bd` again). Python starts `bd` once,
+/// split and merged, and not at all with stderr closed; native starts neither `bd` nor
+/// `git` in any of the three, and gives one exact reason.
 #[test]
-fn work_brief_on_a_hit_runs_bd_once_after_the_banner_as_python_does() {
+fn work_brief_on_a_hit_delegates_before_any_process_runs() {
     let Some(root) = checkout_root() else {
         return skipped();
     };
     let world = World::with_bd("brief", "", BRIEF_BD);
-    let cases: Vec<Case> = BRIEFS.iter().map(|(c, _)| *c).chain([STR_TITLE]).collect();
+    let cases: Vec<Case> = BRIEFS.iter().map(|(c, _)| *c).collect();
     let report = oracle_with(&root, &world, FLEET, &cases, &[], true);
     python_wrote_an_answerable_entry(&report, &world.env(), &cases);
     let python = served(&report, &cases);
-    let merged = at(&report, "merged").as_array().unwrap();
     for kind in ["served", "merged"] {
         assert_eq!(python_runs(&report, kind), vec![1; cases.len()], "{kind}");
     }
@@ -1140,66 +1188,11 @@ fn work_brief_on_a_hit_runs_bd_once_after_the_banner_as_python_does() {
         "closed_stderr"
     );
     let native = native_in_a_planted_child(&world, &report, &cases);
-    for (((case, code), python), (both, ours)) in
-        BRIEFS.iter().zip(&python).zip(merged.iter().zip(&native))
-    {
+    for (((case, code), python), ours) in BRIEFS.iter().zip(&python).zip(&native) {
         assert_eq!(at(python, "code"), &json!(code), "{case:?}: {python}");
-        assert!(
-            ours.get("delegated").is_none(),
-            "{case:?} delegated: {ours}"
-        );
-        assert_eq!(at(ours, "bd_runs"), &json!([1, 1, 0]), "{case:?}");
-        assert_eq!(
-            (at(ours, "stdout"), at(ours, "stderr"), at(ours, "code")),
-            (
-                at(python, "stdout"),
-                at(python, "stderr"),
-                at(python, "code")
-            ),
-            "{case:?}: each stream"
-        );
-        assert_eq!(at(ours, "merged"), at(both, "merged"), "{case:?}: merged");
+        assert_eq!(ours, &delegated_unspawned(), "{case:?}");
     }
-    // What each answer is: a brief with its noise dropped, and with the escapes stripped
-    // off a pipe; and `✗ no such bead` for a failing bd, a signal and an empty object.
-    let stdout = |i: usize| at(python.get(i).unwrap(), "stdout").as_str().unwrap();
-    assert!(stdout(0).starts_with("# wd-1  T\n"), "{}", stdout(0));
-    assert!(
-        stdout(3).starts_with("# wd-4  TB\n\n## Requirements / goals\nxy\u{1b}]8;;z\n"),
-        "{:?}",
-        stdout(3)
-    );
-    for i in [1, 2, 4] {
-        let stderr = at(python.get(i).unwrap(), "stderr").as_str().unwrap();
-        assert!(
-            stderr.ends_with(&format!("✗ no such bead: wd-{}\n", i + 1)),
-            "{stderr}"
-        );
-    }
-    // A title Python prints through `str()`: once the banner is out the shim cannot
-    // delegate, so it says it cannot print this one, having run bd once.
-    let (python_str, ours) = (python.last().unwrap(), native.last().unwrap());
-    assert!(
-        at(python_str, "stdout")
-            .as_str()
-            .unwrap()
-            .starts_with("# wd-6  7\n"),
-        "{python_str}"
-    );
-    let banner = at(python.first().unwrap(), "stderr").as_str().unwrap();
-    assert_eq!(
-        (at(ours, "stdout"), at(ours, "stderr"), at(ours, "code")),
-        (
-            &json!(""),
-            &json!(format!(
-                "{banner}bh: work brief: the native shim cannot print this bead as the payload \
-                 would; run it again with BH_NATIVE=0 (a field Python would print through \
-                 str())\n"
-            )),
-            &json!(1)
-        ),
-        "{STR_TITLE:?}"
-    );
-    assert_eq!(at(ours, "bd_runs"), &json!([1, 1, 0]), "{STR_TITLE:?}");
-    stderr_closed_as_python(&report, &cases, &native);
+    // What Python prints of a title that is not a string: `str()` of it.
+    let str_title = at(python.last().unwrap(), "stdout").as_str().unwrap();
+    assert!(str_title.starts_with("# wd-6  7\n"), "{str_title}");
 }

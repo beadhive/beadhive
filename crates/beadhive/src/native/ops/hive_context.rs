@@ -30,9 +30,14 @@
 //! - `git` is spawned by bare name with the inherited environment. A `git` that cannot be
 //!   started, ends on a signal or prints non-UTF-8 delegates; a non-zero exit is the "not
 //!   a repository" answer. A `GIT_*` variable other than the few that do not change which
-//!   repository git finds delegates. On a verified entry hit too, `git rev-parse` may run
-//!   before such a delegation: a query that records nothing, which Python runs again the
-//!   same way. No `bd` runs here.
+//!   repository git finds delegates. No `bd` runs here.
+//! - On a verified entry hit every delegation that does not hang on `git`'s answer is
+//!   made before `git` starts ([`settled_before_git`]): a locale that is not UTF-8 for
+//!   the text answer (the hint holds an em dash) and a hive entry that could match
+//!   without a `prefix` or a `kind`. What can still delegate after it is `git` itself
+//!   (one that cannot start, ends on a signal, overruns its bound or prints non-UTF-8).
+//!   That `git rev-parse --show-toplevel` is a read-only query that records nothing, and
+//!   the payload, handed the invocation, runs the same query in the same directory.
 //! - A registry entry without a `kind` delegates (Python's `KeyError` is swallowed
 //!   there).
 //! - The text holds an em dash, so a non-UTF-8 locale delegates.
@@ -75,6 +80,15 @@ pub(crate) enum Toplevel {
 /// The bound on the one `git` spawn; an overrun delegates.
 const GIT_BOUND: Duration = Duration::from_mins(2);
 
+/// Why `hive context` delegates on a verified entry hit under a locale that is not UTF-8.
+const NOT_UTF8_ON_A_HIT: &str =
+    "a locale that is not UTF-8 on a hit (the hint holds an em dash; decided before git runs)";
+
+/// Why `hive context` delegates on a verified entry hit when a hive could match
+/// unanswered.
+const SHAPELESS_HIVE_ON_A_HIT: &str =
+    "a hive entry without a string prefix or kind on a hit (decided before git runs)";
+
 /// Answers `bh hive context`, or delegates.
 pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
     handle_with(invocation, ctx, git_toplevel)
@@ -97,6 +111,11 @@ fn handle_with(
         Ok(root) => root,
         Err(reason) => return Handled::Delegate(reason),
     };
+    if host.from_entry {
+        if let Err(reason) = settled_before_git(ctx, host.hives(), invocation.flag("hook_json")) {
+            return Handled::Delegate(reason);
+        }
+    }
     let top = match toplevel(&ctx.cwd) {
         Ok(top) => top,
         Err(reason) => return Handled::Delegate(reason),
@@ -108,6 +127,29 @@ fn handle_with(
         Ok(_) => Handled::Delegate("non-ASCII output under a non-UTF-8 locale"),
         Err(reason) => Handled::Delegate(reason),
     }
+}
+
+/// On a verified entry hit, the delegations that do not hang on `git`'s answer, made
+/// before it runs: a locale that is not UTF-8 for the text answer (the hint holds an em
+/// dash; the `--hook-json` envelope escapes it), and a hive entry that names a
+/// `(provider, org, repo)` without a string `prefix` and `kind` ([`answer`] refuses that
+/// one if `git` lands in it). Delegating on either is always safe; it only gives up a
+/// native answer `git` might have allowed.
+fn settled_before_git(ctx: &Context, hives: &[Value], hook_json: bool) -> Result<(), &'static str> {
+    if !hook_json && !ctx.env.utf8_locale() {
+        return Err(NOT_UTF8_ON_A_HIT);
+    }
+    let text = |entry: &Value, key: &str| entry.get(key).is_some_and(Value::is_string);
+    let shapeless = hives.iter().any(|entry| {
+        ["provider", "org", "repo"]
+            .iter()
+            .all(|key| text(entry, key))
+            && !(text(entry, "prefix") && text(entry, "kind"))
+    });
+    if shapeless {
+        return Err(SHAPELESS_HIVE_ON_A_HIT);
+    }
+    Ok(())
 }
 
 /// The workspace root as `identity.workspace_root` resolves it from `$GIT_WORKSPACE`.
@@ -520,6 +562,35 @@ mod tests {
         assert!(!delegated(&w.run(cwd, latin1, true)));
         // A BH_* variable the ports do not implement.
         assert!(delegated(&w.run(cwd, w.env(&[("BH_TRACE", "1")]), true)));
+    }
+
+    #[test]
+    fn on_a_hit_what_git_cannot_change_delegates_before_git_runs() {
+        let ctx = |lang: &str| Context::new(Env::of(&[("LANG", lang)]), PathBuf::from("/"));
+        let (utf8, latin1) = (ctx("C.UTF-8"), ctx("en_US.ISO-8859-1"));
+        let hives = host(Some("personal"));
+        assert_eq!(settled_before_git(&utf8, &hives, false), Ok(()));
+        assert_eq!(
+            settled_before_git(&latin1, &hives, false),
+            Err(NOT_UTF8_ON_A_HIT)
+        );
+        // The envelope is ASCII under any locale.
+        assert_eq!(settled_before_git(&latin1, &hives, true), Ok(()));
+        // A hive that could match without a kind, or with a prefix that is not a string.
+        for shapeless in [
+            host(None),
+            vec![json!({"provider": "github", "org": "o", "repo": "r", "prefix": 1, "kind": "k"})],
+        ] {
+            for hook_json in [false, true] {
+                assert_eq!(
+                    settled_before_git(&utf8, &shapeless, hook_json),
+                    Err(SHAPELESS_HIVE_ON_A_HIT)
+                );
+            }
+        }
+        // One no toplevel can name (no repo) is never reached by `answer`.
+        let unnamed = vec![json!({"provider": "github", "org": "o", "prefix": "xy"})];
+        assert_eq!(settled_before_git(&utf8, &unnamed, false), Ok(()));
     }
 
     #[test]

@@ -19,6 +19,12 @@
 //!   it exists. A probe that fails for any reason but "absent" delegates (Python's
 //!   `Path.exists` raises on those). A worktree that does not exist is the payload's
 //!   refusal, and its text is the payload's to print: delegate.
+//! - Processes: none with `--hive`. Without it the hive of the working directory comes
+//!   from `git rev-parse --show-toplevel`, after every delegation that does not hang on
+//!   its answer (the prelude, the target, the worktree root); what still can delegate
+//!   after it is that answer's hive and worktree. On a verified entry hit too: a
+//!   read-only query that records nothing, which the payload, handed the invocation, runs
+//!   the same way. No `bd` runs here.
 
 use std::io;
 use std::path::PathBuf;
@@ -52,8 +58,10 @@ fn target_of(invocation: &Invocation) -> Result<&str, &'static str> {
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
     let host = work_read::prelude(invocation, ctx)?;
     let target = target_of(invocation)?;
-    let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
+    // Ahead of the hive: without `--hive` that resolution runs `git rev-parse
+    // --show-toplevel`, and a delegation that does not hang on git's answer is made first.
     let root = worktree_root(ctx)?;
+    let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     let mut path = PathBuf::from(root);
     for key in ["provider", "org", "repo"] {
         path.push(segment(&hive.entry, key)?);
