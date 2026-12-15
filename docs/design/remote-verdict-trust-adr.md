@@ -1491,9 +1491,10 @@ risk table), read the effective validate-ref base: `work.validation_remote.ref_b
 
 ## Amendment RX (2026-12-14): the `release-exact` column
 
-**Date:** 2026-12-14 · **Status: Proposed.** Acceptance is the operator's. Nothing in this
-amendment applies until the operator accepts it, and until then the text above governs
-unchanged. · **Bead:** `bh-sb6jvj` · **Molecule:** `bh-qe5hk5` · **Builds on:** Amendment S1B
+**Date:** 2026-12-14 · **Status: Accepted 2026-12-14** by the operator, steps 1 and 2 as the
+target, staged (step 1 first; step 2 only against its own bar). The recorded answers are in
+"Open decisions for the operator" below. · **Bead:** `bh-sb6jvj` · **Molecule:** `bh-qe5hk5` ·
+**Builds on:** Amendment S1B
 (its `candidate` argument to `landing_boundary`, its `shadow_at` field and its per-column
 rules), which molecule `bh-df0ni0` implements. · **Would amend, if accepted:** "Terms" (one
 more column and one more `landing_boundary` row), section 2 (one more column in the acceptance
@@ -1709,7 +1710,9 @@ rule.
     is also the belt for every route to the shared branch, from any host with the hooks
     installed.
 - **`bh release await`**, and so `just release`'s `_await-bump-gate`. Its keys read
-  (`release.py:881`) is B's gate in step 1.
+  (`release.py:881`) is B's gate in step 1. `_await-bump-gate` calls `await --if-pending`,
+  which returns 0 when no background marker exists, so it is not itself a gate in the
+  foreground path.
 - **`bh release attest`'s own runs and its bump-parent check** (`release.py:694-702`). `attest`
   writes local verdicts only, and the parent check reads local evidence only (RX.5 says what
   happens at the bump). Under step 1 the parent check may stop refusing, but that relaxation is
@@ -1718,8 +1721,10 @@ rule.
 - **`bh release preview`.** It is a report, and it passes no candidate.
 - **Every land, exact-tree reuse and carry**, as section 2 and S1B already say.
 
-So under step 1 the last local check before publication remains. `just release` waits on B's
-local gate, then pushes through the local pre-push hook.
+So under step 1 the last local check before publication remains. When B's attest ran in the
+background, `just release` awaits it (`await --if-pending`, which returns 0 when no background
+marker exists). The real gates are `bh release attest`'s refusal without B's local release
+profile green, and the local pre-push hook that the release push goes through.
 
 #### RX.5 Step 1 (recommended): preflight-only
 
@@ -1749,8 +1754,10 @@ qualifying green for it, since a carry already requires one (`validation_ledger.
 It may also carry from an older local root, when high-water carry is configured
 (`selective_validation.py:1247-1257`). Every other required release key runs locally on B. The
 `docs` key always runs on B (`release.py:256-258`). The attest then needs B's release profile
-green in the local ledger (`release.py:717-721`), and `just release` waits on that same local
-read through `bh release await` (`release.py:881`), unchanged.
+green in the local ledger (`release.py:717-721`). `just release` reads that same local ledger
+through `bh release await` (`release.py:881`), unchanged; with no background marker,
+`await --if-pending` returns 0, so the refusal in `attest` and the local pre-push hook are the
+real gates.
 
 **Why keying on config alone is safe.** The relaxation never makes B's proof weaker. It can only
 replace a refusal with local runs on B, and no part of B's proof comes from anything remote.
@@ -1989,16 +1996,22 @@ No code is written by this amendment. If the operator accepts it, these apply:
    against its own bar (X8-X10) and with RX.9's step 2 residual. Step 1 moves the local run
    rather than removing it; that is the price of keeping the last local check before
    publication.
+   **Decided 2026-12-14:** preflight-only now (step 1); step 2 staged as the target.
 2. **The bump tree: a second run versus a carry.** Recommended: **a second `release-exact` run
    on B**, in the background (RX.7, option 1). The alternative is a carry from R's remote
    attestation, which needs an exception to R1 and R2.
+   **Decided 2026-12-14:** a second `release-exact` run on B, in the background (option 1).
 3. **Accept this amendment at all**, or keep Option A. Recommended: accept as **Proposed →
    shadow only**, and decide `accept` later against the bar. A shadow run costs runner time and
    changes nothing local.
+   **Decided 2026-12-14:** accepted, steps 1 and 2 as the staged target (see Status).
 4. **The bar's numbers**, X1-X10 as proposed, or others.
+   **Decided 2026-12-14:** X1-X10 as proposed.
 5. **Order with stage 1.** Recommended: the config refuses `release-exact` in `accept_at`
    unless `submit` is there too, as S1B's open decision 6 does for `finish-exact`. Requiring
    `finish-exact` as well is not proposed: the two columns guard different operations.
+   **Decided 2026-12-14:** the config refuses `release-exact` in `accept_at` unless `submit` is
+   also accepted.
 
 ### What this amendment does not decide
 
