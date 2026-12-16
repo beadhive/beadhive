@@ -4780,6 +4780,13 @@ def harness_install(
 # ---- top-level --------------------------------------------------------------
 
 
+_DOCTOR_SECTION_OPT = typer.Option(
+    [],
+    "--section",
+    help="run only this doctor section (repeatable); overrides doctor.skip_sections",
+)
+
+
 @app.command(
     "doctor",
     rich_help_panel=ADMIN_PANEL,
@@ -4800,15 +4807,30 @@ def doctor_cmd(
             "default report only checks that hitch itself is usable and says so (bh-gqfrm)"
         ),
     ),
+    section: list[str] = _DOCTOR_SECTION_OPT,
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="run every section, including those in doctor.skip_sections "
+        "(default: warnings, writer_fence)",
+    ),
 ):
     """`--json` (bh-0olv9.2) emits `doctor.doctor_payload` — the same section-keyed object the
     text render is built from, and the same one the `beadhive://doctor` MCP resource serves.
     `--verbose` prints the per-section wall-clock timings under the text report; the JSON
     payload always carries them regardless of this flag. `--seats` opts into the full 7-seat
-    hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so."""
+    hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so.
+    The slow `warnings` and `writer_fence` sections are skipped by default and reported as
+    skipped (`doctor.skip_sections`); `--full` runs everything, `--section NAME` only NAME."""
     from . import doctor
 
-    doctor.doctor(as_json=as_json, verbose=verbose, seats=seats)
+    try:
+        doctor.doctor(
+            as_json=as_json, verbose=verbose, seats=seats, sections=list(section) or None, full=full
+        )
+    except doctor.UnknownSectionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
 
 
 @alerts_app.command("show", help="render active agent-steering alerts.")

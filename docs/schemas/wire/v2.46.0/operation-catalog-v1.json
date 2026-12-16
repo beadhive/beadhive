@@ -4367,6 +4367,23 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "section",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "items": {},
+            "type": "array"
+          }
+        },
+        {
+          "name": "full",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "unprivileged-read",
@@ -4396,7 +4413,9 @@
           "parameters": [
             "as_json",
             "verbose",
-            "seats"
+            "seats",
+            "section",
+            "full"
           ],
           "path": "doctor",
           "progress": {

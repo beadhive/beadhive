@@ -43,6 +43,7 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "dolt",
         "git_workspace",
         "log",
+        "doctor",
         "observaloop",
         "harness",
         "archive",

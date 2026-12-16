@@ -1368,6 +1368,7 @@ _DOCTOR_SECTIONS = {
     "validation_routing",
     "warnings",
     "timings",
+    "skipped_sections",
 }
 
 

@@ -86,6 +86,12 @@ alerts:
 #   format: auto   # auto | rich | json  (default: auto)
 #   level: info    # debug | info | warning | error | critical  (default: info)
 
+# Doctor — `bh doctor` skips its two slowest sections by default (~95% of a 30-minute run) and
+# reports them as skipped. `bh doctor --full` runs everything; `--section NAME` runs only NAME.
+# skip_sections: [] runs every section by default.
+# doctor:
+#   skip_sections: [warnings, writer_fence]   # default
+
 # Passthrough gating — the raw `bh bd` / `bh git` escape hatches. bd is OFF by default so
 # agents drive beads through the convention verbs (`bh work`, `bh plan`) rather than raw bd;
 # git stays ON. Precedence env > config > default: BH_BD_PASS_ENABLED / BH_GIT_PASS_ENABLED
