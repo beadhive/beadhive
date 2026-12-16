@@ -100,6 +100,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     ),
     "beadhive-beads-client": (
         "tests/harness/bd_serve.py",  # the conformance bd_hive's disposable bd serve (bh-1q9kbi)
+        "tests/test_bd_read_wake_int.py",  # the bd read wake path (bh-h4a82k.8)
         "tests/test_bd_session_reads.py",
         "tests/test_bd_session_reads_real_service.py",
         "tests/test_bd_session_writes.py",  # the api-ready shell writes over the session
