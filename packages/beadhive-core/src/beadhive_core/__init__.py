@@ -122,6 +122,7 @@ from .review import (
     state_events_from_comments,
 )
 from .routing import (
+    CAPABILITY_GATED_COORDINATION,
     COORDINATION_OPERATIONS,
     ApiRoute,
     CompatibilityRoute,
@@ -142,6 +143,7 @@ __all__ = [
     "BATCH_APPLY_ROUTE",
     "BATCH_ITEM_CAP",
     "BLOCKS_EDGE",
+    "CAPABILITY_GATED_COORDINATION",
     "CHANGES_REQUESTED",
     "COORDINATION_OPERATIONS",
     "DECLINES",

@@ -211,6 +211,41 @@ def test_fence_has_no_accounts_capability() -> None:
         require_capability(fence, DoltAccounts)
 
 
+class _GuardEngine:
+    """A fence engine that only answers the conformance reads: its triggers and tables."""
+
+    def __init__(self, triggers: set[str], tables: set[str]) -> None:
+        self.triggers, self.tables = triggers, tables
+        self.reads: list[str] = []
+
+    def query(self, sql: str) -> list[dict]:
+        self.reads.append(sql)
+        if "information_schema.triggers" in sql:
+            return [{"t": name} for name in sorted(self.triggers)]
+        asked = set(re.findall(r"'(\w+)'", sql))
+        return [{"t": table} for table in sorted(self.tables & asked)]
+
+
+def test_table_guards_are_expected_only_where_the_store_has_the_table() -> None:
+    """bh-h4a82k.6: a schema-dependent table's triggers count only on a store that has it."""
+    engine = _GuardEngine({"g1", "g2"}, set())
+    table_guards = {"t_new": ("t_new_ins", "t_new_del"), "t_other": ("t_other_ins",)}
+    fence = DoltHiveFence(engine, guards=("g1", "g2"), table_guards=table_guards)  # type: ignore[arg-type]
+    report = fence.guard_conformance()
+    assert (report.expected, report.present, report.missing) == (2, 2, ())
+    assert "'t_new', 't_other'" in engine.reads[-1]
+
+    engine.tables = {"t_new"}
+    report = fence.guard_conformance()
+    assert (report.expected, report.present, report.missing) == (4, 2, ("t_new_ins", "t_new_del"))
+    engine.triggers |= {"t_new_ins", "t_new_del"}
+    assert fence.guard_conformance().missing == ()
+
+    plain = DoltHiveFence(_GuardEngine({"g1"}, {"t_new"}), guards=("g1",))  # type: ignore[arg-type]
+    assert plain.guard_conformance().expected == 1  # no table_guards: no table read at all
+    assert len(plain._engine.reads) == 1  # type: ignore[attr-defined]
+
+
 # --- real Dolt ------------------------------------------------------------------------------
 
 dolt = pytest.mark.skipif(shutil.which("dolt") is None, reason="dolt binary unavailable")

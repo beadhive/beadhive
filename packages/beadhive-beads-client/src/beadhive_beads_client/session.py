@@ -1,4 +1,4 @@
-"""One workspace-bound Beads v1.3 session over the generated wire client.
+"""One workspace-bound Beads ``/v0`` session over the generated ``bd_api_v0_client``.
 
 The session deliberately has no delete or sweep entry point. Callers select CLI
 compatibility explicitly for operations whose HTTP semantics are not approved.
@@ -6,6 +6,7 @@ compatibility explicitly for operations whose HTTP semantics are not approved.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
@@ -17,37 +18,47 @@ from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
+import attrs
 import httpx
 
-from beads_v1_3.api.default import (
+from bd_api_v0_client.api.default import (
     add_comment,
     add_dependencies,
+    advance_molecule,
     apply_batch,
+    batch_get_issues,
     claim_issue,
     claim_next_issue,
     close_issue,
     compare_and_set_metadata,
     create_issue,
-    get_context,
     get_issue,
     get_setting,
     health,
+    heartbeat_issue,
+    list_blocked_issues,
     list_dependencies,
     list_issues,
     list_ready_work,
     list_settings,
+    reclaim_issues,
     release_issue,
     remove_dependency,
     reopen_issue,
     update_issue,
 )
-from beads_v1_3.client import AuthenticatedClient
-from beads_v1_3.models import (
+from bd_api_v0_client.client import AuthenticatedClient
+from bd_api_v0_client.models import (
     AddCommentRequest,
     AddDependenciesRequest,
     AddDependenciesResponse,
+    AdvanceMoleculeRequest,
+    AdvanceMoleculeResponse,
     ApplyBatchRequest,
     ApplyBatchResponse,
+    BatchGetIssuesRequest,
+    BatchGetIssuesResult,
+    BlockedPage,
     ClaimNextRequest,
     ClaimNextResponse,
     ClaimRequest,
@@ -60,12 +71,16 @@ from beads_v1_3.models import (
     ContextResponse,
     CreateIssueRequest,
     DependencyEdges,
+    HeartbeatIssueRequest,
+    HeartbeatIssueResponse,
     Issue,
     IssueDetails,
     IssuesPage,
     ListIssuesSort,
     Problem,
     ReadyPage,
+    ReclaimIssuesRequest,
+    ReclaimIssuesResult,
     ReleaseIssueRequest,
     ReleaseIssueResponse,
     RemoveDependencyRequest,
@@ -77,9 +92,48 @@ from beads_v1_3.models import (
     UpdateIssueRequest,
     UpdateIssueResponse,
 )
-from beads_v1_3.types import Response
+from bd_api_v0_client.types import UNSET, Response
 
 T = TypeVar("T")
+#: The ``ContextResponse.wire_revision`` the pinned (bd 1.4.0) spec, and so this generated client,
+#: decodes. Sent on every request as ``Bd-Wire-Revision``; a server whose
+#: ``min_client_wire_revision`` is above it refuses us, and so do we.
+CLIENT_WIRE_REVISION = 2
+#: The revision a pre-signal server (bd 1.3.x: no ``wire_revision`` member at all) serves. The
+#: spec retires ``0`` and ``1`` as sent values, so the inference never collides with a real one.
+PRE_SIGNAL_WIRE_REVISION = 1
+_WIRE_REVISION_MEMBERS = ("wire_revision", "min_client_wire_revision")
+#: Request inputs the pinned spec added after bd 1.3.0 that carry a spec ``default``, keyed by
+#: generated operation module (query parameters) and generated model class (body members). The
+#: generator always sends a defaulted input, and a bd 1.3.x server refuses a parameter or body
+#: member it does not know (``400``), so the session omits each one while it still holds its
+#: default: an omitted input and its default mean the same on every server. A non-default value
+#: is a caller asking for post-1.3 behaviour, and is sent. ``test_session`` pins this table
+#: against every defaulted input the generated client has.
+_POST_1_3_DEFAULTED_PARAMS: dict[str, frozenset[str]] = {
+    "count_issues": frozenset({"include_ephemeral", "no_parent"}),
+    "list_blocking_annotations": frozenset({"is_blocked"}),
+    "list_issues": frozenset(
+        {
+            "deferred",
+            "empty_description",
+            "no_assignee",
+            "no_labels",
+            "no_parent",
+            "no_pinned",
+            "overdue",
+            "pinned",
+        }
+    ),
+}
+_POST_1_3_DEFAULTED_MEMBERS: dict[str, frozenset[str]] = {
+    "AdvanceMoleculeRequest": frozenset({"auto_claim"}),
+    "ApplyUpdateItem": frozenset({"force_notes_overwrite"}),
+    "BatchCloseRequest": frozenset({"auto_close_molecule"}),
+    "CloseIssueRequest": frozenset({"auto_close_molecule"}),
+    "SweepRequest": frozenset({"protect_live_dependents", "retain_ids"}),
+    "UpdateIssueRequest": frozenset({"allow_template", "claim", "force_notes_overwrite"}),
+}
 _BASE_CAPABILITIES = frozenset({"project.enforce", "issues.get", "issues.list", "ready.list"})
 
 
@@ -99,6 +153,22 @@ def cli_compatibility_operations() -> frozenset[str]:
     )
 
 
+def capability_gated_operations() -> dict[str, tuple[str, ...]]:
+    """Each capability that upgrades a ``cli-compatibility`` row to an API route, mapped to the
+    row names it upgrades (the rows' ``api_ready_when.capability``), in matrix order."""
+    gated: dict[str, list[str]] = {}
+    for row in load_operation_matrix()["operations"]:
+        gate = row.get("api_ready_when")
+        if gate is not None:
+            gated.setdefault(str(gate["capability"]), []).append(str(row["name"]))
+    return {capability: tuple(names) for capability, names in gated.items()}
+
+
+#: ``BatchGetIssuesRequest.ids`` ``maxItems``: the cap is on the request, counted before the
+#: server collapses duplicates. A caller with more ids splits them (each request is its own
+#: snapshot).
+BATCH_GET_MAX_IDS = 1000
+
 #: Supported bd releases: at least this version, any later 1.x.y (major version is the cap).
 MIN_BD_VERSION = (1, 3, 0)
 MAX_BD_MAJOR = 1
@@ -115,12 +185,56 @@ def _bd_version_supported(version: str | None) -> bool:
     return core >= MIN_BD_VERSION and core[0] <= MAX_BD_MAJOR
 
 
+def _omit_post_1_3_defaults(value: T) -> T:
+    """``value`` with each post-1.3 defaulted body member still at its default set to ``UNSET``,
+    through nested models and lists. The caller's object is never mutated (a changed model is a
+    shallow copy)."""
+    if isinstance(value, list):
+        items = [_omit_post_1_3_defaults(item) for item in value]
+        changed = any(new is not old for new, old in zip(items, value, strict=True))
+        return items if changed else value  # type: ignore[return-value]
+    if not attrs.has(type(value)):
+        return value
+    omit = _POST_1_3_DEFAULTED_MEMBERS.get(type(value).__name__, frozenset())
+    changes: dict[str, object] = {}
+    for member in attrs.fields(type(value)):
+        current = getattr(value, member.name)
+        if (
+            member.name in omit
+            and type(current) is type(member.default)
+            and current == member.default
+        ):
+            changes[member.name] = UNSET
+            continue
+        scrubbed = _omit_post_1_3_defaults(current)
+        if scrubbed is not current:
+            changes[member.name] = scrubbed
+    if not changes:
+        return value
+    clone = copy.copy(value)
+    for name, new in changes.items():
+        setattr(clone, name, new)
+    return clone
+
+
 class IncompatibleService(RuntimeError):
-    """The service identity or wire contract differs from the pinned v1.3 contract."""
+    """The service identity or wire contract differs from the pinned ``/v0`` contract."""
 
 
 class CapabilityMissing(IncompatibleService):
     """The negotiated service does not advertise a required operation."""
+
+
+class WireRevisionUnsupported(IncompatibleService):
+    """The service no longer answers this client's ``CLIENT_WIRE_REVISION`` correctly.
+
+    Raised from the context floor or from a ``wire_revision_unsupported`` refusal; never
+    retryable (``__cause__`` is not a ``ServiceProblem``), the refusal is kept on ``problem``.
+    """
+
+    def __init__(self, message: str, problem: Problem | None = None) -> None:
+        self.problem = problem
+        super().__init__(message)
 
 
 class SessionTimeout(RuntimeError):
@@ -132,7 +246,19 @@ class IndeterminateWrite(RuntimeError):
 
 
 class CliCompatibilityRequired(RuntimeError):
-    """A named operation must be performed through an explicitly selected CLI path."""
+    """A named operation must be performed through an explicitly selected CLI path.
+
+    Raised by :meth:`BeadsSession.require_cli` for a row with no API route at all, and — before
+    any request is sent — by a capability-gated session method whose capability the negotiated
+    server does not advertise (``capability`` names it; a bd 1.3.x server advertises none of the
+    1.4.0 operations). Deliberately NOT an :class:`IncompatibleService`: the session is capable,
+    only this one operation takes its named ``bd`` route on this server, so a caller selects that
+    route for the operation instead of treating the whole session as unavailable.
+    """
+
+    def __init__(self, message: str, *, capability: str | None = None) -> None:
+        self.capability = capability
+        super().__init__(message)
 
 
 class ServiceProblem(RuntimeError):
@@ -205,6 +331,17 @@ class BeadsSession:
         self._http_write: httpx.Client | None = None
         self._sdk_write: AuthenticatedClient | None = None
         self.context: ContextResponse | None = None
+        #: The server's own ``wire_revision``, or ``None`` for a pre-signal (bd 1.3.x) server.
+        self.server_wire_revision: int | None = None
+
+    @property
+    def wire_revision(self) -> int | None:
+        """The negotiated wire revision: the server's own, or the pre-signal inference."""
+        if self.context is None:
+            return None
+        if self.server_wire_revision is None:
+            return PRE_SIGNAL_WIRE_REVISION
+        return self.server_wire_revision
 
     def __enter__(self) -> BeadsSession:
         self.open()
@@ -249,7 +386,11 @@ class BeadsSession:
             if token is None and not loopback:
                 raise ValueError("remote Beads endpoint requires a bearer token")
             startup_deadline = time.monotonic()
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        # Bd-Wire-Revision is optional and additive: a pre-signal server ignores it, a 1.4+ server
+        # refuses it (wire_revision_unsupported) if it no longer answers this revision correctly.
+        headers = {"Bd-Wire-Revision": str(CLIENT_WIRE_REVISION)}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         timeout = httpx.Timeout(endpoint.timeout_seconds)
         self._http = httpx.Client(
             base_url=url,
@@ -294,11 +435,10 @@ class BeadsSession:
                 live = health.sync_detailed(client=self._sdk)
                 if live.status_code != 200:
                     raise IncompatibleService(f"Beads health probe returned {live.status_code}")
-                context = self._unwrap(get_context.sync_detailed(client=self._sdk))
-                if not isinstance(context, ContextResponse):
-                    raise IncompatibleService("Beads context response has an unexpected shape")
-                self._verify_context(context)
+                context, server_revision = self._fetch_context()
+                self._verify_context(context, server_revision)
                 self.context = context
+                self.server_wire_revision = server_revision
                 assert self._http is not None
                 self._http.headers["Bd-Project-Id"] = context.project_id
                 assert self._http_write is not None
@@ -306,6 +446,15 @@ class BeadsSession:
                 self._unwrap(list_ready_work.sync_detailed(client=self._sdk, limit=1))
                 return
             except (httpx.ConnectError, httpx.TimeoutException, ServiceProblem) as exc:
+                if isinstance(exc, ServiceProblem) and exc.problem.reason == (
+                    "wire_revision_unsupported"
+                ):
+                    raise WireRevisionUnsupported(
+                        f"Beads refused client wire revision {CLIENT_WIRE_REVISION} "
+                        f"(server floor {exc.problem.min_wire_revision!r}, "
+                        f"server revision {exc.problem.wire_revision!r})",
+                        exc.problem,
+                    ) from None
                 if time.monotonic() >= deadline:
                     raise IncompatibleService("Beads service did not become ready") from exc
                 if self._process is not None and self._process.poll() is not None:
@@ -314,7 +463,48 @@ class BeadsSession:
                     ) from exc
                 time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
-    def _verify_context(self, context: ContextResponse) -> None:
+    def _fetch_context(self) -> tuple[ContextResponse, int | None]:
+        """``GET /v0/beads/context``, tolerating a pre-signal server.
+
+        The pinned spec makes ``wire_revision`` and ``min_client_wire_revision`` required, but a
+        bd 1.3.x server omits both. Absent members decode as the spec's own zero value (a decoded
+        ``0`` can only mean "omitted", since ``0`` and ``1`` are retired as sent values), and the
+        second element reports presence: the server's ``wire_revision``, or ``None``.
+        """
+        assert self._http is not None
+        response = self._http.get("/v0/beads/context")
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if response.status_code != 200:
+            if isinstance(payload, dict):
+                try:
+                    problem = Problem.from_dict(payload)
+                except (KeyError, TypeError, ValueError):
+                    problem = None
+                if problem is not None:
+                    raise ServiceProblem(problem)
+            raise IncompatibleService(f"Beads returned undocumented HTTP {response.status_code}")
+        if not isinstance(payload, dict):
+            raise IncompatibleService("Beads context response has an unexpected shape")
+        present = [name for name in _WIRE_REVISION_MEMBERS if name in payload]
+        if len(present) == 1:
+            raise IncompatibleService(f"Beads context carries only {present[0]}")
+        signal = bool(present)
+        if not signal:
+            payload = {**payload, **dict.fromkeys(_WIRE_REVISION_MEMBERS, 0)}
+        try:
+            context = ContextResponse.from_dict(payload)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise IncompatibleService("Beads context response has an unexpected shape") from exc
+        if signal and not (
+            type(context.wire_revision) is int and type(context.min_client_wire_revision) is int
+        ):
+            raise IncompatibleService("Beads context wire revision is not an integer")
+        return context, context.wire_revision if signal else None
+
+    def _verify_context(self, context: ContextResponse, server_revision: int | None) -> None:
         if context.api_version != "v0" or not _bd_version_supported(context.bd_version):
             raise IncompatibleService(
                 f"Beads API or release version unsupported (need API v0 and bd >=1.3.0,<2; "
@@ -329,6 +519,12 @@ class BeadsSession:
             self.expected.repo_root
         ):
             raise IncompatibleService("Beads repository identity mismatch")
+        if server_revision is not None and context.min_client_wire_revision > CLIENT_WIRE_REVISION:
+            raise WireRevisionUnsupported(
+                f"Beads no longer answers client wire revision {CLIENT_WIRE_REVISION} "
+                f"(server floor {context.min_client_wire_revision}, "
+                f"server revision {server_revision})"
+            )
         missing = self.expected.required_capabilities.difference(context.capabilities)
         if missing:
             raise CapabilityMissing(f"Beads capability missing: {', '.join(sorted(missing))}")
@@ -341,6 +537,22 @@ class BeadsSession:
             raise CapabilityMissing(f"Beads capability missing: {capability}")
         return client
 
+    def _require_or_cli(self, capability: str) -> None:
+        """Refuse a capability-gated (bd 1.4.0+) operation before any request when the negotiated
+        server does not advertise ``capability``: :class:`CliCompatibilityRequired` names the
+        matrix rows whose CLI route the caller selects instead (a 1.3.x server), never the
+        :class:`CapabilityMissing` that marks the whole session unusable."""
+        if self.context is None:
+            raise RuntimeError("Beads session is not open")
+        if capability in self.context.capabilities:
+            return
+        rows = capability_gated_operations().get(capability, ())
+        raise CliCompatibilityRequired(
+            f"{', '.join(rows) or capability}: Beads {self.context.bd_version} does not "
+            f"advertise {capability}; select the named CLI compatibility route",
+            capability=capability,
+        )
+
     @staticmethod
     def _unwrap(response: Response[T | Problem]) -> T:
         if isinstance(response.parsed, Problem):
@@ -351,6 +563,9 @@ class BeadsSession:
 
     def _read(self, capability: str, call: object, *args: object, **kwargs: object) -> object:
         client = self._require(capability)
+        operation = getattr(call, "__module__", "").rpartition(".")[2]
+        for name in _POST_1_3_DEFAULTED_PARAMS.get(operation, frozenset()):
+            kwargs.setdefault(name, UNSET)
         try:
             return self._unwrap(call(*args, client=client, **kwargs))  # type: ignore[operator]
         except httpx.TimeoutException as exc:
@@ -358,6 +573,8 @@ class BeadsSession:
 
     def _write(self, capability: str, call: object, *args: object, **kwargs: object) -> object:
         client = self._require(capability, write=True)
+        if "body" in kwargs:
+            kwargs["body"] = _omit_post_1_3_defaults(kwargs["body"])
         try:
             return self._unwrap(call(*args, client=client, **kwargs))  # type: ignore[operator]
         except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -560,6 +777,92 @@ class BeadsSession:
             "issues.casMetadata", compare_and_set_metadata.sync_detailed, issue_id, body=body
         )  # type: ignore[return-value]
 
+    # ---- capability-gated operations (bd 1.4.0, ``api_ready_when`` matrix rows) ---------------
+    # Each checks its capability FIRST and raises ``CliCompatibilityRequired`` without sending
+    # anything when the server lacks it; with it, the call behaves like every other session
+    # method (``ServiceProblem``, ``SessionTimeout`` for a read, ``IndeterminateWrite`` for a
+    # write — never replayed through ``bd``).
+
+    def list_blocked(
+        self,
+        *,
+        parent: str | None = None,
+        label: list[str] | None = None,
+        label_any: list[str] | None = None,
+        exclude_label: list[str] | None = None,
+    ) -> BlockedPage:
+        """``GET /v0/beads/blocked`` (``blocked.list``): ``bd blocked --json``'s listing, each
+        item carrying ``blocked_by``. One response, no limit and no cursor: a page claiming
+        ``has_more`` is refused (:class:`IncompatibleService`), as the spec requires, rather than
+        read as the whole listing. ``parent`` narrows to direct children (and dotted ids under
+        it), like ``bd blocked --parent`` — not ``list_issues``' recursive ``parent``. Filters
+        left ``None`` are not sent."""
+        self._require_or_cli("blocked.list")
+        kwargs: dict[str, object] = {}
+        if parent is not None:
+            kwargs["parent"] = parent
+        if label is not None:
+            kwargs["label"] = label
+        if label_any is not None:
+            kwargs["label_any"] = label_any
+        if exclude_label is not None:
+            kwargs["exclude_label"] = exclude_label
+        page: BlockedPage = self._read(  # type: ignore[assignment]
+            "blocked.list", list_blocked_issues.sync_detailed, **kwargs
+        )
+        if page.has_more:
+            raise IncompatibleService(
+                "Beads blocked listing is truncated (has_more) with no cursor"
+            )
+        return page
+
+    def batch_get_issues(self, ids: list[str]) -> BatchGetIssuesResult:
+        """``POST /v0/beads/issues:batchGet`` (``issues.batchGet``): many issues in ONE snapshot.
+        A read despite the POST (a timeout is :class:`SessionTimeout`). ``issues`` keeps the
+        request's first-mention order and each entry carries its ``revision``; an id naming no
+        row is listed in ``missing``, never a ``404``. Hydration is labels only (no dependencies,
+        dependents or comments — ``get_issue`` has those). At most :data:`BATCH_GET_MAX_IDS` ids
+        per call (``ValueError`` before sending); an empty list is legal."""
+        self._require_or_cli("issues.batchGet")
+        if len(ids) > BATCH_GET_MAX_IDS:
+            raise ValueError(f"batch get names {len(ids)} ids; the cap is {BATCH_GET_MAX_IDS}")
+        return self._read(  # type: ignore[return-value]
+            "issues.batchGet",
+            batch_get_issues.sync_detailed,
+            body=BatchGetIssuesRequest(ids=list(ids)),
+        )
+
+    def heartbeat_issue(self, issue_id: str, body: HeartbeatIssueRequest) -> HeartbeatIssueResponse:
+        """``POST /v0/beads/issues/{id}:heartbeat`` (``issues.heartbeat``): ``bd heartbeat``.
+        Fenced on the holder (``body.actor``) and the live claim; a refresh writes only the lease
+        (``revision`` unchanged), while ``rearmed: true`` reminted ``revision`` — re-read before a
+        guarded write. Safe to repeat."""
+        self._require_or_cli("issues.heartbeat")
+        return self._write(  # type: ignore[return-value]
+            "issues.heartbeat", heartbeat_issue.sync_detailed, issue_id, body=body
+        )
+
+    def reclaim_issues(self, body: ReclaimIssuesRequest) -> ReclaimIssuesResult:
+        """``POST /v0/beads/issues:reclaim`` (``issues.reclaim``): ``bd reclaim``. Reverts every
+        stale lease in scope to ``open`` in one transaction; scope members narrow and AND-combine,
+        ``any_replica`` widens. An id that is not a stale lease is simply absent from
+        ``reclaimed``; each reclaimed entry carries the row's fresh ``revision``."""
+        self._require_or_cli("issues.reclaim")
+        return self._write("issues.reclaim", reclaim_issues.sync_detailed, body=body)  # type: ignore[return-value]
+
+    def advance_molecule(
+        self, issue_id: str, body: AdvanceMoleculeRequest
+    ) -> AdvanceMoleculeResponse:
+        """``POST /v0/beads/issues/{id}:advanceMolecule`` (``issues.advanceMolecule``): the
+        operation behind ``bd close --continue``, for an already-closed step ``issue_id``. Names
+        the molecule's next ready step; with ``body.auto_claim`` it also claims it for
+        ``body.actor`` (a write, hence :class:`IndeterminateWrite` on a lost response). A step in
+        no molecule answers with ``molecule_id`` unset."""
+        self._require_or_cli("issues.advanceMolecule")
+        return self._write(  # type: ignore[return-value]
+            "issues.advanceMolecule", advance_molecule.sync_detailed, issue_id, body=body
+        )
+
     @staticmethod
     def require_cli(operation: str) -> None:
         """Name an unsupported or administrative operation at its call site."""
@@ -577,6 +880,7 @@ class BeadsSession:
 
     def close(self) -> None:
         self.context = None
+        self.server_wire_revision = None
         if self._http is not None:
             self._http.close()
             self._http = None

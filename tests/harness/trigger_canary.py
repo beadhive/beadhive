@@ -386,9 +386,11 @@ def expected_marks(profile: DoltProfile, rows: int) -> int:
     return 1 if profile.first_row_only else rows
 
 
-#: bh-sieai's 42 guard triggers (14 tables x 3 events) + bh-vje85's two monotonic fence triggers.
-#: Literal on purpose: adopt checks for exactly this number (condition 9), so a change to the
-#: table set must be a deliberate edit here too, not a silent consequence of ``GUARDED_TABLES``.
+#: bh-sieai's 42 guard triggers (14 tables x 3 events) + bh-vje85's two monotonic fence triggers:
+#: the composed prototype's script, which guards the v66 table set only. Literal on purpose: it
+#: pins the product's v66 count (``fence_schema.TRIGGER_COUNT``), so a change to that table set
+#: must be a deliberate edit here too. The product's count on a given store is schema-aware
+#: (``fence_schema.trigger_count``: 56 on bd 1.4's v74, ``tests/test_fence_v74_int.py``).
 COMPOSED_TRIGGER_COUNT = 44
 
 ISSUE_INSERT = (

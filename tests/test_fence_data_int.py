@@ -389,7 +389,9 @@ def test_embedded_bd_store_is_switched_on_by_its_data_alone(tmp_path, monkeypatc
         node_a = fd.FenceNode(fd.DoltCliEngine(a.dolt_dir, env=a.env))
         report = node_a.install("a", epoch)
         expect(
-            report.guard.total == 44, "44 bh_* triggers on a real bd store", report.guard.describe()
+            report.guard.total == fs.trigger_count(report.guard.tables) and report.guard.complete,
+            "every bh_* trigger the store's schema calls for on a real bd store",
+            report.guard.describe(),
         )
         node_a.provision_ident("a")
         a.push().check()
@@ -405,7 +407,7 @@ def test_embedded_bd_store_is_switched_on_by_its_data_alone(tmp_path, monkeypatc
 
         c.pull().check()
         node_c = fd.FenceNode(fd.DoltCliEngine(c.dolt_dir, env=c.env))
-        assert node_c.guard_report().count == 44
+        assert node_c.guard_report().count == report.guard.expected_count
         node_c.provision_ident("c")
         refused = c.sql(
             "insert into issues (id, title, description, design, acceptance_criteria, notes) "
@@ -428,8 +430,8 @@ def test_server_mode_install_goes_through_bd_sql_and_bd_dolt_commit(tmp_path):
         node = fd.FenceNode(fd.BdServerEngine(s.hive, env=s.env))
         report = node.install("s", epoch)
         expect(
-            report.guard.total == 44,
-            "44 bh_* triggers through bd's server",
+            report.guard.total == fs.trigger_count(report.guard.tables) and report.guard.complete,
+            "every bh_* trigger the store's schema calls for, through bd's server",
             report.guard.describe(),
         )
         assert report.seeded and report.committed
@@ -501,13 +503,17 @@ def test_server_mode_batched_install_equals_the_per_statement_install(tmp_path):
         first = reference.install("s", epoch, revision="r-canary")
         assert first.seeded and first.guard.complete
         per_statement = _fence_state(reference)
-        expect(len(per_statement["triggers"]) == 44, "44 triggers per statement")
+        present = reference.present_tables()  # read before the counted engine: no extra call
+        expect(
+            len(per_statement["triggers"]) == fs.trigger_count(present),
+            "the schema's full trigger set per statement",
+        )
         assert reference.uninstall("bh: canary rollback")
         assert reference.guard_report().total == 0
 
         engine = _Counted(s.hive, env=s.env)
         node = fd.FenceNode(engine)
-        engine.execute(fs.install_statements(("s", epoch, "r-canary")))
+        engine.execute(fs.install_statements(("s", epoch, "r-canary"), present))
         expect(
             len(engine.calls) == 1,
             "a whole fence install is one bd sql call",
@@ -564,6 +570,7 @@ def test_server_mode_held_session_equals_bd_sql_and_keeps_commit_and_push_on_bd(
         reference = fd.FenceNode(_Counted(s.hive, env=s.env))
         assert reference.install("s", epoch, revision="r-held").guard.complete
         via_bd = _fence_state(reference)
+        present = reference.present_tables()
         assert reference.uninstall("bh: held rollback")
 
         monkeypatch.setenv(fd.HELD_SESSION_ENV, "1")
@@ -573,7 +580,7 @@ def test_server_mode_held_session_equals_bd_sql_and_keeps_commit_and_push_on_bd(
             node = fd.FenceNode(engine)
             session = engine.held_session()
             expect(session is not None, "bd's endpoint is proven for a bd-server frame")
-            engine.execute(fs.install_statements(("s", epoch, "r-held")))
+            engine.execute(fs.install_statements(("s", epoch, "r-held"), present))
             assert engine.commit(fs.INSTALL_COMMIT_MESSAGE)
             assert node.require_writer_ready().complete
             held = _fence_state(node)

@@ -190,6 +190,10 @@ class FakeBeadsService:
         for key in ("issue_type", "priority", "assignee"):
             if key in patch:
                 row[key] = patch[key]
+        labels = [x for x in row.get("labels", []) if x not in patch.get("remove_labels", [])]
+        labels += [x for x in patch.get("add_labels", []) if x not in labels]
+        if "labels" in row or "add_labels" in patch or "remove_labels" in patch:
+            row["labels"] = labels
         return httpx.Response(200, json={"issue": _issue(row), "changed": True, "revision": "1"})
 
     def _close(self, bead: str, body: Any) -> httpx.Response:

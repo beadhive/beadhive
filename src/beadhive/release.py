@@ -140,9 +140,46 @@ def _without_workspace_version(payload: dict) -> dict:
     return normalized
 
 
+def _workspace_members_moved_in_step(
+    before_lock: dict, after_lock: dict, before_crate: object, version: str
+) -> tuple[dict, dict] | None:
+    """Both locks with the lockstep workspace members' versions removed, or None when one lags.
+
+    A workspace (path) member is a lock row with no `source`. Every member that inherits the
+    workspace version (`version.workspace = true`: `beadhive`, and the publish=false
+    `bd-api-v0-client-gen`) moves with the bump; the release hook's
+    `cargo update -p beadhive --offline` rewrites them all. A member at the old workspace version
+    must now be at `version` (a lagging one is a stale lock, not a version bump); a member on its
+    own fixed version must not move at all, so its version is left in for the comparison."""
+    import copy
+
+    before, after = copy.deepcopy(before_lock), copy.deepcopy(after_lock)
+
+    def members(payload: dict) -> dict[str, list[dict]]:
+        rows: dict[str, list[dict]] = {}
+        for row in payload.get("package", []):
+            if "source" not in row:
+                rows.setdefault(str(row.get("name")), []).append(row)
+        return rows
+
+    after_members = members(after)
+    for name, rows in members(before).items():
+        moved = after_members.get(name, [])
+        if len(rows) != 1 or len(moved) != 1:
+            return None  # a member added, removed or duplicated: not a version bump
+        if rows[0].get("version") != before_crate:
+            continue  # its own fixed version: compared as is below
+        if moved[0].get("version") != version:
+            return None
+        rows[0].pop("version", None)
+        moved[0].pop("version", None)
+    return before, after
+
+
 def _cargo_bump_is_version_only(main: Path, parent: str, sha: str, version: str) -> bool:
-    """Cargo.toml moved only `[workspace.package] version`, Cargo.lock only the `beadhive`
-    entry's version, and both now say `version` (the pyproject version of the same commit)."""
+    """Cargo.toml moved only `[workspace.package] version`, Cargo.lock only the versions of the
+    workspace members that inherit it (all of them, in step), and both now say `version` (the
+    pyproject version of the same commit)."""
     try:
         before_toml = tomllib.loads(_git_blob(main, parent, "Cargo.toml").decode())
         after_toml = tomllib.loads(_git_blob(main, sha, "Cargo.toml").decode())
@@ -151,24 +188,19 @@ def _cargo_bump_is_version_only(main: Path, parent: str, sha: str, version: str)
     except (ValueError, UnicodeDecodeError):  # added/removed or unparsable ⇒ not a version bump
         return False
     crate = after_toml.get("workspace", {}).get("package", {}).get("version")
+    before_crate = before_toml.get("workspace", {}).get("package", {}).get("version")
     locked = [
         r.get("version") for r in after_lock.get("package", []) if r.get("name") == "beadhive"
     ]
     if crate != version or locked != [version]:
         return False
-
-    def strip_lock(payload: dict) -> dict:
-        import copy
-
-        normalized = copy.deepcopy(payload)
-        for row in normalized.get("package", []):
-            if row.get("name") == "beadhive":
-                row.pop("version", None)
-        return normalized
-
-    return _without_workspace_version(before_toml) == _without_workspace_version(
-        after_toml
-    ) and strip_lock(before_lock) == strip_lock(after_lock)
+    stripped = _workspace_members_moved_in_step(before_lock, after_lock, before_crate, version)
+    if stripped is None:
+        return False
+    return (
+        _without_workspace_version(before_toml) == _without_workspace_version(after_toml)
+        and stripped[0] == stripped[1]
+    )
 
 
 def _server_json_is_version_only(main: Path, parent: str, sha: str) -> bool:

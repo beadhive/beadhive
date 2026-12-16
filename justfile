@@ -258,6 +258,7 @@ attest-rust:
     just rust-fmt-check
     just rust-lint
     just rust-test
+    just bd-api-v0-client-check
     just rust-deny
 
 # Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
@@ -302,6 +303,24 @@ rust-deny:
     "$deny" --version
     "$deny" check
 
+# The generated bd /v0 Rust client's drift check (bh-euz8ao), a leaf of the rust key: the Rust
+# analogue of beads-client-check's regenerate.py. crates/bd-api-v0-client-gen checks the pinned
+# spec's sha256, regenerates in memory with progenitor and compares the bytes with the checked-in
+# crates/beadhive/src/bd_api_v0/generated.rs (the client module folded into `beadhive`,
+# bh-h4a82k.3). `--locked`: the generator's own versions are part of
+# the output. `just bd-api-v0-client-regen` rewrites the file after a spec or generator change.
+bd-api-v0-client-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen
+
+bd-api-v0-client-regen:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen -- --write
+
 rust-build:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -321,7 +340,7 @@ rust-package:
     python3 scripts/sync-crate-vendor.py --check
     cargo package -p beadhive --locked
 
-rust-check: rust-fmt-check rust-lint rust-test rust-deny
+rust-check: rust-fmt-check rust-lint rust-test bd-api-v0-client-check rust-deny
 
 # sccache hit rate, or why the cache is off.
 rust-cache-stats:
@@ -1062,6 +1081,28 @@ test-integration-land:
 fence-canary:
     ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n auto tests \
         packages/beadhive-hq-storage-dolt/tests -m "fence_canary"
+
+# OPT-IN, never a gate (bh-2jtgy2): the real-bd tests against the bd TEST binary ([tools.bd-test]
+# in scripts/toolchain.toml, bd 1.4.0, installed into its own prefix and never on PATH; production
+# stays on [tools.bd]). Fenced, fresh disposable stores only; `bd --version` is in the run log
+# (build/test-bd-next/<stamp>/run.log). suite: real-service | integration | fence-canary | all.
+# scope=all runs the whole -m integration lane instead of the bd core subset; against=production is
+# the control run of the same suites on the pinned bd. Set TMPDIR to a disk, never RAM.
+# run the real-bd tests against the pinned bd test binary on fresh stores
+test-bd-next suite="all" scope="core" workers="4" against="test":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(--install --integration-scope {{quote(scope)}} --workers {{quote(workers)}} --against {{quote(against)}})
+    if [ {{quote(suite)}} != all ]; then args+=(--suite {{quote(suite)}}); fi
+    uv run --no-sync python scripts/test_bd_next.py "${args[@]}"
+
+# OPT-IN, never a gate (bh-gqvpkq): the Rust session layer's real-service tests
+# (crates/beadhive/tests/bd_api_v0_real_service.rs) through the same lane: built on the host, run
+# inside the fence against one fresh store and its two `bd serve`. against=production is the
+# control run on the pinned bd.
+# run the Rust session's real-bd tests against the pinned bd test binary on a fresh store
+test-bd-next-rust against="test":
+    uv run --no-sync python scripts/test_bd_next.py --install --rust-only --workers 1 --against {{quote(against)}}
 
 # NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
 # fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no

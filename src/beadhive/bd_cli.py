@@ -101,7 +101,7 @@ def planning_gates(main: Path) -> Any:
 
 def routes(cwd: Any) -> Any:
     """Named root-shell compatibility routes, with argv shaped by ``beadhive-bd-cli``."""
-    return package().CliRoutes(transport(), cwd)
+    return bd.wrap_routes(package().CliRoutes(transport(), cwd), cwd)
 
 
 # ---- the ready reads ---------------------------------------------------------------------------

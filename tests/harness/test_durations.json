@@ -258,7 +258,7 @@
 "tests.test_always_run::test_the_push_gate_shares_the_one_decision": 0.26,
 "tests.test_always_run::test_the_set_runs_in_the_hives_own_clone": 0.23,
 "tests.test_attest_rust_key::test_attest_rust_passes_with_a_clear_line_without_a_workspace": 0.04,
-"tests.test_attest_rust_key::test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace": 0.23,
+"tests.test_attest_rust_key::test_attest_rust_runs_the_five_leaves_in_a_throwaway_workspace": 0.23,
 "tests.test_attest_rust_key::test_real_cargo_runs_test_leaf_in_a_throwaway_workspace": 0.4,
 "tests.test_attest_rust_key::test_rust_env_finds_rustups_cargo_and_mises_cargo_deny_off_path": 0.03,
 "tests.test_attest_rust_key::test_rust_env_honours_the_grant_and_an_inherited_basedirs": 0.05,

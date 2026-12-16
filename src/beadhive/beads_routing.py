@@ -43,6 +43,14 @@ session for this: a read is moved only where the 0.31 s open is already paid. No
 the ``cli`` route, a fallback-selected command, another hive, a worktree path, a FORWARDED
 checkout — and every read is the ``bd`` subprocess it always was.
 
+**Route-aware shell writes (bh-tue9d1).** :func:`bind_session` binds the same session for the
+api-ready writes too: ``bd.routes(main)``'s label add/remove, comment add, dependency add/remove
+and one-key metadata document answer over it through the operation matrix
+(:class:`SessionBeadWrites`) instead of spawning ``bd``. A write the session declines before
+sending (capability not advertised, no actor) runs on the CLI; a write that was sent and failed or
+came back unknown is reported and never replayed through ``bd``. Gates, set-state, merge-slot,
+config set, history, dolt, sql and init stay CLI by design.
+
 Read-after-write: on a checkout that does not forward, the command's ``bd`` subprocess writes and
 its session reads reach the same Dolt server, and each session read is a fresh request after the
 write's process has exited (committed), so a read sees the command's earlier writes. On a
@@ -285,6 +293,39 @@ class SessionBeadReads:
             self._failed("work.issue.get", exc)
             return None
 
+    def states_for(self, ids: Sequence[str], dim: str) -> dict[str, str]:
+        """State ``dim`` for every requested id from ``batchGet`` calls (``issues.batchGet``, bd
+        1.4): one request per :data:`BATCH_GET_MAX_IDS` ids instead of one per bead.
+
+        Same answer as :func:`beadhive.bd.states_for`'s ``bd list --id`` read: first-request
+        order, duplicates collapsed, and a missing id, a read that failed once sent, or an unset
+        dimension is ``""``. Only labels are read, which is exactly the hydration ``batchGet``
+        returns. A server without the capability raises :class:`beadhive.bd.NotServed` before
+        anything is sent, and ``bd`` answers."""
+        self._require("issues.batchGet")
+        client = importlib.import_module("beadhive_beads_client")
+        requested = list(dict.fromkeys(str(bead_id) for bead_id in ids))
+        values = {bead_id: "" for bead_id in requested}
+        query_ids = [bead_id for bead_id in requested if bead_id]
+        prefix = f"{dim}:"
+        cap = client.BATCH_GET_MAX_IDS
+        try:
+            for start in range(0, len(query_ids), cap):
+                result = self._call("work.issue.batch-get", query_ids[start : start + cap])
+                for issue in result.issues:
+                    bead_id = str(issue.id)
+                    if bead_id not in values:
+                        continue
+                    labels = issue.labels if isinstance(issue.labels, list) else []
+                    for label in labels:
+                        if str(label).startswith(prefix):
+                            values[bead_id] = str(label)[len(prefix) :]
+                            break
+        except _read_failures() as exc:
+            self._failed("work.issue.batch-get", exc)
+            return {bead_id: "" for bead_id in requested}
+        return values
+
     def child_rows(
         self, parent: str, extra: Sequence[str], *, include_closed: bool
     ) -> list[dict] | None:
@@ -351,6 +392,230 @@ class SessionBeadReads:
         except _read_failures() as exc:
             self._failed("work.config.get", exc)
             return None
+
+
+# ---- session-served shell writes (bh-tue9d1) ----------------------------------------
+#
+# Session-served shell writes (bh-tue9d1): the api-ready write routes the shell still spawned
+# ``bd`` for, answered over the Beads session a seam already holds.
+#
+# :mod:`beadhive.bd` carries the port (:class:`beadhive.bd.SessionWrites`) and the session-first
+# wrapper over ``CliRoutes``; a seam that holds an open session binds this module's
+# :class:`SessionBeadWrites` beside its reads (:func:`beadhive.beads_routing.bind_session`). Nothing
+# here opens a session or starts a service.
+#
+# Every call goes through the operation matrix — ``default_table().select_api`` decides whether
+# the row is servable on this session BEFORE anything is sent, and ``call_api`` makes the one call;
+# the session method is never chosen here:
+#
+# ======================  =================================================
+# bh operation            session method (matrix row)
+# ======================  =================================================
+# label add / remove      ``update_issue`` (``plan.labels.update``)
+# comment add             ``add_comment`` (``work.feedback.comment.add``)
+# dependency add          ``add_dependencies`` (``work.dependencies.add``)
+# dependency remove       ``remove_dependency`` (``work.dependencies.remove``)
+# one-key metadata doc    ``get_issue`` (``work.issue.get``) then
+#                         ``compare_and_set_metadata``
+#                         (``plan.metadata.compare-and-set``)
+# ======================  =================================================
+#
+# **Declined before sending** (:class:`beadhive.bd.NotServed`, the CLI route runs): the matrix
+# cannot serve the row on this session (capability not advertised, a gated row without its
+# capability), or the write has no actor to attribute it to — ``bd`` would fall back to its own
+# ambient identity, which the API has no equivalent of.
+#
+# **After sending, never the CLI**: a refusal (:class:`ServiceProblem`) is a nonzero
+# :class:`~beadhive.bd.WriteResult` carrying the service's own words; a lost response
+# (:class:`IndeterminateWrite`) or any other failure past the send is a nonzero result saying the
+# write may have committed and must be read before retrying. Replaying an HTTP write through ``bd``
+# could apply it twice.
+
+
+def _client() -> Any:
+    return importlib.import_module("beadhive_beads_client")
+
+
+def _models() -> Any:
+    return importlib.import_module("bd_api_v0_client.models")
+
+
+def _failed(message: str) -> bd.WriteResult:
+    return bd.WriteResult(returncode=1, stderr=f"Error: {message}\n")
+
+
+class SessionBeadWrites:
+    """:class:`beadhive.bd.SessionWrites` over one OPEN, context-verified ``BeadsSession``."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    # -- the matrix ------------------------------------------------------------------------
+
+    def _decline_unless_servable(self, *operations: str) -> None:
+        """Select every named matrix row against the session's capabilities; a row the session
+        cannot serve declines the whole write before anything is sent."""
+        client = _client()
+        context = getattr(self._session, "context", None)
+        capabilities = getattr(context, "capabilities", None)
+        if not isinstance(capabilities, (list, tuple, set, frozenset)):
+            raise bd.NotServed("no session context")
+        table = _core().default_table()
+        for operation in operations:
+            try:
+                table.select_api(operation, capabilities)
+            except (client.CapabilityMissing, client.CliCompatibilityRequired) as exc:
+                raise bd.NotServed(str(exc)) from exc
+
+    @staticmethod
+    def _need_actor(actor: str) -> None:
+        if not actor:
+            raise bd.NotServed("no actor to attribute the write to")
+
+    def _call(self, operation: str, *args: Any, **kwargs: Any) -> Any:
+        return _core().default_table().call_api(self._session, operation, *args, **kwargs)
+
+    def _send(self, operation: str, bead: str, send: Any) -> bd.WriteResult:
+        """Run one matrix call and shape its outcome like a ``bd`` process: done, refused, or
+        outcome unknown — and in none of the three a retry through ``bd``."""
+        client = _client()
+        try:
+            send()
+        except client.ServiceProblem as exc:
+            problem = exc.problem
+            detail = getattr(problem, "detail", "") or ""
+            code = getattr(problem, "code", "") or ""
+            return _failed(f"{operation} refused by Beads for {bead}: {code} {detail}".rstrip())
+        except client.IndeterminateWrite:
+            log.get_logger("beadhive.bd").warning(
+                "session_write_indeterminate", operation=operation, bead=bead
+            )
+            return _failed(
+                f"{operation} for {bead}: outcome unknown — the write may have committed; read "
+                "the bead before retrying (never replayed through bd)"
+            )
+        except _read_failures() as exc:
+            log.get_logger("beadhive.bd").warning(
+                "session_write_failed", operation=operation, bead=bead, error=str(exc)
+            )
+            return _failed(
+                f"{operation} for {bead} failed after it was sent ({exc or type(exc).__name__}); "
+                "the write may have committed — read the bead before retrying"
+            )
+        return bd.WriteResult()
+
+    # -- labels ----------------------------------------------------------------------------
+
+    def _patch_labels(self, bead: str, actor: str, **patch: list[str]) -> bd.WriteResult:
+        self._need_actor(actor)
+        self._decline_unless_servable("plan.labels.update")
+        models = _models()
+        request = models.UpdateIssueRequest(actor=actor, patch=models.IssuePatchBody(**patch))
+        return self._send(
+            "label update",
+            bead,
+            lambda: self._call("plan.labels.update", bead, request),
+        )
+
+    def add_label(self, bead: str, label: str, *, actor: str) -> bd.WriteResult:
+        return self._patch_labels(bead, actor, add_labels=[label])
+
+    def remove_label(self, bead: str, label: str, *, actor: str) -> bd.WriteResult:
+        return self._patch_labels(bead, actor, remove_labels=[label])
+
+    # -- comments --------------------------------------------------------------------------
+
+    def comment_add(self, bead: str, body: str, *, author: str, actor: str) -> bd.WriteResult:
+        self._need_actor(actor)
+        if not author:
+            raise bd.NotServed("no author for the comment")
+        self._decline_unless_servable("work.feedback.comment.add")
+        request = _models().AddCommentRequest(author=author, text=body)
+        return self._send(
+            "comment add",
+            bead,
+            lambda: self._call("work.feedback.comment.add", bead, request),
+        )
+
+    # -- dependencies ----------------------------------------------------------------------
+
+    def dependency_add(self, source: str, target: str, type_: str, *, actor: str) -> bd.WriteResult:
+        self._need_actor(actor)
+        self._decline_unless_servable("work.dependencies.add")
+        models = _models()
+        edge = models.DependencyEdge(issue_id=source, depends_on_id=target, type_=type_)
+        request = models.AddDependenciesRequest(actor=actor, edges=[edge])
+        return self._send(
+            "dependency add",
+            source,
+            lambda: self._call("work.dependencies.add", request),
+        )
+
+    def dependency_remove(self, source: str, target: str, *, actor: str) -> bd.WriteResult:
+        self._need_actor(actor)
+        self._decline_unless_servable("work.dependencies.remove")
+        models = _models()
+        request = models.RemoveDependencyRequest(actor=actor, issue_id=source, depends_on_id=target)
+        return self._send(
+            "dependency remove",
+            source,
+            lambda: self._call("work.dependencies.remove", request),
+        )
+
+    # -- one metadata document -------------------------------------------------------------
+
+    def set_metadata_document(
+        self, bead: str, key: str, document: Any, *, actor: str
+    ) -> bd.WriteResult:
+        """Rewrite ONE top-level metadata key whole: read the key, then swap it guarded by the
+        value just read (absent is expected absent). A lost race is a refusal that wrote
+        nothing; ``bd update --metadata`` would have overwritten it."""
+        self._need_actor(actor)
+        self._decline_unless_servable("work.issue.get", "plan.metadata.compare-and-set")
+        client = _client()
+        try:
+            details = self._call("work.issue.get", bead)
+        except client.ServiceProblem as exc:
+            problem = exc.problem
+            return _failed(
+                f"metadata update refused by Beads for {bead}: "
+                f"{getattr(problem, 'code', '')} {getattr(problem, 'detail', '')}".rstrip()
+            )
+        except (client.SessionTimeout, *_read_failures()) as exc:
+            return _failed(f"metadata update for {bead}: the read before the swap failed: {exc}")
+        metadata = details.to_dict().get("metadata")
+        present = isinstance(metadata, dict) and key in metadata
+        fields: dict[str, Any] = {"actor": actor, "key": key, "value": document}
+        if present:
+            fields["expected"] = metadata[key]
+        request = _models().CompareAndSetMetadataRequest(**fields)
+        outcome: list[Any] = []
+
+        def swap() -> None:
+            outcome.append(self._call("plan.metadata.compare-and-set", bead, request))
+
+        result = self._send("metadata update", bead, swap)
+        if result.returncode == 0 and not getattr(outcome[0], "swapped", False):
+            return _failed(
+                f"{key} of {bead} changed since it was read — nothing was written; "
+                "re-read and retry"
+            )
+        return result
+
+
+@contextlib.contextmanager
+def bind_session(main: Path, session: Any) -> Iterator[None]:
+    """:func:`bind_reads` AND the session-served api-ready writes (bh-tue9d1) for ``main``'s hive:
+    :mod:`beadhive.bd`'s label / comment / dependency / one-key-metadata routes answer over
+    ``session`` through the operation matrix (:class:`SessionBeadWrites`) until the block exits.
+    The same forwarded-checkout rule applies: nothing is bound there."""
+    if _forwarded(main):
+        log.get_logger("beadhive.bd").debug("session_reads_not_bound", reason="forwarded")
+        yield
+        return
+    writes = SessionBeadWrites(session)
+    with bd.serving_reads(main, SessionBeadReads(session)), bd.serving_writes(main, writes):
+        yield
 
 
 def _forwarded(main: Path) -> bool:

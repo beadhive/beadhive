@@ -19,7 +19,7 @@ the document's own read and write decode it; the queue and lookup reads never do
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from typing import Any, Protocol
@@ -465,8 +465,12 @@ class BdReportStore:
         stale = [
             label for label in data.get("labels") or () if str(label).startswith(f"{dimension}:")
         ]
-        for label in stale:
-            result = self._routes.issue_remove_label(bead, str(label), actor=actor, capture=True)
+        self._remove_labels(bead, [str(label) for label in stale], actor=actor)
+
+    def _remove_labels(self, bead: str, labels: Sequence[str], *, actor: str) -> None:
+        """Drop ``labels`` from ``bead``; a sibling store serving another route overrides this."""
+        for label in labels:
+            result = self._routes.issue_remove_label(bead, label, actor=actor, capture=True)
             self._check(result, "clear_state", bead)
 
     def record_snapshot(self, bead: str, snapshot: SourceSnapshot, *, actor: str) -> None:
