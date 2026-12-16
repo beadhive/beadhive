@@ -1,0 +1,42 @@
+{
+  "bead": "bh-tlbuoo",
+  "commit": "18e19fd0a9580355f437c6572a983292bf069ade",
+  "keys": [
+    {
+      "key": "bd-cli",
+      "shards": 1
+    },
+    {
+      "key": "hq-storage",
+      "shards": 1
+    },
+    {
+      "key": "packages",
+      "shards": 1
+    },
+    {
+      "key": "docs",
+      "shards": 1
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 4
+    },
+    {
+      "key": "architecture-contracts",
+      "shards": 1
+    },
+    {
+      "key": "unit",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 17,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "6c23b73f09e97130eefe5eaeb2a4c2f213189c3d"
+}
