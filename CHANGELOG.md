@@ -13,6 +13,23 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.7 (2026-12-16)
+
+### Fix
+
+- **host**: on a frame with no current, adopt stages the running version, then checks its seal and measured digest
+- **runtime**: admit a frame's first pointer from a verified seal and accept --rollout
+- **host**: refuse adopt and warn in doctor on a later systemd drop-in override or a vendor unit
+- **tests**: declare the repo-script spawn in the apt drop-script test
+- **ci**: drop the Microsoft apt source before every apt-get update
+- **tests**: wait on the daemon ready listener
+- **tests**: live-contract asserts snapshot status and waits on daemon readiness
+- **doctor**: share the writer-fence probe with warnings and run every section by default
+
+### Perf
+
+- **doctor**: fan out the writer_fence section over read-only bd reads
+
 ## v0.49.6 (2026-12-16)
 
 ### Fix
