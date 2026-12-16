@@ -46,6 +46,16 @@ even when `warnings` is configured into the skip list.
 - **Harness** — (`executor`/`transient` hosts only) whether this host's Claude Code
   `bh@beadhive` plugin — the AGF role skills a seat needs to exist at all — is installed.
   Silent for a `viewer` host or one with no role registered yet, same convention as **Seats**.
+- **Validation broker** (`--section validation_broker`) — every live local validation broker
+  engine on this host (`work.validation_broker.engine: local`): its keys still queued, each with
+  what it needs, how long it has waited and which dimensions are short against the free amounts
+  of the engine's last host probe, and its running grants with their owners (job, bead and pid).
+  Each engine publishes its queue under the validation slot directory, one file per process;
+  `uv run python -m beadhive.validation_broker_engine --queue [--json]` prints the same view.
+  When memory is short and a RAM-backed `TMPDIR` holds stale scratch (`bh-hermetic-*`,
+  `bh-app-*`, `pytest-of-*/pytest-*` untouched for an hour), it names that as the likely cause
+  and points at the sweep (bh-x2g6v, bh-nw73c). A key that waits also prints this to the gate's
+  output: after 10 seconds, then every 5 minutes while it still waits.
 - **Warnings** — orgs missing from `config.yaml`, required-org prefix violations, prefix
   collisions, git repos git-workspace isn't tracking, folders with no git repo, unrecognized
   top-level folders, hives missing a local `.beads/`, workspace-lock.toml paths nested deeper

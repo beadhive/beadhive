@@ -3953,6 +3953,7 @@ SECTION_NAMES: tuple[str, ...] = (
     "writer_fence",
     "forward",
     "validation_routing",
+    "validation_broker",
     "warnings",
 )
 
@@ -4152,6 +4153,7 @@ def _collect(
         "writer_fence": lambda: _data_writer_fence(cfg, fence_probe),
         "forward": lambda: _data_forward(cfg),
         "validation_routing": lambda: _data_validation_routing(cfg),
+        "validation_broker": lambda: _data_validation_broker(),
     }
     data: dict = {}
     for name in run:
@@ -4405,6 +4407,27 @@ def _render_validation_routing(data: dict) -> None:
     render(typer.echo, data)
 
 
+def _data_validation_broker() -> dict:
+    """Every live local validation broker engine's queued keys (need, wait, short dimensions)
+    and running grants (job, bead, pid) on this host, from the queues each engine publishes
+    (bh-1473w0). Read-only: a directory read, no probe of the engines themselves."""
+    from . import validation_broker_engine
+
+    try:
+        return validation_broker_engine.queue_report()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic never takes doctor down
+        return {"error": str(exc), "engines": [], "queued": 0, "running": 0, "hints": {}}
+
+
+def _render_validation_broker(data: dict) -> None:
+    from . import validation_broker_engine
+
+    if data.get("error"):
+        typer.echo(f"\n# Validation broker (local engine queues)\n  unreadable: {data['error']}")
+        return
+    validation_broker_engine.render_queue_report(data)
+
+
 def doctor_payload(
     *, full_seats: bool = False, sections: list[str] | None = None, full: bool = False
 ) -> dict:
@@ -4418,7 +4441,8 @@ def doctor_payload(
     ``seats``, ``intake_holds``, ``intake_reports``,
     ``install``, ``observability``, ``build_verify``, ``tracker_adapters``, ``link_coverage``,
     ``writer_fence``,
-    ``forward``, ``validation_routing``, ``trust_profile``, ``write_policy``, ``warnings``), plus
+    ``forward``, ``validation_routing``, ``validation_broker``, ``trust_profile``,
+    ``write_policy``, ``warnings``), plus
     ``timings`` (section name -> milliseconds
     from a monotonic clock, plus ``total`` — bh-8nnh7, metadata for attributing doctor's cost,
     always present regardless of ``--json``/verbosity), under the ``schema_version`` / ``command``
@@ -4566,6 +4590,7 @@ def doctor(
         ("writer_fence", lambda d: _render_writer_fence(d or [])),
         ("forward", lambda d: _render_forward(d or [])),
         ("validation_routing", lambda d: _render_validation_routing(d)),
+        ("validation_broker", lambda d: _render_validation_broker(d)),
         ("warnings", lambda d: _render_warnings(d)),
     )
     for name, render in renders:

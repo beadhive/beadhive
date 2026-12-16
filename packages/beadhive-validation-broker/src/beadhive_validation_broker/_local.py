@@ -51,6 +51,13 @@ to a root whose bound fits every queued key of the group. Nested jobs run in the
 and carve their disk from the parent's grant. Without roots nothing here changes: ``disk_bytes``
 is ignored and ``Grant.root`` is ``None``.
 
+**Visibility** (``bh-1473w0``). :meth:`LocalEngine.snapshot` is a read-only view of the queue
+(each job's need and wait) and the running grants with their owners, against the host free
+amounts from the last probe; it never probes and never admits. An ``observer`` receives a fresh
+snapshot after every admission pass that changed something, and at least every
+``observe_seconds`` while jobs wait, so a publisher can show this in-process queue to other
+processes (:class:`~beadhive_validation_broker.QueuePublisher`).
+
 Durable leases, reconcile on restart and the brake's signals are out of scope here
 (``bh-fmuqq.2``, ``bh-6a76l``).
 """
@@ -60,11 +67,12 @@ from __future__ import annotations
 import itertools
 import math
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ._errors import BrokerUnavailable, GrantRefused, GrantTimeout, LeaseLost
 from ._ports import Availability, Clock, ProcessLiveness
+from ._queue import QueuedJob, QueueSnapshot, RunningGrant
 from ._roots import ROOT_POOL_PREFIX, DiskSpace, ExecutionRoot, validate_roots
 from ._types import (
     ZERO,
@@ -169,6 +177,7 @@ class _Entry:
     spec: JobSpec
     handle: JobHandle
     arrival: int
+    submitted_at: float = 0.0
     state: str = _QUEUED
     grant: Grant | None = None
     children: list[str] = field(default_factory=list)
@@ -199,9 +208,13 @@ class LocalEngine:
         repoll_seconds: float = 1.0,
         roots: Sequence[ExecutionRoot] = (),
         disk_space: DiskSpace | None = None,
+        observer: Callable[[QueueSnapshot], None] | None = None,
+        observe_seconds: float = 30.0,
     ) -> None:
         if repoll_seconds <= 0:
             raise ValueError("repoll_seconds must be positive")
+        if observe_seconds <= 0:
+            raise ValueError("observe_seconds must be positive")
         if any(name.startswith(ROOT_POOL_PREFIX) for name in budget.pools):
             raise ValueError(f"pool names starting with {ROOT_POOL_PREFIX!r} are reserved")
         self._roots = validate_roots(roots)
@@ -227,6 +240,10 @@ class LocalEngine:
         self._brake = BrakeLevel.GREEN
         self._probe_error: Exception | None = None
         self._measured: Capacity | None = None
+        self._root_free: dict[str, int] | None = None  # the last disk probe, per root path
+        self._observer = observer
+        self._observe_seconds = observe_seconds
+        self._observed: tuple[int, float] | None = None  # (event count, clock) of the last call
         self._easy_reservations = 0
         self._backfill_refused = 0
 
@@ -272,7 +289,7 @@ class LocalEngine:
                 self._probe()  # a failing availability probe refuses before anything is queued
             arrival = next(self._arrivals)
             handle = JobHandle(job.job_id, self.name, str(arrival))
-            entry = _Entry(job, handle, arrival)
+            entry = _Entry(job, handle, arrival, submitted_at=self._clock())
             self._entries[job.job_id] = entry
             if job.parent_lease is not None:
                 self._lease_holder(job).children.append(job.job_id)
@@ -354,6 +371,83 @@ class LocalEngine:
         with self._cond:
             self._require_up()
             return iter([e for e in self._events if e.seq > since])
+
+    # ---- visibility (not part of the port) ---------------------------------------------
+
+    def snapshot(self) -> QueueSnapshot:
+        """The queue and running grants now, against the host free amounts of the last probe.
+
+        Read-only: no probe, no admission pass, and it answers even while the engine is down.
+        """
+        with self._cond:
+            now = self._clock()
+            in_use = self._in_use()
+            free: Capacity | None = None
+            if self._availability is None or self._measured is not None:
+                free = self._limit(self._measured, self._root_free) - in_use
+            queued, running = [], []
+            for entry in sorted(self._entries.values(), key=lambda e: e.arrival):
+                spec = entry.spec
+                if entry.state == _QUEUED and spec.parent_lease is None:
+                    queued.append(
+                        QueuedJob(
+                            job_id=spec.job_id,
+                            group=spec.group,
+                            owner=spec.owner,
+                            priority=spec.priority,
+                            need=spec.reservation.minimum(),
+                            waited_s=now - entry.submitted_at,
+                            key=spec.key,
+                            subject=spec.subject,
+                            disk_bytes=spec.reservation.disk_bytes if self._roots else 0,
+                        )
+                    )
+                elif entry.state == _RUNNING and entry.grant is not None:
+                    grant = entry.grant
+                    running.append(
+                        RunningGrant(
+                            job_id=spec.job_id,
+                            group=spec.group,
+                            owner=spec.owner,
+                            lease_id=grant.lease_id,
+                            amounts=grant.amounts,
+                            held_s=now - grant.granted_at,
+                            key=spec.key,
+                            subject=spec.subject,
+                            root=grant.root,
+                            parent_lease=grant.parent_lease,
+                        )
+                    )
+            error = self._probe_error
+            return QueueSnapshot(
+                backend=self.name,
+                budget=self._budget,
+                floor=self._floor,
+                in_use=in_use,
+                free=free,
+                measured=self._measured,
+                brake=self._brake,
+                queued=tuple(queued),
+                running=tuple(running),
+                probe_error=None if error is None else str(error),
+            )
+
+    def _observe(self) -> None:
+        """Hand the observer a snapshot when something changed, or ``observe_seconds`` after the
+        last one while a job waits. An observer failure never reaches admission."""
+        if self._observer is None:
+            return
+        now, seen = self._clock(), len(self._events)
+        if self._observed is not None:
+            last_seen, last_at = self._observed
+            waiting = any(e.state == _QUEUED for e in self._entries.values())
+            if seen == last_seen and not (waiting and now - last_at >= self._observe_seconds):
+                return
+        self._observed = (seen, now)
+        try:
+            self._observer(self.snapshot())
+        except Exception:  # noqa: BLE001 - visibility must never break validation
+            pass
 
     # ---- bookkeeping -------------------------------------------------------------------
 
@@ -491,8 +585,15 @@ class LocalEngine:
 
     def _host_free(self) -> Capacity:
         """``min(budget, measured available - floor) - in use``, per dimension."""
-        limit = self._budget
         measured = self._probe()
+        if self._roots:
+            self._root_free = self._measure_roots()
+        return self._limit(measured, self._root_free) - self._in_use()
+
+    def _limit(self, measured: Capacity | None, root_free: Mapping[str, int] | None) -> Capacity:
+        """``min(budget, measured available - floor)`` per dimension, roots clamped by
+        ``root_free`` (their last measured free bytes) when given."""
+        limit = self._budget
         if measured is not None:
             room = measured - self._floor
             pools = {
@@ -502,15 +603,14 @@ class LocalEngine:
             limit = Capacity(
                 min(limit.cpu, room.cpu), min(limit.memory_bytes, room.memory_bytes), pools
             )
-        if self._roots:
+        if self._roots and root_free is not None:
             # Like memory, measured free space is not credited back with what running leases
             # will still write: conservative by design.
             pools = dict(limit.pools)
-            free = self._measure_roots()
             for root in self._roots:
-                pools[root.pool] = min(pools[root.pool], free[root.path])
+                pools[root.pool] = min(pools[root.pool], root_free.get(root.path, 0))
             limit = Capacity(limit.cpu, limit.memory_bytes, pools)
-        return limit - self._in_use()
+        return limit
 
     # ---- admission ---------------------------------------------------------------------
 
@@ -521,6 +621,7 @@ class LocalEngine:
         for name in [g for g in self._groups if not self._group_live(g)]:
             del self._groups[name]
         self._cond.notify_all()
+        self._observe()
 
     def _group_live(self, group: str) -> bool:
         return any(

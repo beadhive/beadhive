@@ -118,7 +118,10 @@ the budget and floor never exceed what the host layer allows.
 
 `uv run python -m beadhive.validation_broker_engine [--hive H] [--json]` prints the effective
 settings for a hive and the source of each field: `hive`, `global` (merged host/fleet), `default`,
-`host cap` (a hive request the host limit lowered) or `BH_VALIDATION_BROKER_ENGINE`.
+`host cap` (a hive request the host limit lowered) or `BH_VALIDATION_BROKER_ENGINE`. With
+`--queue` it lists instead what the local engines on this host are doing: queued keys with their
+need, wait and short dimensions, and running grants with their owners (the same view as
+`bh doctor --section validation_broker`, see [DIAGNOSTICS](DIAGNOSTICS.md)).
 
 ## HQ configuration authority {#hq-configuration-authority}
 
