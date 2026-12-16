@@ -98,6 +98,19 @@ async def _await_harness(
         raise AssertionError(f"live-contract harness deadline expired: {label}") from exc
 
 
+def _snapshot_cursor(snapshot: httpx.Response) -> dict[str, Any]:
+    """Return the snapshot cursor, or fail with the real status and body, never a KeyError."""
+
+    assert snapshot.status_code == 200, (
+        f"hive snapshot answered {snapshot.status_code}, expected 200: {snapshot.text[:1000]}"
+    )
+    body = snapshot.json()
+    assert isinstance(body, dict) and "cursor" in body, (
+        f"hive snapshot 200 body has no cursor: {snapshot.text[:1000]}"
+    )
+    return body["cursor"]
+
+
 async def _wait_for_child_heartbeat(diagnostics: dict[str, Any], *, after: int) -> int:
     """Wait until the child event loop proves progress beyond one observed heartbeat."""
 
@@ -841,6 +854,9 @@ async def _run_live_contract_scenario_body(
         writer=run_journal.WRITER_BAML,
     )
     runtime = host_daemon.DaemonRuntime(shutdown_budget=3)
+    # The daemon's own readiness signal (published after startup callbacks), not wall time.
+    daemon_ready = threading.Event()
+    runtime.add_ready_listener(daemon_ready.set)
     app = _build_product_application(
         runtime=runtime,
         control_record=_control_record(home, port),
@@ -911,13 +927,14 @@ async def _run_live_contract_scenario_body(
         }
         set_phase("transport-connect")
         async with httpx.AsyncClient(base_url=base_url, timeout=5) as client:
+            await _wait_for_rendezvous(daemon_ready, label="daemon readiness published")
             health = await client.get("/health")
             assert health.status_code == 200
             snapshot = await client.get(
                 "/api/v1/hives/github%2Fbeadhive%2Flive-contract/snapshot",
                 headers=auth,
             )
-            cursor = snapshot.json()["cursor"]
+            cursor = _snapshot_cursor(snapshot)
             events_path = "/api/v1/hives/github%2Fbeadhive%2Flive-contract/events"
             async with (
                 Client(stdio_mcp, timeout=20) as stdio_client,
@@ -1309,3 +1326,15 @@ async def _read_sse_events(
             event_id = ""
             data = ""
     raise AssertionError("authenticated SSE closed before an operator event arrived")
+
+
+def test_snapshot_cursor_reports_status_and_body_of_a_not_ready_daemon() -> None:
+    starved = httpx.Response(
+        503, json={"error": {"code": "snapshot_source_unavailable", "retryable": True}}
+    )
+    with pytest.raises(AssertionError, match=r"answered 503.*snapshot_source_unavailable"):
+        _snapshot_cursor(starved)
+    with pytest.raises(AssertionError, match="no cursor"):
+        _snapshot_cursor(httpx.Response(200, json={}))
+    cursor = {"subscriptionId": "s", "producerEpoch": "e", "sequence": 1}
+    assert _snapshot_cursor(httpx.Response(200, json={"cursor": cursor})) == cursor
