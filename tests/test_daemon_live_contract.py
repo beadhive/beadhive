@@ -111,28 +111,6 @@ def _snapshot_cursor(snapshot: httpx.Response) -> dict[str, Any]:
     return body["cursor"]
 
 
-def _projection_ready(runtime: Any, app: Any) -> bool:
-    """The daemon's own readiness: published ready and the first registry scan completed."""
-
-    scans = app.state.state_broker.retained_state()["registryReconciler"]["scans"]
-    return bool(runtime.ready) and scans >= 1
-
-
-async def _wait_for_projection_ready(runtime: Any, app: Any) -> None:
-    """Wait on the daemon readiness condition instead of assuming /health 200 implies it."""
-
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + LIVE_HARNESS_DEADLINE_SECONDS
-    while not _projection_ready(runtime, app):
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            state = app.state.state_broker.retained_state()["registryReconciler"]
-            raise AssertionError(
-                f"daemon never became ready: runtime.ready={runtime.ready} registry={state}"
-            )
-        await asyncio.sleep(min(0.02, remaining))
-
-
 async def _wait_for_child_heartbeat(diagnostics: dict[str, Any], *, after: int) -> int:
     """Wait until the child event loop proves progress beyond one observed heartbeat."""
 
@@ -876,6 +854,9 @@ async def _run_live_contract_scenario_body(
         writer=run_journal.WRITER_BAML,
     )
     runtime = host_daemon.DaemonRuntime(shutdown_budget=3)
+    # The daemon's own readiness signal (published after startup callbacks), not wall time.
+    daemon_ready = threading.Event()
+    runtime.add_ready_listener(daemon_ready.set)
     app = _build_product_application(
         runtime=runtime,
         control_record=_control_record(home, port),
@@ -946,7 +927,7 @@ async def _run_live_contract_scenario_body(
         }
         set_phase("transport-connect")
         async with httpx.AsyncClient(base_url=base_url, timeout=5) as client:
-            await _wait_for_projection_ready(runtime, app)
+            await _wait_for_rendezvous(daemon_ready, label="daemon readiness published")
             health = await client.get("/health")
             assert health.status_code == 200
             snapshot = await client.get(
@@ -1357,15 +1338,3 @@ def test_snapshot_cursor_reports_status_and_body_of_a_not_ready_daemon() -> None
         _snapshot_cursor(httpx.Response(200, json={}))
     cursor = {"subscriptionId": "s", "producerEpoch": "e", "sequence": 1}
     assert _snapshot_cursor(httpx.Response(200, json={"cursor": cursor})) == cursor
-
-
-def test_projection_readiness_requires_runtime_ready_and_a_registry_scan() -> None:
-    from types import SimpleNamespace
-
-    def app(scans: int) -> Any:
-        broker = SimpleNamespace(retained_state=lambda: {"registryReconciler": {"scans": scans}})
-        return SimpleNamespace(state=SimpleNamespace(state_broker=broker))
-
-    assert not _projection_ready(SimpleNamespace(ready=True), app(0))
-    assert not _projection_ready(SimpleNamespace(ready=False), app(1))
-    assert _projection_ready(SimpleNamespace(ready=True), app(1))
