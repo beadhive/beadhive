@@ -1,5 +1,5 @@
-"""``bh hive fence cutover|status|rollback|orphans|orphan-merge`` — the HIDDEN, TEMPORARY per-hive
-cutover verb.
+"""``bh hive fence cutover|status|repair|rollback|orphans|orphan-merge`` — the HIDDEN, TEMPORARY
+per-hive cutover verb.
 
 bh-oarxp (P-M4), ADR ``docs/design/hive-writer-partitioning-adr.md`` Decision 3. Documented only
 in ``docs/design/hive-writer-cutover-runbook.md``; outside ``bh --help``, ``bh hive --help`` and
@@ -9,7 +9,9 @@ holder, one hive at a time: nothing calls it automatically and no config key tur
 The procedure itself is :mod:`beadhive.fence_cutover`; this module only resolves the hive, this
 host and HQ, renders, and maps refusals to exit 1. ``orphans`` / ``orphan-merge`` (bh-4z3oz) list
 and merge the ``frame/<id>/orphan-<epoch>-<n>`` branches a superseded frame's managed push
-diverted to (:mod:`beadhive.fence_orphan`).
+diverted to (:mod:`beadhive.fence_orphan`). ``repair`` (bh-h4a82k.10) re-installs the write
+guard on the writer of a cut-over hive, for a store bd 1.4 migrated to v74
+(:func:`beadhive.fence_cutover.repair`).
 """
 
 from __future__ import annotations
@@ -21,7 +23,14 @@ import typer
 
 from . import fence_cutover, fence_data, fence_orphan, fence_schema
 
-__all__ = ["impl_cutover", "impl_orphan_merge", "impl_orphans", "impl_rollback", "impl_status"]
+__all__ = [
+    "impl_cutover",
+    "impl_orphan_merge",
+    "impl_orphans",
+    "impl_repair",
+    "impl_rollback",
+    "impl_status",
+]
 
 
 def _context(prefix: str, hive_dir: Path) -> fence_data.FenceNode:
@@ -137,6 +146,37 @@ def impl_status(prefix: str, hive_dir: Path, *, as_json: bool) -> None:
             typer.echo(line)
     if payload["findings"]:
         raise typer.Exit(1)
+
+
+def impl_repair(prefix: str, hive_dir: Path, *, as_json: bool) -> None:
+    """On the writer of a cut-over hive: re-run the idempotent fence install (no reset, no
+    push), so a store bd 1.4 migrated to v74 carries all 56 triggers and may act as writer."""
+    from . import host_cli
+
+    node = _context(prefix, hive_dir)
+    host_id = host_cli._require_host_id()
+    try:
+        out = fence_cutover.repair(node, prefix=prefix, host_id=host_id)
+    except (RuntimeError, ValueError) as exc:  # CutoverRefused / CutoverFailed
+        _fail(exc)
+        return
+    if as_json:
+        _emit(out.as_dict())
+        return
+    w, after = out.writer, out.after
+    if out.already:
+        typer.echo(
+            f"✓ {prefix}: the write guard is complete on the writer ({w.frame}@{w.epoch}) — "
+            f"{after.count} of {after.expected_count} triggers; nothing to repair"
+        )
+        return
+    typer.echo(
+        f"✓ {prefix}: re-installed the write guard on the writer ({w.frame}@{w.epoch}) — "
+        f"{out.before.count} -> {after.count} of {after.expected_count} triggers"
+    )
+    if out.committed:
+        typer.echo(f"  repair commit   {out.commit or '?'} (local; not pushed)")
+        typer.echo("  next: publish it with the hive's next push (`bh bd dolt push`)")
 
 
 def impl_rollback(prefix: str, hive_dir: Path, *, as_json: bool) -> None:
