@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1010,7 +1015,7 @@ def _drift_env(monkeypatch, tmp_path, *, drift_check=_DRIFT_CMD, model="legacy",
             raise outcome
         return outcome
 
-    monkeypatch.setattr(selective_validation.subprocess, "run", fake_run)
+    monkeypatch.setattr(selective_validation, "_run_bounded", fake_run)
     return holder, ledger, calls
 
 
@@ -1072,6 +1077,103 @@ def test_clean_result_is_cached_by_tree_digest_and_command(monkeypatch, tmp_path
     assert len(calls) == 1  # the repeat is served from the cache
     assert selective_validation.catalog_ok({}, {}, "other-tree", tmp_path)
     assert len(calls) == 2  # a different tree re-checks
+
+
+class _RealClock(BaseException):
+    """The calling thread reached the real ``time.sleep`` / ``time.monotonic``."""
+
+
+def _late_reap_without_a_real_clock(monkeypatch) -> None:
+    """A slow or loaded host: every child's first non-blocking reap finds it not yet reaped
+    (pipes closed, ``waitpid(WNOHANG)`` still 0), and the calling thread may not touch the real
+    clock while it waits.  Other threads keep the real functions."""
+    owner = threading.get_ident()
+    real_try_wait = subprocess.Popen._try_wait
+    real_sleep, real_monotonic = time.sleep, time.monotonic
+
+    def try_wait(self, wait_flags):
+        if wait_flags == os.WNOHANG and not getattr(self, "_reaped_late", False):
+            self._reaped_late = True
+            return (0, 0)
+        return real_try_wait(self, wait_flags)
+
+    def guarded(real, name):
+        def call(*args):
+            if threading.get_ident() == owner:
+                raise _RealClock(f"time.{name}{args} on the calling thread")
+            return real(*args)
+
+        return call
+
+    monkeypatch.setattr(subprocess.Popen, "_try_wait", try_wait)
+    monkeypatch.setattr(time, "sleep", guarded(real_sleep, "sleep"))
+    monkeypatch.setattr(time, "monotonic", guarded(real_monotonic, "monotonic"))
+
+
+_ECHO = (
+    "import sys; data = sys.stdin.read(); print(data.upper()); "
+    "print('to stderr', file=sys.stderr); sys.exit(3)"
+)
+
+
+def test_bounded_run_returns_the_childs_exit_and_output(tmp_path) -> None:
+    result = selective_validation._run_bounded(
+        [sys.executable, "-c", _ECHO], cwd=tmp_path, input="catalog", timeout=60
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (3, "CATALOG\n", "to stderr\n")
+
+
+def test_bounded_run_kills_a_child_past_its_timeout(tmp_path) -> None:
+    """A child that never ends on its own (it waits for a signal) is killed at the bound."""
+    argv = [sys.executable, "-c", "import signal; signal.pause()"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        selective_validation._run_bounded(argv, cwd=tmp_path, input="", timeout=0.05)
+
+
+class _Interrupted(BaseException):
+    """A planted interrupt (Ctrl-C stand-in) of the caller's bounded wait."""
+
+
+def test_an_interrupted_bounded_run_kills_its_child(monkeypatch, tmp_path) -> None:
+    """As ``subprocess.run``: an exception in the caller's wait never leaves the child running."""
+    spawned: list[subprocess.Popen] = []
+
+    class RecordingPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            spawned.append(self)
+
+    class InterruptedThread(threading.Thread):
+        def join(self, timeout=None):
+            raise _Interrupted
+
+    monkeypatch.setattr(selective_validation.subprocess, "Popen", RecordingPopen)
+    monkeypatch.setattr(
+        selective_validation, "threading", SimpleNamespace(Thread=InterruptedThread)
+    )
+    argv = [sys.executable, "-c", "import signal; signal.pause()"]
+    with pytest.raises(_Interrupted):
+        selective_validation._run_bounded(argv, cwd=tmp_path, input="", timeout=60)
+    monkeypatch.undo()
+    assert spawned[0].wait() == -9  # killed, then reaped by the helper thread or here
+
+
+def test_a_timed_stdlib_run_reaped_late_sleeps_for_real(monkeypatch, tmp_path) -> None:
+    """Control (bh-qe5hk5.8): the late-reap host reproduces the GitHub runner's failure, a
+    timed ``subprocess.run`` reaching a real ``time.sleep(0.001)`` on the calling thread."""
+    _late_reap_without_a_real_clock(monkeypatch)
+    with pytest.raises(_RealClock, match=r"time\.sleep\(0\.001,\)"):
+        subprocess.run([sys.executable, "-c", "pass"], cwd=tmp_path, timeout=60, check=False)
+
+
+def test_bounded_run_reaped_late_never_reaches_the_real_clock(monkeypatch, tmp_path) -> None:
+    """The fix (bh-qe5hk5.8): the drift check's bounded run reaps with a blocking wait on its
+    helper thread and bounds it with a timed join, so the calling thread reads no clock."""
+    _late_reap_without_a_real_clock(monkeypatch)
+    result = selective_validation._run_bounded(
+        [sys.executable, "-c", _ECHO], cwd=tmp_path, input="late", timeout=60
+    )
+    assert (result.returncode, result.stdout) == (3, "LATE\n")
 
 
 def test_hq_catalog_edit_forces_a_recheck(monkeypatch, tmp_path) -> None:
