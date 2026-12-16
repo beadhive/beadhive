@@ -3,7 +3,10 @@
 **Status:** **ACCEPTED**, approved by the operator on 2026-12-04 (review gate `bh-79kkis` of
 decision bead `bh-yc4ooz`; merged at `efafff9d`). Amended by Rust ADR
 [A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause)
-(Decision 9). The normative on-disk contract is [HOST-RUNTIME.md](../HOST-RUNTIME.md) ·
+(Decision 9). Amendment
+[1](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-proposed) (a system
+daemon unit, `bh-8vm3zf`) is **Proposed**. The normative on-disk contract is
+[HOST-RUNTIME.md](../HOST-RUNTIME.md) ·
 **Date:** 2026-12-04 · **Decision bead:** `bh-yc4ooz` · **Replans:** `bh-6qky65` (the switch
 verbs; proposed decomposition [at the end](#proposed-decomposition-for-the-bh-6qky65-replan)) ·
 **Builds on:** `bh-3n5p1h` (Part A: stable unit paths and per-process versions, merged at
@@ -49,6 +52,7 @@ Claims about today's code cite `file:line` at main `a20fd436`.
 - [Decision 12 — version evidence and the publish preflight, on Part A as merged](#decision-12--version-evidence-and-the-publish-preflight-on-part-a-as-merged)
 - [Decision 13 — runtime settings and config compatibility](#decision-13--runtime-settings-and-config-compatibility)
 - [Migration from today's layout](#migration-from-todays-layout)
+- [Amendment 1 — a system daemon unit is adopted through a root drop-in (Proposed)](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-proposed)
 - [Consequences](#consequences)
 - [Rejected alternatives](#rejected-alternatives)
 - [Simplification record](#simplification-record)
@@ -657,7 +661,8 @@ restores the backed-up units and re-renders the rest (`service_units.merge_syste
 
 - **systemd (factory).** Timers removed: `beadhive-heartbeat`, `beadhive-heartbeat-conformance`,
   `beadhive-session-renew`. The daemon is `beadhive-host.service`; the factory bridge unit is not
-  edited, and the step-3 restart restarts it once (Decision 3).
+  edited, and the step-3 restart restarts it once (Decision 3). How step 3 reaches a system unit
+  is [Amendment 1](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-proposed).
 - **launchd (xeno-mac).** Agents removed: `dev.beadhive.heartbeat`,
   `dev.beadhive.heartbeat-conformance`, `dev.beadhive.session-renew`; the daemon agent's program
   becomes the launcher. Whether changing a LaunchAgent's `ProgramArguments` re-triggers macOS 13+
@@ -666,6 +671,45 @@ restores the backed-up units and re-renders the rest (`service_units.merge_syste
 - **Nix.** `adopt` points the launcher at the `bh-h441d.3` reconciler's stable link; until that
   lands Nix frames stay report-only.
 - **Containers.** Only step 4 applies.
+
+## Amendment 1 — a system daemon unit is adopted through a root drop-in (Proposed)
+
+**Status:** **Proposed** (`bh-8vm3zf`, 2026-12-16); not yet reviewed by the operator. Evidence:
+the release pointer rehearsal ([runbook](../runbooks/release-pointer-rehearsal-2026-12.md),
+finding 1 and section 11).
+
+**Problem.** Migration step 3 says "restart once (the one root step on a system unit)", but the
+first `adopt` (`bh-2x5kma`) drove only `systemd --user` and LaunchAgent units. On the factory,
+whose daemon is the system unit `beadhive-host.service` (`User=bees`, `BH_HOME` in the unit, a
+root `ExecStartPre`, operator drop-ins), the rehearsal showed adopt would write a second, per-user
+unit for the same `BH_HOME` (it loses the daemon singleton lock and crash-loops), re-point
+`~/.local/bin/bh-host-daemon` so the system unit's next restart runs `current` without the
+launcher under `Restart=on-failure`, and never run the root step.
+
+**Decision (proposed).**
+
+- **Detect by name, refuse rather than guess.** Adopt recognises `beadhive-host.service` in
+  `/etc/systemd/system` as this host's daemon when its effective `BH_HOME` (unit plus drop-ins,
+  read with systemd's precedence) is this `$BH_HOME`. When such a unit exists and its `BH_HOME`
+  cannot be told, or it runs this `BH_HOME` as an account other than the one running adopt,
+  adopt refuses before any write. No flag selects the backend: a flag would change the CLI tree
+  the native front end pins, and the detection is unambiguous where it acts.
+- **One root drop-in, not a rewritten unit.** `beadhive-host.service.d/90-bh-host-runtime.conf`
+  resets `ExecStart` to `$BH_HOME/launcher/bh-host-launch` and sets `BH_UNIT_BIN_DIR` and
+  `Restart=always` (Decision 4). The operator's unit and drop-ins (account, credentials,
+  sandboxing) are kept, so the root step stays small and reviewable, and an operator redeploy of
+  the unit file does not undo adoption.
+- **Root once, through `sudo -n`.** Writing the drop-in, `systemctl daemon-reload` and
+  `systemctl try-restart` run as `sudo -n` (non-interactive: a refusal, never a prompt), checked
+  before the first write. After adoption, switches need no root (Decision 4).
+- **Recorded and reversed like the user unit.** `adopt.json` records `unit.backend:
+  systemd-system`, the drop-in path, `system_unit` and whether adopt created the drop-in
+  directory, before the drop-in is written. `unadopt` removes the drop-in, reloads, restores the
+  links and restarts the unit once; the unit's enablement is never changed.
+
+**Not decided here.** The factory is a frame, so it still cannot adopt until per-artifact catalog
+rows exist (Decision 10); the effect of the `try-restart` on the Frame Bridge
+(`Requires=`, Decision 3) is still untrialled on a real systemd manager.
 
 ## Consequences
 
