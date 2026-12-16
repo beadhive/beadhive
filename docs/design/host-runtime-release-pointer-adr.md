@@ -4,8 +4,9 @@
 decision bead `bh-yc4ooz`; merged at `efafff9d`). Amended by Rust ADR
 [A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause)
 (Decision 9). Amendment
-[1](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-proposed) (a system
-daemon unit, `bh-8vm3zf`) is **Proposed**. The normative on-disk contract is
+[1](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-accepted) (a system
+daemon unit, `bh-8vm3zf`) is **Accepted** (2026-12-15, by the operator).
+The normative on-disk contract is
 [HOST-RUNTIME.md](../HOST-RUNTIME.md) ·
 **Date:** 2026-12-04 · **Decision bead:** `bh-yc4ooz` · **Replans:** `bh-6qky65` (the switch
 verbs; proposed decomposition [at the end](#proposed-decomposition-for-the-bh-6qky65-replan)) ·
@@ -52,7 +53,7 @@ Claims about today's code cite `file:line` at main `a20fd436`.
 - [Decision 12 — version evidence and the publish preflight, on Part A as merged](#decision-12--version-evidence-and-the-publish-preflight-on-part-a-as-merged)
 - [Decision 13 — runtime settings and config compatibility](#decision-13--runtime-settings-and-config-compatibility)
 - [Migration from today's layout](#migration-from-todays-layout)
-- [Amendment 1 — a system daemon unit is adopted through a root drop-in (Proposed)](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-proposed)
+- [Amendment 1 — a system daemon unit is adopted through a root drop-in (Accepted)](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-accepted)
 - [Consequences](#consequences)
 - [Rejected alternatives](#rejected-alternatives)
 - [Simplification record](#simplification-record)
@@ -662,7 +663,7 @@ restores the backed-up units and re-renders the rest (`service_units.merge_syste
 - **systemd (factory).** Timers removed: `beadhive-heartbeat`, `beadhive-heartbeat-conformance`,
   `beadhive-session-renew`. The daemon is `beadhive-host.service`; the factory bridge unit is not
   edited, and the step-3 restart restarts it once (Decision 3). How step 3 reaches a system unit
-  is [Amendment 1](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-proposed).
+  is [Amendment 1](#amendment-1--a-system-daemon-unit-is-adopted-through-a-root-drop-in-accepted).
 - **launchd (xeno-mac).** Agents removed: `dev.beadhive.heartbeat`,
   `dev.beadhive.heartbeat-conformance`, `dev.beadhive.session-renew`; the daemon agent's program
   becomes the launcher. Whether changing a LaunchAgent's `ProgramArguments` re-triggers macOS 13+
@@ -672,9 +673,9 @@ restores the backed-up units and re-renders the rest (`service_units.merge_syste
   lands Nix frames stay report-only.
 - **Containers.** Only step 4 applies.
 
-## Amendment 1 — a system daemon unit is adopted through a root drop-in (Proposed)
+## Amendment 1 — a system daemon unit is adopted through a root drop-in (Accepted)
 
-**Status:** **Proposed** (`bh-8vm3zf`, 2026-12-16); not yet reviewed by the operator. Evidence:
+**Status:** **Accepted 2026-12-15 by the operator** (`bh-8vm3zf`). Evidence:
 the release pointer rehearsal ([runbook](../runbooks/release-pointer-rehearsal-2026-12.md),
 finding 1 and section 11).
 
@@ -686,7 +687,7 @@ unit for the same `BH_HOME` (it loses the daemon singleton lock and crash-loops)
 `~/.local/bin/bh-host-daemon` so the system unit's next restart runs `current` without the
 launcher under `Restart=on-failure`, and never run the root step.
 
-**Decision (proposed).**
+**Decision.**
 
 - **Detect by name, refuse rather than guess.** Adopt recognises `beadhive-host.service` in
   `/etc/systemd/system` as this host's daemon when its effective `BH_HOME` (unit plus drop-ins,
