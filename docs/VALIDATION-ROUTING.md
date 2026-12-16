@@ -277,6 +277,15 @@ These are properties of the code as it stands. None is hidden by the report.
    correlation id after its dispatch window (the dispatch's own lookup time plus 10 minutes): a
    run found is ingested once it finishes; no run found and the request is retired from the
    ledger, with the reason, instead of waiting for `prune_after_days`.
+
+   **The post-dispatch lookup budget.** After a phase-2 dispatch, finding the run (`gh run list`
+   when gh printed no URL) and reading it back (`gh run view`) each make up to 40 reads 3 s apart
+   (`DispatchLookup`, about 2 minutes of waiting), because GitHub can lag tens of seconds before it
+   lists a dispatched run. A read that answers HTTP 404 (run not visible yet), shows GitHub's
+   default title or has no attempt yet is re-read; any other gh error is raised on the first read,
+   and a run that is another id, workflow, event or branch is refused. A run never seen in the
+   budget is `RemoteRunUnobserved`. No configuration key sets it: `gh_timeout_seconds` bounds one
+   gh call only.
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already
