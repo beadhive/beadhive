@@ -21,6 +21,8 @@ from . import remote_validation as contract
 __all__ = [
     "ADVISORY_MAX_JUNIT_BYTES",
     "AdvisoryInputError",
+    "NON_PYTEST_KEYS",
+    "counts_problem",
     "cross_check_junit",
     "parse_advisory_verdict",
     "summarize_junit",
@@ -30,6 +32,14 @@ _REPORTED = frozenset(contract.VERDICT_OUTCOMES)
 #: A JUnit report larger than this is refused rather than parsed.
 ADVISORY_MAX_JUNIT_BYTES = 64 * 1024 * 1024
 _JUNIT_ROOTS = frozenset({"testsuites", "testsuite"})
+
+
+#: The attest keys the validator's own catalog declares as running no pytest (``just attest-<key>``
+#: is lint, a cargo gate or a demo script): only these may report ``junit_expected: false`` and
+#: carry no JUnit counts.  A declaration here, never a verdict's claim: a pytest key whose verdict
+#: says ``junit_expected: false`` still has no counts and is refused.  This module is in the
+#: validator digest, so the set changes only with a new allow-listed digest.
+NON_PYTEST_KEYS = frozenset({"docs", "rust", "demos", "unit", "architecture-contracts"})
 
 
 class AdvisoryInputError(ValueError):
@@ -167,6 +177,24 @@ def _verdict_counts(value: dict, junit_expected: bool) -> dict | None:
             f"advisory verdict counts must be {{{', '.join(fields)}}}, each an integer >= 0"
         )
     return {field: counts[field] for field in fields}
+
+
+def counts_problem(parsed: dict, key: str) -> str | None:
+    """Why a parsed verdict's missing or empty JUnit counts cannot count; ``None`` if they can.
+
+    ``key`` is the key being judged (the request's, never the verdict body's claim).  A pytest
+    key needs counts and at least one test.  A key in :data:`NON_PYTEST_KEYS` that
+    reports ``junit_expected: false`` has none and is judged by its outcome and exit code alone
+    (the caller still requires ``pass``); every other shape is held to the pytest rule.
+    """
+    counts = parsed["counts"]
+    if counts is None:
+        if key == parsed["key"] and key in NON_PYTEST_KEYS and parsed["junit_expected"] is False:
+            return None
+        return "has no JUnit counts"
+    if sum(counts[field] for field in contract.VERDICT_COUNT_FIELDS) == 0:
+        return "ran no tests (vacuous)"
+    return None
 
 
 def cross_check_junit(parsed: dict, paths: list[Path], junit: dict) -> None:
