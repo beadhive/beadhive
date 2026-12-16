@@ -1,0 +1,18 @@
+{
+  "bead": "bh-tv1ave",
+  "commit": "55210817e0ca6a73937ee57ccdc3960ac05a3541",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 4
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "be095699efb4144e2458fdacf10dc7bec1e8b61f"
+}
