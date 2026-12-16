@@ -19,7 +19,8 @@ What a node does:
   one, read from the store's own tables (:data:`~beadhive.fence_schema.PRESENT_TABLES_QUERY`).
   :meth:`FenceNode.require_writer_ready` is the refusal a node short of them gets when asked to
   act as writer (condition 9; step 2 of adopt asks through :meth:`FenceNode.guard_conformance`).
-  A v66 node that bd 1.4 migrates to v74 is short until the install is re-run on it.
+  A v66 node that bd 1.4 migrates to v74 is short until the install is re-run on it
+  (``bh hive fence repair``, :func:`beadhive.fence_cutover.repair`).
 * :meth:`FenceNode.provision_ident` — this node's ``bh_local_ident``. Refuses until the
   ``dolt_ignore`` row ``bh_local_%`` is COMMITTED on ``HEAD``, and refuses if the table then
   shows up in ``dolt_status``: the identity is never staged, committed or pushed.
@@ -1365,7 +1366,7 @@ class FenceNode:
         if not report.complete:
             raise GuardIncomplete(
                 f"refusing to act as writer: {report.describe()} — re-run the fence install "
-                "on this node"
+                "on this node (on the writer: `bh hive fence repair <hive>`)"
             )
         return report
 

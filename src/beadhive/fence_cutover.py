@@ -2,7 +2,7 @@
 
 ADR ``docs/design/hive-writer-partitioning-adr.md`` Decision 3 and condition 12; spike
 ``docs/spikes/bh-32379-writer-partitioning-migration.md`` §1 (C1–C6) and §3 (R1–R5). Driven by
-the HIDDEN, TEMPORARY ``bh hive fence cutover|status|rollback`` verb, documented only in
+the HIDDEN, TEMPORARY ``bh hive fence cutover|status|repair|rollback`` verb, documented only in
 ``docs/design/hive-writer-cutover-runbook.md`` and removed (E1) once every hive is cut over.
 Nothing here runs on its own: an operator invokes it on the current holder, one hive at a time.
 
@@ -32,6 +32,13 @@ Nothing here runs on its own: an operator invokes it on the current holder, one 
 
 Re-running a completed cutover is idempotent: it finds the remote head already cut over with
 this host as writer, provisions a missing identity, and re-verifies.
+
+**Repair** (:func:`repair`, ``bh-h4a82k.10``), on the writer of a hive that is already cut over:
+re-runs the idempotent fence install so the node carries every ``bh_*`` trigger its schema calls
+for. bd 1.4 migrates a cut-over v66 store to v74 with its 44 triggers intact but the four new
+tables unguarded (``44 of 56``), and the node refuses to act as writer until this runs. Unlike a
+cutover re-run it never fetches, resets, seeds or pushes: the commit rides the operator's next
+push. It refuses a hive that is not cut over and any node that is not the writer.
 
 **Rollback** (:func:`rollback`), on the current ``bh_writer`` holder:
 
@@ -86,12 +93,15 @@ __all__ = [
     "LegacyRef",
     "LeasePlacementReader",
     "PlacementReader",
+    "REPAIR_COMMIT_MESSAGE",
     "RefLost",
+    "RepairOutcome",
     "RollbackOutcome",
     "cutover",
     "legacy_adopt_hint",
     "parse_trailer",
     "render_status",
+    "repair",
     "rollback",
     "status",
     "unpublished_local",
@@ -99,6 +109,8 @@ __all__ = [
 
 CUTOVER_COMMIT_PREFIX = "bh: cut over to the in-data epoch fence"
 ROLLBACK_COMMIT_PREFIX = "bh: roll back the in-data epoch fence"
+#: The commit a :func:`repair` makes when the re-install changed anything.
+REPAIR_COMMIT_MESSAGE = "bh: re-install the write guard on the writer"
 #: The machine-readable line both commits carry: ``bh-cutover: hive=… epoch=… holder=… ref=…``.
 TRAILER = "bh-cutover:"
 #: Push rounds before giving up on a holder that keeps writing during the cutover.
@@ -263,6 +275,35 @@ class RollbackOutcome:
             "ref_sha": self.ref_sha,
             "already": self.already,
             "dropped_ident": self.dropped_ident,
+        }
+
+
+@dataclass(frozen=True)
+class RepairOutcome:
+    hive: str
+    writer: WriterRow
+    #: This node's guard before and after the re-install (the same report when ``already``).
+    before: GuardReport
+    after: GuardReport
+    #: True when the guard was already complete: nothing was written.
+    already: bool = False
+    #: True when the re-install produced a commit (not pushed).
+    committed: bool = False
+    commit: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "hive": self.hive,
+            "writer": self.writer.frame,
+            "epoch": self.writer.epoch,
+            "already": self.already,
+            "committed": self.committed,
+            "commit": self.commit,
+            "trigger_count_before": self.before.count,
+            "trigger_count": self.after.count,
+            "trigger_expected": self.after.expected_count,
+            "missing_before": list(self.before.missing),
+            "complete": self.after.complete,
         }
 
 
@@ -848,6 +889,78 @@ def render_status(d: dict) -> list[str]:
         out += [f"    {o['branch']}  {str(o.get('commit') or '')[:12]}" for o in orphans]
     out += [f"  ✗ {f}" for f in d.get("findings") or []]
     return out
+
+
+# =============================================================================================
+# Repair
+# =============================================================================================
+
+
+def repair(node: FenceNode, *, prefix: str, host_id: str) -> RepairOutcome:
+    """Re-install the write guard on the writer of a cut-over hive (``bh-h4a82k.10``).
+
+    Re-runs :meth:`~beadhive.fence_data.FenceNode.install`, which is idempotent: on a store bd
+    1.4 migrated to v74 it adds the four new tables' 12 triggers (``44 of 56`` -> ``56``), and on
+    a node whose guard is already complete it is never called, so nothing is written. The
+    writer row, epoch and sentinels are untouched (a re-install never seeds), and nothing is
+    fetched, reset or pushed: the commit is local, and the operator's next push publishes it.
+    That is the difference from a cutover re-run, which first resets the node to the remote head.
+
+    Refuses (:class:`CutoverRefused`, nothing written) when this node's data carries no
+    ``bh_writer`` (not cut over: the first install is the cutover), when ``bh_writer`` does not
+    name ``host_id``, or when this node's ``bh_local_ident`` does not name the writer (a replica
+    picks the triggers up on its next pull, since they are versioned). A store that cannot be
+    read refuses the same way. A failure during the re-install raises :class:`CutoverFailed`:
+    the install may be partial, and re-running the repair completes it.
+
+    Drop-then-create leaves a moment without each trigger, so run it while the hive is quiet."""
+    try:
+        writer = node.writer()
+        if writer is None:
+            raise CutoverRefused(
+                f"{prefix}: not cut over (this node's data carries no bh_writer), so there is no "
+                "fence to repair. The first install is the cutover: `bh hive fence cutover "
+                f"{prefix}` on the current holder (docs/design/hive-writer-cutover-runbook.md)"
+            )
+        if not host_id or writer.frame != host_id:
+            raise CutoverRefused(
+                f"{prefix}: refused — only the writer repairs the guard: bh_writer names "
+                f"{writer.frame}@{writer.epoch}, this frame is {host_id or '?'}. Run "
+                f"`bh hive fence repair {prefix}` on {writer.frame}; this replica picks the "
+                "triggers up on its next pull. Nothing was changed."
+            )
+        ident = node.ident()
+        if ident is None or ident[0] != writer.frame:
+            held = ident[0] if ident is not None else "nothing (unprovisioned)"
+            raise CutoverRefused(
+                f"{prefix}: refused — this node's {LOCAL_IDENT_TABLE} names {held}, not the "
+                f"bh_writer {writer.frame}@{writer.epoch}. A writer's identity comes from its "
+                "cutover or adopt, never from a repair. Nothing was changed."
+            )
+        before = node.guard_report()
+    except (FenceError, StorageUnavailable) as exc:
+        raise CutoverRefused(
+            f"{prefix}: cannot read this node's fence data ({exc}); nothing was changed"
+        ) from exc
+    if before.complete:
+        return RepairOutcome(prefix, writer, before, before, already=True)
+    try:
+        report = node.install(writer.frame, writer.epoch, message=REPAIR_COMMIT_MESSAGE)
+    except (FenceError, StorageUnavailable) as exc:
+        raise CutoverFailed(
+            f"{prefix}: the guard re-install did not complete ({exc}). The writer may be short "
+            f"of triggers: keep the hive quiet and re-run `bh hive fence repair {prefix}` (it "
+            "is idempotent)"
+        ) from exc
+    commit = ""
+    if report.committed:
+        try:
+            commit = _head(node)
+        except Exception:  # noqa: BLE001 — the sha is informational; the repair is done
+            commit = ""
+    return RepairOutcome(
+        prefix, report.writer, before, report.guard, committed=report.committed, commit=commit
+    )
 
 
 # =============================================================================================

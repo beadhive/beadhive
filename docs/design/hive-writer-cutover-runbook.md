@@ -20,12 +20,13 @@ condition 12). No `host.yaml` or fleet-config key turns it on, and nothing cuts 
 automatically. During coexistence (Φ2) the legacy carriers, the HQ placement and
 `refs/bh/epoch`, stay in lockstep with `bh_writer` on every adopt.
 
-The verb has three actions:
+The verb has these actions (orphans and orphan-merge are in §4a):
 
 | Command | Effect |
 |---|---|
 | `bh hive fence cutover <hive> --others-published` | Runs C1–C6 on this host, which must be the current holder. Idempotent. On a replica of a hive that is already cut over, it provisions only the replica's identity, and the flag is not needed. |
 | `bh hive fence status <hive> [--json]` | Read-only. Prints `{hive, E, cutover commit, ref sha, fence_audit, trigger count}`. Exits 1 on any finding. |
+| `bh hive fence repair <hive> [--json]` | On the writer of a hive that is already cut over: re-runs the idempotent fence install so this node carries every trigger its schema calls for (after bd 1.4 migrates a cut-over store, 44 -> 56). One local commit; never resets, seeds or pushes. Refuses, changing nothing, on any other host and on a hive that is not cut over (`bh-h4a82k.10`). |
 | `bh hive fence rollback <hive>` | Runs R1–R5 on the current `bh_writer` holder. On a replica of a hive that is already rolled back, runs only R5. |
 
 `bh doctor` reads the same status for every hive that is cut over on the host. It adds a
@@ -139,9 +140,11 @@ without one as `identity unprovisioned`.
 - `epoch_regressed` — `bh_writer` is below an epoch that its own history reached.
 - `placement_ahead` — adopt incomplete. Re-run `bh host lease adopt <hive>` on the placed host.
 - `late_write` — a commit written before an adopt entered `main` after it (`bh-uhx2r` E2).
-- `guard: N of 44` (`N of 56` on v74) — this node is short of triggers. Re-run the cutover while
-  the hive is quiet. A cut-over store bd 1.4 migrated shows `44 of 56` until its guard is
-  re-installed: see the migration runbook in [UPGRADING.md](../UPGRADING.md).
+- `guard: N of 44` (`N of 56` on v74) — this node is short of triggers. On the writer, run
+  `bh hive fence repair <hive>` while the hive is quiet. A replica picks the triggers up on its
+  next pull. A cut-over store bd 1.4 migrated shows `44 of 56` until its guard is re-installed
+  this way; never re-run the cutover for it, which resets the node to the remote head (see the
+  migration runbook in [UPGRADING.md](../UPGRADING.md)).
 - `unmerged orphan frame/<id>/orphan-<epoch>-<n>` — a superseded frame diverted its unpublished
   commits there. Merge it on the writer (§4a).
 

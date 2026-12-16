@@ -5,6 +5,8 @@ in ``tests/test_fence_cutover_int.py``."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from beadhive import fence_cutover as fc
@@ -324,3 +326,232 @@ def test_c1_legacy_ref_and_placement_refusals_leave_the_hive_untouched():
     assert node.remote_head() == head and node.local_head() == head
     assert node.remote_writer() is None
     assert all(r.writes == [] for r in refs)
+
+
+# ---- repair (bh-h4a82k.10): re-install the guard on the writer of a cut-over hive -----------
+#
+# The bead's outcome table, on a node stand-in: rows 1-6 and 8 here, the "fence cutover is not
+# the path" half of row 7 below and in the runbook test. The same rows on real Dolt, and rows
+# 2-5 on a v66 store the bd 1.4.0 test binary migrated, are in tests/test_fence_v74_int.py.
+
+V74 = fs.GUARDED_IF_PRESENT
+V66_FULL = frozenset(fs.trigger_names())  # the 44
+V74_FULL = frozenset(fs.trigger_names(V74))  # the 56
+
+
+class _RepairNode:
+    """Duck-typed :class:`~beadhive.fence_data.FenceNode` for :func:`fence_cutover.repair`:
+    the reads it makes, an install that fills the schema's trigger set, and a tripwire on every
+    remote or reset operation (a repair never fetches, resets, seeds or pushes)."""
+
+    def __init__(self, *, writer=("w", 7), ident=("w", "replica"), present=V66_FULL, v74=False):
+        self.writer_row = WriterRow(*writer) if writer else None
+        self.ident_row = ident
+        self.present = frozenset(present)
+        self.tables = frozenset(V74) if v74 else frozenset()
+        self.installs: list[tuple] = []
+        self.fail_reads: Exception | None = None
+        self.fail_install: Exception | None = None
+
+    def _read(self):
+        if self.fail_reads is not None:
+            raise self.fail_reads
+
+    def writer(self):
+        self._read()
+        return self.writer_row
+
+    def ident(self):
+        self._read()
+        return self.ident_row
+
+    def guard_report(self):
+        from beadhive.fence_data import GuardReport
+
+        self._read()
+        return GuardReport(present=self.present, procedure=True, tables=self.tables)
+
+    def install(self, writer, epoch, *, message, **_kw):
+        from beadhive.fence_data import InstallReport
+
+        self.installs.append((writer, epoch, message))
+        if self.fail_install is not None:
+            raise self.fail_install
+        self.present = frozenset(fs.trigger_names(self.tables))
+        return InstallReport(
+            seeded=False, committed=True, writer=self.writer_row, guard=self.guard_report()
+        )
+
+    def capability(self, kind):
+        class _History:
+            def head(self, rev):
+                return "c" * 32
+
+        return _History()
+
+    def __getattr__(self, name):  # fetch, sync_to_remote, reset_hard, push, provision_ident, ...
+        raise AssertionError(f"repair must not call node.{name}")
+
+
+def test_repair_row1_a_complete_v66_writer_is_an_idempotent_no_op():
+    node = _RepairNode()
+    out = fc.repair(node, prefix="bh", host_id="w")
+    assert out.already and not out.committed and node.installs == []
+    assert (out.after.count, out.after.expected_count, out.after.complete) == (44, 44, True)
+
+
+def test_repair_row2_a_migrated_writer_goes_from_44_to_56_without_moving_the_writer():
+    node = _RepairNode(v74=True)
+    assert (node.guard_report().count, node.guard_report().expected_count) == (44, 56)
+    out = fc.repair(node, prefix="bh", host_id="w")
+    assert node.installs == [("w", 7, fc.REPAIR_COMMIT_MESSAGE)]
+    assert not out.already and out.committed and out.commit == "c" * 32
+    assert (out.before.count, out.after.count, out.after.complete) == (44, 56, True)
+    assert node.present == V74_FULL
+    d = out.as_dict()
+    assert (d["trigger_count_before"], d["trigger_count"], d["trigger_expected"]) == (44, 56, 56)
+    assert (d["writer"], d["epoch"], d["complete"]) == ("w", 7, True)
+    assert len(d["missing_before"]) == 12
+
+
+def test_repair_row3_a_complete_v74_writer_is_an_idempotent_no_op():
+    node = _RepairNode(present=V74_FULL, v74=True)
+    out = fc.repair(node, prefix="bh", host_id="w")
+    assert out.already and node.installs == [] and out.after.count == 56
+
+
+@pytest.mark.parametrize("present", [V66_FULL, V74_FULL], ids=["row4-44of56", "row5-56of56"])
+@pytest.mark.parametrize(
+    ("host_id", "ident", "match"),
+    [
+        (
+            "o",
+            ("o", "replica"),
+            "only the writer repairs the guard: bh_writer names w@7, this frame is o",
+        ),
+        ("", ("o", "replica"), "this frame is \\?"),
+        ("w", ("o", "replica"), "bh_local_ident names o, not the bh_writer w@7"),
+        ("w", None, "names nothing \\(unprovisioned\\)"),
+    ],
+    ids=["replica", "no-host-identity", "foreign-ident", "no-ident"],
+)
+def test_repair_rows4_5_a_non_writer_is_refused_and_nothing_changes(host_id, ident, match, present):
+    node = _RepairNode(ident=ident, present=present, v74=True)
+    with pytest.raises(fc.CutoverRefused, match=match) as info:
+        fc.repair(node, prefix="bh", host_id=host_id)
+    assert node.installs == [] and node.present == present
+    if host_id != "w":
+        assert "bh hive fence repair bh` on w" in str(info.value)
+    assert "Nothing was changed" in str(info.value)
+
+
+def test_repair_row6_a_hive_that_is_not_cut_over_points_at_the_cutover():
+    node = _RepairNode(writer=None, ident=None, present=frozenset())
+    with pytest.raises(fc.CutoverRefused, match="not cut over") as info:
+        fc.repair(node, prefix="bh", host_id="w")
+    assert "bh hive fence cutover bh" in str(info.value) and node.installs == []
+
+
+def test_repair_row8_an_unreadable_store_is_a_clear_refusal_with_nothing_changed():
+    from beadhive.fence_data import SqlFailed
+
+    node = _RepairNode(v74=True)
+    node.fail_reads = SqlFailed("bd sql in /x: dial tcp 127.0.0.1:1: connection refused")
+    with pytest.raises(
+        fc.CutoverRefused,
+        match="cannot read this node's fence data .*connection refused.*nothing was changed",
+    ):
+        fc.repair(node, prefix="bh", host_id="w")
+    assert node.installs == []
+
+
+def test_repair_a_failed_reinstall_says_to_re_run_the_repair():
+    from beadhive.fence_data import GuardIncomplete
+
+    node = _RepairNode(v74=True)
+    node.fail_install = GuardIncomplete("refusing to act as writer: 50 of 56 bh_* triggers")
+    with pytest.raises(
+        fc.CutoverFailed, match="did not complete.*re-run `bh hive fence repair bh`"
+    ):
+        fc.repair(node, prefix="bh", host_id="w")
+
+
+# ---- repair through the hidden verb -------------------------------------------------------
+
+
+_VERB_ENV = {"COLUMNS": "200", "BH_SKIP_SETUP_CHECK": "1", "NO_COLOR": "1"}
+
+
+@pytest.fixture
+def repair_verb(monkeypatch, tmp_path):
+    """``bh hive fence repair bh`` against one :class:`_RepairNode`, this frame ``w``."""
+    from beadhive import cli, hive_fence_cli, host_cli
+
+    box: dict = {"node": _RepairNode(v74=True)}
+    monkeypatch.setattr(cli.registry, "resolve_hive", lambda cfg, h: {"prefix": h})
+    monkeypatch.setattr(cli.registry, "hive_dir", lambda e: tmp_path)
+    monkeypatch.setattr(cli.config, "load", lambda *a, **k: {})
+    monkeypatch.setattr(hive_fence_cli, "_context", lambda prefix, hive_dir: box["node"])
+    monkeypatch.setattr(host_cli, "_require_host_id", lambda: box.get("host", "w"))
+
+    def invoke(*args):
+        from typer.testing import CliRunner
+
+        from beadhive.cli import app
+
+        return CliRunner().invoke(app, ["hive", "fence", "repair", "bh", *args], env=_VERB_ENV)
+
+    box["invoke"] = invoke
+    return box
+
+
+def test_the_repair_verb_reinstalls_on_the_writer_then_is_a_no_op(repair_verb):
+    res = repair_verb["invoke"]()
+    assert res.exit_code == 0, res.output
+    assert "re-installed the write guard on the writer (w@7) — 44 -> 56 of 56" in res.output
+    assert "(local; not pushed)" in res.output
+    again = repair_verb["invoke"]("--json")
+    assert again.exit_code == 0, again.output
+    d = json.loads(again.output)
+    assert d["already"] and (d["trigger_count"], d["trigger_expected"]) == (56, 56)
+    assert len(repair_verb["node"].installs) == 1
+
+
+def test_the_repair_verb_exits_1_for_a_replica_and_a_hive_that_is_not_cut_over(repair_verb):
+    repair_verb["host"] = "o"
+    replica = repair_verb["invoke"]()
+    assert replica.exit_code == 1 and "only the writer repairs the guard" in replica.output
+    repair_verb["host"] = "w"
+    repair_verb["node"] = _RepairNode(writer=None, ident=None, present=frozenset())
+    legacy = repair_verb["invoke"]()
+    assert legacy.exit_code == 1 and "bh hive fence cutover bh" in legacy.output
+
+
+def test_the_repair_verb_exits_1_when_no_store_can_be_opened(tmp_path, monkeypatch, capsys):
+    """Row 8 on the real lookup: a hive directory with no store this host can open."""
+    import typer
+
+    from beadhive import hive_fence_cli, host_cli
+
+    monkeypatch.setattr(host_cli, "_require_host_id", lambda: "w")
+    with pytest.raises(typer.Exit) as info:
+        hive_fence_cli.impl_repair("bh", tmp_path, as_json=False)
+    assert info.value.exit_code == 1
+    assert "no local Dolt store this verb can open" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []  # nothing created
+
+
+def test_row7_the_migration_runbook_names_the_repair_not_the_cutover():
+    """The post-migrate step names ``bh hive fence repair`` and keeps telling operators not to
+    use the cutover; the stale "no verb exists yet" sentence is gone."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "docs" / "UPGRADING.md").read_text()
+    start = text.index("4. **Verify each database**")
+    step = text[start : text.index("5. **Publish the migrated schema**", start)]
+    assert "bh hive fence repair <hive>" in step
+    assert "Do **not** use\n   `bh hive fence cutover` for this" in step
+    assert "no `bh` verb re-runs it" not in text
+    runbook = (root / "docs" / "design" / "hive-writer-cutover-runbook.md").read_text()
+    assert "| `bh hive fence repair <hive> [--json]` |" in runbook
