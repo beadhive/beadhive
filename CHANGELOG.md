@@ -13,6 +13,17 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.8 (2026-12-16)
+
+### Fix
+
+- **tests**: the non-pytest drift test declares reads_repo for its just spawn
+- **validation**: a declared non-pytest key (docs, rust, demos, unit, architecture-contracts) yields a verdict without JUnit counts
+- **tests**: a timed-out or aborted gate run kills its whole process tree, and worker daemons stop at worker exit
+- **validation**: document the local engine's queue view in the broker package
+- **validation**: a key waiting for a local broker grant says so in the gate output, doctor and a queue view
+- **validation**: the local broker engine answers a read-only queue snapshot and can publish it
+
 ## v0.49.7 (2026-12-16)
 
 ### Fix
