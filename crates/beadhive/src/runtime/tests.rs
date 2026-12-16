@@ -1179,6 +1179,134 @@ fn a_frame_host_refuses_switch_and_rollback_and_prune_needs_the_reference_releas
     assert!(!f.h().launcher().exists());
 }
 
+fn frame_message(result: Result<Outcome, Error>) -> String {
+    match result {
+        Err(Error::Frame(m)) => m,
+        other => panic!("not a frame refusal: {other:?}"),
+    }
+}
+
+#[test]
+fn a_frame_switches_and_rolls_back_only_with_rollout() {
+    let _guard = guard();
+    let f = fx("frame-rollout");
+    f.two();
+    f.sealed("3.0.0");
+    let entropy = Counter::default();
+    let mut c = ctx(&f, &NoFaults, &entropy);
+    c.frame = true;
+    let check = FakeCheck::new(&f, 0);
+    // Without --rollout: refused, and the refusal names the flag.
+    let m = frame_message(c.switch("2.0.0", &Expect::default()));
+    assert!(m.contains("`bh-host-launch switch <v> --rollout`"), "{m}");
+    assert_eq!((f.current(), f.raw()), (rel("1.0.0"), None));
+    // With it: the pending switch is recorded, and still no launcher bootstrap.
+    c.rollout = true;
+    let out = c.switch("2.0.0", &Expect::default()).unwrap();
+    assert_eq!(out.action, "switched");
+    assert_eq!((f.current(), f.rec().state), (rel("2.0.0"), State::Pending));
+    assert!(!f.h().launcher().exists(), "no bootstrap on a frame");
+    // The pending row: refused without the flag; with it, the usual rules apply.
+    c.rollout = false;
+    frame_message(c.switch("3.0.0", &Expect::default()));
+    c.rollout = true;
+    assert!(matches!(
+        c.switch("3.0.0", &Expect::default()),
+        Err(Error::Refused(_))
+    ));
+    // Rollback: refused without the flag, nothing written; rolled back with it.
+    c.rollout = false;
+    let before = f.raw();
+    let m = frame_message(c.rollback("operator-rollback", &Expect::default(), &check));
+    assert!(m.contains("--rollout"), "{m}");
+    assert_eq!((f.current(), f.raw()), (rel("2.0.0"), before));
+    assert_eq!(check.lock_was_free.get(), None, "the check never ran");
+    c.rollout = true;
+    let out = c
+        .rollback("operator-rollback", &Expect::default(), &check)
+        .unwrap();
+    assert_eq!(out.action, "rolled-back");
+    assert_eq!(
+        (f.current(), f.rec().state, f.rec().reason.as_deref()),
+        (rel("1.0.0"), State::RolledBack, Some("operator-rollback"))
+    );
+    // A confirmed row (a later switch) needs the flag too.
+    c.rollout = false;
+    frame_message(c.switch("3.0.0", &Expect::default()));
+    assert_eq!(f.current(), rel("1.0.0"));
+    assert!(!f.h().launcher().exists());
+}
+
+#[test]
+fn a_frames_first_pointer_needs_a_verified_seal_with_or_without_rollout() {
+    let _guard = guard();
+    let f = fx("frame-first");
+    f.release("1.0.0", Some((false, false))); // unverified
+    f.release("1.1.0", Some((false, true))); // unverified, allow_unverified_launcher
+    f.release("1.2.0", None); // unsealed
+    f.release("2.0.0", Some((true, false))); // verified
+    let entropy = Counter::default();
+    let mut c = ctx(&f, &NoFaults, &entropy);
+    c.frame = true;
+    for rollout in [false, true] {
+        c.rollout = rollout;
+        for v in ["1.0.0", "1.1.0", "1.2.0"] {
+            let m = frame_message(c.switch(v, &Expect::default()));
+            assert!(m.contains("artifact_verified: true"), "{v}: {m}");
+            assert!(m.contains("rollout"), "{v}: {m}");
+            assert_eq!(f.current(), Pointer::Absent, "{v}, rollout {rollout}");
+        }
+    }
+    assert_eq!(f.raw(), None);
+    // A verified seal: admitted without the flag (adopt runs a plain `switch <v>`); the
+    // first pointer writes `current` only, and the launcher bootstrap stays off.
+    c.rollout = false;
+    let out = c.switch("2.0.0", &Expect::default()).unwrap();
+    assert_eq!(out.action, "first-pointer");
+    assert_eq!((f.current(), f.raw()), (rel("2.0.0"), None));
+    assert!(!f.h().launcher().exists(), "no bootstrap on a frame");
+    assert!(!out.details.contains_key("launcher_installed"));
+    // And with it.
+    let g = fx("frame-first-rollout");
+    g.release("2.0.0", Some((true, false)));
+    let mut c = ctx(&g, &NoFaults, &entropy);
+    c.frame = true;
+    c.rollout = true;
+    let out = c.switch("2.0.0", &Expect::default()).unwrap();
+    assert_eq!(out.action, "first-pointer");
+    assert_eq!((g.current(), g.raw()), (rel("2.0.0"), None));
+    assert!(!g.h().launcher().exists());
+}
+
+#[test]
+fn the_launchers_crash_loop_rollback_still_refuses_on_a_frame() {
+    let _guard = guard();
+    // The launcher's start mode builds its context without `rollout` and rolls back the
+    // way launch.rs does: `rollback_run` with the record's nonce and state.
+    let f = fx("frame-crash-loop");
+    f.two();
+    f.link("current", "2.0.0");
+    f.record("pending", None, 3);
+    let entropy = Counter::default();
+    let mut c = ctx(&f, &NoFaults, &entropy);
+    c.frame = true;
+    assert!(!c.rollout);
+    let check = FakeCheck::new(&f, 0);
+    let before = f.raw();
+    let expect = Expect {
+        nonce: Some(NONCE.into()),
+        state: Some(State::Pending),
+    };
+    let run = c.rollback_run(reason::CRASH_LOOP, &expect, &check);
+    assert!(
+        matches!(run.result, Err(Error::Frame(_))),
+        "{:?}",
+        run.result
+    );
+    assert!(run.verdict.is_none(), "the check never ran");
+    assert_eq!((f.current(), f.raw()), (rel("2.0.0"), before));
+}
+
 // ---- prune
 // -------------------------------------------------------------------------------
 

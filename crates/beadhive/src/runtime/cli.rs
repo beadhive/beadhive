@@ -593,6 +593,57 @@ mod tests {
         assert!(!text.contains("held "), "{text}");
     }
 
+    fn options(words: &[&str]) -> Result<Args, String> {
+        let parsed = parse(words.iter().map(OsString::from).collect())?;
+        check_options(&parsed).map(|()| parsed)
+    }
+
+    #[test]
+    fn switch_and_rollback_take_rollout_and_nothing_else_does() {
+        let args = options(&["switch", "2.0.0", "--rollout"]).unwrap();
+        assert!(args.rollout);
+        assert_eq!(args.positional, ["2.0.0"]);
+        let args = options(&[
+            "rollback",
+            "--rollout",
+            "--reason",
+            "operator-rollback",
+            "--nonce",
+            "n",
+        ])
+        .unwrap();
+        assert!(args.rollout);
+        assert!(!options(&["switch", "2.0.0"]).unwrap().rollout);
+        assert!(!options(&["rollback"]).unwrap().rollout);
+        for (sub, rest) in [
+            ("confirm", &[][..]),
+            ("hold", &[]),
+            ("ready", &["ready", "--nonce", "n", "--attempt", "1"]),
+            ("prune", &[]),
+            ("status", &[]),
+            ("reconcile", &[]),
+        ] {
+            let words: Vec<&str> = [sub]
+                .into_iter()
+                .chain(rest.iter().copied())
+                .chain(["--rollout"])
+                .collect();
+            assert_eq!(
+                options(&words).unwrap_err(),
+                format!("{sub} does not take --rollout"),
+                "{words:?}"
+            );
+        }
+        assert_eq!(
+            options(&["switch", "2.0.0", "--dry-run"]).unwrap_err(),
+            "switch does not take --dry-run"
+        );
+        assert_eq!(
+            options(&["nope", "--rollout"]).unwrap_err(),
+            "unknown subcommand \"nope\""
+        );
+    }
+
     #[test]
     fn root_is_refused_and_any_other_account_is_not() {
         assert!(refuse_root(0).unwrap().contains("root"));
