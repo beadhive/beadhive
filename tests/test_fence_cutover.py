@@ -541,6 +541,7 @@ def test_the_repair_verb_exits_1_when_no_store_can_be_opened(tmp_path, monkeypat
     assert list(tmp_path.iterdir()) == []  # nothing created
 
 
+@pytest.mark.reads_repo(paths=["docs/UPGRADING.md", "docs/design/hive-writer-cutover-runbook.md"])
 def test_row7_the_migration_runbook_names_the_repair_not_the_cutover():
     """The post-migrate step names ``bh hive fence repair`` and keeps telling operators not to
     use the cutover; the stale "no verb exists yet" sentence is gone."""

@@ -16,6 +16,10 @@ but only on a store that has them (:data:`beadhive.fence_schema.GUARDED_IF_PRESE
   bd writes ``issue_versions`` and ``store_epoch``) pass and are stamped, and a non-writer is
   refused on each new table while its reads still work.
 
+* The repair path (bh-h4a82k.10, ``bh hive fence repair``): the bead's outcome table on a Dolt
+  stand-in, and on a real v66 store made by the pinned bd and migrated to v74 by the bd 1.4.0
+  test binary (44 -> 56 on the writer, which acts again; a non-writer refused before and after).
+
 Marked ``fence_canary``: these are condition-9 checks, re-run on every Dolt or bd pin bump.
 """
 
@@ -23,10 +27,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import shutil
+from pathlib import Path
 
 import pytest
 
+from beadhive import fence_cutover as fc
 from beadhive import fence_data as fd
 from beadhive import fence_schema as fs
 from harness import trigger_canary as tc
@@ -284,3 +291,166 @@ def _v74_writer_and_non_writer(s, node: fd.FenceNode, report: fd.InstallReport) 
         "non-writer is refused on every v74 table",
         "; ".join(problems),
     )
+
+
+# =============================================================================================
+# The repair path (bh-h4a82k.10): `bh hive fence repair` on a migrated cut-over store
+# =============================================================================================
+#
+# Rows of the bead's outcome table: 1 (v66, complete), 2 (v74, 44 of 56, writer), 3 (v74,
+# complete, writer), 4 (v74, 44 of 56, non-writer), 5 (v74, complete, non-writer), 6 (not cut
+# over). Row 7 (the cutover is not the path) and row 8 (unreachable store) are in
+# tests/test_fence_cutover.py, with the stand-in rows on a node fake.
+
+
+def _as(node: fd.FenceNode, frame: str) -> None:
+    """Make this node's ``bh_local_ident`` name ``frame`` (the writer or a replica)."""
+    node.engine.execute(fs.ident_statements(frame))
+
+
+def _count(node: fd.FenceNode) -> tuple[int, int, bool]:
+    report = node.guard_report()
+    return report.count, report.expected_count, report.complete
+
+
+def _refused_unchanged(node: fd.FenceNode, host_id: str, match: str) -> None:
+    head, before = fc._head(node), node.guard_report()
+    with pytest.raises(fc.CutoverRefused, match=match):
+        fc.repair(node, prefix="fx", host_id=host_id)
+    after = node.guard_report()
+    assert (fc._head(node), after.present, after.procedure) == (head, before.present, True)
+
+
+def _repaired(node: fd.FenceNode, epoch: int = EPOCH) -> fc.RepairOutcome:
+    """Row 2: the writer goes from 44 of 56 to 56 in one commit, and may act as writer again."""
+    assert _count(node) == (44, 56, False)
+    with pytest.raises(fd.GuardIncomplete, match="44 of 56.*bh hive fence repair"):
+        node.require_writer_ready()
+    out = fc.repair(node, prefix="fx", host_id=WRITER)
+    assert not out.already and out.committed and out.commit == fc._head(node)
+    assert (out.before.count, out.after.count, out.after.total) == (44, 56, 56)
+    assert node.require_writer_ready().complete
+    assert node.guard_conformance().missing == ()
+    assert (node.writer().frame, node.writer().epoch) == (WRITER, epoch)  # never re-seeded
+    assert node.query("select message from dolt_log limit 1")[0]["message"] == (
+        fc.REPAIR_COMMIT_MESSAGE
+    )
+    return out
+
+
+def _idempotent(node: fd.FenceNode, expected: int) -> None:
+    """Rows 1 and 3: a complete writer's repair writes nothing."""
+    head = fc._head(node)
+    out = fc.repair(node, prefix="fx", host_id=WRITER)
+    assert out.already and not out.committed
+    assert _count(node) == (expected, expected, True) and fc._head(node) == head
+
+
+def test_repair_follows_the_outcome_table_on_a_dolt_stand_in(tmp_path):
+    repo = _repo(tmp_path, "repair")
+    node = _node(repo)
+    # Row 6: not cut over — refused, pointing at the cutover, and nothing created.
+    with pytest.raises(fc.CutoverRefused, match="not cut over.*bh hive fence cutover fx"):
+        fc.repair(node, prefix="fx", host_id=WRITER)
+    assert not node.is_cut_over() and node.guard_report().total == 0
+
+    node.install(WRITER, EPOCH)
+    node.provision_ident(WRITER)
+    _idempotent(node, 44)  # row 1
+
+    repo.ok("sql", stdin=V74_DDL)  # what bd 1.4's migrations 0067-0074 add
+    repo.ok("sql", "-q", "call dolt_commit('-Am', 'schema: apply migrations')")
+    _as(node, OTHER)  # row 4: a replica, and this frame's ident naming a replica
+    _refused_unchanged(node, OTHER, "only the writer repairs the guard")
+    _refused_unchanged(node, WRITER, "bh_local_ident names o, not the bh_writer w@7")
+    assert _count(node) == (44, 56, False)
+
+    _as(node, WRITER)
+    _repaired(node)  # row 2
+    before = _marks(node, "id_tombstones")
+    accepted = repo.sql(V74_INSERT["id_tombstones"].format(k="w", n=0) + ";\n")
+    assert tc.refusal(accepted) is None and _marks(node, "id_tombstones") == before + 1
+    _idempotent(node, 56)  # row 3
+
+    _as(node, OTHER)  # row 5: still refused, and still refused BY the guard on every v74 table
+    _refused_unchanged(node, OTHER, "only the writer repairs the guard")
+    for n, (table, stmt) in enumerate(V74_INSERT.items(), start=20):
+        refusal = tc.refusal(repo.sql(stmt.format(k="nw", n=n) + ";\n"))
+        assert refusal is not None and fs.GUARD_REFUSAL in refusal, (table, refusal)
+
+
+def _bd_14() -> Path:
+    """The bd 1.4.0 TEST binary (``[tools.bd-test]``; never on PATH), or skip: ``BH_TEST_BD``,
+    else its own prefix under ``BH_TEST_BD_PREFIX``, else under the ACCOUNT's home (the test
+    process's ``HOME`` is a scratch directory), as ``just test-bd-next`` installs it."""
+    import pwd
+
+    from scripts import test_bd_next as lane
+
+    environ = dict(os.environ)
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    environ.setdefault("BH_TEST_BD_PREFIX", str(account / ".local" / "lib" / "beadhive"))
+    try:
+        binary = lane.resolve_binary(lane.manifest_tool(), environ)
+    except lane.LaneError as exc:
+        pytest.skip(f"no bd 1.4.0 test binary: {str(exc).splitlines()[0]}")
+    if not lane.version_matches(lane.bd_version(binary), lane.manifest_tool()["version"]):
+        pytest.skip(f"{binary} is not bd {lane.manifest_tool()['version']}")
+    return binary
+
+
+@pytest.mark.dolt_server
+def test_repair_after_the_bd_1_4_0_test_binary_migrates_a_cut_over_v66_store(tmp_path):
+    """Rows 1-6 on a REAL store: the pinned bd (v66) makes it and runs it cut over, then the
+    bd 1.4.0 test binary migrates it to v74 (``bd migrate schema --force``, the runbook's Phase 2
+    step 3). The 44 triggers survive and the node is short (44 of 56); the repair brings the
+    writer to 56, after which bd 1.4.0's own writes pass and are stamped; a non-writer is refused
+    by the repair before and after, and by the guard on bd 1.4.0's create. Every bd call carries
+    the frame's own store-owning environment (its HOME, shared-server dir and port)."""
+    bd14 = _bd_14()
+    with Cluster(tmp_path / "cluster", [("s", BD_SERVER)]) as cluster:
+        s = cluster["s"]
+        node = fd.FenceNode(fd.BdServerEngine(s.hive, env=s.env))
+        if node.present_tables():
+            pytest.skip("the bd on PATH already makes a v74 store: no v66 store to migrate")
+
+        # Row 6 on bd 1.3: not cut over.
+        with pytest.raises(fc.CutoverRefused, match="not cut over.*bh hive fence cutover fx"):
+            fc.repair(node, prefix="fx", host_id=WRITER)
+        assert not node.is_cut_over()
+
+        epoch = cluster.hq.place("s").epoch
+        node.install(WRITER, epoch)
+        node.provision_ident(WRITER)
+        _idempotent(node, 44)  # row 1, bd 1.3
+
+        # bd 1.4.0 from here on, for the frame and the node: a one-entry shim first on PATH.
+        shim = tmp_path / "bd-1.4.0"
+        shim.mkdir()
+        (shim / "bd").symlink_to(bd14)
+        s.env["PATH"] = f"{shim}{os.pathsep}{s.env['PATH']}"
+        assert "1.4.0" in s.bd("version").check().stdout
+        s.bd("migrate", "schema", "--force", "--json", timeout=300).check()
+        version = s.query("select max(version) v from schema_migrations")[0]["v"]
+        assert int(version) == 74, version
+        node = fd.FenceNode(fd.BdServerEngine(s.hive, env=s.env))
+        assert node.present_tables() == frozenset(V74)
+
+        _as(node, OTHER)  # row 4
+        _refused_unchanged(node, OTHER, "only the writer repairs the guard")
+        assert _count(node) == (44, 56, False)
+
+        _as(node, WRITER)
+        _repaired(node, epoch)  # row 2
+        before = _marks(node, "issues")
+        made = s.create_issue("after the repair").check()
+        issue = json.loads(made.stdout)["id"]
+        s.bd("close", issue, "--reason", "done").check()
+        assert _marks(node, "issues") > before  # the writer's bd 1.4.0 writes are stamped
+        _idempotent(node, 56)  # row 3
+
+        _as(node, OTHER)  # row 5
+        _refused_unchanged(node, OTHER, "only the writer repairs the guard")
+        refused = s.create_issue("a non-writer's write")
+        assert not refused.ok and fs.GUARD_REFUSAL in refused.output, refused.output[-300:]
+        assert s.bd("show", issue, "--json").ok  # reads still work
