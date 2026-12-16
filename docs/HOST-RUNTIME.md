@@ -357,8 +357,8 @@ Windows refuses until it has a pointer-file encoding.
 | Subcommand | Does |
 | --- | --- |
 | `status` | Reads the record, the pointers, the releases (sealed or why not), the launcher and `runtime.json`, and reports the reconcile row. **Writes nothing and takes no lock**; when the row needs a repair it says so, and the `bh host runtime status` wrapper runs `reconcile`. |
-| `switch <v>` | Refuses an unreadable record or an unconfirmed one (`pending`, `held`), an unsealed `<v>`, a record without `current`, the "neither" row, and a row that needs a repair (run `reconcile` first). `<v>` already `current` is a no-op. Otherwise the write order above, with `gate_s` from `runtime.json`; with no `current` and no record, the first pointer. |
-| `rollback [--reason R]` | `pending` or `held` with `current` = `to` only, `from` sealed. Takes `switch.lock` to decide, **releases it**, runs `from`'s `bh config validate` (below), takes it again and writes only if `state`, `nonce` and `current` are unchanged: `rolled-back` with reason `R` (default `operator-rollback`; never `gate-timeout`, `rollback-refused`, `aborted` or `unrecorded-rollback`), then `current` := `from`. A `confirmed` switch is not rolled back: switch to `previous` instead. |
+| `switch <v> [--rollout]` | On a frame, see **Frame hosts** below. Refuses an unreadable record or an unconfirmed one (`pending`, `held`), an unsealed `<v>`, a record without `current`, the "neither" row, and a row that needs a repair (run `reconcile` first). `<v>` already `current` is a no-op. Otherwise the write order above, with `gate_s` from `runtime.json`; with no `current` and no record, the first pointer. |
+| `rollback [--reason R] [--rollout]` | On a frame it needs `--rollout` (**Frame hosts** below). `pending` or `held` with `current` = `to` only, `from` sealed. Takes `switch.lock` to decide, **releases it**, runs `from`'s `bh config validate` (below), takes it again and writes only if `state`, `nonce` and `current` are unchanged: `rolled-back` with reason `R` (default `operator-rollback`; never `gate-timeout`, `rollback-refused`, `aborted` or `unrecorded-rollback`), then `current` := `from`. A `confirmed` switch is not rolled back: switch to `previous` instead. |
 | `confirm` | `pending` or `held` (any reason) with `current` = `to`: the four steps of the write order. |
 | `ready <ready\|load-inconclusive> --nonce N --attempt A` | The daemon's report for its attempt ([The ready report](#the-ready-report)): sets `attempt.ready`, compare-and-set on the nonce **and** the attempt. A record with another nonce, another open attempt, a state other than `pending` or `held`, or no record is stale: exit 3, nothing written. Attempt 0 (no launcher opened one), a value other than the two, an unreadable record and a row other than `in-progress` are refused (exit 1). The same value again is a no-op. |
 | `hold [--reason R]` | `pending` → `held` with `R` (`gate-timeout`, the default, or `rollback-refused`) and `held_since` = now. `held`, `gate-timeout` → `held`, `rollback-refused` keeps `held_since` (the switch never left `held`). The same reason again is a no-op; `rollback-refused` → `gate-timeout` is refused (terminal until the operator acts). |
@@ -389,8 +389,19 @@ the crate (`CONTRACT_SINCE`, `check.rs`) mirrored in Python (`host_runtime_stage
 equal by a test. A `from` older than 0.45.0 (by PEP 440 order, so `0.45.0rc1` too) cannot tell a
 load failure from a schema refusal, so its exit 1 stays inconclusive.
 
-**Frame hosts.** `switch` and `rollback` refuse (exit 5) on a host with a frame grant. With no HQ
-I/O, the grant is recognised by its local enrolment marker: a non-empty `host.frame_id` in the
+**Frame hosts.** On a host with a frame grant, `switch` and `rollback` move the pointer only in a
+declared rollout (`bh-dvcc4f.5`). A frame's **first pointer** (no `current`, no record) is
+admitted when `releases/<v>`'s seal says `artifact_verified: true`, with or without `--rollout`;
+from an unverified or unsealed release it refuses (exit 5), with `--rollout` too. Every other
+`switch`, and every `rollback`, needs `--rollout` and refuses (exit 5) without it. `--rollout`
+declares the caller a rollout; it is not an authority (the check reads local files only), so it
+stops accidental hand switches and secures nothing. Only `switch` and `rollback` take it (for any
+other subcommand it is a usage error, exit 2). The `bh host runtime switch` and `rollback`
+wrappers and the daemon's gate never pass it, and the launcher's start mode never sets it, so its
+crash-loop rollback still refuses on a frame. Until `bh host runtime rollout run` exists, the
+operator passes it by hand
+([runbook](runbooks/adopt-release-pointer.md#83-a-later-switch-the-manual---rollout-path)). With
+no HQ I/O, the grant is recognised by its local enrolment marker: a non-empty `host.frame_id` in the
 HOST config (`$BH_CONFIG`, else `$BH_HOME/config.yaml`), the marker the payload's own
 `beadhive.host.frame_binding` reads. A HOST config that exists but cannot be read counts as a
 frame (fail closed). `prune` must keep the grant's reference release, which only HQ knows, so on
@@ -471,9 +482,10 @@ has not run yet, and, unless it refuses, flips `current` to a sealed `from` with
 it; the next start's reconcile records `aborted` or `unrecorded-rollback`. A refusal, an unsealed
 `from`, a `rollback-refused` hold, or a flip that fails too runs `current` as it is.
 
-On a frame the launcher counts as on any host, but `rollback` refuses there (the switch belongs to
-the rollout flow), so it runs `current` instead; frames adopt the launcher only after per-artifact
-catalog rows exist.
+On a frame the launcher counts as on any host, but its `rollback` refuses there (the start mode
+never declares a rollout; the switch belongs to the rollout flow), so it runs `current` instead;
+frames adopt the launcher only from a release sealed `artifact_verified: true`, which needs
+per-artifact catalog rows.
 
 **Outside a switch** (rule 1, an unreadable record, the "neither" row, and every other "run
 `current`") the launcher `exec`s and is not the daemon's parent, so it sees a crash loop only as
@@ -567,7 +579,9 @@ opened a new attempt meanwhile wins, and the gate reads again (exit 3). It looks
    gate stays inconclusive and holds at `gate_s` for the operator's `confirm`;
 3. on a frame only, one beat carrying `to` accepted by HQ. Until the daemon sends beats itself
    (`bh-nnh6f9`, deferred) the beat units keep no record of HQ's verdict, so a frame's gate stays
-   inconclusive and holds. Frames cannot switch yet anyway: `switch` refuses on a frame (exit 5).
+   inconclusive and holds, and its rollback is refused (no `--rollout`), so the operator ends
+   each frame switch: `confirm`, or `rollback --rollout`
+   ([Frame hosts](#bh-host-launch-subcommands)).
 
 **Fail** rolls back (`bh-host-launch rollback`, so `from`'s `bh config validate` runs first), and
 only on an explicit verdict: HQ refusing the beat (`AdmissionRefused`, or a refusal code other than
@@ -1020,6 +1034,11 @@ rehearsed by `scripts/rehearse-release-pointer.sh`; its transcript and findings 
 [the 2026-12 rehearsal](runbooks/release-pointer-rehearsal-2026-12.md).
 The step-by-step operator procedure for the factory and xeno-mac (preflight, adopt, verify, first
 upgrade, rollback, unadopt) is the [adopt runbook](runbooks/adopt-release-pointer.md).
+A frame's adoption and later switches (the first pointer from a verified seal, the digest check,
+the system-unit drop-in, `--rollout`, the gate's hold and the start mode's refused crash-loop
+rollback) are rehearsed with a fake catalog in
+[the frame adoption rehearsal](runbooks/frame-adoption-rehearsal-2026-12.md); its native checks are
+the `tests/test_host_runtime_adopt.py` tests that run a built `bh` named by `BH_HOST_LAUNCH_BIN`.
 
 The crash-loop backoff outside a switch (the burst, its cap, the resets, `status`, a corrupt or
 unwritable history, a stop during the wait, `u64::MAX` keys) is held by the Rust `launch_tests`
