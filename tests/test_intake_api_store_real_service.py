@@ -58,6 +58,7 @@ def _own_store_env() -> dict[str, str]:
     runs the store's OWN server (bd 1.4.0 reads ``BEADS_DOLT_SERVER_PORT`` as an external one)."""
     return {k: v for k, v in os.environ.items() if k not in _SHARED_SERVER_ENV}
 
+
 SCOPE = StoreScope("isc", HiveTriplet("github", "o", "r"), frozenset({"pub"}))
 ACTOR = "dev/parity"
 
