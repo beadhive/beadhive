@@ -33,9 +33,25 @@ from beadhive_beads_client import BeadsSession, ExpectedContext, LocalEndpoint
 pytestmark = pytest.mark.real_service
 
 
+_SHARED_SERVER_ENV = frozenset(
+    {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
+)
+
+
+def _own_store_env() -> dict[str, str]:
+    """Environment for ``bd init --server``: no sandbox shared-server variable, so bd creates and
+    runs the store's OWN server (bd 1.4.0 reads ``BEADS_DOLT_SERVER_PORT`` as an external one)."""
+    return {k: v for k, v in os.environ.items() if k not in _SHARED_SERVER_ENV}
+
+
 def _bd(*args: str, cwd: Path) -> Any:
     result = subprocess.run(
-        ["bd", *args, "--json"], cwd=cwd, check=True, capture_output=True, text=True
+        ["bd", *args, "--json"],
+        cwd=cwd,
+        env=_own_store_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(result.stdout) if result.stdout.strip() else None
 
@@ -63,13 +79,18 @@ def _free_port() -> int:
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
     if not os.environ.get("BEADS_READS_SCRATCH"):
         pytest.skip("set BEADS_READS_SCRATCH=1 to run the real-bd scratch-store proof")
+    # product code under test spawns bd with this process's environment: the store owns its
+    # server, so no sandbox shared-server variable may reach it (bd 1.4.0 reads one as external)
+    for key in _SHARED_SERVER_ENV:
+        monkeypatch.delenv(key, raising=False)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "rsr", "--non-interactive"],
         cwd=tmp_path,
+        env=_own_store_env(),
         check=True,
         capture_output=True,
         text=True,
@@ -84,14 +105,23 @@ def store(tmp_path):
         _bd("dep", "add", kids[1], kids[0], cwd=tmp_path)
         _bd("comments", "add", kids[0], "a comment bd show omits", cwd=tmp_path)
         _bd("close", kids[2], cwd=tmp_path)
-        subprocess.run(["bd", "dep", "remove", kids[3], epic], cwd=tmp_path, capture_output=True)
+        subprocess.run(
+            ["bd", "dep", "remove", kids[3], epic],
+            cwd=tmp_path,
+            env=_own_store_env(),
+            capture_output=True,
+        )
         for key, value in (
             ("bh.pairing.enabled", "true"),
             ("bh.reclaim.failover.mode", "report"),
             ("bh.pairing.secret_scan.enabled", "false"),
         ):
             subprocess.run(
-                ["bd", "config", "set", key, value], cwd=tmp_path, check=True, capture_output=True
+                ["bd", "config", "set", key, value],
+                cwd=tmp_path,
+                env=_own_store_env(),
+                check=True,
+                capture_output=True,
             )
         context = _bd("context", cwd=tmp_path)
         expected = ExpectedContext(

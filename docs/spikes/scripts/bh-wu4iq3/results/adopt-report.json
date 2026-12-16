@@ -1,0 +1,151 @@
+{
+  "fence": {
+    "fence": "fence.sh (bwrap: own netns, ro root, tmpfs $HOME)",
+    "port_3308": "refused",
+    "live_writable": false,
+    "source_writable": false
+  },
+  "db": "bh_hq",
+  "steps": [
+    {
+      "step": "publish before",
+      "clone": "a",
+      "bd": "1.3.4",
+      "args": "dolt push",
+      "rc": 0,
+      "s": 2.67,
+      "msg": "Pushing to Dolt remote...",
+      "schema": "66"
+    },
+    {
+      "step": "pull with the old bd first",
+      "clone": "b",
+      "bd": "1.3.4",
+      "args": "dolt pull",
+      "rc": 0,
+      "s": 0.36,
+      "msg": "Pulling from Dolt remote...",
+      "schema": "66"
+    },
+    {
+      "step": "pull with the old bd first",
+      "clone": "c",
+      "bd": "1.3.4",
+      "args": "dolt pull",
+      "rc": 0,
+      "s": 0.37,
+      "msg": "Pulling from Dolt remote...",
+      "schema": "66"
+    },
+    {
+      "step": "migrate (remote-backed, expect the gate)",
+      "clone": "a",
+      "bd": "1.4.0",
+      "args": "migrate schema --json",
+      "rc": 1,
+      "s": 0.48,
+      "msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "schema": "66"
+    },
+    {
+      "step": "migrate",
+      "clone": "a",
+      "bd": "1.4.0",
+      "args": "migrate schema --json",
+      "rc": 0,
+      "s": 1.9,
+      "msg": "{",
+      "schema": "74"
+    },
+    {
+      "step": "publish the migrated schema",
+      "clone": "a",
+      "bd": "1.4.0",
+      "args": "dolt push",
+      "rc": 0,
+      "s": 0.34,
+      "msg": "Pushing to Dolt remote...",
+      "schema": "74"
+    },
+    {
+      "step": "count on the migrator",
+      "clone": "a",
+      "bd": "1.4.0",
+      "args": "count --json",
+      "rc": 0,
+      "s": 0.2,
+      "msg": "{",
+      "schema": "74"
+    },
+    {
+      "step": "forgotten host pulls with the old bd",
+      "clone": "c",
+      "bd": "1.3.4",
+      "args": "dolt pull",
+      "rc": 0,
+      "s": 6.64,
+      "msg": "Pulling from Dolt remote...",
+      "schema": "74"
+    },
+    {
+      "step": "forgotten host reads with the old bd",
+      "clone": "c",
+      "bd": "1.3.4",
+      "args": "count --json",
+      "rc": 1,
+      "s": 0.17,
+      "msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "schema": "74"
+    },
+    {
+      "step": "adopter pulls with the test bd",
+      "clone": "b",
+      "bd": "1.4.0",
+      "args": "dolt pull",
+      "rc": 1,
+      "s": 0.49,
+      "msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "schema": "66"
+    },
+    {
+      "step": "adopter bootstrap plan",
+      "clone": "b",
+      "bd": "1.4.0",
+      "args": "bootstrap --dry-run --json",
+      "rc": 0,
+      "s": 0.16,
+      "msg": "{",
+      "schema": "66"
+    },
+    {
+      "step": "adopter bootstrap",
+      "clone": "b",
+      "bd": "1.4.0",
+      "args": "bootstrap --yes --json",
+      "rc": 0,
+      "s": 0.16,
+      "msg": "{",
+      "schema": "66"
+    },
+    {
+      "step": "adopter reads with the test bd",
+      "clone": "b",
+      "bd": "1.4.0",
+      "args": "count --json",
+      "rc": 1,
+      "s": 0.16,
+      "msg": "Error: failed to open database: schema version mismatch: database is at v66, binary expects v74; bd does not migrate a database without explicit consent \u2014 run `bd migrate schema` in that workspace to migrate, keep using a bd release that matches schema v66, or set BD_IGNORE_SCHEMA_SKEW=1 to open it ",
+      "schema": "66"
+    },
+    {
+      "step": "adopter recompute-blocked",
+      "clone": "b",
+      "bd": "1.4.0",
+      "args": "recompute-blocked --json",
+      "rc": 1,
+      "s": 0.33,
+      "msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "schema": "66"
+    }
+  ]
+}

@@ -3061,13 +3061,13 @@ def hive_check_push_fence(
 # Decision 3); hidden from `bh --help`, `bh hive --help` and the CLI reference, and removed (E1)
 # once every hive is cut over. Operator-invoked on the current holder; nothing auto-cuts-over.
 
-_FENCE_ACTIONS = ("cutover", "status", "rollback", "orphans", "orphan-merge")
+_FENCE_ACTIONS = ("cutover", "status", "repair", "rollback", "orphans", "orphan-merge")
 
 
 @hive_app.command("fence", hidden=True)
 def hive_fence(
     action: str = typer.Argument(
-        ..., metavar="ACTION", help="cutover | status | rollback | orphans | orphan-merge"
+        ..., metavar="ACTION", help="cutover | status | repair | rollback | orphans | orphan-merge"
     ),
     hive_id: str = typer.Argument(..., metavar="HIVE_ID", help="the hive to act on"),
     others_published: bool = typer.Option(
@@ -3088,6 +3088,10 @@ def hive_fence(
     (C1-C6).
 
     status: read-only — epoch, cutover commit, refs/bh/epoch, fence_audit, trigger count.
+
+    repair: on the writer of a cut-over hive, re-run the idempotent fence install so the node
+    carries every trigger its schema calls for (a store bd 1.4 migrated: 44 -> 56). Never
+    resets, seeds or pushes; refuses a replica and a hive that is not cut over.
 
     rollback: roll HIVE_ID back to the legacy fence (R1-R5); on a replica of a rolled-back
     hive, drop its identity (R5).
@@ -3117,6 +3121,8 @@ def hive_fence(
         )
     elif action == "status":
         hive_fence_cli.impl_status(prefix, hive_dir, as_json=as_json)
+    elif action == "repair":
+        hive_fence_cli.impl_repair(prefix, hive_dir, as_json=as_json)
     elif action == "orphans":
         hive_fence_cli.impl_orphans(prefix, hive_dir, as_json=as_json)
     elif action == "orphan-merge":

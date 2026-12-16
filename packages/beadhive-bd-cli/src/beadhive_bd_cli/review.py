@@ -10,8 +10,8 @@ from __future__ import annotations
 import datetime
 from typing import Any
 
+from bd_api_v0_client.models import IssueDetails
 from beadhive_core import Gate, GateLookupFailed, GateResolveFailed, StateUpdateFailed
-from beads_v1_3.models import IssueDetails
 
 from .transport import BdTransport, err_line, names_bead
 

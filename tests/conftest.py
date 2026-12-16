@@ -28,6 +28,17 @@ if find_spec("stateful_fixtures") is not None:
 pytest_plugins = tuple(_plugins)
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """``BH_TEST_BD`` (the bd test lane, bh-2jtgy2): make that binary the ``bd`` on PATH for this
+    process and everything it spawns; unset, nothing changes. An unusable value stops the run."""
+    from harness import bd_binary
+
+    try:
+        bd_binary.activate()
+    except bd_binary.BdTestBinaryUnusable as exc:
+        raise pytest.UsageError(str(exc)) from None
+
+
 @pytest.fixture(autouse=True)
 def _outer_broker_environment_removed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Root tests never depend on whether the outer gate ran under slots or the local engine, or

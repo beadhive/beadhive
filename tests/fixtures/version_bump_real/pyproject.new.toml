@@ -126,7 +126,7 @@ packages = [
     "packages/beadhive-hq-storage/src/beadhive_hq_storage",
     "packages/beadhive-hq-storage-dolt/src/beadhive_hq_storage_dolt",
     "packages/beadhive-beads-client/src/beadhive_beads_client",
-    "packages/beadhive-beads-client/src/beads_v1_3",
+    "packages/beadhive-beads-client/src/bd_api_v0_client",
     "packages/beadhive-plugins/src/beadhive_plugins",
     "packages/beadhive-worktrees/src/beadhive_worktrees",
     "packages/beadhive-validation-broker/src/beadhive_validation_broker",
@@ -289,4 +289,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
 # Upstream OpenAPI descriptions are reproduced verbatim in generated docstrings.
-"packages/beadhive-beads-client/src/beads_v1_3/**/*.py" = ["E501"]
+"packages/beadhive-beads-client/src/bd_api_v0_client/**/*.py" = ["E501"]

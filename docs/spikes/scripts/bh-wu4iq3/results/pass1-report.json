@@ -1,0 +1,1691 @@
+{
+  "fence": {
+    "fence": "fence.sh (bwrap: own netns, ro root, tmpfs $HOME)",
+    "port_3308": "refused",
+    "live_writable": false,
+    "source_writable": false
+  },
+  "loadavg_start": [
+    "10.36",
+    "11.17",
+    "12.05"
+  ],
+  "started_utc": "2026-12-14T04:17:04Z",
+  "versions": {
+    "old": "bd version 1.3.4 (7ef2fd05e: HEAD@7ef2fd05eb0c)",
+    "new": "bd version 1.4.0 (98652e20e: HEAD@98652e20e06d)",
+    "dolt": "dolt version 2.7.7"
+  },
+  "first_start_s": 2.0,
+  "phase_check_total_s": 671.68,
+  "rollback": {
+    "db": "hq",
+    "stop_s": 0.62,
+    "restore_copy_s": 2.22,
+    "start_s": 2.5,
+    "schema_after_restore": "66",
+    "old_bd_count_after_restore": 1007
+  },
+  "final_stop_s": 0.32,
+  "loadavg_end": [
+    "12.76",
+    "12.18",
+    "12.39"
+  ],
+  "databases": [
+    {
+      "db": "bh",
+      "size_bytes": 4259025143,
+      "free_before_copy_gb": 25.89,
+      "copy_s": 13.65,
+      "remotes": [
+        "origin(s3)"
+      ],
+      "schema_before": "66",
+      "count_before": 11873,
+      "count_before_s": 0.27,
+      "ready_before": 1042,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 23.56,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.25,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 2.15,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 11873,
+      "count_after_s": 0.12,
+      "ready_after": 1042,
+      "write_create_rc": 0,
+      "write_create_s": 0.56,
+      "write_close_rc": 0,
+      "write_close_s": 0.46,
+      "doctor_rc": 1,
+      "doctor_s": 13.58,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Label Whitespace",
+        "warning:Large Database",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Stale Molecules"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 4314599124,
+      "free_after_gb": 18.15
+    },
+    {
+      "db": "hq",
+      "size_bytes": 898703689,
+      "free_before_copy_gb": 21.91,
+      "copy_s": 2.62,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 1007,
+      "count_before_s": 0.23,
+      "ready_before": 198,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 20.15,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.29,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.61,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 1007,
+      "count_after_s": 0.14,
+      "ready_after": 198,
+      "write_create_rc": 0,
+      "write_create_s": 0.4,
+      "write_close_rc": 0,
+      "write_close_s": 0.39,
+      "doctor_rc": 1,
+      "doctor_s": 6.87,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Duplicate Issues",
+        "warning:Gitignore",
+        "warning:Label Whitespace",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 902930909,
+      "free_after_gb": 17.86
+    },
+    {
+      "db": "hl",
+      "size_bytes": 519620716,
+      "free_before_copy_gb": 21.07,
+      "copy_s": 1.6,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 1982,
+      "count_before_s": 0.37,
+      "ready_before": 120,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.66,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.83
+    },
+    {
+      "db": "bhui",
+      "size_bytes": 452175188,
+      "free_before_copy_gb": 20.59,
+      "copy_s": 1.04,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 1841,
+      "count_before_s": 0.24,
+      "ready_before": 112,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.6,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.82
+    },
+    {
+      "db": "bh_app",
+      "size_bytes": 256926826,
+      "free_before_copy_gb": 20.17,
+      "copy_s": 1.12,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 1506,
+      "count_before_s": 0.26,
+      "ready_before": 50,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 15.89,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.24,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.58,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 1506,
+      "count_after_s": 0.15,
+      "ready_after": 51,
+      "write_create_rc": 0,
+      "write_create_s": 0.35,
+      "write_close_rc": 0,
+      "write_close_s": 0.41,
+      "doctor_rc": 1,
+      "doctor_s": 7.91,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Test Pollution"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 261137974,
+      "free_after_gb": 17.56
+    },
+    {
+      "db": "ah",
+      "size_bytes": 209597913,
+      "free_before_copy_gb": 19.92,
+      "copy_s": 0.82,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 1082,
+      "count_before_s": 0.2,
+      "ready_before": 64,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 19.71,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.31,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.64,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 1082,
+      "count_after_s": 0.15,
+      "ready_after": 64,
+      "write_create_rc": 0,
+      "write_create_s": 0.4,
+      "write_close_rc": 0,
+      "write_close_s": 0.42,
+      "doctor_rc": 1,
+      "doctor_s": 6.87,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Stale Molecules"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 213825214,
+      "free_after_gb": 17.46
+    },
+    {
+      "db": "bh_infra",
+      "size_bytes": 153742642,
+      "free_before_copy_gb": 19.73,
+      "copy_s": 0.44,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 658,
+      "count_before_s": 0.34,
+      "ready_before": 40,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 17.4,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.33,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.88,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 658,
+      "count_after_s": 0.17,
+      "ready_after": 39,
+      "write_create_rc": 1,
+      "write_create_s": 0.32,
+      "write_create_msg": "insert issue into issues: Error 1644 (45000): bh-guard: this replica is not the bh_writer for main",
+      "doctor_rc": 1,
+      "doctor_s": 6.94,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Duplicate Issues",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 157953709,
+      "free_after_gb": 17.41
+    },
+    {
+      "db": "bh_baml",
+      "size_bytes": 112621708,
+      "free_before_copy_gb": 19.58,
+      "copy_s": 0.45,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 590,
+      "count_before_s": 0.22,
+      "ready_before": 12,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.2,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.24,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.48,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 590,
+      "count_after_s": 0.14,
+      "ready_after": 12,
+      "write_create_rc": 0,
+      "write_create_s": 0.31,
+      "write_close_rc": 0,
+      "write_close_s": 0.42,
+      "doctor_rc": 1,
+      "doctor_s": 6.18,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Stale Molecules"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 116832768,
+      "free_after_gb": 17.36
+    },
+    {
+      "db": "_HUB_ISSUES_NO_IDS",
+      "size_bytes": 97227479,
+      "free_before_copy_gb": 19.47,
+      "copy_s": 0.36,
+      "remotes": [],
+      "schema_before": "66",
+      "count_before": 22735,
+      "count_before_s": 0.2,
+      "ready_before": 1734,
+      "migrate_first_rc": 0,
+      "migrate_rc": 0,
+      "migrate_s": 17.9,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.24,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 1,
+      "recompute_s": 0.24,
+      "recompute_out": "Error: recompute is_blocked: is_blocked recompute needs a clean working set: commit or discard pending changes to dependencies first",
+      "count_after": 22735,
+      "count_after_s": 0.14,
+      "ready_after": 1737,
+      "write_create_rc": 0,
+      "write_create_s": 0.54,
+      "write_close_rc": 0,
+      "write_close_s": 0.37,
+      "doctor_rc": 1,
+      "doctor_s": 17.57,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Blocked State",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Duplicate Issues",
+        "warning:Gitignore",
+        "warning:Label Whitespace",
+        "warning:Large Database",
+        "warning:Orphaned Dependencies",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Stale Closed Issues",
+        "warning:Stale Molecules",
+        "warning:Test Pollution"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 127055345,
+      "free_after_gb": 17.3
+    },
+    {
+      "db": "beads",
+      "size_bytes": 96511987,
+      "free_before_copy_gb": 19.37,
+      "copy_s": 0.3,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 489,
+      "count_before_s": 0.26,
+      "ready_before": 10,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.1,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.25,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.49,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 489,
+      "count_after_s": 0.13,
+      "ready_after": 9,
+      "write_create_rc": 0,
+      "write_create_s": 0.33,
+      "write_close_rc": 0,
+      "write_close_s": 0.36,
+      "doctor_rc": 1,
+      "doctor_s": 6.3,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 100723074,
+      "free_after_gb": 17.3
+    },
+    {
+      "db": "obs",
+      "size_bytes": 96017354,
+      "free_before_copy_gb": 19.28,
+      "copy_s": 0.29,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 482,
+      "count_before_s": 0.26,
+      "ready_before": 56,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.5,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.29
+    },
+    {
+      "db": "bh_cp",
+      "size_bytes": 74508844,
+      "free_before_copy_gb": 19.19,
+      "copy_s": 0.21,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 348,
+      "count_before_s": 0.22,
+      "ready_before": 21,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.09,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.25,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.54,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 348,
+      "count_after_s": 0.13,
+      "ready_after": 21,
+      "write_create_rc": 0,
+      "write_create_s": 0.35,
+      "write_close_rc": 0,
+      "write_close_s": 0.35,
+      "doctor_rc": 1,
+      "doctor_s": 6.21,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Stale Molecules",
+        "warning:Test Pollution"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 78719767,
+      "free_after_gb": 17.29
+    },
+    {
+      "db": "bh_hp",
+      "size_bytes": 71494771,
+      "free_before_copy_gb": 19.11,
+      "copy_s": 0.21,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 680,
+      "count_before_s": 0.22,
+      "ready_before": 3,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.58,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.28
+    },
+    {
+      "db": "ag_run",
+      "size_bytes": 54391254,
+      "free_before_copy_gb": 19.05,
+      "copy_s": 0.17,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 436,
+      "count_before_s": 0.24,
+      "ready_before": 39,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.48,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.28
+    },
+    {
+      "db": "bh_frame",
+      "size_bytes": 52157481,
+      "free_before_copy_gb": 19.0,
+      "copy_s": 0.16,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 262,
+      "count_before_s": 0.21,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.51,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.28
+    },
+    {
+      "db": "nvhack",
+      "size_bytes": 51160436,
+      "free_before_copy_gb": 18.95,
+      "copy_s": 0.14,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 464,
+      "count_before_s": 0.25,
+      "ready_before": 91,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.55,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 17.27
+    },
+    {
+      "db": "bh_skls",
+      "size_bytes": 47773332,
+      "free_before_copy_gb": 18.9,
+      "copy_s": 0.13,
+      "remotes": [
+        "origin(git+https)"
+      ],
+      "schema_before": "66",
+      "count_before": 154,
+      "count_before_s": 0.24,
+      "ready_before": 8,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.22,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.25,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.5,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 154,
+      "count_after_s": 0.17,
+      "ready_after": 8,
+      "write_create_rc": 0,
+      "write_create_s": 0.37,
+      "write_close_rc": 0,
+      "write_close_s": 0.37,
+      "doctor_rc": 1,
+      "doctor_s": 6.4,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 51984344,
+      "free_after_gb": 17.27
+    },
+    {
+      "db": "bh_hq",
+      "size_bytes": 26037733,
+      "free_before_copy_gb": 18.85,
+      "copy_s": 0.1,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 274,
+      "count_before_s": 0.23,
+      "ready_before": 20,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.05,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.27,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.49,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 274,
+      "count_after_s": 0.16,
+      "ready_after": 20,
+      "write_create_rc": 0,
+      "write_create_s": 0.3,
+      "write_close_rc": 0,
+      "write_close_s": 0.31,
+      "doctor_rc": 1,
+      "doctor_s": 6.11,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 30248572,
+      "free_after_gb": 17.26
+    },
+    {
+      "db": "bbox",
+      "size_bytes": 23417014,
+      "free_before_copy_gb": 18.83,
+      "copy_s": 0.07,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 94,
+      "count_before_s": 0.23,
+      "ready_before": 3,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 17.37,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.26,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.5,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 94,
+      "count_after_s": 0.14,
+      "ready_after": 3,
+      "write_create_rc": 0,
+      "write_create_s": 0.37,
+      "write_close_rc": 0,
+      "write_close_s": 0.36,
+      "doctor_rc": 1,
+      "doctor_s": 6.28,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 27628020,
+      "free_after_gb": 16.95
+    },
+    {
+      "db": "ag_infra",
+      "size_bytes": 17589722,
+      "free_before_copy_gb": 18.81,
+      "copy_s": 0.11,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 168,
+      "count_before_s": 0.25,
+      "ready_before": 73,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.52,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 16.94
+    },
+    {
+      "db": "dxnvh",
+      "size_bytes": 14923914,
+      "free_before_copy_gb": 18.79,
+      "copy_s": 0.17,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 138,
+      "count_before_s": 0.28,
+      "ready_before": 22,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.51,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 16.94
+    },
+    {
+      "db": "bd_0xl0c1",
+      "size_bytes": 14270698,
+      "free_before_copy_gb": 18.78,
+      "copy_s": 0.14,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 66,
+      "count_before_s": 0.25,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.12,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.24,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.48,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 66,
+      "count_after_s": 0.13,
+      "ready_after": 1,
+      "write_create_rc": 0,
+      "write_create_s": 0.32,
+      "write_close_rc": 0,
+      "write_close_s": 0.32,
+      "doctor_rc": 1,
+      "doctor_s": 6.41,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Database",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 18481711,
+      "free_after_gb": 16.93
+    },
+    {
+      "db": "jsmm",
+      "size_bytes": 12654635,
+      "free_before_copy_gb": 18.76,
+      "copy_s": 0.1,
+      "remotes": [
+        "origin(git+https)"
+      ],
+      "schema_before": "66",
+      "count_before": 53,
+      "count_before_s": 0.26,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.65,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.24,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.45,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 53,
+      "count_after_s": 0.13,
+      "ready_after": 1,
+      "write_create_rc": 0,
+      "write_create_s": 0.32,
+      "write_close_rc": 0,
+      "write_close_s": 0.4,
+      "doctor_rc": 1,
+      "doctor_s": 6.46,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Database",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 16849245,
+      "free_after_gb": 16.92
+    },
+    {
+      "db": "jsmd",
+      "size_bytes": 9883689,
+      "free_before_copy_gb": 18.75,
+      "copy_s": 0.12,
+      "remotes": [
+        "origin(git+https)"
+      ],
+      "schema_before": "66",
+      "count_before": 44,
+      "count_before_s": 0.23,
+      "ready_before": 2,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.74,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.27,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.5,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 44,
+      "count_after_s": 0.12,
+      "ready_after": 2,
+      "write_create_rc": 0,
+      "write_create_s": 0.33,
+      "write_close_rc": 0,
+      "write_close_s": 0.36,
+      "doctor_rc": 1,
+      "doctor_s": 6.76,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Database",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 14094690,
+      "free_after_gb": 20.82
+    },
+    {
+      "db": "bh_ap",
+      "size_bytes": 9478451,
+      "free_before_copy_gb": 18.74,
+      "copy_s": 0.08,
+      "remotes": [
+        "origin(git+https)"
+      ],
+      "schema_before": "66",
+      "count_before": 34,
+      "count_before_s": 0.25,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 17.12,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.27,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.41,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 34,
+      "count_after_s": 0.13,
+      "ready_after": 1,
+      "write_create_rc": 0,
+      "write_create_s": 0.36,
+      "write_close_rc": 0,
+      "write_close_s": 0.34,
+      "doctor_rc": 1,
+      "doctor_s": 6.15,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Database",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Stale Molecules"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 13689457,
+      "free_after_gb": 20.7
+    },
+    {
+      "db": "fork_beads",
+      "size_bytes": 9175960,
+      "free_before_copy_gb": 18.73,
+      "copy_s": 0.05,
+      "remotes": [
+        "origin(git+https)"
+      ],
+      "schema_before": "66",
+      "count_before": 0,
+      "count_before_s": 0.25,
+      "ready_before": 0,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.75,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.3,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.25,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 0,
+      "count_after_s": 0.19,
+      "ready_after": 0,
+      "write_create_rc": 0,
+      "write_create_s": 0.3,
+      "write_close_rc": 0,
+      "write_close_s": 0.33,
+      "doctor_rc": 1,
+      "doctor_s": 6.14,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Database",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 13386482,
+      "free_after_gb": 20.62
+    },
+    {
+      "db": "bh_oci",
+      "size_bytes": 8786756,
+      "free_before_copy_gb": 18.71,
+      "copy_s": 0.06,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 81,
+      "count_before_s": 0.25,
+      "ready_before": 15,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.52,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.62
+    },
+    {
+      "db": "orca",
+      "size_bytes": 8444749,
+      "free_before_copy_gb": 18.7,
+      "copy_s": 0.05,
+      "remotes": [
+        "origin(git+https)"
+      ],
+      "schema_before": "66",
+      "count_before": 85,
+      "count_before_s": 0.25,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.52,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.61
+    },
+    {
+      "db": "bvend",
+      "size_bytes": 4405900,
+      "free_before_copy_gb": 18.69,
+      "copy_s": 0.06,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 13,
+      "count_before_s": 0.24,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.64,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.61
+    },
+    {
+      "db": "sgen",
+      "size_bytes": 2802732,
+      "free_before_copy_gb": 18.69,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 2,
+      "count_before_s": 0.3,
+      "ready_before": 0,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.53,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.6
+    },
+    {
+      "db": "beads_global",
+      "size_bytes": 2046152,
+      "free_before_copy_gb": 18.68,
+      "copy_s": 0.01,
+      "remotes": [],
+      "schema_before": "66",
+      "count_before": 0,
+      "count_before_s": 0.24,
+      "ready_before": 0,
+      "migrate_first_rc": 0,
+      "migrate_rc": 0,
+      "migrate_s": 16.92,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.24,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.22,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 0,
+      "count_after_s": 0.15,
+      "ready_after": 0,
+      "write_create_rc": 0,
+      "write_create_s": 0.33,
+      "write_close_rc": 0,
+      "write_close_s": 0.33,
+      "doctor_rc": 1,
+      "doctor_s": 6.16,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity",
+        "warning:Repo Fingerprint"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 6260854,
+      "free_after_gb": 20.59
+    },
+    {
+      "db": "ag_cp",
+      "size_bytes": 2045910,
+      "free_before_copy_gb": 18.68,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 20,
+      "count_before_s": 0.24,
+      "ready_before": 3,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.52,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.59
+    },
+    {
+      "db": "bh_ndl",
+      "size_bytes": 2003227,
+      "free_before_copy_gb": 18.68,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 9,
+      "count_before_s": 0.22,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.54,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.58
+    },
+    {
+      "db": "ag_hp",
+      "size_bytes": 1720919,
+      "free_before_copy_gb": 18.67,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 16,
+      "count_before_s": 0.21,
+      "ready_before": 6,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.48,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.58
+    },
+    {
+      "db": "agf",
+      "size_bytes": 1432538,
+      "free_before_copy_gb": 18.67,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "count_before": 5,
+      "count_before_s": 0.22,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 1,
+      "migrate_s": 0.48,
+      "migrate_out": "Error: failed to open database: failed to initialize schema: schema migration: pending schema migrations alter pre-existing dirty tables: issues; run 'bd dolt commit' to commit the working set at the current schema, then re-run the migration (gastownhall/beads#4566)",
+      "free_after_gb": 20.58
+    },
+    {
+      "db": "exh",
+      "size_bytes": 1123369,
+      "free_before_copy_gb": 18.67,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+file)"
+      ],
+      "schema_before": "66",
+      "count_before": 2,
+      "count_before_s": 0.25,
+      "ready_before": 2,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.54,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.23,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.36,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 2,
+      "count_after_s": 0.15,
+      "ready_after": 2,
+      "write_create_rc": 0,
+      "write_create_s": 0.33,
+      "write_close_rc": 0,
+      "write_close_s": 0.32,
+      "doctor_rc": 1,
+      "doctor_s": 5.93,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 5334109,
+      "free_after_gb": 20.57
+    },
+    {
+      "db": "unp",
+      "size_bytes": 1118863,
+      "free_before_copy_gb": 18.67,
+      "copy_s": 0.02,
+      "remotes": [
+        "origin(git+file)"
+      ],
+      "schema_before": "66",
+      "count_before": 1,
+      "count_before_s": 0.23,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 16.23,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.26,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.38,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 1,
+      "count_after_s": 0.13,
+      "ready_after": 1,
+      "write_create_rc": 0,
+      "write_create_s": 0.36,
+      "write_close_rc": 0,
+      "write_close_s": 0.35,
+      "doctor_rc": 1,
+      "doctor_s": 6.04,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 5329596,
+      "free_after_gb": 20.56
+    },
+    {
+      "db": "bex",
+      "size_bytes": 1100298,
+      "free_before_copy_gb": 18.67,
+      "copy_s": 0.03,
+      "remotes": [
+        "origin(git+file)"
+      ],
+      "schema_before": "66",
+      "count_before": 0,
+      "count_before_s": 0.23,
+      "ready_before": 0,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 17.03,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.27,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.24,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 0,
+      "count_after_s": 0.13,
+      "ready_after": 0,
+      "write_create_rc": 0,
+      "write_create_s": 0.32,
+      "write_close_rc": 0,
+      "write_close_s": 0.32,
+      "doctor_rc": 1,
+      "doctor_s": 6.2,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 5311031,
+      "free_after_gb": 20.23
+    },
+    {
+      "db": "rst",
+      "size_bytes": 536321,
+      "free_before_copy_gb": 18.67,
+      "copy_s": 0.01,
+      "remotes": [],
+      "schema_before": "66",
+      "count_before": 2,
+      "count_before_s": 0.22,
+      "ready_before": 2,
+      "migrate_first_rc": 0,
+      "migrate_rc": 0,
+      "migrate_s": 16.93,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.25,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.4,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 2,
+      "count_after_s": 0.13,
+      "ready_after": 2,
+      "write_create_rc": 0,
+      "write_create_s": 0.28,
+      "write_close_rc": 0,
+      "write_close_s": 0.3,
+      "doctor_rc": 1,
+      "doctor_s": 5.99,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Database",
+        "warning:Gitignore",
+        "warning:Phantom Databases",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 4751110,
+      "free_after_gb": 20.33
+    }
+  ],
+  "min_free_gb_seen": 20.46
+}

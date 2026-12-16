@@ -449,3 +449,45 @@ def test_the_setup_action_retries_apt_with_backoff_then_succeeds(tmp_path: Path)
 def test_the_setup_action_apt_retry_is_bounded_then_fails_loudly(tmp_path: Path) -> None:
     _, out = _run_retry(tmp_path, 99)
     assert "rc=1 calls=4" in out and "failed after 4 attempts" in out
+
+
+# ---------------------------------------------------------------- the bd test binary (bh-2jtgy2)
+
+
+def test_the_bd_test_binary_never_moves_the_production_pin() -> None:
+    tools = _manifest()["tools"]
+    assert tools["bd"]["version"] == "1.3.4"  # production stays on 1.3.4 (flake.nix)
+    test = tools["bd-test"]
+    assert test["version"] == "1.4.0"
+    assert test["own_prefix"] == "bd-test-1.4.0" and not test.get("default", False)
+    assert "flake" not in test and "mise" not in test
+    manifest = _manifest()
+    assert "bd-test" not in installer.select_tools(manifest, [], False)
+    assert "bd-test" not in installer.select_tools(manifest, [], True)  # --all skips it
+    assert installer.select_tools(manifest, ["bd-test"], False) == ["bd-test"]
+
+
+def test_own_prefix_installs_into_its_own_directory_never_the_prefix(tmp_path: Path) -> None:
+    manifest_path, served = _fixture(tmp_path)
+    manifest = installer.load_manifest(manifest_path)
+    manifest["tools"]["fb"]["own_prefix"] = "fb-test-2.0"
+
+    def fetch(url: str, dest: Path) -> None:
+        dest.write_bytes(served["fb"])
+
+    prefix = tmp_path / "p"
+    assert installer.install(manifest, ["fb"], "x86_64", prefix, fetch) == ["fb 2.0: fake 2.0"]
+    assert sorted(p.name for p in prefix.iterdir()) == ["fb-test-2.0"]
+    assert (prefix / "fb-test-2.0" / "fb").is_file()
+    for bad in ("../x", "a/b", "/abs", ".."):
+        with pytest.raises(installer.ToolchainError, match="one plain directory"):
+            installer.tool_prefix({"own_prefix": bad}, prefix)
+
+
+def test_drift_when_a_test_binary_would_shadow_the_pin_on_path(tree: Path) -> None:
+    manifest = tree / "scripts/toolchain.toml"
+    _edit(manifest, 'own_prefix = "bd-test-1.4.0"\n', "")
+    errors = drift.check(tree)
+    assert any("'bd' is installed by bd, bd-test" in e for e in errors), errors
+    _edit(manifest, "[tools.bd-test]\n", '[tools.bd-test]\nown_prefix = "a/b"\n')
+    assert any("own_prefix must be one plain directory name" in e for e in drift.check(tree))

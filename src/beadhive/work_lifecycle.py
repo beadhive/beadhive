@@ -111,7 +111,7 @@ class SelectedIssues:
             )
             return bd_cli.issues(self._main)
         # the command's own bead/config reads ride the session it now holds (bh-6jtufc)
-        self._stack.enter_context(beads_routing.bind_reads(self._main, session))
+        self._stack.enter_context(beads_routing.bind_session(self._main, session))
         return core.SessionIssues(session, observer=TelemetryRoutingObserver())
 
     @property
