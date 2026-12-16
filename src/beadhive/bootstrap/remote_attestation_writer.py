@@ -167,14 +167,15 @@ def split_parallel(total: int, fenced: int, unfenced: int) -> tuple[int, int]:
 def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[str, str]:
     """The plan's one matrix split: fenced shards (each gains ``slot``), unfenced shards, collects.
 
-    The collect jobs need every shard's test list, so they run as a later job after the shard
-    jobs (the same split ``validate.yml`` makes).  The shards of the keys the validator runs
-    unfenced (``not_applicable``, the workflow's ``FENCE_NOT_APPLICABLE_KEYS``) run in a job of
-    their own, apart from the fenced shards (bh-m0ze1f): job outputs are per job, so the fenced
-    job's outputs -- where each fenced shard binds its verdict artifact's id -- are written by
-    fenced shards only.  Each fenced entry gains ``slot``, the index of its binding output
-    (:func:`bind_output`), in plan order.  Raises :class:`DispatchPlanError` when there are
-    more fenced shards than :data:`BIND_SLOTS`.
+    The collect jobs run beside the shard jobs (bh-kw7p2o); the workflow's partition job, after
+    both, compares each collected selection with the shards' test lists.  The shards of the keys
+    the validator runs unfenced (``not_applicable``, the workflow's
+    ``FENCE_NOT_APPLICABLE_KEYS``) run in a job of their own, apart from the fenced shards
+    (bh-m0ze1f): job outputs are per job, so the fenced job's outputs -- where each fenced shard
+    binds its verdict artifact's id -- are written by fenced shards only.  Each fenced entry
+    gains ``slot``, the index of its binding output (:func:`bind_output`), in plan order.
+    Raises :class:`DispatchPlanError` when there are more fenced shards than
+    :data:`BIND_SLOTS`.
     """
     unfenced_keys = frozenset(not_applicable)
     include = planned["matrix"]["include"]
