@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -408,6 +409,53 @@ def _archive_checkout(entry, rev: str, target: Path) -> None:
         tar.extractall(target, filter="data")
 
 
+def _run_bounded(
+    argv: list[str], *, cwd: Path | str, input: str, timeout: float
+) -> subprocess.CompletedProcess:
+    """``subprocess.run(argv, input=..., capture_output=True, text=True, timeout=timeout)``
+    without the stdlib's sleep-polling reap.
+
+    A timed ``subprocess.run`` reaps its child in a busy loop of real ``time.sleep`` calls (1 ms,
+    doubling to 50 ms) whenever the child has closed its pipes but is not reaped yet -- a race a
+    slow or loaded host loses (bh-qe5hk5.8: the release push's wait path reached a real
+    ``time.sleep(0.001)`` on a GitHub runner).  Here a helper thread drains the pipes and reaps
+    with a blocking ``communicate()``, and the caller bounds it with ``Thread.join(timeout)``: a
+    timed lock wait that reads no Python clock.  The bound stays a real-time one, as it must be
+    for a real child.  On timeout the child is killed and reaped and
+    :class:`subprocess.TimeoutExpired` is raised, as ``subprocess.run`` does."""
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    outcome: dict[str, object] = {}
+
+    def pump() -> None:
+        try:
+            outcome["output"] = proc.communicate(input)
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
+            outcome["error"] = exc
+
+    reaper = threading.Thread(target=pump, name="bh-bounded-run", daemon=True)
+    try:
+        reaper.start()
+        reaper.join(timeout)
+    except BaseException:  # as subprocess.run: an interrupted wait never leaves the child running
+        proc.kill()
+        raise
+    if reaper.is_alive():
+        proc.kill()
+        proc.wait()  # blocking reap of the killed child: no sleep loop
+        raise subprocess.TimeoutExpired(argv, timeout)
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    stdout, stderr = outcome["output"]  # type: ignore[misc]
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def catalog_drift(entry, cfg, rev: str, checkout: Path | str | None = None) -> str | None:
     """Why the live HQ catalog cannot be trusted at ``rev``, or ``None`` when it matches.
 
@@ -434,13 +482,10 @@ def catalog_drift(entry, cfg, rev: str, checkout: Path | str | None = None) -> s
             if cwd is None:
                 cwd = Path(scratch)
                 _archive_checkout(entry, rev, cwd)
-            result = subprocess.run(
+            result = _run_bounded(
                 shlex.split(command),
                 cwd=cwd,
                 input=json.dumps(payload),
-                capture_output=True,
-                text=True,
-                check=False,
                 timeout=attest.drift_check_timeout_seconds,
             )
     except subprocess.TimeoutExpired:

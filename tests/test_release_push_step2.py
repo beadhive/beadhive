@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import pytest
@@ -315,6 +316,18 @@ class _RealClockUsed(BaseException):
     """Raised when the guarded (waiting) thread reaches the real clock."""
 
 
+def _call_stack() -> str:
+    """The guarded call's stack (minus the guard's own and pytest's frames), so a failure names
+    the caller that reached the real clock -- repo code and the stdlib under it alike.  File,
+    line and function only: no source text, so it reads no file (the data-read guard)."""
+    frames = [
+        f'  File "{frame.f_code.co_filename}", line {lineno}, in {frame.f_code.co_name}\n'
+        for frame, lineno in traceback.walk_stack(sys._getframe(2))
+        if not any(part in frame.f_code.co_filename for part in ("/_pytest/", "/pluggy/"))
+    ]
+    return "; reached through:\n" + "".join(reversed(frames))
+
+
 def _guard_real_clock(monkeypatch, *, monotonic: bool = False) -> None:
     """Fail only when the CALLING thread (the waiter) reaches the real ``time.sleep`` (and
     optionally ``time.monotonic``). Other threads in the process delegate to the real
@@ -325,7 +338,9 @@ def _guard_real_clock(monkeypatch, *, monotonic: bool = False) -> None:
 
     def guarded_sleep(seconds):
         if threading.get_ident() == owner:
-            raise _RealClockUsed(f"a real time.sleep({seconds}) is reachable from the wait")
+            raise _RealClockUsed(
+                f"a real time.sleep({seconds}) is reachable from the wait{_call_stack()}"
+            )
         return real_sleep(seconds)
 
     monkeypatch.setattr(release.time, "sleep", guarded_sleep)
@@ -333,7 +348,9 @@ def _guard_real_clock(monkeypatch, *, monotonic: bool = False) -> None:
 
         def guarded_monotonic():
             if threading.get_ident() == owner:
-                raise _RealClockUsed("a real time.monotonic() is reachable from the wait")
+                raise _RealClockUsed(
+                    f"a real time.monotonic() is reachable from the wait{_call_stack()}"
+                )
             return real_monotonic()
 
         monkeypatch.setattr(release.time, "monotonic", guarded_monotonic)
@@ -362,6 +379,53 @@ def test_prepare_waits_for_bs_running_remote_run(hive, monkeypatch, capsys, tick
     assert rc == 0
     assert clock.slept == [7, 7]
     assert "waiting for B's release-exact run" in capsys.readouterr().out
+
+
+def _late_reap(monkeypatch) -> None:
+    """The GitHub runner's condition (bh-qe5hk5.8): each child's first non-blocking reap finds it
+    not yet reaped, so a timed ``subprocess.run`` falls into the stdlib's real
+    ``time.sleep(0.001)`` backoff."""
+    real_try_wait = subprocess.Popen._try_wait
+
+    def try_wait(self, wait_flags):
+        if wait_flags == os.WNOHANG and not getattr(self, "_reaped_late", False):
+            self._reaped_late = True
+            return (0, 0)
+        return real_try_wait(self, wait_flags)
+
+    monkeypatch.setattr(subprocess.Popen, "_try_wait", try_wait)
+
+
+def test_prepare_wait_path_reads_no_real_clock_when_children_reap_late(hive, monkeypatch, capsys):
+    """Pin for bh-qe5hk5.8: with every child reaped late, the whole prepare path -- B's wait,
+    the release-exact read and its catalog drift check (a real child) -- still never reaches a
+    real ``time.sleep`` on the waiting thread."""
+    bumped = _bumped(hive)
+    _step(monkeypatch, step2=True)
+    _reuse(monkeypatch, {"unit": _Hit(), "docs": _Hit()})
+    record = release._remote_run_path(hive["repo"], bumped, ".json")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f'{{"sha": "{bumped}", "pid": {os.getpid()}, "log": "b.log"}}\n')
+    alive = iter([True, False])
+    monkeypatch.setattr(release, "_still_running", lambda _marker: next(alive))
+    drift = []
+    real_bounded = selective_validation._run_bounded
+    monkeypatch.setattr(
+        selective_validation,
+        "_run_bounded",
+        lambda argv, **kw: drift.append(argv) or real_bounded(argv, **kw),
+    )
+    _late_reap(monkeypatch)
+    _guard_real_clock(monkeypatch)
+    clock = _FakeClock()
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0, capsys.readouterr()
+    assert drift, "the catalog drift check (a real child) ran on the waiting thread"
+    assert clock.slept == [7]
 
 
 def test_await_remote_run_deadline_is_on_the_injected_clock(hive, monkeypatch):
@@ -439,7 +503,7 @@ def test_the_guard_detects_the_wait_reaching_the_real_clock(hive, monkeypatch, w
     kw = {"monotonic": clock.monotonic, "sleep": clock.sleep}
     kw["sleep" if which == "sleep" else "monotonic"] = leak
 
-    with pytest.raises(_RealClockUsed):
+    with pytest.raises(_RealClockUsed, match=r"(?s)reached through:.*in _await_remote_run"):
         release._await_remote_run(hive["repo"], bumped, 30, 10, **kw)
 
 
