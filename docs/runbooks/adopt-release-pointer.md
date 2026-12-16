@@ -9,11 +9,12 @@ and for the first upgrade, a rollback and the way back out. It covers two hosts:
 | factory | Linux, systemd **system** units | `beadhive-host.service` (the Frame Bridge is `beadhive-frame-bridge@factory`) | `bees` |
 | xeno-mac | macOS, launchd | a per-user LaunchAgent, `dev.beadhive.bh-host-daemon-<hash>` | the operator's login |
 
-Every command below was run end to end in the
+Every command below, except the six read-only or verification commands listed in the
+[last section](#where-each-command-was-exercised), was run end to end in the
 [2026-12 rehearsal](release-pointer-rehearsal-2026-12.md) (a scratch `BH_HOME`, real platform
 wheels, planted `systemctl`, `loginctl` and `sudo`) or is held by a test in
-`tests/test_host_runtime_adopt.py`. The [last section](#where-each-command-was-exercised) maps each
-one. A step that was **not** exercised says so on the spot.
+`tests/test_host_runtime_adopt.py`. That section maps each one. A step that was **not** exercised
+says so on the spot.
 
 This page is instructions for later. Writing it ran nothing against a real unit, a real
 `~/.beadhive` or a real `~/.local/bin`.
@@ -33,12 +34,12 @@ Run every `bh host runtime ...` command as that account, on the host itself, wit
 
 | Constraint | Effect |
 |---|---|
-| **A frame refuses an unverified seal.** When `host.frame_id` is set, adopt refuses unless `current`'s seal says `artifact_verified: true`. The platform wheel is unverified today, because the catalog holds only the pure wheel's digest. | The factory is a frame (confirm below), so it **cannot adopt yet**. |
+| **A frame refuses an unverified seal.** When `host.frame_id` is set, adopt refuses unless `current`'s seal says `artifact_verified: true`. The platform wheel is unverified today, because the catalog holds only the pure wheel's digest. | Check whether the factory is a frame (preflight step 2). If `host.frame_id` is set, adopt **cannot run yet**. If it is unset, this row does not apply. |
 | **`--allow-unverified-launcher` is refused on a frame.** | The escape hatch exists for non-frame hosts only. |
 | **A frame cannot `switch` by hand.** `bh-host-launch switch` exits 5 and points at `bh host runtime rollout run`, which does not exist yet (ADR Decision 7). | A frame's upgrade goes through the rollout flow, not this runbook's switch step. |
 | **Per-artifact catalog rows** (`hq_release_artifact`, ADR Decision 10, follow-up D14) are what lets a frame adopt. | Until they exist, the factory sections of this runbook are the prepared procedure, to run only once the preflight says it will not refuse. |
 
-xeno-mac is a non-frame host if `host.frame_id` is unset there; the preflight shows which.
+Whether either host is a frame depends on `host.frame_id` there; the preflight shows which.
 If the preflight reports `frame true` on either host, stop at preflight: adopt will refuse.
 
 ## 1. Preflight
@@ -55,6 +56,8 @@ All read-only.
    bh config get host.frame_id
    bh host runtime status
    ```
+
+   `bh config get host.frame_id` is read-only and was **not exercised**.
 
    `status` prints `frame true` or `frame false (host.frame_id is not set)` once a pointer
    exists. Before adoption it prints `launcher: none (no launcher and no release to run it from)`.
@@ -139,6 +142,9 @@ re-triggers macOS Background Task Management approval is **not known**; ADR, Mig
 
 ### factory (system unit [root])
 
+If the preflight found `host.frame_id` set on the factory, stop: adopt refuses there. The rest of
+this section applies only when it is unset.
+
 The factory daemon is the **system** unit `beadhive-host.service`. Adopt detects it by name in
 `/etc/systemd/system` and drives it through one root drop-in; it does not write a per-user unit.
 
@@ -177,6 +183,8 @@ bh host daemon status
 bh hive ready
 bh doctor
 ```
+
+`bh hive ready` and `bh doctor` are read-only and were **not exercised**.
 
 - `status` shows `current releases/<v>`, `previous absent`, `launcher installed`, `state settled`
   (or `in-progress` right after a switch), and `frame false` on a non-frame host.
