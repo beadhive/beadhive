@@ -32,7 +32,30 @@ macOS is not supported.
 carries a structured `install:` frontmatter block (the agent reads it, discloses the plan,
 and asks before each command) plus a prose fallback any agent or human can follow.
 
-Doing it by hand? There are two routes, in this order.
+Doing it by hand? Lead with the native front door, then the managed path.
+
+### Native `bh` (installer script or Homebrew)
+
+Both install the same prebuilt Rust `bh` (Linux x86_64/arm64, macOS Apple Silicon). Verify the
+installer's build provenance, then run it:
+
+```sh
+gh release download v<version> --repo beadhive/beadhive -p beadhive-installer.sh
+gh attestation verify beadhive-installer.sh --repo beadhive/beadhive --source-ref refs/tags/v<version>
+sh beadhive-installer.sh          # installs ~/.beadhive/bin/bh; BEADHIVE_INSTALL_DIR=<dir> installs <dir>/bh
+bh --version
+```
+
+or, with Homebrew (pours the Rust bottle; nothing is compiled):
+
+```sh
+brew install beadhive/tap/beadhive
+```
+
+The native `bh` fetches its exact-version Python payload (`beadhive==<version>`) with `uv` on
+first run, into `~/.beadhive/payload/<version>`, so the first command of each version needs
+network and is slower. `uv` must be on `PATH` (0.12.1 or newer; brew installs it for you).
+Long-running hosts: see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
 
 ### Managed path (recommended)
 
@@ -60,7 +83,7 @@ The one precondition is nix, which needs root — a system daemon, and an APFS v
 / 2–3 GB cold cost, the platform limits (macOS: Apple Silicon only) and the nix ≥ 2.30 that
 `nix profile add` needs.
 
-### PyPI route (fallback, not recommended)
+### PyPI route (`uv tool install` fallback, not recommended)
 
 For machines where you can't install nix, or won't. It works, and it's genuinely one command
 — but it installs **`bh` alone**, leaving the other four tools to whatever the machine happens
@@ -68,7 +91,6 @@ to have, including a `bd` you then install by hand (a released 1.3.x):
 
 ```sh
 uv tool install --force 'beadhive[otel]'   # or: pipx install --force 'beadhive[otel]'
-brew install beadhive/tap/beadhive         # Homebrew — slower, builds native deps from source
 bh --version                               # same check, and for the same reason
 bh setup check                             # reports which of the four tools you're missing
 ```

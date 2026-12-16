@@ -13,6 +13,12 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.5 (2026-12-16)
+
+### Fix
+
+- **tests**: wait for the stray child's ready handshake before scanning in test_cluster_rewind_pool
+
 ## v0.49.4 (2026-12-15)
 
 ### Feat
