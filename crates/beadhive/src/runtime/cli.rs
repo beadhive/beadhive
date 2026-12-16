@@ -56,8 +56,9 @@ current/bin/bh-host-daemon (as its parent while a switch is unconfirmed, countin
 unplanned exits and rolling back after runtime.json max_failures).
 
   status                      show current, previous, the switch record and the releases
-  switch <version>            record a pending switch and point current at releases/<version>
-  rollback [--reason R] [--check-timeout S]
+  switch <version> [--rollout]
+                              record a pending switch and point current at releases/<version>
+  rollback [--reason R] [--check-timeout S] [--rollout]
                               run from's `bh config validate`, then roll current back to from
   confirm                     confirm a pending or held switch (moves previous to from)
   hold [--reason gate-timeout|rollback-refused]
@@ -72,6 +73,10 @@ unplanned exits and rolling back after runtime.json max_failures).
 Options for switch, rollback, confirm and hold:
   --nonce N, --state S        compare-and-set: act only if switch.json still has this
                               nonce and state (exit 3 otherwise)
+  --rollout                   (switch and rollback) the caller is a rollout: on a frame
+                              host, switch and rollback refuse (exit 5) without it. A
+                              frame's first pointer needs a release sealed
+                              artifact_verified: true, with or without it.
 Every subcommand takes --json for a machine-readable result on stdout.
 
 Exit codes: 0 done, 1 refused, 2 usage, 3 conflict, 4 rollback refused (held),
@@ -83,6 +88,7 @@ struct Args {
     positional: Vec<String>,
     json: bool,
     dry_run: bool,
+    rollout: bool,
     nonce: Option<String>,
     state: Option<String>,
     reason: Option<String>,
@@ -106,6 +112,7 @@ fn parse(args: Vec<OsString>) -> Result<Args, String> {
         match arg.as_str() {
             "--json" => out.json = true,
             "--dry-run" => out.dry_run = true,
+            "--rollout" => out.rollout = true,
             "--nonce" => out.nonce = Some(value("--nonce")?),
             "--state" => out.state = Some(value("--state")?),
             "--reason" => out.reason = Some(value("--reason")?),
@@ -126,7 +133,9 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     let start_mode = args.first().is_none_or(|a| a == "--");
     if start_mode {
         let daemon_args = args.into_iter().skip(1).collect();
-        return with_context(|ctx, _, _| super::launch::start(ctx, daemon_args));
+        // The launcher never declares a rollout: its crash-loop rollback still refuses
+        // on a frame.
+        return with_context(false, |ctx, _, _| super::launch::start(ctx, daemon_args));
     }
     let args = match parse(args) {
         Ok(args) => args,
@@ -139,11 +148,15 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::from(EXIT_OK);
     }
-    with_context(|ctx, frame, clock| run(ctx, &args, frame, clock))
+    with_context(args.rollout, |ctx, frame, clock| {
+        run(ctx, &args, frame, clock)
+    })
 }
 
-/// Refuses root, finds `$BH_HOME` and the frame marker, and runs `f` on the context.
+/// Refuses root, finds `$BH_HOME` and the frame marker, and runs `f` on the context
+/// (with [`Context::rollout`] set to `rollout`).
 fn with_context(
+    rollout: bool,
     f: impl FnOnce(&Context<'_>, &frame::FrameCheck, &SystemClock) -> ExitCode,
 ) -> ExitCode {
     let name = crate::LAUNCHER_NAME;
@@ -159,6 +172,7 @@ fn with_context(
     let ctx = Context {
         home: Home::new(root),
         frame: frame.frame,
+        rollout,
         own_exe: std::env::current_exe().ok(),
         clock: &SystemWallClock,
         entropy: &OsEntropy,
@@ -181,6 +195,38 @@ fn usage_error(why: &str) -> ExitCode {
     ExitCode::from(EXIT_USAGE)
 }
 
+/// The subcommand is known and takes every option given.
+fn check_options(args: &Args) -> Result<(), String> {
+    let allowed: &[&str] = match args.sub.as_str() {
+        "status" | "reconcile" => &[],
+        "switch" => &["nonce", "state", "rollout"],
+        "confirm" => &["nonce", "state"],
+        "rollback" => &["nonce", "state", "reason", "check_timeout", "rollout"],
+        "hold" => &["nonce", "state", "reason"],
+        "ready" => &["nonce", "attempt"],
+        "prune" => &["dry_run", "references"],
+        other => return Err(format!("unknown subcommand {other:?}")),
+    };
+    let given = [
+        ("nonce", args.nonce.is_some()),
+        ("state", args.state.is_some()),
+        ("reason", args.reason.is_some()),
+        ("check_timeout", args.check_timeout.is_some()),
+        ("attempt", args.attempt.is_some()),
+        ("dry_run", args.dry_run),
+        ("rollout", args.rollout),
+        ("references", !args.references.is_empty()),
+    ];
+    match given.iter().find(|(k, set)| *set && !allowed.contains(k)) {
+        Some((bad, _)) => Err(format!(
+            "{} does not take --{}",
+            args.sub,
+            bad.replace('_', "-")
+        )),
+        None => Ok(()),
+    }
+}
+
 fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &SystemClock) -> ExitCode {
     let expect = match args.state.as_deref().map(State::parse) {
         Some(None) => {
@@ -191,30 +237,8 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
             state: state.flatten(),
         },
     };
-    let allowed: &[&str] = match args.sub.as_str() {
-        "status" | "reconcile" => &[],
-        "switch" | "confirm" => &["nonce", "state"],
-        "rollback" => &["nonce", "state", "reason", "check_timeout"],
-        "hold" => &["nonce", "state", "reason"],
-        "ready" => &["nonce", "attempt"],
-        "prune" => &["dry_run", "references"],
-        other => return usage_error(&format!("unknown subcommand {other:?}")),
-    };
-    let given = [
-        ("nonce", args.nonce.is_some()),
-        ("state", args.state.is_some()),
-        ("reason", args.reason.is_some()),
-        ("check_timeout", args.check_timeout.is_some()),
-        ("attempt", args.attempt.is_some()),
-        ("dry_run", args.dry_run),
-        ("references", !args.references.is_empty()),
-    ];
-    if let Some((bad, _)) = given.iter().find(|(k, set)| *set && !allowed.contains(k)) {
-        return usage_error(&format!(
-            "{} does not take --{}",
-            args.sub,
-            bad.replace('_', "-")
-        ));
+    if let Err(why) = check_options(args) {
+        return usage_error(&why);
     }
     let wants = usize::from(matches!(args.sub.as_str(), "switch" | "ready"));
     if args.positional.len() != wants {

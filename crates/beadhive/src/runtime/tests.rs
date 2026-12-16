@@ -176,6 +176,7 @@ pub(super) fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> 
     Context {
         home: fx.h(),
         frame: false,
+        rollout: false,
         own_exe: Some(fx.own.clone()),
         clock: &CLOCK,
         entropy,
@@ -813,6 +814,7 @@ fn the_launchers_rollback_and_a_confirm_cannot_both_win() {
         let other = Context {
             home: Home::new(&home),
             frame: false,
+            rollout: false,
             own_exe: Some(own.clone()),
             clock: &CLOCK,
             entropy: &entropy,
