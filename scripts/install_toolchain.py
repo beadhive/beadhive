@@ -94,6 +94,23 @@ def backoff_seconds(attempt: int) -> float:
     return BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)
 
 
+#: The Microsoft apt source answers 403 ("is no longer signed") and fails every `apt-get update`
+#: that reads it; the toolchain needs nothing from it (bh-5res9t).
+APT_SOURCES_DIR = Path("/etc/apt/sources.list.d")
+MICROSOFT_APT_SOURCES = ("microsoft-prod.list", "microsoft-prod.sources")
+
+
+def drop_microsoft_apt_source(
+    sources_dir: Path = APT_SOURCES_DIR, *, sudo: Sequence[str] | None = None
+) -> None:
+    """Remove the Microsoft apt source files; idempotent, a missing file is fine."""
+    if sudo is None:
+        sudo = [] if os.geteuid() == 0 else ["sudo", "-E"]
+    subprocess.run(
+        [*sudo, "rm", "-f", *(str(sources_dir / n) for n in MICROSOFT_APT_SOURCES)], check=True
+    )
+
+
 def apt_with_retry(
     cmd: list[str],
     *,
@@ -232,6 +249,7 @@ def _install_git(
     if deps and shutil.which("apt-get"):
         env = {"DEBIAN_FRONTEND": "noninteractive", **os.environ}
         sudo = [] if os.geteuid() == 0 else ["sudo", "-E"]
+        drop_microsoft_apt_source(sudo=sudo)
         apt_with_retry([*sudo, "apt-get", "update", "-qq"], env=env, sleep=sleep)
         apt_with_retry([*sudo, "apt-get", "install", "-y", "-qq", *deps], env=env, sleep=sleep)
     with tarfile.open(tarball) as tar:

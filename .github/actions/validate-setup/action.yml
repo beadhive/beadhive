@@ -24,6 +24,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: drop the Microsoft apt source (before any apt step, bh-5res9t)
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/drop-microsoft-apt-source.sh"
+
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: "22" # markdownlint-cli2 (the docs key) needs Node >= 22
@@ -86,9 +90,7 @@ runs:
           done
         }
         if ! command -v bwrap >/dev/null 2>&1; then
-          # The validate setup needs nothing from the Microsoft apt source, and it now answers
-          # 403 ("is no longer signed"), failing apt-get update; disable it first (bh-91h1jw).
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          # The Microsoft apt source was already dropped by the first step of this action.
           retry sudo apt-get update -qq >/dev/null
           retry sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >/dev/null
         fi
