@@ -4811,8 +4811,7 @@ def doctor_cmd(
     full: bool = typer.Option(
         False,
         "--full",
-        help="run every section, including those in doctor.skip_sections "
-        "(default: warnings, writer_fence)",
+        help="run every section, including those in doctor.skip_sections (default: warnings)",
     ),
 ):
     """`--json` (bh-0olv9.2) emits `doctor.doctor_payload` — the same section-keyed object the
@@ -4820,7 +4819,7 @@ def doctor_cmd(
     `--verbose` prints the per-section wall-clock timings under the text report; the JSON
     payload always carries them regardless of this flag. `--seats` opts into the full 7-seat
     hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so.
-    The slow `warnings` and `writer_fence` sections are skipped by default and reported as
+    The slow `warnings` section is skipped by default and reported as
     skipped (`doctor.skip_sections`); `--full` runs everything, `--section NAME` only NAME."""
     from . import doctor
 
