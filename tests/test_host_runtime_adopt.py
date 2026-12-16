@@ -1178,3 +1178,80 @@ def test_default_stage_seams_frame_is_fail_closed(tmp_path, monkeypatch, content
     finally:
         if content == "unreadable":
             path.chmod(0o600)
+
+
+def _dropin(h: Host, name: str, body: str) -> Path:
+    directory = h.unit_path().with_name(h.unit_path().name + ".d")
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(body)
+    return path
+
+
+@pytest.mark.parametrize("setting", ["ExecStart=/bin/other", "Restart=on-failure"])
+def test_adopt_refuses_a_later_dropin_override_and_doctor_warns(tmp_path, monkeypatch, setting):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    h.legacy()
+    late = _dropin(h, "95-local.conf", f"[Service]\n{setting}\n")
+    _dropin(h, "10-early.conf", "[Service]\nRestart=no\n")  # sorts before: harmless
+    before = h.commands.calls[:]
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="95-local.conf") as exc:
+        _adopt(h)
+    assert "10-early" not in str(exc.value)
+    assert not any("try-restart" in c or "enable" in c for c in h.commands.calls[len(before) :])
+
+    late.unlink()
+    _adopt(h)
+    assert host_runtime_adopt.unit_warnings(h.home) == []
+    late = _dropin(h, "95-local.conf", f"[Service]\n{setting}\n")
+    (warning,) = host_runtime_adopt.unit_warnings(h.home)
+    assert str(late) in warning
+
+
+def test_adopt_ignores_later_dropins_that_leave_the_launcher_settings(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    _dropin(h, "95-env.conf", "[Service]\n# ExecStart=/x\nEnvironment=A=b\n")
+    _adopt(h)
+    assert host_runtime_adopt.unit_warnings(h.home) == []
+
+
+@pytest.mark.parametrize("root", ["/usr/lib/systemd/user", "/run/systemd/user"])
+def test_vendor_units_are_refused_by_name(root):
+    unit = Path(root) / "bh-host-daemon.service"
+    problem = host_runtime_adopt.vendor_unit_problem(unit)
+    assert problem is not None and str(unit) in problem and root.rsplit("/", 1)[0] in problem
+    assert (
+        host_runtime_adopt.vendor_unit_problem(Path("/home/u/.config/systemd/user/x.service"))
+        is None
+    )
+
+
+def test_adopt_refuses_a_vendor_unit_and_doctor_warns(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    _adopt(h)
+    vendor = tmp_path / "usr" / "lib" / "systemd" / "user" / "x.service"
+    monkeypatch.setattr(
+        host_runtime_adopt, "_VENDOR_UNIT_ROOTS", (str(tmp_path / "usr/lib/systemd"),)
+    )
+    seams = h.seams()
+    seams.backend = lambda launcher, bin_dir: _VendorPath(h.backend(launcher, bin_dir), vendor)
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="x.service"):
+        host_runtime_adopt.adopt(h.home, seams, allow_unverified_launcher=True)
+    record = host_runtime_adopt.read_record(h.home)
+    record["unit"]["path"] = str(vendor)
+    host_runtime_adopt._write_record(h.home, record)
+    (warning,) = host_runtime_adopt.unit_warnings(h.home)
+    assert "x.service" in warning
+
+
+class _VendorPath:
+    def __init__(self, inner, path):
+        self._inner = inner
+        self._path = path
+
+    def path(self, key):
+        return self._path
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
