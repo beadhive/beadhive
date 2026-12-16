@@ -25,6 +25,9 @@ driven by a ``work.validation_routing`` entry instead of the ``work.validation_r
   GitHub accepted whose run is then not found or not verified is ``RemoteRunUnobserved`` (a
   post-execution 75 for the router, never a retry elsewhere).  Polling and
   fetching then accept only that ``workflow_dispatch`` run on the integration branch.
+  A dispatch whose run was never observed is looked up once more by its correlation id
+  (:meth:`find_dispatched`) when the route ledger's reclaim pass reaches it after
+  :attr:`dispatch_window_s`; a run not found then is retired from the ledger.
   :meth:`signed_material` downloads the run's ``attestation`` artifact (the parsed
   ``attestation-<key>.json`` and the ``attestation.sigstore.jsonl`` bundle path) for the trust
   seam.  A main-with-input entry that leaves ``workflow`` / ``workflow_name`` at the phase-1
@@ -60,11 +63,13 @@ from ..contracts.remote_backend import (
 from ..domain.remote_validation import RemoteRequest
 from . import remote_push
 from .remote_backend_gh import (
+    DISPATCH_RUN_NAME,
     DISPATCH_WORKFLOW,
     DISPATCH_WORKFLOW_NAME,
     DispatchLookup,
     GhActionsBackend,
     dispatch_main_with_input,
+    find_dispatched_run,
     run_gh,
 )
 from .remote_push import (
@@ -145,6 +150,9 @@ class RoutedGhActionsBackend(GhActionsBackend):
     integration_branch: str = "main"
     lookup: DispatchLookup = field(default_factory=DispatchLookup)
     sleep: Callable[[float], None] = time.sleep
+    #: How long past the dispatch's own lookup (``lookup.attempts`` x ``lookup.delay``) a run
+    #: GitHub accepted may still be missing from ``gh run list`` before reclaim retires it.
+    dispatch_grace_s: float = 600.0
     #: Per validate ref, per key: why the last :meth:`fetch` refused a verdict (identity).
     _refused: dict[str, dict[str, tuple[str, ...]]] = field(
         default_factory=dict, init=False, repr=False
@@ -282,6 +290,34 @@ class RoutedGhActionsBackend(GhActionsBackend):
                 raise RemoteRunUnobserved(str(exc)) from None
             raise
         return found.run
+
+    @property
+    def dispatch_window_s(self) -> float:
+        """How long after its ledger entry was opened a dispatched run may still be unobserved:
+        the dispatch's own lookup window plus :attr:`dispatch_grace_s`."""
+        return max(self.lookup.attempts, 1) * self.lookup.delay + self.dispatch_grace_s
+
+    def find_dispatched(self, ref: RunRef, *, corr: str) -> RunRef | None:
+        """``ref`` with the run dispatched for ``corr``, or ``None`` when no such run exists.
+
+        ONE ``gh run list`` (:func:`~.remote_backend_gh.find_dispatched_run`): the phase-2
+        workflow's ``workflow_dispatch`` run on the integration branch named for ``corr``, with
+        its id and attempt.  Raises :class:`RemoteBackendError` when gh fails or two runs carry
+        the name; ``None`` for an entry that does not dispatch."""
+        if not self.dispatched:
+            return None
+        self._check(ref)
+        run = find_dispatched_run(
+            self.gh,
+            ref.repository,
+            title=DISPATCH_RUN_NAME.format(corr=corr),
+            branch=self.integration_branch,
+            workflow=self.workflow_file,
+            workflow_name=self.workflow_name,
+        )
+        if run is None:
+            return None
+        return ref.with_run(run["databaseId"], run["attempt"])
 
     def _ours(self, ref: RunRef, run: object) -> bool:
         if not self.dispatched:

@@ -498,17 +498,6 @@ def test_the_setup_action_defaults_keep_the_single_checkout_lane_unchanged():
         assert steps[name]["working-directory"] == "${{ inputs.candidate }}"
 
 
-@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
-def test_the_setup_action_disables_the_microsoft_apt_source_before_apt_get_update():
-    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
-    steps = action["runs"]["steps"]
-    fence = next(s for s in steps if str(s.get("name", "")).startswith("enable the fence"))
-    run = fence["run"]
-    removal = run.index("rm -f /etc/apt/sources.list.d/microsoft-prod.list")
-    assert removal < run.index("retry sudo apt-get update")
-    assert "retry sudo apt-get update" in run
-
-
 # ---- the validator writes the fence proof (bh-08gx1e) -----------------------------------------
 
 

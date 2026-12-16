@@ -9,20 +9,22 @@ bh doctor
 
 ## Choosing sections
 
-The `warnings` and `writer_fence` sections dominate runtime (about 30 minutes on a large
-factory), so plain `bh doctor` skips them (`doctor.skip_sections`, default
-`[warnings, writer_fence]`). Every skip is named, never silent: text prints
-`skipped (... use --full)` and `--json` / the `beadhive://doctor` MCP resource carry a
-`skipped_sections` map (name -> reason); `warnings` and `writer_fence` are empty in that case,
-which is not a clean result.
+Plain `bh doctor` runs every section. `doctor.skip_sections` (default `[]`) names sections to
+skip on a plain run, for example `[warnings, writer_fence]` on a host where they are too slow.
+Every skip is named, never silent: text prints `skipped (... use --full)` and `--json` / the
+`beadhive://doctor` MCP resource carry a `skipped_sections` map (name -> reason); a skipped
+section is empty in that case, which is not a clean result. The `warnings` and `writer_fence`
+sections share one writer-fence probe per hive (a fetch plus a history read per cut-over hive),
+fanned out across hives. While `writer_fence` is in the skip list, its per-hive findings
+(writer fence, unmerged orphans, adopt incomplete) are left out of `warnings` too.
 
 - `bh doctor --section NAME` (repeatable) runs only the named sections, e.g.
-  `bh doctor --section warnings` for the full warning list.
+  `bh doctor --section warnings` for the full warning list, writer-fence findings included.
 - `bh doctor --full` runs every section.
-- `doctor.skip_sections: []` runs everything by default.
+- `doctor.skip_sections: [NAME, ...]` skips those sections on a plain run.
 
-Plain `bh doctor` still refreshes the per-hive bd schema records that `bh hive ready` reads, on
-an always-on path independent of the warnings section.
+Plain `bh doctor` always refreshes the per-hive bd schema records that `bh hive ready` reads,
+even when `warnings` is configured into the skip list.
 
 ## What it shows
 

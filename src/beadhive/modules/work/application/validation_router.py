@@ -85,6 +85,7 @@ from ..contracts.trust_seam import (
 from ..domain.remote_validation import KeyRequest, RemoteRequest
 from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked, producer_problem
 from .validation_routing import (
+    AT_CAPACITY,
     Durations,
     NoRoute,
     Observation,
@@ -359,7 +360,20 @@ class RoutedGate:
             excluded=excluded,
             shardable=self.router.is_shardable(key),
         )
-        return _route_one(job, self.router, self.obs)
+        decision = _route_one(job, self.router, self.obs)
+        self._record_capacity_skips(name, decision)
+        return decision
+
+    def _record_capacity_skips(self, name: str, decision: Route | NoRoute) -> None:
+        """Persist each ``at capacity N/M`` skip of this placement for ``bh doctor`` (the
+        gate's stderr is otherwise the only place it shows).  Best effort: a ledger that
+        cannot be written never changes the placement."""
+        for skip in decision.skipped:
+            if skip.reason.startswith(AT_CAPACITY):
+                with contextlib.suppress(OSError):
+                    self.router.ledger.record_capacity_skip(
+                        skip.name, f"{skip.name}: {skip.reason}", key=name
+                    )
 
     @property
     def _finishing(self) -> bool:

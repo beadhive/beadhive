@@ -184,13 +184,44 @@ command -v bh
 
 If `bh` is found, skip to [Phase 2b](#phase-2b--wire-the-mcp-server-at-user-scope).
 
-If missing, install the `bh` binary (from the `beadhive` package) with the `otel` extra so
-OpenTelemetry signals work out of the box (the MCP server ships in the core install — fastmcp
-is a core dependency):
+If missing, install the native `bh` front door. Two routes pour the same prebuilt Rust binary
+(Linux x86_64/arm64, macOS Apple Silicon). Replace `<version>` with the release you want, for
+example `0.49.4`.
+
+**Installer script** (verify it, then run it):
 
 ```sh
-uv tool install 'beadhive[otel]'
+gh release download v<version> --repo beadhive/beadhive -p beadhive-installer.sh
+gh attestation verify beadhive-installer.sh --repo beadhive/beadhive --source-ref refs/tags/v<version>
+sh beadhive-installer.sh
 ```
+
+It puts `bh` in `~/.beadhive/bin` (set `BEADHIVE_INSTALL_DIR=<dir>` to install flat as
+`<dir>/bh` instead) and writes a PATH snippet under `~/.config/beadhive/`; add it to your
+shell profile or open a new shell.
+
+**Homebrew** (pours the Rust bottle; nothing is compiled):
+
+```sh
+brew install beadhive/tap/beadhive
+```
+
+The native `bh` is a thin front door. On first run of each version it fetches that exact
+version's Python payload (`beadhive==<version>`) with `uv` into `~/.beadhive/payload/<version>`,
+so the first command is slower and needs network; later runs reuse it. The Homebrew formula
+depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PATH`
+([Phase 1b](#phase-1b--install-uv)).
+
+**Fallback: `uv tool install`.** If neither route suits the machine, install the Python
+package directly, with the `otel` extra so OpenTelemetry signals work out of the box (the MCP
+server ships in the core install; fastmcp is a core dependency):
+
+```sh
+uv tool install --force 'beadhive[otel]'
+```
+
+Long-running hosts (daemons, frames) should follow [HOST-RUNTIME.md](HOST-RUNTIME.md) for the
+runtime layout and upgrades.
 
 Verify:
 
