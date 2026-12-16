@@ -119,10 +119,18 @@ def test_a_live_process_under_the_root_is_still_a_stray(tmp_path):
     import subprocess
     import sys
 
+    # The child announces it is up (past fork/exec, argv populated) before the scan, so the scan
+    # never races process visibility: a handshake on stdout, not a sleep or a retry.
+    code = "import sys; print('ready', flush=True); sys.stdin.read()"
     child = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], cwd=tmp_path, stdin=subprocess.PIPE
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
     )
     try:
+        assert child.stdout.readline().strip() == "ready"
         assert cluster_rewind.processes_print(tmp_path, {}) == ["stray:" + child_name(child)]
         assert cluster_rewind.processes_print(tmp_path, {child.pid: "server:a"}) == ["server:a"]
     finally:
