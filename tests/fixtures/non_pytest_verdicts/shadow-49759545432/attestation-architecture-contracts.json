@@ -1,0 +1,133 @@
+{
+  "cache": {
+    "shards": [
+      {
+        "index": 1,
+        "manifests": [],
+        "mode": "none"
+      }
+    ],
+    "signer": "none"
+  },
+  "candidate": {
+    "commit": "18e19fd0a9580355f437c6572a983292bf069ade",
+    "tree": "6c23b73f09e97130eefe5eaeb2a4c2f213189c3d"
+  },
+  "cmd": "just attest-architecture-contracts",
+  "cmd_hash": "57eb894d81ea1565",
+  "created_at": "2026-12-16T09:15:16Z",
+  "exit_code": 0,
+  "fence": {
+    "mechanisms": [],
+    "shards": [
+      {
+        "index": 1,
+        "mechanism": null,
+        "state": "not-applicable"
+      }
+    ],
+    "state": "not-applicable"
+  },
+  "junit": {
+    "errors": 0,
+    "expected": false,
+    "failed": 0,
+    "passed": 0,
+    "sha256": null,
+    "skipped": 0,
+    "tests": 0
+  },
+  "key": "architecture-contracts",
+  "outcome": "pass",
+  "problems": [],
+  "producer": {
+    "backend": "gh-actions",
+    "type": "gh-actions"
+  },
+  "request": {
+    "bead": "bh-tlbuoo",
+    "corr": "99e0e6dc-05cf-407d-93b5-27c77e53cc03",
+    "wrapper": "3bd227709ca9799b354f5dc3f4dece04b584ae6c"
+  },
+  "result_protocol": {
+    "applied": false,
+    "verdicts": []
+  },
+  "runner": {
+    "shards": [
+      {
+        "arch": "X64",
+        "environment": "github-hosted",
+        "image": {
+          "digest": null,
+          "name": "ubuntu24",
+          "version": "20261129.29.1"
+        },
+        "index": 1,
+        "label": null,
+        "os": "Linux",
+        "runner_version": null
+      }
+    ],
+    "signer": {
+      "arch": "X64",
+      "environment": "github-hosted",
+      "image": {
+        "digest": null,
+        "name": "ubuntu24",
+        "version": "20261129.29.1"
+      },
+      "label": null,
+      "os": "Linux",
+      "runner_version": null
+    }
+  },
+  "schema": "beadhive.remote-attestation/v1",
+  "shards": {
+    "collected_selected": null,
+    "count": 1,
+    "disjoint": true,
+    "reconciled": true,
+    "verdict_sha256": [
+      "c89e2bbc04ac16fae93623cf9df741c8afcd9652a04749e971652cb24809b09d"
+    ]
+  },
+  "validator": {
+    "digest": "3cc48069a178a4a8b2057f63211bb67a5787899b0d2945b3b6c94499f08b7473",
+    "paths": [
+      ".github/actions/validate-setup/action.yml",
+      ".github/workflows/validate-dispatch.yml",
+      "scripts/install_toolchain.py",
+      "scripts/isolation-profiles.toml",
+      "scripts/isolation.py",
+      "scripts/toolchain.toml",
+      "scripts/validate_runner.py",
+      "scripts/validate_shard_plugin.py",
+      "src/beadhive/__init__.py",
+      "src/beadhive/bootstrap/__init__.py",
+      "src/beadhive/bootstrap/remote_attestation_writer.py",
+      "src/beadhive/bootstrap/remote_validation.py",
+      "src/beadhive/modules/__init__.py",
+      "src/beadhive/modules/work/__init__.py",
+      "src/beadhive/modules/work/application/__init__.py",
+      "src/beadhive/modules/work/application/validator_digest.py",
+      "src/beadhive/modules/work/domain/__init__.py",
+      "src/beadhive/modules/work/domain/advisory_verdict.py",
+      "src/beadhive/modules/work/domain/remote_attestation.py",
+      "src/beadhive/modules/work/domain/remote_validation.py",
+      "src/beadhive/modules/work/domain/validator_digest.py"
+    ]
+  },
+  "wall_seconds": 33.59,
+  "workflow": {
+    "event": "workflow_dispatch",
+    "path": ".github/workflows/validate-dispatch.yml",
+    "ref": "refs/heads/main",
+    "repository": "beadhive/beadhive",
+    "repository_id": 1297186619,
+    "run_attempt": 1,
+    "run_id": 49759545432,
+    "run_url": "https://github.com/beadhive/beadhive/actions/runs/49759545432",
+    "sha": "5bfb37e54ae1dc8f76efc6d18b9a549dbe04ef7d"
+  }
+}
