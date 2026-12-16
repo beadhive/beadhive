@@ -133,6 +133,7 @@ class JobSpec:
     key: str | None = None  # attest key name, for history and right-sizing
     cwd: str | None = None
     env: Mapping[str, str] = field(default_factory=dict)
+    subject: str | None = None  # what it validates (a bead id or ref): status displays only
 
 
 @dataclass(frozen=True)

@@ -320,6 +320,8 @@ class CheckoutKeyRunner:
             fail_fast=fail_fast,
             warn=warn,
             laggard_first=settings.packer.laggard_first,
+            progress=validation_broker_engine.wait_progress(engine),
+            subject=validation_broker_engine.subject_of(self.ref),
         )
 
     @contextmanager

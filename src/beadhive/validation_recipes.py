@@ -119,8 +119,13 @@ def run_recipes(
     run: RecipeExec = subprocess_recipe,
     setup_runner: SetupRunner = subprocess_setup,
     fail_fast: bool = False,
+    subject: str | None = None,
 ) -> int:
-    """Run ``recipes`` side by side through ``engine``, or one by one when it is ``None``."""
+    """Run ``recipes`` side by side through ``engine``, or one by one when it is ``None``.
+
+    A recipe still waiting for its grant says so (``validation_broker_engine.wait_progress``);
+    ``subject`` (the bead under validation) labels the gate's jobs in the broker's queue view.
+    """
     if engine is None:
         return _sequential(recipes, cwd, run)
     settings = validation_broker_engine.broker_settings(cfg, entry)
@@ -173,6 +178,8 @@ def run_recipes(
         fail_fast=fail_fast,
         warn=lambda line: _say(line, err=True),
         laggard_first=settings.packer.laggard_first,
+        progress=validation_broker_engine.wait_progress(engine),
+        subject=subject,
     )
     for line in summary_lines(result):
         _say(line)
@@ -211,6 +218,24 @@ def _context() -> tuple[dict, object]:
         return cfg, None
 
 
+def _subject(cwd: Path) -> str | None:
+    """The bead under validation: ``BH_BEAD_ID``, else the bead branch checked out in ``cwd``."""
+    bead = os.environ.get("BH_BEAD_ID", "").strip()
+    if bead:
+        return bead
+    try:
+        branch = subprocess.run(
+            ["git", "symbolic-ref", "--short", "-q", "HEAD"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        return None
+    return validation_broker_engine.subject_of(branch)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     recipes = list(sys.argv[1:] if argv is None else argv)
     if not recipes:
@@ -231,6 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cwd=Path.cwd(),
         engine=engine,
         fail_fast=fail_fast_enabled(cfg, entry),
+        subject=_subject(Path.cwd()) if engine is not None else None,
     )
 
 
