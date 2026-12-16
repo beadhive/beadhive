@@ -28,7 +28,9 @@ than one frame.
 - Read `src/beadhive/host_runtime_adopt.py`, `host_runtime_stage.py`, `host_runtime_reader.py`,
   `host_runtime_gate.py`, `host_release_check.py`, `host_daemon.py`, `daemon_platform.py`,
   `daemon_supervisor.py` and `host_cli.py`. Read `crates/beadhive/src/runtime/` (`store.rs`,
-  `cli.rs`, `frame.rs`, `launch.rs`, `record.rs`, `tests.rs`) **read-only**. Also read
+  `cli.rs`, `frame.rs`, `launch.rs`, `record.rs`, `tests.rs`) and the binary-level tests in
+  `crates/beadhive/tests/` (`runtime.rs`) **read-only**. Also read
+  `src/beadhive/host_runtime_verbs.py`, `src/beadhive/release_measurement.py`,
   `docs/HOST-RUNTIME.md`, `docs/design/host-runtime-release-pointer-adr.md` and
   `deploy/systemd/beadhive-host.service`.
 - The ADR's amendments are dated, not numbered. "Amendment 1" is taken to be the first one,
@@ -63,9 +65,15 @@ Paths are relative to the repository root unless they are absolute factory paths
 4. That native switch refuses on a frame **before it reads anything**, first-pointer row included
    (`crates/beadhive/src/runtime/store.rs:966-972`). The first-pointer row it never reaches is at
    `store.rs:987-999`. The refusal maps to exit 5 (`crates/beadhive/src/runtime/cli.rs:292-297`,
-   `cli.rs:45-46`). The Rust frame test covers only a host that already has `current`
-   (`crates/beadhive/src/runtime/tests.rs:1156-1167` with `two()` linking `current` at
-   `tests.rs:168-172`). No test covers a first pointer on a frame.
+   `cli.rs:45-46`). Two tests pin this. The unit test covers a frame that already has `current`
+   (`crates/beadhive/src/runtime/tests.rs:1156-1167`, with `two()` linking `current` at
+   `tests.rs:168-172`). The binary-level test covers the **first pointer** on a frame:
+   `a_frame_host_refuses_switch_and_rollback` (`crates/beadhive/tests/runtime.rs:257-279`)
+   seals 1.0.0 and 2.0.0 with no `current` and a `host.frame_id` config, then asserts that
+   `switch 2.0.0` exits 5 with an error naming `rollout`, and that `current` and `launcher/` are
+   still absent. Its seals say `artifact_verified: false` (the `SEAL` constant at
+   `runtime.rs:37`). So the refusal of an **unverified** first pointer is tested. A
+   **verified** first pointer on a frame is not tested, because no code path allows it yet.
 5. So a frame with no `current` can never adopt. Adopt needs `current` (E1.2), only
    `bh-host-launch switch` may create it ("Python never writes `current`": `docs/HOST-RUNTIME.md`
    lines 774-776; ADR:521-526), and switch refuses on a frame (E1.4). The ADR's own migration
@@ -105,7 +113,8 @@ Paths are relative to the repository root unless they are absolute factory paths
 ### E3 — What `switch` expects from `rollout run`
 
 1. The exit-5 text names "the parked rollout flow (`bh host runtime rollout run`)"
-   (`crates/beadhive/src/runtime/store.rs:607`). Rollback refuses the same way (`store.rs:1131-1133`).
+   (`crates/beadhive/src/runtime/store.rs:607`). Rollback refuses the same way
+   (`store.rs:1131-1133`).
 2. **That verb does not exist.** The `bh host runtime` group registers `status`, `switch`,
    `confirm`, `rollback`, `prune`, `stage`, `launcher-restore`, `adopt` and `unadopt`, and no
    `rollout` (`src/beadhive/host_cli.py:2858-3079`). A `rollout` grep of `host_cli.py` and
@@ -163,10 +172,11 @@ Paths are relative to the repository root unless they are absolute factory paths
 ### E5 — The daemon unit after adoption
 
 1. Adopt drives only `systemd --user` and LaunchAgent backends (`host_runtime_adopt.py:717-735`).
-   On Linux outside Docker that is always `systemd-user` (`src/beadhive/daemon_supervisor.py:234-240`),
-   whose units live under `$XDG_CONFIG_HOME/systemd/user` (`src/beadhive/daemon_platform.py:445`,
-   `:466`, `:712-714`). Its prerequisites pass on the factory (user manager up, linger on:
-   `daemon_platform.py:491-515`; E4.4).
+   On Linux outside Docker that is always `systemd-user`
+   (`src/beadhive/daemon_supervisor.py:234-240`), whose units live under
+   `$XDG_CONFIG_HOME/systemd/user` (`src/beadhive/daemon_platform.py:445`, `:466`, `:712-714`).
+   Its prerequisites pass on the factory (user manager up, linger on: `daemon_platform.py:491-515`;
+   E4.4).
 2. Neither `host_runtime_adopt.py` nor `daemon_platform.py` looks at system units. The only reader
    of `/etc/systemd/system` is the report-only Frame Bridge probe
    (`src/beadhive/process_versions.py:247-254`).
@@ -184,7 +194,7 @@ Paths are relative to the repository root unless they are absolute factory paths
 The factory can adopt and later switch, but no path that keeps the safety checks avoids
 `crates/`. The deadlock is native: on a frame, `Context::switch` refuses before it can see the
 first-pointer row (`store.rs:970`), and no caller can tell it that a rollout is in progress
-(`cli.rs:194-202`). The two workarounds that avoid `crates/` are both rejected.
+(`cli.rs:194-202`). The two workarounds that avoid `crates/` are both rejected:
 
 - **Python writes `current` itself.** This breaks the single-writer rule (ADR:521-526,
   `docs/HOST-RUNTIME.md:774-776`).
@@ -198,38 +208,93 @@ The verification half is already in place: on a frame, staging checks the HQ cat
 
 ## Recommendation
 
-### The smallest change: five slices, two in `crates/`
+### The smallest change: four slices, one in `crates/`
+
+An earlier revision split the native work into slice 1 (first pointer) and slice 4 (`--rollout`)
+and numbered the `rollout run` verb slice 5. Both native parts change the same frame refusal in
+`Context::switch` and must ship in the same release, so they are now **one native change,
+slice 1**. The `rollout run` verb is now slice 4.
 
 | # | Change | Where | `crates/`? |
 |---|---|---|---|
-| 1 | **Allow the first pointer on a frame.** In `Context::switch`, take the snapshot before the frame check, and let a frame through only on the `(Pointer::Absent, RecordRead::Absent)` row when `to`'s seal says `artifact_verified: true` (`Seal::admits_launcher(true)`). Every other row still returns `Error::Frame`. The launcher bootstrap stays off on a frame (`store.rs:789`), and adopt installs the launcher (`host_runtime_adopt.py:226-261`). Add a `tests.rs` case: a frame first pointer succeeds when the seal is verified and refuses (exit 5) when it is not. About 15 lines plus one test. | `crates/beadhive/src/runtime/store.rs`, `tests.rs` | **yes** |
-| 2 | **Stage before the frame check in adopt.** When a frame has no `current`, stage the running version first, then apply the existing check (`:404`) to the **staged** seal before the first-pointer switch. Keep refusing `--allow-unverified-launcher` on a frame. Update `tests/test_host_runtime_adopt.py:373-388` so that a frame refuses an unverified staged seal and adopts a verified one. | `src/beadhive/host_runtime_adopt.py`, its tests | no |
-| 3 | **Never add a user daemon beside a system unit.** Adopt refuses, or with an explicit `--unit=none` skips the unit step, when a system unit runs this `BH_HOME`'s daemon. The operator then applies a reviewed drop-in to `beadhive-host.service`: empty `ExecStart=` then `ExecStart=$BH_HOME/launcher/bh-host-launch`, `Restart=always`, `Environment=BH_UNIT_BIN_DIR=<bin>` (one `sudo`, ADR:647-648). This is the "drop-in override safety" half of `bh-dvcc4f`. | Python plus an operator runbook | no |
-| 4 | **Let a rollout switch on a frame.** `bh-host-launch switch` and `rollback` accept `--rollout` (add it to the allowed lists at `cli.rs:196-197`). A frame refuses without it, as today. Reword `FRAME_REFUSAL` (`store.rs:607`) to name the verb that exists. The flag is a declared caller, not an authority: the check reads local files only and the account owns `$BH_HOME` (`frame.rs:1-15`). It stops accidental hand switches; it does not secure anything. | `crates/beadhive/src/runtime/cli.rs`, `store.rs`, `tests.rs` | **yes** |
-| 5 | **A single-frame `bh host runtime rollout run --to <v>`** (D13 without D11 and D12). It refuses unless `releases/<v>` is sealed `artifact_verified: true`. Then it runs `bh host cordon`, `drain` (and waits for `drained`), `park`, and `bh-host-launch switch <v> --rollout`. It waits for the record to leave `pending`; on a frame it goes `held` (E3.6). It reports and lets the operator choose `bh host runtime confirm` or `rollback --rollout`. Then it runs `resume` and `bh host eligible`. It needs an operator amendment to ADR Decision 7 for a loop with no HQ rollout record. | `src/beadhive/host_cli.py` plus a new `host_runtime_rollout.py` | no |
+| 1 | **One native change: the first pointer and a declared rollout caller on a frame.** **(1a)** In `Context::switch`, take the lock and the snapshot before the frame check. Let a frame through on the `(Pointer::Absent, RecordRead::Absent)` row only when `to`'s seal says `artifact_verified: true` (`Seal::admits_launcher(true)`, `record.rs:492-494`). This row needs no flag, because adopt runs a plain `switch <v>` (`host_runtime_adopt.py:443`). The launcher bootstrap stays off on a frame (`store.rs:789`), and adopt installs the launcher (`host_runtime_adopt.py:226-261`). **(1b)** `bh-host-launch switch` and `rollback` accept `--rollout`: add it to their allowed lists at `cli.rs:196-197` and to the `given` list. `cli.rs` sets a new `Context.rollout: bool` field. On a frame, every row other than 1a still returns `Error::Frame` unless `rollout` is set. The 1a seal check applies with or without the flag, so `--rollout` cannot create a first pointer from an unverified seal. The flag goes on `Context`, not on `Expect` or the method signatures, because `launch.rs:408-412` builds an `Expect` and calls `rollback_run`. `Context` is built only in `cli.rs:159` and `tests.rs` (`:179`, `:816`), so `launch.rs` is untouched and the launcher's crash-loop rollback still refuses on a frame (E3.6). Reword `FRAME_REFUSAL` (`store.rs:607`) to name `bh-host-launch switch <v> --rollout` (and `bh host runtime rollout run` once slice 4 lands). Keep the word `rollout` in it, because `tests/runtime.rs:268` asserts it. The flag is a declared caller, not an authority: the check reads local files only and the account owns `$BH_HOME` (`frame.rs:1-15`). It stops accidental hand switches; it does not secure anything. About 30 lines. | `crates/beadhive/src/runtime/store.rs`, `cli.rs`, `tests.rs` | **yes** |
+| 2 | **Stage before the frame check in adopt.** When a frame has no `current`, stage the running version first, then apply the existing check (`:404`) to the **staged** seal before the first-pointer switch. Keep refusing `--allow-unverified-launcher` on a frame. Also enforce ADR:643-644: the staged release's measured digest must equal the one the frame reports, "so no identity changes". Today adopt makes no digest comparison at all (a `digest` grep of `host_runtime_adopt.py` is empty). Staging compares the staged tree only with the **catalog's** digest (`host_runtime_stage.py:570-574`). The frame reports `release_measurement.installed_release()["digest"]` (`src/beadhive/release_measurement.py:55-63`, the heartbeat's source at `src/beadhive/heartbeat_report.py:23`). So add a `running_digest` seam and compare it with the seal's `measured_digest`. The seal stores bare hex (`host_runtime_stage.py:594`) and the measurement is `sha256:<hex>` (`release_measurement.py:36`), so strip the prefix before comparing. Refuse on a mismatch, before the switch. Update `tests/test_host_runtime_adopt.py:373-388`: a frame refuses an unverified staged seal, refuses a digest mismatch, and adopts a verified seal with a matching digest. | `src/beadhive/host_runtime_adopt.py`, its tests | no |
+| 3 | **Never add a user daemon beside a system unit.** Adopt refuses, or with an explicit `--unit=none` skips the unit step, when a system unit runs this `BH_HOME`'s daemon. The operator then applies a reviewed drop-in to `beadhive-host.service` (one `sudo`, ADR:647-648), shown below. This is the "drop-in override safety" half of `bh-dvcc4f`. | Python plus an operator runbook | no |
+| 4 | **A single-frame `bh host runtime rollout run --to <v>`** (D13 without D11 and D12). It refuses unless `releases/<v>` is sealed `artifact_verified: true`. Then it runs `bh host cordon`, `drain` (and waits for `drained`), `park`, and `bh-host-launch switch <v> --rollout`. It waits for the record to leave `pending`; on a frame it goes `held` (E3.6). It reports and lets the operator choose `bh host runtime confirm` or `bh-host-launch rollback --rollout`. Then it runs `resume` and `bh host eligible`. It needs an operator amendment to ADR Decision 7 for a loop with no HQ rollout record. | `src/beadhive/host_cli.py` plus a new `host_runtime_rollout.py` | no |
 
-**Grant to request:** `crates/beadhive/src/runtime/{store.rs,cli.rs,tests.rs}` for slices 1 and
-4 only. No `Cargo.toml`, `Cargo.lock` or `deny.toml` changes, and no new dependencies.
+The slice 3 drop-in, for example `/etc/systemd/system/beadhive-host.service.d/30-launcher.conf`:
 
-**Ordering constraint:** slices 1 and 4 must ship **in the 0.49.6 release itself**.
+```ini
+[Service]
+ExecStart=
+ExecStart=/data/bees/beadhive/launcher/bh-host-launch
+Restart=always
+Environment=BH_UNIT_BIN_DIR=/data/bees/beadhive/bin
+```
 
-- The first-pointer switch runs the adopted release's own `releases/<v>/bin/bh`
-  (`host_runtime_reader.py:549-565`).
-- Every later switch is written by `launcher/bh-host-launch`, which adopt copies from that same
-  binary (`host_runtime_adopt.py:226-261`, `docs/HOST-RUNTIME.md:123`).
+The paths are literal. systemd does not expand variables in the program path of `ExecStart=`,
+and the unit sets `BH_HOME=/data/bees/beadhive` (E4.4). The launcher takes no arguments, as in
+the unit that adopt renders (`daemon_platform.py:469-470`). `<bin>` is `$BH_HOME/bin` unless
+`BEADHIVE_INSTALL_DIR` is set (`host_runtime_adopt.py:738-743`). Confirm that value against
+`bh host runtime adopt --unit=none`'s output before applying the drop-in.
 
-A 0.49.6 cut without them would refuse exactly as 0.49.5 does. Since `v0.49.6` is not tagged
-(E4.3), land slices 1 to 3 (4 and 5 if they are ready) before cutting it. Slice 5 can follow in a
-later release; until it lands, `bh-host-launch switch --rollout` is the operator's manual path,
-after a hand-run `bh host cordon`/`drain`/`park`.
+**Who passes `--rollout`.** Only slice 4's `rollout run`, plus the operator's manual
+`bh-host-launch` call until slice 4 lands. The Python wrappers do **not** pass it:
+`bh host runtime switch` and `rollback` build their argv from `switch_args` and `rollback_args`
+(`src/beadhive/host_runtime_verbs.py:171-190`), and neither adds the flag. So both keep exiting 5
+on a frame, as their help says (`host_cli.py:2877`, `:2919-2920`). The daemon's health-gate
+rollback (`host_runtime_gate.py:417-420`) also does not pass it, so a refused gate rollback still
+sets `rollback_blocked` (E3.6). Adding `--rollout` to those wrappers would turn the refusal of a
+hand switch into a single flag. If the operator wants that, it is a later decision, not part of
+this fix.
 
-**Factory procedure once 0.49.6 carries 1 to 3:**
+**Grant to request:** `crates/beadhive/src/runtime/{store.rs,cli.rs,tests.rs}` for slice 1 only.
+No `Cargo.toml`, `Cargo.lock` or `deny.toml` changes, and no new dependencies.
+
+**Where slice 1's tests go.** In the grant, so the grant does not change:
+
+- In `src/runtime/tests.rs`, add a frame first-pointer case that succeeds with a verified seal
+  and returns `Error::Frame` with an unverified one. The fixture already writes either kind of
+  seal: `release(v, Some((verified, allow)))` at `tests.rs:107`, with `seal_json` at `:94`. Extend
+  the frame test at `tests.rs:1156-1167` so that `switch` and `rollback` succeed with
+  `rollout: true` and still refuse without it.
+- Put the `--rollout` usage cases (accepted by `switch` and `rollback`, a usage error elsewhere)
+  in `cli.rs`'s own test module (`cli.rs:504`).
+- `crates/beadhive/tests/runtime.rs` is **not** edited. Its frame test (`runtime.rs:257-279`) uses
+  only unverified seals and no flag, so after slice 1 it still passes unchanged, as the
+  binary-level guard that an unverified first pointer on a frame exits 5. That holds as long as
+  the reworded `FRAME_REFUSAL` still contains `rollout`. A binary-level positive case would need
+  a verified-seal variant of `Host::release` (`runtime.rs:56-67`), and so a grant that also names
+  `crates/beadhive/tests/runtime.rs`. The unit tests already cover that path, so this spike does
+  not ask for it.
+
+**Ordering: slices 1, 2 and 3 are required in the 0.49.6 release itself. Slice 4 may follow.**
+
+- Slice 1, both parts, must be in 0.49.6. The first-pointer switch runs the adopted release's
+  own `releases/<v>/bin/bh` (`host_runtime_reader.py:549-565`). Every later switch is written by
+  `launcher/bh-host-launch`, which adopt copies from that same binary
+  (`host_runtime_adopt.py:226-261`, `docs/HOST-RUNTIME.md:123`). Without 1a, adopt refuses
+  exactly as 0.49.5 does. Without 1b, the factory adopts 0.49.6 and then has **no supported way to
+  switch again**. Its own launcher refuses every later frame switch, and the only exits would be
+  the rejected workarounds above. Moving to a launcher that has 1b would itself need a switch.
+- Slice 2 is required, because without it adopt never reaches the native first pointer on a
+  frame (E1.2).
+- Slice 3 is required, because without it adopt on the factory starts a second daemon (E5.3).
+- Slice 4 can follow in a later release. Until it lands, the supported manual path for every
+  switch after adoption is a hand-run `bh host cordon`, `drain` (wait for `drained`) and `park`,
+  then `/data/bees/beadhive/launcher/bh-host-launch switch <v> --rollout`, then
+  `bh host runtime confirm` or `bh-host-launch rollback --rollout`, then `bh host resume`
+  and `bh host eligible`.
+
+`v0.49.6` is not tagged yet (E4.3), so land slices 1, 2 and 3 before cutting it.
+
+**Factory procedure once 0.49.6 carries slices 1, 2 and 3:**
 
 1. Wait until `bh host release-check 0.49.6` admits the release and the artifact rows have been
    imported. Until then a frame stage refuses with a retryable error (E2.3).
 2. Install 0.49.6 as the running `bh`.
 3. Run `bh host runtime stage 0.49.6` and check that the seal says `artifact_verified: true`.
-4. Run `bh host runtime adopt --unit=none`.
+4. Run `bh host runtime adopt --unit=none`. Slice 2 checks the measured digest here.
 5. The operator applies the reviewed drop-in and restarts `beadhive-host.service` once.
 
 **Still for the operator, outside the grant:**
@@ -247,8 +312,9 @@ Everything stays under `/home/bees/scratch-builds/bh-xhyo7o-rehearsal` (`$R`), n
 the `bh host runtime adopt` CLI, whose default seams would reach the real user manager and
 `~/.local/bin` (`host_runtime_adopt.py:746-767`). No daemon or launcher start mode runs, and
 nothing calls `systemctl`. The helpers already exist in the tests: `make_wheel`, `FakeInstaller`
-and `CatalogAnswer` fixtures (`tests/test_host_runtime_stage.py:51`, `:79`, `:606`), the fake
-unit backend `Host`/`seams()` (`tests/test_host_runtime_adopt.py:78`, `:137`), and the real
+and the `CatalogAnswer` builder `_artifact_fx` (`tests/test_host_runtime_stage.py:51`, `:79`,
+`:599-606`), the fake unit backend `Host`/`seams()` (`tests/test_host_runtime_adopt.py:50`,
+`:133`), and the real
 stage-switch-confirm pattern (`tests/test_host_runtime_adopt.py:1044-1111`).
 
 1. **Snapshot the real state, to check at the end.** Record entry names under `~/.beadhive`, the
@@ -283,7 +349,8 @@ stage-switch-confirm pattern (`tests/test_host_runtime_adopt.py:1044-1111`).
    - Variants (a), (b) and (d) each make a frame stage refuse with nothing left in `releases/`, and
      variant (c) refuses as revoked (E2.1, E2.3).
 6. **Run the candidate adoption.**
-   - `adopt(frame=True)` stages 0.49.6 (verified). The first-pointer switch exits 0 and points
+   - `adopt(frame=True)` stages 0.49.6 (verified), with the `running_digest` seam (slice 2)
+     returning the staged tree's measured digest. The first-pointer switch exits 0 and points
      `current` at `releases/0.49.6`, with no record and no native launcher bootstrap.
    - Adopt installs `launcher/bh-host-launch`, creates the `<bin>` and `local-bin` links, and calls
      the fake backend's `install` once.
@@ -292,17 +359,22 @@ stage-switch-confirm pattern (`tests/test_host_runtime_adopt.py:1044-1111`).
 7. **Run the negative cases for the candidate.**
    - A seal staged unverified (stage with `frame=lambda: False` and `CatalogAnswer(None)`), then
      adopted with `frame=True`, refuses. `--allow-unverified-launcher` on a frame refuses.
+   - A verified seal whose measured digest differs from `running_digest` refuses before the
+     switch, with no `current` created (ADR:643-644).
    - A frame with `switch.json` but no `current` still exits 5, and so does a frame switch when
-     `current` exists and no `--rollout` is given.
+     `current` exists and no `--rollout` is given. `rollback` without `--rollout` exits 5 too.
 8. **Run the later switch for the candidate.**
-   - `stage 0.49.7` (variant OK), then `bh-host-launch switch 0.49.7` exits 5.
+   - `stage 0.49.7` (variant OK), then `bh-host-launch switch 0.49.7` exits 5. So does the
+     Python wrapper, `host_runtime_verbs.delegate($R/home, "switch", switch_args("0.49.7", ...))`,
+     which resolves the launcher inside the home it is given (`host_runtime_verbs.py:63-76`) and
+     does not pass `--rollout`.
      `switch 0.49.7 --rollout` leaves the record `pending` and `current` at 0.49.7.
    - `hold` stands in for the gate timeout (E3.6). `confirm` then leaves `previous` at 0.49.6 and
      a launcher promoted from 0.49.7's `bin/bh`, because the seal is verified (`store.rs:838`).
    - Repeat with 0.49.8, then `rollback --rollout --reason operator-rollback`, which leaves
      `rolled-back` and `current` at 0.49.7. (`from`'s `bh config validate` is the stub; a non-zero
      exit from a release older than `CONTRACT_SINCE` is inconclusive.)
-9. **Run the `rollout run` verb (slice 5)** with an injected lifecycle seam that records
+9. **Run the `rollout run` verb (slice 4)** with an injected lifecycle seam that records
    `cordon`, `drain`, `park`, `resume` and `eligible` and does no HQ I/O. Assert the order, assert
    that it stops at `held` and leaves the host parked, and assert that it refuses an unverified
    target before `cordon`.
