@@ -71,9 +71,25 @@ The parallel `just test` and `just test-integration-land` recipes run under
 2. prints each pytest process's active test with parameter values removed, then asks only pytest
    processes that registered the private diagnostics contract for all-thread stacks through
    `SIGUSR1` (helpers such as multiprocessing's `resource_tracker` are never signaled);
-3. terminates the complete process group, checking group liveness independently of the command
-   leader and escalating surviving descendants to a kill after the grace period; and
-4. exits 124, never zero.
+3. stops the run's whole process tree (bh-k02fo2): `SIGTERM` to the command's process group and to
+   every live descendant, then `SIGKILL` to whatever survives the grace period. On Linux the
+   watchdog is a child subreaper, so a daemon a test started in its own session (`setsid`) or that
+   lost its parent (`bd serve`, `dolt sql-server`, `bh-git-broker.py`, `scripts/isolate` and its
+   `bwrap` children) is still a descendant;
+4. then sweeps the run's scratch roots: any process of this user whose working directory,
+   executable, a path argument or `TMPDIR` lies under the watchdog's own run directory, a
+   `--scratch-root`, or a `bh-hermetic-*` fence scratch that a tree member had as `TMPDIR` is
+   stopped the same way (Linux; it reads `/proc`); and
+5. exits 124, never zero.
+
+`SIGTERM`, `SIGINT` or `SIGHUP` to the watchdog itself stops the tree and sweeps the same way, then
+exits `128 + signal`. Every signal goes to one pid (on Linux through a pidfd after the pid's start
+time is re-checked) or to the command's process group: never to a name pattern, never to the
+watchdog's own ancestors, and never to a process outside the tree that no scratch root places.
+
+A worker-scoped daemon a fixture owns (the conformance `ApiBdHive`, the signed-HQ Git broker) is
+also registered with `tests/harness/worker_exit.py`, which stops it at worker exit — on an
+uncaught failure and on `SIGTERM`/`SIGHUP`, not only at a teardown the dying worker never reaches.
 
 Pytest controllers and xdist workers register `SIGUSR1` with `faulthandler` to private per-process
 files, so the stack request is actionable on macOS and Linux even when xdist captures worker
