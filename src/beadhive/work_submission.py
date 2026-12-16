@@ -10,10 +10,15 @@ import contextlib
 from pathlib import Path
 
 from . import post_fix_check, validation_bypass, work_backup
+from .validation_admission_port import hold_host_slot
 
 
 def impl_check(api, bead, hive):
-    """Resolve the target, then hold admission across its entire validation lifecycle."""
+    """Resolve the target, then hold admission across its entire validation lifecycle.
+
+    The permit is a :class:`~beadhive.validation_admission_port.HostPermit`: the gate takes its
+    keys' identities without waiting under it, or gives it back while it waits for them
+    (identity before host slot, bh-3rag90.4)."""
     from .hq_authority_expiry import warn_if_expiring
 
     warn_if_expiring()
@@ -21,7 +26,7 @@ def impl_check(api, bead, hive):
     entry, _main, _target, _branch = api.worktree.locate(cfg, hive, bead)
     if validation_bypass.enabled(cfg, entry):
         return _impl_check_unadmitted(api, bead, hive, permit=None)
-    with api.validation_admission.host_slot(cfg, entry, phase="check") as permit:
+    with hold_host_slot(cfg, entry, phase="check") as permit:
         return _impl_check_unadmitted(api, bead, hive, permit=permit)
 
 

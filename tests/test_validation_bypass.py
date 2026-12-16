@@ -132,9 +132,11 @@ def test_every_validation_phase_bypasses_before_receipt_or_execution(monkeypatch
         lambda *a, **kw: calls.append(kw) or SimpleNamespace(status="BYPASSED"),
     )
     monkeypatch.setattr(
-        worktree_verify.validation_admission,
-        "host_slot",
-        lambda *a, **kw: pytest.fail("bypass requested validation admission"),
+        worktree_verify,
+        "admission",
+        lambda: SimpleNamespace(
+            host_slot=lambda *a, **kw: pytest.fail("bypass requested validation admission")
+        ),
     )
     monkeypatch.setattr(
         worktree_verify, "_reuse_verdict_hit", lambda *a, **kw: pytest.fail("reused green")
@@ -180,9 +182,9 @@ def test_non_validation_demo_still_executes_normal_path(monkeypatch):
         lambda *a, **kw: None,
     )
     monkeypatch.setattr(
-        worktree_verify.validation_admission,
-        "host_slot",
-        reached_admission,
+        worktree_verify,
+        "admission",
+        lambda: SimpleNamespace(host_slot=reached_admission),
     )
     with pytest.raises(ReachedAdmission):
         worktree_verify.impl_clean_checkout(_entry(), "branch", "demo", cfg={}, phase="demo")

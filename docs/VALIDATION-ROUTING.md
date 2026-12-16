@@ -16,6 +16,7 @@ Everything here is opt-in and every step has a rollback:
 | Turn on `shadow` | [validation-shadow](runbooks/validation-shadow.md) |
 | Move a key to `accept` | [validation-accept](runbooks/validation-accept.md) |
 | Roll back | [validation-rollback](runbooks/validation-rollback.md) |
+| Stage 1b: `finish-exact` in `shadow_at`, `accept_at`, rollback | [finish-exact](runbooks/finish-exact.md) |
 
 The older advisory lane, `work.validation_remote`, keeps working unchanged; see
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions).
@@ -102,7 +103,11 @@ is silent when nothing is configured. It shows:
 - each scope's effective routing table, in priority order, with the trust entry beside every
   remote entry: mode, `accept_at`, `accept_keys`, how many validator digests, and whether the
   pinned trusted root is installed on this host;
-- every refusal the router and the seam would act on;
+- every refusal the router and the seam would act on, including a key an enabled `gh-actions`
+  entry shards (`shards` above 1) that the hive cannot shard: its `attest-<key>` recipe, in the
+  justfile at the tip of the hive's integration branch, does not expand to exactly one
+  `scripts/pytest_with_report.py` line. That entry would refuse every gate of the hive.
+  `bh config validate` reports the same problem and exits 1;
 - every **inert note**: a trust name no routing entry of that hive carries, and an `accept`-mode
   remote entry in a hive whose `work.landing` is `pr` or whose `work.validation` is `loose`
   (operator decision OD1: inert, not refused);
@@ -110,8 +115,13 @@ is silent when nothing is configured. It shows:
   entry with a `token_ref` (known limit 5);
 - the shadow agreement report of each hive that has trust reports.
 
-The section reads config and local files only. It starts no run and opens no connection. `bh
-doctor` as a whole is slow on a large host, so read the section from `bh doctor --json`:
+The section reads config and local files and opens no connection. It starts no validation run.
+For the shardability check only, when an entry shards a key, it reads the justfile with
+`git show <integration branch>:justfile` in the hive's checkout and lists each `attest-<key>`
+recipe with `just --dry-run` from a scratch copy; a dry run prints commands and runs none. When
+this host has no checkout of the hive, no justfile on that branch, or no `just`, the check is
+skipped and the gate still refuses at use. `bh doctor` as a whole is slow on a large host, so read
+the section from `bh doctor --json`:
 
 ```sh
 bh doctor --json | jq '.validation_routing'
@@ -170,8 +180,30 @@ shadow agreement, github/beadhive/beadhive (3 pair(s), 0 unreadable)
   ✗ contradicted green: gh-actions/docs tree aaaaaaaaaaaa cmd_hash 0000000000000000
 ```
 
-The report states counts. It does not state a bar; how many agreeing pairs to wait for is the
-operator's call (the [accept runbook](runbooks/validation-accept.md) suggests one).
+The report states counts. For stage 1 it does not state a bar; how many agreeing pairs to wait for
+is the operator's call (the [accept runbook](runbooks/validation-accept.md) suggests one).
+
+**The `finish-exact` bar (S1-S8).** When a hive has `finish-exact` evidence (a shadow finish's
+record under `validation/finish-exact/`, or a `finish-exact` trust report), the section also
+prints the bar of the trust ADR's Amendment S1B (1b.6): each row S1 to S8 with its count, its
+threshold and `met` or `not met`; S3, S4 and S6 per key; and the informational p50 and p90
+candidate-to-verdict wall time and the stale share. The pairing, the reset rule for a contradicted
+green, the "no completed run" finishes and the stale finishes with no executed pair are in the
+[finish-exact runbook](runbooks/finish-exact.md). With no `finish-exact` evidence the section is
+the one above, unchanged. In `bh doctor --json` the bar is `.validation_routing.shadow[].bar`.
+
+```text
+    finish-exact shadow bar (S1-S8; the operator decides, the report only counts)
+      S1 stage 1 in accept at submit first: 19 (threshold >= 14 days and 0 contradicted greens): met
+      S2 completed finish-exact shadows in a row: 2 (threshold >= 20): not met
+        ✗ reset by contradicted green: stateful (epic bh-e2, M 0000000003f2)
+      S4 agreeing pairs per key to be listed in accept_keys: 0 (threshold >= 1 key meeting its per-key threshold): not met
+        S4 stateful: 20 (threshold >= 100 total, >= 20 at finish-exact): not met; 20 total, 20 at finish-exact (executed local runs only)
+```
+
+`bh doctor` also notes, as `• inert:`, a `finish-exact` listed by a trust entry in a hive that can
+never use it: `work.landing` not `local`, `work.validation` not `relaxed`, or
+`work.integration.mode` `shared` (F5). It is never a refusal.
 
 ## Known limits
 
@@ -239,8 +271,28 @@ These are properties of the code as it stands. None is hidden by the report.
 
 ## What is not available
 
-Stage 1b, an exact-tree finish onto `main` that may accept a `gh-actions` attestation, is a
+Stage 1b, an exact-tree finish onto `main` that may accept a `gh-actions` attestation, is an
 **Accepted** (2026-12-14) amendment to the trust ADR
 ([the amendment](design/remote-verdict-trust-adr.md#amendment-s1b-accepted-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)).
-It is accepted but not implemented: `accept_at` accepts only `submit` and `merge`, and a
-`finish-exact` column does not exist. Nothing on this page, and none of the runbooks, applies to it.
+The column, its config (`accept_at` and `shadow_at` may list `finish-exact`), the
+trust seam's checks for it (F1, F2 and F5, and the shadow evaluation) and the finish path itself
+exist, and all of it is off until a global trust entry lists `finish-exact`. With it listed nowhere,
+`bh work finish` is unchanged. Nothing else on this page, and none of the runbooks, applies to it.
+
+When a trust entry does list it, a top-level `bh work finish` on a hive that lands locally, under
+`work.validation: relaxed`, with no shared land and no validation override, builds the candidate
+M: the `--no-ff` merge of the container onto the current `main`, in a scratch worktree, with the
+land's own merge command. A temporary ref, `refs/bh/finish-exact/<epic>`, keeps M reachable.
+
+- **`shadow_at`.** The finish sends M as a `shadow` request and does not wait for it. Its local
+  side is unchanged. It then records whether the tree its land wrote equals M's tree, under the
+  hive's `<git-private>/validation/finish-exact/`.
+- **`accept_at`.** The finish validates M's tree first: routed keys run as M, and the other keys
+  run locally from a checkout of M. Under the merge slot it checks that `main` and the container
+  have not moved, re-verifies every green key with the config re-read, and lands M with
+  `git update-ref refs/heads/main M P` and a two-tree `git read-tree` in the clone that has `main`
+  checked out. It skips the `postland` re-validation, because the landed tree is the validated
+  one. Anything that moved or failed falls back to today's finish.
+
+Adding the column to `shadow_at`, reading the bar, moving it to `accept_at` (the operator's
+decision, per key) and rolling back are in the [finish-exact runbook](runbooks/finish-exact.md).

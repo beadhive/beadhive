@@ -14,6 +14,10 @@
 > `submit` and `merge`, shadow first), and the admission identity-lock follow-up, which must land
 > before any `accept`.
 >
+> **Note 2026-12-15:** the admission identity-lock follow-up is met by `bh-nzyd59` (routing ADR
+> item 8): a remote gate placement holds the identity lock and no host slot. This note changes
+> nothing else in this status.
+>
 > **Amends:** [Attested Green](attested-green-adr.md) Decision 6, through a dated
 > addendum appended to that decision. The rest of that ADR stands as written.
 > **Sibling:** `bh-c93ba` (the routing ADR, `validation-routing-adr.md`) decides *where* a
@@ -698,6 +702,25 @@ amendment's status.
   candidate code inside a validator containment with no route to the token, or verdict artifacts
   bound to the job that wrote them. Until then, a `fenced` attestation is only as strong as the
   weakest job of its run, and accept mode stays blocked (above).
+  - **2026-12-15, `bh-m0ze1f`: fenced verdict artifacts are bound to their jobs.** The plan
+    puts the fenced keys' shards in their own job (`shard`) and the `not-applicable` keys'
+    shards in another (`shard-unfenced`). After its upload, each fenced shard writes the
+    artifact's id to its own slot of the `shard` job's outputs (`verdict_id_00` to
+    `verdict_id_63`). Job outputs are per job, so no other job can write them. The attest job
+    downloads the fenced verdicts by those ids. It counts a fenced verdict only when the
+    verdict is bound and still holds its name. It refuses an unbound, overwritten or replaced
+    verdict, and that key is `error`, never a pass. The plan refuses a request with more than
+    64 fenced shards. An upload retry still overwrites whatever held the name, so the artifact
+    that gets bound is the fenced job's own, and the bind step warns that the retry happened.
+    `tests/test_verdict_artifact_squatting.py` replays the attack: an unfenced job's candidate
+    code uploads a fenced pass for a fenced key whose real run failed. Before the fix it was
+    signed as a fenced pass; now it is refused. What remains: a `not-applicable` key's verdict
+    is still read by name, so one unfenced job can forge another's. That is no stronger than
+    a key forging its own (row 2), and those keys are capped `not-applicable`. A sharded key's
+    collect document is still written by an unfenced job. The bound ids rely on GitHub merging
+    a matrix job's outputs across its legs with a non-empty value winning. That is documented
+    behaviour, but no run has exercised it yet; the first GH1 rerun after the land confirms it.
+    Lifting the block on accept mode is the operator's decision.
 - **Host sockets: the `/run` class is closed, two narrower ones remain.** The user-bus forgery
   the review found, and every other host socket under `/run`, is closed by the fence's private
   `/run` (above). Two cases stay outside it. A host unix socket kept elsewhere is visible
@@ -1190,6 +1213,8 @@ column `finish-exact`**, unchanged, and these hold as well:
 - **F6. Stage 1's prerequisites.** GH1 (section 8), the admission identity-lock follow-up, and a
   real fence proof, since every shard verdict says `unfenced` until one is written
   (`.github/workflows/validate-dispatch.yml`, header comment; section 7).
+  *Note 2026-12-15:* of these, the admission identity-lock follow-up is met by `bh-nzyd59`.
+  GH1 and the fence proof are unchanged by this note.
 
 #### 1b.3 Exact-tree mechanics
 
@@ -1598,3 +1623,114 @@ risk table), read the effective validate-ref base: `work.validation_remote.ref_b
   phase-2 run of such a commit is expected to verify.
 - The standing operator push grant, worded for `refs/heads/validate/*`, must be restated for the
   new base. This amendment does not restate it.
+
+## Amendment C12 (accepted 2026-12-15) — condition 12's hold-out list after `bh-q442v` rows 6-12
+
+**Date:** 2026-12-15 · **Status: Accepted 2026-12-15 by the operator (bead `bh-3rag90.5`).**
+Decisions 1, 3 and 4 are accepted. Decision 2 (`root-composition`) is accepted now, **conditional**
+on `bh-l3b2y8` and `bh-3rag90.3` being on `main`, and on a GitHub run of `root-composition` inside
+the hardened validator fence being green with the network closed and agreeing with a local run of
+the same tree. · **Bead:** `bh-vkfjje` (epic `bh-kc14z0`, the filing
+of `bh-dv4eo` Recommendation 10) · **Amends:** section 1, condition 12, its hold-out list only.
+
+The accepted text above is not edited. Where it names `stateful`, `root-composition` and
+`architecture-contracts` as host-coupled or held out, read it with this amendment once it is
+accepted: the `bh-q442v` row of "Context", condition 12, section 8's stage 2 entry evidence,
+the "a key outside `accept_keys`" row of section 11, "Consequences" ("Host-coupled keys gain
+nothing yet"), and Amendment S1B's "An honest limit", 1b.4 and "Consequences".
+
+### Why
+
+Condition 12 holds the three keys off `accept_keys` "until those are fixed", on `bh-q442v` E4
+(the per-key reference runs) and on E5c, E5f and E5g, which are rows 6-12 of that spike's
+host-coupling table. Those couplings are now closed in the tree (below). Until `stateful` and
+`root-composition` can be listed, stage 1b saves nothing (Amendment S1B, "An honest
+limit"), so the hold-out list is the next thing in the way.
+
+### Evidence
+
+**The rows.** Each fix landed after the spike was recorded (2026-12-12 21:16Z). The spike's table
+now carries a dated note per row (`docs/spikes/bh-q442v-gh-runner-capability.md`).
+
+| Row | Key | Fixed by | Verified in |
+|---|---|---|---|
+| 6, live config and hive registry (E5c) | `architecture-contracts` | already fixed by `bh-dyl0ba` (`26a49ca94`) and `bh-phbv8n` (`41a7c4ff7`, `fada74567`): the check reads the committed snapshot `docs/design/attest-catalog-snapshot-v1.json` | `bh-whwszb` (`872258967`): `just attest-architecture-contracts` gives the same result with an empty `BH_HOME` and with the factory's real config, and planted violations still fail. Its reviewer also ran a full runner simulation, with the same result as on the factory |
+| 7, at least 12-16 CPUs (E5g) | `root-composition` | `bh-8sohkz` (`4305a611a`, landed `890cb48d7`): `cpu_count` passes through `select_engine`, `local_engine` and `describe_broker` | `bh-8sohkz`: the tests simulate a 4-CPU host and inject the count explicitly, and a guard test pins the injection. Before this, `ddd1c7801` only masked the row in the tests |
+| 8, jq not in `/usr/bin` (E5f) | `stateful` | already fixed by `ddd1c7801` (`bh-zrvral`) | `bh-x37bgk` |
+| 9, OpenSSH without DSA (E5f) | `stateful` | already fixed by `7a98360c2` (`bh-sesnwe`); signer policy unchanged | `bh-x37bgk` |
+| 10, every always-required dep installed (E5f) | `stateful` | already fixed by `ddd1c7801` (`bh-zrvral`) | `bh-x37bgk` |
+| 11, `herdr` on `PATH` (E5f) | `stateful` | already fixed by `bd4f69e74` (`bh-rbvkgv`) | `bh-x37bgk`: the files for rows 8-11 (568 tests) pass with no jq in `/usr/bin`, no `git-workspace` and no `herdr` |
+| 12, host uptime over ~985 s (E5f) | `stateful` | already fixed by `bd4f69e74` (`bh-rbvkgv`) | `bh-5claop`: the `HqDeadline` test passes with a frozen monotonic clock of 1000.0, 0.5 and 1000000.0 |
+
+**GitHub Actions, on the container's tree.** Run
+[49425373032](https://github.com/beadhive/beadhive/actions/runs/49425373032) (2026-12-15
+00:03Z) tested `9c284db2b`, the merge of container tip `4a2c6d978` with `main` at `1d0fda527`.
+Its tree, `0463cb176`, is the container tip's own tree. Every job was green. Each job log prints
+`FENCE_STATE=fenced`.
+
+| Job | Id | Result |
+|---|---|---|
+| `architecture-contracts-1-of-1` | 152136336796 | green; `native-impact-map: OK (5028 tracked paths)` |
+| `root-composition-1-of-1` | 152136336842 | green; 2627 passed, 9 skipped |
+| `stateful-1-of-4` | 152136336805 | green; 5634 passed, 30 skipped |
+| `stateful-2-of-4` | 152136336937 | green; 5631 passed, 33 skipped |
+| `stateful-3-of-4` | 152136336855 | green; 5626 passed, 34 skipped |
+| `stateful-4-of-4` | 152136336875 | green; 5630 passed, 37 skipped |
+| `collect stateful-of-4` | 152140914583 | green |
+
+This was a phase-1 lane run (a push to the validate ref), so it is never an attestation
+(section 4). It is evidence of agreement only, which is what condition 12 asks for.
+
+**Local executed verdicts on the factory**, all rc 0:
+
+- `stateful`, `root-composition` and `architecture-contracts` on `main` at `2e87aad35` (tree
+  `abd16f273`), 2026-12-14. `main` at `1d0fda527` (tree `0ca865a35`, the `main` side of the
+  probe merge) passed `just check-all-native`.
+- The same three keys on `main` at `88c5b1ed4` / `9f02de4d1` (tree `250c8a6ef`), 2026-12-15.
+- `architecture-contracts` on `bh-whwszb`'s tree `c6b027f2c` (`872258967`).
+
+No local executed verdict exists yet for the exact tree `0463cb176`. The first exact-tree pairs
+come from stage 1 shadows, which bars S3, S4 and S6 count in any case (below).
+
+### Caveat: `root-composition` and the validator's closed fence
+
+After run 49425373032, `main` gained `bh-rlgnua` (`9f02de4d1`), whose hardened validator fence
+(Amendment F1) closes the network. `root-composition`'s release smoke resolves packages from the
+index (section 7, "Keys that need the network in an unfenced line"), so inside the fence that
+step fails while every one of its tests passes. Run
+[49423792509](https://github.com/beadhive/beadhive/actions/runs/49423792509) shows this. It
+tested `bh-rlgnua`'s container `88c5b1ed4` merged with `1d0fda527`, under the hardened fence.
+There, job 152130882712 passed 2626 tests and skipped 9, then failed in
+`uv run --isolated --no-project --with dist/release-smoke/*.whl`, which reported
+`Failed to fetch: https://pypi.org/simple/httpx/ ... dns error`. All four `stateful` shards of
+that run were green. The remaining condition is `bh-l3b2y8` (molecule `bh-3rag90`), which makes
+the smoke run offline inside the fence. That is not a host coupling of `bh-q442v`'s table, but
+it is a remote red that a local run does not show, so it holds the key out all the same.
+
+### Decision (proposed)
+
+1. **`stateful` and `architecture-contracts` leave condition 12's hold-out list.** Their
+   `bh-q442v` couplings are fixed. Both keys were green on GitHub on the container's tree, and
+   green locally on the nearest trees (above).
+2. **`root-composition` leaves it only when `bh-l3b2y8` has landed on `main`.** It is merged
+   only into its molecule container `bh-3rag90` (`316cf0b32`), not yet `main`. That also needs a
+   GitHub run of the key inside the hardened validator fence that is green with the network
+   closed and agrees with a local run of the same tree. Until then, condition 12 reads: "today
+   `root-composition` (`bh-l3b2y8`)". When the operator accepts this amendment, the accepting
+   line can take that half now, or wait for the run.
+3. **Off the hold-out list is not on `accept_keys`.** This amendment changes no configuration.
+   `accept_keys` stays operator fleet config and stays empty by default. Condition 12 still
+   reads it from local config, never from the verdict. A key is listed only after the shadow
+   evidence its stage asks for: for stage 1b, bars S3 (zero contradicted greens), S4 (at least
+   100 agreeing executed pairs) and S6 (false reds).
+4. **`architecture-contracts` also needs `fence_exempt_keys`.** It has no fenced leg, so its
+   remote verdicts are `not-applicable` (section 7). A `not-applicable` verdict counts only if
+   the operator lists the key in `fence_exempt_keys`, which defaults to empty. Leaving the
+   hold-out list does not change that.
+
+### What this amendment does not decide
+
+- Any value of `accept_keys`, `fence_exempt_keys` or `mode`.
+- Stage 2, and the evidence of section 8 that it asks for. Rows 6-12 being fixed is one part of
+  that evidence. Shadow agreement is still to come.
+- Rows 1-5 of `bh-q442v`'s table. The runner works around them, and they never held a key out.

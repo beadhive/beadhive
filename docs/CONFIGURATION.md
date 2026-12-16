@@ -1420,6 +1420,7 @@ The `archive` section controls where `bh hive retire` moves retired clones and w
 
 | Key | Default | Effect |
 |---|---|---|
+| `doctor.skip_sections` | `[warnings, writer_fence]` | Doctor sections plain `bh doctor` skips because they dominate runtime; each is reported in `skipped_sections`. `bh doctor --full` runs all, `--section NAME` only NAME, `[]` runs everything by default ([DIAGNOSTICS](DIAGNOSTICS.md)) |
 | `archive.dir` | `$GIT_WORKSPACE/.archived` | Root directory for soft-archived clones |
 | `archive.window_days` | `30` | Default `--older-than` age threshold for `archive prune` |
 
@@ -1870,7 +1871,7 @@ Each `backends` entry:
 | `repository` (`gh-actions`) | required | `owner/name` of the repository whose workflow runs the keys. |
 | `dispatch` (`gh-actions`) | `candidate-ref` | `candidate-ref` (phase 1, push-triggered, advisory at every column) or `main-with-input` (phase 2, dispatched on the integration branch; the only shape that can count). |
 | `workflow`, `workflow_name` (`gh-actions`) | `.github/workflows/validate.yml`, `validate` | A `main-with-input` entry at these defaults uses `validate-dispatch.yml` / `validate-dispatch`. |
-| `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. |
+| `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. A key with more than one shard must be shardable: the candidate's `attest-<key>` recipe, expanded as the shard runner expands it (`just --dry-run`, into bare `just <recipe>` lines), has exactly one `scripts/pytest_with_report.py` line. Otherwise every routed gate is refused before any key runs, whether or not it runs that key. `bh config validate` and `bh doctor` (`validation_routing.problems`) report the same problem beforehand, checked against the justfile at the tip of the hive's integration branch; a host without the hive's checkout or `just` skips the check. |
 | `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
 | `ref_base`, `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/bh/validate/`, the entry's `ref_base`, `7` | As `work.validation_remote`, with the same `ref_base` rules and defaults. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. A `candidate-ref` entry's `workflow` push trigger must cover its `ref_base` (`bh doctor` flags it). |
 | `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds`, `gh_timeout_seconds` (`gh-actions`) | `24`, `60`, `300`, `120` | As `work.validation_remote`: hours between the entry's automatic prune at a routed gate; seconds each git call, each git push or fetch, and each `gh` call may take. |
@@ -1883,7 +1884,8 @@ equal to the routing entry's):
 |---|---|---|
 | `type` | required | `gh-actions`. `local` is refused: a local entry counts at every column with no trust entry. |
 | `mode` | `off` | `off` (today's behaviour), `shadow` (verify and record, never count) or `accept` (may satisfy `accept_at`). Rollback: `off`. |
-| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`. Any other is refused. |
+| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`, `finish-exact` (the top-level epic finish onto the integration branch; refused unless `submit` is also listed). `finish`, `molecule`, `union` and `postland` are refused. |
+| `shadow_at` | `[]` | Columns at which verdicts are verified and recorded but never count, under `shadow` or `accept`: a subset of the `accept_at` columns, disjoint from `accept_at`. Empty changes nothing. |
 | `accept_keys` | `[]` | Keys whose verdicts may count. Empty counts none. |
 | `max_age` | global TTL | ISO-8601 duration; may only shorten the TTL. |
 | `fence_mechanisms`, `fence_exempt_keys` | `[]` | Mechanisms that count as fenced; keys with no fenced leg. |

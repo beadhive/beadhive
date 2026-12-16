@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from bisect import bisect_left
+from dataclasses import dataclass
 from pathlib import Path
 
 from beadhive_worktrees import (
@@ -102,6 +104,49 @@ def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     return ""
 
 
+def merge_command(
+    cwd, branch, *, name="", email="", signing_key="", sign=False, message=""
+) -> list[str]:
+    """The integration-boundary ``--no-ff`` merge command, run in ``cwd``: the ``-c`` settings,
+    the identity, the signing and the message every land uses.  :func:`merge_no_ff` (the real
+    land, in the clone that has the base checked out) and :func:`scratch_merge_no_ff` (the
+    exact-tree finish's candidate M, trust ADR Amendment S1B step 2) both build their merge here,
+    so the two cannot drift: the same inputs give the same tree (S5)."""
+    # Disable rerere: an integration-boundary merge must be deterministic — `_run_git` scrubs
+    # GIT_CONFIG_GLOBAL so git falls back to the user's ~/.gitconfig, and a developer's rerere
+    # cache could silently replay a stale resolution over a real conflict. We want a clean merge
+    # or an explicit conflict (which then drives the rebase-retry), never a ghost resolution.
+    cmd = ["git", "-C", str(cwd), "-c", "rerere.enabled=false"]
+    if name:
+        cmd += ["-c", f"user.name={name}"]
+    if email:
+        cmd += ["-c", f"user.email={email}"]
+    if signing_key:
+        cmd += [
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            f"user.signingkey={os.path.expanduser(signing_key)}",
+            "-c",
+            f"commit.gpgsign={'true' if sign else 'false'}",
+        ]
+    cmd += ["merge", "--no-ff", "-m", message or f"chore(merge): {branch}", branch]
+    return cmd
+
+
+def _abort_merge(cwd, output: str) -> None:
+    """After a failed merge in ``cwd``: abort it, and raise :class:`MergePreconditionError` when
+    it left no unmerged path (not a content conflict; reviewed work must not be bounced)."""
+    unresolved = worktree._run_git(
+        ["git", "-C", str(cwd), "diff", "--name-only", "--diff-filter=U"],
+        check=False,
+        capture=True,
+    )
+    worktree._run_git(["git", "-C", str(cwd), "merge", "--abort"], check=False, capture=True)
+    if unresolved.returncode != 0 or not (unresolved.stdout or "").strip():
+        raise MergePreconditionError(output)
+
+
 def merge_no_ff(entry, branch, base, *, name="", email="", signing_key="", sign=False, message=""):
     """Integration-boundary merge: bring `branch` onto `base` in the hive's main clone with a
     real merge commit (`--no-ff`) — history preserved, never squashed. Checks out `base` first
@@ -124,37 +169,82 @@ def merge_no_ff(entry, branch, base, *, name="", email="", signing_key="", sign=
         )
         if co.returncode != 0:
             raise MergePreconditionError((co.stdout or "") + (co.stderr or ""))
-    # Disable rerere: an integration-boundary merge must be deterministic — `_run_git` scrubs
-    # GIT_CONFIG_GLOBAL so git falls back to the user's ~/.gitconfig, and a developer's rerere
-    # cache could silently replay a stale resolution over a real conflict. We want a clean merge
-    # or an explicit conflict (which then drives the rebase-retry), never a ghost resolution.
-    cmd = ["git", "-C", str(main), "-c", "rerere.enabled=false"]
-    if name:
-        cmd += ["-c", f"user.name={name}"]
-    if email:
-        cmd += ["-c", f"user.email={email}"]
-    if signing_key:
-        cmd += [
-            "-c",
-            "gpg.format=ssh",
-            "-c",
-            f"user.signingkey={os.path.expanduser(signing_key)}",
-            "-c",
-            f"commit.gpgsign={'true' if sign else 'false'}",
-        ]
-    cmd += ["merge", "--no-ff", "-m", message or f"chore(merge): {branch}", branch]
+    cmd = merge_command(
+        main,
+        branch,
+        name=name,
+        email=email,
+        signing_key=signing_key,
+        sign=sign,
+        message=message,
+    )
     res = worktree._run_git(cmd, check=False, capture=True)
     output = (res.stdout or "") + (res.stderr or "")
     if res.returncode != 0:
-        unresolved = worktree._run_git(
-            ["git", "-C", str(main), "diff", "--name-only", "--diff-filter=U"],
-            check=False,
-            capture=True,
-        )
-        worktree._run_git(["git", "-C", str(main), "merge", "--abort"], check=False, capture=True)
-        if unresolved.returncode != 0 or not (unresolved.stdout or "").strip():
-            raise MergePreconditionError(output)
+        _abort_merge(main, output)
     return res.returncode, output
+
+
+@dataclass(frozen=True)
+class ScratchMerge:
+    """A scratch ``--no-ff`` merge (:func:`scratch_merge_no_ff`): its exit code and output, and
+    on success the merge commit, its tree and its two parents (``""`` otherwise)."""
+
+    returncode: int
+    output: str
+    commit: str = ""
+    tree: str = ""
+    parent: str = ""
+    container: str = ""
+
+
+def scratch_merge_no_ff(
+    entry, branch, parent, *, name="", email="", signing_key="", sign=False, message=""
+) -> ScratchMerge:
+    """Build the ``--no-ff`` merge of ``branch`` onto the commit ``parent`` WITHOUT moving any
+    branch: in a scratch worktree detached at ``parent`` (a marked ``verify-*`` checkout, removed
+    on return), with :func:`merge_command` -- the land's own command -- so the result is the
+    commit :func:`merge_no_ff` would write on the same inputs, up to its timestamps (trust ADR
+    Amendment S1B step 2).  Never touches the main clone's checkout or any ref.
+
+    A content conflict is aborted and returned (``returncode`` non-zero, no commit); a scratch
+    checkout that cannot be made, or a merge failure with no unmerged path, raises
+    :class:`MergePreconditionError` (reviewed work is never bounced for it).  A merge that makes
+    no commit (``branch`` already in ``parent``) also raises it: there is no candidate."""
+    main = registry.hive_dir(entry)
+    tmp, rc = worktree._prepare_verify_worktree(main, entry, parent, "finish-exact")
+    if tmp is None:
+        raise MergePreconditionError(f"no scratch checkout of {parent[:12]} (exit {rc})")
+    try:
+        cmd = merge_command(
+            tmp,
+            branch,
+            name=name,
+            email=email,
+            signing_key=signing_key,
+            sign=sign,
+            message=message,
+        )
+        res = worktree._run_git(cmd, check=False, capture=True)
+        output = (res.stdout or "") + (res.stderr or "")
+        if res.returncode != 0:
+            _abort_merge(tmp, output)
+            return ScratchMerge(res.returncode, output)
+        commit = _ref_sha(tmp, "HEAD")
+        tree = _ref_sha(tmp, "HEAD^{tree}")
+        first, second = _ref_sha(tmp, "HEAD^1"), _ref_sha(tmp, "HEAD^2")
+        if not (commit and tree and second) or first != _ref_sha(tmp, f"{parent}^{{commit}}"):
+            raise MergePreconditionError(
+                f"the scratch merge of {branch} onto {parent[:12]} made no merge commit"
+            )
+        return ScratchMerge(0, output, commit, tree, first, second)
+    finally:
+        worktree._run_git(
+            ["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False
+        )
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        worktree._remove_verify_marker(tmp, marker_root=worktree._verify_marker_root(main))
 
 
 def _ref_sha(main: Path, ref: str) -> str:

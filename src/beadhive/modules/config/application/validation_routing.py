@@ -143,12 +143,25 @@ def trust_type_problems(
     return found
 
 
+def _integration_mode(
+    global_work: Mapping[str, Any] | None, hive_work: Mapping[str, Any] | None
+) -> str:
+    """The effective ``work.integration.mode`` (per hive > global, key by key; ``local``)."""
+    mode = "local"
+    for layer in (global_work, hive_work):
+        section = (layer or {}).get("integration")
+        if isinstance(section, Mapping) and isinstance(section.get("mode"), str):
+            mode = section["mode"]
+    return mode
+
+
 def inert_trust_notes(
     routing: ValidationRoutingConfig,
     trust: Mapping[str, ValidationTrustConfig],
     *,
     landing: str = _DEFAULT_LANDING,
     validation: str = _DEFAULT_VALIDATION,
+    integration: str = "local",
 ) -> list[str]:
     """The doctor notes for trust entries that are inert in this hive (nothing is refused).
 
@@ -157,12 +170,53 @@ def inert_trust_notes(
       ``loose``, no remote verdict counts (trust ADR condition 13), so each ``accept``-mode
       remote entry the hive routes is inert there.
 
-    A hive with routing off routes nothing, so it has no notes."""
-    if not routing.enabled:
-        return []
-    return _unrouted_notes(routing, trust) + _condition_13_notes(
-        routing, trust, landing=landing, validation=validation
+    * F5 (trust ADR Amendment S1B): ``finish-exact`` in ``shadow_at`` or ``accept_at`` never
+      builds a candidate in a hive whose land is not local, whose ``work.validation`` is not
+      ``relaxed``, or whose integration mode is ``shared``.  This note does not need routing on:
+      the finish reads the global trust entry whatever the hive routes.
+
+    A hive with routing off routes nothing, so it has no routing notes."""
+    notes = _finish_exact_notes(
+        trust, landing=landing, validation=validation, integration=integration
     )
+    if not routing.enabled:
+        return notes
+    return (
+        _unrouted_notes(routing, trust)
+        + _condition_13_notes(routing, trust, landing=landing, validation=validation)
+        + notes
+    )
+
+
+def _finish_exact_notes(
+    trust: Mapping[str, ValidationTrustConfig], *, landing: str, validation: str, integration: str
+) -> list[str]:
+    """The F5 notes: a trust entry listing ``finish-exact`` that this hive can never use."""
+    reasons = [
+        reason
+        for reason, applies in (
+            (f"its effective work.landing is {landing!r}, not 'local'", landing != "local"),
+            (
+                f"its effective work.validation is {validation!r}, not 'relaxed'",
+                validation != "relaxed",
+            ),
+            (
+                "its work.integration.mode is shared (a shared land whenever the write policy "
+                "is open)",
+                integration == "shared",
+            ),
+        )
+        if applies
+    ]
+    if not reasons:
+        return []
+    return [
+        f"work.validation_trust.{name} lists finish-exact and is inert here: "
+        f"{' and '.join(reasons)}, so `work finish` builds no candidate and lands as today "
+        "(trust ADR Amendment S1B, F5; inert, not refused)"
+        for name in sorted(trust)
+        if "finish-exact" in (*trust[name].shadow_at, *trust[name].accept_at)
+    ]
 
 
 def _unrouted_notes(
@@ -294,6 +348,7 @@ def check_scope(
             trust,
             landing=str(_setting(global_work, hive_work, "landing") or _DEFAULT_LANDING),
             validation=str(_setting(global_work, hive_work, "validation") or _DEFAULT_VALIDATION),
+            integration=_integration_mode(global_work, hive_work),
         )
     return RoutingFindings(problems=tuple(problems), notes=tuple(notes))
 

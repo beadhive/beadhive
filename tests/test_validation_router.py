@@ -10,13 +10,17 @@ from beadhive.modules.work.application.validation_routing import (
     Durations,
     NoRoute,
     Observation,
+    RecipeUnavailable,
     Route,
     RouteJob,
     aggregate_key,
+    expand_recipe,
     is_shardable,
     jobs_for,
     reachable_columns,
     route,
+    shardable_keys,
+    sharded_keys,
     static_problems,
 )
 from beadhive.modules.work.contracts.trust_seam import AdvisoryOnly, BackendEntry
@@ -110,6 +114,55 @@ def go(t, j=None, *, trust=None, obs=None, durations=None):
 )
 def test_d4_landing_boundary_rows(phase, target, integration, column):
     assert landing_boundary(phase, target, integration) == column
+
+
+SHA1 = "c" * 40
+SHA256 = "d" * 64
+
+
+@pytest.mark.parametrize(
+    ("phase", "target", "integration", "candidate", "column"),
+    [
+        ("molecule", "main", "main", SHA1, "finish-exact"),  # 1a
+        ("molecule", "refs/heads/main", "main", SHA256, "finish-exact"),
+        ("molecule", "main", "refs/heads/main", SHA1, "finish-exact"),
+        ("merge", "main", "main", SHA1, "finish"),  # 1b: another phase
+        ("postland", "main", "main", SHA1, "finish"),
+        ("molecule", CONTAINER, "main", SHA1, "finish"),  # 1b: a container target
+        ("molecule", BEAD, "main", SHA1, "finish"),  # 1b: a bead branch
+        ("molecule", "main", "main", "c" * 39, "finish"),  # 1b: not an object id
+        ("molecule", "main", "main", "C" * 40, "finish"),
+        ("molecule", "main", "main", "main", "finish"),
+        ("molecule", "main", "main", "", "finish"),
+        ("molecule", None, "main", SHA1, "finish"),  # row 1 still first
+        ("molecule", "main", "refs/tags/main", SHA1, "finish"),
+        ("molecule", "main", "main", None, "finish"),  # no candidate: row 2
+        ("molecule", CONTAINER, "main", None, "molecule"),  # no candidate: row 5, unchanged
+    ],
+)
+def test_finish_exact_candidate_rows(phase, target, integration, candidate, column):
+    assert landing_boundary(phase, target, integration, candidate=candidate) == column
+
+
+def test_a_none_candidate_is_every_pre_existing_row():
+    from beadhive.modules.work.domain.landing_boundary import COLUMNS as ALL
+
+    for phase in ("check", "review", "submit", "merge", "molecule", "union", "postland", "x"):
+        for target in ("main", None, CONTAINER, BEAD, BATCH, "refs/tags/v1"):
+            assert landing_boundary(phase, target, "main", candidate=None) == landing_boundary(
+                phase, target, "main"
+            )
+            assert landing_boundary(phase, target, "main") in ALL
+            assert landing_boundary(phase, target, "main") != "finish-exact"
+
+
+def test_columns_config_and_router_order_agree():
+    from beadhive.modules.config import contracts
+    from beadhive.modules.work.application.validation_routing import COLUMN_ORDER
+
+    assert tuple(contracts.LANDING_COLUMNS) == tuple(COLUMNS)
+    assert tuple(COLUMN_ORDER) == tuple(COLUMNS)  # fails when any Column lacks an order slot
+    assert set(contracts.TRUST_ACCEPT_COLUMNS) == {"submit", "merge", "finish-exact"}
 
 
 @pytest.mark.parametrize("integration", ["main", "refs/heads/main"])
@@ -351,7 +404,7 @@ REACHABLE = {
     "review": ("submit", "finish"),
     "submit": ("submit", "finish"),
     "merge": ("merge", "finish"),
-    "molecule": ("molecule", "finish"),
+    "molecule": ("molecule", "finish", "finish-exact"),
     "union": ("union", "finish"),
     "postland": ("postland", "finish"),
     "push-main": ("finish",),
@@ -425,6 +478,86 @@ def test_is_shardable_needs_exactly_one_pytest_line():
     assert is_shardable(["echo a", f"uv run {marker} -n 4"])
     assert not is_shardable(["echo a"])
     assert not is_shardable([f"uv run {marker}", f"uv run {marker} -x"])
+
+
+# --- shardability from the expanded recipe chain (bh-ep351k) ------------------------------
+
+MARKER = "scripts/pytest_with_report.py"
+
+
+def dry_runs(recipes: dict[str, str]):
+    """A planted ``just --dry-run``: each recipe's listing, RecipeUnavailable for any other."""
+
+    def dry_run(recipe: str) -> str:
+        if recipe not in recipes:
+            raise RecipeUnavailable(f"no recipe {recipe}")
+        return recipes[recipe]
+
+    return dry_run
+
+
+def test_expand_recipe_recurses_into_bare_just_lines_and_drops_comments():
+    listing = dry_runs(
+        {
+            "attest-k": "# why\njust prep\n\njust run --flag\n",
+            "prep": "echo prep\njust deeper\n",
+            "deeper": "true\n",
+        }
+    )
+    # ``just run --flag`` is not a bare call: the runner runs it as a command, so does routing.
+    assert expand_recipe("attest-k", listing) == ["echo prep", "true", "just run --flag"]
+
+
+def test_a_recipe_cycle_is_unavailable_not_endless():
+    with pytest.raises(RecipeUnavailable):
+        expand_recipe("attest-k", dry_runs({"attest-k": "just attest-k\n"}))
+
+
+def test_shardable_keys_needs_exactly_one_pytest_line_in_the_expanded_chain():
+    listing = dry_runs(
+        {
+            # one line, reached only through a nested recipe: shardable
+            "attest-nested": "just guard\njust lane\n",
+            "guard": "command -v bd >/dev/null || exit 1\n",
+            "lane": f"uv run python {MARKER} -n 4 tests -m integration\n",
+            # no pytest line: nothing to split
+            "attest-none": "uv run ruff check\n",
+            # two pytest lines: appending a shard selection to one would not split the other
+            "attest-two": f"uv run python {MARKER} tests/a\njust second\n",
+            "second": f"uv run python {MARKER} tests/b\n",
+            # a nested recipe that cannot be expanded: fail closed
+            "attest-broken": "just missing\n",
+        }
+    )
+    keys = ["nested", "none", "two", "broken", "absent"]
+    assert shardable_keys(keys, listing) == {"nested"}
+
+
+def test_sharded_keys_are_the_enabled_gh_entries_keys_above_one_shard():
+    t = table(
+        gh(shards={"stateful": 4, "unit": 1}),
+        gh("off", enabled=False, shards={"docs": 2}),
+        gh("other", shards={"integration": 8}),
+        local(),
+    )
+    assert sharded_keys(t) == {"stateful", "integration"}
+
+
+def test_a_sharded_key_outside_the_gate_is_judged_by_the_catalog_fact():
+    """The 0.49.2 refusal: a gate whose pending keys do not include the sharded keys was told
+    they were not shardable.  With the catalog fact, the same gate is admitted, and a key the
+    fact says cannot be sharded is still refused even though the gate does not run it."""
+    t = table(gh(shards={"stateful": 4, "integration": 8}), local())
+    gate = {"submit": ["unit"]}
+    refused = static_problems(t, AdvisoryOnly(), gate, shardable={"unit"})
+    assert sorted(p.split("key ")[1].split(" ")[0] for p in refused) == [
+        "'integration'",
+        "'stateful'",
+    ]
+    facts = {"stateful", "integration"}
+    assert static_problems(t, AdvisoryOnly(), gate, shardable=facts) == []
+    (problem,) = static_problems(t, AdvisoryOnly(), gate, shardable={"stateful"})
+    assert "'integration' has 8 shards but is not shardable" in problem
 
 
 def test_static_problems_deterministic():

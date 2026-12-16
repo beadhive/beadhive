@@ -23,9 +23,13 @@ Its contract is an **allow-list on normalised full refs**:
   restricted to one path component for ``<id>`` / ``<group>`` (no ``bh`` branch has more, and a
   stricter recogniser can only send a target to ``finish``).  This container id grammar is
   deliberately stricter than the landed ``wt/bead/(?:epic|issue)/(?P<bead>.+)`` grammar.
-* **Rows, first match wins** (routing ADR D4's table):
+* **Rows, first match wins** (routing ADR D4's table, plus the trust ADR's Amendment S1B rows
+  1a/1b, which only a caller passing the keyword-only ``candidate`` can reach):
 
   1. no target, or a target or integration branch that cannot be established -> ``finish``;
+  1a. ``candidate`` is a 40/64-hex object id, the phase is ``molecule`` and the target equals the
+      integration branch -> ``finish-exact``;
+  1b. ``candidate`` is anything but ``None`` in any other case -> ``finish``;
   2. the target equals the integration branch, any phase -> ``finish``;
   3. ``check`` / ``review`` / ``submit`` onto a bead branch or a batch branch -> ``submit``;
   4. ``merge`` onto a container -> ``merge``;
@@ -59,8 +63,16 @@ __all__ = [
 ]
 
 #: The trust ADR's acceptance-table columns, in the table's order.
-Column = Literal["submit", "merge", "molecule", "union", "postland", "finish"]
-COLUMNS: tuple[Column, ...] = ("submit", "merge", "molecule", "union", "postland", "finish")
+Column = Literal["submit", "merge", "molecule", "union", "postland", "finish", "finish-exact"]
+COLUMNS: tuple[Column, ...] = (
+    "submit",
+    "merge",
+    "molecule",
+    "union",
+    "postland",
+    "finish",
+    "finish-exact",
+)
 
 HEADS_PREFIX = "refs/heads/"
 #: An epic container branch: ``refs/heads/wt/bead/epic/<id>``.
@@ -146,18 +158,37 @@ def is_batch_branch(ref: str | None) -> bool:
     return _one_component_under(ref, BATCH_BRANCH_PREFIX)
 
 
-def landing_boundary(phase: str, target_ref: str | None, integration_branch: str) -> Column:
+def landing_boundary(
+    phase: str,
+    target_ref: str | None,
+    integration_branch: str,
+    *,
+    candidate: str | None = None,
+) -> Column:
     """The acceptance column of a validation under ``phase`` whose tree is on ``target_ref``.
 
     ``target_ref`` is passed explicitly by the caller -- the bead's or batch's own branch for
     ``check`` / ``review`` / ``submit``, the base it lands on or validates on otherwise -- and is
     never derived from ``main_gate``.  ``integration_branch`` is the hive's (``main``, bare or
     full).  The allow-list rows of the module docstring; anything outside them is ``finish``.
+
+    ``candidate`` is the commit id of a finish candidate (trust ADR Amendment S1B, 1b.1) or
+    ``None`` (the default, and every existing caller): with ``None`` the answer is exactly the
+    table above.  The function cannot see whether the caller really lands that commit; that is
+    the executor's invariant.
     """
     integration = normalise_branch_ref(integration_branch)
     target = normalise_branch_ref(target_ref)
     if integration is None or target is None:  # row 1
         return "finish"
+    if candidate is not None:  # rows 1a / 1b
+        exact = (
+            isinstance(candidate, str)
+            and _OBJECT_ID.fullmatch(candidate) is not None
+            and phase == "molecule"
+            and target == integration
+        )
+        return "finish-exact" if exact else "finish"
     if target == integration:  # row 2
         return "finish"
     if not isinstance(phase, str):  # row 7: a non-string phase is unknown (even unhashable)

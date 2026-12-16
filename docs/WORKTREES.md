@@ -447,6 +447,18 @@ name its run ID and owner as a **coalesced** decision. A dead owner is marked `a
 locks and the validation child are released, its verify checkout is reaped, and one follower may
 become the replacement execution. Lock files are stable rendezvous points, not live-owner state.
 
+**One lock order: identity before host slot.** No gate ever waits for an identity lock while it
+holds a host slot, so two gates of one tree cannot deadlock however few slots the host has. The
+reuse path (submit, merge, finish, land) and a remote placement's local fallback take the identity
+first and the slot second. `bh work check` holds its slot across its whole lifecycle, so before it
+dispatches any key it takes every identity it will run (keys and precheck) without waiting. If one
+is busy, another gate is running that exact tree and command: the check gives its slot back, waits
+for the identities, takes a slot again, and re-observes its keys, so it reuses the verdict the other
+gate just wrote instead of running from its earlier snapshot (`waited for another gate's run of this
+tree; re-observing before dispatch`). The port asserts the order: a thread holding a check's slot
+that asks to wait for an identity, or for a second slot, fails with `LockOrderViolation` instead of
+hanging (`tests/test_validation_lock_order.py`).
+
 This repository also caps each `pytest -n auto` invocation at **sixteen xdist workers** via
 `PYTEST_XDIST_AUTO_NUM_WORKERS=16` in the justfile. An operator may lower or raise that positive
 integer explicitly; it controls fan-out *inside one admitted gate*, while `validation_slots`

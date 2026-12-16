@@ -197,6 +197,17 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    next change needs a new entry (see the allow-list runbook). The next step is
    [enabling `shadow`](validation-shadow.md).
 
+## After GH1: the finish
+
+GH1 is a stage 1 step and says nothing about the exact-tree `finish` (stage 1b). The column
+`finish-exact` stays off until the operator lists it in `shadow_at`, and a finish dispatches its
+candidate M through the same signed phase-2 workflow (`bead` = the epic, a per-bead concurrency
+group, `cancel-in-progress: true`), so the GH1 run above is also the proof that run depends on.
+Adding it, the S1-S8 bar, moving it to `accept_at` and the rollback are in the
+[finish-exact runbook](finish-exact.md). Any change to `validate-dispatch.yml` or a validator file
+changes the digest: [allow-list it](validator-digest-allow-list.md) before the next shadow, or
+every `finish-exact` pair is `unverified`.
+
 ## Residuals to carry
 
 - A shard reports `fenced` only from the validator's fence proof: the runner from `tooling/`
@@ -217,6 +228,15 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
   verdict or upload artifacts. The attest job re-derives the candidate, the command, the merged
   JUnit digest, the workflow identity and the validator itself, and it refuses any shard that
   does not agree. The candidate still decides its own pass or fail (`bh-qpxui` E10 row 2).
+- A fenced key's verdict counts only as the artifact its own shard job bound (bh-m0ze1f). The
+  fenced shards run in the `shard` job and the `not-applicable` keys in `shard-unfenced`. Each
+  fenced shard writes its verdict artifact's id to its own `verdict_id_<slot>` output, and the
+  attest job downloads the fenced verdicts by those ids. So an unfenced job that uploads under a
+  fenced key's name gets that key refused. This relies on GitHub merging a matrix job's outputs
+  across its legs, with a non-empty value winning. On the first GH1 rerun after the land, check
+  the attest job's `bound` step: its `ids=` must list one id per fenced shard, and the
+  `--bound` download must take that many artifacts. Then check that no fenced attestation lists
+  a problem saying it was not uploaded by its fenced job.
 - The `attest` and `plan` jobs fetch C and W anonymously (`persist-credentials: false`). That
   works for this public repository. A private one needs an authenticated fetch.
 - Phase 2 runs cold: no cache step until a signed seed manifest exists (section 1,

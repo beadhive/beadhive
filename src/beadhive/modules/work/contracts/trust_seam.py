@@ -54,6 +54,8 @@ __all__ = [
     "BackendEntry",
     "BackendType",
     "Column",
+    "FinishCandidate",
+    "LedgerFacts",
     "RemoteResult",
     "TrustDecision",
     "TrustPolicy",
@@ -116,6 +118,85 @@ class BackendEntry:
         return self.type == "local"
 
 
+def _object_id_or_none(value: object) -> bool:
+    return value is None or is_object_id(value)
+
+
+@dataclass(frozen=True)
+class FinishCandidate:
+    """A finish candidate as the client built it (trust ADR Amendment S1B, "Terms added").
+
+    ``epic`` is the top-level epic being finished, ``merge`` the commit id of M (the ``--no-ff``
+    merge of ``container`` onto ``parent``), ``parent`` P (the integration branch's tip when the
+    candidate was built) and ``container`` C (the container tip it lands).  Every value is
+    computed from local git, never read from a verdict.
+    """
+
+    epic: str
+    merge: str
+    parent: str
+    container: str
+
+    def __post_init__(self) -> None:
+        if not is_name(self.epic):
+            raise ValueError(f"FinishCandidate epic is not a bead id: {self.epic!r}")
+        if not all(is_object_id(v) for v in (self.merge, self.parent, self.container)):
+            raise ValueError("FinishCandidate merge, parent and container must be object ids")
+
+
+@dataclass(frozen=True)
+class LedgerFacts:
+    """What the client's route ledger recorded of a run's request (Amendment S1B, F1).
+
+    ``boundary`` is the column the request was dispatched for (``None`` for an entry that
+    predates it), ``purpose`` ``gate`` or ``shadow``, ``bead`` the request's bead, and
+    ``merge`` / ``parent`` / ``container`` M, P and C for a ``finish-exact`` request (``None``
+    otherwise).  The seam reads them only at ``finish-exact``.
+    """
+
+    boundary: str | None
+    purpose: str
+    bead: str
+    merge: str | None = None
+    parent: str | None = None
+    container: str | None = None
+
+    def __post_init__(self) -> None:
+        if not all(_object_id_or_none(v) for v in (self.merge, self.parent, self.container)):
+            raise ValueError("LedgerFacts merge, parent and container must be object ids or None")
+
+    @property
+    def candidate(self) -> FinishCandidate | None:
+        """M, P and C with the bead as the epic, or ``None`` unless all three are recorded."""
+        if self.merge is None or self.parent is None or self.container is None:
+            return None
+        if not is_name(self.bead):
+            return None
+        return FinishCandidate(self.bead, self.merge, self.parent, self.container)
+
+    def to_json(self) -> dict:
+        return {
+            "boundary": self.boundary,
+            "purpose": self.purpose,
+            "bead": self.bead,
+            "merge": self.merge,
+            "parent": self.parent,
+            "container": self.container,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping) -> LedgerFacts:
+        values = {name: data.get(name) for name in ("merge", "parent", "container")}
+        boundary = data.get("boundary")
+        if not isinstance(boundary, str | None) or not all(
+            isinstance(v, str | None) for v in values.values()
+        ):
+            raise ValueError("malformed ledger facts")
+        return cls(
+            boundary=boundary, purpose=str(data["purpose"]), bead=str(data["bead"]), **values
+        )
+
+
 @dataclass(frozen=True)
 class RemoteResult:
     """What the router hands to ``attest``: the run and what ``fetch`` returned (routing D10).
@@ -133,6 +214,10 @@ class RemoteResult:
     are the canonical text of ``attestation`` (``remote_attestation.attestation_text``, what the
     aggregate job writes) and the merged JUnit report is ``junit-<key>.xml`` beside ``bundle``
     in the downloaded ``attestation`` artifact (``application.trust_policy``).
+
+    ``ledger`` (Amendment S1B, additive: default ``None``) is what the route ledger recorded of
+    the request (:class:`LedgerFacts`).  The client's cross-check attaches it at
+    ``finish-exact`` only, where F1 matches it; at every other column it stays ``None``.
     """
 
     ref: RunRef
@@ -140,6 +225,7 @@ class RemoteResult:
     attestation: Mapping | None = None
     bundle: Path | None = None
     corr: str | None = None
+    ledger: LedgerFacts | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, RunRef):
@@ -152,6 +238,8 @@ class RemoteResult:
             raise ValueError("RemoteResult has a signature bundle but no attestation")
         if self.corr is not None and not isinstance(self.corr, str):
             raise TypeError("RemoteResult corr must be a string")
+        if self.ledger is not None and not isinstance(self.ledger, LedgerFacts):
+            raise TypeError("RemoteResult ledger must be LedgerFacts")
 
     @property
     def signed(self) -> bool:

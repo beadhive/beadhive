@@ -72,7 +72,7 @@ NEW_TOP_LEVEL_KEYS = {"plugins", "plugin_kernel"}
 #: document: the trust-profiles ``hive`` section (onboarding, write policy, hive.sync; bh-sfp9o,
 #: merged with main in bh-sfp9o.6). Its defaults change nothing for a document that does not
 #: set it, which is what the baseline protects, so the comparison leaves it out.
-AFTER_BASELINE_DEFAULT_SECTIONS = {"hive"}
+AFTER_BASELINE_DEFAULT_SECTIONS = {"hive", "doctor"}
 
 
 @pytest.fixture(autouse=True)
