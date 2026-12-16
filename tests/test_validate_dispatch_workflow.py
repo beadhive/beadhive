@@ -118,14 +118,15 @@ def test_every_job_runs_the_validator_from_its_own_commit_and_tests_the_candidat
                 assert step["with"]["ref"] == CANDIDATE, name
         candidate = [s for s in checkouts if s["with"]["path"] == "candidate"]
         assert bool(candidate) == (name in ("shard", "shard-unfenced", "collect")), name
-    # The setup action comes from the validator's checkout, never the candidate's.
-    setups = [s for _, s in _steps(document) if "validate-setup" in str(s.get("uses", ""))]
-    assert setups and all(
-        s["uses"] == "./tooling/.github/actions/validate-setup"
-        and s["with"]
-        == {"key": "${{ matrix.key }}", "tooling": "tooling", "candidate": "candidate"}
-        for s in setups
-    )
+    # The setup action comes from the validator's checkout, never the candidate's; the collect
+    # job's is the slim `collect` profile (bh-kw7p2o), every shard's the full default.
+    setups = [(n, s) for n, s in _steps(document) if "validate-setup" in str(s.get("uses", ""))]
+    common = {"key": "${{ matrix.key }}", "tooling": "tooling", "candidate": "candidate"}
+    assert sorted(name for name, _ in setups) == ["collect", "shard", "shard-unfenced"]
+    for name, step in setups:
+        assert step["uses"] == "./tooling/.github/actions/validate-setup"
+        profile = {"profile": "collect"} if name == "collect" else {}
+        assert step["with"] == common | profile, name
 
 
 @reads_workflow
@@ -144,7 +145,7 @@ def test_every_script_and_module_runs_from_the_tooling_path():
 @reads_workflow
 def test_the_signing_job_never_checks_out_or_runs_the_candidate_and_signs_only_on_request():
     attest = _workflow()["jobs"]["attest"]
-    assert attest["needs"] == ["plan", "shard", "shard-unfenced", "collect"]
+    assert attest["needs"] == ["plan", "shard", "shard-unfenced", "collect", "partition"]
     text = yaml.safe_dump(attest)
     assert "validate-setup" not in text and "validate_runner" not in text
     assert "actions/cache" not in text
@@ -199,7 +200,7 @@ def _writer(job: str) -> dict:
 
 
 @reads_workflow
-@pytest.mark.parametrize("job", ["shard", "collect"])
+@pytest.mark.parametrize("job", ["shard", "partition"])
 def test_every_verdict_and_collect_document_names_the_dispatched_backend(job):
     """bh-gbbdbz: the v1 documents name the routing entry, not the default ``gh-actions``."""
     write = _writer(job)
@@ -293,10 +294,11 @@ def _run_step(step: dict, env: dict, workspace: Path, job_env: dict | None = Non
 @pytest.mark.reads_repo(paths=[WORKFLOW_PATH, "src/beadhive/**"])  # the steps import src
 @pytest.mark.parametrize("backend", ["gh-fast", "gh-actions"])
 def test_a_non_default_entry_name_passes_the_identity_check_end_to_end(tmp_path, backend):
-    """bh-gbbdbz acceptance row 1: the shard and collect steps of the workflow, run as written
-    (the validator from ``tooling/src``, the candidate measured in ``candidate/``) for an entry
-    named ``backend``, write documents that pass the client's identity check and reconcile for
-    a run of that entry -- the checks the routed backend's fetch applies."""
+    """bh-gbbdbz acceptance row 1: the shard's verdict step and the partition job's collect
+    document step, run as written (the validator from ``tooling/src``, the candidate measured in
+    ``candidate/``) for an entry named ``backend``, write documents that pass the client's
+    identity check and reconcile for a run of that entry -- the checks the routed backend's
+    fetch applies."""
     workspace = tmp_path / "ws"
     candidate = workspace / "candidate"
     candidate.mkdir(parents=True)
@@ -344,12 +346,13 @@ def test_a_non_default_entry_name_passes_the_identity_check_end_to_end(tmp_path,
         "KEY": "stateful",
         "COUNT": "2",
         "BACKEND": backend,
-        "COLLECT_OK": "true",
-        "DISJOINT": "true",
+        "TREE": tree,
+        "COMMIT": commit,
+        "PARTITIONED": "true",
         "SELECTED": "2",
         "DESELECTED": "0",
     }
-    _run_step(_writer("collect"), collect_env, workspace)
+    _run_step(_writer("partition"), collect_env, workspace)
 
     ref = RunRef(
         backend=backend,
@@ -385,9 +388,9 @@ def test_the_shard_and_collect_matrices_are_the_contracts():
         )
         assert spec["if"] == f"${{{{ needs.plan.outputs.has_{kind} == 'true' }}}}"
         assert spec["needs"] == "plan" and spec["name"] == "${{ matrix.label }}"
-    collect = document["jobs"]["collect"]
-    assert collect["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.collect_matrix) }}"
-    assert collect["needs"] == ["plan", "shard", "shard-unfenced"]
+    for job in ("collect", "partition"):  # one leg per sharded key, both
+        spec = document["jobs"][job]
+        assert spec["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.collect_matrix) }}"
 
 
 # ---- each fenced verdict artifact is bound to the job that produced it (bh-m0ze1f) -------------
@@ -487,6 +490,7 @@ def test_the_setup_action_defaults_keep_the_single_checkout_lane_unchanged():
     action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
     assert action["inputs"]["tooling"]["default"] == "."
     assert action["inputs"]["candidate"]["default"] == "."
+    assert action["inputs"]["profile"]["default"] == "full"  # validate.yml passes no profile
     steps = {step.get("name"): step for step in action["runs"]["steps"]}
     installer = steps["install the pinned toolchain (scripts/toolchain.toml)"]
     assert installer["env"]["TOOLING"] == "${{ inputs.tooling }}"
@@ -622,3 +626,218 @@ def test_every_artifact_upload_is_retried_boundedly_and_never_reruns_the_tests(p
     for name, job in document["jobs"].items():
         runs = [step for step in job["steps"] if step.get("id") == "run"]
         assert len(runs) == (1 if name in ("shard", "shard-unfenced") else 0), name
+
+
+# ---- the collect job runs beside the shards; the partition check is data only (bh-kw7p2o) -----
+
+
+def _ancestors(jobs: dict, name: str) -> set[str]:
+    needs = jobs[name].get("needs") or []
+    direct = {needs} if isinstance(needs, str) else set(needs)
+    return direct.union(*(_ancestors(jobs, need) for need in direct))
+
+
+def _critical_path(jobs: dict, minutes: dict[str, float]) -> tuple[float, list[str]]:
+    """The longest chain of ``needs`` ending at ``attest``, with each job's wall time."""
+
+    def longest(name: str) -> tuple[float, list[str]]:
+        needs = jobs[name].get("needs") or []
+        direct = [needs] if isinstance(needs, str) else list(needs)
+        best = max((longest(need) for need in direct), default=(0.0, []))
+        return best[0] + minutes[name], [*best[1], name]
+
+    return longest("attest")
+
+
+@reads_workflow
+def test_the_collect_job_needs_only_the_plan_and_the_partition_waits_for_both():
+    """Acceptance row 1: collect for a sharded key depends only on the plan, never on the shard
+    jobs; the data-only partition job and the attest job wait for the shards AND the collect."""
+    jobs = _workflow()["jobs"]
+    assert jobs["collect"]["needs"] == "plan"
+    assert _ancestors(jobs, "collect") == {"plan"}
+    assert "shard" not in jobs["collect"]["if"]
+    collect_text = yaml.safe_dump(jobs["collect"])
+    assert "needs.shard" not in collect_text and "download-artifact" not in collect_text
+    assert jobs["partition"]["needs"] == ["plan", "shard", "shard-unfenced", "collect"]
+    # It runs whatever the shards' or the collection's result: a failure is a document too.
+    assert jobs["partition"]["if"].startswith("${{ !cancelled() && needs.plan.result == 'success'")
+    for job in ("partition", "attest"):
+        assert {"shard", "shard-unfenced", "collect"} <= _ancestors(jobs, job), job
+    assert "partition" in _ancestors(jobs, "attest")
+
+
+@reads_workflow
+def test_the_collect_job_is_off_the_critical_path_of_run_49759545432():
+    """The job wall times of run 49759545432 (bh-tlbuoo's accepted finish-exact; minutes, from
+    ``gh run view --json jobs``): plan 0.2, the slowest stateful shard 7.9, the slowest
+    unfenced shard 4.7, ``collect stateful-of-4`` 3.6, attest 0.3.  The partition job is
+    estimated at 0.3 (a checkout of the validator, two small downloads, one upload).  Before,
+    the critical path was plan, shard, collect, attest (12.0 min); now the collect job runs
+    beside the shards, so it is plan, shard, partition, attest (8.7 min)."""
+    jobs = _workflow()["jobs"]
+    minutes = {
+        "plan": 0.2,
+        "shard": 7.9,
+        "shard-unfenced": 4.7,
+        "collect": 3.6,
+        "partition": 0.3,
+        "attest": 0.3,
+    }
+    total, path = _critical_path(jobs, minutes)
+    assert path == ["plan", "shard", "partition", "attest"]
+    assert round(total, 1) == 8.7
+    before = {name: dict(spec) for name, spec in jobs.items() if name != "partition"}
+    before["collect"]["needs"] = ["plan", "shard", "shard-unfenced"]
+    before["attest"]["needs"] = ["plan", "shard", "shard-unfenced", "collect"]
+    old_total, old_path = _critical_path(before, minutes)
+    assert old_path == ["plan", "shard", "collect", "attest"] and round(old_total, 1) == 12.0
+    # Collect stays off the path unless it alone outlasts the slowest shard.
+    assert _critical_path(jobs, minutes | {"collect": 7.8})[1][1] == "shard"
+
+
+@reads_workflow
+def test_the_partition_job_never_checks_out_or_runs_candidate_code():
+    """Acceptance row 3 (trust ADR section 7): the job that compares the collected selection with
+    the shards' test lists checks out the validator only, sets nothing up, runs nothing from a
+    checkout of the candidate, and runs only the validator's partition check and collect
+    document writer over downloaded data."""
+    partition = _workflow()["jobs"]["partition"]
+    assert "permissions" not in partition  # the workflow's contents: read; never id-token
+    uses = [str(step.get("uses", "")) for step in partition["steps"] if step.get("uses")]
+    assert {use.split("@")[0] for use in uses} == {
+        "actions/checkout",
+        "actions/download-artifact",
+        "actions/upload-artifact",
+    }
+    (checkout,) = [s for s in partition["steps"] if "actions/checkout@" in str(s.get("uses"))]
+    assert checkout["with"] == {
+        "ref": TOOLING,
+        "path": "tooling",
+        "persist-credentials": False,
+    }
+    downloads = [
+        s["with"] for s in partition["steps"] if "download-artifact@" in str(s.get("uses"))
+    ]
+    assert [d["pattern"] for d in downloads] == [
+        "junit-${{ matrix.key }}-*-of-${{ matrix.count }}",
+        "selection-${{ matrix.key }}-of-${{ matrix.count }}",
+    ]
+    assert all("artifact-ids" not in d and "candidate" not in d["path"] for d in downloads)
+    commands: list[str] = []
+    for step in partition["steps"]:
+        assert "working-directory" not in step
+        script = step.get("run", "").replace("\\\n", " ")
+        assert "candidate" not in script and "validate-setup" not in script
+        for word in ("uv ", "just ", "pytest", "git ", "bash ", "sh -c", "source ", "eval "):
+            assert word not in script, (step.get("name"), word)
+        commands += [" ".join(line.split()) for line in script.splitlines() if "python3" in line]
+    assert commands == [
+        "python3 -I tooling/scripts/validate_runner.py partition --key"
+        ' "$KEY" --count "$COUNT" --shards-dir "$work/shards" --selection'
+        ' "$work/selection/selection-$KEY-of-$COUNT" --tree "$TREE" --sha "$COMMIT"'
+        ' --github-output "$GITHUB_OUTPUT"',
+        'PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P'
+        ' -m beadhive.bootstrap.remote_validation "${args[@]}"',
+    ]
+
+
+@reads_workflow
+def test_the_collect_job_uploads_its_selection_as_data_and_writes_no_document():
+    """The collect job runs candidate code, so it writes no document the run relies on: it
+    uploads the selection, measured before any candidate code ran, and fails when the
+    collection did."""
+    steps = _workflow()["jobs"]["collect"]["steps"]
+    assert not [s for s in steps if "bootstrap.remote_validation" in s.get("run", "")]
+    ids = [step.get("id") for step in steps]
+    request, collect = steps[ids.index("request")], steps[ids.index("collect")]
+    setup = next(i for i, s in enumerate(steps) if "validate-setup" in str(s.get("uses", "")))
+    assert ids.index("request") < setup < ids.index("collect")  # measured before the setup
+    assert 'echo "tree=$tree" >>"$GITHUB_OUTPUT"' in request["run"]
+    assert collect["env"]["TREE"] == "${{ steps.request.outputs.tree }}"
+    assert collect["env"]["SHA"] == "${{ steps.request.outputs.sha }}"
+    assert (
+        'python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" collect'
+        in (collect["run"])
+    )
+    names = {s["with"]["name"] for s in steps if "upload-artifact@" in str(s.get("uses", ""))}
+    assert names == {"selection-${{ matrix.key }}-of-${{ matrix.count }}"}
+    assert "COLLECT_OK" in steps[-1]["env"] and "exit 1" in steps[-1]["run"]
+
+
+def _action_step(action: dict, prefix: str) -> dict:
+    return next(s for s in action["runs"]["steps"] if str(s.get("name", "")).startswith(prefix))
+
+
+@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+def test_the_collect_profile_skips_node_git_from_source_and_bubblewrap():
+    """Acceptance row 4: the collect profile installs uv, just and bd only -- no Node, no git
+    from source, no bubblewrap, no fence and no warm cache -- and pins the candidate's own
+    isolation to none so no image's bwrap can fail the collection.  The full profile (every
+    shard, and validate.yml) is unchanged."""
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    skipped = "${{ inputs.profile != 'collect' }}"
+    (node,) = [s for s in action["runs"]["steps"] if "setup-node" in str(s.get("uses", ""))]
+    assert node["if"] == skipped
+    assert _action_step(action, "enable the fence")["if"] == skipped
+    assert _action_step(action, "uv sync (venv, and an offline")["if"] == skipped
+    assert "inputs.profile != 'collect'" in _action_step(action, "rust toolchains")["if"]
+    slim = _action_step(action, "the collect profile's venv")
+    assert slim["if"] == "${{ inputs.profile == 'collect' }}"
+    assert "BH_ISOLATION=none" in slim["run"] and "warm-venv" not in slim["run"]
+    assert "apt-get" not in slim["run"] and "bwrap" not in slim["run"]
+    # The only uncontained sync is the collect profile's; every full-profile sync is contained.
+    for step in action["runs"]["steps"]:
+        run = step.get("run", "")
+        if "uv sync" in run and '"${contain[@]}"' not in run:
+            assert step is slim, step.get("name")
+
+
+@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+@pytest.mark.parametrize(
+    ("profile", "calls"),
+    [
+        ("collect", [["--tool", "uv", "--tool", "just", "--tool", "bd"]]),
+        ("full", [[], ["--tool", "git"]]),
+    ],
+)
+def test_the_installer_step_installs_only_what_the_profile_needs(tmp_path, profile, calls):
+    """The installer step, run as written against a recording stand-in for the installer."""
+    step = _action_step(
+        yaml.safe_load(ACTION.read_text(encoding="utf-8")), "install the pinned toolchain"
+    )
+    tooling = tmp_path / "tooling"
+    (tooling / "scripts").mkdir(parents=True)
+    log = tmp_path / "calls.jsonl"
+    (tooling / "scripts" / "install_toolchain.py").write_text(
+        f"import json, sys\nopen({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "ATTEST_KEY": "stateful",
+        "TOOLING": str(tooling),
+        "PROFILE": profile,
+    }
+    assert set(step["env"]) == set(env) - {"PATH"}
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    recorded = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    prefix = ["--prefix", "/opt/bh-validate/bin"]
+    assert recorded == [prefix + extra for extra in calls]
+
+
+@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+@pytest.mark.parametrize(("profile", "ok"), [("full", True), ("collect", True), ("slim", False)])
+def test_an_unknown_setup_profile_is_refused(profile, ok):
+    step = _action_step(yaml.safe_load(ACTION.read_text(encoding="utf-8")), "check the profile")
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "PROFILE": profile},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode == 0) is ok, done.stdout
