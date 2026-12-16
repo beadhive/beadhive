@@ -411,6 +411,86 @@ def test_a_batched_install_that_ran_past_a_failure_is_caught_by_the_guard_report
         fd.FenceNode(LostTrigger()).install("a", 1)
 
 
+# ---- read-only reads for a caller that only reads (bh-6kjvwd) -------------------------------
+
+_Q = "SELECT frame FROM bh_writer WHERE id = 1"
+_RO = ["bd", "-C", "{hive}", "--readonly", "sql", "--json", _Q]
+_RW = ["bd", "-C", "{hive}", "sql", "--json", _Q]
+
+
+@pytest.mark.parametrize(
+    ("read_only", "outcomes", "sent", "answer"),
+    [
+        (False, [(0, '[{"frame": "rw"}]')], [_RW], [{"frame": "rw"}]),
+        (True, [(0, '[{"frame": "ro"}]')], [_RO], [{"frame": "ro"}]),
+        (True, [(1, "refused"), (0, '[{"frame": "rw"}]')], [_RO, _RW], [{"frame": "rw"}]),
+        (True, [(1, "refused"), (1, "Error 1146: table not found")], [_RO, _RW], "table not found"),
+    ],
+    ids=["plain", "read-only", "read-only-refused-falls-back", "both-fail-raises-plain-error"],
+)
+def test_a_read_only_query_falls_back_to_the_plain_call(
+    monkeypatch, tmp_path, read_only, outcomes, sent, answer
+):
+    calls: list[list[str]] = []
+    replies = iter(outcomes)
+
+    def fake_run(cmd, **_):
+        calls.append(list(cmd))
+        rc, out = next(replies)
+        return subprocess.CompletedProcess(cmd, rc, out if rc == 0 else "", "" if rc == 0 else out)
+
+    monkeypatch.setattr(fd, "run", fake_run)
+    node = fd.FenceNode(fd.BdServerEngine(tmp_path))
+    node = fd.read_only(node) if read_only else node
+    if isinstance(answer, str):
+        with pytest.raises(fd.SqlFailed, match=answer):
+            node.query(_Q)
+    else:
+        assert node.query(_Q) == answer
+    assert calls == [[str(tmp_path) if a == "{hive}" else a for a in c] for c in sent]
+
+
+def test_a_read_only_node_keeps_its_engine_settings_and_fetches_read_write(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    db = tmp_path / "db"
+    plain = fd.FenceNode(
+        fd.BdServerEngine(tmp_path, remote="up", env={"K": "v"}, timeout=7.0, db_dir=db),
+        remote="up",
+        branch="trunk",
+    )
+    node = fd.read_only(plain)
+    engine = node.engine
+    assert isinstance(engine, fd.BdServerEngine) and engine.readonly_reads
+    assert not plain.engine.readonly_reads  # the caller's node is untouched
+    assert (engine.hive_dir, engine.remote, engine.env, engine.timeout, engine.store) == (
+        tmp_path,
+        "up",
+        {"K": "v"},
+        7.0,
+        db,
+    )
+    assert (node.remote, node.branch) == ("up", "trunk")
+    assert fd.read_only(node) is node
+    node.fetch()  # a CALL: never through --readonly
+    assert calls == [["bd", "-C", str(tmp_path), "sql", "CALL DOLT_FETCH('up')"]]
+
+
+@pytest.mark.parametrize("engine", [None, fd.DoltCliEngine(Path("/nowhere"))], ids=["fake", "cli"])
+def test_only_a_server_mode_node_gets_read_only_reads(engine):
+    node = fd.FenceNode(engine)  # type: ignore[arg-type]
+    assert fd.read_only(node) is node
+
+
+def test_a_timed_out_read_only_query_never_echoes_its_statement(monkeypatch, tmp_path):
+    def slow(cmd, **_):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(fd, "run", slow)
+    with pytest.raises(fd.SqlFailed, match=r"^bd sql timed out") as failed:
+        fd.read_only(fd.FenceNode(fd.BdServerEngine(tmp_path))).query("SELECT 'secret'")
+    assert "secret" not in str(failed.value)
+
+
 # ---- the data switch ---------------------------------------------------------------------
 
 

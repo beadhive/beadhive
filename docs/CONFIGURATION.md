@@ -118,7 +118,10 @@ the budget and floor never exceed what the host layer allows.
 
 `uv run python -m beadhive.validation_broker_engine [--hive H] [--json]` prints the effective
 settings for a hive and the source of each field: `hive`, `global` (merged host/fleet), `default`,
-`host cap` (a hive request the host limit lowered) or `BH_VALIDATION_BROKER_ENGINE`.
+`host cap` (a hive request the host limit lowered) or `BH_VALIDATION_BROKER_ENGINE`. With
+`--queue` it lists instead what the local engines on this host are doing: queued keys with their
+need, wait and short dimensions, and running grants with their owners (the same view as
+`bh doctor --section validation_broker`, see [DIAGNOSTICS](DIAGNOSTICS.md)).
 
 ## HQ configuration authority {#hq-configuration-authority}
 
@@ -1420,7 +1423,7 @@ The `archive` section controls where `bh hive retire` moves retired clones and w
 
 | Key | Default | Effect |
 |---|---|---|
-| `doctor.skip_sections` | `[warnings, writer_fence]` | Doctor sections plain `bh doctor` skips because they dominate runtime; each is reported in `skipped_sections`. `bh doctor --full` runs all, `--section NAME` only NAME, `[]` runs everything by default ([DIAGNOSTICS](DIAGNOSTICS.md)) |
+| `doctor.skip_sections` | `[]` | Doctor sections plain `bh doctor` skips; each is reported in `skipped_sections`. A skipped `writer_fence` also leaves its findings out of `warnings`. `bh doctor --full` runs all, `--section NAME` only NAME ([DIAGNOSTICS](DIAGNOSTICS.md)) |
 | `archive.dir` | `$GIT_WORKSPACE/.archived` | Root directory for soft-archived clones |
 | `archive.window_days` | `30` | Default `--older-than` age threshold for `archive prune` |
 

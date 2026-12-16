@@ -4,6 +4,10 @@ Scratch trees only: ``$BH_HOME``, the unit directories, ``<bin>`` and ``~/.local
 under ``tmp_path``; ``systemctl`` and ``launchctl`` are a recording fixture, never run. Staging
 and ``bh-host-launch switch`` are seams: the fake stage seals a release with dummy entry points,
 the fake switch makes the first pointer and bootstraps the launcher as the native one does.
+
+The ``system`` platform is the factory's shape (bh-8vm3zf): the daemon runs only from a planted
+system unit in a scratch "/etc/systemd/system", and ``sudo -n`` is a planted fake (:class:`Root`)
+that runs the file commands on the scratch tree. No test runs the real sudo or systemctl.
 """
 
 from __future__ import annotations
@@ -31,6 +35,8 @@ from beadhive import (
 
 VERSION = "0.45.0"
 NAMES = host_runtime_adopt.ENTRY_NAMES
+ACCOUNT = "agent"  # the invoking account a planted system unit's User= names
+SYSTEM_UNIT = "beadhive-host.service"
 
 
 class Commands:
@@ -45,6 +51,40 @@ class Commands:
         self.calls.append(tuple(argv))
         code, out, err = self.answers.get(tuple(argv), (0, "", ""))
         return subprocess.CompletedProcess(argv, code, out, err)
+
+
+class Root(Commands):
+    """A planted ``sudo -n``: records every call and runs ``install``, ``rm`` and ``rmdir`` on
+    the scratch tree; ``systemctl`` answers 0 unless told otherwise. ``denied`` answers like
+    sudo with no NOPASSWD rule. Anything not through ``sudo -n`` fails."""
+
+    def __init__(self, answers=None):
+        super().__init__(answers)
+        self.denied = False
+
+    def __call__(self, argv: list[str], *, timeout: float = 5.0):
+        del timeout
+        self.calls.append(tuple(argv))
+        if tuple(argv[:2]) != ("sudo", "-n"):
+            return subprocess.CompletedProcess(argv, 1, "", "not run through sudo -n")
+        if self.denied:
+            return subprocess.CompletedProcess(argv, 1, "", "sudo: a password is required")
+        if tuple(argv) in self.answers:
+            return subprocess.CompletedProcess(argv, *self.answers[tuple(argv)])
+        command = argv[2:]
+        if command[0] == "install":
+            source, dest = Path(command[-2]), Path(command[-1])
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(source.read_bytes())
+            dest.chmod(0o644)
+        elif command[0] == "rm":
+            Path(command[-1]).unlink(missing_ok=True)
+        elif command[0] == "rmdir":
+            Path(command[-1]).rmdir()
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def systemctl(self) -> list[tuple[str, ...]]:
+        return [call[2:] for call in self.calls if call[2:3] == ("systemctl",)]
 
 
 class Host:
@@ -62,6 +102,9 @@ class Host:
         monkeypatch.delenv("BEADHIVE_INSTALL_DIR", raising=False)
         self.platform = platform
         self.unit_dir = tmp_path / ("LaunchAgents" if platform == "launchd" else "systemd-user")
+        # The scratch "/etc/systemd/system": empty (absent) unless the platform is "system".
+        self.system_dir = tmp_path / "systemd-system"
+        self.sudo = Root()
         self.bin_dir = self.home / "bin"
         # The pre-adopt install (a uv tool environment) the legacy unit and links name.
         self.uv_tool = tmp_path / "uv-tool" / "beadhive" / "bin"
@@ -76,6 +119,11 @@ class Host:
         }
         self.commands = Commands(dict(self.commands_answers))
         self.frame = False
+        # The fake catalog's answer at staging, and the fake measurement the frame reports for
+        # the running release (bh-dvcc4f.6). The fake stage seals ``"1" * 64``.
+        self.verified = False
+        self.running = "sha256:" + "1" * 64
+        self.measured: list[str] = []
         self.staged: list[str] = []
         self.launched: list[tuple[str, tuple[str, ...]]] = []
 
@@ -94,8 +142,52 @@ class Host:
             return daemon_platform.LaunchAgentSupervisorBackend(agent_dir=self.unit_dir, **common)
         return daemon_platform.SystemdUserSupervisorBackend(unit_dir=self.unit_dir, **common)
 
+    def system_backend(self, unit: str, launcher: str | None, bin_dir: str | None):
+        return host_runtime_adopt.SystemUnitDropIn(
+            unit,
+            staging=self.home / "adopt",
+            unit_dir=self.system_dir,
+            launcher=launcher,
+            unit_bin_dir=bin_dir,
+            run=self.sudo,
+        )
+
     def unit_path(self) -> Path:
+        if self.platform == "system":
+            return self.system_dir / f"{SYSTEM_UNIT}.d" / host_runtime_adopt.DROP_IN_NAME
         return self.backend().path(self.key)
+
+    def plant_system_unit(
+        self, *, bh_home: str | None = None, user: str | None = ACCOUNT, dropins: bool = True
+    ) -> Path:
+        """The factory's beadhive-host.service shape: User=, BH_HOME, the program through
+        ~/.local/bin, Restart=on-failure, a root ExecStartPre, and an operator drop-in."""
+        self.system_dir.mkdir(exist_ok=True)
+        path = self.system_dir / SYSTEM_UNIT
+        lines = [
+            "[Unit]",
+            "Description=Beadhive unified host daemon",
+            "[Service]",
+            "Type=simple",
+            *([f"User={user}"] if user else []),
+            f"Environment=BH_HOME={bh_home if bh_home is not None else self.home}",
+            "Environment=BH_CONFIG=/etc/beadhive/config.yaml",
+            "ExecStartPre=+/usr/local/sbin/beadhive-verifier-install",
+            f"ExecStart={self.local_bin}/bh-host-daemon",
+            "Restart=on-failure",
+            "RestartSec=3s",
+            "ProtectSystem=strict",
+            "[Install]",
+            "WantedBy=multi-user.target",
+        ]
+        path.write_text("\n".join(lines) + "\n")
+        if dropins:
+            directory = self.system_dir / f"{SYSTEM_UNIT}.d"
+            directory.mkdir(exist_ok=True)
+            (directory / "10-bd-path.conf").write_text(
+                "[Service]\nEnvironment=PATH=/opt/bd/bin:/usr/bin:/bin\n"
+            )
+        return path
 
     # -- seams ------------------------------------------------------------------------------
 
@@ -113,7 +205,7 @@ class Host:
             "measured_digest": "1" * 64,
             "artifact_sha256": "2" * 64,
             "target": "x86_64-unknown-linux-gnu",
-            "artifact_verified": False,
+            "artifact_verified": self.verified,
             "extras": [],
             "catalog_row": None,
             "sealed_at": "2026-12-06T00:00:00Z",
@@ -130,25 +222,37 @@ class Host:
         shutil.copy(self.home / "releases" / version / "bin" / "bh", launcher / "bh-host-launch")
         return 0, ""
 
+    def running_digest(self) -> str:
+        self.measured.append(self.running)
+        return self.running
+
     def seams(self) -> host_runtime_adopt.Seams:
         return host_runtime_adopt.Seams(
             key=self.key,
             backend=lambda launcher, bin_dir: self.backend(launcher, bin_dir),
             frame=self.frame,
             running_version=VERSION,
+            running_digest=self.running_digest,
             stage=self.stage,
             launch=self.launch,
             bin_dir=self.bin_dir,
             local_bin=self.local_bin,
             clock=lambda: 1_796_000_000.0,
+            system_unit_dir=self.system_dir,
+            system_backend=self.system_backend,
+            account=ACCOUNT,
         )
 
     # -- the "before" picture ---------------------------------------------------------------
 
     def legacy(self) -> None:
         """A host as today: a plain daemon unit, uv-tool links in ~/.local/bin, and a real
-        standalone shim at <bin>/bh."""
-        self.backend().install(self.key)
+        standalone shim at <bin>/bh. On the "system" platform the daemon unit is the planted
+        system unit instead, and no per-user unit exists."""
+        if self.platform == "system":
+            self.plant_system_unit()
+        else:
+            self.backend().install(self.key)
         self.local_bin.mkdir(parents=True)
         for name in ("bh", "bh-mcp", "bh-host-daemon"):
             os.symlink(str(self.uv_tool / name), self.local_bin / name)
@@ -156,14 +260,16 @@ class Host:
         (self.bin_dir / "bh").write_bytes(b"standalone shim")
 
     def picture(self) -> dict[str, object]:
-        """Every file and link under the unit dir, <bin> and ~/.local/bin."""
+        """Every file, link and directory under the unit dirs, <bin> and ~/.local/bin."""
         out: dict[str, object] = {}
-        for directory in (self.unit_dir, self.bin_dir, self.local_bin):
+        for directory in (self.unit_dir, self.system_dir, self.bin_dir, self.local_bin):
             if not directory.exists():
                 continue
-            for path in sorted(directory.iterdir()):
+            for path in sorted(directory.rglob("*")):
                 if path.is_symlink():
                     out[str(path)] = ("link", os.readlink(path))
+                elif path.is_dir():
+                    out[str(path)] = ("dir",)
                 else:
                     out[str(path)] = ("file", path.read_bytes())
         return out
@@ -370,22 +476,137 @@ def test_the_flag_is_recorded_in_the_seal(host):
     assert not host_runtime_adopt.admits_launcher(seal, frame=True)
 
 
-@pytest.mark.parametrize("flag", [False, True])
-def test_a_frame_refuses_naming_the_catalog_prerequisite(host, flag):
+@pytest.mark.parametrize("verified", [False, True])
+def test_a_frame_refuses_the_unverified_launcher_flag_before_anything(host, verified):
     host.legacy()
     host.frame = True
+    host.verified = verified
     before = host.picture()
 
     with pytest.raises(host_runtime_adopt.AdoptRefused) as refused:
-        host_runtime_adopt.adopt(host.home, host.seams(), allow_unverified_launcher=flag)
+        host_runtime_adopt.adopt(host.home, host.seams(), allow_unverified_launcher=True)
 
     message = str(refused.value)
     assert "frame" in message
     assert "per-artifact catalog rows" in message
     assert "artifact_verified: true" in message
-    assert host.staged == [] and host.launched == []
+    assert host.staged == [] and host.launched == [] and host.measured == []
     assert host.picture() == before
     assert not (host.home / "releases").exists()
+
+
+def test_a_frame_with_no_current_stages_then_refuses_an_unverified_seal(host):
+    """bh-dvcc4f.6: the running version is staged first, then the frame check reads the
+    **staged** seal and refuses it before the first pointer."""
+    host.legacy()
+    host.frame = True
+    before = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused) as refused:
+        host_runtime_adopt.adopt(host.home, host.seams())
+
+    message = str(refused.value)
+    assert f"staged seal of {VERSION}" in message
+    assert "per-artifact catalog rows" in message
+    assert "artifact_verified: true" in message
+    assert host.staged == [VERSION]
+    assert host.launched == [] and host.measured == []
+    assert not os.path.lexists(host.home / "current")
+    assert not (host.home / "adopt").exists()
+    assert host.picture() == before
+    seal = host_runtime_reader.read_seal(host.home, VERSION)
+    assert seal is not None and "allow_unverified_launcher" not in seal
+
+
+@pytest.mark.parametrize(
+    "running",
+    ["sha256:" + "f" * 64, "f" * 64, "", "sha256:"],
+    ids=["other-release", "bare-other", "empty", "prefix-only"],
+)
+def test_a_frame_with_no_current_refuses_a_digest_mismatch_before_the_switch(host, running):
+    """ADR "Migration from today's layout" step 2: the staged release's measured digest must
+    equal the one the frame reports, so no identity changes."""
+    host.legacy()
+    host.frame = True
+    host.verified = True
+    host.running = running
+    before = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="measured digest") as refused:
+        host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert "identity" in str(refused.value)
+    assert host.staged == [VERSION] and host.measured == [running]
+    assert host.launched == []
+    assert not os.path.lexists(host.home / "current")
+    assert not (host.home / "launcher").exists()
+    assert not (host.home / "adopt").exists()
+    assert host.picture() == before
+
+
+@pytest.mark.parametrize("running", ["sha256:" + "1" * 64, "1" * 64], ids=["prefixed", "bare"])
+def test_a_frame_with_no_current_adopts_a_verified_seal_with_the_running_digest(host, running):
+    """The seal stores bare hex and the measurement ``sha256:<hex>``: compared unprefixed."""
+    host.legacy()
+    host.frame = True
+    host.verified = True
+    host.running = running
+
+    result = host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert result.action == "adopted" and result.release == VERSION
+    assert host.staged == [VERSION] and len(host.measured) == 1
+    assert host.launched == [("switch", (VERSION,))]
+    assert os.readlink(host.home / "current") == f"releases/{VERSION}"
+    seal = host_runtime_reader.read_seal(host.home, VERSION)
+    assert seal is not None and "allow_unverified_launcher" not in seal
+
+
+def test_a_frame_with_a_verified_current_needs_no_running_digest(host):
+    """The digest check guards the first pointer only: a frame that already has ``current``
+    (a repair, or a pointer the rollout made) adopts ``current``'s release as it is."""
+    host.verified = True
+    host.stage(VERSION)
+    os.symlink(f"releases/{VERSION}", host.home / "current")
+    host.legacy()
+    host.frame = True
+    host.running = "sha256:" + "f" * 64
+
+    result = host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert result.action == "adopted"
+    assert host.launched == [] and host.measured == []
+
+
+def test_a_frame_refuses_an_unverified_current(host):
+    host.stage(VERSION)
+    os.symlink(f"releases/{VERSION}", host.home / "current")
+    host.legacy()
+    host.frame = True
+    before = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="per-artifact catalog rows"):
+        host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert host.staged == [VERSION] and host.launched == [] and host.measured == []
+    assert host.picture() == before
+    assert not (host.home / "adopt").exists()
+
+
+def test_the_default_running_digest_refuses_when_the_release_cannot_be_measured(monkeypatch):
+    from beadhive import release_measurement
+
+    def unmeasurable():
+        raise OSError("planted: no RECORD")
+
+    monkeypatch.setattr(release_measurement, "installed_release", unmeasurable)
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="measured digest cannot be read"):
+        host_runtime_adopt._running_digest()
+
+    monkeypatch.setattr(
+        release_measurement, "installed_release", lambda: {"id": "x", "digest": "sha256:ab"}
+    )
+    assert host_runtime_adopt._running_digest() == "sha256:ab"
 
 
 def test_adopt_refuses_during_an_unconfirmed_switch(host):
@@ -675,6 +896,7 @@ _WRITES = (
 )
 
 _MUTATING = {"daemon-reload", "enable", "try-restart", "bootstrap", "bootout", "kickstart"}
+_ROOT_MUTATING = _MUTATING | {"install", "rm", "rmdir"}
 
 
 def _faulty(monkeypatch, h: Host, faults: Faults):
@@ -695,6 +917,15 @@ def _faulty(monkeypatch, h: Host, faults: Faults):
             return plain(argv, timeout=timeout)
 
     h.commands = Failing()
+    root = h.sudo
+
+    class FailingRoot(Root):
+        def __call__(self, argv, *, timeout: float = 5.0):
+            if set(argv) & _ROOT_MUTATING:
+                faults.tick(" ".join(argv))
+            return root(argv, timeout=timeout)
+
+    h.sudo = FailingRoot()
 
 
 def _normal(h: Host, picture: dict[str, object]) -> dict[str, object]:
@@ -726,10 +957,11 @@ def _interrupted(tmp_path, monkeypatch, platform: str, n: int | None, tag: str):
         except (OSError, host_runtime_adopt.AdoptRefused, daemon_supervisor.SupervisorError) as exc:
             failed = exc
     h.commands = Commands(h.commands_answers)
+    h.sudo = Root()
     return h, before, faults, failed
 
 
-@pytest.mark.parametrize("platform", ["systemd", "launchd"])
+@pytest.mark.parametrize("platform", ["systemd", "launchd", "system"])
 def test_an_adopt_interrupted_at_any_write_is_finished_or_undone_exactly(
     tmp_path, monkeypatch, platform
 ):
@@ -1178,3 +1410,673 @@ def test_default_stage_seams_frame_is_fail_closed(tmp_path, monkeypatch, content
     finally:
         if content == "unreadable":
             path.chmod(0o600)
+
+
+def _dropin(h: Host, name: str, body: str) -> Path:
+    directory = h.unit_path().with_name(h.unit_path().name + ".d")
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(body)
+    return path
+
+
+@pytest.mark.parametrize("setting", ["ExecStart=/bin/other", "Restart=on-failure"])
+def test_adopt_refuses_a_later_dropin_override_and_doctor_warns(tmp_path, monkeypatch, setting):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    h.legacy()
+    late = _dropin(h, "95-local.conf", f"[Service]\n{setting}\n")
+    _dropin(h, "10-early.conf", "[Service]\nRestart=no\n")  # sorts before: harmless
+    before = h.commands.calls[:]
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="95-local.conf") as exc:
+        _adopt(h)
+    assert "10-early" not in str(exc.value)
+    assert not any("try-restart" in c or "enable" in c for c in h.commands.calls[len(before) :])
+
+    late.unlink()
+    _adopt(h)
+    assert host_runtime_adopt.unit_warnings(h.home) == []
+    late = _dropin(h, "95-local.conf", f"[Service]\n{setting}\n")
+    (warning,) = host_runtime_adopt.unit_warnings(h.home)
+    assert str(late) in warning
+
+
+def test_adopt_ignores_later_dropins_that_leave_the_launcher_settings(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    _dropin(h, "95-env.conf", "[Service]\n# ExecStart=/x\nEnvironment=A=b\n")
+    _adopt(h)
+    assert host_runtime_adopt.unit_warnings(h.home) == []
+
+
+@pytest.mark.parametrize("root", ["/usr/lib/systemd/user", "/run/systemd/user"])
+def test_vendor_units_are_refused_by_name(root):
+    unit = Path(root) / "bh-host-daemon.service"
+    problem = host_runtime_adopt.vendor_unit_problem(unit)
+    assert problem is not None and str(unit) in problem and root.rsplit("/", 1)[0] in problem
+    assert (
+        host_runtime_adopt.vendor_unit_problem(Path("/home/u/.config/systemd/user/x.service"))
+        is None
+    )
+
+
+def test_adopt_refuses_a_vendor_unit_and_doctor_warns(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    _adopt(h)
+    vendor = tmp_path / "usr" / "lib" / "systemd" / "user" / "x.service"
+    monkeypatch.setattr(
+        host_runtime_adopt, "_VENDOR_UNIT_ROOTS", (str(tmp_path / "usr/lib/systemd"),)
+    )
+    seams = h.seams()
+    seams.backend = lambda launcher, bin_dir: _VendorPath(h.backend(launcher, bin_dir), vendor)
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="x.service"):
+        host_runtime_adopt.adopt(h.home, seams, allow_unverified_launcher=True)
+    record = host_runtime_adopt.read_record(h.home)
+    record["unit"]["path"] = str(vendor)
+    host_runtime_adopt._write_record(h.home, record)
+    (warning,) = host_runtime_adopt.unit_warnings(h.home)
+    assert "x.service" in warning
+
+
+class _VendorPath:
+    def __init__(self, inner, path):
+        self._inner = inner
+        self._path = path
+
+    def path(self, key):
+        return self._path
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+# ---------------------------------------------------------------- a system unit (bh-8vm3zf)
+
+
+@pytest.fixture
+def system(tmp_path, monkeypatch) -> Host:
+    return Host(tmp_path, monkeypatch, "system")
+
+
+def _nothing_written(h: Host, before: dict[str, object]) -> None:
+    assert h.picture() == before
+    assert not os.path.lexists(h.home / "current")
+    assert not (h.home / "adopt").exists()
+    assert not (h.home / "launcher").exists()
+    assert h.staged == [] and h.launched == []
+
+
+def test_a_system_unit_is_adopted_through_one_root_drop_in_and_unadopted_exactly(system):
+    """The rehearsal's finding 1: no second (user) unit, the system unit itself runs the
+    launcher, every root step goes through sudo -n, and unadopt restores the tree exactly."""
+    system.legacy()
+    base = (system.system_dir / SYSTEM_UNIT).read_bytes()
+    before = system.picture()
+
+    result = _adopt(system)
+
+    assert result.action == "adopted" and result.unit == str(system.unit_path())
+    assert not system.unit_dir.exists()  # no per-user unit, so no second daemon
+    assert not any("--user" in call for call in system.commands.calls)
+    assert (system.system_dir / SYSTEM_UNIT).read_bytes() == base
+    text = system.unit_path().read_text()
+    launcher = system.home / "launcher" / "bh-host-launch"
+    assert f"\nExecStart=\nExecStart={launcher}\n" in text
+    assert "\nRestart=always\n" in text
+    assert f'Environment="BH_UNIT_BIN_DIR={system.bin_dir}"' in text
+    data = system.unit_path().read_bytes()
+    assert daemon_platform.unit_launcher_fronted(system.unit_path(), data)
+    assert daemon_platform.unit_restarts_unconditionally(system.unit_path(), data)
+    # The operator's own drop-in is kept.
+    assert (system.unit_path().parent / "10-bd-path.conf").exists()
+    assert all(call[:2] == ("sudo", "-n") for call in system.sudo.calls)
+    assert system.sudo.systemctl() == [
+        ("systemctl", "daemon-reload"),
+        ("systemctl", "try-restart", SYSTEM_UNIT),
+    ]
+    record = json.loads((system.home / "adopt" / "adopt.json").read_text())
+    assert record["unit"] == {
+        "backend": "systemd-system",
+        "path": str(system.unit_path()),
+        "backup": None,
+        "system_unit": SYSTEM_UNIT,
+        "created_dir": False,
+    }
+    for name in ("bh", "bh-mcp", "bh-host-daemon"):
+        assert os.readlink(system.local_bin / name) == str(system.bin_dir / name)
+    assert host_runtime_adopt.unit_warnings(system.home) == []
+
+    system.sudo.calls.clear()
+    undone = host_runtime_adopt.unadopt(system.home, system.seams())
+
+    assert undone.action == "unadopted"
+    assert system.picture() == before
+    assert not (system.home / "adopt").exists()
+    commands = [call[2:] for call in system.sudo.calls]
+    assert commands == [
+        ("rm", "-f", "--", str(system.unit_path())),
+        ("systemctl", "daemon-reload"),
+        ("systemctl", "try-restart", SYSTEM_UNIT),  # once, after the links are back
+    ]
+
+
+def test_a_frame_with_a_system_unit_adopts_through_the_drop_in_and_adds_no_user_unit(system):
+    """bh-dvcc4f.7: a frame whose daemon is the system unit takes the root drop-in path (the
+    frame check settles the verified seal; the unit kind never reads ``frame``), so no
+    per-user unit and no ``systemctl --user`` call can start a second daemon."""
+    system.legacy()
+    system.frame = True
+    system.stage(VERSION)
+    seal_path = system.home / "releases" / VERSION / ".bh-release"
+    seal = json.loads(seal_path.read_text())
+    seal["artifact_verified"] = True
+    seal_path.write_text(json.dumps(seal))
+    os.symlink(f"releases/{VERSION}", system.home / "current")
+    base = (system.system_dir / SYSTEM_UNIT).read_bytes()
+
+    result = host_runtime_adopt.adopt(system.home, system.seams())  # no unverified flag
+
+    assert result.action == "adopted" and result.unit == str(system.unit_path())
+    assert system.launched == []
+    assert not system.unit_dir.exists()
+    assert not any("--user" in call for call in system.commands.calls)
+    assert (system.system_dir / SYSTEM_UNIT).read_bytes() == base
+    assert daemon_platform.unit_launcher_fronted(
+        system.unit_path(), system.unit_path().read_bytes()
+    )
+    record = json.loads((system.home / "adopt" / "adopt.json").read_text())
+    assert record["unit"]["backend"] == "systemd-system"
+    assert record["unit"]["system_unit"] == SYSTEM_UNIT
+    assert all(call[:2] == ("sudo", "-n") for call in system.sudo.calls)
+
+
+def test_a_drop_in_directory_adopt_created_is_removed_again(system):
+    system.local_bin.mkdir(parents=True)
+    os.symlink(str(system.uv_tool / "bh-host-daemon"), system.local_bin / "bh-host-daemon")
+    system.plant_system_unit(dropins=False)
+    before = system.picture()
+
+    _adopt(system)
+    record = json.loads((system.home / "adopt" / "adopt.json").read_text())
+    assert record["unit"]["created_dir"] is True
+
+    host_runtime_adopt.unadopt(system.home, system.seams())
+    assert system.picture() == before
+    assert ("rmdir", "--", str(system.unit_path().parent)) in [c[2:] for c in system.sudo.calls]
+
+
+def test_a_system_unit_repair_reloads_and_restarts_once_more(system):
+    system.legacy()
+    _adopt(system)
+    first = system.picture()
+    system.sudo.calls.clear()
+
+    _adopt(system)
+
+    assert system.picture() == first
+    assert not any(call[2] == "install" for call in system.sudo.calls)  # unchanged drop-in
+    assert system.sudo.systemctl() == [
+        ("systemctl", "daemon-reload"),
+        ("systemctl", "try-restart", SYSTEM_UNIT),
+    ]
+
+
+def test_doctor_flags_a_missing_drop_in_and_adopt_repairs_it(system):
+    system.legacy()
+    _adopt(system)
+    system.unit_path().unlink()
+
+    (warning,) = host_runtime_adopt.unit_warnings(system.home)
+    assert "is missing" in warning
+
+    _adopt(system)
+    assert host_runtime_adopt.unit_warnings(system.home) == []
+
+
+@pytest.mark.parametrize(
+    ("plant", "match"),
+    [
+        ({"bh_home": ""}, "does not set BH_HOME"),
+        ({"bh_home": "%h/.beadhive"}, "uses a systemd specifier"),
+        ({"user": None}, "as root, not as agent"),
+        ({"user": "someone-else"}, "as someone-else, not as agent"),
+    ],
+)
+def test_an_ambiguous_system_unit_refuses_before_any_write(system, plant, match):
+    system.local_bin.mkdir(parents=True)
+    os.symlink(str(system.uv_tool / "bh-host-daemon"), system.local_bin / "bh-host-daemon")
+    system.plant_system_unit(**plant)
+    before = system.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match=match):
+        _adopt(system)
+
+    _nothing_written(system, before)
+    assert system.sudo.calls == [] and system.commands.calls == []
+
+
+def test_sudo_without_a_nopasswd_rule_refuses_before_any_write(system):
+    system.legacy()
+    before = system.picture()
+    system.sudo.denied = True
+
+    with pytest.raises(daemon_supervisor.SupervisorUnavailableError, match="sudo -n"):
+        _adopt(system)
+
+    _nothing_written(system, before)
+    assert [call[2:] for call in system.sudo.calls] == [("true",)]
+
+
+def test_a_system_unit_for_another_bh_home_keeps_the_user_unit(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    h.legacy()
+    h.plant_system_unit(bh_home="/var/lib/beadhive/host")
+
+    _adopt(h)
+
+    record = json.loads((h.home / "adopt" / "adopt.json").read_text())
+    assert record["unit"]["backend"] == "systemd-user"
+    assert h.sudo.calls == []
+
+
+def test_a_user_unit_adoption_refuses_a_system_unit_that_appeared_since(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    h.legacy()
+    before = h.picture()
+    _adopt(h)
+    h.plant_system_unit()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="unadopt, then adopt"):
+        _adopt(h)
+
+    host_runtime_adopt.unadopt(h.home, h.seams())  # driven by the record, not by detection
+    (h.system_dir / SYSTEM_UNIT).unlink()
+    shutil.rmtree(h.system_dir / f"{SYSTEM_UNIT}.d")
+    h.system_dir.rmdir()
+    assert h.picture() == before
+
+
+def test_unadopt_refuses_when_the_system_unit_is_gone_unless_forced(system):
+    system.legacy()
+    _adopt(system)
+    (system.system_dir / SYSTEM_UNIT).unlink()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="missing the system unit "):
+        host_runtime_adopt.unadopt(system.home, system.seams())
+    assert system.unit_path().exists()
+
+    result = host_runtime_adopt.unadopt(system.home, system.seams(), force=True)
+    assert any("restored although missing: the system unit" in n for n in result.notes)
+    assert not system.unit_path().exists()
+
+
+def test_a_linger_refusal_comes_before_any_write(tmp_path, monkeypatch):
+    """The rehearsal's section 11: with linger off, adopt refused only at its unit step, after
+    the first pointer, the launcher and the links."""
+    h = Host(tmp_path, monkeypatch, "systemd")
+    h.local_bin.mkdir(parents=True)
+    os.symlink(str(h.uv_tool / "bh"), h.local_bin / "bh")
+    h.commands.answers[("loginctl", "show-user", "1234", "-p", "Linger", "--value")] = (
+        0,
+        "no\n",
+        "",
+    )
+    before = h.picture()
+
+    with pytest.raises(daemon_supervisor.SupervisorUnavailableError, match="enable-linger"):
+        _adopt(h)
+
+    _nothing_written(h, before)
+
+
+def test_a_record_naming_a_system_unit_without_a_name_is_refused(system):
+    system.legacy()
+    _adopt(system)
+    path = system.home / "adopt" / "adopt.json"
+    record = json.loads(path.read_text())
+    record["unit"]["system_unit"] = "../evil"
+    path.write_text(json.dumps(record))
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="without a unit name"):
+        host_runtime_adopt.unadopt(system.home, system.seams())
+    (warning,) = host_runtime_adopt.unit_warnings(system.home)
+    assert "without a unit name" in warning
+
+
+def test_cli_adopt_and_unadopt_a_system_unit(system, monkeypatch):
+    system.legacy()
+    before = system.picture()
+    monkeypatch.setattr(
+        host_runtime_adopt, "default_seams", lambda home, wheel=None: system.seams()
+    )
+    runner = CliRunner()
+
+    adopted = runner.invoke(host_cli.app, ["runtime", "adopt", "--allow-unverified-launcher"])
+    assert adopted.exit_code == 0, adopted.output
+    assert f"the system unit {SYSTEM_UNIT} runs the launcher" in adopted.output
+
+    undone = runner.invoke(host_cli.app, ["runtime", "unadopt", "--json"])
+    assert undone.exit_code == 0, undone.output
+    assert system.picture() == before
+
+
+def test_unit_settings_follow_systemd_precedence(tmp_path):
+    unit_dir = tmp_path
+    (unit_dir / SYSTEM_UNIT).write_text(
+        "[Unit]\nDescription=x\nUser=ignored\n[Service]\nUser=one\n"
+        'Environment="BH_HOME=/a" OTHER=1\nEnvironment=\n'
+        "Environment=BH_HOME=/b\n"
+    )
+    drop = unit_dir / f"{SYSTEM_UNIT}.d"
+    drop.mkdir()
+    (drop / "20-user.conf").write_text("[Service]\nUser=two\n")
+    # adopt's own drop-in never decides which unit this is.
+    (drop / host_runtime_adopt.DROP_IN_NAME).write_text("[Service]\nEnvironment=BH_HOME=/z\n")
+    assert host_runtime_adopt.system_unit_settings(unit_dir, SYSTEM_UNIT) == ("/b", "", "two")
+
+    env = tmp_path / "env"
+    env.write_text("SECRET_NAME=dummy\nexport BH_HOME='/c'\n")
+    (drop / "30-env.conf").write_text(f"[Service]\nEnvironmentFile={env}\n")
+    assert host_runtime_adopt.system_unit_settings(unit_dir, SYSTEM_UNIT)[0] == "/c"
+
+    (drop / "40-env.conf").write_text(f"[Service]\nEnvironmentFile=-{tmp_path / 'absent'}\n")
+    assert host_runtime_adopt.system_unit_settings(unit_dir, SYSTEM_UNIT)[0] == "/c"
+
+    (drop / "50-env.conf").write_text(f"[Service]\nEnvironmentFile={tmp_path / 'absent'}\n")
+    bh_home, why, _user = host_runtime_adopt.system_unit_settings(unit_dir, SYSTEM_UNIT)
+    assert bh_home is None and "cannot be read" in why
+
+    (drop / "50-env.conf").unlink()
+    (drop / "60-unreadable.conf").mkdir()  # reading a directory fails like an unreadable file
+    bh_home, why, _user = host_runtime_adopt.system_unit_settings(unit_dir, SYSTEM_UNIT)
+    assert bh_home is None and "60-unreadable.conf cannot be read" in why
+
+
+@pytest.mark.reads_repo(paths=["deploy/systemd/beadhive-host.service"])
+def test_the_shipped_system_unit_is_recognised_when_it_runs_this_home(system):
+    shipped = Path(__file__).resolve().parents[1] / "deploy" / "systemd" / SYSTEM_UNIT
+    text = shipped.read_text()
+    assert "Environment=BH_HOME=/var/lib/beadhive/host" in text and "User=bees" in text
+    system.system_dir.mkdir()
+    (system.system_dir / SYSTEM_UNIT).write_text(
+        text.replace("/var/lib/beadhive/host", str(system.home)).replace(
+            "User=bees", f"User={ACCOUNT}"
+        )
+    )
+    assert host_runtime_adopt.system_unit_for(system.home, system.seams()) == SYSTEM_UNIT
+    (system.system_dir / SYSTEM_UNIT).write_text(text)  # another BH_HOME: not this host's
+    assert host_runtime_adopt.system_unit_for(system.home, system.seams()) is None
+
+
+def test_planted_sudo_and_systemctl_end_to_end(system):
+    """The real command runner, a planted ``sudo`` and ``systemctl`` on disk, and the real
+    ``install``/``rm``/``rmdir`` on the scratch tree: the argv adopt builds works as written."""
+    fakes = system.root / "fakes"
+    fakes.mkdir()
+    log = system.root / "root.log"
+    sudo = fakes / "sudo"
+    sudo.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = "-n" ] || { echo "sudo: expected -n" >&2; exit 1; }\n'
+        "shift\n"
+        f"printf '%s\\n' \"$*\" >> '{log}'\n"
+        'exec "$@"\n'
+    )
+    systemctl = fakes / "systemctl"
+    systemctl.write_text("#!/bin/sh\nexit 0\n")
+    for fake in (sudo, systemctl):
+        fake.chmod(0o755)
+
+    def backend(unit, launcher, bin_dir):
+        return host_runtime_adopt.SystemUnitDropIn(
+            unit,
+            staging=system.home / "adopt",
+            unit_dir=system.system_dir,
+            launcher=launcher,
+            unit_bin_dir=bin_dir,
+            sudo=(str(sudo), "-n"),
+            systemctl=str(systemctl),
+        )
+
+    system.local_bin.mkdir(parents=True)
+    os.symlink(str(system.uv_tool / "bh-host-daemon"), system.local_bin / "bh-host-daemon")
+    system.plant_system_unit(dropins=False)
+    before = system.picture()
+    seams = system.seams()
+    seams.system_backend = backend
+
+    host_runtime_adopt.adopt(system.home, seams, allow_unverified_launcher=True)
+    assert system.unit_path().stat().st_mode & 0o777 == 0o644
+    assert daemon_platform.unit_launcher_fronted(
+        system.unit_path(), system.unit_path().read_bytes()
+    )
+    assert not list((system.home / "adopt").glob(f".{host_runtime_adopt.DROP_IN_NAME}.*"))
+
+    host_runtime_adopt.unadopt(system.home, seams)
+    assert system.picture() == before
+    lines = log.read_text().splitlines()
+    assert lines[0] == "true"
+    assert lines[1].startswith("install -D -m 0644 -T ")
+    assert lines[-1] == f"{systemctl} try-restart {SYSTEM_UNIT}"
+    assert f"rmdir -- {system.unit_path().parent}" in lines
+
+
+# --------------------------------------------------------- a frame, the real launcher (bh-dvcc4f.8)
+
+# The frame adoption rehearsal's native checks (docs/runbooks/frame-adoption-rehearsal-2026-12.md),
+# kept as tests: the first pointer from a verified seal, `--rollout` through the real binary's
+# argument parsing, and the launcher's start mode, which never declares a rollout. Each runs the
+# built `bh` named by BH_HOST_LAUNCH_BIN on a scratch home; the daemons are planted scripts and
+# the gate's wall clock is injected.
+
+_CRASHING_DAEMON = """#!/bin/sh
+# planted: log which release ran this daemon, then crash
+echo "$(basename "$(dirname "$(dirname "$0")")")" >> "$BH_HOME/../daemon.log"
+exit 3
+"""
+# A planted `bh` for a rollback's `from`: its `bh config validate` passes and runs no payload.
+_VALIDATE_STUB = '#!/bin/sh\n[ "$1 $2" = "config validate" ] && exit 0\nexit 64\n'
+
+
+def _real_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Host, Path]:
+    """The factory's shape on a scratch home: a frame (``host.frame_id`` in
+    ``$BH_HOME/config.yaml``, which the launcher reads), the daemon in a planted system unit,
+    and a catalog that seals ``artifact_verified: true``. Staging copies the built ``bh``
+    (plus a per-version tail, so a promotion is visible) and a planted crashing daemon."""
+    built = _built_bh()
+    assert built is not None
+    h = Host(tmp_path, monkeypatch, "system")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(h.root / "xdg"))
+    monkeypatch.delenv("BH_CONFIG", raising=False)
+    monkeypatch.delenv("WS_CONFIG", raising=False)
+    h.legacy()
+    h.frame = True
+    h.verified = True
+    (h.home / "config.yaml").write_text("host:\n  frame_id: rehearsal-frame\n")
+    plain = h.stage
+
+    def stage(version: str) -> None:
+        plain(version)
+        bin_dir = h.home / "releases" / version / "bin"
+        (bin_dir / "bh").write_bytes(built.read_bytes() + b"\0" + version.encode())
+        (bin_dir / "bh-host-daemon").write_text(_CRASHING_DAEMON)
+        for name in ("bh", "bh-host-daemon"):
+            (bin_dir / name).chmod(0o755)
+
+    h.stage = stage  # type: ignore[method-assign]
+    return h, built
+
+
+def _real_seams(h: Host) -> host_runtime_adopt.Seams:
+    seams = h.seams()
+    seams.launch = host_runtime_adopt._launch(h.home)
+    return seams
+
+
+def _launch_out(h: Host, *args: str) -> tuple[int, str]:
+    found = host_runtime_reader.launcher_command(h.home)
+    assert found is not None
+    program, argv0 = found
+    done = subprocess.run(
+        [argv0, *args],
+        executable=program,
+        env={**os.environ, "BH_HOME": str(h.home)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def _switch_json(h: Host) -> dict:
+    return json.loads((h.home / "switch.json").read_text())
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_a_frame_adopts_its_first_pointer_from_a_verified_seal_through_the_real_launcher(
+    tmp_path, monkeypatch
+):
+    """Rehearsal section 6: no ``current``, no flag; adopt stages the running version, the real
+    ``bh-host-launch switch`` makes the first pointer, and the system unit gets the drop-in."""
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    base = (h.system_dir / SYSTEM_UNIT).read_bytes()
+
+    result = host_runtime_adopt.adopt(h.home, _real_seams(h))
+
+    assert result.action == "adopted" and result.release == VERSION
+    assert h.staged == [VERSION]
+    assert os.readlink(h.home / "current") == f"releases/{VERSION}"
+    assert not (h.home / "switch.json").exists()  # the first pointer writes no record
+    release_bh = (h.home / "releases" / VERSION / "bin" / "bh").read_bytes()
+    assert (h.home / "launcher" / "bh-host-launch").read_bytes() == release_bh
+    assert daemon_platform.unit_launcher_fronted(h.unit_path(), h.unit_path().read_bytes())
+    assert (h.system_dir / SYSTEM_UNIT).read_bytes() == base
+    assert not h.unit_dir.exists()  # no per-user unit beside the system unit
+    code, out = _launch_out(h, "status")
+    assert code == 0 and "frame     true" in out
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+@pytest.mark.parametrize("rollout", [False, True])
+def test_the_real_launcher_refuses_a_frame_first_pointer_from_an_unverified_seal(
+    tmp_path, monkeypatch, rollout
+):
+    """Rehearsal section 7: ``--rollout`` never admits an unverified first pointer (exit 5)."""
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    h.verified = False
+    h.stage(VERSION)
+    launch = host_runtime_adopt._launch(h.home)
+
+    code, out = launch("switch", [VERSION, *(["--rollout"] if rollout else [])], VERSION)
+
+    assert code == 5, out
+    assert "artifact_verified: false" in out
+    assert not os.path.lexists(h.home / "current")
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="not artifact_verified: true"):
+        host_runtime_adopt.adopt(h.home, _real_seams(h))
+    assert not os.path.lexists(h.home / "current")
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_rollout_is_wired_end_to_end_through_the_real_launcher_on_a_frame(tmp_path, monkeypatch):
+    """Rehearsal section 8, the slice 1 review's item (a): ``switch`` and ``rollback`` take
+    ``--rollout``, every other subcommand refuses it as a usage error (exit 2), and without it
+    a frame still exits 5, through the Python wrapper too. Then the gate holds the switch, the
+    operator confirms, and a later switch is rolled back with ``--rollout``."""
+    from beadhive import host_runtime_gate as gate
+    from beadhive import host_runtime_verbs as verbs
+
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    host_runtime_adopt.adopt(h.home, _real_seams(h))
+    first, later = "0.46.0", "0.47.0"
+    h.stage(first)
+
+    for args in (
+        ["confirm"],
+        ["hold"],
+        ["status"],
+        ["reconcile"],
+        ["prune"],
+        ["ready", "ready", "--nonce", "n", "--attempt", "1"],
+    ):
+        code, out = _launch_out(h, *args, "--rollout")
+        assert code == 2, (args, out)
+        assert f"{args[0]} does not take --rollout" in out
+    assert _launch_out(h, "switch", first)[0] == 5
+    assert _launch_out(h, "rollback")[0] == 5
+    wrapped = verbs.delegate(
+        h.home,
+        "switch",
+        verbs.switch_args(first, nonce=None, state=None, as_json=False),
+        runner=lambda argv, **kw: subprocess.run(argv, capture_output=True, **kw),
+    )
+    assert wrapped == 5  # `bh host runtime switch` passes no --rollout
+    assert not (h.home / "switch.json").exists()
+    assert os.readlink(h.home / "current") == f"releases/{VERSION}"
+
+    code, out = _launch_out(h, "switch", first, "--rollout")
+    assert code == 0, out
+    assert _switch_json(h)["state"] == "pending"
+    assert os.readlink(h.home / "current") == f"releases/{first}"
+
+    # The gate on a frame: the beat leg is inconclusive, so at gate_s it holds (no rollback).
+    context = gate.detect(h.home, prefix=h.home / "releases" / first)
+    assert context is not None
+    started = gate.parse_timestamp(context.record.started_at)
+    clock = {"now": started + 1.0}
+    runner = gate.GateRunner(
+        context,
+        launch=gate.Launch(h.home),
+        is_ready=lambda: True,
+        beat=gate.no_in_daemon_beat,
+        wall=lambda: clock["now"],
+        conformance_path=h.root / "no-conformance.json",
+    )
+    assert runner.tick().action == "wait"
+    clock["now"] = started + context.record.gate_s
+    held = runner.tick()
+    assert (held.action, held.reason) == ("hold", "gate-timeout")
+    assert (_switch_json(h)["state"], _switch_json(h)["reason"]) == ("held", "gate-timeout")
+
+    confirmed = verbs.delegate(
+        h.home,
+        "confirm",
+        verbs.confirm_args(nonce=None, state=None, as_json=False),
+        runner=lambda argv, **kw: subprocess.run(argv, capture_output=True, **kw),
+    )
+    assert confirmed == 0
+    assert _switch_json(h)["state"] == "confirmed"
+    assert os.readlink(h.home / "previous") == f"releases/{VERSION}"
+    first_bh = h.home / "releases" / first / "bin" / "bh"
+    assert (h.home / "launcher" / "bh-host-launch").read_bytes() == first_bh.read_bytes()
+
+    h.stage(later)
+    assert _launch_out(h, "switch", later, "--rollout")[0] == 0
+    first_bh.write_text(_VALIDATE_STUB)  # `from`'s config check; the launcher is a copy
+    code, out = _launch_out(h, "rollback", "--rollout", "--reason", "operator-rollback")
+    assert code == 0, out
+    rec = _switch_json(h)
+    assert (rec["state"], rec["reason"]) == ("rolled-back", "operator-rollback")
+    assert os.readlink(h.home / "current") == f"releases/{first}"
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_the_real_launcher_start_mode_never_declares_a_rollout(tmp_path, monkeypatch):
+    """The slice 1 review's item (b): the start mode builds its context with ``rollout``
+    false, so on a frame its crash-loop rollback is refused and it runs ``current``."""
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    host_runtime_adopt.adopt(h.home, _real_seams(h))
+    target = "0.46.0"
+    h.stage(target)
+    assert _launch_out(h, "switch", target, "--rollout")[0] == 0
+    (h.home / "runtime.json").write_text(json.dumps({"format": 1, "max_failures": 1}))
+
+    code, out = _launch_out(h)  # no subcommand: the daemon unit's program
+
+    assert code == 3, out  # the planted daemon's own exit, from `current`
+    assert "failure 1 of 1" in out
+    assert "no rollback" in out and "frame grant" in out and "running current" in out
+    rec = _switch_json(h)
+    assert (rec["state"], rec["failures"]) == ("pending", 1)
+    assert os.readlink(h.home / "current") == f"releases/{target}"
+    assert (h.root / "daemon.log").read_text().splitlines() == [target, target]

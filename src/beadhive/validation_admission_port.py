@@ -59,6 +59,7 @@ __all__ = [
     "hold_identities",
     "host_slots_at",
     "remote_placement",
+    "slot_root",
     "use_admission",
 ]
 
@@ -101,6 +102,14 @@ def admission() -> ValidationAdmission:
     and the lock order is asserted (module docstring)."""
     adapter = _adapter()
     return _Ordered(adapter) if _held or _permits() else adapter
+
+
+def slot_root() -> Path:
+    """The host's validation slot directory (``BH_VALIDATION_SLOT_ROOT`` or the user cache).
+
+    Host-scoped state beside the slots (the local broker's published queues, bh-1473w0) lives
+    under it, so it follows the same override and the same sandbox in tests."""
+    return _flock.slot_root()
 
 
 def host_slots_at(root: Path) -> ValidationAdmission:

@@ -112,6 +112,7 @@ __all__ = [
     "held_session_enabled",
     "held_session_for",
     "node_for",
+    "read_only",
     "register",
     "reset_held_sessions",
     "reset_probe_cache",
@@ -964,6 +965,8 @@ def held_query(hive_dir: Path, sql: str) -> list[dict] | None:
 
 #: :meth:`BdServerEngine._over_held`'s answer when the call goes through ``bd`` instead.
 _VIA_BD = object()
+#: bd's global flag that opens the store read-only (:attr:`BdServerEngine.readonly_reads`).
+_READONLY_FLAG = "--readonly"
 
 
 class BdServerEngine:
@@ -986,12 +989,14 @@ class BdServerEngine:
         env: Mapping[str, str] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         db_dir: Path | None = None,
+        readonly_reads: bool = False,
     ):
         self.hive_dir = Path(hive_dir)
         self.remote, self.branch = remote, branch
         self.env = dict(env) if env is not None else None
         self.timeout = timeout
         self._db_dir = db_dir
+        self.readonly_reads = readonly_reads
         self._held: HeldSession | None = None
 
     @property
@@ -1037,13 +1042,23 @@ class BdServerEngine:
                 timeout=self.timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            what = "sql" if args[:1] == ("sql",) else " ".join(args[:2])  # never statement text
+            verb = args[1:] if args[:1] == (_READONLY_FLAG,) else args
+            what = "sql" if verb[:1] == ("sql",) else " ".join(verb[:2])  # never statement text
             raise SqlFailed(f"bd {what} timed out after {self.timeout}s") from exc
 
     def query(self, sql: str) -> list[dict]:
+        """``sql``'s rows. With :attr:`readonly_reads` (:func:`read_only`) a ``bd --readonly
+        sql`` first: it skips bd's read-write startup and answers the same rows (measured
+        0.24 s against 1.8 s per call, bd 1.3.4, bh-6kjvwd). A non-zero exit there (a bd that
+        refuses ``--readonly`` on its route included) falls back to the plain ``bd sql`` call,
+        so a failed read's error is always that call's."""
         rows = self._over_held(lambda held: held.query(sql))
         if rows is not _VIA_BD:
             return rows
+        if self.readonly_reads:
+            res = self._bd(_READONLY_FLAG, "sql", "--json", sql)
+            if res.returncode == 0:
+                return _rows(res.stdout)
         res = self._bd("sql", "--json", sql)
         if res.returncode != 0:
             raise SqlFailed(f"{self.hive_dir}: {_output(res)[:400]}")
@@ -1549,6 +1564,25 @@ def engine_for(hive_dir: Path) -> FenceEngine | None:
         db = store_locator.database_dir(hive_dir)
         return BdServerEngine(hive_dir, db_dir=db if (db / ".dolt").is_dir() else None)
     return None
+
+
+def read_only(node: FenceNode) -> FenceNode:
+    """``node`` for a caller that only reads and fetches (``bh doctor``'s writer-fence
+    section): a server-mode node's reads go through ``bd --readonly sql``
+    (:attr:`BdServerEngine.readonly_reads`). Any other node is returned as is."""
+    engine = node.engine
+    if not isinstance(engine, BdServerEngine) or engine.readonly_reads:
+        return node
+    reader = BdServerEngine(
+        engine.hive_dir,
+        remote=engine.remote,
+        branch=engine.branch,
+        env=engine.env,
+        timeout=engine.timeout,
+        db_dir=engine._db_dir,
+        readonly_reads=True,
+    )
+    return FenceNode(reader, remote=node.remote, branch=node.branch)
 
 
 def node_for(hive_dir: Path) -> FenceNode | None:
