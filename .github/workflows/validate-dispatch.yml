@@ -56,6 +56,14 @@
 # bound and is still what holds its name; a squatted, overwritten or unbound one is refused
 # (error, never a pass).  An upload retry still overwrites whatever held the name, so it is the
 # fenced job's own artifact that is bound, and the bind step warns when a retry happened.
+#
+# A sharded key's selection is collected IN PARALLEL with its shards (bh-kw7p2o): the job graph
+# is plan -> {shard, shard-unfenced, collect} -> partition -> attest.  The collect job needs only
+# the plan; it runs candidate code (the collection), so it only uploads the selection as data.
+# The partition job waits for the shards and the collect job, runs no candidate code (the
+# validator's checkout and scripts, the artifacts as untrusted data), checks that the shards'
+# test ids are exactly the selected ids as multisets, and writes the collect document the attest
+# job and the client read.  A missing, duplicated or extra test id fails the run, as before.
 name: validate-dispatch
 run-name: bh-validate ${{ inputs.corr }}
 
@@ -660,10 +668,15 @@ jobs:
           fi
 
   collect:
-    # One job per sharded key, after every shard: the full selection's count and the
-    # disjointness proof (validate.yml's collect job, with the validator from tooling/).
-    needs: [plan, shard, shard-unfenced]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_collect == 'true' }}
+    # One job per sharded key, right after the plan and IN PARALLEL with the shards (bh-kw7p2o):
+    # the key's full selection, collected once and unsharded.  It runs candidate code on the bare
+    # runner (the recipe's dry run, `uv run`, pytest's collection), so it is a data source only:
+    # it uploads the selection (`selection-<key>-of-<count>`: the collected test ids and their
+    # counts) and writes no document.  The partition job compares the selection with what the
+    # shards ran and writes the collect document, running no candidate code.  The setup is the
+    # slim `collect` profile: uv, just and bd; no Node, no git from source, no bubblewrap.
+    needs: plan
+    if: ${{ needs.plan.outputs.has_collect == 'true' }}
     name: collect ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -686,6 +699,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: request
+        name: check the checkout and measure it, before any candidate code runs
         env:
           REQUEST_JSON: ${{ needs.plan.outputs.request }}
           EXPECT_TREE: ${{ needs.plan.outputs.tree }}
@@ -696,60 +710,169 @@ jobs:
           mkdir -p "$work/reports"
           printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
           echo "BH_TEST_REPORT_DIR=$work/reports" >>"$GITHUB_ENV"
-          if [ "$(git -C candidate rev-parse 'HEAD^{tree}')" != "$EXPECT_TREE" ] \
-              || [ "$(git -C candidate rev-parse HEAD)" != "$EXPECT_COMMIT" ]; then
+          tree="$(git -C candidate rev-parse 'HEAD^{tree}')"
+          commit="$(git -C candidate rev-parse HEAD)"
+          if [ "$tree" != "$EXPECT_TREE" ] || [ "$commit" != "$EXPECT_COMMIT" ]; then
             echo "::error title=wrong checkout::the checkout is not the request's commit and tree"
             exit 1
           fi
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: junit-${{ matrix.key }}-*-of-${{ matrix.count }}
-          path: ${{ runner.temp }}/bh-validate/shards
+          # A step's outputs are fixed when it ends: the candidate code that runs later cannot
+          # change what this step measured.
+          echo "tree=$tree" >>"$GITHUB_OUTPUT"
+          echo "sha=$commit" >>"$GITHUB_OUTPUT"
       - uses: ./tooling/.github/actions/validate-setup
         with:
           key: ${{ matrix.key }}
           tooling: tooling
           candidate: candidate
+          profile: collect
       - id: collect
         working-directory: candidate
         env:
           KEY: ${{ matrix.key }}
           COUNT: ${{ matrix.count }}
+          TREE: ${{ steps.request.outputs.tree }}
+          SHA: ${{ steps.request.outputs.sha }}
         run: |
-          python3 "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" collect --key "$KEY" \
-            --count "$COUNT" --out "$RUNNER_TEMP/bh-validate/collect-run" \
-            --github-output "$GITHUB_OUTPUT"
-      - id: disjoint
-        if: ${{ steps.collect.outputs.collect_ok == 'true' }}
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" collect --key "$KEY" \
+            --count "$COUNT" --tree "$TREE" --sha "$SHA" \
+            --out "$RUNNER_TEMP/bh-validate/collect-run" --github-output "$GITHUB_OUTPUT"
+      - name: upload artifact (attempt 1/3)
+        id: upload5a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: selection-${{ matrix.key }}-of-${{ matrix.count }}
+          path: |
+            ${{ runner.temp }}/bh-validate/collect-run/collect-ids.txt.gz
+            ${{ runner.temp }}/bh-validate/collect-run/selection.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload5a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload5b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload5a.outcome == 'failure' }}
+        with:
+          name: selection-${{ matrix.key }}-of-${{ matrix.count }}
+          path: |
+            ${{ runner.temp }}/bh-validate/collect-run/collect-ids.txt.gz
+            ${{ runner.temp }}/bh-validate/collect-run/selection.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload5b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload5c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload5b.outcome == 'failure' }}
+        with:
+          name: selection-${{ matrix.key }}-of-${{ matrix.count }}
+          path: |
+            ${{ runner.temp }}/bh-validate/collect-run/collect-ids.txt.gz
+            ${{ runner.temp }}/bh-validate/collect-run/selection.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload5c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - name: the job fails when the collection failed
+        if: ${{ !cancelled() }}
+        env:
+          COLLECT_OK: ${{ steps.collect.outputs.collect_ok }}
+        run: |
+          if [ "$COLLECT_OK" != true ]; then
+            echo "::error title=collection failed::collect_ok=${COLLECT_OK:-no}"
+            exit 1
+          fi
+
+  partition:
+    # The partition check (bh-kw7p2o), one job per sharded key after every shard and its collect
+    # job.  It NEVER checks out or runs the candidate: the validator's checkout, the selection and
+    # the shards' test lists downloaded as untrusted data, and the validator's own scripts.  The
+    # selected test ids must equal the ids the shards ran, as multisets: a missing, duplicated or
+    # extra id, a shard's missing test list or a failed collection writes the key's collect
+    # document as error (so the attestation is error, never a pass) and fails the run.
+    needs: [plan, shard, shard-unfenced, collect]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_collect == 'true' }}
+    name: partition ${{ matrix.label }} (never runs candidate code)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.collect_matrix) }}
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - id: request
+        env:
+          REQUEST_JSON: ${{ needs.plan.outputs.request }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/shards" "$work/selection"
+          printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
+      - name: download the shards' test lists (data only; a missing one fails the check)
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: junit-${{ matrix.key }}-*-of-${{ matrix.count }}
+          path: ${{ runner.temp }}/bh-validate/shards
+      - name: download the collect job's selection (data only; a missing one fails the check)
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: selection-${{ matrix.key }}-of-${{ matrix.count }}
+          path: ${{ runner.temp }}/bh-validate/selection
+      - id: partition
+        name: the shards must partition the selection (the validator's script, data only)
         env:
           KEY: ${{ matrix.key }}
           COUNT: ${{ matrix.count }}
+          TREE: ${{ needs.plan.outputs.tree }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
+          set -euo pipefail
           work="$RUNNER_TEMP/bh-validate"
-          python3 tooling/scripts/validate_runner.py disjoint --key "$KEY" --count "$COUNT" \
-            --shards-dir "$work/shards" --ids "$work/collect-run/collect-ids.txt.gz" \
-            --github-output "$GITHUB_OUTPUT"
-      - name: write the collect document (the validator's CLI, with the MEASURED tree and sha)
+          python3 -I tooling/scripts/validate_runner.py partition --key "$KEY" --count "$COUNT" \
+            --shards-dir "$work/shards" --selection "$work/selection/selection-$KEY-of-$COUNT" \
+            --tree "$TREE" --sha "$COMMIT" --github-output "$GITHUB_OUTPUT"
+      - name: write the collect document (the validator's CLI, for the request's candidate)
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         env:
           KEY: ${{ matrix.key }}
           COUNT: ${{ matrix.count }}
           BACKEND: ${{ needs.plan.outputs.backend }}
-          COLLECT_OK: ${{ steps.collect.outputs.collect_ok }}
-          DISJOINT: ${{ steps.disjoint.outputs.disjoint }}
-          SELECTED: ${{ steps.collect.outputs.selected }}
-          DESELECTED: ${{ steps.collect.outputs.deselected }}
+          TREE: ${{ needs.plan.outputs.tree }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          PARTITIONED: ${{ steps.partition.outputs.partitioned }}
+          SELECTED: ${{ steps.partition.outputs.selected }}
+          DESELECTED: ${{ steps.partition.outputs.deselected }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/bh-validate"
           args=(collect --request "$work/request.json" --key "$KEY" --count "$COUNT"
-            --tree "$(git -C candidate rev-parse 'HEAD^{tree}')" --sha "$(git -C candidate rev-parse HEAD)"
+            --tree "$TREE" --sha "$COMMIT"
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
             --backend "$BACKEND" --out "$work/collect")
-          if [ "$COLLECT_OK" = true ] && [ "$DISJOINT" = true ]; then
+          if [ "$PARTITIONED" = true ]; then
             args+=(--selected "$SELECTED" --deselected "$DESELECTED")
           else
-            args+=(--error) # collection failed, or the shards overlap / lost a test
+            args+=(--error) # the collection failed, or the shards do not partition it
           fi
           PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
             -m beadhive.bootstrap.remote_validation "${args[@]}"
@@ -798,11 +921,10 @@ jobs:
       - name: the job fails when the shards do not partition the selection
         if: ${{ !cancelled() }}
         env:
-          COLLECT_OK: ${{ steps.collect.outputs.collect_ok }}
-          DISJOINT: ${{ steps.disjoint.outputs.disjoint }}
+          PARTITIONED: ${{ steps.partition.outputs.partitioned }}
         run: |
-          if [ "$COLLECT_OK" != true ] || [ "$DISJOINT" != true ]; then
-            echo "::error title=shards do not reconcile::collection ok=${COLLECT_OK:-no}, disjoint=${DISJOINT:-no}"
+          if [ "$PARTITIONED" != true ]; then
+            echo "::error title=shards do not reconcile::the shards do not partition the collected selection (partitioned=${PARTITIONED:-no})"
             exit 1
           fi
 
@@ -812,7 +934,7 @@ jobs:
     # and restores no cache.  It runs whether the keys passed or not: the signer signs whatever
     # the run produced; acceptance is the verifier's (trust ADR section 7).  A fenced verdict
     # counts only as the artifact its own shard job bound (bh-m0ze1f): downloaded by id.
-    needs: [plan, shard, shard-unfenced, collect]
+    needs: [plan, shard, shard-unfenced, collect, partition]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     name: attest (never runs candidate code)
     runs-on: ubuntu-24.04

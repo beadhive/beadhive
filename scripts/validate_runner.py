@@ -48,16 +48,33 @@ names) lives in ``beadhive.bootstrap.remote_validation`` and is never redefined 
     candidate's ``uv sync`` in, so its build hooks never run on the bare runner.  Exit status is
     CMD's.
 
-``collect --key K --count N --out DIR [--github-output FILE]``
+``collect --key K --count N --out DIR [--tree T --sha C] [--github-output FILE]``
     The same expanded lines with ``--collect-only -q`` appended to the pytest line: the key's
-    full selection.  Writes ``DIR/collect-ids.txt.gz`` and the outputs ``collect_rc=``,
-    ``selected=``, ``deselected=`` and ``ids=``.
+    full selection.  Writes ``DIR/collect-ids.txt.gz``, ``DIR/selection.json`` (the counts, the
+    collection's exit status and ``ok``, and the tree and commit given as ``--tree`` /
+    ``--sha``: what the job measured before any candidate code ran) and the outputs
+    ``collect_rc=``, ``collect_ok=``, ``selected=``, ``deselected=`` and ``ids=``.  The two files
+    are the ``selection-<key>-of-<N>`` artifact ``validate-dispatch.yml``'s collect job uploads
+    while the shards run (bh-kw7p2o).
 
 ``disjoint --key K --count N --shards-dir DIR --ids FILE [--github-output FILE]``
     Compares the multiset of test ids the shards' JUnit reports ran (``DIR/junit-<key>-<i>-of-<N>/
     junit-keys.txt.gz``) with the full selection (``--ids``).  Any overlap, loss or surprise
     makes ``disjoint=false``.  This is the proof the contract leaves to the workflow: the
     contract reconciles counts only.
+
+``partition --key K --count N --shards-dir DIR --selection SEL --tree T --sha C
+[--github-output FILE]``
+    ``validate-dispatch.yml``'s partition check (bh-kw7p2o), run by a job that never checks out
+    or runs the candidate: data only, nothing it reads is executed.  ``SEL`` is the downloaded
+    ``selection-<key>-of-<N>`` artifact (``collect`` above), ``DIR`` holds the shards'
+    ``junit-<key>-<i>-of-<N>`` artifacts; both are untrusted.  Fail-closed: a missing or
+    malformed selection, one that names another key, shard count, tree or commit, a collection
+    that failed or whose count is not its id list's length, a shard's missing or unreadable test
+    list, and every test id the shards ran more or fewer times than it was selected (a missing,
+    duplicate or extra id) each make ``partitioned=false``.  Prints the report as JSON and
+    appends ``partitioned=``, ``selected=`` and ``deselected=`` (0 unless partitioned) to
+    ``--github-output``; exits 0 either way, so the collect document is always written.
 """
 
 from __future__ import annotations
@@ -86,6 +103,10 @@ _NODE_ID = re.compile(r"^[^\s:]+\.py::.+$")
 _PLUGIN_NAME = "validate_shard_plugin"
 JUNIT_KEYS_FILE = "junit-keys.txt.gz"
 COLLECT_IDS_FILE = "collect-ids.txt.gz"
+#: The collect job's counts beside its ids, in the ``selection-<key>-of-<N>`` artifact.
+SELECTION_FILE = "selection.json"
+SELECTION_SCHEMA = 1
+_OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 DEFAULT_TMPDIR = "/tmp/bh-validate-tmp"  # noqa: S108 - short on purpose (unix socket paths)
 SHARD_DIR = Path("/opt/bh-validate/pyextra")
 SHARD_DURATIONS = Path("/opt/bh-validate/durations.json")
@@ -513,9 +534,20 @@ def cmd_collect(args: argparse.Namespace) -> int:
     text = "\n".join(captured)
     counts = parse_collected(text)
     ids = collected_ids(text)
-    write_lines_gz(out / COLLECT_IDS_FILE, [junit_key(node) for node in ids])
     ok = rc == 0 and counts is not None and counts[0] == len(ids)
     selected, deselected = counts if counts else (0, 0)
+    write_selection(
+        out,
+        [junit_key(node) for node in ids],
+        key=args.key,
+        count=args.count,
+        rc=rc,
+        ok=ok,
+        selected=selected,
+        deselected=deselected,
+        tree=args.tree,
+        sha=args.sha,
+    )
     _emit(
         args.github_output,
         collect_rc=rc,
@@ -527,12 +559,139 @@ def cmd_collect(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_disjoint(args: argparse.Namespace) -> int:
-    root = Path(args.shards_dir)
+def write_selection(
+    out: Path,
+    keys: Sequence[str],
+    *,
+    key: str,
+    count: int,
+    rc: int,
+    ok: bool,
+    selected: int,
+    deselected: int,
+    tree: str | None,
+    sha: str | None,
+) -> None:
+    """The ``selection-<key>-of-<count>`` artifact's two files: the collected test ids (JUnit
+    keys) and ``selection.json``, the counts and what the collection was taken from."""
+    write_lines_gz(out / COLLECT_IDS_FILE, keys)
+    document = {
+        "schema": SELECTION_SCHEMA,
+        "key": key,
+        "count": count,
+        "rc": rc,
+        "ok": ok,
+        "selected": selected,
+        "deselected": deselected,
+        "ids": len(keys),
+        "tree": tree,
+        "sha": sha,
+    }
+    text = json.dumps(document, sort_keys=True) + "\n"
+    (out / SELECTION_FILE).write_text(text, encoding="utf-8")
+
+
+def shard_lists(root: Path, key: str, count: int) -> dict[int, list[str] | None]:
+    """Each shard's ran test ids from ``root/junit-<key>-<i>-of-<count>/``; None when its list
+    is missing or cannot be read (a truncated or non-gzip file is never an empty shard)."""
     shards: dict[int, list[str] | None] = {}
-    for index in range(1, args.count + 1):
-        listing = root / f"junit-{args.key}-{index}-of-{args.count}" / JUNIT_KEYS_FILE
-        shards[index] = read_lines_gz(listing) if listing.is_file() else None
+    for index in range(1, count + 1):
+        listing = root / f"junit-{key}-{index}-of-{count}" / JUNIT_KEYS_FILE
+        try:
+            shards[index] = read_lines_gz(listing) if listing.is_file() else None
+        except (OSError, EOFError, UnicodeDecodeError):
+            shards[index] = None
+    return shards
+
+
+def _count_field(document: Mapping, name: str) -> int | None:
+    value = document.get(name)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _selection_problems(
+    document: object, *, key: str, count: int, tree: str, sha: str
+) -> tuple[list[str], dict]:
+    """``(problems, document)`` for a downloaded ``selection.json`` (untrusted data)."""
+    if not isinstance(document, dict):
+        return [f"{SELECTION_FILE} is missing or not a JSON object"], {}
+    problems: list[str] = []
+    if document.get("schema") != SELECTION_SCHEMA:
+        problems.append(f"{SELECTION_FILE} is not schema {SELECTION_SCHEMA}")
+    if document.get("key") != key or document.get("count") != count:
+        problems.append(f"{SELECTION_FILE} names another key or shard count")
+    if not (_OBJECT_ID.match(tree) and _OBJECT_ID.match(sha)):
+        problems.append("--tree and --sha must be the request's object ids")
+    elif document.get("tree") != tree or document.get("sha") != sha:
+        problems.append(f"{SELECTION_FILE} was not collected from the request's candidate")
+    fields = {name: _count_field(document, name) for name in ("selected", "deselected", "ids")}
+    bad = sorted(name for name, value in fields.items() if value is None)
+    if bad or type(document.get("rc")) is not int:
+        problems.append(f"{SELECTION_FILE} has no valid {', '.join(bad or ['rc'])}")
+    if document.get("ok") is not True or document.get("rc") != 0:
+        problems.append("the collection failed (collect_ok is not true)")
+    return problems, document
+
+
+def partition(
+    selection: Path, shards_dir: Path, *, key: str, count: int, tree: str, sha: str
+) -> dict:
+    """Whether the shards partition the collected selection: the partition check (bh-kw7p2o).
+
+    Data only, fail-closed (module docstring, ``partition``).  ``ok`` only when the selection is
+    the request's candidate's, collected cleanly, its count is its id list's length, and the
+    shards' ran ids equal the selected ids as multisets (:func:`disjointness`).
+    """
+    try:
+        document: object = json.loads((selection / SELECTION_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        document = None
+    problems, parsed = _selection_problems(document, key=key, count=count, tree=tree, sha=sha)
+    try:
+        ids: list[str] | None = read_lines_gz(selection / COLLECT_IDS_FILE)
+    except (OSError, EOFError, UnicodeDecodeError):
+        ids = None
+    if ids is None:
+        problems.append(f"{COLLECT_IDS_FILE} is missing or unreadable")
+    elif parsed and (parsed.get("selected") != len(ids) or parsed.get("ids") != len(ids)):
+        counted = parsed.get("selected")
+        problems.append(f"the selection counts {counted!r} tests but lists {len(ids)}")
+    shards = disjointness(ids or [], shard_lists(shards_dir, key, count), count=count)
+    if ids is not None:
+        problems.extend(shards["problems"])
+    ok = not problems
+    return {
+        "ok": ok,
+        "problems": problems,
+        "selected": parsed.get("selected") if ok else 0,
+        "deselected": parsed.get("deselected") if ok else 0,
+        "ran": shards["ran"],
+        "overlap_examples": shards["overlap_examples"],
+        "lost_examples": shards["lost_examples"],
+    }
+
+
+def cmd_partition(args: argparse.Namespace) -> int:
+    result = partition(
+        Path(args.selection),
+        Path(args.shards_dir),
+        key=args.key,
+        count=args.count,
+        tree=args.tree,
+        sha=args.sha,
+    )
+    sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    _emit(
+        args.github_output,
+        partitioned=str(result["ok"]).lower(),
+        selected=int(result["selected"]),
+        deselected=int(result["deselected"]),
+    )
+    return 0
+
+
+def cmd_disjoint(args: argparse.Namespace) -> int:
+    shards = shard_lists(Path(args.shards_dir), args.key, args.count)
     result = disjointness(read_lines_gz(Path(args.ids)), shards, count=args.count)
     sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
     _emit(args.github_output, disjoint=str(result["ok"]).lower())
@@ -597,7 +756,19 @@ def _parser() -> argparse.ArgumentParser:
     coll = sub.add_parser("collect", help="collect a sharded key's full selection")
     common(coll)
     coll.add_argument("--count", type=int, required=True)
+    coll.add_argument("--tree", help="the tree the job measured, recorded in the selection")
+    coll.add_argument("--sha", help="the commit the job measured, recorded in the selection")
     coll.set_defaults(run=cmd_collect)
+
+    par = sub.add_parser("partition", help="check the shards partition a collected selection")
+    par.add_argument("--key", required=True)
+    par.add_argument("--count", type=int, required=True)
+    par.add_argument("--shards-dir", required=True, help="the downloaded junit-<key>-* artifacts")
+    par.add_argument("--selection", required=True, help="the downloaded selection artifact")
+    par.add_argument("--tree", required=True, help="the request's tree")
+    par.add_argument("--sha", required=True, help="the request's commit")
+    par.add_argument("--github-output")
+    par.set_defaults(run=cmd_partition)
 
     dis = sub.add_parser("disjoint", help="prove the shards partition the full selection")
     dis.add_argument("--key", required=True)
@@ -627,7 +798,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write("validate_runner: fence needs -- and a command\n")
             return 2
         args.command = command
-    elif args.subcommand != "disjoint" and (args.count < 1 or not args.out):
+    elif args.subcommand in ("disjoint", "partition"):
+        if args.count < 1:
+            sys.stderr.write("validate_runner: a positive --count is required\n")
+            return 2
+    elif args.count < 1 or not args.out:
         sys.stderr.write("validate_runner: --out and a positive --count are required\n")
         return 2
     if args.subcommand == "run" and not 1 <= args.index <= args.count:

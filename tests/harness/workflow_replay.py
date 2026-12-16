@@ -11,9 +11,11 @@ modelled:
   first, every upload gets a new id, a download by ``pattern`` takes whoever holds each name and
   one by ``artifact-ids`` takes exactly those ids (warning on a missing one, failing when none is
   left), each into ``<path>/<artifact name>/``;
-* the validator's setup action is a no-op, and the key's own step (``id: run``, the step that runs
-  candidate code) calls a test-supplied :data:`KeyHook`, which may also act as the candidate: with
-  the job's runtime token it can upload any artifact under any name (``bh-qpxui`` E10 row 2);
+* the validator's setup action is a no-op, and the steps that run candidate code -- a shard's
+  key run (``id: run``) and a collect job's collection (``id: collect``, bh-kw7p2o) -- call a
+  test-supplied :data:`KeyHook`, which may also act as the candidate: with the job's runtime
+  token it can upload any artifact under any name (``bh-qpxui`` E10 row 2).  Every other step,
+  the partition check's validator script included, runs as written;
 * job outputs of a matrix job are merged the way GitHub documents: every leg evaluates the job's
   ``outputs:``, and a non-empty value overrides, so legs that set distinct names all survive.
 
@@ -29,6 +31,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -45,7 +48,9 @@ __all__ = [
     "UploadRefused",
     "WorkflowReplay",
     "evaluate",
+    "make_origin",
     "render",
+    "validator_files",
 ]
 
 
@@ -190,7 +195,9 @@ def evaluate(expression: str, context: Mapping, status: Mapping[str, bool] | Non
     return _Parser(expression, context, status or {}).parse()
 
 
-_TEMPLATE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+#: One ``${{ }}``; its body never spans a ``}}``, so a value with two (``${{ a }}/${{ b }}``)
+#: is never taken whole as one expression.
+_TEMPLATE = re.compile(r"\$\{\{((?:(?!\}\}).)*)\}\}", re.DOTALL)
 
 
 def render(value: object, context: Mapping, status: Mapping[str, bool] | None = None) -> object:
@@ -325,9 +332,14 @@ class JobRun:
     temp: Path
 
 
-#: ``(job id, matrix leg, env, store, outputs file) -> {output name: value}`` for the key's own
-#: step; raising fails the step.
+#: ``(job id, matrix leg, env, store, outputs file) -> {output name: value}`` for a step that
+#: runs candidate code (:data:`CANDIDATE_STEPS`); raising fails the step.
 KeyHook = Callable[[str, Mapping, Mapping[str, str], ArtifactStore, Path], Mapping[str, str]]
+
+#: The step ids that run candidate code: a shard's key run and a collect job's collection.
+CANDIDATE_STEPS = frozenset({"run", "collect"})
+#: The runner subcommands that run candidate code; only a hooked step may name one.
+_CANDIDATE_RUNNER = re.compile(r"python3[^\n]*validate_runner\.py[^\n]*\s(?:run|collect)\s")
 
 
 def _git_env(home: Path) -> dict[str, str]:
@@ -342,6 +354,75 @@ def _git_env(home: Path) -> dict[str, str]:
         "GIT_COMMITTER_DATE": "2026-12-15T00:00:00+00:00",
         "HOME": str(home),
     }
+
+
+def validator_files(root: Path, workflow: str) -> dict[str, bytes]:
+    """Every file of ``root``'s validator path set for ``workflow``, by repo-relative path."""
+    from beadhive.modules.work.domain.validator_digest import validator_paths
+
+    files: dict[str, bytes] = {}
+    for entry in validator_paths(workflow):
+        source = root / entry
+        if entry.endswith("/"):
+            for path in sorted(source.rglob("*")):
+                if path.is_file():
+                    files[str(path.relative_to(root))] = path.read_bytes()
+        else:
+            files[entry] = source.read_bytes()
+    return files
+
+
+def make_origin(
+    path: Path, validator: Mapping[str, bytes], keys: list[dict], *, bead: str = "bh-x"
+) -> Origin:
+    """The local "github" repository at ``path``: the ``validator`` files on ``main``, and the
+    candidate C (one planted file) with its wrapper W (C plus a request for ``keys``) on C's
+    validate ref, fetchable by sha.  Git runs with planted identity and no user config."""
+    from beadhive.modules.work.domain import remote_validation as contract
+
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **_git_env(path.parent)}
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(path), *args], check=True, capture_output=True, text=True, env=env
+        )
+        return done.stdout.strip()
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True, env=env)
+    for name, data in validator.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_bytes(data)
+    git("add", "-A")
+    git("commit", "-q", "-m", "validator")
+    tooling = git("rev-parse", "HEAD")
+    git("checkout", "-q", "--orphan", "candidate")
+    git("rm", "-rq", "--cached", ".")
+    for entry in list(path.iterdir()):
+        if entry.name != ".git":
+            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+    (path / "thing.py").write_text("planted = 1\n", encoding="utf-8")
+    git("add", "thing.py")
+    git("commit", "-q", "-m", "candidate")
+    candidate, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    request = {
+        "schema": 1,
+        "tree": tree,
+        "commit": candidate,
+        "bead": bead,
+        "requester": "dev/planted",
+        "keys": keys,
+        "max_parallel": 4,
+    }
+    (path / contract.REQUEST_PATH).parent.mkdir(parents=True)
+    (path / contract.REQUEST_PATH).write_text(json.dumps(request), encoding="utf-8")
+    git("add", contract.REQUEST_PATH)
+    git("commit", "-q", "-m", "wrapper")
+    wrapper = git("rev-parse", "HEAD")
+    git("update-ref", contract.validate_ref_name(bead, candidate), wrapper)
+    git("checkout", "-q", "main")
+    git("branch", "-q", "-D", "candidate")
+    git("config", "uploadpack.allowAnySHA1InWant", "true")
+    return Origin(path, tooling, candidate, wrapper, tree)
 
 
 def _read_kv(path: Path) -> dict[str, str]:
@@ -451,11 +532,14 @@ class WorkflowReplay:
         return list(matrix["include"])
 
     def shard_jobs(self) -> list[str]:
-        """The jobs that run a key's candidate code from the plan's matrix, ``collect`` aside."""
+        """The jobs that run a key's shards from the plan's matrix: ``collect`` and
+        ``partition`` aside."""
         return [
             name
             for name, job in self.jobs.items()
-            if job.get("strategy") and name != "collect" and "plan" in self.job_needs(name)
+            if job.get("strategy")
+            and name not in ("collect", "partition")
+            and "plan" in self.job_needs(name)
         ]
 
     # -- running ---------------------------------------------------------------------------
@@ -568,7 +652,8 @@ class WorkflowReplay:
         if uses.startswith("actions/checkout@"):
             return self._checkout(workspace, with_, base)
         if uses == "./tooling/.github/actions/validate-setup":
-            assert set(with_) == {"key", "tooling", "candidate"}, with_
+            assert {"key", "tooling", "candidate"} <= set(with_), with_
+            assert set(with_) <= {"key", "tooling", "candidate", "profile"}, with_
             return {}
         if uses.startswith("actions/upload-artifact@"):
             return self._upload(str(leg.get("label") or job), with_, notes) | {
@@ -582,13 +667,14 @@ class WorkflowReplay:
         outputs_file = temp / f"github-output-{self._count}"
         env_file = temp / "github-env"
         env_file.touch()
-        if step.get("id") == "run":
+        if step.get("id") in CANDIDATE_STEPS:
             outputs = dict(self.key_hook(job, leg, {**base, **env}, self.store, outputs_file))
             return outputs | _read_kv(outputs_file)
         script = str(step["run"])
         if re.fullmatch(r"sleep [0-9]+", script.strip()):
             return {}  # a back-off before an upload retry: the replay does not wait
-        assert not re.search(r"python3[^\n]*validate_runner\.py", script), "a key step needs a hook"
+        flat = script.replace("\\\n", " ")
+        assert not _CANDIDATE_RUNNER.search(flat), "a step that runs candidate code needs a hook"
         cwd = workspace / str(step.get("working-directory", "."))
         done = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],

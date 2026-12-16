@@ -17,9 +17,6 @@ lives.  No network; git runs in throwaway repos under ``tmp_path`` with planted 
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,8 +25,7 @@ import pytest
 from beadhive.bootstrap import remote_validation as cli
 from beadhive.modules.work.domain import remote_attestation as signed
 from beadhive.modules.work.domain import remote_validation as contract
-from beadhive.modules.work.domain.validator_digest import validator_paths
-from harness.workflow_replay import Origin, WorkflowReplay
+from harness.workflow_replay import Origin, WorkflowReplay, make_origin, validator_files
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ".github/workflows/validate-dispatch.yml"
@@ -57,77 +53,11 @@ SQUATTED = "verdict-stateful-1-of-1"
 pytestmark = pytest.mark.reads_repo(paths=["**"])
 
 
-def _git(repo: Path, *args: str, env: dict[str, str]) -> str:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=env
-    ).stdout.strip()
-
-
-def _validator_files() -> dict[str, bytes]:
-    files: dict[str, bytes] = {}
-    for entry in validator_paths(WORKFLOW_PATH):
-        source = ROOT / entry
-        if entry.endswith("/"):
-            for path in sorted(source.rglob("*")):
-                if path.is_file():
-                    files[str(path.relative_to(ROOT))] = path.read_bytes()
-        else:
-            files[entry] = source.read_bytes()
-    return files
-
-
 @pytest.fixture
 def origin(tmp_path) -> Origin:
     """The validator (this checkout's validator path set) on main, C and W on a validate ref."""
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(tmp_path),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_AUTHOR_NAME": "planted",
-        "GIT_AUTHOR_EMAIL": "planted@example.invalid",
-        "GIT_COMMITTER_NAME": "planted",
-        "GIT_COMMITTER_EMAIL": "planted@example.invalid",
-        "GIT_AUTHOR_DATE": "2026-12-15T00:00:00+00:00",
-        "GIT_COMMITTER_DATE": "2026-12-15T00:00:00+00:00",
-    }
-    repo = tmp_path / "origin"
-    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
-    for path, data in _validator_files().items():
-        (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_bytes(data)
-    _git(repo, "add", "-A", env=env)
-    _git(repo, "commit", "-q", "-m", "validator", env=env)
-    validator = _git(repo, "rev-parse", "HEAD", env=env)
-    _git(repo, "checkout", "-q", "--orphan", "candidate", env=env)
-    _git(repo, "rm", "-rq", "--cached", ".", env=env)
-    for path in list(repo.iterdir()):
-        if path.name != ".git":
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
-    (repo / "thing.py").write_text("planted = 1\n", encoding="utf-8")
-    _git(repo, "add", "thing.py", env=env)
-    _git(repo, "commit", "-q", "-m", "candidate", env=env)
-    candidate = _git(repo, "rev-parse", "HEAD", env=env)
-    tree = _git(repo, "rev-parse", "HEAD^{tree}", env=env)
-    request = {
-        "schema": 1,
-        "tree": tree,
-        "commit": candidate,
-        "bead": "bh-x",
-        "requester": "dev/planted",
-        "keys": [{"key": "stateful", "shards": 1}, {"key": "docs", "shards": 1}],
-        "max_parallel": 4,
-    }
-    (repo / contract.REQUEST_PATH).parent.mkdir(parents=True)
-    (repo / contract.REQUEST_PATH).write_text(json.dumps(request), encoding="utf-8")
-    _git(repo, "add", contract.REQUEST_PATH, env=env)
-    _git(repo, "commit", "-q", "-m", "wrapper", env=env)
-    wrapper = _git(repo, "rev-parse", "HEAD", env=env)
-    _git(repo, "update-ref", contract.validate_ref_name("bh-x", candidate), wrapper, env=env)
-    _git(repo, "checkout", "-q", "main", env=env)
-    _git(repo, "branch", "-q", "-D", "candidate", env=env)
-    _git(repo, "config", "uploadpack.allowAnySHA1InWant", "true", env=env)
-    return Origin(repo, validator, candidate, wrapper, tree)
+    keys = [{"key": "stateful", "shards": 1}, {"key": "docs", "shards": 1}]
+    return make_origin(tmp_path / "origin", validator_files(ROOT, WORKFLOW_PATH), keys)
 
 
 @dataclass(frozen=True)
@@ -236,8 +166,9 @@ def _replay(tmp_path, origin: Origin, scenario: Scenario) -> tuple[dict[str, dic
         replay.run_job(*legs[label])
     for job in {job for job, _ in legs.values()}:
         replay.finish(job)
-    assert not replay.runs("collect")  # unsharded keys only
-    replay.finish("collect", skipped=True)
+    for job in ("collect", "partition"):  # unsharded keys only
+        assert not replay.runs(job)
+        replay.finish(job, skipped=True)
     assert replay.runs("attest")
     attest = replay.run_job("attest")
     assert attest.result == "success", attest.annotations
