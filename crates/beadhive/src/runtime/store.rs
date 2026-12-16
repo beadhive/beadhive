@@ -577,13 +577,21 @@ pub struct Snapshot {
     pub previous: Pointer,
 }
 
-/// Everything one operation needs: the home, whether this host is a frame, the binary a
-/// bootstrap installs, and the injectable clock, entropy and faults.
+/// Everything one operation needs: the home, whether this host is a frame, whether the
+/// caller declared a rollout, the binary a bootstrap installs, and the injectable clock,
+/// entropy and faults.
 pub struct Context<'a> {
     /// The layout.
     pub home: Home,
     /// True on a host with a frame grant ([`super::frame`]).
     pub frame: bool,
+    /// The caller declared itself a rollout (`--rollout` on `switch` and `rollback`). On
+    /// a frame it lets `switch` and `rollback` through; elsewhere it changes nothing.
+    /// It is a declared caller, not an authority: it stops accidental hand switches
+    /// and secures nothing. A frame's first pointer needs a verified seal with or
+    /// without it. The launcher's start mode never sets it, so its crash-loop
+    /// rollback still refuses on a frame.
+    pub rollout: bool,
     /// The running binary, which the launcher bootstrap installs.
     pub own_exe: Option<PathBuf>,
     /// The wall clock.
@@ -599,12 +607,13 @@ impl std::fmt::Debug for Context<'_> {
         f.debug_struct("Context")
             .field("home", &self.home)
             .field("frame", &self.frame)
+            .field("rollout", &self.rollout)
             .field("own_exe", &self.own_exe)
             .finish_non_exhaustive()
     }
 }
 
-const FRAME_REFUSAL: &str = "this host holds a frame grant (host.frame_id is set): a frame switches through the parked rollout flow (`bh host runtime rollout run`), not by hand";
+const FRAME_REFUSAL: &str = "this host holds a frame grant (host.frame_id is set): a frame's release pointer moves only in a declared rollout (`bh-host-launch switch <v> --rollout` or `bh-host-launch rollback --rollout`, run by the operator with the host parked), not by hand";
 
 impl Context<'_> {
     /// Takes `switch.lock` (exclusive, blocking, close-on-exec).
@@ -957,8 +966,39 @@ impl Context<'_> {
         ))
     }
 
+    /// Whether a frame may `switch` to `to` from `snap` (read under the lock); always
+    /// `Ok` off a frame. The first pointer (no `current`, no record) is admitted only
+    /// when `to`'s seal says `artifact_verified: true`, with or without `--rollout`,
+    /// so a first pointer never comes from an unverified seal. Every other row needs
+    /// the declared rollout caller.
+    fn frame_admits_switch(&self, to: &str, snap: &Snapshot) -> Result<(), Error> {
+        if !self.frame {
+            return Ok(());
+        }
+        if matches!(
+            (&snap.current, &snap.record),
+            (Pointer::Absent, RecordRead::Absent)
+        ) {
+            let why = match self.sealing(to) {
+                Sealing::Sealed(seal) if seal.admits_launcher(true) => return Ok(()),
+                Sealing::Sealed(_) => "its seal says artifact_verified: false".to_string(),
+                Sealing::Unsealed(why) => format!("it is not sealed ({why})"),
+            };
+            return Err(Error::Frame(format!(
+                "{FRAME_REFUSAL}. Its first pointer needs a release sealed artifact_verified: true, with or without --rollout, and releases/{to} does not qualify: {why}"
+            )));
+        }
+        if self.rollout {
+            return Ok(());
+        }
+        Err(Error::Frame(FRAME_REFUSAL.to_string()))
+    }
+
     /// `switch <to>`: record `pending`, then point `current` at `to`. With no `current`
-    /// and no record, the first pointer: `current` only, no record.
+    /// and no record, the first pointer: `current` only, no record. On a frame the first
+    /// pointer needs `to` sealed `artifact_verified: true` (with or without
+    /// [`Context::rollout`]), every other row needs [`Context::rollout`], and the
+    /// launcher bootstrap never runs.
     ///
     /// # Errors
     ///
@@ -967,11 +1007,9 @@ impl Context<'_> {
         if Version::parse(to).is_none() {
             return Err(Error::Refused(format!("{to:?} is not a release version")));
         }
-        if self.frame {
-            return Err(Error::Frame(FRAME_REFUSAL.to_string()));
-        }
         let _lock = self.lock()?;
         let snap = self.snapshot()?;
+        self.frame_admits_switch(to, &snap)?;
         expect.check(&snap.record)?;
         match &snap.record {
             RecordRead::Unreadable(why) => return Err(Self::unreadable(why)),
@@ -1082,7 +1120,8 @@ impl Context<'_> {
 
     /// `rollback`: run `from`'s config check with the lock released, then, if the record
     /// is still what was decided on, record `rolled-back` and point `current` at `from`,
-    /// or leave the switch `held`, `rollback-refused`.
+    /// or leave the switch `held`, `rollback-refused`. On a frame it needs
+    /// [`Context::rollout`].
     ///
     /// # Errors
     ///
@@ -1128,7 +1167,7 @@ impl Context<'_> {
                 "{why:?} is not a rollback reason (kebab-case, not a held or reconcile reason)"
             )));
         }
-        if self.frame {
+        if self.frame && !self.rollout {
             return Err(Error::Frame(FRAME_REFUSAL.to_string()));
         }
         let mut out = Outcome::new("rolled-back", String::new());

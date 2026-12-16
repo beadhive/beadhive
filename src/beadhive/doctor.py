@@ -556,9 +556,13 @@ def _orphan_safety_ref_warnings(cfg) -> list[str]:
         refs = worktree.safety_refs(entry)
         if not any(ref.bead_id for ref in refs):
             return []
-        # One complete snapshot per hive, then O(1) lookups regardless of ref count. A failed
-        # store read is inconclusive, so it emits no orphan claim rather than manufacturing one.
-        rows = bd.json(["list", "--all", "--include-infra", "--limit", "0"], main)
+        # One exact-id read per hive for just the beads the refs encode (bh-uk7zw2): its size
+        # follows the ref count, never the hive's bead count. A failed store read is
+        # inconclusive, so it emits no orphan claim rather than manufacturing one.
+        ids = ",".join(dict.fromkeys(ref.bead_id for ref in refs if ref.bead_id))
+        rows = bd.json(
+            ["list", "--id", ids, "--all", "--include-infra", "--limit", "0", "--brief"], main
+        )
         if not isinstance(rows, list):
             return []
         resolved = {
@@ -2589,7 +2593,9 @@ def _local_commits_while_not_primary(cfg, entry, path: Path) -> tuple[int, str]:
     return total, (lease.host_id or "nobody")
 
 
-def _adopt_incomplete_warning(cfg, entry, path: Path) -> str | None:
+def _adopt_incomplete_warning(
+    cfg, entry, path: Path, fence_status: dict | None = None
+) -> str | None:
     """ "Adopt incomplete" (``placement_ahead``) on a cut-over hive, with its recovery command
     (bh-4c7p4, ADR §2): placement names a higher epoch than the hive's ``bh_writer``.
 
@@ -2597,15 +2603,25 @@ def _adopt_incomplete_warning(cfg, entry, path: Path) -> str | None:
     (:func:`host_adopt.fence_data_for`, M1) AND the remote head carries ``bh_writer`` — a
     legacy hive never reports it. Placement is this host's cached lease (the same local read
     the guard uses), so a host sees the half-state its own interrupted adopt left behind even
-    with HQ unreachable. Never fatal: a read failure is simply no finding."""
+    with HQ unreachable. Never fatal: a read failure is simply no finding.
+
+    ``fence_status`` is the hive's :func:`_writer_fence_status` when the caller already has it:
+    that probe fetched and read ``bh_writer`` at the remote head, so its writer is used instead
+    of a second fetch (bh-uk7zw2)."""
     from . import host_adopt, writer_adopt
 
     prefix = str(entry.get("prefix", ""))
     try:
-        data = host_adopt.fence_data_for(prefix, path)
-        if data is None:
-            return None
-        writer = data.remote_writer()
+        if fence_status is not None:
+            frame = fence_status.get("writer") if fence_status.get("cut_over") else None
+            writer = (
+                writer_adopt.WriterRow(str(frame), int(fence_status["epoch"])) if frame else None
+            )
+        else:
+            data = host_adopt.fence_data_for(prefix, path)
+            if data is None:
+                return None
+            writer = data.remote_writer()
         state = guard.primary_state(cfg=cfg, entry=entry)
     except Exception:  # noqa: BLE001 — doctor reports findings; it never crashes on a probe
         return None
@@ -2630,7 +2646,9 @@ def _writer_fence_status(cfg, entry, path: Path) -> dict | None:
     ``bh hive fence status`` prints. ``None`` for every legacy hive (the data switch,
     :func:`host_adopt.fence_data_for`, answers no adapter), so a fleet with no cut-over hive
     pays nothing beyond the probe the adopt-incomplete check already makes. Placement is this
-    host's cached lease (the guard's local read). Never raises: an unreadable part is a finding."""
+    host's cached lease (the guard's local read). The reads go through
+    :func:`beadhive.fence_data.read_only` (bh-6kjvwd). Never raises: an unreadable part is a
+    finding."""
     from . import fence_cutover, fence_data, fence_orphan, host_adopt, writer_adopt
 
     prefix = str(entry.get("prefix", ""))
@@ -2645,6 +2663,7 @@ def _writer_fence_status(cfg, entry, path: Path) -> dict | None:
     except Exception:  # noqa: BLE001 — the resolver never raises; belt and braces for doctor
         node = None
     if isinstance(node, fence_data.FenceNode):
+        node = fence_data.read_only(node)
         placement = None
         note: list[str] = []
         try:
@@ -2686,19 +2705,36 @@ def _writer_fence_warnings(status: dict | None) -> list[str]:
     ]
 
 
+#: Worker cap for the writer-fence section's per-hive reads (bh-6kjvwd): each hive costs one
+#: fetch plus about fifteen ``bd sql`` reads, independent of every other hive's. Below
+#: ``fleet.MAX_WORKERS`` on purpose: 8 and 16 measured the same wall time on a 28-hive factory
+#: (the reads contend for the shared server and the CPU), and 8 spawns half the processes.
+_FENCE_WORKERS = 8
+
+
 @_fleet_safe
-def _data_writer_fence(cfg) -> list[dict]:
-    """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host."""
+def _fence_statuses(cfg, probe) -> list[dict | None]:
+    """``probe(cfg, entry, path)`` for every managed hive checked out on this host, fanned out
+    under :data:`_FENCE_WORKERS` (bh-6kjvwd); results keep ``managed_repos`` order."""
     root = Path(workspace_root())
-    out = []
-    for e in cfg.get("managed_repos", []) or []:
-        path = root / e["provider"] / e["org"] / e["repo"]
-        if not path.exists():
-            continue
-        status = _writer_fence_status(cfg, e, path)
-        if status is not None:
-            out.append(status)
-    return out
+    hives = [
+        (e, path)
+        for e in cfg.get("managed_repos", []) or []
+        if (path := root / e["provider"] / e["org"] / e["repo"]).exists()
+    ]
+    return fleet.fanout(lambda hive: probe(cfg, *hive), hives, workers=_FENCE_WORKERS)
+
+
+@_fleet_safe
+def _data_writer_fence(cfg, fence_probe=None) -> list[dict]:
+    """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host.
+
+    SHAPE B (``fleet.fanout``): a hive's status is a fetch of its own remote plus reads of its
+    own store, nothing the shared server holds for the fleet, so the hives run side by side
+    under :data:`_FENCE_WORKERS`; the rows keep ``managed_repos`` order. ``fence_probe`` is the
+    doctor run's shared probe, so the warnings section reuses its results (bh-uk7zw2)."""
+    probe = fence_probe or _writer_fence_status
+    return [status for status in _fence_statuses(cfg, probe) if status is not None]
 
 
 def _render_writer_fence(items: list[dict]) -> None:
@@ -3031,9 +3067,27 @@ def _removed_backend_doctor_warnings(cfg, hives) -> list[str]:
 
 
 @_fleet_safe
-def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untracked):
+def _data_warnings(
+    cfg,
+    root: Path,
+    hives,
+    git_repos,
+    nonrepo,
+    unknown_top,
+    untracked,
+    *,
+    fence: bool = True,
+    fence_probe=None,
+):
     """Warnings section: config drift, prefix collisions, untracked/unrecognized folders,
-    and per-hive checkout/beads/grant issues. Excluded orgs are out of scope — skipped."""
+    and per-hive checkout/beads/grant issues. Excluded orgs are out of scope — skipped.
+
+    ``fence=False`` leaves out the findings of the per-hive writer-fence probe (writer fence,
+    unmerged orphans, adopt incomplete): a fetch plus a history read per cut-over hive, which
+    is the writer_fence section's cost, not this one's (bh-uk7zw2). ``fence_probe`` is the
+    doctor run's shared probe (default :func:`_writer_fence_status`), so one report fetches
+    each hive once."""
+    fence_probe = fence_probe or _writer_fence_status
     # Factory HQ is a control-plane store, not a hive checkout.  Callers historically
     # passed raw managed_repos here, so make that boundary explicit before applying
     # hive diagnostics.
@@ -3113,6 +3167,24 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
         f"(orca discover_repos won't find it): {p}"
         for p in sorted(gitworkspace.deep_nested_paths(cfg))
     ]
+    # The writer-fence probe is the per-hive cost here (a fetch plus a history read per cut-over
+    # hive), so the hives this loop would probe are probed up front, side by side under
+    # :data:`_FENCE_WORKERS` (bh-uk7zw2), in the same shape as the writer_fence section.
+    fence_hives = [
+        (e, path)
+        for e in hives
+        if fence
+        and str(e["prefix"]) not in remote_only
+        and (path := root / e["provider"] / e["org"] / e["repo"]).exists()
+    ]
+    fence_statuses = {
+        (str(e["prefix"]), str(path)): status
+        for (e, path), status in zip(
+            fence_hives,
+            fleet.fanout(lambda hive: fence_probe(cfg, *hive), fence_hives, workers=_FENCE_WORKERS),
+            strict=True,
+        )
+    }
     for e in hives:
         path = root / e["provider"] / e["org"] / e["repo"]
         if str(e["prefix"]) in remote_only:
@@ -3183,10 +3255,12 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
             split_brain = _split_brain_lineage_warning(e, path)
             if split_brain:
                 warns.append(split_brain)
-            adopt_incomplete = _adopt_incomplete_warning(cfg, e, path)
-            if adopt_incomplete:
-                warns.append(adopt_incomplete)
-            warns += _writer_fence_warnings(_writer_fence_status(cfg, e, path))
+            if fence:
+                status = fence_statuses.get((str(e["prefix"]), str(path)))
+                adopt_incomplete = _adopt_incomplete_warning(cfg, e, path, status)
+                if adopt_incomplete:
+                    warns.append(adopt_incomplete)
+                warns += _writer_fence_warnings(status)
             warns += _forward_warnings(_forward_status(cfg, e, path))
     # First: a missing required binary makes everything derived from it untrustworthy, so the
     # operator should read that before any finding it could have manufactured (bh-7m2h9).
@@ -3830,10 +3904,11 @@ def _adopted_unit_warnings() -> list[str]:
         return []
 
 
-#: Sections ``bh doctor`` skips unless asked (``--full`` / ``--section``): the two whose cost
-#: dominates the report (bh-eetg8k; bh-dm3bs measured 932 s + 775 s of 1784 s). Overridable via
-#: ``doctor.skip_sections``; ``[]`` runs everything.
-DEFAULT_SKIP_SECTIONS: tuple[str, ...] = ("warnings", "writer_fence")
+#: Sections ``bh doctor`` skips unless asked (``--full`` / ``--section``): those whose cost
+#: dominates the report on a given host. Empty since bh-6kjvwd fanned ``writer_fence`` out over
+#: read-only reads and bh-uk7zw2 shared its probe with ``warnings``. Overridable via
+#: ``doctor.skip_sections``.
+DEFAULT_SKIP_SECTIONS: tuple[str, ...] = ()
 
 #: Every payload section ``--section`` can select, in render order (``timings`` and the
 #: version envelope are not sections).
@@ -3878,6 +3953,7 @@ SECTION_NAMES: tuple[str, ...] = (
     "writer_fence",
     "forward",
     "validation_routing",
+    "validation_broker",
     "warnings",
 )
 
@@ -3932,6 +4008,23 @@ def _collect(
         configured = [] if full else configured_skip_sections(cfg)
         run = [n for n in SECTION_NAMES if n not in configured]
         skip_map = {n: _skip_reason(n, "slow; skipped by doctor.skip_sections") for n in configured}
+        if "writer_fence" in skip_map and "warnings" in run:
+            skip_map["writer_fence"] = _skip_reason(
+                "writer_fence",
+                "slow; skipped by doctor.skip_sections, its findings left out of warnings too",
+            )
+    # The writer-fence probe (a fetch plus a history read per cut-over hive) runs at most once
+    # per hive per report, shared by writer_fence and warnings (bh-uk7zw2). Warnings leaves its
+    # findings out only when the skip list, not --section, dropped writer_fence.
+    fence_in_warnings = bool(sections) or "writer_fence" not in skip_map
+    fence_memo: dict[tuple[str, str], dict | None] = {}
+
+    def fence_probe(c, entry, path):
+        key = (str(entry.get("prefix", "")), str(path))
+        if key not in fence_memo:
+            fence_memo[key] = _writer_fence_status(c, entry, path)
+        return fence_memo[key]
+
     root = Path(workspace_root())
     hives = cfg.get("managed_repos", []) or []
     timings: dict[str, float] = {}
@@ -4007,6 +4100,8 @@ def _collect(
             nonrepo,
             unknown_top,
             untracked_set(),
+            fence=fence_in_warnings,
+            fence_probe=fence_probe,
         )
         return (
             skipped
@@ -4055,9 +4150,10 @@ def _collect(
         "build_verify": lambda: _data_build_verify(cfg),
         "tracker_adapters": lambda: _data_tracker_adapters(cfg),
         "link_coverage": lambda: _data_link_coverage(cfg),
-        "writer_fence": lambda: _data_writer_fence(cfg),
+        "writer_fence": lambda: _data_writer_fence(cfg, fence_probe),
         "forward": lambda: _data_forward(cfg),
         "validation_routing": lambda: _data_validation_routing(cfg),
+        "validation_broker": lambda: _data_validation_broker(),
     }
     data: dict = {}
     for name in run:
@@ -4254,6 +4350,26 @@ def _data_shadow_reports(cfg) -> list[dict]:
     return found
 
 
+def _data_capacity_skips(cfg) -> list[dict]:
+    """Each registered hive's last ``at capacity N/M`` skip per routing entry, from its route
+    ledger (read-only; a hive with none is left out)."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import capacity_skips_for_root
+
+    found = []
+    for entry in registry.hives(cfg):
+        try:
+            hive = registry.hive_dir(entry)
+            if not hive.is_dir():
+                continue
+            skips = capacity_skips_for_root(validation_records._validation_root(hive))
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+        if skips:
+            found.append({"hive": registry.hive_key(entry), "skips": skips})
+    return found
+
+
 def _validate_trigger_problems(cfg, host_layer) -> list[str]:
     """Each registered hive whose phase-1 workflow's push trigger does not match the effective
     validate-ref base it relies on (bh-am7yv4), with the one-line fix.  Read-only: the workflow
@@ -4286,7 +4402,8 @@ def _validate_trigger_problems(cfg, host_layer) -> list[str]:
 
 
 def _data_validation_routing(cfg) -> dict:
-    """The routing table, every inert note and the shadow agreement report (routing ADR item 7).
+    """The routing table, every inert note, the shadow agreement report (routing ADR item 7) and
+    each hive's last capacity skips.
 
     Read-only and offline (see :mod:`beadhive.bootstrap.validation_routing_report`); silent when
     nothing is configured."""
@@ -4310,13 +4427,38 @@ def _data_validation_routing(cfg) -> dict:
         notes=cv.validation_routing_notes(raw, host=host_layer),
         home=work_settings.home(),
     )
-    return {**data, "shadow": _data_shadow_reports(cfg)}
+    return {
+        **data,
+        "shadow": _data_shadow_reports(cfg),
+        "capacity_skips": _data_capacity_skips(cfg),
+    }
 
 
 def _render_validation_routing(data: dict) -> None:
     from .bootstrap.validation_routing_report import render
 
     render(typer.echo, data)
+
+
+def _data_validation_broker() -> dict:
+    """Every live local validation broker engine's queued keys (need, wait, short dimensions)
+    and running grants (job, bead, pid) on this host, from the queues each engine publishes
+    (bh-1473w0). Read-only: a directory read, no probe of the engines themselves."""
+    from . import validation_broker_engine
+
+    try:
+        return validation_broker_engine.queue_report()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic never takes doctor down
+        return {"error": str(exc), "engines": [], "queued": 0, "running": 0, "hints": {}}
+
+
+def _render_validation_broker(data: dict) -> None:
+    from . import validation_broker_engine
+
+    if data.get("error"):
+        typer.echo(f"\n# Validation broker (local engine queues)\n  unreadable: {data['error']}")
+        return
+    validation_broker_engine.render_queue_report(data)
 
 
 def doctor_payload(
@@ -4332,7 +4474,8 @@ def doctor_payload(
     ``seats``, ``intake_holds``, ``intake_reports``,
     ``install``, ``observability``, ``build_verify``, ``tracker_adapters``, ``link_coverage``,
     ``writer_fence``,
-    ``forward``, ``validation_routing``, ``trust_profile``, ``write_policy``, ``warnings``), plus
+    ``forward``, ``validation_routing``, ``validation_broker``, ``trust_profile``,
+    ``write_policy``, ``warnings``), plus
     ``timings`` (section name -> milliseconds
     from a monotonic clock, plus ``total`` — bh-8nnh7, metadata for attributing doctor's cost,
     always present regardless of ``--json``/verbosity), under the ``schema_version`` / ``command``
@@ -4355,8 +4498,9 @@ def doctor_payload(
     one payload. This is the only place the object is built, so it is the only place that can
     carry the version.
 
-    ``warnings`` and ``writer_fence`` are skipped by default (``doctor.skip_sections``; ~95% of
-    a 30-minute run, bh-eetg8k): ``full=True`` runs everything, ``sections=[...]`` exactly those.
+    Every section runs by default (``doctor.skip_sections`` names any to skip; a skipped
+    ``writer_fence`` also leaves its findings out of ``warnings``, bh-uk7zw2): ``full=True`` runs
+    everything, ``sections=[...]`` exactly those.
     ``skipped_sections`` (name -> "skipped (... use --full ...)") names every section that did
     not run, so an empty skipped section is never mistaken for a clean one.
     """
@@ -4479,6 +4623,7 @@ def doctor(
         ("writer_fence", lambda d: _render_writer_fence(d or [])),
         ("forward", lambda d: _render_forward(d or [])),
         ("validation_routing", lambda d: _render_validation_routing(d)),
+        ("validation_broker", lambda d: _render_validation_broker(d)),
         ("warnings", lambda d: _render_warnings(d)),
     )
     for name, render in renders:

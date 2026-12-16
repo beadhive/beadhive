@@ -408,6 +408,7 @@ class _UnitFile:
 
     launcher: str | None
     unit_bin_dir: str | None
+    uid: int
 
     def _path(self, key: DaemonKey) -> Path:  # pragma: no cover - each backend defines it
         raise NotImplementedError
@@ -421,6 +422,10 @@ class _UnitFile:
         if self.launcher and self.unit_bin_dir:
             values[UNIT_BIN_DIR_ENV] = service_units.safe_value(UNIT_BIN_DIR_ENV, self.unit_bin_dir)
         return values
+
+    def preflight(self, key: DaemonKey) -> None:
+        """What ``install`` needs, checked by ``adopt`` before it writes anything."""
+        _account_uid(key, self.uid)
 
     def installed_fronted(self, key: DaemonKey) -> bool:
         """Whether the installed unit for *key* runs the launcher (``False`` when absent)."""
@@ -550,6 +555,11 @@ class SystemdUserSupervisorBackend(_UnitFile):
         manager, persistent, detail = self._prerequisites(key)
         if not manager or not persistent:
             raise daemon_supervisor.SupervisorUnavailableError(detail)
+
+    def preflight(self, key: DaemonKey) -> None:
+        """The user manager and linger ``install`` needs, checked by ``adopt`` before it writes
+        anything, so a refused adopt leaves no first pointer or links behind."""
+        self._require_manageable(key)
 
     def _require_manager(self, key: DaemonKey) -> None:
         manager, _persistent, detail = self._prerequisites(key)

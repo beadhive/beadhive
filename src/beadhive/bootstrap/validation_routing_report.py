@@ -16,6 +16,8 @@ credential.
 * **Warnings** are this report's own observations, each checked against the code it names.
 * **The shadow report** is :func:`~.modules.work.application.shadow_report.build_report` over
   one hive's trust reports and its executed local runs.
+* **Capacity skips** are each hive's last ``at capacity N/M`` skip per entry, as the router
+  recorded it in the route ledger (:func:`capacity_skips_for_root`): one line each.
 
 Silent when nothing is configured: routing off everywhere, no trust entry, nothing to report.
 """
@@ -34,10 +36,12 @@ from ..modules.config.contracts import (
     ValidationTrustConfig,
 )
 from ..modules.work.application import shadow_report
+from ..modules.work.application.route_ledger import read_capacity_skips
 from .attested_validation import trusted_root_path
 
 __all__ = [
     "LocalRuns",
+    "capacity_skips_for_root",
     "local_verdict_reader",
     "render",
     "routing_report",
@@ -277,6 +281,26 @@ def shadow_for_root(
     )
 
 
+def capacity_skips_for_root(validation_root: Path | None) -> list[dict]:
+    """The last capacity skip per routing entry recorded in one hive's route ledger
+    (``<git-private>/validation/routes``), oldest first: ``{"entry", "reason", "key", "at"}``
+    with ``at`` an ISO-8601 UTC time.  Empty when nothing was recorded."""
+    if validation_root is None:
+        return []
+    from .validation_routing import ROUTES_DIR
+
+    skips = read_capacity_skips(validation_root / ROUTES_DIR)
+    return [
+        {
+            "entry": name,
+            "reason": skip["reason"],
+            "key": skip["key"],
+            "at": dt.datetime.fromtimestamp(skip["at"], dt.UTC).isoformat(timespec="seconds"),
+        }
+        for name, skip in sorted(skips.items(), key=lambda item: (item[1]["at"], item[0]))
+    ]
+
+
 # ---- rendering ------------------------------------------------------------------------------
 
 
@@ -305,7 +329,8 @@ def _trust_text(trust: dict | None) -> str:
 def render(echo, data: dict) -> None:
     """Print the section through ``echo`` (a ``typer.echo``); nothing when not configured."""
     shadows = data.get("shadow") or []
-    if not data["configured"] and not shadows:
+    capacity = data.get("capacity_skips") or []
+    if not data["configured"] and not shadows and not capacity:
         return
     echo("\n# Validation routing")
     for scope in data["scopes"]:
@@ -327,6 +352,12 @@ def render(echo, data: dict) -> None:
         echo(f"  ✗ {problem}")
     for note in data["notes"]:
         echo(f"  • inert: {note}")
+    for hive in capacity:
+        for skip in hive["skips"]:
+            echo(
+                f"  last capacity skip, {hive['hive']}: {skip['reason']} "
+                f"(key {skip['key']}, {skip['at']})"
+            )
     for shadow in shadows:
         _render_shadow(echo, shadow)
 
