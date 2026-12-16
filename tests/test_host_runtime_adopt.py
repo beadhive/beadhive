@@ -1858,3 +1858,225 @@ def test_planted_sudo_and_systemctl_end_to_end(system):
     assert lines[1].startswith("install -D -m 0644 -T ")
     assert lines[-1] == f"{systemctl} try-restart {SYSTEM_UNIT}"
     assert f"rmdir -- {system.unit_path().parent}" in lines
+
+
+# --------------------------------------------------------- a frame, the real launcher (bh-dvcc4f.8)
+
+# The frame adoption rehearsal's native checks (docs/runbooks/frame-adoption-rehearsal-2026-12.md),
+# kept as tests: the first pointer from a verified seal, `--rollout` through the real binary's
+# argument parsing, and the launcher's start mode, which never declares a rollout. Each runs the
+# built `bh` named by BH_HOST_LAUNCH_BIN on a scratch home; the daemons are planted scripts and
+# the gate's wall clock is injected.
+
+_CRASHING_DAEMON = """#!/bin/sh
+# planted: log which release ran this daemon, then crash
+echo "$(basename "$(dirname "$(dirname "$0")")")" >> "$BH_HOME/../daemon.log"
+exit 3
+"""
+# A planted `bh` for a rollback's `from`: its `bh config validate` passes and runs no payload.
+_VALIDATE_STUB = '#!/bin/sh\n[ "$1 $2" = "config validate" ] && exit 0\nexit 64\n'
+
+
+def _real_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Host, Path]:
+    """The factory's shape on a scratch home: a frame (``host.frame_id`` in
+    ``$BH_HOME/config.yaml``, which the launcher reads), the daemon in a planted system unit,
+    and a catalog that seals ``artifact_verified: true``. Staging copies the built ``bh``
+    (plus a per-version tail, so a promotion is visible) and a planted crashing daemon."""
+    built = _built_bh()
+    assert built is not None
+    h = Host(tmp_path, monkeypatch, "system")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(h.root / "xdg"))
+    monkeypatch.delenv("BH_CONFIG", raising=False)
+    monkeypatch.delenv("WS_CONFIG", raising=False)
+    h.legacy()
+    h.frame = True
+    h.verified = True
+    (h.home / "config.yaml").write_text("host:\n  frame_id: rehearsal-frame\n")
+    plain = h.stage
+
+    def stage(version: str) -> None:
+        plain(version)
+        bin_dir = h.home / "releases" / version / "bin"
+        (bin_dir / "bh").write_bytes(built.read_bytes() + b"\0" + version.encode())
+        (bin_dir / "bh-host-daemon").write_text(_CRASHING_DAEMON)
+        for name in ("bh", "bh-host-daemon"):
+            (bin_dir / name).chmod(0o755)
+
+    h.stage = stage  # type: ignore[method-assign]
+    return h, built
+
+
+def _real_seams(h: Host) -> host_runtime_adopt.Seams:
+    seams = h.seams()
+    seams.launch = host_runtime_adopt._launch(h.home)
+    return seams
+
+
+def _launch_out(h: Host, *args: str) -> tuple[int, str]:
+    found = host_runtime_reader.launcher_command(h.home)
+    assert found is not None
+    program, argv0 = found
+    done = subprocess.run(
+        [argv0, *args],
+        executable=program,
+        env={**os.environ, "BH_HOME": str(h.home)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def _switch_json(h: Host) -> dict:
+    return json.loads((h.home / "switch.json").read_text())
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_a_frame_adopts_its_first_pointer_from_a_verified_seal_through_the_real_launcher(
+    tmp_path, monkeypatch
+):
+    """Rehearsal section 6: no ``current``, no flag; adopt stages the running version, the real
+    ``bh-host-launch switch`` makes the first pointer, and the system unit gets the drop-in."""
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    base = (h.system_dir / SYSTEM_UNIT).read_bytes()
+
+    result = host_runtime_adopt.adopt(h.home, _real_seams(h))
+
+    assert result.action == "adopted" and result.release == VERSION
+    assert h.staged == [VERSION]
+    assert os.readlink(h.home / "current") == f"releases/{VERSION}"
+    assert not (h.home / "switch.json").exists()  # the first pointer writes no record
+    release_bh = (h.home / "releases" / VERSION / "bin" / "bh").read_bytes()
+    assert (h.home / "launcher" / "bh-host-launch").read_bytes() == release_bh
+    assert daemon_platform.unit_launcher_fronted(h.unit_path(), h.unit_path().read_bytes())
+    assert (h.system_dir / SYSTEM_UNIT).read_bytes() == base
+    assert not h.unit_dir.exists()  # no per-user unit beside the system unit
+    code, out = _launch_out(h, "status")
+    assert code == 0 and "frame     true" in out
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+@pytest.mark.parametrize("rollout", [False, True])
+def test_the_real_launcher_refuses_a_frame_first_pointer_from_an_unverified_seal(
+    tmp_path, monkeypatch, rollout
+):
+    """Rehearsal section 7: ``--rollout`` never admits an unverified first pointer (exit 5)."""
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    h.verified = False
+    h.stage(VERSION)
+    launch = host_runtime_adopt._launch(h.home)
+
+    code, out = launch("switch", [VERSION, *(["--rollout"] if rollout else [])], VERSION)
+
+    assert code == 5, out
+    assert "artifact_verified: false" in out
+    assert not os.path.lexists(h.home / "current")
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="not artifact_verified: true"):
+        host_runtime_adopt.adopt(h.home, _real_seams(h))
+    assert not os.path.lexists(h.home / "current")
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_rollout_is_wired_end_to_end_through_the_real_launcher_on_a_frame(tmp_path, monkeypatch):
+    """Rehearsal section 8, the slice 1 review's item (a): ``switch`` and ``rollback`` take
+    ``--rollout``, every other subcommand refuses it as a usage error (exit 2), and without it
+    a frame still exits 5, through the Python wrapper too. Then the gate holds the switch, the
+    operator confirms, and a later switch is rolled back with ``--rollout``."""
+    from beadhive import host_runtime_gate as gate
+    from beadhive import host_runtime_verbs as verbs
+
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    host_runtime_adopt.adopt(h.home, _real_seams(h))
+    first, later = "0.46.0", "0.47.0"
+    h.stage(first)
+
+    for args in (
+        ["confirm"],
+        ["hold"],
+        ["status"],
+        ["reconcile"],
+        ["prune"],
+        ["ready", "ready", "--nonce", "n", "--attempt", "1"],
+    ):
+        code, out = _launch_out(h, *args, "--rollout")
+        assert code == 2, (args, out)
+        assert f"{args[0]} does not take --rollout" in out
+    assert _launch_out(h, "switch", first)[0] == 5
+    assert _launch_out(h, "rollback")[0] == 5
+    wrapped = verbs.delegate(
+        h.home,
+        "switch",
+        verbs.switch_args(first, nonce=None, state=None, as_json=False),
+        runner=lambda argv, **kw: subprocess.run(argv, capture_output=True, **kw),
+    )
+    assert wrapped == 5  # `bh host runtime switch` passes no --rollout
+    assert not (h.home / "switch.json").exists()
+    assert os.readlink(h.home / "current") == f"releases/{VERSION}"
+
+    code, out = _launch_out(h, "switch", first, "--rollout")
+    assert code == 0, out
+    assert _switch_json(h)["state"] == "pending"
+    assert os.readlink(h.home / "current") == f"releases/{first}"
+
+    # The gate on a frame: the beat leg is inconclusive, so at gate_s it holds (no rollback).
+    context = gate.detect(h.home, prefix=h.home / "releases" / first)
+    assert context is not None
+    started = gate.parse_timestamp(context.record.started_at)
+    clock = {"now": started + 1.0}
+    runner = gate.GateRunner(
+        context,
+        launch=gate.Launch(h.home),
+        is_ready=lambda: True,
+        beat=gate.no_in_daemon_beat,
+        wall=lambda: clock["now"],
+        conformance_path=h.root / "no-conformance.json",
+    )
+    assert runner.tick().action == "wait"
+    clock["now"] = started + context.record.gate_s
+    held = runner.tick()
+    assert (held.action, held.reason) == ("hold", "gate-timeout")
+    assert (_switch_json(h)["state"], _switch_json(h)["reason"]) == ("held", "gate-timeout")
+
+    confirmed = verbs.delegate(
+        h.home,
+        "confirm",
+        verbs.confirm_args(nonce=None, state=None, as_json=False),
+        runner=lambda argv, **kw: subprocess.run(argv, capture_output=True, **kw),
+    )
+    assert confirmed == 0
+    assert _switch_json(h)["state"] == "confirmed"
+    assert os.readlink(h.home / "previous") == f"releases/{VERSION}"
+    first_bh = h.home / "releases" / first / "bin" / "bh"
+    assert (h.home / "launcher" / "bh-host-launch").read_bytes() == first_bh.read_bytes()
+
+    h.stage(later)
+    assert _launch_out(h, "switch", later, "--rollout")[0] == 0
+    first_bh.write_text(_VALIDATE_STUB)  # `from`'s config check; the launcher is a copy
+    code, out = _launch_out(h, "rollback", "--rollout", "--reason", "operator-rollback")
+    assert code == 0, out
+    rec = _switch_json(h)
+    assert (rec["state"], rec["reason"]) == ("rolled-back", "operator-rollback")
+    assert os.readlink(h.home / "current") == f"releases/{first}"
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_the_real_launcher_start_mode_never_declares_a_rollout(tmp_path, monkeypatch):
+    """The slice 1 review's item (b): the start mode builds its context with ``rollout``
+    false, so on a frame its crash-loop rollback is refused and it runs ``current``."""
+    h, _ = _real_frame(tmp_path, monkeypatch)
+    host_runtime_adopt.adopt(h.home, _real_seams(h))
+    target = "0.46.0"
+    h.stage(target)
+    assert _launch_out(h, "switch", target, "--rollout")[0] == 0
+    (h.home / "runtime.json").write_text(json.dumps({"format": 1, "max_failures": 1}))
+
+    code, out = _launch_out(h)  # no subcommand: the daemon unit's program
+
+    assert code == 3, out  # the planted daemon's own exit, from `current`
+    assert "failure 1 of 1" in out
+    assert "no rollback" in out and "frame grant" in out and "running current" in out
+    rec = _switch_json(h)
+    assert (rec["state"], rec["failures"]) == ("pending", 1)
+    assert os.readlink(h.home / "current") == f"releases/{target}"
+    assert (h.root / "daemon.log").read_text().splitlines() == [target, target]
