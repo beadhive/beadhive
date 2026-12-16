@@ -46,6 +46,8 @@ def test_every_apt_get_update_in_the_action_is_after_the_drop() -> None:
         assert path.name == "action.yml", f"{path.name} runs apt-get update outside the drop step"
 
 
+# Spawning a repo script reads the whole tree as far as the data-read guard can see (fail-closed).
+@pytest.mark.reads_repo(paths=["**"])
 def test_drop_script_removes_the_microsoft_sources_only(tmp_path: Path) -> None:
     for name in ("microsoft-prod.list", "microsoft-prod.sources", "ubuntu.sources"):
         (tmp_path / name).write_text("x")
