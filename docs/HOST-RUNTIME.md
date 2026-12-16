@@ -764,11 +764,12 @@ now. Each step of `adopt` is idempotent, so running it again repairs a host whos
 older binary overwrote.
 
 1. **Refusals, before anything is written.** On a **frame** (`host.frame_id` set; a host config
-   that cannot be read counts as one), adopt refuses unless `current`'s seal says
-   `artifact_verified: true`, and the refusal names the prerequisite: per-artifact catalog rows
-   (`hq_release_artifact`, ADR Decision 10, follow-up D14). A release staged with no matching row
-   (older than 0.44.0, no catalog, HQ unreadable at staging) is unverified, so a frame refuses
-   it, and `--allow-unverified-launcher` is refused on a frame too. Any host
+   that cannot be read counts as one) with a `current`, adopt refuses unless `current`'s seal
+   says `artifact_verified: true`, and the refusal names the prerequisite: per-artifact catalog
+   rows (`hq_release_artifact`, ADR Decision 10, follow-up D14). A release staged with no
+   matching row (older than 0.44.0, no catalog, HQ unreadable at staging) is unverified, so a
+   frame refuses it, and `--allow-unverified-launcher` is refused on a frame too. A frame with
+   no `current` applies the same check to the seal it stages in step 2. Any host
    refuses an unreadable or unconfirmed (`pending`, `held`) switch and a `current` that is not a
    `releases/<v>` link. Which daemon unit adopt drives ([System unit](#system-unit)) and what
    driving it needs are checked here too: the `systemd --user` manager and linger, or
@@ -777,7 +778,12 @@ older binary overwrote.
    unit step, after the links).
 2. **The release.** `current`'s release when there is one. Otherwise the running version: it is
    staged (a no-op when already sealed) and made the first pointer by `bh-host-launch switch`,
-   whose launcher bootstrap installs the launcher (Python never writes `current`). A seal that
+   whose launcher bootstrap installs the launcher (Python never writes `current`). On a frame,
+   before that switch, the staged seal must say `artifact_verified: true` and its
+   `measured_digest` must equal the digest the frame reports for the running release
+   (`release_measurement.installed_release()`, compared without the `sha256:` prefix; ADR
+   "Migration from today's layout" step 2, "so no identity changes"); otherwise adopt refuses
+   with no `current` made (`bh-dvcc4f.6`). The staged release stays in `releases/`. A seal that
    fails the launcher rule (`artifact_verified: false`) needs `--allow-unverified-launcher`,
    which is recorded in that seal (`allow_unverified_launcher: true`, the one seal rewrite);
    without it adopt refuses before the first pointer exists.
