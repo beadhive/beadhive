@@ -47,7 +47,7 @@ from beadhive.gate_resolution import GateResolution
 from beadhive.modules.config.contracts import SCHEMA_VERSION
 from beadhive.modules.config.domain import runtime_names
 from beadhive.runtime import RoleHandle
-from harness.beads import skip_if_no_bd
+from harness.beads import own_store_env, skip_if_no_bd
 from harness.clock import FakeClock
 from harness.world import reap_dolt_server
 
@@ -91,6 +91,7 @@ class Store:
         subprocess.run(
             ["bd", "init", "--server", "--prefix", "lc", "--non-interactive"],
             cwd=str(path),
+            env=own_store_env(),
             check=True,
             capture_output=True,
             text=True,
