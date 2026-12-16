@@ -13,6 +13,14 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.6 (2026-12-16)
+
+### Fix
+
+- **validation**: re-read a just-dispatched run and name the observed fields on refusal
+- **validation**: never-observed route entries stop filling gh-actions capacity
+- **host**: adopt drives a system daemon unit through a root drop-in
+
 ## v0.49.5 (2026-12-16)
 
 ### Fix
