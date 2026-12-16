@@ -330,6 +330,14 @@ step marked **not exercised** was not run there.
    bh host release-check 0.49.7
    ```
 
+   On any other exit, adopt nothing and install nothing:
+   - **3 (undetermined)**: the catalog, authority or manifest could not be read. If the release
+     is under an hour old, the import may not have run yet: wait and run it again. Otherwise stop
+     and ask the operator.
+   - **1 (refused)**: the frame's grant does not admit 0.49.7 (no active catalog row, or a pin
+     or release policy that excludes it). Changing the grant or the catalog is HQ-side and the
+     operator's: stop and ask. Do not work around it from the factory.
+
 2. **Install v0.49.7 as the running `bh`** (the factory's usual install) and check that
    `bh --version` prints `0.49.7`. Adopt stages the running version, and refuses if the staged
    release's measured digest is not the one the frame reports for what it runs (F6, F7).
@@ -337,18 +345,62 @@ step marked **not exercised** was not run there.
    `$BH_CONFIG` when it is set, else `$BH_HOME/config.yaml`. The unit sets
    `BH_CONFIG=/etc/beadhive/host-daemon/config.yaml`, which has no `host.frame_id`, while the
    operator's shell reads `~/.beadhive/config.yaml`, which has one. So the same `BH_HOME` is a
-   frame for the operator and not a frame for the unit (F10). Choose one:
-   - **Add `host.frame_id` to `/etc/beadhive/host-daemon/config.yaml`** ([root]). The unit then
-     treats the host as a frame too: the health gate holds every switch at `gate_s` for a manual
-     confirm (its beat leg stays inconclusive until `bh-nnh6f9`), its rollback is refused and
-     only holds, and the launcher's crash-loop rollback is refused and it keeps running
-     `current` (F8). A bad release waits for the operator's `rollback --rollout`.
-   - **Leave it unset.** The unit treats the host as not a frame: the launcher rolls back a
+   frame for the operator and not a frame for the unit (F10). The decision is the operator's;
+   the recommended default is to **leave it unset**, because that is how the daemon runs today.
+   - **Leave it unset (recommended default).** Nothing in the daemon's config changes. The unit
+     treats the host as not a frame for the release pointer: the launcher rolls back a
      crash-looping switch by itself and the gate can roll back a failing one. Switches from the
-     operator's shell still need `--rollout`.
+     operator's shell still need `--rollout` (8.3).
+   - **Add `host.frame_id` to `/etc/beadhive/host-daemon/config.yaml`** ([root]). This changes
+     the **daemon's frame identity**, not only the gate and the launcher. The daemon reads that
+     file for everything it does, and every frame check keys on `host.frame_id` in it:
+     `host.frame_binding()` / `frame_enrolled()` (`src/beadhive/host.py`), the hive lease's
+     `_frame_plane` (`host_lease.py`), the eligibility decision (`frame_eligibility.py`,
+     `decision_for`) and the daemon's own `_is_frame` (`host_daemon.py`). With the marker, the
+     daemon's lease, authority and eligibility code treats the host as an enrolled frame and
+     takes the protected path, where it can refuse outright: `AUTHORITY_NOT_READY: SQL frame has
+     no local host identity` or `enrolled frame has no local host identity` when there is no
+     `host.yaml` under the unit's `BH_HOME`, `AUTHORITY_NOT_READY: SQL frame binding absent`, or
+     `AUTHORITY_NOT_READY: SQL control-plane binding unavailable`. For the release pointer, the
+     health gate then holds every switch at `gate_s` for a manual confirm (its beat leg stays
+     inconclusive until `bh-nnh6f9`), its rollback is refused and only holds, and the launcher's
+     crash-loop rollback is refused and it keeps running `current` (F8). A bad release waits for
+     the operator's `rollback --rollout`.
+
+     **Prove the edited config before the unit restarts.** Make the change in a copy, check it
+     as the unit would read it, and only then install it over the real file. Run as `bees`, with
+     the unit's `BH_HOME`:
+
+     ```sh
+     cand=/data/bees/beadhive/frame-marker-candidate.yaml
+     install -m 0600 /etc/beadhive/host-daemon/config.yaml "$cand"
+     bh config get host.frame_id   # the id to add, from the operator's config
+     # add  host: { frame_id: <that id> }  to "$cand" by hand, keeping every other key
+     BH_HOME=/data/bees/beadhive BH_CONFIG="$cand" bh config validate
+     BH_HOME=/data/bees/beadhive BH_CONFIG="$cand" bh host eligible
+     BH_HOME=/data/bees/beadhive BH_CONFIG="$cand" bh host list --lease-hive <a hive this host serves>
+     ```
+
+     `config validate` must exit 0. `host eligible` runs the same `decision_for` as the daemon
+     and must show the frame eligible, not `authority_available` false. `host list
+     --lease-hive` reads that hive's lease through `_frame_plane` and must print a LEASE column,
+     not one of the refusals above. All three are read-only. If any fails, stop, keep the unit's
+     config as it is and ask the operator. Only when all pass ([root]):
+
+     ```sh
+     sudo cp -p /etc/beadhive/host-daemon/config.yaml /etc/beadhive/host-daemon/config.yaml.pre-frame-marker
+     sudo install -o root -g bees -m 0640 -T "$cand" /etc/beadhive/host-daemon/config.yaml
+     rm "$cand"
+     ```
+
+     Do this before the restart that adopt (8.2) or step 4 of 8.3 does, so the daemon never
+     starts on an unproven config. `root:bees 0640` is what the file has on the factory today;
+     to undo, put `config.yaml.pre-frame-marker` back the same way and restart the unit. None of
+     this proof was **exercised**: the rehearsal only flipped the marker on a scratch home (F10).
 4. **The rest of the preflight** ([section 1](#1-preflight)) applies: a quiet moment (adopt
-   restarts the unit, and with it the Frame Bridge), free space under `releases/`, the daemon's
-   prerequisites, and `sudo -n` for `bees`.
+   restarts the unit, and with it the Frame Bridge; 8.2 step 2 takes the frame out of
+   service), free space under `releases/`, the daemon's prerequisites, and `sudo -n` for
+   `bees`.
 
 ### 8.2 Stage and adopt
 
@@ -364,7 +416,12 @@ step marked **not exercised** was not run there.
    later: retry once the per-artifact rows are imported and readable`): wait and run it again. A
    sha256 that differs from the row, or a manifest row that is not active, refuses for good: stop
    and ask (F5). The `jq` read was **not exercised**.
-2. **[operator] [root] Adopt, with no flag:**
+2. **[operator] Take the frame out of service.** Adopt restarts the daemon unit, and the Frame
+   Bridge with it (it `Requires=` the daemon), so treat it like a switch: `bh host cordon`, then
+   `bh host drain` (wait for `drained`), then `bh host park`; each is
+   `bh host <verb> plan|apply|check <frame-id>` (see `bh host <verb> --help`), as in 8.3 step 2.
+   **Not exercised**: these talk to HQ.
+3. **[operator] [root] Adopt, with no flag:**
 
    ```sh
    bh host runtime adopt
@@ -389,7 +446,7 @@ step marked **not exercised** was not run there.
    or install the staged one, then adopt again`), and when given `--allow-unverified-launcher`
    (F7). The rehearsal called adopt from Python; the line above is the CLI's rendering of the
    same result (`host_cli.py`), followed by adopt's notes.
-3. **Verify**, as in [section 4](#4-verify), and:
+4. **Verify**, as in [section 4](#4-verify), and:
 
    ```sh
    bh host runtime status
@@ -400,6 +457,9 @@ step marked **not exercised** was not run there.
    `switch none recorded` and `launcher installed` (F6). The unit shows the launcher as
    `ExecStart`, `90-bh-host-runtime.conf` last in `DropInPaths` and `Restart=always`; that read
    of a real manager was **not exercised**.
+5. **[operator] Back in service**: `bh host resume`, then `bh host eligible` must show the frame
+   eligible on 0.49.7. If it does not, leave the frame parked and ask the operator; the way back
+   is 8.4. **Not exercised**: these talk to HQ.
 
 ### 8.3 A later switch: the manual `--rollout` path
 
@@ -434,7 +494,10 @@ design (F8).
    **Not exercised** on a real manager; the rehearsal ran the launcher by hand.
 5. **The health gate.** With the frame marker in the unit's config (8.1 step 3), the daemon's
    gate holds the switch at `gate_s` (600 s by default): `status` shows
-   `switch held <old> -> <v>, reason gate-timeout` (F8). Check the new daemon with
+   `switch held <old> -> <v>, reason gate-timeout` (F8). With it unset (the recommended
+   default), the gate also holds a healthy switch for a manual confirm, since no conformance job
+   runs (as in [section 5](#5-the-first-upgrade-stage-switch-and-confirm)), but it can roll a
+   failing one back by itself: read `status` before step 6. Check the new daemon with
    `bh host daemon status` and `bh doctor` (slow; run it in the background).
 6. **[operator] Confirm or roll back.**
    - Healthy:
