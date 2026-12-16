@@ -961,6 +961,11 @@ absent means `1`.
 
 ## Tests that use this contract
 
+Every operator transition, end to end on a scratch `BH_HOME` with real platform wheels (stage,
+adopt, switch, confirm, a forced health-gate rollback, prune, `launcher-restore`, unadopt), is
+rehearsed by `scripts/rehearse-release-pointer.sh`; its transcript and findings are in
+[the 2026-12 rehearsal](runbooks/release-pointer-rehearsal-2026-12.md).
+
 The crash-loop backoff outside a switch (the burst, its cap, the resets, `status`, a corrupt or
 unwritable history, a stop during the wait, `u64::MAX` keys) is held by the Rust `launch_tests`
 with a fake monotonic and wall clock and no sleeps.
