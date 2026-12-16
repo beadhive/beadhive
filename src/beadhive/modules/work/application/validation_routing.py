@@ -34,9 +34,9 @@ from beadhive.modules.config.contracts import (
 
 from ..contracts.remote_backend import RemoteVerdict, RunRef, verdict_identity_problem
 from ..contracts.trust_seam import BackendEntry, Column, TrustPolicy
-from ..domain.advisory_verdict import AdvisoryInputError, parse_advisory_verdict
+from ..domain.advisory_verdict import AdvisoryInputError, counts_problem, parse_advisory_verdict
 from ..domain.landing_boundary import landing_boundary
-from ..domain.remote_validation import VERDICT_COUNT_FIELDS, KeyRequest
+from ..domain.remote_validation import KeyRequest
 
 __all__ = [
     "AT_CAPACITY",
@@ -499,7 +499,9 @@ def aggregate_key(
     * any identity-checked shard a genuine ``fail`` -> ``red`` (even when the set does not
       reconcile: ``unreconciled`` keeps a genuine fail);
     * else every shard ``1..request.shards`` present exactly once, each ``pass`` with no
-      ``problems`` and at least one test counted -> ``pass``;
+      ``problems`` and at least one test counted -> ``pass``; a key in ``NON_PYTEST_KEYS`` whose
+      verdict reports ``junit_expected: false`` has no counts and passes on its outcome alone
+      (``counts_problem``; any other key without counts is ``unknown``);
     * anything else (a missing, duplicate or ``error`` shard, unreconciled counts, an identity
       refusal, a vacuous key) -> ``unknown``: a key that ran nothing proves nothing.
     """
@@ -531,11 +533,9 @@ def aggregate_key(
         seen.append(index)
         if parsed["reported_outcome"] != "pass":
             reasons.append(f"shard {index} reported {parsed['reported_outcome']}")
-        counts = parsed["counts"]
-        if counts is None:
-            reasons.append(f"shard {index} has no JUnit counts")
-        elif sum(counts[name] for name in VERDICT_COUNT_FIELDS) == 0:
-            reasons.append(f"shard {index} ran no tests (vacuous)")
+        problem = counts_problem(parsed, request.key)
+        if problem is not None:
+            reasons.append(f"shard {index} {problem}")
     missing = [i for i in range(1, request.shards + 1) if i not in seen]
     if missing:
         reasons.append(f"missing shard(s) {', '.join(map(str, missing))}")
