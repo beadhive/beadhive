@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import importlib
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -77,6 +77,10 @@ def _client() -> Any:
 
 def _models() -> Any:
     return importlib.import_module("bd_api_v0_client.models")
+
+
+def _core() -> Any:
+    return importlib.import_module("beadhive_core")
 
 
 def _failures() -> tuple[type[BaseException], ...]:
@@ -206,6 +210,40 @@ class SessionReportApi:
         models = _models()
         request = models.RemoveDependencyRequest(actor=actor, issue_id=source, depends_on_id=target)
         self._call("dependency remove", self._session.remove_dependency, request)
+
+    # -- writes through the operation matrix (bh-tue9d1) ------------------------------------
+    #
+    # These go through ``default_table().call_api`` — the session method is the one the matrix
+    # names for the row — and are offered only when the row is servable on this session
+    # (:meth:`serves`), so a store that finds it is not keeps the CLI route for that one write.
+
+    def serves(self, operation: str) -> bool:
+        """Whether the matrix row ``operation`` is servable over this session (decided before
+        anything is sent; a capability the service does not advertise is not)."""
+        client = _client()
+        capabilities = getattr(getattr(self._session, "context", None), "capabilities", None)
+        if not isinstance(capabilities, (list, tuple, set, frozenset)):
+            return False
+        try:
+            _core().default_table().select_api(operation, capabilities)
+        except (client.CapabilityMissing, client.CliCompatibilityRequired):
+            return False
+        return True
+
+    def remove_labels(self, bead: str, labels: Sequence[str], *, actor: str) -> None:
+        """``plan.labels.update``: drop ``labels`` from ``bead`` in one guarded patch."""
+        models = _models()
+        request = models.UpdateIssueRequest(
+            actor=actor, patch=models.IssuePatchBody(remove_labels=list(labels))
+        )
+        self._matrix("label update", "plan.labels.update", bead, request)
+
+    def _matrix(self, name: str, operation: str, *args: Any) -> Any:
+        return self._call(
+            name,
+            lambda *a: _core().default_table().call_api(self._session, operation, *a),
+            *args,
+        )
 
     def set_document(
         self, bead: str, key: str, document: Any, *, current: Any, present: bool, actor: str

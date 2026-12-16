@@ -13,6 +13,168 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.4 (2026-12-15)
+
+### Feat
+
+- **validation**: finish-exact shadow bar S1-S8, F5 doctor note and operator runbooks
+- **work**: exact-tree finish — build M, dispatch, compare-and-swap land, skip postland
+- **validation**: router evidence keys, finish-exact shadow suppression, candidate threading
+- **validation**: trust seam for finish-exact (F1/F2/F5, shadow evaluation, ledger M/P/C)
+- **validation**: finish-exact column, landing_boundary candidate rows, shadow_at config field
+- **doctor**: skip warnings and writer_fence by default; add --section and --full
+
+### Fix
+
+- **wire**: move PLUGIN_WIRE_RELEASE and conformance fixtures to wire 2.46.0
+- **tests**: give each finish-exact merge its own commit date
+- **validation**: merge main so a finish-exact gate shards by recipe and holds identity first
+- **tests**: stop the role-apply cwd leak and guard against cwd leaks
+- **validation**: merge main so a finish-exact gate holds identity through hold_identity
+- **validation**: count only verified finishes in S2 and keep every boundary's report
+- **doctor**: keep the bd schema refresh on plain doctor and point hints at the skipped sections
+- **wire**: approve doctor --section and --full as appended optional parameters
+
+## v0.49.3 (2026-12-15)
+
+### Feat
+
+- **validation**: a remote gate placement takes the identity lock but no host slot
+
+### Fix
+
+- **validation**: report an unshardable routing entry in config validate and doctor
+- **validation**: routing shardability from the candidate's expanded recipe chain
+- **validation**: take identity before host slot on every gate path
+- **validation**: keep a failing shard's exit status when its JUnit upload is lost
+- **isolation**: hide /run, container sockets and the terminal from local fences
+- **ci**: bind each fenced verdict artifact to the job that produced it
+- **release-smoke**: honour UV_PYTHON when picking the interpreter
+- **tests**: quiet git settings in the test_work and test_host_lease_cli template fixtures
+- **tests**: thread the injected cpu_count through the broker engine end to end
+- **validation**: run the release smoke from the lock so a cold fenced runner passes
+- **validation**: run release-smoke offline so root-composition passes inside the fence
+
+### Refactor
+
+- **validation**: extract a typed validation-admission port over the flock host slots
+
+## v0.49.2 (2026-12-15)
+
+### Fix
+
+- **validation**: keep the legacy sweep exact so shadow refs are never swept
+- **ci**: retry a failed validate artifact upload up to 3 times and report a persistent failure as infra
+- **tests**: wait on a readiness line from the g21 host sentinel before scanning /proc
+- **validation**: the validator, not the candidate tree, writes the fence proof
+- **tests**: quiet git in the release-flow fixture and ignore stale maintenance locks at capture
+- **validation**: prune shadow validate refs by parsing the shadow/ tail
+- **tests**: disable git auto-gc and auto-maintenance in every test fixture repo
+- **tests**: bound frame-bridge live setup steps by the shared test budget
+- **beads-client**: harden the RemoteEndpoint session to match the Rust client
+
+## v0.49.1 (2026-12-14)
+
+### Feat
+
+- **beads**: report a wedged push lock in doctor and hive ready
+- **validation**: add work.validation_remote.ref_base (default refs/heads/bh/validate/) and root every validate ref, trigger and prune at it
+- **native**: route bh --hive/-a bd reads to the named or every hive
+- **validation**: carry the fence proof into v2 shard verdicts and the aggregate
+- **validation**: point the key run's fenced legs at DIR/fence-proof.json
+- **isolation**: run the four fence checks inside each key run and write fence-proof.json
+- **validation**: carry the advisory lane's prune and timeout settings into routed entries
+
+### Fix
+
+- **state_push**: name watched push processes so the bd boundary scan ignores them
+- **beads**: key push-lock re-entry by file identity in the canonical module
+- **native**: allow BH_DEV, BH_BD_PASS_ENABLED and BH_DEBUG through the native allow-list (bh-8snmro)
+- **test**: declare the justfile read and run just in a scratch copy for the unfenced-set test
+- **ci**: pass --backend in validate-dispatch verdict steps and keep gate and shadow runs apart
+- **work**: return at once from close --await-sync in a forwarded checkout
+- **guard**: share one store-publish matcher between the guard and the bd passthrough
+- **hub**: force bd auto-push off in the bounded aggregate bd call
+- **tests**: wait for the reaped child via pidfd instead of a sleep poll
+- **tests**: reap the bwrap-wrapped stand-in child by pid in the supervised-child test
+- **ci**: disable the microsoft apt source before apt-get update in validate-setup
+- **beads-client**: refuse userinfo in RemoteEndpoint URLs, closing the loopback-prefix bypass
+
+## v0.49.0 (2026-12-14)
+
+### Feat
+
+- **validation**: refuse to start a run when free disk is below a configurable floor
+- **doctor**: report the routing table, inert notes and shadow agreement
+- **validation**: route keys in selective_validation behind enabled, with shadows and the exit-75 split
+- **validation**: attested store, the trust edge and the boundary read filter
+- **validation**: the configured trust policy with run binding and RemoteResult.corr
+- **validation**: the verifier port and the keyless adapter with config pins
+- **validation**: offline Sigstore bundle verification and the keyless pin policy
+- **validation**: route ledger, capacity, orphan handling, circuit breaker and producer cross-check
+- **validation**: the pure router — route, static_problems and aggregate_key
+- **validation**: validate-dispatch workflow, dispatch client and shape tests
+- **validation**: phase-2 attestation writer and dispatch-plan check
+- **config**: add work.validation_routing and work.validation_trust sections
+- **validation**: gh-actions cancel, ingest by backend name, v2 verdicts from the runner
+- **validation**: RemoteBackend.cancel on the port, the fake and the contract kit
+- **validation**: the validator path set and validator_digest(commit)
+- **validation**: landing_boundary and the trust seam protocol with AdvisoryOnly
+- **validation**: remote-verdict-v2 and remote-attestation-v1 schemas
+- **beads**: the hive.sync loop as the single pusher per store, behind hive.sync.single_pusher
+- **doctor**: surface unpublished bead state in doctor, hive ready and a one-line banner
+- **work**: kick off the advisory lane after submit and show its results in work show and at finish
+- **scripts**: state the fallback reader's scope, time span and catalog-only share
+- **native**: switch the fallback counter by a per-home marker and never open a non-regular log
+- **scripts**: report the native fallback invocation share
+- **native**: count native vs delegated bh invocations when opted in
+- **native**: own hive.context in the ownership table
+- **native**: port bh hive context to Rust
+- **native**: own worktree.path in the ownership table
+- **native**: answer bh worktree path in the shim
+- **native**: own config.set and config.unset in the native table
+- **native**: port bh config set/unset at host level over yaml-edit
+- **native**: answer bh --version and -V from the lockstep package version
+- **native**: make bd native-owned
+- **native**: bh bd show/comments/list/search through a read-verb allow-list
+- **native**: make work.issue, work.list, work.ready and work.brief native-owned
+- **native**: answer bh work issue/list/ready/brief in the shim
+- **native**: make config.get native-owned
+- **native**: native dispatch, the M3 overlay, the config loader and config get
+
+### Fix
+
+- **validation**: register tests/test_engine.py as a beads-client root dependent
+- **validation**: keep the broker lease lookup on the routed path so selective validation names no workspace package
+- **test**: treat dead-state and mid-probe-reaped processes as dead in pid_alive
+- **docs**: state that routed entries do not carry the advisory lane's prune and timeout keys
+- **validation**: register the routed-gate tests as a validation-broker root dependent
+- **validation**: bound the routed gh-actions backend's git calls like the advisory lane
+- **validation**: reclaim the uv cache only on a quiet host and never on CI
+- **validation**: reclaim per-tree workspace-package builds from the uv cache automatically
+- **docs**: define runbook variables and harden the wrapper push script
+- **validation**: close a routed gate whose start fails part-way, and adopt review nits
+- **ci**: retry apt-get and re-download on sha256 mismatch in validate-setup, never accepting a bad hash
+- **validation**: harden attested records and require every expected trust check
+- **validation**: pass the submit target to the read filter and pre-check trust first
+- **validation**: refuse malformed Sigstore material instead of raising
+- **validation**: make route ledger reclaim race-safe, detect pid reuse and expire unverifiable owners
+- **config**: show a credential-shaped trust entry name as <name> in schema error locations
+- **config**: never print a credential-shaped trust entry name in a routing finding
+- **config**: honor the host routing off switch and refuse credential-shaped routing values
+- **validation**: a non-string landing_boundary phase is finish
+- **validation**: refuse a validator path that is not a regular file
+- **beads**: hold the per-store push lock around fence_data and bh bd dolt pushes
+- **beads**: force BD_DOLT_AUTO_PUSH=false on every bd process bh spawns (bh-0j84u0)
+- **beads**: one flock per Dolt store around every bead-state push
+- **work**: bound every advisory-lane git and gh call and prune expired validate refs daily
+- **work**: report a never-pushed container tip at finish as info, not a warning
+- **doctor**: classify the native/ home entry as known
+
+### Refactor
+
+- **work**: pass an explicit target_ref from every validation caller
+
 ## v0.48.0 (2026-12-13)
 
 ### Feat

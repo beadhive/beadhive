@@ -175,8 +175,22 @@ WORKTREE_PATH = RegexNormalizer(
     "<WORKTREE>",
 )
 
+# A hive checkout under the oracle world's workspace, ``.../workspace/<provider>/<org>/<repo>``:
+# the directory a routed ``bh --hive <hive> bd`` / ``bh -a bd`` names in its ``=== <prefix>  <dir>
+# ===`` frame and its "no checkout" skip line (bh-huzz9g). The world's absolute root differs per
+# case, so only the whole checkout path is replaced, and only when it ends there: a path that goes
+# on into the checkout, or a ``workspace`` directory without the three segments, is not touched.
+HIVE_PATH = RegexNormalizer(
+    "hive-path",
+    re.compile(
+        r"(?<![\w.~$:/-])/(?:[^\s'\"`<>:,;()\[\]{}/]+/)*workspace/"
+        rf"{_PATH_PART}/{_PATH_PART}/{_PATH_PART}(?![\w./-])"
+    ),
+    "<HIVE>",
+)
+
 REGISTRY: Mapping[str, RegexNormalizer] = MappingProxyType(
-    {n.name: n for n in (TIMESTAMP, LEASE, REVISION, BD_REVISION, WORKTREE_PATH)}
+    {n.name: n for n in (TIMESTAMP, LEASE, REVISION, BD_REVISION, WORKTREE_PATH, HIVE_PATH)}
 )
 
 

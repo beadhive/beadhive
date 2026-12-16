@@ -30,7 +30,7 @@ import os
 import re
 import types
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,11 +42,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
     StrictBool,
     TypeAdapter,
     ValidationError,
     field_serializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 from pydantic_core import PydanticCustomError, PydanticUndefined
@@ -1012,6 +1015,93 @@ class ValidationMemoryConfig(_Section):
         return _memory_size(value, name=info.field_name, allow_zero=True)
 
 
+class ValidationDiskConfig(_Section):
+    """Free-disk admission floor for validation runs (bh-0mif2a)."""
+
+    enabled: bool = Field(
+        True,
+        description="Refuse to start a run when a filesystem it writes is below its floor.",
+    )
+    floor: str = Field(
+        "10G",
+        description=(
+            "Minimum free space on each filesystem a run writes (worktree root, uv cache, "
+            "BH_HOME, TMPDIR): bytes, K/M/G/T, or a percentage of that filesystem; 0 or none "
+            "disables. Below it the run is refused, exit 2. BH_VALIDATION_DISK_FLOOR overrides "
+            "it per invocation."
+        ),
+    )
+    floors: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-target floor overriding `floor`; keys: worktree, uv_cache, bh_home, tmpdir."
+        ),
+    )
+    paths: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-target path overriding where that filesystem is measured; same keys as `floors`."
+        ),
+    )
+
+    @field_validator("floor", mode="before")
+    @classmethod
+    def _floor(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+    @field_validator("floors", "paths")
+    @classmethod
+    def _targets(cls, value, info):
+        unknown = set(value) - {"worktree", "uv_cache", "bh_home", "tmpdir"}
+        if unknown:
+            raise ValueError(
+                f"{info.field_name} has unknown target(s): {', '.join(sorted(unknown))}"
+            )
+        if info.field_name == "floors":
+            for key, size in value.items():
+                _memory_size(size, name=f"floors.{key}", allow_zero=True)
+        return value
+
+
+class ValidationUvReclaimConfig(_Section):
+    """Reclaim per-tree workspace-package builds from the uv cache (bh-kybeap)."""
+
+    enabled: bool = Field(
+        True,
+        description="Run `uv cache clean <workspace packages>` when the uv cache disk runs low.",
+    )
+    trigger_free: str = Field(
+        "30G",
+        description=(
+            "Reclaim at admission when the uv cache filesystem has less free space than this "
+            "(bytes, K/M/G/T or a percentage); 0 or none never reclaims. "
+            "BH_VALIDATION_UV_RECLAIM=0 disables it per invocation."
+        ),
+    )
+    timeout_seconds: int = Field(
+        600,
+        ge=1,
+        description="Longest to wait on uv's cache lock (uv waits politely; never --force).",
+    )
+    extra_packages: list[str] = Field(
+        default_factory=list,
+        description="Package names cleaned in addition to those derived from the uv workspace.",
+    )
+    quiesce_locks: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Lane lock files that must all be free, like the host validation slots, before a "
+            "reclaim; each is held exclusively for the clean and a held one defers it. "
+            "BH_VALIDATION_UV_RECLAIM_LOCKS adds more per invocation (os.pathsep-separated)."
+        ),
+    )
+
+    @field_validator("trigger_free", mode="before")
+    @classmethod
+    def _trigger(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
 class ValidationBrokerBudgetConfig(_Section):
     """`work.validation_broker.budget` — the most the local engine may grant at once (bh-qrixp)."""
 
@@ -1208,15 +1298,159 @@ class ValidationBrokerConfig(_Section):
 
 #: The remote-validation wire bounds, restated here because config contracts import nothing
 #: outside the config module; ``tests/test_validation_remote_contract.py`` pins them equal to
-#: ``beadhive.modules.work.domain.remote_validation`` (REF_PREFIX, MAX_PARALLEL,
-#: DEFAULT_MAX_PARALLEL, MAX_SHARDS).
-REMOTE_VALIDATION_REF_PREFIX = "refs/heads/validate/"
+#: ``beadhive.modules.work.domain.remote_validation`` (REF_PREFIX, LEGACY_REF_PREFIX,
+#: MAX_PARALLEL, DEFAULT_MAX_PARALLEL, MAX_SHARDS).
+#:
+#: The default ``ref_base`` (bh-am7yv4): the namespace every validate ref is pushed, force-updated
+#: and pruned under unless ``ref_base`` names another one.  ``ref_prefix`` defaults to the
+#: effective ``ref_base``, so this is also the default ref prefix.
+REMOTE_VALIDATION_REF_BASE = "refs/heads/bh/validate/"
+REMOTE_VALIDATION_REF_PREFIX = REMOTE_VALIDATION_REF_BASE
+#: The namespace the lane used before ``ref_base`` existed.  Only the one-window migration sweep
+#: (docs/runbooks/validation-routing-migration.md) ever deletes from it, and only exact
+#: ``<bead>-<12 hex>`` names directly under it.
+REMOTE_VALIDATION_LEGACY_REF_BASE = "refs/heads/validate/"
+#: The sub-prefix of a routing entry's ``ref_prefix`` its advisory SHADOW requests are pushed
+#: under, so a shadow never shares a validate ref with a gate request of the same candidate
+#: (bh-gbbdbz).  Gate requests use the ``ref_prefix`` itself.
+VALIDATION_SHADOW_REF_DIR = "shadow/"
 REMOTE_VALIDATION_MAX_PARALLEL = 20
 #: bh-dv4eo Recommendation item 7: a full fan-out is 17 jobs, leaving 3 of the account-shared 20.
 REMOTE_VALIDATION_DEFAULT_MAX_PARALLEL = 17
 REMOTE_VALIDATION_MAX_SHARDS = 32
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _REMOTE_REF_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+#: Branches a ``ref_base`` may never equal, contain or sit under: the bh worktree namespace
+#: (``wt/bead/...``) and the default integration branch.  A hive's own ``integration_branch`` is
+#: checked on the MERGED config, where a fleet ``ref_base`` meets it
+#: (:func:`ref_namespace_problems`).
+_REF_BASE_RESERVED_BRANCHES: tuple[str, ...] = ("main", "wt")
+_BRANCH_REFS = "refs/heads/"
+
+
+def _ref_segment_ok(part: str) -> bool:
+    """One ``/``-separated ref segment that ``git check-ref-format`` accepts, in the narrow
+    alphabet the lane uses (no ``..``, no trailing ``.`` or ``.lock``)."""
+    return (
+        _REMOTE_REF_PART.fullmatch(part) is not None
+        and ".." not in part
+        and not part.endswith(".")
+        and not part.endswith(".lock")
+    )
+
+
+def _refs_overlap(base: str, branch: str) -> bool:
+    """Whether a ref under ``base`` (ends in '/') could be, contain or shadow ``branch``: the
+    base names the branch itself, a namespace inside it, or a namespace that contains it."""
+    head = base[: -len("/")]
+    ref = _BRANCH_REFS + branch
+    return head == ref or head.startswith(ref + "/") or ref.startswith(base)
+
+
+def ref_base_problem(v: str, *, integration_branch: str = "main") -> str | None:
+    """Why ``v`` cannot be a ``ref_base`` (bh-am7yv4 hard limits), or ``None`` when it can.
+
+    It must start with ``refs/heads/`` and end with ``/``, have at least one non-empty segment
+    after ``refs/heads/``, pass ``git check-ref-format`` (each segment in the lane's narrow
+    alphabet), and never equal, contain or sit under the integration branch or the bh worktree
+    namespace ``refs/heads/wt/``.  ``refs/tags/`` is excluded by the first rule.  These are
+    correctness limits, not defaults: a base outside them could overwrite a real branch."""
+    if not v.startswith(_BRANCH_REFS):
+        return f"must start with {_BRANCH_REFS} (validate refs are branches; never refs/tags/)"
+    if not v.endswith("/"):
+        return "must end with '/'"
+    parts = v[len(_BRANCH_REFS) : -1].split("/")
+    if parts == [""]:
+        return f"must name at least one namespace segment after {_BRANCH_REFS}"
+    if not all(_ref_segment_ok(part) for part in parts):
+        return (
+            "must be a valid ref name: every segment non-empty, [A-Za-z0-9][A-Za-z0-9._-]*, "
+            "no '..', not ending in '.' or '.lock'"
+        )
+    for branch in dict.fromkeys((*_REF_BASE_RESERVED_BRANCHES, integration_branch)):
+        if branch and _refs_overlap(v, branch):
+            return (
+                f"must not equal, contain or sit under {_BRANCH_REFS}{branch} (the integration "
+                "branch and the bh worktree namespace refs/heads/wt/ are never pushed to)"
+            )
+    return None
+
+
+def _is_validate_ref_prefix(v: str, base: str = REMOTE_VALIDATION_REF_BASE) -> bool:
+    """Whether ``v`` is ``base`` or a sub-prefix of it ending in '/'."""
+    tail = v[len(base) :]
+    return not (
+        not v.startswith(base)
+        or not v.endswith("/")
+        or any(not _ref_segment_ok(part) for part in tail.split("/")[:-1])
+        or ".." in v
+        or ".lock/" in v
+    )
+
+
+#: The ``model_dump`` context key that leaves a DERIVED ``ref_base`` / ``ref_prefix`` (one no
+#: layer set) out of the dump.  Resolution dumps the defaults layer with it, so the defaults do
+#: not pin a derived value that a later layer's ``ref_base`` (or legacy ``ref_prefix``) moves.
+DUMP_OMIT_DERIVED = "beadhive.omit_derived"
+_REF_NAMESPACE_FIELDS = ("ref_base", "ref_prefix")
+
+
+def effective_ref_base(ref_base: str | None, ref_prefix: str | None) -> str:
+    """The ``ref_base`` a section uses (bh-am7yv4): its own when set; the legacy base
+    ``refs/heads/validate/`` when only a ``ref_prefix`` under that legacy base is set (a
+    configuration written before ``ref_base`` existed keeps loading and pushing where it did);
+    else the default ``refs/heads/bh/validate/``."""
+    if ref_base:
+        return ref_base
+    if ref_prefix and ref_prefix.startswith(REMOTE_VALIDATION_LEGACY_REF_BASE):
+        return REMOTE_VALIDATION_LEGACY_REF_BASE
+    return REMOTE_VALIDATION_REF_BASE
+
+
+def _derive_ref_namespace(model: BaseModel) -> None:
+    """Fill a ``ref_base`` / ``ref_prefix`` no layer set from the other (``effective_ref_base``;
+    ``ref_prefix`` defaults to the effective ``ref_base``).  Stored without marking the field
+    set, so an ``exclude_unset`` dump omits it and a re-validation derives it again.  Nothing is
+    refused here: whether the prefix sits under the base, and whether the base clears the hive's
+    integration branch, are questions about the MERGED config (:func:`ref_namespace_problems`)."""
+    fields_set = model.model_fields_set
+    prefix = model.ref_prefix if "ref_prefix" in fields_set else None  # type: ignore[attr-defined]
+    if "ref_base" not in fields_set:
+        object.__setattr__(model, "ref_base", effective_ref_base(None, prefix))
+    if prefix is None:
+        object.__setattr__(model, "ref_prefix", model.ref_base)  # type: ignore[attr-defined]
+
+
+def _dump_ref_namespace(model: BaseModel, data: Any, info: Any) -> Any:
+    """Drop the derived ``ref_base`` / ``ref_prefix`` from a dump made with
+    :data:`DUMP_OMIT_DERIVED` in its context; every other dump is unchanged."""
+    if isinstance(data, dict) and (info.context or {}).get(DUMP_OMIT_DERIVED):
+        for name in _REF_NAMESPACE_FIELDS:
+            if name not in model.model_fields_set:
+                data.pop(name, None)
+    return data
+
+
+def ref_namespace_problems(
+    field: str, ref_base: str, ref_prefix: str, *, integration_branch: str = "main"
+) -> list[str]:
+    """Why a MERGED section's validate-ref namespace cannot be pushed to (bh-am7yv4); empty
+    when it can.  ``ref_prefix`` must be the effective ``ref_base`` or a sub-prefix of it, and
+    the base must clear the hive's own ``integration_branch``.  Each layer is only checked
+    field by field at load (shape, ``main``, ``refs/heads/wt/``), because a fleet ``ref_base``
+    and a hive ``ref_prefix`` or ``integration_branch`` meet only once the layers are merged."""
+    found = []
+    if not _is_validate_ref_prefix(ref_prefix, ref_base):
+        found.append(
+            f"{field}.ref_prefix ({ref_prefix}) must be the effective ref_base ({ref_base}) or "
+            "a sub-prefix of it ending in '/'"
+        )
+    problem = ref_base_problem(ref_base, integration_branch=integration_branch)
+    if problem is not None:
+        found.append(f"{field}.ref_base ({ref_base}) {problem}")
+    return found
 
 
 class RemoteValidationConfig(_Section):
@@ -1271,11 +1505,25 @@ class RemoteValidationConfig(_Section):
             "17: the full fan-out of bh-dv4eo Recommendation item 7, leaving 3 slots free."
         ),
     )
+    ref_base: str = Field(
+        REMOTE_VALIDATION_REF_BASE,
+        description=(
+            "The namespace every validate ref is pushed, force-updated and pruned under "
+            "(default refs/heads/bh/validate/; unset with a ref_prefix under the legacy "
+            "refs/heads/validate/, it is that legacy base). Must start with refs/heads/, end with "
+            "'/', name at least one segment, be a valid ref name, and never equal, contain or sit "
+            "under refs/heads/main, refs/heads/wt/ or the hive's integration branch (checked on "
+            "the merged config). Changing it means editing the push trigger of the repository's "
+            "validate.yml to match (bh doctor flags a mismatch)."
+        ),
+    )
     ref_prefix: str = Field(
         REMOTE_VALIDATION_REF_PREFIX,
         description=(
-            "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a "
-            "sub-prefix of it ending in '/'. Anything outside refs/heads/validate/ is refused."
+            "Ref prefix the validate refs are pushed under: defaults to the effective ref_base; "
+            "an explicit value must be ref_base or a sub-prefix of it ending in '/' (checked on "
+            "the merged config, so a hive may narrow a fleet ref_base). Anything outside "
+            "ref_base is refused."
         ),
     )
     prune_after_days: int = Field(
@@ -1349,34 +1597,51 @@ class RemoteValidationConfig(_Section):
             )
         return v
 
+    @field_validator("ref_base")
+    @classmethod
+    def _ref_base(cls, v: str) -> str:
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"work.validation_remote.ref_base {problem}: {v!r}")
+        return v
+
     @field_validator("ref_prefix")
     @classmethod
     def _under_validate(cls, v: str) -> str:
-        tail = v[len(REMOTE_VALIDATION_REF_PREFIX) :]
-        if (
-            not v.startswith(REMOTE_VALIDATION_REF_PREFIX)
-            or not v.endswith("/")
-            or any(not _REMOTE_REF_PART.fullmatch(part) for part in tail.split("/")[:-1])
-            or ".." in v
-            or ".lock/" in v
-        ):
-            raise ValueError(
-                "work.validation_remote.ref_prefix must be "
-                f"{REMOTE_VALIDATION_REF_PREFIX} or a sub-prefix ending in '/': {v!r}"
-            )
+        # A prefix is a base or a namespace inside one, so the base hard limits hold for it too;
+        # whether it sits under the EFFECTIVE base is checked on the merged section (problems()).
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"work.validation_remote.ref_prefix {problem}: {v!r}")
         return v
 
-    def problems(self) -> list[str]:
+    @model_validator(mode="after")
+    def _derive_namespace(self):
+        _derive_ref_namespace(self)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
+        return _dump_ref_namespace(self, handler(self), info)
+
+    def problems(self, *, integration_branch: str = "main") -> list[str]:
         """Why this EFFECTIVE section cannot drive a remote run (empty when it can, or is off).
 
         Not a validator: a layer may legitimately carry only part of the section (a fleet
         default with ``repository``, a hive overlay with ``enabled`` and ``keys``), so the
         consumer checks the resolved section before submitting, and refuses (never guesses)
-        when this is non-empty.
+        when this is non-empty.  ``integration_branch`` is the hive's own (``work.
+        integration_branch``), which the effective ``ref_base`` must clear
+        (:func:`ref_namespace_problems`).
         """
         if not self.enabled:
             return []
-        found = []
+        found = ref_namespace_problems(
+            "work.validation_remote",
+            self.ref_base,
+            self.ref_prefix,
+            integration_branch=integration_branch,
+        )
         if not self.repository:
             found.append("work.validation_remote.repository is not set")
         if not self.keys:
@@ -1389,6 +1654,960 @@ class RemoteValidationConfig(_Section):
     def shard_count(self, key: str) -> int:
         """Shards for ``key``: its ``shards`` entry, else 1 (unsharded)."""
         return self.shards.get(key, 1)
+
+
+# ---- work.validation_routing + work.validation_trust (bh-nr83ti) ---------------------------
+# Routing ADR (docs/design/validation-routing-adr.md) D1 and D3; trust ADR
+# (docs/design/remote-verdict-trust-adr.md) section 8. Both sections are off by default: an
+# absent or default section is byte-for-byte today's behaviour.
+
+#: The backend types the v1 routing schema implements (bh-6l46wa scope: stage 1).
+VALIDATION_ROUTING_TYPES: tuple[str, ...] = ("local", "gh-actions")
+#: Types the routing ADR names but v1 refuses, each with the reason the refusal prints.
+VALIDATION_ROUTING_DEFERRED_TYPES: dict[str, str] = {
+    "gitea-act": (
+        "the gitea-act backend is deferred to a later molecule (routing ADR D3; the stage-1 "
+        "molecule bh-6l46wa ships local and gh-actions only)"
+    ),
+    "hyperqueue": "a reserved type name, not implemented (validation-broker ADR adoption bar)",
+    "k8s-kueue": "a reserved type name, not implemented (validation-broker ADR adoption bar)",
+}
+#: The landing-boundary columns (trust ADR "Terms"), restated because config contracts import
+#: nothing outside the config module; the work module's ``Column`` must stay equal to it.
+LANDING_COLUMNS: tuple[str, ...] = (
+    "submit",
+    "merge",
+    "molecule",
+    "union",
+    "postland",
+    "finish",
+    "finish-exact",
+)
+#: The only columns a trust entry may list in ``accept_at`` or ``shadow_at`` (trust ADR sections
+#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``).
+TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact")
+#: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
+_TrustMode = Literal["off", "shadow", "accept"]
+TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
+#: The dispatch shape a ``local`` entry hands the trust seam (routing ADR D2, D10).
+LOCAL_DISPATCH_SHAPE = "in-process"
+#: Default ``timeout`` of a gh-actions entry (routing ADR D3), sized from bh-dv4eo's cold walls.
+GH_ACTIONS_DEFAULT_TIMEOUT = "60m"
+GH_ACTIONS_DEFAULT_WORKFLOW = ".github/workflows/validate.yml"
+
+#: ``fnox:<profile>/<key>``; the key is an identifier, as ``FnoxBroker`` requires (routing ADR D9).
+_TOKEN_REF = re.compile(r"fnox:[A-Za-z0-9_-]+/[A-Za-z_][A-Za-z0-9_]*")
+#: ``<int>[smh]``; a bare integer is seconds.
+_ROUTING_DURATION = re.compile(r"([1-9][0-9]*)([smh])")
+_DURATION_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600}
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+#: Values shaped like a credential: a GitHub or GitLab token, or URL userinfo. No routing or
+#: trust field ever takes one (routing ADR D9, failure row 21); the refusal never echoes it.
+_TOKEN_SHAPE = re.compile(
+    r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}"
+    r"|://[^/\s@]+@"
+)
+_ROUTING_SECTION = "work.validation_routing"
+_TRUST_SECTION = "work.validation_trust"
+#: The name rule every routing/trust name follows, as the refusals print it.
+_NAME_RULE = "[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+
+
+def _refuse_token_shape(field: str, value: str) -> str:
+    """``value``, unless it looks like a credential (refused without echoing it).
+
+    Every string field of `work.validation_routing` and `work.validation_trust` runs through
+    this first (routing ADR D9, failure row 21; trust ADR D3): a credential-shaped value is
+    refused before any other rule can print it."""
+    if _TOKEN_SHAPE.search(value):
+        raise ValueError(
+            f"{field} holds a value shaped like a credential; secrets are never config values "
+            "(use token_ref: fnox:<profile>/<KEY>, routing ADR D9)"
+        )
+    return value
+
+
+def routing_name_is_safe(name: object) -> bool:
+    """Whether ``name`` may be printed as a routing/trust name: a string, not credential-shaped,
+    and matching ``_NAME_RULE``. A finding about any other name prints ``<name>`` instead (the
+    trust ADR D3 rule that no message echoes a value that could be a secret)."""
+    return (
+        isinstance(name, str)
+        and not _TOKEN_SHAPE.search(name)
+        and _REMOTE_NAME.fullmatch(name) is not None
+    )
+
+
+def _check_name(field: str, name: str) -> str:
+    """One routing/trust name: not credential-shaped, and ``_NAME_RULE``. The refusal names the
+    field and the rule, never the value."""
+    _refuse_token_shape(field, name)
+    if not _REMOTE_NAME.fullmatch(name):
+        raise ValueError(f"{field} must match {_NAME_RULE}")
+    return name
+
+
+def _check_names(field: str, names: list[str]) -> list[str]:
+    """Attest-key-shaped names, none repeated (the landed ``validation_remote.keys`` rule).
+    Refusals name the field, the rule and the offending positions, never a value."""
+    for name in names:
+        _refuse_token_shape(field, name)
+    bad = [index for index, name in enumerate(names) if not _REMOTE_NAME.fullmatch(name)]
+    if bad:
+        raise ValueError(
+            f"{field} has invalid name(s) at index {bad}: each must match {_NAME_RULE}"
+        )
+    if len(set(names)) != len(names):
+        raise ValueError(f"{field} must not repeat a name")
+    return names
+
+
+def routing_duration_seconds(value: int | str) -> int:
+    """Seconds in a routing duration: an int (seconds) or ``<int>[smh]``; > 0 either way."""
+    if isinstance(value, bool):
+        raise ValueError("a duration is an int of seconds or <int>[smh], not a boolean")
+    if isinstance(value, int):
+        if value <= 0:
+            raise ValueError(f"a duration must be positive: {value}")
+        return value
+    match = _ROUTING_DURATION.fullmatch(value)
+    if match is None:
+        raise ValueError("not a duration (want an int of seconds or <int>[smh], e.g. 45m)")
+    return int(match.group(1)) * _DURATION_UNIT_SECONDS[match.group(2)]
+
+
+class RoutingAccepts(_Section):
+    """`accepts` of one routing entry (routing ADR D5): which keys the entry may take.
+
+    v1 has no ``host_brake`` filter: it needs a sensor-backed brake reading (bh-6a76l.3), and is
+    refused until then rather than silently matching nothing.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    keys: list[str] | None = Field(
+        None,
+        description=(
+            "Allow-list of attest key names this entry may take. Absent means every key; an "
+            "empty list is refused (it can never match). Names must exist in the hive's key "
+            "catalog."
+        ),
+    )
+    max_expected_s: float | None = Field(
+        None,
+        gt=0,
+        description=(
+            "Match only keys whose expected wall here (the median of the command's newest 20 "
+            "local runs, else work.attest.keys[].resources.expected_s) is at most this many "
+            "seconds. Absent matches every duration."
+        ),
+    )
+    unknown_duration: Literal["match", "skip"] = Field(
+        "skip",
+        description=(
+            "With max_expected_s set, how a key with no expected wall is treated: skip (the "
+            "default; it falls through to the next entry) or match."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_host_brake(cls, data):
+        if isinstance(data, Mapping) and "host_brake" in data:
+            raise ValueError(
+                "accepts.host_brake is not implemented in v1: it needs a sensor-backed host "
+                "brake reading (bh-6a76l.3); remove it"
+            )
+        return data
+
+    @field_validator("keys")
+    @classmethod
+    def _key_list(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        if not v:
+            raise ValueError(
+                "accepts.keys must not be empty: an empty allow-list never matches (omit it "
+                "to accept every key)"
+            )
+        return _check_names(f"{_ROUTING_SECTION}.backends[].accepts.keys", v)
+
+    def admits(self, key: str) -> bool:
+        """Whether ``keys`` lets ``key`` through (duration is the router's, routing ADR D5)."""
+        return self.keys is None or key in self.keys
+
+
+class _RoutingBackendBase(_Section):
+    """Fields every routing entry shares (routing ADR D3)."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: str = Field(
+        ...,
+        description=(
+            "Instance name, unique in the list: [A-Za-z0-9][A-Za-z0-9._-]{0,127}. Trust config "
+            "(work.validation_trust.<name>) and verdict provenance are keyed by it."
+        ),
+    )
+    enabled: bool = Field(True, description="Skip this entry without deleting it.")
+    accepts: RoutingAccepts = Field(
+        default_factory=RoutingAccepts, description="Which keys this entry may take."
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _entry_name(cls, v: str) -> str:
+        return _check_name(f"{_ROUTING_SECTION}.backends[].name", v)
+
+    @property
+    def is_remote(self) -> bool:
+        return self.type != "local"  # type: ignore[attr-defined]
+
+
+class LocalRoutingBackend(_RoutingBackendBase):
+    """A ``local`` routing entry: this host's validation broker, whatever engine it selected."""
+
+    type: Literal["local"] = Field(..., description="local: this host's broker (routing ADR D2).")
+    max_queued: int | None = Field(
+        None,
+        ge=0,
+        description=(
+            "At capacity while the engine's queued count is at least this; absent means never "
+            "at capacity (it queues, as today)."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_shards(cls, data):
+        if isinstance(data, Mapping) and "shards" in data:
+            raise ValueError(
+                "shards is refused on a local routing entry: local sharding stays inside the key "
+                "command (routing ADR D3, D8)"
+            )
+        return data
+
+    @property
+    def dispatch_shape(self) -> str:
+        """What the trust seam is told (routing ADR D10): a local run is in-process."""
+        return LOCAL_DISPATCH_SHAPE
+
+
+class GhActionsRoutingBackend(_RoutingBackendBase):
+    """A ``gh-actions`` routing entry: GitHub-hosted runners (routing ADR D3)."""
+
+    type: Literal["gh-actions"] = Field(..., description="gh-actions: GitHub-hosted runners.")
+    repository: str = Field(
+        ...,
+        description="owner/name of the repository whose workflow runs the keys (required).",
+    )
+    workflow: str = Field(
+        GH_ACTIONS_DEFAULT_WORKFLOW, description="Repository-relative path of the workflow."
+    )
+    workflow_name: str = Field(
+        "validate", description="The workflow's `name:`, used to correlate its runs."
+    )
+    runner_labels: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional. Not sent on the wire; checked against the workflow's pinned runs-on "
+            "(today ubuntu-24.04), so a floating label is reported."
+        ),
+    )
+    token_ref: str | None = Field(
+        None,
+        description=(
+            "fnox:<profile>/<KEY> naming the credential (resolved per call through fnox; never a "
+            "literal secret). Absent uses gh's own auth, the landed behaviour."
+        ),
+    )
+    dispatch: Literal["candidate-ref", "main-with-input"] = Field(
+        "candidate-ref",
+        description=(
+            "candidate-ref (the default, phase 1): push the wrapper to ref_prefix and run the "
+            "workflow from the candidate's tree; advisory at every column. main-with-input "
+            "(phase 2): dispatch the workflow on the integration branch with the candidate's sha "
+            "as an input. Passed to the trust seam; only main-with-input can ever count."
+        ),
+    )
+    max_parallel: int = Field(
+        REMOTE_VALIDATION_DEFAULT_MAX_PARALLEL,
+        ge=1,
+        le=REMOTE_VALIDATION_MAX_PARALLEL,
+        description=(
+            "Most jobs of this entry running at once, 1 to 20 (GitHub Free's account-wide "
+            "limit); enabled entries on one owner may sum to at most 20."
+        ),
+    )
+    timeout: int | str = Field(
+        GH_ACTIONS_DEFAULT_TIMEOUT,
+        description="Run deadline: an int of seconds or <int>[smh] (default 60m).",
+    )
+    shards: dict[str, int] = Field(
+        default_factory=dict,
+        description="Shards per key on this entry, 1 to 32; a key not listed runs unsharded.",
+    )
+    ref_base: str = Field(
+        REMOTE_VALIDATION_REF_BASE,
+        description=(
+            "The namespace this entry's validate refs are pushed, force-updated and pruned under "
+            "(default refs/heads/bh/validate/; unset with a ref_prefix under the legacy "
+            "refs/heads/validate/, it is that legacy base); the same hard limits as "
+            "work.validation_remote.ref_base. A candidate-ref entry's workflow push trigger must "
+            "match it."
+        ),
+    )
+    ref_prefix: str = Field(
+        REMOTE_VALIDATION_REF_PREFIX,
+        description=(
+            "Ref prefix the validate refs are pushed under: defaults to the entry's ref_base; an "
+            "explicit value must be ref_base or a sub-prefix of it ending in '/' "
+            "(workflow_dispatch takes branches only, bh-dv4eo E6)."
+        ),
+    )
+    prune_after_days: int = Field(
+        7,
+        ge=1,
+        description=(
+            "Days a validate ref is kept before the entry's automatic prune deletes it; also "
+            "how long the route ledger keeps a request whose run never finishes."
+        ),
+    )
+    prune_interval_hours: int = Field(
+        24,
+        ge=1,
+        description=(
+            "Hours between the entry's automatic prune of expired validate refs (at a routed "
+            "gate); one prune per host per interval, kept by a stamp file. Only refs under the "
+            "entry's ref_prefix are ever deleted; a failure is a warning."
+        ),
+    )
+    git_timeout_seconds: int = Field(
+        60,
+        ge=1,
+        description="Seconds each git call of the entry (rev-parse, ls-remote, ...) may take.",
+    )
+    push_timeout_seconds: int = Field(
+        300,
+        ge=1,
+        description="Seconds a git push or fetch of the entry may take.",
+    )
+    gh_timeout_seconds: int = Field(
+        120,
+        ge=1,
+        description="Seconds each gh call of the entry (run list, run view, ...) may take.",
+    )
+
+    @field_validator("repository")
+    @classmethod
+    def _owner_name(cls, v: str) -> str:
+        field = f"{_ROUTING_SECTION}.backends[].repository"
+        _refuse_token_shape(field, v)
+        parts = v.split("/")
+        if len(parts) != 2 or not all(_REMOTE_NAME.fullmatch(p) for p in parts):
+            raise ValueError(f"{field} must be owner/name, each part matching {_NAME_RULE}")
+        return v
+
+    @field_validator("workflow")
+    @classmethod
+    def _repo_relative(cls, v: str) -> str:
+        _refuse_token_shape(f"{_ROUTING_SECTION}.backends[].workflow", v)
+        parts = v.split("/")
+        if not v or v.startswith("/") or any(part in ("", ".", "..") for part in parts):
+            raise ValueError(
+                f"{_ROUTING_SECTION}.backends[].workflow must be a repository-relative path"
+            )
+        return v
+
+    @field_validator("workflow_name")
+    @classmethod
+    def _workflow_name(cls, v: str) -> str:
+        _refuse_token_shape(f"{_ROUTING_SECTION}.backends[].workflow_name", v)
+        if not v.strip():
+            raise ValueError(f"{_ROUTING_SECTION}.backends[].workflow_name must not be blank")
+        return v
+
+    @field_validator("runner_labels")
+    @classmethod
+    def _labels(cls, v: list[str]) -> list[str]:
+        return _check_names(f"{_ROUTING_SECTION}.backends[].runner_labels", v)
+
+    @field_validator("token_ref")
+    @classmethod
+    def _fnox_ref(cls, v: str | None) -> str | None:
+        if v is not None and not _TOKEN_REF.fullmatch(v):
+            # Never echo it: a malformed reference may be a pasted secret.
+            raise ValueError(
+                f"{_ROUTING_SECTION}.backends[].token_ref must be fnox:<profile>/<KEY> (the key "
+                "an identifier); no other form, and never a literal secret"
+            )
+        return v
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _not_boolean(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("a duration is an int of seconds or <int>[smh], not a boolean")
+        return v
+
+    @field_validator("timeout")
+    @classmethod
+    def _duration(cls, v: int | str) -> int | str:
+        routing_duration_seconds(v)
+        return v
+
+    @field_validator("shards")
+    @classmethod
+    def _shard_counts(cls, v: dict[str, int]) -> dict[str, int]:
+        _check_names(f"{_ROUTING_SECTION}.backends[].shards", list(v))
+        bad = sorted(
+            key
+            for key, count in v.items()
+            if isinstance(count, bool) or not 1 <= count <= REMOTE_VALIDATION_MAX_SHARDS
+        )
+        if bad:
+            # The keys passed the name check above; the counts are never echoed.
+            raise ValueError(
+                f"{_ROUTING_SECTION}.backends[].shards must be 1..{REMOTE_VALIDATION_MAX_SHARDS} "
+                f"per key; refused for key(s): {bad}"
+            )
+        return v
+
+    @field_validator("ref_base")
+    @classmethod
+    def _ref_base(cls, v: str) -> str:
+        field = f"{_ROUTING_SECTION}.backends[].ref_base"
+        _refuse_token_shape(field, v)
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"{field} {problem}")
+        return v
+
+    @field_validator("ref_prefix")
+    @classmethod
+    def _under_validate(cls, v: str) -> str:
+        field = f"{_ROUTING_SECTION}.backends[].ref_prefix"
+        _refuse_token_shape(field, v)
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"{field} {problem}")
+        return v
+
+    @model_validator(mode="after")
+    def _derive_namespace(self):
+        _derive_ref_namespace(self)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
+        return _dump_ref_namespace(self, handler(self), info)
+
+    def ref_namespace_problems(self, *, integration_branch: str = "main") -> list[str]:
+        """:func:`ref_namespace_problems` for this entry, named by the entry."""
+        return ref_namespace_problems(
+            f"{_ROUTING_SECTION} entry {self.name!r}",
+            self.ref_base,
+            self.ref_prefix,
+            integration_branch=integration_branch,
+        )
+
+    @property
+    def dispatch_shape(self) -> str:
+        """What the trust seam is told (routing ADR D10): this entry's ``dispatch``."""
+        return self.dispatch
+
+    @property
+    def owner(self) -> str:
+        """The repository owner: the account whose concurrent-job limit this entry draws on."""
+        return self.repository.split("/", 1)[0]
+
+    @property
+    def timeout_seconds(self) -> int:
+        return routing_duration_seconds(self.timeout)
+
+    def shard_count(self, key: str) -> int:
+        """Shards for ``key`` on this entry: its ``shards`` entry, else 1 (unsharded)."""
+        return self.shards.get(key, 1)
+
+    def runner_label_problems(self, runs_on: Sequence[str]) -> list[str]:
+        """Each configured runner label the workflow's pinned ``runs-on`` does not carry.
+
+        ``runs_on`` is every label the workflow file's jobs pin; the caller reads the file (bh
+        doctor). Empty ``runner_labels`` is never a problem: the field is optional."""
+        pinned = set(runs_on)
+        return [
+            f"{_ROUTING_SECTION} entry {self.name!r}: runner label {label!r} is not a runs-on "
+            f"label the workflow {self.workflow} pins ({sorted(pinned)})"
+            for label in self.runner_labels
+            if label not in pinned
+        ]
+
+
+#: One routing entry, discriminated on ``type`` (routing ADR D3; v1: local and gh-actions).
+RoutingBackend = typing.Annotated[
+    LocalRoutingBackend | GhActionsRoutingBackend, Field(discriminator="type")
+]
+
+
+class ValidationRoutingConfig(_Section):
+    """`work.validation_routing` — priority-ordered placement of attest keys (routing ADR D1, D3).
+
+    Off by default; off is byte-identical to today (no router call, no ledger, no shadow).
+    Layered per hive over global with the landed rule: a mapping merges field by field and a
+    list replaces the lower layer's list whole, so ``backends`` comes whole, in its own order,
+    from the most specific layer that sets it. A host may only set ``enabled: false`` and
+    ``fnox_config``. The routing schema has no trust field: whether a verdict counts is
+    ``work.validation_trust``'s, read through the trust seam (routing ADR D10).
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Opt in to routing attest keys across the backends below. Off (the default) is "
+            "today's behaviour byte for byte. A host may only turn it off."
+        ),
+    )
+    backends: list[RoutingBackend] = Field(
+        default_factory=list,
+        description=(
+            "Named backend entries in priority order; the first eligible, healthy entry with "
+            "capacity takes a key. v1 types: local and gh-actions. A trailing local entry is the "
+            "catch-all every gated key needs."
+        ),
+    )
+    advisory_shadow: bool = Field(
+        True,
+        description=(
+            "Send an advisory copy of a gate key to the first remote entry the trust seam "
+            "stopped; the gate never waits on it."
+        ),
+    )
+    retry_unknown: int = Field(
+        1,
+        ge=0,
+        le=3,
+        description="Retries per key per gate of a pre-execution exit 75 (routing ADR D7).",
+    )
+    health_ttl_s: float = Field(60, gt=0, description="Seconds a backend health probe is cached.")
+    unhealthy_after: int = Field(
+        3, ge=1, description="Consecutive exit-75 results from one remote entry before cooldown."
+    )
+    cooldown_s: float = Field(
+        600, gt=0, description="Seconds a remote entry stays unhealthy after the breaker trips."
+    )
+    fnox_config: str = Field(
+        "",
+        description=(
+            "Absolute path of this host's fnox config, which resolves every token_ref. "
+            "Host-local (set it in host.yaml)."
+        ),
+    )
+
+    @field_validator("backends", mode="before")
+    @classmethod
+    def _implemented_types(cls, v):
+        """Refuse a type v1 does not implement with its reason, before the discriminator's
+        generic "does not match any of the expected tags" (routing ADR D3)."""
+        if not isinstance(v, list):
+            return v
+        for index, entry in enumerate(v):
+            if not isinstance(entry, Mapping) or "type" not in entry:
+                continue
+            kind = entry["type"]
+            if kind in VALIDATION_ROUTING_TYPES:
+                continue
+            where = f"{_ROUTING_SECTION}.backends[{index}].type"
+            reason = VALIDATION_ROUTING_DEFERRED_TYPES.get(kind) if isinstance(kind, str) else None
+            if reason is not None:
+                # A deferred type is one of the names above, never a configured secret.
+                raise ValueError(f"{where} {kind!r} is refused: {reason}")
+            raise ValueError(
+                f"{where} must be one of {list(VALIDATION_ROUTING_TYPES)}: the value is unknown"
+            )
+        return v
+
+    @field_validator("backends")
+    @classmethod
+    def _unique_names(cls, v):
+        names = [entry.name for entry in v]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"{_ROUTING_SECTION}.backends names must be unique: {repeated}")
+        return v
+
+    @field_validator("fnox_config")
+    @classmethod
+    def _absolute(cls, v: str) -> str:
+        _refuse_token_shape(f"{_ROUTING_SECTION}.fnox_config", v)
+        if v and not Path(v).expanduser().is_absolute():
+            raise ValueError(f"{_ROUTING_SECTION}.fnox_config must be an absolute path")
+        return v
+
+    def backend(self, name: str) -> LocalRoutingBackend | GhActionsRoutingBackend | None:
+        """The entry called ``name``, enabled or not; None when the list has no such entry."""
+        return next((entry for entry in self.backends if entry.name == name), None)
+
+    def enabled_backends(self) -> list[LocalRoutingBackend | GhActionsRoutingBackend]:
+        """The enabled entries, in priority order."""
+        return [entry for entry in self.backends if entry.enabled]
+
+    def problems(
+        self,
+        *,
+        validation_remote_enabled: bool = False,
+        catalog: Collection[str] | None = None,
+        integration_branch: str = "main",
+    ) -> list[str]:
+        """Why this EFFECTIVE section cannot route (empty when it can, or when it is off).
+
+        Not validators, for the reason ``RemoteValidationConfig.problems`` gives: a layer may
+        carry only part of the section. ``validation_remote_enabled`` is the same hive's
+        effective ``work.validation_remote.enabled``; ``catalog`` is that hive's attest key
+        names (None skips the catalog check); ``integration_branch`` is the hive's own, which
+        every gh-actions entry's ``ref_base`` must clear (:func:`ref_namespace_problems`). The
+        per-hive trust cross-checks and the router's static route check (routing ADR D4) are
+        their own functions.
+        """
+        if not self.enabled:
+            return []
+        found = []
+        if not self.enabled_backends():
+            found.append(f"{_ROUTING_SECTION}.enabled is true but no backend entry is enabled")
+        if validation_remote_enabled:
+            found.append(
+                f"{_ROUTING_SECTION} and work.validation_remote are both enabled: two sources of "
+                "truth for one remote (routing ADR D1); disable one"
+            )
+        for entry in self.backends:
+            if isinstance(entry, GhActionsRoutingBackend):
+                found.extend(entry.ref_namespace_problems(integration_branch=integration_branch))
+                found.extend(self._remote_entry_problems(entry))
+        if catalog is not None:
+            found.extend(self._catalog_problems(set(catalog)))
+        found.extend(self._account_limit_problems())
+        found.extend(self._shared_ref_problems())
+        return found
+
+    def _remote_entry_problems(self, entry: GhActionsRoutingBackend) -> list[str]:
+        """Shards outside ``accepts.keys``; a ``token_ref`` this host cannot resolve."""
+        found = []
+        unknown = sorted(set(entry.shards) - set(entry.accepts.keys or entry.shards))
+        if unknown:
+            found.append(
+                f"{_ROUTING_SECTION} entry {entry.name!r}: shards names key(s) not in "
+                f"accepts.keys: {unknown}"
+            )
+        if entry.token_ref is not None and not self.fnox_config:
+            found.append(
+                f"{_ROUTING_SECTION} entry {entry.name!r}: token_ref is set but this host has "
+                f"no {_ROUTING_SECTION}.fnox_config to resolve it"
+            )
+        return found
+
+    def _catalog_problems(self, known: set[str]) -> list[str]:
+        """``accepts.keys`` names that the hive's attest catalog does not have."""
+        found = []
+        for entry in self.backends:
+            unknown = sorted(set(entry.accepts.keys or ()) - known)
+            if unknown:
+                found.append(
+                    f"{_ROUTING_SECTION} entry {entry.name!r}: accepts.keys names key(s) not "
+                    f"in this hive's attest catalog: {unknown}"
+                )
+        return found
+
+    def _shared_ref_problems(self) -> list[str]:
+        """Enabled gh-actions entries on one repository whose validate refs would collide.
+
+        Each entry pushes gate requests under its ``ref_prefix`` and shadow requests under
+        ``<ref_prefix>shadow/``; two entries sharing either namespace would push one candidate's
+        wrappers to the same ref, so one overwrites the other (bh-gbbdbz)."""
+        owners: dict[tuple[str, str], str] = {}
+        found = []
+        for entry in self.enabled_backends():
+            if not isinstance(entry, GhActionsRoutingBackend):
+                continue
+            for prefix in (entry.ref_prefix, entry.ref_prefix + VALIDATION_SHADOW_REF_DIR):
+                first = owners.setdefault((entry.repository, prefix), entry.name)
+                if first != entry.name:
+                    found.append(
+                        f"{_ROUTING_SECTION} entries {first!r} and {entry.name!r} both push "
+                        f"validate refs under {prefix} on one repository: give each its own "
+                        "ref_prefix (a shadow uses <ref_prefix>shadow/)"
+                    )
+                    break
+        return found
+
+    def _account_limit_problems(self) -> list[str]:
+        """Enabled gh-actions entries on one owner may sum ``max_parallel`` to 20 at most."""
+        by_owner: dict[str, int] = {}
+        for entry in self.enabled_backends():
+            if isinstance(entry, GhActionsRoutingBackend):
+                by_owner[entry.owner] = by_owner.get(entry.owner, 0) + entry.max_parallel
+        return [
+            f"{_ROUTING_SECTION}: enabled gh-actions entries on owner {owner!r} sum "
+            f"max_parallel to {total}, above GitHub's account-wide "
+            f"{REMOTE_VALIDATION_MAX_PARALLEL}"
+            for owner, total in sorted(by_owner.items())
+            if total > REMOTE_VALIDATION_MAX_PARALLEL
+        ]
+
+
+class GhActionsTrustPins(_Section):
+    """`pins` of a gh-actions trust entry (trust ADR sections 5 and 8). Every pin is compared
+    exactly by the verifier; an unset pin fails verification, it never defaults to a pass."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    repository_id: int | None = Field(
+        None,
+        ge=1,
+        description="The numeric GitHub repository id (sourceRepositoryIdentifier).",
+    )
+    identity: str = Field(
+        "",
+        description=(
+            "The exact certificate identity: https://github.com/<repo>/<workflow path>@refs/"
+            "heads/main. Compared whole, never by prefix."
+        ),
+    )
+    source_ref: str = Field(
+        "", description="The pinned source ref (sourceRepositoryRef), e.g. refs/heads/main."
+    )
+    trigger: Literal["workflow_dispatch"] = Field(
+        "workflow_dispatch", description="The pinned buildTrigger: workflow_dispatch only."
+    )
+    trusted_root_sha256: str = Field(
+        "", description="sha256 of the pinned Sigstore trusted_root.jsonl (64 lowercase hex)."
+    )
+    seed_identity: str = Field(
+        "",
+        description=(
+            "The cache-seeding workflow's certificate identity; never equal to identity. Empty: "
+            "only cache mode none qualifies."
+        ),
+    )
+
+    @field_validator("identity", "seed_identity")
+    @classmethod
+    def _certificate_identity(cls, v: str, info) -> str:
+        field = f"{_TRUST_SECTION}.<name>.pins.{info.field_name}"
+        _refuse_token_shape(field, v)
+        if v and (not v.startswith("https://github.com/") or "@refs/heads/" not in v):
+            raise ValueError(
+                f"{field} must be an exact certificate identity "
+                "https://github.com/<owner>/<repo>/<workflow path>@refs/heads/<branch>"
+            )
+        return v
+
+    @field_validator("source_ref")
+    @classmethod
+    def _branch_ref(cls, v: str) -> str:
+        field = f"{_TRUST_SECTION}.<name>.pins.source_ref"
+        _refuse_token_shape(field, v)
+        if v and (not v.startswith("refs/heads/") or v == "refs/heads/"):
+            raise ValueError(f"{field} must be a full branch ref (refs/heads/<branch>)")
+        return v
+
+    @field_validator("trusted_root_sha256")
+    @classmethod
+    def _digest(cls, v: str) -> str:
+        if v and not _SHA256_HEX.fullmatch(v):
+            raise ValueError(
+                f"{_TRUST_SECTION}.<name>.pins.trusted_root_sha256 must be 64 lowercase hex"
+            )
+        return v
+
+
+class ValidationTrustConfig(_Section):
+    """One `work.validation_trust.<entry-name>` entry (trust ADR section 8; routing ADR D3).
+
+    Keyed by a routing entry's NAME; global layer only (a per-hive or host-layer value is
+    refused, never dropped). Every field left out takes its off value, and ``mode: off`` is
+    today's behaviour byte for byte. Only remote types take a trust entry: ``local`` is refused
+    (a local entry counts at every column with no trust entry). v1 implements ``gh-actions``;
+    ``gitea-act`` is deferred with its backend.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    type: Literal["gh-actions"] = Field(
+        ...,
+        description=(
+            "Must equal the routed entry's type; a hive routing this name with another type is "
+            "refused. local is refused; v1 implements gh-actions."
+        ),
+    )
+    mode: _TrustMode = Field(
+        "off",
+        description=(
+            "off (the default; today's behaviour), shadow (verify and record, never count) or "
+            "accept (may satisfy the accept_at columns)."
+        ),
+    )
+    accept_at: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact]; "
+            "finish-exact requires submit; any other column is refused."
+        ),
+    )
+    shadow_at: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns at which verdicts are verified and recorded but never count, under mode "
+            "shadow or accept: a subset of [submit, merge, finish-exact], disjoint from accept_at "
+            "(trust ADR Amendment S1B, 1b.6). Empty (the default) changes nothing."
+        ),
+    )
+    accept_keys: list[str] = Field(
+        default_factory=list,
+        description="Attest keys whose verdicts may count; empty (the default) counts none.",
+    )
+    max_age: str | None = Field(
+        None,
+        description=(
+            "ISO-8601 duration; absent uses the global verdict TTL. It may only shorten that TTL."
+        ),
+    )
+    fence_mechanisms: list[str] = Field(
+        default_factory=list,
+        description="Fence mechanisms that count as fenced (e.g. sysctl, apparmor).",
+    )
+    fence_exempt_keys: list[str] = Field(
+        default_factory=list,
+        description="Keys with no fenced leg that may report fence state not-applicable.",
+    )
+    validator_digests: list[str] = Field(
+        default_factory=list,
+        description="Allow-listed validator digests (64 lowercase hex); empty refuses accept mode.",
+    )
+    pins: GhActionsTrustPins = Field(
+        default_factory=GhActionsTrustPins,
+        description="The verifier's identity pins for this entry (trust ADR section 5).",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _yaml_off(cls, data):
+        """YAML 1.1 reads a bare ``mode: off`` as false; map that one value back to "off"."""
+        if isinstance(data, Mapping) and data.get("mode") is False:
+            return {**data, "mode": "off"}
+        return data
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _trust_type(cls, v):
+        if v == "local":
+            raise ValueError(
+                f"{_TRUST_SECTION}.<name>.type local is refused: a local entry counts at every "
+                "column with no trust entry, and may not have one (trust ADR section 8)"
+            )
+        reason = VALIDATION_ROUTING_DEFERRED_TYPES.get(v) if isinstance(v, str) else None
+        if reason is not None:
+            raise ValueError(f"{_TRUST_SECTION}.<name>.type {v!r} is refused: {reason}")
+        return v
+
+    @field_validator("accept_at", "shadow_at")
+    @classmethod
+    def _accept_columns(cls, v: list[str], info) -> list[str]:
+        field = info.field_name
+        outside = [index for index, column in enumerate(v) if column not in TRUST_ACCEPT_COLUMNS]
+        if outside:
+            raise ValueError(
+                f"{_TRUST_SECTION}.<name>.{field} may list only {list(TRUST_ACCEPT_COLUMNS)}; "
+                f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
+                "finish never accept a remote verdict; finish-exact is the only main-bound column)"
+            )
+        if len(set(v)) != len(v):
+            raise ValueError(f"{_TRUST_SECTION}.<name>.{field} must not repeat a column")
+        return v
+
+    @field_validator("accept_keys", "fence_exempt_keys")
+    @classmethod
+    def _names(cls, v: list[str], info) -> list[str]:
+        return _check_names(f"{_TRUST_SECTION}.<name>.{info.field_name}", v)
+
+    @field_validator("fence_mechanisms")
+    @classmethod
+    def _mechanisms(cls, v: list[str]) -> list[str]:
+        """Adapter names such as ``sysctl`` or ``container:<runtime>`` (trust ADR section 7)."""
+        for name in v:
+            _refuse_token_shape(f"{_TRUST_SECTION}.<name>.fence_mechanisms", name)
+        if any(not name or name != name.strip() or " " in name for name in v):
+            raise ValueError(
+                f"{_TRUST_SECTION}.<name>.fence_mechanisms entries must be non-blank names"
+            )
+        if len(set(v)) != len(v):
+            raise ValueError(f"{_TRUST_SECTION}.<name>.fence_mechanisms must not repeat a name")
+        return v
+
+    @field_validator("max_age")
+    @classmethod
+    def _iso_duration(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        try:
+            parsed = _TIMEDELTA.validate_python(v)
+        except ValidationError:
+            raise ValueError(
+                f"{_TRUST_SECTION}.<name>.max_age is not an ISO-8601 duration (want PT4H / P1D)"
+            ) from None
+        if parsed.total_seconds() <= 0:
+            raise ValueError(f"{_TRUST_SECTION}.<name>.max_age must be positive")
+        return v
+
+    @field_validator("validator_digests")
+    @classmethod
+    def _digests(cls, v: list[str]) -> list[str]:
+        if any(not _SHA256_HEX.fullmatch(digest) for digest in v):
+            raise ValueError(
+                f"{_TRUST_SECTION}.<name>.validator_digests entries must be 64 lowercase hex"
+            )
+        if len(set(v)) != len(v):
+            raise ValueError(f"{_TRUST_SECTION}.<name>.validator_digests must not repeat a digest")
+        return v
+
+    def problems(self, name: str) -> list[str]:
+        """The trust ADR section 8 refusals that read more than one field of this entry.
+
+        The one-field refusals (``local`` as a type, a column outside [submit, merge]) are
+        validators; the layer refusal and the per-hive checks need more than one entry and live
+        with the effective-config checks."""
+        found = []
+        where = f"{_TRUST_SECTION}.{name if routing_name_is_safe(name) else '<name>'}"
+        if self.pins.seed_identity and self.pins.seed_identity == self.pins.identity:
+            found.append(
+                f"{where}.pins.seed_identity equals pins.identity: a cache seed manifest must be "
+                "signed under its own workflow identity, never the verdict signer's (trust ADR "
+                "section 1, condition 9)"
+            )
+        if "finish-exact" in self.accept_at and "submit" not in self.accept_at:
+            found.append(
+                f"{where}.accept_at lists finish-exact without submit: the last gate before main "
+                "is the last to trust a remote verdict (trust ADR Amendment S1B, decision 6)"
+            )
+        overlap = [column for column in self.shadow_at if column in self.accept_at]
+        if overlap:
+            found.append(f"{where}.shadow_at and accept_at must be disjoint; both list {overlap}")
+        if self.mode == "accept" and not self.validator_digests:
+            found.append(
+                f"{where}.validator_digests is empty with mode accept: an empty validator "
+                "allow-list refuses accept mode (trust ADR section 4)"
+            )
+        return found
+
+    def accepts_at(self, column: str) -> bool:
+        """Whether this entry's config opts ``column`` in (``mode: accept`` and listed). The type,
+        dispatch shape and per-hive bounds are the trust seam's, not this method's."""
+        return self.mode == "accept" and column in self.accept_at
+
+
+def validation_trust_problems(trust: Mapping[str, ValidationTrustConfig]) -> list[str]:
+    """Every per-entry refusal of the (global) `work.validation_trust` section, by name."""
+    return [problem for name in sorted(trust) for problem in trust[name].problems(name)]
 
 
 class GatePushConfig(_Section):
@@ -1595,6 +2814,20 @@ class WorkConfig(_Section):
             "systemd scope and a MemAvailable admission floor."
         ),
     )
+    validation_disk: ValidationDiskConfig = Field(
+        default_factory=ValidationDiskConfig,
+        description=(
+            "Host free-disk floor for validation runs: refuse to start (exit 2) when the "
+            "worktree root, uv cache, BH_HOME or TMPDIR filesystem is below it."
+        ),
+    )
+    validation_uv_reclaim: ValidationUvReclaimConfig = Field(
+        default_factory=ValidationUvReclaimConfig,
+        description=(
+            "Host reclaim of per-tree workspace-package builds from the uv cache when its "
+            "filesystem runs low (names derived from the uv workspace members)."
+        ),
+    )
     validation_broker: ValidationBrokerConfig = Field(
         default_factory=ValidationBrokerConfig,
         description=(
@@ -1607,6 +2840,22 @@ class WorkConfig(_Section):
         description=(
             "Opt-in ADVISORY remote validation (GitHub Actions): which keys run remotely on a "
             "submitted tree, and how. Off by default; results never satisfy a gate."
+        ),
+    )
+    validation_routing: ValidationRoutingConfig = Field(
+        default_factory=ValidationRoutingConfig,
+        description=(
+            "Opt-in priority-ordered placement of attest keys across named backends (local, "
+            "gh-actions), routing ADR. Off by default: today's behaviour byte for byte. Has no "
+            "trust field; see validation_trust."
+        ),
+    )
+    validation_trust: dict[str, ValidationTrustConfig] = Field(
+        default_factory=dict,
+        description=(
+            "Per routing-entry NAME: whether that entry's remote verdicts may count, and under "
+            "which pins (remote-verdict trust ADR section 8). Global layer only: a per-hive or "
+            "host value is refused. Every entry defaults to mode off."
         ),
     )
     validation_protocol: Literal["none", "beadhive-validation-result/v1"] = Field(
@@ -1794,6 +3043,17 @@ class WorkConfig(_Section):
             raise ValueError(
                 f"work.validate_subset must contain the {SUBSET_PLACEHOLDER} placeholder "
                 f"(where the failing test names go): {v!r}"
+            )
+        return v
+
+    @field_validator("validation_trust")
+    @classmethod
+    def _trust_entry_names(cls, v):
+        for name in v:
+            _refuse_token_shape("work.validation_trust.<name> (an entry name)", name)
+        if any(not _REMOTE_NAME.fullmatch(name) for name in v):
+            raise ValueError(
+                f"work.validation_trust entry names must be routing entry names ({_NAME_RULE})"
             )
         return v
 
@@ -2587,9 +3847,12 @@ def _readiness_switch(value):
 
 # ---- hive.sync (batch bead sync, trust-profiles ADR section 5, bh-midl0) ------------------
 
-#: The verbs that always push synchronously (partitioning ADR condition 18): lifecycle state is
-#: never published ahead of the worktree commits it describes. ``hive.sync.durable_verbs`` must
-#: keep them.
+#: The verbs ``hive.sync.durable_verbs`` must keep. Durability contract (amended 2026-12-14,
+#: DECISION bh-8v5mxc): a durable verb returns once its state is committed locally, its work
+#: backup is pushed (partitioning ADR condition 18's ordering, unchanged) and a flush is
+#: requested; it is published when the pusher's next push lands, which ``--await-sync`` waits
+#: for. These two request an immediate flush. The single pusher (``hive.sync.single_pusher``,
+#: bh-kptl2v) is opt-in and off by default; while it is off they keep today's best-effort push.
 SYNC_REQUIRED_DURABLE_VERBS: tuple[str, ...] = ("submit", "finish")
 #: The verbs that consult ``hive.sync.durable_verbs``.
 SYNC_DURABLE_VERB_CHOICES: tuple[str, ...] = ("submit", "finish", "close")
@@ -2687,10 +3950,15 @@ class HiveSyncAutoPush(_Section):
     interval: str = Field(
         "5m",
         description="Timer between pushes while anything is pending (`30s`/`5m`/`2h` or "
-        "ISO-8601). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
+        "ISO-8601). Default `5m`; left unset on a hive with `hive.sync.single_pusher` on, it is "
+        "`10m` (DECISION bh-8v5mxc). PROVISIONAL default until the push-cadence spike "
+        "bh-infra-b7at reports.",
     )
     max_pending: int = Field(
-        50, ge=1, description="Push early once this many local commits are pending."
+        50,
+        ge=1,
+        description="Push early once this many local commits are pending (a burst does not "
+        "wait for the timer).",
     )
     retry_backoff: str = Field(
         "30s..10m",
@@ -2746,16 +4014,49 @@ class HiveSyncConfig(_Section):
     auto_pull: HiveSyncAutoPull = Field(
         default_factory=HiveSyncAutoPull, description="The host daemon's periodic pull."
     )
+    single_pusher: bool = Field(
+        False,
+        description="Make the host daemon's hive.sync loop the ONE pusher of this hive's store "
+        "on this host (bh-kptl2v, opt-in; the daemon must be running, and restarted if no hive "
+        "had hive.sync on when it started). Lifecycle verbs (`submit`, `assign`, `finish`, "
+        "`close`, `bh hive sync`, the non-writer merge publish) commit locally, push the work "
+        "backup as before and return without pushing; `submit`, `finish`, `bh hive sync` and a "
+        "durable or `--await-sync` `close` request an immediate flush. `bh report` keeps its "
+        "inline push, as does a checkout that is not a registered hive. The loop pushes on "
+        "`auto_push.interval` (`10m` when unset), early after `auto_push.max_pending` commits, "
+        "and at once for a flush. Explicit flushes wait for the push: `bh hive flush --wait`, "
+        "`bh hive sync --push`, `just push` / `just release`, host retire and `bh host lease "
+        "release`. Off: verbs push as before.",
+    )
+    unpublished_after: str | None = Field(
+        None,
+        description="How long bead state may stay unpublished before every verb prints a "
+        "one-line stderr banner `state unpublished since <time> (<last error>)` (`bh doctor` "
+        "and `bh hive ready` always show it). Unset: two `auto_push.interval`s. `off` turns "
+        "the banner off. The state is read from `<bh home>/logs/state-push.log` and clears "
+        "after the next successful push (bh-aagebe).",
+    )
     durable_verbs: list[str] = Field(
         default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
-        description="Verbs that push synchronously (`submit`, `finish`, `close`). `submit` and "
-        "`finish` are required (condition 18); other verbs may pass `--await-sync`.",
+        description="Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are "
+        "required and request an immediate flush. Contract (bh-8v5mxc): a durable verb returns "
+        "once its state is committed locally, its work backup is pushed (condition 18 ordering) "
+        "and a flush is requested; it is published when the pusher's next push lands, which "
+        "`--await-sync` waits for. The pusher is `single_pusher`, opt-in; while it is off these "
+        "verbs push as before. Other verbs may pass `--await-sync`.",
     )
 
     @field_validator("auto_commit", mode="before")
     @classmethod
     def _auto_commit(cls, v):
         return _sync_auto_commit(v)
+
+    @field_validator("unpublished_after")
+    @classmethod
+    def _unpublished_after(cls, v):
+        if v is None or str(v).strip().lower() == "off":
+            return v
+        return _sync_duration(v)
 
     @field_validator("durable_verbs")
     @classmethod
@@ -2806,6 +4107,9 @@ class HiveSyncOverride(_Section):
     )
     auto_pull: HiveSyncAutoPullOverride | None = Field(
         None, description="This hive's `auto_pull` keys."
+    )
+    single_pusher: bool | None = Field(
+        None, description="This hive's `single_pusher` (the hive.sync loop as its one pusher)."
     )
     durable_verbs: list[str] | None = Field(
         None, description="This hive's `durable_verbs` (must keep `submit` and `finish`)."
@@ -2951,18 +4255,20 @@ class ReleaseConfig(_Section):
     channel_stale_days: int = Field(
         14,
         description=(
-            "Days the oldest unpromoted release may sit before `bh doctor` reports `stable` as "
-            "stale; 0 disables. Default sits just above the widest gap between two consecutive "
-            "beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a quiet period. "
+            "Days the oldest unpromoted release may sit before `bh doctor --section warnings` "
+            "reports `stable` as stale; 0 disables. Default sits just above the widest gap between "
+            "two consecutive beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a "
+            "quiet period. "
             "Reporting only — doctor never gates."
         ),
     )
     channel_stale_releases: int = Field(
         0,
         description=(
-            "Releases `stable` may trail `latest` by before `bh doctor` reports it as stale. "
-            "Default 0 (off): at beadhive's cadence three releases can land in 0.1 days, so a "
-            "count threshold fires on every ordinary patch burst. Set >0 for a slow-cadence hive."
+            "Releases `stable` may trail `latest` by before `bh doctor --section warnings` "
+            "reports it as stale. Default 0 (off): at beadhive's cadence three releases can land "
+            "in 0.1 days, so a count threshold fires on every ordinary patch burst. Set >0 for "
+            "a slow-cadence hive."
         ),
     )
 
@@ -3836,6 +5142,20 @@ class LogConfig(_Section):
     )
     level: Literal["debug", "info", "warning", "error", "critical"] = Field(
         "info", description="Minimum level for diagnostics."
+    )
+
+
+class DoctorConfig(_Section):
+    """`bh doctor` section selection (bh-eetg8k)."""
+
+    skip_sections: list[str] = Field(
+        default_factory=lambda: ["warnings", "writer_fence"],
+        description=(
+            "Doctor sections `bh doctor` does not run by default because they dominate its "
+            'runtime (about 30 minutes on a large factory). Each is reported as "skipped (... '
+            'use --full)" in text and JSON. `bh doctor --full` runs all, `--section NAME` runs '
+            "only NAME. [] runs everything by default."
+        ),
     )
 
 
@@ -5620,6 +6940,7 @@ class BeadhiveConfig(BaseSettings):
     dolt: DoltConfig = Field(default_factory=DoltConfig)
     git_workspace: GitWorkspaceConfig = Field(default_factory=GitWorkspaceConfig)
     log: LogConfig = Field(default_factory=LogConfig)
+    doctor: DoctorConfig = Field(default_factory=DoctorConfig)
     passthrough: PassthroughConfig = Field(default_factory=PassthroughConfig)
     otel: OtelConfig = Field(default_factory=OtelConfig)
     observaloop: ObservaloopConfig = Field(default_factory=ObservaloopConfig)
@@ -6069,7 +7390,22 @@ __all__ = (
     "PluginKernelSection",
     "PluginsConfig",
     "ReleaseConfig",
+    "GhActionsRoutingBackend",
+    "GhActionsTrustPins",
+    "LANDING_COLUMNS",
+    "LocalRoutingBackend",
     "RemoteValidationConfig",
+    "RoutingAccepts",
+    "RoutingBackend",
+    "TRUST_ACCEPT_COLUMNS",
+    "TRUST_MODES",
+    "VALIDATION_ROUTING_DEFERRED_TYPES",
+    "VALIDATION_ROUTING_TYPES",
+    "ValidationRoutingConfig",
+    "ValidationTrustConfig",
+    "routing_duration_seconds",
+    "routing_name_is_safe",
+    "validation_trust_problems",
     "RepowiseConfig",
     "RoutingConfig",
     "RoutingTierConfig",

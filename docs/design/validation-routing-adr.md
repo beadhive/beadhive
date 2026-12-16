@@ -1071,3 +1071,86 @@ all, accept per row, or keep the draft per row; the implementation molecule foll
 7. `bh doctor` routing report; `work.validation_remote` → routing migration note.
 8. Admission: identity lock without a host slot for remote gate placements (follow-up to
    `bh-upbfl`); needed only once some entry counts.
+
+## Note 2026-12-14 — a proposed trust-ADR amendment (stage 1b) touches D4 and D10
+
+**Status of the note:** informational. It changes nothing in this ADR. The amendment it points to
+is **Accepted 2026-12-14** by the operator (bead `bh-6l46wa.3`).
+
+The trust ADR's
+[Amendment S1B (accepted 2026-12-14)](remote-verdict-trust-adr.md#amendment-s1b-accepted-2026-12-14--stage-1b-an-exact-tree-finish-onto-main)
+defines "stage 1b": a top-level `bh work finish` onto the integration branch may accept a
+`gh-actions` phase-2 attestation of the exact merge commit it will land, then land that commit
+by fast-forward, refusing if `main` moved, `shadow` first. Once implemented, these
+parts of this ADR follow the trust ADR, which owns the boundary and the seam:
+
+- **D4, `landing_boundary`.** The function gains a keyword-only `candidate` argument (default
+  `None`) and two rows before row 2: a `molecule` validation with a candidate whose target is
+  the integration branch is the new column `finish-exact`; a candidate with any other phase or
+  target is `finish`. Every existing caller passes no candidate and keeps today's column.
+- **D4, the reachable-column table.** `molecule` reaches `molecule`, `finish-exact` and
+  `finish`. The static check needs a counting entry at `finish-exact` for every key the
+  `molecule` profile selects, and every `local` entry is one (D10), so no configuration that
+  passes today fails. `reachable_columns` also needs the new column in its hard-coded column
+  order tuple, or the comprehension drops it.
+- **D4, the executor.** Implementation item 5 gains the finish path: build the candidate before
+  the merge slot, dispatch it, run the other keys locally on its tree, then, under the slot,
+  check that `main` and the container have not moved, re-verify and land the candidate by a
+  compare-and-swap of the integration branch, updating the tree only in a clone confirmed to
+  have `main` checked out. The exact-tree path skips the `postland` stale
+  arm, which would otherwise fire whenever the container is behind `main`. A stale candidate
+  falls back to today's local finish.
+- **D6 and D7, the route ledger and the dispatch group.** The ledger entry for the candidate's
+  run records its boundary and the commits it names. A scoped shadow-suppression rule applies:
+  while the route ledger holds an entry for a bead, open or released, with boundary
+  `finish-exact` on a `main-with-input` routing entry, and `finish-exact` is in that entry's
+  trust `shadow_at` or `accept_at`, no advisory shadow is dispatched for that bead, because the
+  phase-2 workflow's per-bead concurrency group would let the later dispatch cancel the earlier
+  one. Outside that scope D4's shadows are unchanged, including a resubmit's shadow that
+  supersedes an older run. The trust ADR amendment's "Open issues" names the same collision for
+  stage 1 and leaves it to its own bead.
+- **D10, `Column`.** The literal gains `finish-exact`. `counts` and `attest` are unchanged in
+  shape; the trust ADR's amendment adds their `finish-exact` rules.
+- **Failure modes.** Rows 4 and 5 are unchanged: a standalone bead's or a batch's merge onto
+  `main` passes no candidate and stays `finish`, and so does a caller that passes no target.
+
+Until the amendment is accepted and implemented, every validation whose target is the
+integration branch stays `finish`, as this ADR states.
+
+## Amendment 2026-12-14 — a configurable validate-ref namespace (bh-am7yv4)
+
+**Status:** Accepted 2026-12-14 by the operator (epic `bh-6fhmnu`, bead `bh-am7yv4`). It amends
+"What the spikes measured", D3's `ref_prefix` row and the draft-deviation table's
+`ref_namespace` row; nothing else in this ADR changes.
+
+- **New field.** `work.validation_remote.ref_base` and every `gh-actions` routing entry's
+  `ref_base` name the namespace a validate ref is pushed, force-updated and pruned under. The
+  default is `refs/heads/bh/validate/`, not the top-level `refs/heads/validate/`, so beadhive's
+  refs sit in a `bh/` namespace instead of claiming a generic branch name in someone else's
+  repository. It is still a branch namespace, so `workflow_dispatch` keeps working (`bh-dv4eo`
+  E6 is unaffected).
+- **`ref_prefix`** defaults to the effective `ref_base` and must be the base or a sub-prefix of it
+  ending in `/`. The safety rule is unchanged; only its root is configurable: the push choke point
+  (`remote_push._push`) refuses any computed ref outside the effective base before git runs, and
+  re-applies the base hard limits there. A section that sets only a `ref_prefix` under the legacy
+  `refs/heads/validate/` keeps the legacy base as its effective `ref_base`, so a pre-amendment
+  config keeps loading and pushing where it did.
+- **Hard limits** (correctness, not defaults): a base starts with `refs/heads/`, ends with `/`,
+  names at least one segment, is a valid ref name, and never equals, contains or sits under
+  `refs/heads/main`, the hive's integration branch or `refs/heads/wt/`; `refs/tags/` is impossible
+  by the first rule. The field rules are enforced at load, per layer; the prefix-under-base rule and
+  the hive's own integration branch are checked on the merged config (`bh config validate`,
+  `bh doctor`, the lane and the routed gate), because a fleet base meets a hive's `ref_prefix` and
+  `integration_branch` only there.
+- **The phase-1 trigger.** `validate.yml` is static YAML read from the pushed tree; this
+  repository's moves to `branches: ["bh/validate/**"]`. `bh doctor` flags a hive whose local
+  push trigger does not cover the base it relies on, with the one-line fix. `validate-dispatch.yml`
+  is `workflow_dispatch` and is not edited, so no validator-digest rotation follows from it (the
+  validator file `modules/work/domain/remote_validation.py` does change; see the bead notes).
+- **Migration.** For one `prune_after_days` window after the first automatic prune on an upgraded
+  host, the prune also deletes refs named exactly `refs/heads/validate/<bead>-<12 hex>` whose tip is
+  a lane wrapper commit, and nothing else under the legacy base; then it stops
+  ([migration runbook](../runbooks/validation-routing-migration.md#the-validate-ref-base-bh-am7yv4)).
+- **The standing push grant** is worded for `refs/heads/validate/*` and must be restated by the
+  operator for `refs/heads/bh/validate/*` (and any base a hive sets). This amendment does not
+  change the grant.

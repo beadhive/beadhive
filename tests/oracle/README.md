@@ -15,6 +15,12 @@
 - `hive-fx`: a hive `fx` (`fixorg/fixhive`) with four beads (`beads.ndjson`, fixed ids and
   timestamps, imported with `bd import`), one bead branch with a managed worktree
   (`fx-aaa`), and `passthrough.bd_enabled: true`. For every bd-backed and worktree command.
+- `hive-fx-fleet`: `hive-fx` plus a second registered hive `nc` (`fixorg/nocheckout`) that has
+  no checkout. For `bh -a bd ...`: a frame per hive, a skip line, the summary (bh-huzz9g).
+
+A routed case (`bh --hive fx bd ...`, `bh -a bd ...`) puts its root routing options before the
+command path (the only tokens allowed there) and prints each hive's checkout path, which the
+`hive-path` normalizer replaces with `<HIVE>`.
 
 Every value is planted. A command runs with an environment built from scratch
 (`oracle_corpus.world_env`), so nothing of the host reaches a recording. bd runs embedded, so a

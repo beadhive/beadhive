@@ -245,7 +245,12 @@ def test_engine_writes_carry_batch_auto_commit_and_reads_skip_it(monkeypatch, tm
     bd = engine.BdEngine()
     bd.invoke(["close", "fx-1"], cwd=tmp_path, capture=True)
     bd.invoke(["show", "fx-1"], cwd=tmp_path, capture=True)
-    assert seen == [{hive_sync_settings.BD_AUTO_COMMIT_ENV: "batch"}, None]
+    # every bd call carries BD_DOLT_AUTO_PUSH=false (bh-0j84u0); only the write also carries batch
+    off = engine.BD_AUTO_PUSH_ENV
+    assert seen[0][hive_sync_settings.BD_AUTO_COMMIT_ENV] == "batch"
+    assert seen[0][off] == "false"
+    assert hive_sync_settings.BD_AUTO_COMMIT_ENV not in seen[1]
+    assert seen[1][off] == "false"
     assert looked == [str(tmp_path)]
 
 
@@ -503,7 +508,9 @@ def test_submit_and_finish_are_always_durable():
 
 def test_finish_pushes_state_synchronously():
     pushed = []
-    api = SimpleNamespace(_push_state=lambda cfg, main, actor, message: pushed.append(message))
+    api = SimpleNamespace(
+        _push_state=lambda cfg, main, actor, message, **_kw: pushed.append(message)
+    )
     work_merge._durable_push(api, {}, Path("/hive"), "finish fx-epic")
     assert pushed == ["finish fx-epic"]
 
@@ -516,7 +523,10 @@ def test_submit_still_pushes_state_synchronously():
     source = inspect.getsource(work_submission)
     # main's submit passes the hive entry (bh-ez4hp4): only an operator's explicit
     # `work.state_push: background` hands the push to a detached child; unset, it is inline.
-    assert 'api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry)' in source
+    assert (
+        'api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry, immediate=True)'
+        in source
+    )
 
 
 def _close_world(monkeypatch, tmp_path, *, sync=None):

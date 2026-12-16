@@ -89,3 +89,44 @@ def test_suites_select_real_bd_tests_and_cap_workers() -> None:
         assert (lane.ROOT / path).is_file(), path
     with pytest.raises(SystemExit):
         lane.parse(["--workers", "5"])
+
+
+def test_rust_is_opt_in_and_needs_the_real_service_suite() -> None:
+    assert not lane.parse([]).rust
+    assert lane.parse(["--rust"]).rust
+    only = lane.parse(["--rust-only"])
+    assert only.rust and only.suite == ["real-service"]
+    with pytest.raises(SystemExit):
+        lane.parse(["--rust", "--suite", "integration"])
+    with pytest.raises(SystemExit):
+        lane.parse(["--rust-only", "--suite", "fence-canary"])
+    inside = lane.parse(["--inside", "real-service", "--rust-only", "--log-dir", "x"])
+    assert inside.rust_only and inside.suite is None
+    command = lane.inside_command("real-service", only, Path("logs"), "1.4.0")
+    assert command[-1] == "--rust-only"
+    assert "--rust-only" not in lane.inside_command("real-service", lane.parse([]), Path("l"), "v")
+
+
+def test_rust_groups_run_each_built_binary_ignored_one_at_a_time() -> None:
+    assert lane.rust_groups({}) == []
+    env = {lane.RUST_TESTS_ENV: os.pathsep.join(["/b/real_service", ""])}
+    assert lane.rust_groups(env) == [
+        ("real-service-rust-real_service", ["/b/real_service", "--ignored", "--test-threads", "1"])
+    ]
+
+
+def test_the_rust_build_names_the_real_service_executable_only() -> None:
+    command = lane.rust_build_command(Path("/repo"))
+    assert command[:2] == ["bash", "-c"]
+    assert "rust-env.sh" in command[2] and "--no-run" in command[2] and "--locked" in command[2]
+    assert f"--test {lane.RUST_TEST}" in command[2]
+    messages = "\n".join(
+        [
+            "not json",
+            '{"reason": "compiler-artifact", "target": {"name": "bd_api_v0_real_service"}, '
+            '"executable": "/t/debug/deps/bd_api_v0_real_service-1"}',
+            '{"reason": "compiler-artifact", "target": {"name": "beadhive"}, "executable": null}',
+            '{"reason": "build-finished", "success": true}',
+        ]
+    )
+    assert lane.rust_test_executables(messages) == [Path("/t/debug/deps/bd_api_v0_real_service-1")]

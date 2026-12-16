@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -17,9 +18,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts import isolation
 from scripts import validate_runner as runner
 from scripts import validate_shard_plugin as plugin
 
+from beadhive.modules.work.application import validation_routing as routing
 from harness import duration_order
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +44,18 @@ def _workflow() -> dict:
 @reads_workflow
 def test_workflow_triggers_on_validate_ref_pushes_only() -> None:
     triggers = _workflow()[True]  # YAML 1.1 reads the key `on` as True
-    assert triggers == {"push": {"branches": ["validate/**"]}}
+    # The work.validation_remote.ref_base default, refs/heads/bh/validate/ (bh-am7yv4).
+    assert triggers == {"push": {"branches": ["bh/validate/**"]}}
+
+
+@reads_workflow
+def test_the_workflow_trigger_matches_the_default_ref_base_and_doctor_would_say_so() -> None:
+    from beadhive.modules.config.application.validation_routing import validate_trigger_problems
+    from beadhive.modules.config.contracts import REMOTE_VALIDATION_REF_BASE
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert validate_trigger_problems(text, REMOTE_VALIDATION_REF_BASE) == []
+    assert validate_trigger_problems(text, "refs/heads/alice/ci/") != []
 
 
 @reads_workflow
@@ -89,6 +103,18 @@ def test_run_blocks_never_interpolate_contexts() -> None:
     blocks += [step["run"] for step in action["runs"]["steps"] if "run" in step]
     assert blocks
     assert not [block for block in blocks if "${{" in block]
+
+
+@reads_workflow
+def test_runners_never_reclaim_the_uv_cache() -> None:
+    """bh-55z75u.3: the uv reclaim is off on a runner, set by the workflow AND its setup action
+    (the runner script strips CI/GITHUB_ACTIONS from the key, so CI detection cannot see it)."""
+    assert _workflow()["env"]["BH_VALIDATION_UV_RECLAIM"] == "0"
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    runs = "\n".join(step.get("run", "") for step in action["runs"]["steps"])
+    assert 'echo "BH_VALIDATION_UV_RECLAIM=0" >>"$GITHUB_ENV"' in runs
+    env = runner.key_environment({"BH_VALIDATION_UV_RECLAIM": "0", "CI": "true"}, "/tmp/t")
+    assert env["BH_VALIDATION_UV_RECLAIM"] == "0"
 
 
 @reads_workflow
@@ -309,7 +335,10 @@ def _suite(tmp_path: Path) -> Path:
     return suite
 
 
-def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
+def _collect_ids(
+    suite: Path, extra: list[str], env_dir: Path, *, empty_ok: bool = False
+) -> list[str]:
+    """The node ids pytest collects; ``empty_ok`` accepts a shard left with nothing (exit 5)."""
     env = {**os.environ, "PYTHONPATH": str(env_dir)}
     env.pop("PYTEST_ADDOPTS", None)
     done = subprocess.run(  # noqa: S603
@@ -330,6 +359,8 @@ def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
         cwd=suite,
         check=False,
     )
+    if empty_ok and done.returncode == 5:  # pytest's "no tests collected"
+        return []
     assert done.returncode == 0, done.stdout + done.stderr
     return runner.collected_ids(done.stdout)
 
@@ -357,19 +388,134 @@ def test_shards_selected_by_the_plugin_partition_a_real_collection(tmp_path: Pat
     assert all(shards)
 
 
-# ---- run through a fake `just` ----------------------------------------------------------------
+# ---- the router's shardability is the runner's (bh-ep351k) ------------------------------------
 
 
-def test_run_writes_the_log_test_list_and_outputs(
+def _scratch_justfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A copy of this repo's justfile in a scratch cwd: a dry run only expands recipes, so
+    `just` never starts in the checkout."""
+    text = (ROOT / "justfile").read_text(encoding="utf-8")
+    scratch = tmp_path / "just"
+    scratch.mkdir()
+    (scratch / "justfile").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(scratch)
+    return text
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_routing_expands_every_real_key_exactly_as_the_runner_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    """The routing check and the shard runner agree on every attest key of the real justfile:
+    the same expanded lines, the same marker, so the same shardable answer."""
+    text = _scratch_justfile(tmp_path, monkeypatch)
+    assert routing.PYTEST_LINE_MARKER == runner.PYTEST_LINE_MARKER
+    assert routing._JUST_CALL.pattern == runner._JUST_CALL.pattern
+    keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
+    shardable = routing.shardable_keys(keys, runner.just_dry_run)
+    for key in keys:
+        lines = runner.expand(f"attest-{key}", runner.just_dry_run)
+        assert routing.expand_recipe(f"attest-{key}", runner.just_dry_run) == lines, key
+        assert (key in shardable) is (len(runner.pytest_lines(lines)) == 1), key
+    assert {"stateful", "integration"} <= shardable
+
+
+def _marked_suite(tmp_path: Path) -> Path:
+    """Tests under every marker the stateful and integration selections name, unmarked ones
+    and a parametrized one."""
+    suite = tmp_path / "marked"
+    suite.mkdir()
+    (suite / "conftest.py").write_text(
+        "def pytest_configure(config):\n"
+        "    for name in ('integration', 'pants_profile'):\n"
+        "        config.addinivalue_line('markers', name + ': planted')\n",
+        encoding="utf-8",
+    )
+    for module in range(4):
+        body = "import pytest\n\n"
+        for n in range(4):
+            body += f"def test_plain_{n}():\n    pass\n\n"
+            body += f"@pytest.mark.integration\ndef test_int_{n}():\n    pass\n\n"
+            body += f"@pytest.mark.pants_profile\ndef test_pants_{n}():\n    pass\n\n"
+        body += "@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_param(x):\n    pass\n"
+        (suite / f"test_m{module}.py").write_text(body, encoding="utf-8")
+    return suite
+
+
+@pytest.mark.reads_repo(paths=["justfile", "scripts/validate_shard_plugin.py"])
+@pytest.mark.parametrize(("key", "count"), [("stateful", 4), ("integration", 8)])
+def test_a_sharded_real_key_runs_exactly_its_unsharded_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, count: int
+) -> None:
+    """Acceptance row 3: the union of a key's shards is its unsharded selection.
+
+    Against the real justfile: sharding changes only the key's ONE pytest line, by appending
+    the shard plugin's arguments, so every other step runs exactly as unsharded.  The plugin,
+    under the key's own marker expression from that line, then splits the collection into
+    ``count`` parts whose multiset union is the unsharded collection (nothing lost, nothing
+    run twice)."""
+    _scratch_justfile(tmp_path, monkeypatch)
+    lines = runner.expand(f"attest-{key}", runner.just_dry_run)
+    (hit,) = runner.pytest_lines(lines)
+    suite = _marked_suite(tmp_path)
+    # Inside the suite: pytest takes an existing path argument into its rootdir choice.
+    durations = suite / "durations.json"
+    durations.write_text("{}", encoding="utf-8")
+    for index in range(1, count + 1):
+        extra = runner.shard_arguments(count, index, durations)
+        sharded = runner.command_lines(lines, extra, key=key)
+        assert sharded[:hit] + sharded[hit + 1 :] == lines[:hit] + lines[hit + 1 :]
+        assert sharded[hit] == f"{lines[hit]} {extra}"
+
+    tokens = shlex.split(lines[hit])
+    after = tokens[tokens.index(next(t for t in tokens if t.endswith(runner.PYTEST_LINE_MARKER))) :]
+    marker = ["-m", after[after.index("-m") + 1]]
+    shard_dir = tmp_path / "pyextra"
+    shard_dir.mkdir()
+    (shard_dir / "validate_shard_plugin.py").write_text(
+        (ROOT / "scripts" / "validate_shard_plugin.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    full = _collect_ids(suite, marker, shard_dir)
+    assert full  # a selection that is not vacuous
+    shards = [
+        _collect_ids(
+            suite,
+            [
+                *marker,
+                *shlex.split(runner.shard_arguments(count, index, durations)),
+            ],
+            shard_dir,
+            empty_ok=True,
+        )
+        for index in range(1, count + 1)
+    ]
+    # The plugin assigns the collection before ``-m`` deselects, so on this small suite a shard
+    # may keep no selected test; on the real suite none does.  Either way: a real split, and
+    # the multiset union is exactly the unsharded selection.
+    assert sum(1 for shard in shards if shard) > 1
+    assert sorted(sum(shards, [])) == sorted(full)
+
+
+# ---- run through a fake `just` ----------------------------------------------------------------
+
+#: What the fake `just` (the candidate's code) reports, names and counts only: whether it was
+#: told of a proof, and how many of its environment's values hold the proof path.
+_OBSERVE = (
+    'echo "$1 proofenv=${BH_FENCE_PROOF:-unset}'
+    ' proofhits=$(env | grep -c -F "$PLANTED_PROOF_PATH")" >>"$PLANTED_OBSERVATIONS"\n'
+)
+
+
+def _fake_just(bin_dir: Path, dry_run_line: str, proof: Path, observations: Path) -> None:
     fake = bin_dir / "just"
     fake.write_text(
         "#!/bin/sh\n"
+        f"PLANTED_PROOF_PATH='{proof}'\n"
+        f"PLANTED_OBSERVATIONS='{observations}'\n"
+        f"{_OBSERVE.replace('$1', '${1}')}"
         'if [ "$1" = "--dry-run" ]; then\n'
-        '  echo "uv run python scripts/pytest_with_report.py -q" >&2; exit 0\n'
+        f'  echo "{dry_run_line}" >&2; exit 0\n'
         "fi\n"
         "printf '<testsuites><testsuite>"
         '<testcase classname="tests.test_x" name="t1"/></testsuite></testsuites>'
@@ -380,13 +526,31 @@ def test_run_writes_the_log_test_list_and_outputs(
         encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+
+
+def _run_demo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run_line: str,
+    *extra: str,
+) -> tuple[Path, dict[str, str]]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    out, github_output = tmp_path / "out", tmp_path / "gh-output"
+    out.mkdir()
+    proof = out.resolve() / runner.FENCE_PROOF_FILE
+    _fake_just(bin_dir, dry_run_line, proof, tmp_path / "observations")
     reports = tmp_path / "reports"
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("BH_TEST_REPORT_DIR", str(reports))
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    out, github_output = tmp_path / "out", tmp_path / "gh-output"
-    monkeypatch.chdir(tmp_path)  # the fake `just` runs with cwd here, not the checkout
+    # A proof variable the runner inherits never reaches the candidate (bh-08gx1e).
+    monkeypatch.setenv(runner.FENCE_PROOF_ENV, str(tmp_path / "inherited-proof.json"))
+    proof.write_text('{"state": "fenced"}', encoding="utf-8")  # a leftover must not speak
+    checkout = tmp_path / "checkout"  # the candidate; the runner's out dir is outside it
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)  # the fake `just` runs with cwd here, not the repo
     argv = [
         "run",
         "--key",
@@ -401,19 +565,263 @@ def test_run_writes_the_log_test_list_and_outputs(
         str(github_output),
         "--tmpdir",
         str(tmp_path / "tmp"),
+        *extra,
     ]
     assert runner.main(argv) == 0  # a failing key is a verdict, not a runner error
     outputs = dict(
         line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines()
     )
+    return out, outputs
+
+
+def test_run_writes_the_log_test_list_and_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, outputs = _run_demo(
+        tmp_path,
+        monkeypatch,
+        "uv run python scripts/pytest_with_report.py -q",
+        "--not-applicable-keys",
+        "docs,demo",
+    )
     assert outputs["rc"] == "3"
     assert outputs["junit_expected"] == "true"
     assert float(outputs["wall_seconds"]) >= 0
-    assert "ran attest-demo ci=unset gha=unset nc=1" in (out / "key.log").read_text(
-        encoding="utf-8"
-    )
+    log = (out / "key.log").read_text(encoding="utf-8")
+    assert "ran attest-demo ci=unset gha=unset nc=1" in log
     with gzip.open(out / runner.JUNIT_KEYS_FILE, "rt", encoding="utf-8") as handle:
         assert handle.read().split() == ["tests.test_x::t1"]
+
+
+def test_a_key_the_validator_does_not_fence_is_not_applicable_and_never_names_the_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """bh-08gx1e acceptance row 4: in a not-applicable leg the candidate's environment holds
+    neither BH_FENCE_PROOF nor the proof path, in its dry run and in its run.  The recipe has a
+    fenced leg: the validator's list decides, never the candidate's recipe."""
+    out, _ = _run_demo(
+        tmp_path,
+        monkeypatch,
+        "./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -q",
+        "--not-applicable-keys",
+        "demo",
+    )
+    seen = (tmp_path / "observations").read_text(encoding="utf-8").splitlines()
+    assert seen == [
+        "--dry-run proofenv=unset proofhits=0",
+        "attest-demo proofenv=unset proofhits=0",
+    ]
+    proof = json.loads((out / runner.FENCE_PROOF_FILE).read_text(encoding="utf-8"))
+    assert proof["state"] == "not-applicable" and proof["mechanism"] is None
+    assert set(proof["checks"].values()) == {None}  # the stale "fenced" leftover is gone
+
+
+def _fake_fence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Stand in for the validator's fence: record each call's argv, then run the command."""
+    calls = tmp_path / "fence-calls"
+    script = tmp_path / "fake-fence"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >>'{calls}'\n"
+        'while [ "$1" != "--" ]; do shift; done; shift\n'
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    real = runner.fence_prefix
+
+    def fake(checkout: str, proof: Path | None, tmpdir: str = runner.FENCE_TMPDIR) -> list[str]:
+        return [str(script), *real(checkout, proof, tmpdir)[3:]]  # drop "python -I runner"
+
+    monkeypatch.setattr(runner, "fence_prefix", fake)
+    return calls
+
+
+def test_every_command_of_a_fenced_key_runs_in_the_validators_fence_with_its_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run (a justfile's backticks are candidate code) and the run both go through the
+    validator's fence, which alone is handed the proof path; the candidate is not."""
+    calls = _fake_fence(tmp_path, monkeypatch)
+    out, _ = _run_demo(
+        tmp_path,
+        monkeypatch,
+        "uv run python scripts/pytest_with_report.py -q",  # no front door: still fenced
+        "--not-applicable-keys",
+        "docs unit",
+    )
+    proof = out.resolve() / runner.FENCE_PROOF_FILE
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    checkout = (tmp_path / "checkout").resolve()
+    for line in lines:
+        assert line.startswith(f"fence --checkout {checkout} --proof {proof} --tmpdir ")
+    assert lines[0].endswith('-- sh -c exec just --dry-run "$1" 2>&1 >/dev/null sh attest-demo')
+    assert lines[1].endswith("-- just attest-demo")
+    seen = (tmp_path / "observations").read_text(encoding="utf-8").splitlines()
+    assert seen == [
+        "--dry-run proofenv=unset proofhits=0",
+        "attest-demo proofenv=unset proofhits=0",
+    ]
+    assert not proof.exists()  # the stale leftover is gone; only the (real) fence writes one
+
+
+@pytest.mark.reads_repo(paths=["scripts/validate_shard_plugin.py"])  # installed for the lane
+def test_a_sharded_fenced_key_runs_each_line_in_the_validators_fence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _fake_fence(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, "SHARD_DIR", tmp_path / "pyextra")
+    monkeypatch.setattr(runner, "SHARD_DURATIONS", tmp_path / "durations.json")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    out = tmp_path / "out"
+    _fake_just(
+        bin_dir, "echo lane && python3 scripts/pytest_with_report.py -q", out, tmp_path / "o"
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("BH_TEST_REPORT_DIR", str(tmp_path / "reports"))
+    (tmp_path / "checkout").mkdir()
+    monkeypatch.chdir(tmp_path / "checkout")
+    argv = ["run", "--key", "demo", "--index", "1", "--count", "2", "--out", str(out)]
+    assert runner.main([*argv, "--tmpdir", str(tmp_path / "tmp")]) == 0
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2  # the dry run, then the one expanded line
+    assert " -- sh -cu echo lane && python3 scripts/pytest_with_report.py -q -p " in lines[1]
+
+
+@pytest.mark.parametrize("value", ["docs,, unit", " docs unit ", "docs\tunit"])
+def test_the_not_applicable_list_takes_commas_or_spaces(value: str) -> None:
+    assert runner.parse_keys(value) == {"docs", "unit"}
+
+
+def test_a_bad_not_applicable_key_or_a_proof_in_the_checkout_is_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("BH_TEST_REPORT_DIR", str(tmp_path / "reports"))
+    (tmp_path / "checkout").mkdir()
+    monkeypatch.chdir(tmp_path / "checkout")
+    argv = ["run", "--key", "k", "--index", "1", "--count", "1", "--out", str(tmp_path / "o")]
+    assert runner.main([*argv, "--not-applicable-keys", "docs;rm"]) == 2
+    assert "not a key name" in capsys.readouterr().err
+    # The checkout is writable to the candidate: a proof there could be the candidate's.
+    assert runner.main([*argv, "--proof", str(tmp_path / "checkout" / "p.json")]) == 2
+    assert "inside the checkout under test" in capsys.readouterr().err
+
+
+@pytest.mark.reads_repo(paths=["scripts/isolation.py"])
+def test_the_validator_loads_its_own_isolation_port_never_the_checkouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A candidate's ``scripts/isolation.py`` (importable from its tree) is never the port."""
+    planted = tmp_path / "scripts"
+    planted.mkdir()
+    sentinel = tmp_path / "imported"
+    (planted / "isolation.py").write_text(f"open({str(sentinel)!r}, 'w').close()\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(planted))
+    port = runner.load_isolation_port()
+    assert Path(port.__file__).resolve() == Path(runner.__file__).resolve().with_name(
+        runner.ISOLATION_PORT
+    )
+    assert hasattr(port, "BwrapRunner") and not sentinel.exists()
+
+
+@pytest.mark.reads_repo(paths=["scripts/isolation.py", "scripts/isolation-profiles.toml"])
+@pytest.mark.parametrize("share_network", [False, True])
+def test_the_validator_fence_hides_run_masks_the_runtime_sockets_and_detaches(
+    share_network: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The validator's fence spec, non-live (bh-jye5h0 review): the live escape tests find no
+    host socket to hide inside the gate, whose own fence already hides ``/run``, so this pins
+    what ``fence`` asks of its port. A private ``/run``, a new session, every runtime socket
+    masked, no cache-locality helper (it would run checkout code unfenced), and the host network
+    only on request."""
+    port = runner.load_isolation_port()
+    calls: list[tuple[dict[str, str], str]] = []
+    specs: list = []
+
+    class Recorder:
+        name = "recorder"
+
+        def capabilities(self) -> frozenset[str]:
+            return frozenset()
+
+        def run(self, spec) -> int:
+            specs.append(spec)
+            return 0
+
+    def select(env, checkout: str) -> Recorder:
+        calls.append((dict(env), checkout))
+        return Recorder()
+
+    monkeypatch.setattr(port, "select_runner", select)
+    monkeypatch.setattr(runner, "load_isolation_port", lambda: port)
+    argv = ["fence", "--checkout", str(tmp_path), "--tmpdir", str(tmp_path)]
+    argv += [*(["--share-network"] if share_network else []), "--", "true"]
+
+    assert runner.main(argv) == 0
+
+    assert len(calls) == 1 and len(specs) == 1
+    selection, checkout = calls[0]
+    assert selection[port.ISOLATION_ENV] == "bwrap"  # an explicit bwrap: never a degraded run
+    assert checkout == str(tmp_path)
+    spec = specs[0]
+    assert tuple(spec.command) == ("true",)
+    assert spec.private_run is True
+    assert spec.new_session is True
+    assert spec.masked == runner.host_escape_sockets()
+    assert f"/run/user/{os.getuid()}/docker.sock" in spec.masked
+    assert spec.cache_locality is False
+    assert spec.share_network is share_network
+
+
+def test_the_validator_masks_no_socket_the_front_door_leaves_unmasked() -> None:
+    """Drift between the two copies (bh-jye5h0): the validator keeps its own socket list (it
+    never imports the candidate's port), the front door's list holds every entry of it, and both
+    add the same rootless runtimes' sockets for a uid."""
+    assert set(runner.HOST_ESCAPE_SOCKETS) <= set(isolation.CONTAINER_RUNTIME_SOCKETS)
+    for uid in (None, 4242):
+        validator = runner.host_escape_sockets(uid)
+        front_door = isolation.container_runtime_sockets(uid)
+        assert validator[: len(runner.HOST_ESCAPE_SOCKETS)] == runner.HOST_ESCAPE_SOCKETS
+        rootless = front_door[len(isolation.CONTAINER_RUNTIME_SOCKETS) :]
+        assert validator[len(runner.HOST_ESCAPE_SOCKETS) :] == rootless
+        assert len(rootless) == 2
+
+
+@pytest.mark.reads_repo(
+    paths=["justfile", ".github/workflows/validate.yml", ".github/workflows/validate-dispatch.yml"]
+)
+def test_not_applicable_keys_are_the_documented_unfenced_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only docs, unit, architecture-contracts and rust have no fenced leg (trust ADR 7), and the
+    validator's list in both workflows (bh-08gx1e) is exactly that set: a recipe that gains or
+    loses a fenced leg fails here until the validator's list follows."""
+    workflows = [
+        yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+        for name in ("validate.yml", "validate-dispatch.yml")
+    ]
+    listed = [
+        runner.parse_keys(document["env"]["FENCE_NOT_APPLICABLE_KEYS"]) for document in workflows
+    ]
+    # A dry run only expands recipes, so a copy of the justfile in a scratch cwd is enough;
+    # `just` then never starts in the checkout.
+    text = (ROOT / "justfile").read_text(encoding="utf-8")
+    (tmp_path / "justfile").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
+    unfenced = {
+        key
+        for key in keys
+        if not any(
+            runner._FENCE_FRONT_DOORS.search(line)
+            for line in runner.expand(f"attest-{key}", runner.just_dry_run)
+        )
+    }
+    assert unfenced == {"docs", "unit", "architecture-contracts", "rust"}
+    assert listed == [unfenced, unfenced]
 
 
 def test_usage_errors_exit_two(capsys: pytest.CaptureFixture[str]) -> None:

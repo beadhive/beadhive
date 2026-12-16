@@ -1,6 +1,7 @@
 # The advisory GitHub Actions validation lane (bh-d0q7vs, epic bh-ggzzgt).
 #
-# A client pushes a WRAPPER commit W to refs/heads/validate/<bead>-<short-sha>.  W's only parent is
+# A client pushes a WRAPPER commit W to refs/heads/bh/validate/<bead>-<short-sha> (the
+# work.validation_remote.ref_base default, bh-am7yv4).  W's only parent is
 # the candidate C and W's tree is C's tree plus .beadhive/validate-request.json (the request
 # file, schema docs/schemas/remote-validation-request-v1.schema.json).  This workflow plans the
 # jobs from that file, then runs every requested attest key (or shard of one) on C, never on W,
@@ -17,7 +18,9 @@ name: validate
 
 on:
   push:
-    branches: ["validate/**"]
+    # Must cover work.validation_remote.ref_base (default refs/heads/bh/validate/): a repository
+    # that sets another base edits this filter to match (bh doctor flags a mismatch).
+    branches: ["bh/validate/**"]
 
 permissions:
   contents: read
@@ -32,6 +35,14 @@ env:
   BH_TEST_TIMEOUT_SECONDS: "10800"
   # Quiet, repeatable output for every step (the key's own environment is set by the runner script).
   NO_COLOR: "1"
+  # Never reclaim the uv cache on a runner (bh-55z75u.3): the job is single-use, and a clean racing
+  # the suite's own uv users breaks them. The runner script strips CI/GITHUB_ACTIONS from the key's
+  # environment, so this explicit switch is what reaches admission; BH_ passes the fence.
+  BH_VALIDATION_UV_RECLAIM: "0"
+  # The keys the runner runs WITHOUT its own fence (no fenced leg; trust ADR section 7); every
+  # other key runs whole inside the runner's fence, which writes the fence proof (bh-08gx1e).
+  # validate-dispatch.yml holds the same list; tests/test_validate_runner.py pins both.
+  FENCE_NOT_APPLICABLE_KEYS: "architecture-contracts docs rust unit"
 
 jobs:
   plan:
@@ -142,8 +153,9 @@ jobs:
           INDEX: ${{ matrix.index }}
           COUNT: ${{ matrix.count }}
         run: |
-          python3 scripts/validate_runner.py run --key "$KEY" --index "$INDEX" --count "$COUNT" \
-            --out "$RUNNER_TEMP/bh-validate/run" --github-output "$GITHUB_OUTPUT"
+          python3 -I scripts/validate_runner.py run --key "$KEY" --index "$INDEX" --count "$COUNT" \
+            --out "$RUNNER_TEMP/bh-validate/run" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+            --github-output "$GITHUB_OUTPUT"
       - name: write the verdict (the contract CLI, with the MEASURED tree and sha)
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         env:
@@ -159,7 +171,10 @@ jobs:
           args=(verdict --request "$work/request.json" --key "$KEY" --index "$INDEX" --count "$COUNT"
             --tree "$(git rev-parse 'HEAD^{tree}')" --sha "$(git rev-parse HEAD)"
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
-            --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict")
+            --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
+            --v2 --producer-backend gh-actions --key-log "$work/run/key.log"
+            --fence-proof "$work/run/fence-proof.json"
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS")
           if [ -n "$RC" ]; then
             args+=(--exit-code "$RC" --wall-seconds "$WALL")
           else
@@ -173,22 +188,96 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/bh-validate"
           mkdir -p "$work/junit"
-          cp -p "$work"/reports/pytest-*.xml "$work/junit/" 2>/dev/null || true
-          cp -p "$work"/run/junit-keys.txt.gz "$work"/run/key.log "$work/junit/" 2>/dev/null || true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          # Regular files only (bh-08gx1e): cp would follow a symlink planted in the drop zone.
+          for f in "$work"/reports/pytest-*.xml "$work"/run/junit-keys.txt.gz "$work"/run/key.log; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p -- "$f" "$work/junit/"; fi
+          done
+          # The signed-shape verdict rides in the junit artifact (the backend ignores extras).
+          cp -p "$work"/verdict/verdict-v2-*.json "$work/junit/" 2>/dev/null || true
+      - name: upload artifact (attempt 1/3)
+        id: upload1a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         with:
           name: ${{ matrix.verdict_artifact }}
           path: ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload1b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload1c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload1c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - name: upload artifact (attempt 1/3)
+        id: upload2a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         with:
           name: ${{ matrix.junit_artifact }}
           path: ${{ runner.temp }}/bh-validate/junit/
           if-no-files-found: warn
           retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload2b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload2c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload2c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
       - name: the job fails when the key failed
         if: ${{ !cancelled() }}
         env:
@@ -280,13 +369,48 @@ jobs:
             args+=(--error) # collection failed, or the shards overlap / lost a test
           fi
           PYTHONPATH=src python3 -m beadhive.bootstrap.remote_validation "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: upload artifact (attempt 1/3)
+        id: upload3a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         with:
           name: ${{ matrix.collect_artifact }}
           path: ${{ runner.temp }}/bh-validate/collect/${{ matrix.collect_file }}
           if-no-files-found: error
           retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload3a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload3b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload3a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.collect_artifact }}
+          path: ${{ runner.temp }}/bh-validate/collect/${{ matrix.collect_file }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload3b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload3c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload3b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.collect_artifact }}
+          path: ${{ runner.temp }}/bh-validate/collect/${{ matrix.collect_file }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload3c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
       - name: the job fails when the shards do not partition the selection
         if: ${{ !cancelled() }}
         env:

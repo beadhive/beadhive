@@ -3,8 +3,11 @@
 Composes the pure wire contract (:mod:`beadhive.modules.work.domain.remote_validation`) with the
 advisory verdict parser the store itself uses (:mod:`beadhive.modules.work.domain.advisory_verdict`,
 re-exported by ``beadhive.validation_records``), so a verdict written on the runner is validated
-by exactly the code that later ingests it.  Nothing here reads config, HQ, a hive or the
-environment, and it imports the standard library and those two modules only.
+by exactly the code that later ingests it, and with the signed-shape documents
+(:mod:`beadhive.modules.work.domain.remote_attestation`).  Nothing here reads config, HQ, a hive
+or the environment, and it imports the standard library and those work-domain modules only.
+Every ``beadhive`` module it imports is in the validator path set
+(``modules.work.domain.validator_digest``; remote-verdict trust ADR section 4).
 
 The workflow (bh-d0q7vs) calls, from the checkout of the validate ref's head commit (the
 wrapper W):
@@ -29,6 +32,17 @@ wrapper W):
     ``verdict-<key>-<i>-of-<n>``; upload the ``pytest-*.xml`` reports of ``--junit-dir`` as
     ``junit-<key>-<i>-of-<n>``) and prints its path.  Exit 2 when the verdict would not ingest.
 
+    With ``--v2`` it also writes ``<dir>/verdict-v2-<key>-<i>-of-<n>.json``, the same shard's
+    ``remote-verdict-v2`` (bh-fax3mh): ``--producer-backend`` (the routing entry NAME, default
+    ``--backend``), ``--producer-type`` (default ``gh-actions``), ``--cmd`` (the key's command,
+    default ``just attest-<key>``), ``--fence-proof <file>`` (the validator's proof, see
+    :func:`fence_from_proof`), ``--not-applicable-keys <list>`` (the validator's keys run
+    unfenced), ``--key-log <file>`` (a log naming ``running UNFENCED`` or
+    ``hermetic: DISABLED`` forces ``unfenced``), ``--cache-mode`` and the runner identity from
+    the ``RUNNER_*`` / ``ImageOS`` / ``ImageVersion`` environment.  The v1 file is written
+    unchanged either way, so a v1 reader keeps working; ship the v2 file in the ``junit-``
+    artifact (the backend ignores the extra file) until the signing job reads it.
+
 ``uv run python -m beadhive.bootstrap.remote_validation collect --request <file> --key <k>
 --count <n> --tree "$(git rev-parse 'HEAD^{tree}')" --sha "$(git rev-parse HEAD)"
 --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
@@ -43,20 +57,25 @@ wrapper W):
     the request or the document would not parse.
 
 ``uv run python -m beadhive.bootstrap.remote_validation schemas docs/schemas [--check]``
-    Regenerates (or checks) the three published JSON Schemas (request, verdict, collect).
+    Regenerates (or checks) the five published JSON Schemas: the advisory v1 request, verdict
+    and collect documents, and the signed shape's ``remote-verdict-v2`` shard verdict and
+    ``remote-attestation-v1`` key attestation.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from ..modules.work.domain import advisory_verdict
+from ..modules.work.domain import advisory_verdict, remote_attestation
 from ..modules.work.domain import remote_validation as contract
 
-__all__ = ["build_verdict", "main"]
+__all__ = ["build_verdict", "build_verdict_v2", "fence_from_proof", "main", "runner_from_env"]
 
 
 def build_verdict(
@@ -109,13 +128,117 @@ def build_verdict(
     return verdict
 
 
+#: A log line that proves the key ran without the fence, whatever the proof says (trust ADR 6a).
+UNFENCED_MARKERS = ("running UNFENCED", "hermetic: DISABLED")
+
+
+def fence_from_proof(proof: object, *, log_text: str = "", not_applicable: bool = False) -> dict:
+    """The shard verdict's ``fence`` object, asserted from the four checks, never inferred.
+
+    ``proof`` is the VALIDATOR's per-run proof (bh-08gx1e: written by the runner's own fence
+    outside the candidate's reach, never by the candidate's isolation port): ``{"state": ...,
+    "mechanism": name | null, "checks": {flag, home_hidden, git_readonly, network_closed}}``
+    (each check true, false or null for not run), or ``None`` when no proof exists.  ``fenced``
+    needs a named mechanism and all four checks true and the proof's own ``state`` ``fenced``;
+    anything weaker (a missing proof included) is ``unfenced``.  ``not_applicable`` is the
+    validator's own call for the key (``--not-applicable-keys``): such a key is
+    ``not-applicable`` whatever the proof says, and a proof that says ``not-applicable`` for any
+    other key is ``unfenced`` (:func:`remote_attestation.fence_for_key`).  A ``log_text`` naming
+    an unfenced run forces ``unfenced``.  Malformed proofs are ``unfenced`` too: fail closed, the
+    verdict still writes.
+    """
+    if not_applicable:
+        return remote_attestation.fence_for_key({}, not_applicable=True)
+    checks = {name: None for name in remote_attestation.FENCE_CHECKS}
+    state, mechanism = "unfenced", None
+    if isinstance(proof, dict):
+        given = proof.get("checks")
+        if isinstance(given, dict):
+            checks = {
+                name: given[name] if isinstance(given.get(name), bool) else None
+                for name in remote_attestation.FENCE_CHECKS
+            }
+        named = proof.get("mechanism")
+        mechanism = named if isinstance(named, str) and contract.is_name(named) else None
+        if (
+            proof.get("state") == "fenced"  # the port's own verdict: any other state fails closed
+            and mechanism is not None
+            and all(value is True for value in checks.values())
+        ):
+            state = "fenced"
+    if any(marker in log_text for marker in UNFENCED_MARKERS):
+        state = "unfenced"
+    return {"state": state, "mechanism": mechanism, "checks": checks}
+
+
+def runner_from_env(env: dict[str, str] | None = None) -> dict:
+    """The shard verdict's ``runner`` object from the GitHub runner environment.
+
+    Reads only ``RUNNER_ENVIRONMENT``, ``RUNNER_OS``, ``RUNNER_ARCH``, ``ImageOS`` and
+    ``ImageVersion`` (never the rest of the environment); anything unset or not printable text
+    is ``unknown``.  ``runner_version`` and ``label`` are not known to the job: null.
+    """
+    source = os.environ if env is None else env
+
+    def text(name: str) -> str:
+        value = source.get(name, "")
+        return value if 1 <= len(value) <= 256 and value.isprintable() else "unknown"
+
+    return {
+        "environment": text("RUNNER_ENVIRONMENT"),
+        "os": text("RUNNER_OS"),
+        "arch": text("RUNNER_ARCH"),
+        "image": {"name": text("ImageOS"), "version": text("ImageVersion"), "digest": None},
+        "runner_version": None,
+        "label": None,
+    }
+
+
+def build_verdict_v2(
+    verdict: dict,
+    *,
+    producer_backend: str,
+    producer_type: str,
+    cmd: str,
+    fence: dict,
+    runner: dict,
+    cache_mode: str = "none",
+    junit_paths: Sequence[str | Path] = (),
+    result_protocol: dict | None = None,
+) -> dict:
+    """The ``remote-verdict-v2`` of the v1 ``verdict`` :func:`build_verdict` made, validated.
+
+    v1 less ``backend`` (``producer`` replaces it), with ``cmd`` / ``cmd_hash``, the fence proof,
+    the runner, the cache state (``entries`` empty: this job restores no cache entry) and one
+    sha256 per JUnit report named in the verdict's ``junit``.  Raises
+    ``remote_attestation.RemoteVerdictV2Error`` (a ``ValueError``) when it would not parse.
+    """
+    by_name = {Path(path).name: Path(path) for path in junit_paths}
+    named = verdict.get("junit") or []
+    document = {name: value for name, value in verdict.items() if name != "backend"}
+    document.update(
+        {
+            "schema": remote_attestation.VERDICT_V2_SCHEMA_VERSION,
+            "producer": {"backend": producer_backend, "type": producer_type},
+            "cmd": cmd,
+            "cmd_hash": remote_attestation.command_hash(cmd),
+            "fence": fence,
+            "runner": runner,
+            "cache": {"mode": cache_mode, "entries": []},
+            "junit_sha256": {
+                name: hashlib.sha256(by_name[name].read_bytes()).hexdigest() for name in named
+            },
+            "result_protocol": result_protocol,
+        }
+    )
+    return remote_attestation.parse_remote_verdict_v2(document)
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     planned = contract.plan(contract.load_request(args.request))
     if args.github_output:
         sys.stdout.write(contract.github_output(planned))
     else:
-        import json
-
         sys.stdout.write(json.dumps(planned, indent=2, sort_keys=True) + "\n")
     return 0
 
@@ -146,8 +269,48 @@ def _cmd_verdict(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     target = out / shard.verdict_file
     target.write_text(contract.verdict_text(verdict), encoding="utf-8")
+    if args.v2:
+        _write_verdict_v2(args, verdict, shard, reports, out)
     sys.stdout.write(f"{target}\n")
     return 0
+
+
+def _read_optional(path: str | None) -> str:
+    return Path(path).read_text(encoding="utf-8", errors="replace") if path else ""
+
+
+def _write_verdict_v2(
+    args: argparse.Namespace,
+    verdict: dict,
+    shard: contract.ArtifactName,
+    reports: Sequence[Path],
+    out: Path,
+) -> None:
+    proof = None
+    if args.fence_proof and Path(args.fence_proof).is_file():
+        try:
+            proof = json.loads(Path(args.fence_proof).read_text(encoding="utf-8"))
+        except ValueError:
+            sys.stderr.write("warning: fence proof is not JSON; the shard is unfenced\n")
+    key_log = args.key_log if args.key_log and Path(args.key_log).is_file() else None
+    document = build_verdict_v2(
+        verdict,
+        producer_backend=args.producer_backend or args.backend,
+        producer_type=args.producer_type,
+        cmd=args.cmd or f"just attest-{args.key}",
+        fence=fence_from_proof(
+            proof,
+            log_text=_read_optional(key_log),
+            not_applicable=args.key
+            in remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys),
+        ),
+        runner=runner_from_env(),
+        cache_mode=args.cache_mode,
+        junit_paths=reports if verdict.get("junit") else (),
+    )
+    (out / f"verdict-v2-{shard.label}.json").write_text(
+        remote_attestation.verdict_v2_text(document), encoding="utf-8"
+    )
 
 
 def _cmd_collect(args: argparse.Namespace) -> int:
@@ -179,7 +342,8 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 def _cmd_schemas(args: argparse.Namespace) -> int:
     directory = Path(args.directory)
     stale = []
-    for name, text in contract.published_schemas().items():
+    published = {**contract.published_schemas(), **remote_attestation.published_schemas()}
+    for name, text in published.items():
         path = directory / name
         if args.check:
             if not path.is_file() or path.read_text(encoding="utf-8") != text:
@@ -236,6 +400,20 @@ def _parser() -> argparse.ArgumentParser:
     )
     v.add_argument("--no-junit", action="store_true", help="the key runs no pytest")
     v.add_argument("--out", required=True, help="directory to write verdict-<label>.json into")
+    v.add_argument("--v2", action="store_true", help="also write verdict-v2-<label>.json")
+    v.add_argument("--producer-backend", help="routing entry name for producer.backend")
+    v.add_argument(
+        "--producer-type", default="gh-actions", choices=remote_attestation.REMOTE_BACKEND_TYPES
+    )
+    v.add_argument("--cmd", help="the key's command (default: just attest-<key>)")
+    v.add_argument("--fence-proof", help="the isolation port's fence proof (JSON file)")
+    v.add_argument("--key-log", help="the key's log: scanned for an unfenced run")
+    v.add_argument(
+        "--not-applicable-keys",
+        default="",
+        help="the validator's keys run unfenced (comma or space separated): not-applicable",
+    )
+    v.add_argument("--cache-mode", default="none", choices=remote_attestation.CACHE_MODES)
     v.set_defaults(run=_cmd_verdict)
 
     c = sub.add_parser("collect", help="write a sharded key's collect document")

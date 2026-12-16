@@ -5,14 +5,14 @@
 [workspace]
 # `crates/beadhive` is the placeholder that M1b (bh-42b8ob) grows into the `beadhive` crate, the
 # `bh` binary. `beadhive` is the ONLY crates.io name this repo publishes (ADR amendment A3).
-members = ["crates/beadhive"]
+members = ["crates/bd-api-v0-client-gen", "crates/beadhive"]
 resolver = "2"
 
 [workspace.package]
 # One version for the wheel and the crate (ADR Decision 6): commitizen bumps this line with
 # pyproject.toml (`version_files`), the release hook refreshes Cargo.lock, and
 # `scripts/sync-shim-version.py --check` fails on any drift. Do not hand-edit it.
-version = "0.48.0"
+version = "0.49.4"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
@@ -74,6 +74,11 @@ install-updater = false
 # The GitHub Release uploads only the archives, the installer and sha256.sum, so the checksum
 # list must not name a source tarball nobody can download.
 source-tarball = false
+# Build `bh` alone (`cargo build -p beadhive`), never `--workspace`: a workspace build unifies
+# the publish=false bd-api-v0-client-gen tool's dependency features (syn, serde, sha2, ...) into
+# `bh`'s dependency graph, so the shipped binary would change (bh-euz8ao measured 5,244,704 B for
+# -p beadhive vs 5,216,760 B for --workspace) whenever a tooling crate's features move.
+precise-builds = true
 
 # The release profile of the standalone archives and the platform wheels' `bh`: cargo-dist's
 # `dist build` compiles with `--profile dist` (ADR A6; .github/workflows/release.yml, bh-lnjw6p).

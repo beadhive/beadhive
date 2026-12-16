@@ -41,6 +41,7 @@ from typer.testing import CliRunner
 
 from beadhive import config, host, prepush, release, validation_ledger, validation_records
 from beadhive.cli import app
+from harness.git_quiet import quiet_git_env
 from harness.tree_templates import worker_templates
 from harness.validation_state import age as age_verdict
 from harness.validation_state import latest as latest_verdict
@@ -96,6 +97,10 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
     two things this bead is actually for. The clone and remote are restored per test from a
     once-per-worker template."""
     templates = worker_templates(tmp_path_factory, "release-flow-hive")
+    # Every git here (the template build, the code under test) must never spawn background
+    # maintenance: it would hold maintenance.lock under the tree being snapshotted (bh-rlgnua.5).
+    for key, value in quiet_git_env().items():
+        monkeypatch.setenv(key, value)
     if "base" not in templates:
         _capture_base_hive(templates)
     templates.restore("base", into=tmp_path)
@@ -1295,7 +1300,9 @@ def _tree_files(version: str, *, cargo: bool = True, **over: str) -> dict[str, s
     if cargo:
         files["Cargo.toml"] = f'[workspace.package]\nversion = "{version}"\nedition = "2021"\n'
         files["Cargo.lock"] = (
-            f'[[package]]\nname = "dep"\nversion = "1.0.0"\nchecksum = "aa"\n\n'
+            f'[[package]]\nname = "dep"\nversion = "1.0.0"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "aa"\n\n'
             f'[[package]]\nname = "beadhive"\nversion = "{version}"\n'
         )
     files.update(over)
@@ -1371,6 +1378,50 @@ def test_receipt_refuses_a_bump_that_adds_cargo_toml_without_raising(hive):
 def test_receipt_refuses_a_cargo_lock_dependency_change(hive):
     lock = _tree_files("0.1.1")["Cargo.lock"].replace('version = "1.0.0"', 'version = "1.0.1"')
     assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.lock": lock})) is None
+
+
+def _multi_member_lock(version: str, *, gen: str | None = None, fixed: str = "0.0.0") -> str:
+    """The real workspace's lock shape: two path members (no `source`) inheriting the workspace
+    version, one member on its own fixed version, and a registry dependency."""
+    return (
+        f'[[package]]\nname = "bd-api-v0-client-gen"\nversion = "{gen or version}"\n\n'
+        f'[[package]]\nname = "beadhive"\nversion = "{version}"\n'
+        f'dependencies = [\n "dep",\n]\n\n'
+        f'[[package]]\nname = "dep"\nversion = "1.0.0"\n'
+        f'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        f'checksum = "aa"\n\n'
+        f'[[package]]\nname = "fixed-tool"\nversion = "{fixed}"\n'
+    )
+
+
+def _seed_then_bump_lock(hive, before: str, after: str) -> str:
+    _commit_files(hive, _tree_files("0.1.0", **{"Cargo.lock": before}), "chore: seed")
+    return _commit_files(
+        hive, _tree_files("0.1.1", **{"Cargo.lock": after}), "bump: version 0.1.1", tag="v0.1.1"
+    )
+
+
+def test_receipt_carries_a_bump_that_moves_every_inheriting_workspace_member(hive):
+    """The release hook's `cargo update -p beadhive --offline` moves EVERY member with
+    `version.workspace = true` (the bd-api-v0-client-gen tool too), so a version-only bump
+    changes every member's lock row, not only beadhive's."""
+    bumped = _seed_then_bump_lock(hive, _multi_member_lock("0.1.0"), _multi_member_lock("0.1.1"))
+    assert _receipt(hive, bumped) is not None
+
+
+def test_receipt_refuses_a_workspace_member_left_on_the_old_version(hive):
+    stale = _multi_member_lock("0.1.1", gen="0.1.0")
+    assert _receipt(hive, _seed_then_bump_lock(hive, _multi_member_lock("0.1.0"), stale)) is None
+
+
+def test_receipt_refuses_a_fixed_version_member_that_moved(hive):
+    moved = _multi_member_lock("0.1.1", fixed="0.0.1")
+    assert _receipt(hive, _seed_then_bump_lock(hive, _multi_member_lock("0.1.0"), moved)) is None
+
+
+def test_receipt_refuses_a_workspace_member_added_in_the_bump(hive):
+    added = _multi_member_lock("0.1.1") + '\n[[package]]\nname = "new-member"\nversion = "0.1.1"\n'
+    assert _receipt(hive, _seed_then_bump_lock(hive, _multi_member_lock("0.1.0"), added)) is None
 
 
 def test_receipt_refuses_a_cargo_lock_checksum_change(hive):

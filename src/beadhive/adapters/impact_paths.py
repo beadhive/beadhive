@@ -102,11 +102,14 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/harness/bd_serve.py",  # the conformance bd_hive's disposable bd serve (bh-1q9kbi)
         "tests/test_bd_session_reads.py",
         "tests/test_bd_session_reads_real_service.py",
+        "tests/test_bd_session_writes.py",  # the api-ready shell writes over the session
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_dispatch_state.py",
+        "tests/test_engine.py",  # the bd serve supervisor's auto-push override (bh-0j84u0)
         "tests/test_intake_api_store.py",
         "tests/test_intake_api_store_real_service.py",
+        "tests/test_lease_api.py",  # lease heartbeat and reclaim over the API
         "tests/test_plan.py",
         "tests/test_source_compiles_clean.py",
         "tests/test_work_lifecycle_shell.py",
@@ -120,6 +123,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_check_declared_dependencies.py",
         "tests/test_claim_fence.py",
         "tests/test_dispatch_state.py",
+        "tests/test_lease_api.py",  # DISPATCH_CAPABILITIES for the lease API seam
         "tests/test_source_compiles_clean.py",
         "tests/test_work_assignment_boundaries.py",
         "tests/test_work_lifecycle_shell.py",
@@ -213,6 +217,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_validation_key_runner.py",
         "tests/test_validation_recipes.py",
         "tests/test_validation_reservations.py",
+        "tests/test_validation_routed_gate.py",
         "tests/test_validation_run_root.py",
         "tests/test_validation_side_by_side.py",
         "tests/test_validation_side_by_side_gate.py",

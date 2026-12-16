@@ -293,4 +293,4 @@ def test_both_channels_state_the_absence_with_one_message(monkeypatch, capsys):
     for claim in ("`bd` is not on PATH", "FAILED LOOKUP, not an answer about your data", "PATH"):
         assert claim in narrated
         assert claim in raised
-    assert "doctor` names the remedy" in narrated and "doctor` names the remedy" in raised
+    assert "names the remedy" in narrated and "names the remedy" in raised

@@ -24,6 +24,7 @@ import typer
 from beadhive import (
     config_schema,
     validation_admission,
+    validation_launcher,
     validation_memory,
     validation_records,
     worktree,
@@ -328,14 +329,14 @@ def _fake_host(monkeypatch, tmp_path, *, probe_rc=0, controller=True):
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     monkeypatch.delenv("BH_VALIDATION_PRIORITY", raising=False)
     monkeypatch.setattr(
-        validation_admission.shutil,
+        validation_launcher.shutil,
         "which",
         lambda name: (
             f"/usr/bin/{name}" if name in {"nice", "ionice", "systemd-run", "true"} else None
         ),
     )
-    monkeypatch.setattr(validation_admission, "_current_nice", lambda: 0)
-    monkeypatch.setattr(validation_admission, "_priority_prefix_available", lambda _prefix: True)
+    monkeypatch.setattr(validation_launcher, "_current_nice", lambda: 0)
+    monkeypatch.setattr(validation_launcher, "_priority_prefix_available", lambda _prefix: True)
     monkeypatch.setattr(validation_memory, "memory_controller_available", lambda: controller)
     probes = []
 
@@ -345,7 +346,7 @@ def _fake_host(monkeypatch, tmp_path, *, probe_rc=0, controller=True):
         rc = probe_rc if memory else 0
         return subprocess.CompletedProcess(cmd, rc)
 
-    monkeypatch.setattr(validation_admission.subprocess, "run", fake_probe)
+    monkeypatch.setattr(validation_launcher.subprocess, "run", fake_probe)
     return probes
 
 
@@ -353,7 +354,7 @@ def test_guarded_command_bounds_memory_in_the_weighted_scope(monkeypatch, tmp_pa
     _fake_host(monkeypatch, tmp_path)
     report = tmp_path / "memory.json"
 
-    argv, priority, memory = validation_admission.guarded_command({}, ["gate"], report_path=report)
+    argv, priority, memory = validation_launcher.guarded_command({}, ["gate"], report_path=report)
 
     total = 48 * GIB
     assert argv[:10] == [
@@ -389,7 +390,7 @@ def test_guarded_command_degrades_with_a_note_when_memory_cannot_be_bounded(
     monkeypatch, tmp_path, fake_meminfo
 ):
     probes = _fake_host(monkeypatch, tmp_path, controller=False)
-    argv, priority, memory = validation_admission.guarded_command({}, ["gate"])
+    argv, priority, memory = validation_launcher.guarded_command({}, ["gate"])
     assert not any("Memory" in arg for arg in argv)
     assert memory["applied"] is False
     assert "memory controller" in memory["note"]
@@ -398,7 +399,7 @@ def test_guarded_command_degrades_with_a_note_when_memory_cannot_be_bounded(
     assert len(probes) == 1
 
     probes = _fake_host(monkeypatch, tmp_path, probe_rc=1)
-    argv, priority, memory = validation_admission.guarded_command({}, ["gate"])
+    argv, priority, memory = validation_launcher.guarded_command({}, ["gate"])
     assert not any("Memory" in arg for arg in argv)
     assert "--property=CPUWeight=20" in argv  # the weights alone still apply
     assert memory["applied"] is False
@@ -407,13 +408,13 @@ def test_guarded_command_degrades_with_a_note_when_memory_cannot_be_bounded(
 
 def test_guarded_command_honours_memory_and_priority_opt_outs(monkeypatch, tmp_path, fake_meminfo):
     _fake_host(monkeypatch, tmp_path)
-    argv, priority, memory = validation_admission.guarded_command(
+    argv, priority, memory = validation_launcher.guarded_command(
         {"work": {"validation_memory": {"enabled": False}}}, ["gate"]
     )
     assert memory["mechanism"] == "disabled"
     assert not any("Memory" in arg for arg in argv)
 
-    argv, priority, memory = validation_admission.guarded_command(
+    argv, priority, memory = validation_launcher.guarded_command(
         {"work": {"validation_priority": {"enabled": False}}}, ["gate"]
     )
     assert priority["mechanism"] == "disabled"
@@ -421,7 +422,7 @@ def test_guarded_command_honours_memory_and_priority_opt_outs(monkeypatch, tmp_p
     assert "/usr/bin/nice" not in argv
     assert any(arg.startswith("--property=MemoryMax=") for arg in argv)
 
-    argv, priority, memory = validation_admission.guarded_command(
+    argv, priority, memory = validation_launcher.guarded_command(
         {"work": {"validation_memory": {"memory_high": "none", "memory_max": "2G"}}}, ["gate"]
     )
     assert f"--property=MemoryMax={2 * GIB}" in argv
@@ -430,7 +431,7 @@ def test_guarded_command_honours_memory_and_priority_opt_outs(monkeypatch, tmp_p
 
 def test_priority_command_keeps_its_memory_free_scope(monkeypatch, tmp_path, fake_meminfo):
     probes = _fake_host(monkeypatch, tmp_path)
-    argv, _policy = validation_admission.priority_command({}, ["gate"])
+    argv, _policy = validation_launcher.priority_command({}, ["gate"])
     assert not any("Memory" in arg for arg in argv)
     assert not any("Memory" in arg for probe in probes for arg in probe)
 

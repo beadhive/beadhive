@@ -57,7 +57,6 @@ from . import (
     store_target,
     test_report,  # noqa: F401 - injected submission collaborator
     triage_store,  # noqa: F401 - injected submission collaborator
-    validation_admission,  # noqa: F401 - injected submission collaborator
     validation_ledger,  # noqa: F401 - injected submission collaborator
     validation_records,  # noqa: F401 - injected submission collaborator
     work_assignment,
@@ -207,7 +206,7 @@ _is_epic = work_guards.is_epic
 _kind_of = work_guards.kind_of
 
 
-def _push_state(cfg, main, actor, message, entry=None) -> None:
+def _push_state(cfg, main, actor, message, entry=None, *, immediate: bool = False) -> None:
     """Best-effort publish of local bead state to the hive's remote (bh-dw3e.6, closing the
     BEADS-SYNC gap): `assign`/`submit` mutate the local DB first, then push so a developer on
     another host actually sees it. `Engine.push_state`'s own `bd dolt push` already exits 0 with
@@ -217,9 +216,16 @@ def _push_state(cfg, main, actor, message, entry=None) -> None:
 
     `work.state_push: background` (bh-ez4hp4) hands the push to a detached, coalescing child
     instead (`state_push`): the push's pre-transfer `dolt fsck` scans the whole store, which on a
-    large store is minutes of CPU the verb would otherwise wait for."""
-    from . import engine, state_push
+    large store is minutes of CPU the verb would otherwise wait for.
 
+    `hive.sync.single_pusher` on (bh-kptl2v) hands it to the host daemon's pusher instead: commit
+    locally, mark the store unpushed and return (`state_pusher.hand_off`); no push and no child
+    here. `immediate` (`submit`, `finish`) also requests a flush the loop answers at its next poll;
+    with the key off it changes nothing."""
+    from . import engine, state_push, state_pusher
+
+    if state_pusher.hand_off(cfg, main, actor, message, entry=entry, immediate=immediate):
+        return
     if state_push.mode(cfg, entry) == "background":
         # The verb's own mutation already landed: a child that cannot start must never turn it
         # into a failed verb (submit runs this after the review gate opened), so warn and push
@@ -1550,7 +1556,9 @@ def _open_molecule_pr(
     )
 
 
-def _validate_molecule_checkout(entry, mol_branch, cfg, mode, override=None) -> None:
+def _validate_molecule_checkout(
+    entry, mol_branch, cfg, mode, override=None, target_ref=None
+) -> None:
     """Validate the ASSEMBLED molecule from a clean checkout before landing — the land must not
     depend on dirty local state, and a red molecule never reaches the integration line. `loose`
     trusts the per-bead submits and skips even this. Raises on a red result.
@@ -1563,7 +1571,7 @@ def _validate_molecule_checkout(entry, mol_branch, cfg, mode, override=None) -> 
     one source of truth for "same bytes", and it is the lookup. The last bead to land onto
     mol/<epic> already validated this exact tree; re-running it here proves nothing new."""
     return work_merge.impl__validate_molecule_checkout(
-        sys.modules[__name__], entry, mol_branch, cfg, mode, override
+        sys.modules[__name__], entry, mol_branch, cfg, mode, override, target_ref
     )
 
 

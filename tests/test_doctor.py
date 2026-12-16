@@ -1344,6 +1344,7 @@ _DOCTOR_SECTIONS = {
     "beads_role",
     "beads_routing",
     "unpublished",
+    "state_unpublished",
     "stores",
     "store_engine",
     "dispatch",
@@ -1364,8 +1365,10 @@ _DOCTOR_SECTIONS = {
     "link_coverage",
     "writer_fence",
     "forward",
+    "validation_routing",
     "warnings",
     "timings",
+    "skipped_sections",
 }
 
 

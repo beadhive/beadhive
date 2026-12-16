@@ -97,6 +97,51 @@ def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BH_CONFORMANCE_RETRY_DELAY", "0")
 
 
+@pytest.fixture(autouse=True)
+def _uv_reclaim_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test, and no child a test starts, runs a real ``uv cache clean`` from admission
+    (bh-55z75u.3): a clean racing the suite's own uv users breaks them. Tests of the reclaim
+    remove this and inject a runner, a scratch cache and a scratch slot root."""
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
+
+
+_CWD_BEFORE = pytest.StashKey[str]()
+
+
+def check_cwd_unchanged(before: str) -> str | None:
+    """Restore the process cwd to ``before`` and return a message when a test had changed it
+    (bh-df0ni0.4). Restoring first keeps one leak from cascading into every later test."""
+    try:
+        after = os.getcwd()
+    except FileNotFoundError:
+        after = "<deleted directory>"
+    if after == before:
+        return None
+    os.chdir(before)
+    return f"test leaked a changed cwd: {before} -> {after} (use monkeypatch.chdir)"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item):
+    """Record the cwd before any fixture runs, so a leak is judged after every fixture (a
+    ``monkeypatch.chdir`` included) has torn down, whatever the fixture ordering."""
+    item.stash[_CWD_BEFORE] = os.getcwd()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem):
+    """Fail the test that leaves the process cwd changed, so a leak cannot surface later as an
+    unrelated cwd-relative failure in the same xdist worker."""
+    try:
+        return (yield)
+    finally:
+        before = item.stash.get(_CWD_BEFORE, None)
+        leak = check_cwd_unchanged(before) if before else None
+        if leak:
+            pytest.fail(leak, pytrace=False)
+
+
 @pytest.fixture
 def tmp_cwd(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """Make the test's ``tmp_path`` the process cwd (bh-xma5bg) and return it.

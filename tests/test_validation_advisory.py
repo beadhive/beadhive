@@ -190,6 +190,27 @@ def test_ingest_stores_one_record_per_key_and_shard_with_counts_and_run_url(repo
     assert len(validation_records.advisory_records(repo, tree=TREE)) == 3
 
 
+def test_ingest_records_the_backend_name_and_old_records_still_read(repo, tmp_path):
+    report = _junit(tmp_path, "a.xml", PASSING)
+    old = validation_records.ingest_advisory(
+        repo, _verdict(shard={"index": 1, "count": 2}), [report], now=lambda: FIXED_NOW
+    )
+    assert "backend_name" not in old and old["backend"] == "gh-actions"
+    named = validation_records.ingest_advisory(
+        repo,
+        _verdict(shard={"index": 2, "count": 2}),
+        [report],
+        now=lambda: FIXED_NOW,
+        backend_name="gh-fast",
+    )
+    assert (named["backend"], named["backend_name"]) == ("gh-actions", "gh-fast")
+    stored = validation_records.advisory_records(repo, tree=TREE)
+    assert [r.get("backend_name") for r in stored] == [None, "gh-fast"]
+    assert all(validation_records.is_advisory_record(r) for r in stored)
+    with pytest.raises(validation_records.AdvisoryInputError, match="backend_name"):
+        validation_records.ingest_advisory(repo, _verdict(), [report], backend_name="bad name")
+
+
 def test_records_are_readable_by_bead_and_isolated_from_the_gate_directories(repo, tmp_path):
     validation_records.ingest_advisory(
         repo, _verdict(bead="bh-x1"), [_junit(tmp_path, "a.xml", PASSING)]

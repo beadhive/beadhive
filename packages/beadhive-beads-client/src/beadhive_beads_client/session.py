@@ -16,6 +16,7 @@ from functools import cache
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 import attrs
 import httpx
@@ -377,9 +378,12 @@ class BeadsSession:
             startup_deadline = time.monotonic() + endpoint.startup_seconds
         else:
             url, token = endpoint.url, endpoint.token
-            if not url.startswith("https://") and not url.startswith("http://127.0.0.1:"):
-                raise ValueError("remote Beads endpoint requires HTTPS or explicit loopback")
-            if token is None and not url.startswith("http://127.0.0.1:"):
+            # A blank or whitespace token is no token (as the Rust client), never an
+            # unauthenticated request the caller believes is authenticated; a token is trimmed.
+            token = token.strip() if token is not None else None
+            token = token or None
+            loopback = _check_remote_url(url)
+            if token is None and not loopback:
                 raise ValueError("remote Beads endpoint requires a bearer token")
             startup_deadline = time.monotonic()
         # Bd-Wire-Revision is optional and additive: a pre-signal server ignores it, a 1.4+ server
@@ -389,14 +393,22 @@ class BeadsSession:
             headers["Authorization"] = f"Bearer {token}"
         timeout = httpx.Timeout(endpoint.timeout_seconds)
         self._http = httpx.Client(
-            base_url=url, headers=headers, timeout=timeout, transport=self._transport
+            base_url=url,
+            headers=headers,
+            timeout=timeout,
+            transport=self._transport,
+            trust_env=False,
         )
         self._sdk = AuthenticatedClient(base_url=url, token=token or "", timeout=timeout)
         self._sdk.set_httpx_client(self._http)
         # Writes get their own deadline on a sibling client (same transport and headers).
         write_timeout = httpx.Timeout(endpoint.write_timeout_seconds)
         self._http_write = httpx.Client(
-            base_url=url, headers=headers, timeout=write_timeout, transport=self._transport
+            base_url=url,
+            headers=headers,
+            timeout=write_timeout,
+            transport=self._transport,
+            trust_env=False,
         )
         self._sdk_write = AuthenticatedClient(
             base_url=url, token=token or "", timeout=write_timeout
@@ -887,3 +899,34 @@ class BeadsSession:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=2)
+
+
+def _check_remote_url(url: str) -> bool:
+    """Validate a remote endpoint URL; return True when it is explicit http loopback.
+
+    The URL is parsed (never prefix-matched). Userinfo, whitespace, control
+    characters, backslashes and percent-escapes are refused outright, so the
+    host that is checked is the host that is dialled.
+    """
+    msg = "remote Beads endpoint requires HTTPS or explicit loopback"
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c == "\\" for c in url):
+        raise ValueError(msg)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        host = parts.hostname
+    except ValueError:
+        # ``from None``: the chained parse error can echo the URL, userinfo included.
+        raise ValueError(msg) from None
+    if parts.query or parts.fragment or "?" in url or "#" in url:
+        raise ValueError("remote Beads endpoint must not carry a query or a fragment")
+    if "@" in parts.netloc:
+        raise ValueError("remote Beads endpoint must not contain userinfo")
+    if not host or "%" in parts.netloc:
+        raise ValueError(msg)
+    if parts.scheme == "https":
+        return False
+    # Port 80 is the scheme default, never an explicit port (the Rust parser drops it).
+    if parts.scheme == "http" and host == "127.0.0.1" and port is not None and port != 80:
+        return True
+    raise ValueError(msg)

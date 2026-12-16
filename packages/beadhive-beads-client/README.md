@@ -8,7 +8,7 @@ endpoint, not a bd release: the `/v0` API and this client are temporary until BD
 clients land.
 
 The pinned source is shared by every generator in this repository (the Python client here and
-the Rust `crates/bd-api-v0-client`):
+the Rust `bd_api_v0` module of `crates/beadhive`):
 
 | Item | Value |
 |---|---|

@@ -258,6 +258,7 @@ attest-rust:
     just rust-fmt-check
     just rust-lint
     just rust-test
+    just bd-api-v0-client-check
     just rust-deny
 
 # Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
@@ -302,6 +303,24 @@ rust-deny:
     "$deny" --version
     "$deny" check
 
+# The generated bd /v0 Rust client's drift check (bh-euz8ao), a leaf of the rust key: the Rust
+# analogue of beads-client-check's regenerate.py. crates/bd-api-v0-client-gen checks the pinned
+# spec's sha256, regenerates in memory with progenitor and compares the bytes with the checked-in
+# crates/beadhive/src/bd_api_v0/generated.rs (the client module folded into `beadhive`,
+# bh-h4a82k.3). `--locked`: the generator's own versions are part of
+# the output. `just bd-api-v0-client-regen` rewrites the file after a spec or generator change.
+bd-api-v0-client-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen
+
+bd-api-v0-client-regen:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen -- --write
+
 rust-build:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -321,7 +340,7 @@ rust-package:
     python3 scripts/sync-crate-vendor.py --check
     cargo package -p beadhive --locked
 
-rust-check: rust-fmt-check rust-lint rust-test rust-deny
+rust-check: rust-fmt-check rust-lint rust-test bd-api-v0-client-check rust-deny
 
 # sccache hit rate, or why the cache is off.
 rust-cache-stats:
@@ -591,6 +610,7 @@ hooks:
 # PUSH main to the remote, through the gate. NO TAG — this stays fully reversible.
 push remote="origin" branch="main":
     @just _refuse-if-bump-pending
+    @just _flush-bead-state
     ./scripts/push-main.sh {{ remote }} {{ branch }}
 
 # Fast-forward main to an attested-green staging tip (work.integration_branch, bh-8a4yr5). Refuses
@@ -608,6 +628,19 @@ promote-staging hive="":
 # and on absence say loudly that the check did not happen. What it must NEVER do is swallow a
 # refusal — there is no `||` on the call itself, so a red or still-running bump gate fails the
 # recipe exactly as it should.
+# `just push` and `just release` flush this hive's bead state FIRST (bh-kptl2v, DECISION
+# bh-8v5mxc: nothing leaves the host ahead of the bead state it depends on). With
+# `hive.sync.single_pusher` on, `bh hive flush --wait` asks the host daemon's pusher for a push and
+# blocks until it lands; a failed or timed-out flush stops the push here, before git connects.
+# With the key off the hive's verbs already pushed inline: the verb says so and exits 0. A `bh`
+# that predates the verb warns and does not block (same fail-open probe as the others here).
+_flush-bead-state:
+    @if ${BH_EXEC:-bh} hive flush --help 2>/dev/null | grep -q -- --wait; then \
+        ${BH_EXEC:-bh} hive flush --wait; \
+    else \
+        just _require "hive flush" bh-kptl2v warn "BEAD STATE IS NOT FLUSHED FIRST"; \
+    fi
+
 _await-bump-gate:
     @if ${BH_EXEC:-bh} release --help 2>/dev/null | grep -q await; then \
         ${BH_EXEC:-bh} release await --if-pending; \
@@ -970,12 +1003,17 @@ root-workspace-check: root-composition-validate
     ./scripts/isolate --profile gate -- uv build --package beadhive-gascity --no-build-isolation
     just release-smoke-check
 
-# Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy). A plain `uv build`
-# here builds the ROOT distribution ONLY — no `--all-packages`, so uv resolves
-# `[project].dependencies` with no workspace member in scope, exactly like the release job. Not
-# run through scripts/isolate: `--isolated --no-project --with` installs into a throwaway
-# env and needs the network the same way the release job does; the fence would just make it
-# fail differently.
+# Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy) OFFLINE, through
+# scripts/release-smoke.sh (its header has the steps). It builds the ROOT distribution ONLY — no
+# `--all-packages`, like the release job — with the synced env's hatchling (--no-build-isolation),
+# installs the lock's runtime closure of the root with NO workspace member into a throwaway venv,
+# adds the wheel --no-deps, and runs `uv pip check`, `import beadhive` and `bh --version` there.
+# Every step reads only the uv cache the locked sync filled (bh-l3b2y8), so the key gives the same
+# result inside the validator fence (network closed) as outside it, on a cold runner too: an
+# isolated `uv run --with <wheel>` resolve needs cached index pages a locked sync never fetches
+# (bh-3rag90.3). A wheel needing a workspace member or any dist the lock does not install, a bad
+# import or a broken build still fails (tests/test_release_smoke_offline.py). Not run through
+# scripts/isolate: it is offline, so it needs no network and the fence is not needed.
 #
 # v0.18.0 shipped a wheel that could not install standalone — `beadhive-pants`, an unpublished
 # `[tool.uv.workspace]` member, had leaked into `[project].dependencies` as a hard dependency,
@@ -985,10 +1023,7 @@ root-workspace-check: root-composition-validate
 # `work.validate.push-main` full gate that `just bump` / `bh release attest` resolve, so the same
 # regression fails here before a tag exists, not after one has shipped.
 release-smoke-check:
-    rm -rf dist/release-smoke
-    uv build --out-dir dist/release-smoke
-    uv run --isolated --no-project --with dist/release-smoke/*.whl python -c "import beadhive"
-    uv run --isolated --no-project --with dist/release-smoke/*.whl bh --version
+    ./scripts/release-smoke.sh . dist/release-smoke beadhive bh --version
 
 # FENCED (bh-pxoby). Every fenced recipe runs through the isolation front door,
 # `scripts/isolate --profile gate --` (epic bh-6wwwg3; the profile is in
@@ -1060,6 +1095,14 @@ test-bd-next suite="all" scope="core" workers="4" against="test":
     args=(--install --integration-scope {{quote(scope)}} --workers {{quote(workers)}} --against {{quote(against)}})
     if [ {{quote(suite)}} != all ]; then args+=(--suite {{quote(suite)}}); fi
     uv run --no-sync python scripts/test_bd_next.py "${args[@]}"
+
+# OPT-IN, never a gate (bh-gqvpkq): the Rust session layer's real-service tests
+# (crates/beadhive/tests/bd_api_v0_real_service.rs) through the same lane: built on the host, run
+# inside the fence against one fresh store and its two `bd serve`. against=production is the
+# control run on the pinned bd.
+# run the Rust session's real-bd tests against the pinned bd test binary on a fresh store
+test-bd-next-rust against="test":
+    uv run --no-sync python scripts/test_bd_next.py --install --rust-only --workers 1 --against {{quote(against)}}
 
 # NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
 # fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no
@@ -1308,6 +1351,7 @@ release-preview *flags:
 # RELEASE — the ONE-WAY DOOR: main AND its tag pushed atomically, and CI publishes from the tag.
 release tag="" remote="origin":
     @just _await-bump-gate
+    @just _flush-bead-state
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"

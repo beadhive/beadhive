@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -80,6 +81,8 @@ from ..domain.remote_validation import (
     RemoteRequest,
     RemoteRequestError,
     is_https_url,
+    is_name,
+    is_object_id,
     parse_artifact_name,
     parse_request,
     verdict_document,
@@ -89,14 +92,22 @@ from .remote_push import GitRunner, RemotePushError, redact, run_git
 
 __all__ = [
     "BACKEND",
+    "DISPATCH_WORKFLOW",
+    "DISPATCH_WORKFLOW_NAME",
     "WORKFLOW_NAME",
+    "DispatchLookup",
+    "DispatchedRun",
     "GhActionsBackend",
     "GhResult",
     "DEFAULT_GH_TIMEOUT",
     "GhRunner",
     "DEFAULT_POLL_POLICY",
     "PollPolicy",
+    "dispatch_inputs",
+    "dispatch_main_with_input",
+    "find_dispatched_run",
     "ingest",
+    "read_dispatched_run",
     "run_gh",
     "wait_for_run",
 ]
@@ -259,6 +270,33 @@ class GhActionsBackend:
     def fetch(self, ref: RunRef) -> list[RemoteVerdict]:
         return self._fetch(ref).verdicts
 
+    def cancel(self, ref: RunRef) -> None:
+        """Ask GitHub to stop the run (``gh run cancel``); idempotent, asynchronous.
+
+        A run already ``completed`` (finished, or already cancelled) is left alone and no cancel
+        is sent.  A cancel GitHub refuses is re-read: when the run completed meanwhile that is
+        the idempotent outcome, otherwise the refusal is a :class:`RemoteBackendError` (redacted).
+        The run reaches ``completed`` / ``cancelled`` on a later :meth:`poll`.  A run not visible
+        yet (no run id found) cannot be cancelled and raises :class:`RemoteBackendError`: the
+        caller deletes the validate ref or polls again.
+        """
+        self._check(ref)
+        status = self.poll(ref)
+        if status.run.run_id is None:
+            raise RemoteBackendError(f"no run of {ref.ref} is visible yet to cancel")
+        if status.completed:
+            return
+        run = status.run
+        result = self.gh(["run", "cancel", str(run.run_id), "-R", run.repository])
+        if result.returncode == 0:
+            return
+        if self._status(run, self._view(run, jobs=False)).completed:
+            return  # finished (or cancelled) while the request was in flight
+        raise RemoteBackendError(
+            f"gh run cancel failed ({result.returncode}): "
+            f"{redact((result.stderr or result.stdout).strip())[:500]}"
+        )
+
     # -- beyond the port --------------------------------------------------------------------
 
     def results(self, ref: RunRef) -> list[RemoteVerdict]:
@@ -309,12 +347,19 @@ class GhActionsBackend:
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None
 
-    def prune(self) -> list[str]:
+    def prune(self, *, legacy: bool = False) -> list[str]:
         """Delete the remote's expired validate refs (``remote_push.prune_validate_refs``): only
-        refs under the configured validate prefix, older than ``prune_after_days``."""
+        refs under the configured validate prefix, older than ``prune_after_days``.  ``legacy``
+        also sweeps the lane's wrappers left under the legacy base (the one-window migration,
+        ``remote_push.sweep_legacy_refs``)."""
         try:
             return remote_push.prune_validate_refs(
-                self.config, repo=self.repo, remote=self.remote, runner=self.git, clock=self.clock
+                self.config,
+                repo=self.repo,
+                remote=self.remote,
+                runner=self.git,
+                clock=self.clock,
+                legacy=legacy,
             )
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None
@@ -681,3 +726,279 @@ def wait_for_run(
             )
         sleep(delay)
         delay = min(delay * policy.factor, policy.max_delay)
+
+
+# ---- phase 2: the main-with-input dispatch client (bh-rvl3a7) ---------------------------------
+#
+# Routing entry ``dispatch: main-with-input`` (trust ADR sections 2 and 4; bh-dv4eo
+# Recommendation 4).  The wrapper W is pushed exactly as for phase 1 (``submit``), so that W and
+# the candidate C are fetchable by sha; then the phase-2 workflow is dispatched ON THE
+# INTEGRATION BRANCH with the candidate as an input, and the run is looked up: from the run URL
+# gh prints on dispatch (gh >= 2.87; zero list polls, bh-dv4eo E7), else by its ``run-name``
+# (``bh-validate <corr>``) in ``gh run list --event workflow_dispatch``.  Either way the run is
+# read back and must be the dispatch workflow's ``workflow_dispatch`` run on the branch, named
+# for this correlation id.  Auth is gh's own: this never reads, passes or prints a token, and
+# every gh message it surfaces passes through ``redact``.
+
+#: The phase-2 workflow file and its ``name:``.
+DISPATCH_WORKFLOW = ".github/workflows/validate-dispatch.yml"
+DISPATCH_WORKFLOW_NAME = "validate-dispatch"
+#: The workflow's ``run-name`` for a correlation id (``run-name: bh-validate ${{ inputs.corr }}``).
+DISPATCH_RUN_NAME = "bh-validate {corr}"
+#: The run fields the dispatch lookup reads.
+DISPATCH_RUN_FIELDS = (*RUN_FIELDS, "displayTitle")
+_CORR = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+#: The phase-2 workflow's ``purpose`` input: what the request is for.  It only keys the run's
+#: concurrency group, so a gate run and an advisory shadow of one bead never cancel each other.
+DISPATCH_PURPOSES = ("gate", "shadow")
+
+
+@dataclass(frozen=True)
+class DispatchLookup:
+    """How long the run-name fallback looks for a dispatched run: ``attempts`` x ``delay`` s."""
+
+    attempts: int = 40
+    delay: float = 3.0
+
+
+@dataclass(frozen=True)
+class DispatchedRun:
+    """One phase-2 dispatch, found: the submitted ``run`` with its id and latest attempt.
+
+    ``run`` keeps the pushed wrapper's identity (``ref``, ``head_sha`` = W, ``commit`` = C,
+    ``tree``); the run itself executes the integration branch at ``workflow_sha``, the validator
+    commit a verifier recomputes the validator digest at.  ``found_by`` is ``dispatch-output`` or
+    ``run-list``.
+    """
+
+    run: RunRef
+    corr: str
+    backend: str
+    sign: bool
+    branch: str
+    workflow_sha: str
+    found_by: str
+
+
+def dispatch_inputs(
+    ref: RunRef, *, corr: str, backend: str, sign: bool, purpose: str = "gate"
+) -> dict[str, str]:
+    """The ``workflow_dispatch`` inputs for ``ref``'s pushed wrapper; refuses malformed values.
+
+    ``sha`` is the candidate C, ``wrapper`` the pushed W, ``bead`` the request's, ``corr`` the
+    caller's correlation id (a lowercase UUID, from the route ledger), ``backend`` the routing
+    entry's NAME (every verdict and collect document names it, and the signer echoes it as
+    ``producer.backend``) and ``sign`` whether the run signs (only when the trust entry is
+    ``shadow`` or ``accept``, trust ADR section 8).  ``purpose`` (one of
+    :data:`DISPATCH_PURPOSES`) is sent only for a ``shadow``: the workflow's input defaults to
+    ``gate``, so a gate dispatch is unchanged and still runs on a workflow without the input.
+    """
+    if not isinstance(corr, str) or _CORR.fullmatch(corr) is None:
+        raise ValueError(f"dispatch corr must be a lowercase UUID: {corr!r}")
+    if not is_name(backend):
+        raise ValueError(f"dispatch backend must be a routing entry name: {backend!r}")
+    if type(sign) is not bool:
+        raise ValueError("dispatch sign must be a bool")
+    if purpose not in DISPATCH_PURPOSES:
+        raise ValueError(f"dispatch purpose must be one of {list(DISPATCH_PURPOSES)}: {purpose!r}")
+    inputs = {
+        "sha": ref.commit,
+        "wrapper": ref.head_sha,
+        "bead": ref.bead,
+        "corr": corr,
+        "backend": backend,
+        "sign": "true" if sign else "false",
+    }
+    if purpose != "gate":
+        inputs["purpose"] = purpose
+    return inputs
+
+
+def _printed_run_id(text: str, repository: str) -> int | None:
+    """The run id of the first ``https://github.com/<repository>/actions/runs/<id>`` printed."""
+    found = re.search(
+        rf"https://github\.com/{re.escape(repository)}/actions/runs/([1-9][0-9]*)\b", text
+    )
+    return int(found.group(1)) if found else None
+
+
+def _is_dispatched(run: object, *, title: str, branch: str, workflow_name: str) -> bool:
+    """Whether gh's ``run`` JSON is the dispatch workflow's run of ``title`` on ``branch``."""
+    return (
+        isinstance(run, dict)
+        and type(run.get("databaseId")) is int
+        and run["databaseId"] >= 1
+        and type(run.get("attempt")) is int
+        and run["attempt"] >= 1
+        and run.get("event") == "workflow_dispatch"
+        and run.get("headBranch") == branch
+        and run.get("workflowName") == workflow_name
+        and run.get("displayTitle") == title
+        and is_object_id(run.get("headSha"))
+    )
+
+
+def _gh_json_or_raise(gh: GhRunner, args: list[str]) -> object:
+    result = gh(args)
+    if result.returncode != 0:
+        raise RemoteBackendError(
+            f"gh {' '.join(args[:2])} failed ({result.returncode}): "
+            f"{redact((result.stderr or result.stdout).strip())[:500]}"
+        )
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise RemoteBackendError(f"gh {' '.join(args[:2])} did not print JSON") from None
+
+
+def find_dispatched_run(
+    gh: GhRunner,
+    repository: str,
+    *,
+    title: str,
+    branch: str,
+    workflow: str = DISPATCH_WORKFLOW,
+    workflow_name: str = DISPATCH_WORKFLOW_NAME,
+) -> dict | None:
+    """The one ``workflow_dispatch`` run of ``workflow`` on ``branch`` named ``title``, or None.
+
+    One ``gh run list --workflow --event workflow_dispatch --branch`` call; only runs whose JSON
+    names exactly that event, branch, workflow name and title count.  Two such runs is a
+    :class:`RemoteBackendError`: a correlation id names one dispatch.
+    """
+    runs = _gh_json_or_raise(
+        gh,
+        [
+            "run",
+            "list",
+            "-R",
+            repository,
+            "--workflow",
+            Path(workflow).name,
+            "--event",
+            "workflow_dispatch",
+            "--branch",
+            branch,
+            "-L",
+            str(LIST_LIMIT),
+            "--json",
+            ",".join(DISPATCH_RUN_FIELDS),
+        ],
+    )
+    if not isinstance(runs, list):
+        raise RemoteBackendError("gh run list did not print a JSON list")
+    ours = [
+        run
+        for run in runs
+        if _is_dispatched(run, title=title, branch=branch, workflow_name=workflow_name)
+    ]
+    if len(ours) > 1:
+        ids = ", ".join(str(run["databaseId"]) for run in ours)
+        raise RemoteBackendError(f"more than one dispatched run is named {title!r}: {ids}")
+    return ours[0] if ours else None
+
+
+def read_dispatched_run(
+    gh: GhRunner,
+    repository: str,
+    run_id: int,
+    *,
+    title: str,
+    branch: str,
+    workflow_name: str = DISPATCH_WORKFLOW_NAME,
+) -> dict:
+    """``gh run view <run_id>``, refused unless it is the dispatched run of ``title``.
+
+    It must be run ``run_id`` itself, the ``workflow_name`` workflow's ``workflow_dispatch`` run
+    on ``branch``, named ``title``, with an attempt number and a head sha (the commit of
+    ``branch`` the run executes).  Raises :class:`RemoteBackendError` otherwise.
+    """
+    view = _gh_json_or_raise(
+        gh, ["run", "view", str(run_id), "-R", repository, "--json", ",".join(DISPATCH_RUN_FIELDS)]
+    )
+    if not _is_dispatched(view, title=title, branch=branch, workflow_name=workflow_name):
+        raise RemoteBackendError(
+            f"run {run_id} is not the {workflow_name} workflow_dispatch run {title!r} on {branch}"
+        )
+    assert isinstance(view, dict)
+    if view["databaseId"] != run_id:
+        raise RemoteBackendError(f"gh run view {run_id} answered for run {view['databaseId']}")
+    return view
+
+
+def dispatch_main_with_input(
+    ref: RunRef,
+    *,
+    corr: str,
+    backend: str,
+    sign: bool = False,
+    purpose: str = "gate",
+    branch: str = "main",
+    gh: GhRunner = run_gh,
+    workflow: str = DISPATCH_WORKFLOW,
+    workflow_name: str = DISPATCH_WORKFLOW_NAME,
+    lookup: DispatchLookup = DispatchLookup(),  # noqa: B008 - frozen, immutable default
+    sleep: Callable[[float], None] = time.sleep,
+) -> DispatchedRun:
+    """Dispatch the phase-2 workflow on ``branch`` for ``ref``'s pushed wrapper; find its run.
+
+    ``ref`` is what ``submit`` returned (W pushed, no run yet).  ``gh workflow run <workflow>
+    --ref <branch> -f sha=C -f wrapper=W -f bead -f corr -f backend -f sign`` (and ``-f
+    purpose=shadow`` for an advisory shadow, :func:`dispatch_inputs`), then the run id
+    from the URL gh printed, else :func:`find_dispatched_run` by the run name, polled up to
+    ``lookup.attempts`` times with ``sleep`` (injected) between.  The run found is read back
+    (``gh run view``) and must be the dispatch workflow's ``workflow_dispatch`` run on
+    ``branch`` named for ``corr``.  Raises :class:`RemoteBackendError` (redacted) when the
+    dispatch is refused, the run is not found in time, or the run found is not that run.
+    """
+    if not isinstance(ref, RunRef) or ref.run_id is not None:
+        raise RemoteBackendError("dispatch takes a submitted RunRef whose run is not found yet")
+    try:
+        inputs = dispatch_inputs(ref, corr=corr, backend=backend, sign=sign, purpose=purpose)
+    except ValueError as exc:
+        raise RemoteBackendError(str(exc)) from None
+    args = ["workflow", "run", Path(workflow).name, "-R", ref.repository, "--ref", branch]
+    for name, value in inputs.items():
+        args += ["-f", f"{name}={value}"]
+    result = gh(args)
+    if result.returncode != 0:
+        raise RemoteBackendError(
+            f"gh workflow run failed ({result.returncode}): "
+            f"{redact((result.stderr or result.stdout).strip())[:500]}"
+        )
+    title = DISPATCH_RUN_NAME.format(corr=corr)
+    run_id = _printed_run_id(f"{result.stdout}\n{result.stderr}", ref.repository)
+    found_by = "dispatch-output"
+    if run_id is None:
+        found_by = "run-list"
+        for attempt in range(max(lookup.attempts, 1)):
+            found = find_dispatched_run(
+                gh,
+                ref.repository,
+                title=title,
+                branch=branch,
+                workflow=workflow,
+                workflow_name=workflow_name,
+            )
+            if found is not None:
+                run_id = found["databaseId"]
+                break
+            if attempt + 1 < lookup.attempts:
+                sleep(lookup.delay)
+        if run_id is None:
+            raise RemoteBackendError(
+                f"no {workflow_name} run named {title!r} on {branch} after "
+                f"{lookup.attempts} lookups; failing closed"
+            )
+    view = read_dispatched_run(
+        gh, ref.repository, run_id, title=title, branch=branch, workflow_name=workflow_name
+    )
+    return DispatchedRun(
+        run=ref.with_run(run_id, view["attempt"]),
+        corr=corr,
+        backend=backend,
+        sign=sign,
+        branch=branch,
+        workflow_sha=view["headSha"],
+        found_by=found_by,
+    )

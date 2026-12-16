@@ -274,6 +274,20 @@
     },
     {
       "allowed_dependencies": [],
+      "id": "crates/bd-api-v0-client-gen",
+      "impact_key": "rust",
+      "kind": "crate",
+      "ledger_entries": [],
+      "owned_paths": [
+        "crates/bd-api-v0-client-gen/**"
+      ],
+      "port_status": "rust",
+      "public_interface": [
+        "bin:bd-api-v0-client-gen"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
       "id": "crates/beadhive",
       "impact_key": "rust",
       "kind": "crate",
@@ -1242,6 +1256,7 @@
         "adapters/intake",
         "adapters/telemetry",
         "bootstrap",
+        "crates/bd-api-v0-client-gen",
         "crates/beadhive",
         "integrations/herdr",
         "kernel/daemon",

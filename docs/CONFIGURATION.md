@@ -157,12 +157,14 @@ boundaries.
 | `hive.readiness_window` | FLEET: ISO-8601 duration over which `bh doctor` counts readiness warnings per hive (default `P7D`). Events are kept in `$BH_HOME/state/write-policy-readiness.jsonl`. |
 | `hive.sync.auto_commit` | FLEET default, per-hive override `managed_repos[].hive.sync.auto_commit`: `on` (default) or `batch` (trust-profiles ADR section 5, bh-midl0). Maps onto bd's `dolt.auto-commit`: in a `batch` hive bh runs its bd writes with `BD_DOLT_AUTO_COMMIT=batch`, so local writes stay in the working set until the next flush (a daemon push, or a durable verb's push, commits them first). No tracked `.beads/config.yaml` is rewritten; an explicit `BD_DOLT_AUTO_COMMIT` in the environment wins. |
 | `hive.sync.auto_push.enabled` | FLEET default, per-hive override: `false` (default). `true` makes the host daemon push this host's hive data on the timer and after `max_pending` commits. Only the writer pushes `main` (the same `bh_writer` check as a manual push); a replica under the `open` write policy publishes only `refs/dolt/frame/<id>`; any other non-writer pushes nothing and records a `skipped` outcome. |
-| `hive.sync.auto_push.interval` | FLEET default, per-hive override: time between pushes while anything is pending (`30s` / `5m` / `2h` / `1d` or ISO-8601; default `5m`). **Provisional** until the push-cadence spike `bh-infra-b7at` reports a measured cadence. |
-| `hive.sync.auto_push.max_pending` | FLEET default, per-hive override: push early once this many local commits are pending (default `50`; the count is refreshed at most once a minute). |
+| `hive.sync.auto_push.interval` | FLEET default, per-hive override: time between pushes while anything is pending (`30s` / `5m` / `2h` / `1d` or ISO-8601; must be positive). Default `5m`; on a hive with `hive.sync.single_pusher` on, an unset interval is `10m` (DECISION `bh-8v5mxc`). **Provisional** until the push-cadence spike `bh-infra-b7at` reports a measured cadence. |
+| `hive.sync.auto_push.max_pending` | FLEET default, per-hive override: push early once this many local commits are pending, so a burst does not wait for the timer (default `50`, an integer of at least `1`; the count is refreshed at most once a minute). |
+| `hive.sync.single_pusher` | FLEET default, per-hive override `managed_repos[].hive.sync.single_pusher`: `false` (default). `true` makes the host daemon's `hive.sync` loop the ONE pusher of the hive's Dolt store on this host (`bh-kptl2v`, spike `bh-hfjbtx.3` Recommendation 2), and implies `auto_push.enabled`. The lifecycle verbs (`submit`, `assign`, `finish`, `close`, `bh hive sync`, the non-writer merge publish) commit the bead state locally, push the work backup where they did before and return: no push, no child process. `submit`, `finish`, `bh hive sync` and a durable or `--await-sync` `close` request an immediate flush; the others ride the loop's timer (`auto_push.interval`, `10m` when unset) or `auto_push.max_pending`, so N verbs inside one interval cost one push. Failed pushes back off within `auto_push.retry_backoff` as before. Explicit flushes wait for the push and surface a failure: `bh hive flush [HIVE] --wait`, `bh hive sync --push`, `just push` and `just release` (through `bh hive flush --wait`, before git connects), `bh host retire` and `bh host lease release` (before the lease is yielded; a failed flush keeps the lease). Until the next push lands, `bh doctor`, `bh hive ready` and the verb banner report the store as `flush pending` (markers under `$BH_HOME/run/state-push/<store>.flush.json`). `bh report` keeps its inline push: it pushes only an uncloned hive's hub cache, which no pusher serves; so does a checkout that is not a registered hive. The host daemon must be running, and restarted after the key is first turned on for a host (it starts its loop only if some hive has `hive.sync` on at start). A deposed writer's loop records `skipped` and an explicit flush there fails at once; the loop serves hives one at a time, so one hive's 7-10 minute push delays the others. Every push still holds the per-store push lock. Off: every verb pushes exactly as before. |
 | `hive.sync.auto_push.retry_backoff` | FLEET default, per-hive override: `<first>..<cap>` exponential backoff while the remote is unavailable (default `30s..10m`). A failed background push never blocks a verb. |
 | `hive.sync.auto_pull.enabled` | FLEET default, per-hive override: `false` (default). `true` makes the host daemon pull on a timer. On the hive's writer under the `open` write policy it runs the frame-ref merge instead (every published `refs/dolt/frame/<id>`, never `--strategy`; a conflicting ref is held and recorded and blocks neither the other refs, the pushes nor any verb). |
 | `hive.sync.auto_pull.interval` | FLEET default, per-hive override: time between pulls (default `15m`; provisional like the push interval). |
-| `hive.sync.durable_verbs` | FLEET default, per-hive override: verbs that push synchronously, from `submit`, `finish`, `close` (default `[submit, finish]`). `submit` and `finish` are required (partitioning ADR condition 18: lifecycle state is never published ahead of its commits). Other verbs may pass `--await-sync` (`bh work close --await-sync`) to wait for the daemon's flush that includes their commits. Outcomes are kept in `$BH_HOME/state/hive-sync.json`; `bh doctor` shows pending commits, the last push, the last error and the next retry per hive. |
+| `hive.sync.unpublished_after` | FLEET default: how long bead state may stay unpublished before every verb prints a one-line stderr banner `⚠ state unpublished since <time> (<last error>)` (`30s` / `5m` / `2h` / `1d` or ISO-8601). Unset (default): two `hive.sync.auto_push.interval`s, so ten minutes at the default `5m`. `off` turns the banner off. `bh doctor` and `bh hive ready` always show unpublished state, whatever the threshold. A store is unpublished from its first failed push after its last successful one, read from the tail of `<bh home>/logs/state-push.log` (no dolt call), and it clears after the next successful push. The banner is not printed under `--json` / `-j` / `--quiet` / `-q`, for `--help`, or for the long-lived serving verbs. |
+| `hive.sync.durable_verbs` | FLEET default, per-hive override: the durable verbs, from `submit`, `finish`, `close` (default `[submit, finish]`; `submit` and `finish` are required). **Durability contract** (amended 2026-12-14, DECISION `bh-8v5mxc`): a durable verb returns once its state is *committed* to the frame's local store, its work backup is pushed (partitioning ADR condition 18's ordering, unchanged: the backup lands before the state that asserts it), and a flush is *requested*. The state is *published* when the pusher's next push lands, and `--await-sync` waits for that push. `submit` and `finish` request an immediate flush. The pusher's interval defaults to 10 minutes and is configurable; release and push-main always flush first. Residual risk, accepted by the operator: losing the frame's disk before a flush loses the unpublished commits; their claims rewind and the work is resumable from its backup. **Opt-in:** the single pusher that carries this contract is `hive.sync.single_pusher` (below), off by default. While it is off, the durable verbs keep today's best-effort push (inline, or `submit`'s detached child under `work.state_push: background`) and `hive.sync.auto_push.interval` defaults to `5m`; with it on, an unset interval is `10m` ([trust-profiles ADR amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-14-durable-verbs-commit-locally-and-request-a-flush)). Other verbs may pass `--await-sync` (`bh work close --await-sync`) to wait for the daemon's flush that includes their commits. Outcomes are kept in `$BH_HOME/state/hive-sync.json`; `bh doctor` shows pending commits, the last push, the last error and the next retry per hive. |
 | `hq.sql.enabled` | Selects SQL only when true and the reader/trust binding validates. |
 | `hq.sql.reader` | Required SQL configuration reader connection. |
 | `hq.sql.publisher` | Optional separately credentialed fleet-config publisher connection. |
@@ -1418,6 +1420,7 @@ The `archive` section controls where `bh hive retire` moves retired clones and w
 
 | Key | Default | Effect |
 |---|---|---|
+| `doctor.skip_sections` | `[warnings, writer_fence]` | Doctor sections plain `bh doctor` skips because they dominate runtime; each is reported in `skipped_sections`. `bh doctor --full` runs all, `--section NAME` only NAME, `[]` runs everything by default ([DIAGNOSTICS](DIAGNOSTICS.md)) |
 | `archive.dir` | `$GIT_WORKSPACE/.archived` | Root directory for soft-archived clones |
 | `archive.window_days` | `30` | Default `--older-than` age threshold for `archive prune` |
 
@@ -1688,6 +1691,47 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
+
+Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
+the run writes to has less free space than its floor. The checked targets are `worktree` (the
+worktrees root), `uv_cache` (`UV_CACHE_DIR`, else uv's platform cache dir), `bh_home` (`BH_HOME`)
+and `tmpdir` (`TMPDIR`, often RAM). The error names each short target, its path and its free space.
+Nothing is deleted.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_disk.enabled` | `true` | `false` turns the check off. |
+| `work.validation_disk.floor` | `10G` | Minimum free space per target: bytes, `K`/`M`/`G`/`T`, or a percentage of that filesystem; `0` or `none` disables. `BH_VALIDATION_DISK_FLOOR` overrides it for one invocation (`0` skips the check). |
+| `work.validation_disk.floors` | `{}` | Per-target floor overriding `floor`; keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`. |
+| `work.validation_disk.paths` | `{}` | Per-target path to measure instead of the default; same keys. |
+
+## `work.validation_uv_reclaim` — uv cache workspace-build reclaim {#work-validation-uv-reclaim}
+
+Host-owned (bh-kybeap). Each worktree builds its own workspace-package wheels into the uv cache
+and `uv cache prune` never reclaims them. When the uv cache filesystem has less than
+`trigger_free` free, admission runs `uv cache clean <names>` for the repo's own workspace
+packages only, then applies the `work.validation_disk` floor. The names are derived from
+`[tool.uv.workspace].members` plus the root project; third-party wheels and build backends are
+kept, and live `.venv` directories keep their hard-linked copies. uv waits on its own cache lock;
+`--force` is never used.
+
+The clean runs only on a quiet host (bh-55z75u.3), because `uv cache clean` racing another uv user
+of the cache breaks it: every host validation slot lock and every `quiesce_locks` file is taken
+exclusively and non-blocking and held for the clean, and on Linux no other `uv`/`uvx` process of
+the same user may be running. A held lock or a running uv process defers the reclaim with one log
+line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held by the run's own
+launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
+the `validate` and `validate-dispatch` workflows set `BH_VALIDATION_UV_RECLAIM=0`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
+| `work.validation_uv_reclaim.trigger_free` | `30G` | Reclaim when the uv cache filesystem has less free space; bytes, `K`/`M`/`G`/`T` or a percentage; `0`/`none` never reclaims. |
+| `work.validation_uv_reclaim.timeout_seconds` | `600` | Longest to wait on uv's cache lock. |
+| `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
+| `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
@@ -1713,7 +1757,8 @@ to that count, every shard of the key is recorded as `error`.
 | `work.validation_remote.keys` | `[]` | list of attest key names, no repeats | Keys to run remotely, in order. |
 | `work.validation_remote.shards` | `{}` | map of key to `1`..`32` | Shards per key; an unlisted key runs unsharded (`1`). |
 | `work.validation_remote.max_parallel` | `17` | `1`..`20` | Most remote jobs at once. GitHub Free allows 20 concurrent jobs for the whole account, shared with every other run; the default 17 is the full fan-out of spike `bh-dv4eo` Recommendation item 7 (15 key jobs plus the `collect` jobs of `stateful` and `integration`), leaving 3 slots free. A value above 20 is refused. |
-| `work.validation_remote.ref_prefix` | `refs/heads/validate/` | `refs/heads/validate/` or a sub-prefix ending in `/` | Where validate refs are pushed. A prefix outside `refs/heads/validate/` is refused. |
+| `work.validation_remote.ref_base` | `refs/heads/bh/validate/` (unset with a `ref_prefix` under the legacy `refs/heads/validate/`: that legacy base) | a branch namespace: starts with `refs/heads/`, ends with `/`, at least one segment, a valid ref name, never equal to, containing or under `refs/heads/main`, `refs/heads/wt/` or the hive's integration branch | The namespace every validate ref is pushed, force-updated and pruned under (bh-am7yv4). Fleet default with a per-hive override. Changing it means editing the push trigger of the repository's `validate.yml` to match (`branches: ["<base without refs/heads/>**"]`); `bh doctor` flags a hive whose workflow does not. The shape, `main` and `refs/heads/wt/` rules are refused at config load, layer by layer; the hive's own integration branch is checked on the merged config (`bh config validate`, `bh doctor`), and the lane refuses to push under a base that overlaps it. |
+| `work.validation_remote.ref_prefix` | the effective `ref_base` | `ref_base` or a sub-prefix of it ending in `/` | Where validate refs are pushed. Checked on the merged config, so a hive may narrow a fleet `ref_base` with its own `ref_prefix`; a prefix outside the effective `ref_base` is flagged by `bh config validate` and refused by the lane. A config from before `ref_base` existed (`ref_prefix: refs/heads/validate/`, no `ref_base`) keeps the legacy base and keeps working. |
 | `work.validation_remote.prune_after_days` | `7` | int, `1` or more | Days a validate ref is kept before it is pruned. |
 | `work.validation_remote.prune_interval_hours` | `24` | int, `1` or more | Hours between the automatic prune that follows a successful submit push. One prune per host per interval, kept by the `prune.stamp` file in the hive's advisory runs directory; the stamp is written before the attempt, so a failing remote is retried next interval. A prune failure is a `⚠` warning and never fails the submit. |
 | `work.validation_remote.git_timeout_seconds` | `60` | int, `1` or more | Seconds each git call of the lane (rev-parse, ls-remote, cat-file, ...) may take. |
@@ -1731,13 +1776,25 @@ molecule bead and of the container tip and warns, naming the key and the run URL
 missing result, then proceeds. A push, poll or network failure is a warning, never a refusal.
 With the section off, none of the three makes a remote call.
 
-**Push rule.** The lane pushes only refs under `refs/heads/validate/`:
-`refs/heads/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
+**Push rule.** The lane pushes only refs under the effective `ref_base` (default
+`refs/heads/bh/validate/`): `<ref_prefix><bead>-<first 12 hex of the commit>`, by default
+`refs/heads/bh/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
 merged, never a pull request. A ref older than `prune_after_days` is deleted by
 `remote_push.prune_validate_refs`, which submit runs after a successful push at most once per
 `prune_interval_hours` per host (show and finish never prune); it deletes only refs under the
 validate prefix. Every git and gh call is bounded by the timeout fields above. Every push and delete
-goes through one choke point that refuses any other destination before git runs.
+goes through one choke point that refuses any computed ref outside the effective base before git
+runs. A user who changes `ref_base` must edit their `validate.yml` push trigger to match: the
+phase-1 trigger is static YAML, read by GitHub from the pushed tree.
+
+The one exception is the migration from the old default `refs/heads/validate/`: for one
+`prune_after_days` window after the first automatic prune on an upgraded host (the window is kept
+by a `legacy-sweep.stamp` beside `prune.stamp`), that prune also deletes the legacy refs named
+exactly `refs/heads/validate/<bead>-<12 hex>` whose tip is a lane wrapper commit, and nothing else
+under the legacy base; then the sweep stops. Details:
+[validation-routing-migration](runbooks/validation-routing-migration.md#the-validate-ref-base-bh-am7yv4).
+The operator's standing push grant was worded for `refs/heads/validate/*` and must be restated for
+the new base.
 
 **Enabling it for one hive.** Put the section in the hive's own `work` override, so other hives
 stay off. In `config.yaml` that is the hive's `managed_repos` entry (`ManagedRepoEntry.work`):
@@ -1772,11 +1829,78 @@ matrix runs longest-first: keys with the most shards go first, then the rest in 
 then the `collect` jobs, so a `max_parallel` below the job count holds back the short jobs, not
 the critical path.
 
+## `work.validation_routing` and `work.validation_trust` — routed remote validation (opt-in) {#work-validation-routing}
+
+Off by default; off is today's behaviour byte for byte. Routing places each attest key a gate
+still has to run on a named backend (`local`, or `gh-actions`); trust decides what a remote
+verdict counts for. Overview, definitions and known limits:
+[VALIDATION-ROUTING.md](VALIDATION-ROUTING.md); runbooks in [docs/runbooks](runbooks/). Both keys
+need readers on 0.49.0 or newer. They supersede [`work.validation_remote`](#work-validation-remote),
+which keeps working; both enabled in one hive is refused
+([migration](runbooks/validation-routing-migration.md)). Routing applies only under
+`work.gate.model: keys`.
+
+**Layering.** `work.validation_routing` is per hive or global; a hive's section merges over the
+global one field by field, but a list **replaces** the lower layer's list whole, so `backends`
+comes complete from the most specific layer that sets it. A host (`host.yaml`) may only set
+`enabled: false` and `fnox_config`. `work.validation_trust` is read from the **global layer
+only**: a per-hive or host value is refused, and a hive narrows trust by leaving the entry out of
+its own `backends`.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.validation_routing.enabled` | `false` | bool | Opt in. A host may only turn it off. Rollback: `false`. |
+| `work.validation_routing.backends` | `[]` | list of entries (below), priority order | The first enabled entry that accepts a key, is healthy and has capacity takes it. A trailing `local` entry is the catch-all every gated key needs. Names are unique. |
+| `work.validation_routing.advisory_shadow` | `true` | bool | Send an advisory copy of a gate key to the first remote entry the trust seam stopped. The gate never waits on it. |
+| `work.validation_routing.retry_unknown` | `1` | `0`..`3` | Retries per key per gate of a pre-execution exit 75. |
+| `work.validation_routing.health_ttl_s` | `60` | seconds, above 0 | How long a backend health probe is cached. |
+| `work.validation_routing.unhealthy_after` | `3` | int, 1 or more | Consecutive exit-75 results from one remote entry before cooldown. |
+| `work.validation_routing.cooldown_s` | `600` | seconds, above 0 | How long a remote entry stays unhealthy after the breaker trips. |
+| `work.validation_routing.fnox_config` | `""` | absolute path | This host's fnox config, resolving `token_ref`. Host-local. A `token_ref` entry currently probes unhealthy: fnox resolution is not wired for routed entries yet. |
+
+Each `backends` entry:
+
+| Field | Default | Effect |
+|---|---|---|
+| `name` | required | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Trust and verdict provenance are keyed by it. Name a `candidate-ref` entry `gh-actions` (see the overview, known limit 1); a `main-with-input` entry can have any name. |
+| `type` | required | `local` or `gh-actions`. |
+| `enabled` | `true` | Skip the entry without deleting it. |
+| `accepts.keys` | every key | Allow-list of attest key names; must exist in the hive's catalog; empty is refused. |
+| `accepts.max_expected_s` / `accepts.unknown_duration` | absent / `skip` | Match only keys whose expected wall is at most this; `unknown_duration` sets how a key with no expected wall is treated. |
+| `max_queued` (`local`) | absent | At capacity while the engine's queued count is at least this. |
+| `repository` (`gh-actions`) | required | `owner/name` of the repository whose workflow runs the keys. |
+| `dispatch` (`gh-actions`) | `candidate-ref` | `candidate-ref` (phase 1, push-triggered, advisory at every column) or `main-with-input` (phase 2, dispatched on the integration branch; the only shape that can count). |
+| `workflow`, `workflow_name` (`gh-actions`) | `.github/workflows/validate.yml`, `validate` | A `main-with-input` entry at these defaults uses `validate-dispatch.yml` / `validate-dispatch`. |
+| `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. A key with more than one shard must be shardable: the candidate's `attest-<key>` recipe, expanded as the shard runner expands it (`just --dry-run`, into bare `just <recipe>` lines), has exactly one `scripts/pytest_with_report.py` line. Otherwise every routed gate is refused before any key runs, whether or not it runs that key. `bh config validate` and `bh doctor` (`validation_routing.problems`) report the same problem beforehand, checked against the justfile at the tip of the hive's integration branch; a host without the hive's checkout or `just` skips the check. |
+| `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
+| `ref_base`, `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/bh/validate/`, the entry's `ref_base`, `7` | As `work.validation_remote`, with the same `ref_base` rules and defaults. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. A `candidate-ref` entry's `workflow` push trigger must cover its `ref_base` (`bh doctor` flags it). |
+| `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds`, `gh_timeout_seconds` (`gh-actions`) | `24`, `60`, `300`, `120` | As `work.validation_remote`: hours between the entry's automatic prune at a routed gate; seconds each git call, each git push or fetch, and each `gh` call may take. |
+| `runner_labels`, `timeout`, `token_ref` (`gh-actions`) | `[]`, `60m`, absent | Labels checked against the workflow's `runs-on`; run deadline; `fnox:<profile>/<KEY>`, never a literal secret. |
+
+Each `work.validation_trust.<entry name>` (global layer only; one per routing entry name, `type`
+equal to the routing entry's):
+
+| Field | Default | Effect |
+|---|---|---|
+| `type` | required | `gh-actions`. `local` is refused: a local entry counts at every column with no trust entry. |
+| `mode` | `off` | `off` (today's behaviour), `shadow` (verify and record, never count) or `accept` (may satisfy `accept_at`). Rollback: `off`. |
+| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`, `finish-exact` (the top-level epic finish onto the integration branch; refused unless `submit` is also listed). `finish`, `molecule`, `union` and `postland` are refused. |
+| `shadow_at` | `[]` | Columns at which verdicts are verified and recorded but never count, under `shadow` or `accept`: a subset of the `accept_at` columns, disjoint from `accept_at`. Empty changes nothing. |
+| `accept_keys` | `[]` | Keys whose verdicts may count. Empty counts none. |
+| `max_age` | global TTL | ISO-8601 duration; may only shorten the TTL. |
+| `fence_mechanisms`, `fence_exempt_keys` | `[]` | Mechanisms that count as fenced; keys with no fenced leg. |
+| `validator_digests` | `[]` | Allow-listed validator digests (64 lowercase hex). Empty refuses `accept` ([runbook](runbooks/validator-digest-allow-list.md)). |
+| `pins.identity`, `pins.source_ref`, `pins.repository_id`, `pins.trusted_root_sha256`, `pins.trigger` | unset, unset, unset, unset, `workflow_dispatch` | The verifier's exact pins. Every one is required to verify. The trusted root is the file `<bh home>/validation/trusted-roots/<sha256>.jsonl`, installed by the operator. |
+| `pins.seed_identity` | `""` | The cache-seeding workflow's identity, never equal to `identity`. |
+
+`bh doctor` shows each hive's effective table, every inert note and the shadow agreement report
+(`validation_routing` in `bh doctor --json`).
+
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
 | Key | Default | Values | Effect |
 |---|---|---|---|
-| `work.state_push` | `sync` | `sync`, `background`; per hive or global | `bh work assign` and `bh work submit` end with a best-effort push of the hive's bead state to its Dolt remote. `sync` runs it inline: the verb waits and prints `⚠ state push failed` on failure. `background` runs `bd dolt commit` inline (about a second), then starts a detached child for `bd dolt push` alone and returns. The child takes the same push path and appends its outcome to `<bh home>/logs/state-push.log`. Children for the same store coalesce: at most one pushes while one more waits, so a burst of verbs costs at most two pushes. If the child cannot start, the verb prints `⚠ background state push could not start` and pushes inline. Suits single-host or forwarded hives: another host sees the change only after the push lands, so a claim from another host right after an assign may not see the assignment for 5 to 10 minutes. Rollback: `sync`. |
+| `work.state_push` | `sync` | `sync`, `background`; per hive or global | `bh work assign` and `bh work submit` end with a best-effort push of the hive's bead state to its Dolt remote. `sync` runs it inline: the verb waits and prints `⚠ state push failed` on failure. `background` runs `bd dolt commit` inline (about a second), then starts a detached child for `bd dolt push` alone and returns. The child takes the same push path and appends its outcome to `<bh home>/logs/state-push.log`. Children for the same store coalesce: at most one pushes while one more waits, so a burst of verbs costs at most two pushes. In either mode every push through `Engine.push_state`, inline or not, waits for one per-store lock (keyed by the shared-server data directory and database, not the clone) and appends its outcome to the same log. The lock files live under `$BH_HOME/run/state-push`, so the exclusion holds only among processes that share one `BH_HOME`; the fence_data data mover's own pushes (cut-over C5, rollback R4, writer adopt, the orphan divert, the open-policy frame publish) and the store-pushing `bh bd` passthroughs (`dolt push`, `federation sync`, `sql` with `DOLT_PUSH`) take the same lock but write no log line; a `bd dolt push` run outside bh takes none (see [BEADS-SYNC.md](BEADS-SYNC.md)). If the child cannot start, the verb prints `⚠ background state push could not start` and pushes inline. Suits single-host or forwarded hives: another host sees the change only after the push lands, so a claim from another host right after an assign may not see the assignment for 5 to 10 minutes. Rollback: `sync`. |
 
 Why it matters: `bd dolt push` runs `dolt fsck` over the whole local store before it transfers
 anything, so each push costs CPU in proportion to the store, not to the change. On the

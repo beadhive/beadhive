@@ -54,13 +54,19 @@ from beadhive import (
 )
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 from beadhive.run import run as real_run
+from harness.git_quiet import QUIET_GIT_SETTINGS, quiet_git_env
 from harness.processes import process_context
 from harness.tree_templates import TreeTemplates, copy_tree, tree_digest, worker_templates
 from harness.validation_state import age as age_verdict
 
 pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 
-_CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+# Stripped of GIT_*, then given back the quiet-maintenance settings: the template repos are built
+# and copied under this env, so no detached `gc --auto` may hold maintenance.lock (bh-i2olnd).
+_CLEAN_ENV = {
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+    **quiet_git_env(),
+}
 _CP = namedtuple("CP", "returncode stdout stderr")
 
 
@@ -1693,6 +1699,29 @@ def test_submit_clean_local_gate_no_push(hive, fakebd):
     assert fakebd.did("gate", "create", "--blocks", "mr-4")
     assert not _remote_has(hive, "wt/bead/issue/mr-4")  # local gate → no push
     assert fakebd.did("dolt", "push")  # bh-dw3e.6: submit pushes bead STATE regardless of gate
+
+
+def test_submit_with_the_single_pusher_requests_a_flush_and_never_pushes(hive, fakebd):
+    """bh-kptl2v: with ``hive.sync.single_pusher`` on, submit commits the bead state locally,
+    marks the store unpushed and requests an IMMEDIATE flush from the host daemon's pusher; it
+    never runs ``bd dolt push`` itself."""
+    from beadhive import hive_sync_state, state_unpublished
+
+    text = hive.cfg_path.read_text().replace(
+        "prefix: mr, kind: personal}",
+        "prefix: mr, kind: personal, hive: {sync: {single_pusher: true}}}",
+    )
+    hive.cfg_path.write_text(text)
+    config_store.clear_load_cache()
+    fakebd.seed("mr-4", title="t")
+    work.claim(bead="mr-4", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-4"), "feat: the change")
+    work.submit(bead="mr-4", hive="myrepo")
+    assert fakebd.states["mr-4"]["review"] == "pending"
+    assert not fakebd.did("dolt", "push")
+    assert fakebd.did("dolt", "commit")
+    assert hive_sync_state.recorded("mr").flush_requested_at is not None
+    assert len(state_unpublished.read_pending()) == 1
 
 
 def test_submit_reaps_only_the_exact_branch_refine_backups(hive, fakebd):
@@ -4273,6 +4302,12 @@ def _restored_two_bead_molecule(hive, fakebd, epic="mr-1"):
         fakebd,
         [(("two-bead", epic), lambda h, f: _land_two_bead_molecule(h, f, epic))],
     )
+
+
+def test_the_template_fixture_git_env_disables_auto_maintenance(hive):
+    """Both the stripped env and the built template repo see maintenance off (bh-i2olnd)."""
+    for key, value in QUIET_GIT_SETTINGS.items():
+        assert _cfg_get(hive.main, key) == value
 
 
 def test_tree_template_restores_a_byte_identical_tree_with_working_git_paths(tmp_path):

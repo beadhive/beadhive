@@ -210,7 +210,7 @@ attestation without interpreting key evidence as aggregate proof.
 | `packages` | `just attest-packages` | `attest:packages` | Ruff and tests for every other `packages/*` distribution; also runs the module-inventory drift check |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and tests for `packages/beadhive-bd-cli` only |
 | `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
-| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny; also runs the module-inventory drift check |
+| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, the generated bd `/v0` client's drift check, cargo-deny; also runs the module-inventory drift check |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
 
 The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
@@ -218,8 +218,12 @@ The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Deci
 its members under `crates/` (bh-3aosny). With no root `Cargo.toml` the recipe prints
 `no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace; a `crates/`
 directory or `Cargo.lock` without a root `Cargo.toml` fails instead. With a root manifest it
-runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`
-and `rust-deny`, each sourcing `scripts/rust-env.sh`. That helper finds cargo on `PATH` or in
+runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`,
+`bd-api-v0-client-check` and `rust-deny`, each sourcing `scripts/rust-env.sh`.
+`bd-api-v0-client-check` (bh-euz8ao) is the Rust analogue of `beads-client-check`'s
+`regenerate.py`: it checks the pinned `/v0` spec's sha256, regenerates
+`crates/beadhive/src/bd_api_v0/generated.rs` in memory with progenitor and fails on any byte of
+difference; `just bd-api-v0-client-regen` rewrites it. That helper finds cargo on `PATH` or in
 rustup's proxy directory and cargo-deny on `PATH` or through `mise which`, and wires sccache
 lazily: `CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset.
 `CARGO_BUILD_JOBS` follows the broker grant (`BH_GRANT_CPUS`) first, then an inherited value,
@@ -401,6 +405,19 @@ The same port admits other build graphs without changing gate consumers:
   as global inputs, and use its sandboxed actions as proof of declared inputs.
 
 These are mapping sketches, not claims that Turborepo or Bazel adapters are implemented.
+
+## Remote verdicts and routing
+
+By default a remote run of a key is advisory and never replaces the local run. A hive can opt in
+to `work.validation_routing`, which places gate keys on named backends, and to
+`work.validation_trust`, which decides what a remote verdict counts for. An accepted remote key
+leaves no local `runs/`, `verdicts/` or `carried/` record; its proof is an attested record kept
+beside them and re-verified at every use, including when a later gate reuses the exact tree.
+A remote result that is
+red, unknown, unsigned or fails any check never counts and never blocks: the key runs locally.
+`shadow` records the verdict with every check's result while the local run still happens, and
+`bh doctor` reports per key how the remote and the executed local results agree. Rollback is
+`mode: off`, or routing `enabled: false`. Details: [VALIDATION-ROUTING.md](VALIDATION-ROUTING.md).
 
 ## Fail-closed rules
 
