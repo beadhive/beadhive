@@ -83,6 +83,56 @@ CATALOG_PREREQUISITE = (
 )
 
 
+DROPIN_NAME = "90-bh-host-runtime.conf"
+# Unit directories that belong to a package or the runtime, not to the host: bh does not own a
+# unit living there and a drop-in cannot make it adoptable.
+_VENDOR_UNIT_ROOTS = ("/usr/lib/systemd", "/lib/systemd", "/run/systemd")
+_OVERRIDE_KEYS = ("ExecStart", "Restart")
+
+
+def vendor_unit_problem(unit: Path) -> str | None:
+    """Why *unit* is not a unit bh may adopt: it lives under ``/usr/lib/systemd``,
+    ``/lib/systemd`` or ``/run/systemd`` (a package's or the runtime's, not the host's)."""
+    text = str(unit)
+    for root in _VENDOR_UNIT_ROOTS:
+        if text == root or text.startswith(root + "/"):
+            return (
+                f"the daemon unit {unit} lives under {root}, which a package or the runtime "
+                "owns; bh adopts units in the host's own unit directory only"
+            )
+    return None
+
+
+def later_dropin_overrides(unit: Path) -> list[str]:
+    """Drop-ins of a systemd *unit* that sort after :data:`DROPIN_NAME` and set ``ExecStart=``
+    or ``Restart=`` (systemd applies drop-ins in filename order, so they win). Each entry
+    names the file and the setting. Empty for a launchd plist or when none override."""
+    if unit.suffix == ".plist":
+        return []
+    directory = unit.with_name(unit.name + ".d")
+    try:
+        files = sorted(p for p in directory.iterdir() if p.suffix == ".conf" and p.is_file())
+    except OSError:
+        return []
+    found = []
+    for path in files:
+        if path.name <= DROPIN_NAME:
+            continue
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        keys = {
+            line.split("=", 1)[0].strip()
+            for line in text.splitlines()
+            if "=" in line and not line.lstrip().startswith(("#", ";"))
+        }
+        for key in _OVERRIDE_KEYS:
+            if key in keys:
+                found.append(f"{path} sets {key}=")
+    return found
+
+
 class AdoptRefused(Exception):
     """A precondition does not hold; nothing (more) was written."""
 
@@ -490,6 +540,15 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
 
     backend = seams.backend(launcher_path, str(bin_dir))
     unit = backend.path(seams.key)
+    problem = vendor_unit_problem(unit)
+    if problem:
+        raise AdoptRefused(problem)
+    overrides = later_dropin_overrides(unit)
+    if overrides:
+        raise AdoptRefused(
+            f"a later-sorting systemd drop-in overrides the launcher unit (it sorts after "
+            f"{DROPIN_NAME}): {'; '.join(overrides)}; remove or rename it, then adopt again"
+        )
     if record["unit"] is None:
         backup = None
         if unit.is_file():
@@ -652,6 +711,15 @@ def unit_warnings(home: Path) -> list[str]:
     if not isinstance(unit, dict) or not unit.get("path"):
         return []
     path = Path(str(unit["path"]))
+    problem = vendor_unit_problem(path)
+    if problem:
+        return [f"adopted host runtime: {problem}"]
+    overrides = later_dropin_overrides(path)
+    if overrides:
+        return [
+            f"adopted host runtime: a later-sorting systemd drop-in overrides the daemon unit "
+            f"(it sorts after {DROPIN_NAME}): {'; '.join(overrides)}; remove or rename it"
+        ]
     fix = "run `bh host runtime adopt` to repair it"
     # adopt refuses the flag on a frame, so advise it only on a non-frame host.
     if _current_allows_unverified_launcher(home) and not _frame():
