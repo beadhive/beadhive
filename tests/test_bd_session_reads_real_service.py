@@ -79,9 +79,13 @@ def _free_port() -> int:
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
     if not os.environ.get("BEADS_READS_SCRATCH"):
         pytest.skip("set BEADS_READS_SCRATCH=1 to run the real-bd scratch-store proof")
+    # product code under test spawns bd with this process's environment: the store owns its
+    # server, so no sandbox shared-server variable may reach it (bd 1.4.0 reads one as external)
+    for key in _SHARED_SERVER_ENV:
+        monkeypatch.delenv(key, raising=False)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "rsr", "--non-interactive"],
