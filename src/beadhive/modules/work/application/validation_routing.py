@@ -39,6 +39,7 @@ from ..domain.landing_boundary import landing_boundary
 from ..domain.remote_validation import VERDICT_COUNT_FIELDS, KeyRequest
 
 __all__ = [
+    "AT_CAPACITY",
     "PYTEST_LINE_MARKER",
     "Durations",
     "KeyAggregate",
@@ -278,11 +279,22 @@ def _duration_skip(backend: RoutingEntry, expected: float | None) -> str | None:
     return None
 
 
-def _at_capacity(backend: RoutingEntry, obs: Observation, key: str) -> bool:
+#: How a capacity skip's reason starts (``at capacity N/M``), so a caller can tell it apart.
+AT_CAPACITY = "at capacity"
+
+
+def _at_capacity(backend: RoutingEntry, obs: Observation, key: str) -> str | None:
+    """Why ``backend`` has no room for ``key`` -- ``at capacity N/M``, its in-flight load N of
+    its limit M (plus the jobs the key needs, for a remote) -- or ``None`` when it has room."""
     load = obs.in_flight.get(backend.name, 0)
     if isinstance(backend, GhActionsRoutingBackend):
-        return load + jobs_for(backend, key) > backend.max_parallel
-    return backend.max_queued is not None and load >= backend.max_queued
+        need = jobs_for(backend, key)
+        if load + need > backend.max_parallel:
+            return f"{AT_CAPACITY} {load}/{backend.max_parallel} (the key needs {need})"
+        return None
+    if backend.max_queued is not None and load >= backend.max_queued:
+        return f"{AT_CAPACITY} {load}/{backend.max_queued}"
+    return None
 
 
 def route(
@@ -313,8 +325,9 @@ def route(
         if backend.name in obs.unhealthy:
             skipped.append(Skipped(backend.name, obs.unhealthy[backend.name]))
             continue
-        if _at_capacity(backend, obs, job.key):
-            skipped.append(Skipped(backend.name, "at capacity"))
+        full = _at_capacity(backend, obs, job.key)
+        if full:
+            skipped.append(Skipped(backend.name, full))
             continue
         if job.purpose == "gate" and not trust.counts(entry_for(backend), job.key, job.boundary):
             if backend.is_remote and would_route is None:

@@ -2435,14 +2435,14 @@
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 246,
+        "line": 247,
         "path": "tests/test_validation_routing_report.py",
         "target": "beadhive.config.load_host"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 258,
+        "line": 304,
         "path": "tests/test_validation_routing_report.py",
         "target": "beadhive.config.load_host"
       },

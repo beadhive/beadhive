@@ -4221,6 +4221,26 @@ def _data_shadow_reports(cfg) -> list[dict]:
     return found
 
 
+def _data_capacity_skips(cfg) -> list[dict]:
+    """Each registered hive's last ``at capacity N/M`` skip per routing entry, from its route
+    ledger (read-only; a hive with none is left out)."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import capacity_skips_for_root
+
+    found = []
+    for entry in registry.hives(cfg):
+        try:
+            hive = registry.hive_dir(entry)
+            if not hive.is_dir():
+                continue
+            skips = capacity_skips_for_root(validation_records._validation_root(hive))
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+        if skips:
+            found.append({"hive": registry.hive_key(entry), "skips": skips})
+    return found
+
+
 def _validate_trigger_problems(cfg, host_layer) -> list[str]:
     """Each registered hive whose phase-1 workflow's push trigger does not match the effective
     validate-ref base it relies on (bh-am7yv4), with the one-line fix.  Read-only: the workflow
@@ -4253,7 +4273,8 @@ def _validate_trigger_problems(cfg, host_layer) -> list[str]:
 
 
 def _data_validation_routing(cfg) -> dict:
-    """The routing table, every inert note and the shadow agreement report (routing ADR item 7).
+    """The routing table, every inert note, the shadow agreement report (routing ADR item 7) and
+    each hive's last capacity skips.
 
     Read-only and offline (see :mod:`beadhive.bootstrap.validation_routing_report`); silent when
     nothing is configured."""
@@ -4277,7 +4298,11 @@ def _data_validation_routing(cfg) -> dict:
         notes=cv.validation_routing_notes(raw, host=host_layer),
         home=work_settings.home(),
     )
-    return {**data, "shadow": _data_shadow_reports(cfg)}
+    return {
+        **data,
+        "shadow": _data_shadow_reports(cfg),
+        "capacity_skips": _data_capacity_skips(cfg),
+    }
 
 
 def _render_validation_routing(data: dict) -> None:

@@ -113,7 +113,13 @@ is silent when nothing is configured. It shows:
   (operator decision OD1: inert, not refused);
 - two warnings: a `candidate-ref` entry not named `gh-actions` (known limit 1 below) and an
   entry with a `token_ref` (known limit 5);
-- the shadow agreement report of each hive that has trust reports.
+- the shadow agreement report of each hive that has trust reports;
+- each hive's last capacity skip per entry, one line each, as the router recorded it in the
+  route ledger (`<git-private>/validation/routes/.capacity-skips.json`), for example
+  `last capacity skip, github/o/r: gh-actions: at capacity 17/17 (the key needs 3) (key unit,
+  2026-12-15T04:01:00+00:00)`. N/M is the jobs in flight on the entry and its `max_parallel`
+  (`max_queued` for a `local` entry). In `bh doctor --json` it is
+  `.validation_routing.capacity_skips`.
 
 The section reads config and local files and opens no connection. It starts no validation run.
 For the shardability check only, when an entry shards a key, it reads the justfile with
@@ -264,6 +270,12 @@ These are properties of the code as it stands. None is hidden by the report.
    `prune_interval_hours` per host (a failure is a warning, and the gate carries on).
    `prune_after_days` (the largest across the entries) also sets how long the route ledger keeps a
    request whose run never finishes.
+   Only a request that can still hold a runner counts against `max_parallel`: an open one, or a
+   released one whose run was observed and not cancelled. A released phase-2 dispatch whose run
+   was never observed counts for nothing, and the orphan pass looks it up once by its
+   correlation id after its dispatch window (the dispatch's own lookup time plus 10 minutes): a
+   run found is ingested once it finishes; no run found and the request is retired from the
+   ledger, with the reason, instead of waiting for `prune_after_days`.
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already
