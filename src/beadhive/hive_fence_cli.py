@@ -102,7 +102,7 @@ def impl_cutover(prefix: str, hive_dir: Path, *, others_published: bool, as_json
     )
     typer.echo(f"  cutover commit  {r.commit or '?'}")
     typer.echo(f"  refs/bh/epoch   {r.ref_sha or '?'}")
-    typer.echo(f"  triggers        {out.guard.count} of {fence_data.TRIGGER_COUNT}")
+    typer.echo(f"  triggers        {out.guard.count} of {out.guard.expected_count}")
     typer.echo("  fence_audit     clean")
     if out.provisioned:
         typer.echo(f"  provisioned this host's {fence_schema.LOCAL_IDENT_TABLE}")
