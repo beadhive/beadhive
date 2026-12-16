@@ -27,6 +27,14 @@ whose unit an older ``bh host daemon install`` overwrote:
 5. **The daemon unit**, rendered to run the launcher with ``BH_UNIT_BIN_DIR`` = ``<bin>`` and an
    unconditional restart (systemd ``Restart=always``, launchd ``KeepAlive: true``), after the
    installed unit is backed up under ``$BH_HOME/adopt/``; installing it restarts the daemon once.
+   When a system unit an operator installed already runs this ``$BH_HOME``'s daemon
+   (``beadhive-host.service``, found by name; :func:`system_unit_for`), adopt does not write a
+   per-user unit beside it: one root drop-in overrides ``ExecStart`` and ``Restart`` instead,
+   through ``sudo -n`` (:class:`SystemUnitDropIn`, bh-8vm3zf). It refuses rather than guess when
+   it cannot tell which ``BH_HOME`` such a unit runs or the unit runs as another account.
+
+Which unit adopt drives, and what driving it needs (the user manager and linger, or ``sudo -n``),
+is checked with the refusals, before the first write.
 
 Everything adopt changed outside ``releases/`` and ``launcher/`` is recorded in
 ``$BH_HOME/adopt/adopt.json`` **before** it is changed, so a re-run finishes an interrupted
@@ -50,6 +58,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -94,6 +103,8 @@ class UnitBackend(Protocol):
 
     def path(self, key: Any) -> Path: ...
 
+    def preflight(self, key: Any) -> None: ...
+
     def install(self, key: Any, *, force: bool = False) -> Any: ...
 
     def apply_unit(self, key: Any, content: bytes, *, force: bool = False) -> Any: ...
@@ -112,6 +123,12 @@ class Seams:
     ``backend(launcher, bin_dir)`` returns the daemon's supervisor backend, launcher-fronted
     when *launcher* is set. ``launch(subcommand, args, target)`` runs ``bh-host-launch`` and
     returns its exit code and output.
+
+    ``system_unit_dir`` is where adopt looks for a system unit already running this
+    ``$BH_HOME``'s daemon (:data:`SYSTEM_UNIT_NAMES`; ``None``: none is looked for), and
+    ``system_backend(unit, launcher, bin_dir)`` returns the drop-in backend for one
+    (:class:`SystemUnitDropIn`). ``account`` is the invoking account's name, which such a
+    unit's ``User=`` must name.
     """
 
     key: Any
@@ -123,6 +140,9 @@ class Seams:
     bin_dir: Path
     local_bin: Path
     clock: Callable[[], float] = time.time
+    system_unit_dir: Path | None = None
+    system_backend: Callable[[str, str | None, str | None], UnitBackend] | None = None
+    account: str | None = None
 
 
 @dataclass
@@ -172,6 +192,11 @@ def read_record(home: Path) -> dict[str, Any] | None:
         or not isinstance(record.get("unit"), dict | None)
     ):
         raise AdoptRefused(f"{path} is not a format-{RECORD_FORMAT} adoption record")
+    unit = record["unit"]
+    if isinstance(unit, dict) and unit.get("backend") == SYSTEM_BACKEND:
+        name = unit.get("system_unit")
+        if not isinstance(name, str) or _UNIT_NAME.fullmatch(name) is None:
+            raise AdoptRefused(f"{path} names a {SYSTEM_BACKEND} unit without a unit name")
     return record
 
 
@@ -372,6 +397,17 @@ def missing_for_unadopt(home: Path, record: dict[str, Any]) -> list[str]:
             # checked below, by its .pre-adopt target.
             if program and os.path.isabs(program) and not os.path.exists(program):
                 missing.append(f"the pre-adopt unit's program {program}")
+    system_unit = _recorded_system_unit(record)
+    if system_unit is not None and isinstance(unit, dict):
+        # Removing adopt's drop-in hands the system unit back its own ExecStart.
+        base = Path(str(unit.get("path"))).parent.parent / system_unit
+        try:
+            program = daemon_platform.systemd_program(base.read_text(errors="replace"))
+        except OSError:
+            missing.append(f"the system unit {base}")
+        else:
+            if program and os.path.isabs(program) and not os.path.exists(program):
+                missing.append(f"the system unit's program {program}")
     for entry in record["links"]:
         aside = entry.get("aside")
         if not aside or not Path(aside).is_symlink():
@@ -380,6 +416,348 @@ def missing_for_unadopt(home: Path, record: dict[str, Any]) -> list[str]:
         if target is not None and not os.path.exists(target):
             missing.append(f"{entry.get('path')}'s pre-adopt target {os.readlink(aside)}")
     return missing
+
+
+# ---------------------------------------------------------------- a system unit (bh-8vm3zf)
+
+#: Where an operator installs system units; adopt reads it, and writes only its own drop-in.
+SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
+
+#: System units adopt recognises, by name, as a daemon unit an operator installed: the
+#: factory's ``beadhive-host.service`` (``deploy/systemd/``). Any other system unit is not
+#: looked at.
+SYSTEM_UNIT_NAMES = ("beadhive-host.service",)
+
+#: ``unit.backend`` in the record for a system unit adopted through a drop-in.
+SYSTEM_BACKEND = "systemd-system"
+
+#: The one drop-in adopt writes. It sorts after the operator's own drop-ins (``10-``, ``20-``),
+#: so its ``ExecStart`` and ``Restart`` are the ones systemd applies.
+DROP_IN_NAME = "90-bh-host-runtime.conf"
+
+#: Every root step runs as ``sudo -n``: non-interactive, a refusal instead of a prompt.
+SUDO = ("sudo", "-n")
+
+_UNIT_NAME = re.compile(r"[A-Za-z0-9:_.\-]+\.service")
+
+
+def _service_lines(path: Path) -> list[tuple[str, str]] | None:
+    """``(key, value)`` for every assignment in the ``[Service]`` section of *path*; ``None``
+    when it cannot be read."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    out, section = [], None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            section = line
+        elif section == "[Service]" and "=" in line:
+            key, _, value = line.partition("=")
+            out.append((key.strip(), value.strip()))
+    return out
+
+
+def _env_file_bh_home(spec: str) -> tuple[bool, str | None]:
+    """``(readable, BH_HOME)`` from one ``EnvironmentFile=`` (``-``: optional when missing).
+    Only ``BH_HOME`` is taken from it; nothing else is kept."""
+    optional = spec.startswith("-")
+    path = Path(spec.lstrip("-"))
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return optional, None
+    except OSError:
+        return False, None
+    value = None
+    for raw in text.splitlines():
+        name, sep, rest = raw.strip().removeprefix("export ").partition("=")
+        if sep and name.strip() == "BH_HOME":
+            value = rest.strip().strip("\"'")
+    return True, value
+
+
+def system_unit_settings(unit_dir: Path, name: str) -> tuple[str | None, str, str | None]:
+    """``(BH_HOME, why, User)`` as systemd reads them from *name* and its drop-ins (in name
+    order, adopt's own excluded; the last assignment wins, an empty ``Environment=`` or
+    ``EnvironmentFile=`` resets, an environment file overrides ``Environment=``).
+
+    ``BH_HOME`` is ``None`` when it cannot be told, and *why* says why: it is not set, it uses
+    a specifier, or the unit, a drop-in or an environment file cannot be read."""
+    files = [unit_dir / name]
+    files += sorted((unit_dir / f"{name}.d").glob("*.conf"), key=lambda p: p.name)
+    env: dict[str, str] = {}
+    env_files: list[str] = []
+    user = None
+    for path in files:
+        if path.name == DROP_IN_NAME:
+            continue
+        lines = _service_lines(path)
+        if lines is None:
+            return None, f"{path} cannot be read", user
+        for key, value in lines:
+            if key == "Environment":
+                if not value:
+                    env.clear()
+                    continue
+                try:
+                    words = shlex.split(value)
+                except ValueError:
+                    words = []
+                for word in words:
+                    var, sep, val = word.partition("=")
+                    if sep:
+                        env[var] = val
+            elif key == "EnvironmentFile":
+                env_files = [*env_files, value] if value else []
+            elif key == "User":
+                user = value or None
+    bh_home = env.get("BH_HOME")
+    for spec in env_files:
+        readable, value = _env_file_bh_home(spec)
+        if not readable:
+            return None, f"its EnvironmentFile {spec.lstrip('-')} cannot be read", user
+        bh_home = value if value is not None else bh_home
+    if not bh_home:
+        return None, "it does not set BH_HOME", user
+    if "%" in bh_home:
+        return None, f"its BH_HOME {bh_home} uses a systemd specifier", user
+    return bh_home, "", user
+
+
+def _account_name() -> str | None:
+    import pwd
+
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return None
+
+
+def system_unit_for(home: Path, seams: Seams) -> str | None:
+    """The system unit (:data:`SYSTEM_UNIT_NAMES`) that already runs this ``$BH_HOME``'s
+    daemon, or ``None``.
+
+    A user unit beside such a unit would start a second daemon for the same ``$BH_HOME``, so
+    adopt refuses rather than guess when a unit of that name exists and it cannot tell which
+    ``BH_HOME`` the unit runs, or the unit runs this one as another account (``User=``): the
+    release store, the pointer and the launcher belong to the service account (ADR Decision 4).
+    """
+    directory = seams.system_unit_dir
+    if directory is None:
+        return None
+    for name in SYSTEM_UNIT_NAMES:
+        path = directory / name
+        if not path.is_file():
+            continue
+        bh_home, why, user = system_unit_settings(directory, name)
+        if bh_home is None:
+            raise AdoptRefused(
+                f"the system unit {path} may run this host's daemon, but adopt cannot tell "
+                f"which BH_HOME it runs ({why}), and a user unit beside it would start a second "
+                "daemon; set Environment=BH_HOME= in the unit or a drop-in, then re-run adopt"
+            )
+        if not _same_dir(Path(bh_home), home):
+            continue
+        account = seams.account
+        if user is None or account is None or user != account:
+            raise AdoptRefused(
+                f"the system unit {path} runs this BH_HOME as {user or 'root'}, not as "
+                f"{account or 'an unknown account'}; run adopt as the account the unit runs "
+                "as (User=), which owns the release store"
+            )
+        return name
+    return None
+
+
+class SystemUnitDropIn:
+    """The daemon unit when it is a system unit an operator installed (``beadhive-host.service``
+    on the factory): adopt writes one root drop-in, ``<unit dir>/<unit>.d/`` +
+    :data:`DROP_IN_NAME`, that runs the launcher with ``BH_UNIT_BIN_DIR`` and ``Restart=always``.
+    The rest of the unit (account, credentials, sandboxing, the operator's drop-ins) is kept.
+
+    Every write and every ``systemctl`` call runs through ``sudo -n`` (the one root step of ADR
+    migration step 3); a restart is ``try-restart``, so the unit's enabled and running state is
+    the operator's. ``sudo``, ``systemctl``, the unit directory and the command runner are
+    injectable: tests plant fakes and a scratch directory."""
+
+    name = SYSTEM_BACKEND
+
+    def __init__(
+        self,
+        unit: str,
+        *,
+        staging: Path,
+        unit_dir: Path = SYSTEM_UNIT_DIR,
+        launcher: str | None = None,
+        unit_bin_dir: str | None = None,
+        run: Callable[..., Any] | None = None,
+        sudo: Sequence[str] = SUDO,
+        systemctl: str = "systemctl",
+        timeout: float = 120.0,
+    ) -> None:
+        from . import daemon_platform
+
+        if _UNIT_NAME.fullmatch(unit) is None:
+            raise AdoptRefused(f"{unit!r} is not a systemd service unit name")
+        self.unit = unit
+        self.staging = staging
+        self.unit_dir = unit_dir
+        self.launcher = launcher
+        self.unit_bin_dir = unit_bin_dir
+        self.run = run or daemon_platform._run_command
+        self.sudo = tuple(sudo)
+        self.systemctl = systemctl
+        self.timeout = timeout
+
+    def _call(self, *argv: str) -> None:
+        import subprocess
+
+        from . import daemon_supervisor
+
+        full = [*self.sudo, *argv]
+        try:
+            done = self.run(full, timeout=self.timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise daemon_supervisor.SupervisorError(f"{' '.join(full)}: {exc}") from None
+        if done.returncode != 0:
+            detail = (done.stderr or done.stdout or f"exit {done.returncode}").strip()
+            raise daemon_supervisor.SupervisorError(f"{' '.join(full)} failed: {detail}")
+
+    def path(self, key: Any) -> Path:
+        return self.unit_dir / f"{self.unit}.d" / DROP_IN_NAME
+
+    def preflight(self, key: Any) -> None:
+        from . import daemon_supervisor
+
+        try:
+            self._call("true")
+        except daemon_supervisor.SupervisorError as exc:
+            raise daemon_supervisor.SupervisorUnavailableError(
+                f"adopting the system unit {self.unit} needs non-interactive root (sudo -n) to "
+                f"write {self.path(key)} and run systemctl daemon-reload and try-restart: {exc}"
+            ) from None
+
+    def render(self, key: Any) -> bytes:
+        from . import daemon_platform, daemon_supervisor, service_units
+
+        if not self.launcher:
+            raise daemon_supervisor.SupervisorError("no launcher to run the unit through")
+        env = {daemon_platform.UNIT_BIN_DIR_ENV: self.unit_bin_dir} if self.unit_bin_dir else {}
+        return (
+            "# bh host runtime adopt: this unit runs the release-pointer launcher.\n"
+            "# bh host runtime unadopt removes this file; bh host runtime adopt repairs it.\n"
+            "[Service]\n"
+            f"{service_units.systemd_environment(env)}"
+            "ExecStart=\n"
+            f"ExecStart={shlex.quote(service_units.safe_value('launcher', self.launcher))}\n"
+            "Restart=always\n"
+        ).encode()
+
+    def install(self, key: Any, *, force: bool = False) -> None:
+        self.apply_unit(key, self.render(key), force=force)
+
+    def apply_unit(self, key: Any, content: bytes, *, force: bool = False) -> None:
+        """Install exactly *content* as the drop-in; when it changed (or *force*), reload and
+        ``try-restart`` the unit."""
+        path = self.path(key)
+        changed = _read_bytes(path) != content
+        if changed:
+            self.staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=f".{DROP_IN_NAME}.", dir=self.staging)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(content)
+                os.chmod(tmp, 0o644)
+                self._call("install", "-D", "-m", "0644", "-T", tmp, str(path))
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+            os.unlink(tmp)
+        if changed or force:
+            self._call(self.systemctl, "daemon-reload")
+            self._call(self.systemctl, "try-restart", self.unit)
+
+    def remove(self, key: Any) -> None:
+        """Remove the drop-in and reload; the restart is ``unadopt``'s, once the links are back."""
+        path = self.path(key)
+        if os.path.lexists(path):
+            self._call("rm", "-f", "--", str(path))
+            self._call(self.systemctl, "daemon-reload")
+
+    def remove_dir(self, key: Any) -> bool:
+        """Remove the drop-in directory adopt created, when it is empty again."""
+        directory = self.path(key).parent
+        try:
+            if any(directory.iterdir()):
+                return False
+        except OSError:
+            return False
+        self._call("rmdir", "--", str(directory))
+        return True
+
+    def restart(self, key: Any) -> None:
+        self._call(self.systemctl, "try-restart", self.unit)
+
+    def installed_fronted(self, key: Any) -> bool:
+        from . import daemon_platform
+
+        path = self.path(key)
+        data = _read_bytes(path)
+        return data is not None and daemon_platform.unit_launcher_fronted(path, data)
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
+
+
+def _recorded_system_unit(record: dict[str, Any] | None) -> str | None:
+    unit = (record or {}).get("unit")
+    if isinstance(unit, dict) and unit.get("backend") == SYSTEM_BACKEND:
+        return str(unit.get("system_unit"))
+    return None
+
+
+def _choose_system_unit(home: Path, seams: Seams, record: dict[str, Any] | None) -> str | None:
+    """The system unit adopt drives, or ``None`` for the per-user unit. A repair keeps the kind
+    of unit the first adopt chose; when that no longer matches the host, adopt refuses."""
+    found = system_unit_for(home, seams)
+    unit = (record or {}).get("unit")
+    if not isinstance(unit, dict):
+        return found
+    recorded = _recorded_system_unit(record)
+    if recorded != found:
+        adopted = (
+            f"the system unit {recorded}"
+            if recorded
+            else f"the {unit.get('backend')} unit {unit.get('path')}"
+        )
+        now = (
+            f"the system unit {found} runs this BH_HOME's daemon"
+            if found
+            else "no system unit runs this BH_HOME's daemon"
+        )
+        raise AdoptRefused(
+            f"this host adopted {adopted}, but {now}; run bh host runtime unadopt, then adopt"
+        )
+    return found
+
+
+def _unit_backend(
+    seams: Seams, system_unit: str | None, launcher: str | None, bin_dir: str | None
+) -> UnitBackend:
+    if system_unit is None:
+        return seams.backend(launcher, bin_dir)
+    if seams.system_backend is None:
+        raise AdoptRefused(f"this host cannot drive the system unit {system_unit}")
+    return seams.system_backend(system_unit, launcher, bin_dir)
 
 
 # ---------------------------------------------------------------- adopt
@@ -414,6 +792,13 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
         raise AdoptRefused(
             f"current is not a releases/<v> link ({snap.current.text}); see bh host runtime status"
         )
+    # The unit's kind and what driving it needs (the user manager and linger; sudo -n for a
+    # system unit) are settled before the first write, so a refusal leaves nothing behind.
+    system_unit = _choose_system_unit(home, seams, record)
+    launcher_path = str(home / "launcher" / reader.LAUNCHER_NAME)
+    bin_dir = Path(record["bin_dir"]) if record is not None else seams.bin_dir
+    backend = _unit_backend(seams, system_unit, launcher_path, str(bin_dir))
+    backend.preflight(seams.key)
 
     notes: list[str] = []
     version = snap.current.release
@@ -449,7 +834,6 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
     else:
         notes.append(f"launcher/{reader.LAUNCHER_NAME} already present: kept as it is")
 
-    launcher_path = str(home / "launcher" / reader.LAUNCHER_NAME)
     repairing = record is not None
     if record is None:
         record = {
@@ -466,7 +850,6 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
     else:
         record["release"] = version
         notes.append("already adopted: repairing")
-    bin_dir = Path(record["bin_dir"])
     local_bin = Path(record["local_bin"])
 
     def save() -> None:
@@ -488,7 +871,6 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
             if os.path.lexists(path) or str(path) in recorded:
                 _adopt_link(path, str(bin_dir / name), record, save)
 
-    backend = seams.backend(launcher_path, str(bin_dir))
     unit = backend.path(seams.key)
     if record["unit"] is None:
         backup = None
@@ -502,7 +884,12 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
             "path": str(unit),
             "backup": str(backup) if backup else None,
         }
+        if system_unit is not None:
+            record["unit"]["system_unit"] = system_unit
+            record["unit"]["created_dir"] = not os.path.lexists(unit.parent)
         save()
+    if system_unit is not None:
+        notes.append(f"the system unit {system_unit} runs the launcher through {unit}")
     # A repair always reloads and restarts the unit: an earlier adopt may have written the
     # unit file and then failed to reload, leaving the supervisor on the old definition.
     backend.install(seams.key, force=repairing or not record.get("applied"))
@@ -592,9 +979,10 @@ def unadopt(home: Path, seams: Seams, *, force: bool = False) -> Result:
         )
     notes.extend(f"restored although missing: {item}" for item in missing)
     unit_path = None
+    system_unit = _recorded_system_unit(record)
     if isinstance(unit, dict):
         unit_path = str(unit.get("path"))
-        backend = seams.backend(None, None)
+        backend = _unit_backend(seams, system_unit, None, None)
         if Path(unit_path) != backend.path(seams.key):
             raise AdoptRefused(
                 f"the adopted unit {unit_path} is not this host's daemon unit "
@@ -605,20 +993,26 @@ def unadopt(home: Path, seams: Seams, *, force: bool = False) -> Result:
             notes.append(f"restored {unit_path} from its pre-adopt backup")
         elif backend.installed_fronted(seams.key):
             backend.remove(seams.key)
-            notes.append(f"removed {unit_path} (there was no daemon unit before adopt)")
+            if system_unit is None:
+                notes.append(f"removed {unit_path} (there was no daemon unit before adopt)")
+            else:
+                notes.append(f"removed {unit_path}: {system_unit} runs its own ExecStart again")
         elif Path(unit_path).exists():
             notes.append(f"{unit_path} no longer runs the launcher; left as it is")
+        if system_unit is not None and unit.get("created_dir") and not Path(unit_path).exists():
+            if isinstance(backend, SystemUnitDropIn) and not backend.remove_dir(seams.key):
+                notes.append(f"{Path(unit_path).parent} is not empty; left as it is")
     for entry in reversed(record["links"]):
         _unadopt_link(entry, notes)
     if record.get("created_bin_dir") and record.get("bin_dir"):
         with contextlib.suppress(OSError):  # only when empty: nothing but adopt's links
             Path(str(record["bin_dir"])).rmdir()
-    if backup and isinstance(unit, dict):
-        # The unit was restored (and restarted) before the links: restart it once more now, so
-        # a program it reaches through a restored link (~/.local/bin/bh-host-daemon) runs the
-        # pre-adopt install, not current through adopt's link.
+    if (backup or system_unit is not None) and isinstance(unit, dict):
+        # The unit was restored before the links: restart it once more now, so a program it
+        # reaches through a restored link (~/.local/bin/bh-host-daemon) runs the pre-adopt
+        # install, not current through adopt's link. A system unit is restarted only here.
         backend.restart(seams.key)
-        notes.append(f"restarted {unit_path} with the pre-adopt links in place")
+        notes.append(f"restarted {system_unit or unit_path} with the pre-adopt links in place")
     shutil.rmtree(home / RECORD_DIR)
     notes.append("current, releases/ and launcher/ are kept; bh host runtime adopt re-adopts")
     return Result("unadopted", record.get("release"), unit_path, notes)
@@ -764,6 +1158,11 @@ def default_seams(home: Path, *, wheel: Path | None = None) -> Seams:
         launch=_launch(home),
         bin_dir=bin_dir_for(home),
         local_bin=Path(os.path.expanduser("~/.local/bin")),
+        system_unit_dir=SYSTEM_UNIT_DIR if sys.platform.startswith("linux") else None,
+        system_backend=lambda unit, launcher, bin_dir: SystemUnitDropIn(
+            unit, staging=home / RECORD_DIR, launcher=launcher, unit_bin_dir=bin_dir
+        ),
+        account=_account_name(),
     )
 
 
