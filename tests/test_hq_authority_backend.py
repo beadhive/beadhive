@@ -31,6 +31,7 @@ from beadhive.hq_control_plane import (
     install_guard,
     registration_ref,
 )
+from harness import worker_exit
 from harness.shared_build import once_per_worker
 from harness.short_socket_dir import short_socket_dir
 
@@ -217,12 +218,16 @@ class _PreparedHq:
         finally:
             broker.terminate()
             broker.wait(timeout=5)
+            worker_exit.discard(broker)
         endpoint.unlink(missing_ok=True)
         subprocess.run(["cp", "-a", str(self.live), str(self.snap)], check=True)
         return values
 
     @staticmethod
     def start_broker(remote, endpoint, log_path):
+        """Start the HQ's Git broker on ``endpoint``. It is stopped at worker exit too
+        (:func:`harness.worker_exit.stop_process_at_exit`), so a worker that never reaches its
+        fixture's teardown cannot leak it; an owner that stops it calls ``worker_exit.discard``."""
         with log_path.open("w") as log:
             process = subprocess.Popen(
                 [
@@ -235,10 +240,15 @@ class _PreparedHq:
                 stdout=log,
                 stderr=log,
             )
+        worker_exit.stop_process_at_exit(process)
         for _ in range(100):
             if endpoint.exists() or process.poll() is not None:
                 break
             time.sleep(0.01)
+        if not endpoint.exists():
+            process.terminate()  # a broker that never bound must not outlive the failed start
+            process.wait(timeout=5)
+            worker_exit.discard(process)
         assert endpoint.exists(), "Git broker failed to start"
         return process
 
@@ -343,6 +353,7 @@ def backend(_prepared_hqs, monkeypatch, request):
         if process.poll() is None:
             process.terminate()
         process.wait(timeout=5)
+        worker_exit.discard(process)
         # Only this fixture's own terminated broker has its socket removed, so a leaked live broker
         # still trips the product guard instead of being masked.
         values["endpoint"].unlink(missing_ok=True)
@@ -2807,3 +2818,4 @@ def test_broker_starts_when_the_base_tmp_dir_exceeds_the_unix_socket_limit(tmp_p
     finally:
         process.terminate()
         process.wait(timeout=5)
+        worker_exit.discard(process)
