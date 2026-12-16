@@ -185,6 +185,53 @@ def test_doctor_is_silent_for_a_legacy_hive(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize(
+    ("hives", "rows"),
+    [(3, ["p0", "p1"]), (6, ["p0", "p1", "p3", "p4"])],
+    ids=["N", "2N"],
+)
+def test_the_writer_fence_section_reads_each_hive_once_under_the_worker_cap(
+    monkeypatch, tmp_path, hives, rows
+):
+    """bh-6kjvwd: one status per hive on disk (every third is legacy), ``managed_repos`` order,
+    at most ``_FENCE_WORKERS`` at once and that many really at once (the first two meet at a
+    barrier, which a sequential loop would never pass)."""
+    import threading
+
+    from beadhive import doctor
+
+    monkeypatch.setattr(doctor, "_FENCE_WORKERS", 2)
+    monkeypatch.setattr(doctor, "workspace_root", lambda: tmp_path)
+    entries = [
+        {"provider": "gh", "org": "o", "repo": f"r{i}", "prefix": f"p{i}"} for i in range(hives)
+    ]
+    for e in entries:
+        (tmp_path / "gh" / "o" / e["repo"]).mkdir(parents=True)
+    missing = {"provider": "gh", "org": "o", "repo": "gone", "prefix": "gone"}
+    lock, meet = threading.Lock(), threading.Barrier(2, timeout=60)
+    calls: list[str] = []
+    flight = {"now": 0, "peak": 0}
+
+    def status(cfg, entry, path):
+        assert path == tmp_path / "gh" / "o" / entry["repo"]
+        with lock:
+            calls.append(entry["prefix"])
+            arrival = len(calls)
+            flight["now"] += 1
+            flight["peak"] = max(flight["peak"], flight["now"])
+        if arrival <= 2:
+            meet.wait()
+        with lock:
+            flight["now"] -= 1
+        return None if int(entry["prefix"][1:]) % 3 == 2 else {"hive": entry["prefix"]}
+
+    monkeypatch.setattr(doctor, "_writer_fence_status", status)
+    out = doctor._data_writer_fence({"managed_repos": [*entries, missing]})
+    assert [item["hive"] for item in out] == rows
+    assert sorted(calls) == sorted(e["prefix"] for e in entries)  # each once, never "gone"
+    assert flight["peak"] == 2
+
+
 def test_the_cutover_reads_are_refused_without_the_dolt_capabilities():
     """bh-3kl1k: ``unpublished_local`` (C1, R1) reaches Dolt only through ``DoltHistory`` and
     ``DoltMerge``; the port's fake fence has neither."""

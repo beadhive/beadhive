@@ -5149,12 +5149,11 @@ class DoctorConfig(_Section):
     """`bh doctor` section selection (bh-eetg8k)."""
 
     skip_sections: list[str] = Field(
-        default_factory=lambda: ["warnings", "writer_fence"],
+        default_factory=list,
         description=(
-            "Doctor sections `bh doctor` does not run by default because they dominate its "
-            'runtime (about 30 minutes on a large factory). Each is reported as "skipped (... '
-            'use --full)" in text and JSON. `bh doctor --full` runs all, `--section NAME` runs '
-            "only NAME. [] runs everything by default."
+            "Doctor sections a plain `bh doctor` does not run (default: none). Each is "
+            'reported as "skipped (... use --full)" in text and JSON. `bh doctor --full` runs '
+            "all, `--section NAME` runs only NAME."
         ),
     )
 

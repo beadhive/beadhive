@@ -6,6 +6,7 @@ Fixture configs only: no hive, network or git.  Every credential-shaped value is
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -245,12 +246,57 @@ def test_render_prints_the_table_every_note_and_the_shadow_summary():
 def test_the_doctor_payload_builder_carries_the_section(monkeypatch):
     monkeypatch.setattr(config, "load_host", lambda: {})
     data = doctor._data_validation_routing(_cfg(FULL))
-    assert data["configured"] is True and data["shadow"] == []
+    assert data["configured"] is True and data["shadow"] == [] and data["capacity_skips"] == []
     assert len(data["notes"]) == 1
     lines: list[str] = []
     monkeypatch.setattr(doctor.typer, "echo", lambda text="": lines.append(text))
     doctor._render_validation_routing(data)
     assert any("Validation routing" in line for line in lines)
+
+
+def test_the_doctor_section_shows_a_hives_last_capacity_skip(tmp_path, monkeypatch):
+    """bh-g4rj8t: a capacity skip the router recorded in a hive's route ledger is one line of
+    ``bh doctor --section validation_routing`` (a fake hive under ``tmp_path``; no real ledger)."""
+    from beadhive import private_paths, registry
+    from beadhive.modules.work.application.route_ledger import RouteLedger
+
+    hive = tmp_path / "hive"
+    hive.mkdir()
+    monkeypatch.setattr(private_paths, "git_private_root", lambda h: Path(h) / ".git" / "bh")
+    monkeypatch.setattr(registry, "hive_dir", lambda entry: hive)
+    ledger = RouteLedger(hive / ".git" / "bh" / "validation" / "routes", now=lambda: 0.0)
+    ledger.record_capacity_skip(
+        "gh-actions", "gh-actions: at capacity 17/17 (the key needs 3)", key="unit"
+    )
+    cfg = _cfg(FULL, {"provider": "github", "org": "acme", "repo": "widget", "prefix": "wid"})
+    # The section's data is the routing report plus these (``_data_validation_routing``).
+    data = {**_routing_report(cfg, {}), "shadow": [], "capacity_skips": None}
+    data["capacity_skips"] = doctor._data_capacity_skips(cfg)
+    assert data["capacity_skips"] == [
+        {
+            "hive": "github/acme/widget",
+            "skips": [
+                {
+                    "entry": "gh-actions",
+                    "reason": "gh-actions: at capacity 17/17 (the key needs 3)",
+                    "key": "unit",
+                    "at": "1970-01-01T00:00:00+00:00",
+                }
+            ],
+        }
+    ]
+    lines: list[str] = []
+    monkeypatch.setattr(doctor.typer, "echo", lambda text="": lines.append(text))
+    doctor._render_validation_routing(data)
+    assert (
+        "  last capacity skip, github/acme/widget: gh-actions: at capacity 17/17 "
+        "(the key needs 3) (key unit, 1970-01-01T00:00:00+00:00)"
+    ) in lines
+
+
+def test_a_hive_with_no_capacity_skip_adds_nothing(tmp_path):
+    assert report.capacity_skips_for_root(tmp_path / "validation") == []
+    assert report.capacity_skips_for_root(None) == []
 
 
 @pytest.mark.parametrize("cfg", [_cfg({}), {}])

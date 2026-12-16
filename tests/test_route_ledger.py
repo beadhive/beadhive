@@ -31,7 +31,7 @@ from beadhive.modules.work.application.validation_routing import (
     RouteJob,
     route,
 )
-from beadhive.modules.work.contracts.remote_backend import RemoteBackendError
+from beadhive.modules.work.contracts.remote_backend import RemoteBackendError, RunStatus
 from beadhive.modules.work.contracts.trust_seam import (
     Accepted,
     Advisory,
@@ -184,7 +184,9 @@ def test_ledger_in_flight_makes_a_remote_skip_not_queue(ledger, fake):
     submit(fake, ledger, jobs=2)  # 2 of 4 used; a 2-shard key charges 3 -> 5 > 4
     decision = routed(tbl, ledger.observation(tbl))
     assert isinstance(decision, Route) and decision.backend.name == "loc"
-    assert [(s.name, s.reason) for s in decision.skipped] == [("gh", "at capacity")]
+    assert [(s.name, s.reason) for s in decision.skipped] == [
+        ("gh", "at capacity 2/4 (the key needs 3)")
+    ]
 
 
 def test_remote_with_room_still_takes_the_key(ledger, fake):
@@ -219,10 +221,64 @@ def test_observation_charges_compose_with_the_ledger(ledger, fake):
     assert isinstance(decision, Route) and decision.backend.name == "loc"
 
 
-def test_a_released_entry_still_counts_until_it_is_terminal(ledger, fake):
-    entry = submit(fake, ledger, jobs=2)
-    ledger.release(entry, "timeout")
+def test_a_released_entry_with_an_observed_run_still_counts_until_it_is_terminal(ledger, fake):
+    entry = submit(fake, ledger, purpose="shadow", jobs=2)
+    entry = ledger.update_ref(entry, entry.ref.with_run(41, 1))
+    ledger.release(entry, "advisory shadow: the gate does not wait on it")
     assert ledger.in_flight() == {"gh": 2}
+
+
+def test_a_released_entry_whose_run_was_never_observed_holds_no_capacity(ledger, fake):
+    entry = submit(fake, ledger, jobs=2)
+    assert ledger.in_flight() == {"gh": 2}  # open: its owner is still finding the run
+    ledger.release(entry, "dispatched, but its run is unobserved")
+    assert ledger.in_flight() == {}
+    assert len(ledger.entries()) == 1  # kept for reclaim, never as load
+
+
+def test_a_released_entry_whose_run_was_cancelled_holds_no_capacity(ledger, fake):
+    entry = submit(fake, ledger, jobs=2)
+    entry = ledger.update_ref(entry, entry.ref.with_run(41, 1))
+    ledger.release(entry, "fail-fast", "cancelled")
+    assert ledger.in_flight() == {}
+
+
+def test_released_never_observed_entries_summing_to_max_parallel_do_not_block_routing(
+    ledger, tmp_path
+):
+    """bh-g4rj8t: the factory's four stranded shadows (jobs 3, 5, 3, 6 = max_parallel 17), all
+    released with no run id, no longer fill gh-actions: a new key still routes there."""
+    tbl = table(gh("gh-actions", max_parallel=17), loc())
+    backend = FakeRemoteBackend(workdir=tmp_path / "w", name="gh-actions", repository="o/r")
+    for n, jobs in enumerate((3, 5, 3, 6)):
+        entry = submit(backend, ledger, bead=f"bh-s{n}", purpose="shadow", jobs=jobs)
+        ledger.release(entry, "dispatched, but its run is unobserved: run 9 is not the run")
+    assert sum(e.jobs for e in ledger.entries()) == 17
+    assert ledger.in_flight() == {}
+    decision = routed(tbl, ledger.observation(tbl))
+    assert isinstance(decision, Route) and decision.backend.name == "gh-actions"
+    assert decision.skipped == ()
+
+
+def test_a_capacity_skip_is_recorded_for_the_doctor(ledger, clock):
+    assert rl.read_capacity_skips(ledger.root) == {}
+    ledger.record_capacity_skip("gh", "gh: at capacity 17/17 (the key needs 3)", key="unit")
+    clock.at += 5
+    ledger.record_capacity_skip("gh2", "gh2: at capacity 4/4 (the key needs 1)", key="docs")
+    skips = rl.read_capacity_skips(ledger.root)
+    assert skips["gh"] == {
+        "reason": "gh: at capacity 17/17 (the key needs 3)",
+        "key": "unit",
+        "at": 1000.0,
+    }
+    assert skips["gh2"]["at"] == 1005.0
+    assert ledger.entries() == []  # the record is not a ledger entry
+
+
+def test_an_unreadable_capacity_skip_record_reads_as_none(tmp_path):
+    (tmp_path / rl.CAPACITY_SKIPS_FILE).write_text("[1, 2]")
+    assert rl.read_capacity_skips(tmp_path) == {}
+    assert rl.read_capacity_skips(tmp_path / "missing") == {}
 
 
 # --- circuit breaker (D6, rows 9-12, 16) ----------------------------------------------------
@@ -735,6 +791,130 @@ def test_release_never_resets_a_recorded_cancel_from_a_stale_copy(ledger, fake):
     kept = ledger.release(stale, "timeout")  # the owner's stale copy says cancel == none
     assert kept.cancel == "cancelled" and ledger.entries()[0].cancel == "cancelled"
     assert ledger.update_ref(stale, stale.ref).cancel == "cancelled"
+
+
+# --- never-observed dispatches (bh-g4rj8t) --------------------------------------------------
+
+CORR = "0f8fad5b-d9cb-469f-a165-70867728950e"
+WEEK = 7 * 86_400.0
+
+
+class Dispatched:
+    """A ``main-with-input`` backend over the fake: a run is never found by polling (its id
+    comes only from the dispatch), and ``find_dispatched`` is the one lookup by correlation id
+    (counted; ``found`` is what GitHub would answer, ``error`` a failed gh call)."""
+
+    dispatch_window_s = 300.0
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.lookups: list[str] = []
+        self.found = None
+        self.error = ""
+
+    def find_dispatched(self, ref, *, corr):
+        self.lookups.append(corr)
+        if self.error:
+            raise RemoteBackendError(self.error)
+        return self.found
+
+    def cancel(self, ref):
+        if ref.run_id is None:
+            raise RemoteBackendError(f"no run of {ref.ref} is visible yet to cancel")
+        return self._inner.cancel(ref)
+
+    def poll(self, ref):
+        if ref.run_id is None:
+            return RunStatus(state="queued", run=ref)
+        return self._inner.poll(ref)
+
+    def fetch(self, ref):
+        return self._inner.fetch(ref)
+
+
+def unobserved(fake, ledger, *, purpose="shadow", jobs=3):
+    """A released ``main-with-input`` request whose run the dispatch never observed."""
+    request = RemoteRequest(
+        tree=TREE,
+        commit=COMMIT,
+        bead="bh-x",
+        requester="dev",
+        keys=(KeyRequest("unit"),),
+        max_parallel=4,
+    )
+    ref = fake.submit(request)
+    entry = ledger.open(
+        ref, type="gh-actions", purpose=purpose, keys=["unit"], jobs=jobs, corr=CORR
+    )
+    why = "dispatched, but its run is unobserved: run 9 is not the validate-dispatch run"
+    return ledger.release(entry, why)
+
+
+def test_a_never_observed_dispatch_is_retired_once_its_window_passes(ledger, fake, clock):
+    unobserved(fake, ledger)
+    backend = Dispatched(fake)
+    [inside] = ledger.reclaim({"gh": backend}, lambda e, v: None, max_age_s=WEEK)
+    assert (inside.action, inside.note) == ("pending", "inside its dispatch window")
+    assert backend.lookups == [] and len(ledger.entries()) == 1
+    clock.at += 301  # past the window, long before the 7-day prune
+    [retired] = ledger.reclaim({"gh": backend}, lambda e, v: None, max_age_s=WEEK)
+    assert retired.action == "retired" and backend.lookups == [CORR]
+    assert retired.note.startswith(f"never observed: no run for correlation id {CORR} after")
+    assert "dispatched, but its run is unobserved" in retired.note
+    assert ledger.entries() == [] and ledger.in_flight() == {}
+
+
+def test_a_never_observed_dispatch_found_by_its_corr_is_ingested(ledger, fake, clock):
+    entry = unobserved(fake, ledger)
+    fake.complete(entry.ref)
+    backend = Dispatched(fake)
+    backend.found = fake.poll(entry.ref).run
+    clock.at += 301
+    ingested = []
+    [done] = ledger.reclaim({"gh": backend}, lambda e, v: ingested.append(e), max_age_s=WEEK)
+    assert done.action == "ingested" and backend.lookups == [CORR]
+    assert ingested[0].ref.run_id == backend.found.run_id and ledger.entries() == []
+
+
+def test_a_dispatch_found_still_running_keeps_its_run_and_is_looked_up_once(ledger, fake, clock):
+    entry = unobserved(fake, ledger)
+    fake.advance(entry.ref)
+    fake.advance(entry.ref)
+    backend = Dispatched(fake)
+    backend.found = fake.poll(entry.ref).run
+    assert backend.found.run_id is not None
+    clock.at += 301
+    [first] = ledger.reclaim({"gh": backend}, lambda e, v: None, max_age_s=WEEK)
+    assert first.action == "pending"
+    [kept] = ledger.entries()
+    assert kept.ref.run_id == backend.found.run_id and ledger.in_flight() == {"gh": 3}
+    fake.complete(entry.ref)
+    [second] = ledger.reclaim({"gh": backend}, lambda e, v: None, max_age_s=WEEK)
+    assert second.action == "ingested" and backend.lookups == [CORR]
+
+
+def test_a_failed_corr_lookup_leaves_the_entry_for_the_next_pass(ledger, fake, clock):
+    unobserved(fake, ledger)
+    backend = Dispatched(fake)
+    backend.error = "gh run list failed (1)"
+    clock.at += 301
+    [failed] = ledger.reclaim({"gh": backend}, lambda e, v: None, max_age_s=WEEK)
+    assert (failed.action, failed.note) == ("pending", "lookup: RemoteBackendError")
+    assert len(ledger.entries()) == 1
+    backend.error = ""
+    [retired] = ledger.reclaim({"gh": backend}, lambda e, v: None, max_age_s=WEEK)
+    assert retired.action == "retired" and ledger.entries() == []
+
+
+def test_a_backend_without_a_corr_lookup_keeps_the_old_path(ledger, fake, clock):
+    """A ``candidate-ref`` backend finds its run by polling: no lookup, no retirement."""
+    entry = unobserved(fake, ledger)
+    clock.at += 10_000
+    [first] = ledger.reclaim({"gh": fake}, lambda e, v: None, max_age_s=WEEK)
+    assert first.action == "pending"
+    fake.complete(entry.ref)
+    [second] = ledger.reclaim({"gh": fake}, lambda e, v: None, max_age_s=WEEK)
+    assert second.action == "ingested"
 
 
 def test_release_and_update_ref_on_a_vanished_entry_write_nothing(ledger, fake):

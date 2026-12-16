@@ -898,6 +898,33 @@ def find_dispatched_run(
     return ours[0] if ours else None
 
 
+#: One read and no wait: :func:`read_dispatched_run`'s default when no lookup is given.
+_ONE_READ = DispatchLookup(attempts=1, delay=0.0)
+#: The run fields a refusal names, as gh observed them, so the ledger says WHY a run was not ours.
+_OBSERVED_FIELDS = ("displayTitle", "workflowName", "event", "headBranch", "attempt", "headSha")
+
+
+#: How much of one observed string a refusal keeps (a ``bh-validate <corr>`` title is 48), so an
+#: ordinary refusal names every field; with long values the router's 300-char ledger cap can
+#: still cut the tail fields (``attempt``, ``headSha``).
+_OBSERVED_CHARS = 60
+
+
+def _observed(view: object) -> str:
+    """``view``'s identifying fields as gh answered them (head sha short), redacted."""
+    if not isinstance(view, dict):
+        return f"observed a {type(view).__name__}, not a run object"
+    parts = []
+    for name in _OBSERVED_FIELDS:
+        value = view.get(name)
+        if isinstance(value, str):
+            # Redact before truncating: a cut can drop the ``@`` that marks the userinfo.
+            value = redact(value)
+            value = value[:12] if name == "headSha" else value[:_OBSERVED_CHARS]
+        parts.append(f"{name}={value!r}")
+    return redact("observed " + " ".join(parts))
+
+
 def read_dispatched_run(
     gh: GhRunner,
     repository: str,
@@ -906,19 +933,33 @@ def read_dispatched_run(
     title: str,
     branch: str,
     workflow_name: str = DISPATCH_WORKFLOW_NAME,
+    lookup: DispatchLookup = _ONE_READ,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
     """``gh run view <run_id>``, refused unless it is the dispatched run of ``title``.
 
     It must be run ``run_id`` itself, the ``workflow_name`` workflow's ``workflow_dispatch`` run
     on ``branch``, named ``title``, with an attempt number and a head sha (the commit of
-    ``branch`` the run executes).  Raises :class:`RemoteBackendError` otherwise.
+    ``branch`` the run executes).  A run read just after its dispatch can still show GitHub's
+    default title or no attempt yet, so the read is repeated up to ``lookup.attempts`` times with
+    ``sleep(lookup.delay)`` (injected) between until it is that run; the default is one read.
+    Raises :class:`RemoteBackendError` otherwise, naming the fields gh last answered.
     """
-    view = _gh_json_or_raise(
-        gh, ["run", "view", str(run_id), "-R", repository, "--json", ",".join(DISPATCH_RUN_FIELDS)]
-    )
-    if not _is_dispatched(view, title=title, branch=branch, workflow_name=workflow_name):
+    attempts = max(lookup.attempts, 1)
+    args = ["run", "view", str(run_id), "-R", repository, "--json", ",".join(DISPATCH_RUN_FIELDS)]
+    view: object = None
+    for attempt in range(attempts):
+        view = _gh_json_or_raise(gh, args)
+        if _is_dispatched(view, title=title, branch=branch, workflow_name=workflow_name):
+            break
+        if attempt + 1 < attempts:
+            sleep(lookup.delay)
+    else:
+        reads = "1 read" if attempts == 1 else f"{attempts} reads"
+        # The observed fields lead: the ledger bounds a reason, and they are what explains it.
         raise RemoteBackendError(
-            f"run {run_id} is not the {workflow_name} workflow_dispatch run {title!r} on {branch}"
+            f"run {run_id} refused after {reads}, {_observed(view)}; not the {workflow_name} "
+            f"workflow_dispatch run {title!r} on {branch}"
         )
     assert isinstance(view, dict)
     if view["databaseId"] != run_id:
@@ -947,9 +988,10 @@ def dispatch_main_with_input(
     purpose=shadow`` for an advisory shadow, :func:`dispatch_inputs`), then the run id
     from the URL gh printed, else :func:`find_dispatched_run` by the run name, polled up to
     ``lookup.attempts`` times with ``sleep`` (injected) between.  The run found is read back
-    (``gh run view``) and must be the dispatch workflow's ``workflow_dispatch`` run on
-    ``branch`` named for ``corr``.  Raises :class:`RemoteBackendError` (redacted) when the
-    dispatch is refused, the run is not found in time, or the run found is not that run.
+    (``gh run view``, again up to ``lookup.attempts`` reads, :func:`read_dispatched_run`) and
+    must be the dispatch workflow's ``workflow_dispatch`` run on ``branch`` named for ``corr``.
+    Raises :class:`RemoteBackendError` (redacted) when the dispatch is refused, the run is not
+    found in time, or the run found is not that run.
     """
     if not isinstance(ref, RunRef) or ref.run_id is not None:
         raise RemoteBackendError("dispatch takes a submitted RunRef whose run is not found yet")
@@ -991,7 +1033,14 @@ def dispatch_main_with_input(
                 f"{lookup.attempts} lookups; failing closed"
             )
     view = read_dispatched_run(
-        gh, ref.repository, run_id, title=title, branch=branch, workflow_name=workflow_name
+        gh,
+        ref.repository,
+        run_id,
+        title=title,
+        branch=branch,
+        workflow_name=workflow_name,
+        lookup=lookup,
+        sleep=sleep,
     )
     return DispatchedRun(
         run=ref.with_run(run_id, view["attempt"]),
