@@ -831,6 +831,7 @@ def test_counts_problem_judges_the_request_key_not_the_body_key():
     assert counts_problem({**parsed, "key": "stateful"}, "docs") == "has no JUnit counts"
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_non_pytest_keys_match_the_validators_expansion():
     """Drift guard: a key is declared non-pytest exactly when its recipe expands to no pytest."""
     if shutil.which("just") is None:
