@@ -46,7 +46,12 @@ def _own_store_env() -> dict[str, str]:
 
 def _bd(*args: str, cwd: Path) -> Any:
     result = subprocess.run(
-        ["bd", *args, "--json"], cwd=cwd, check=True, capture_output=True, text=True
+        ["bd", *args, "--json"],
+        cwd=cwd,
+        env=_own_store_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(result.stdout) if result.stdout.strip() else None
 
@@ -96,14 +101,23 @@ def store(tmp_path):
         _bd("dep", "add", kids[1], kids[0], cwd=tmp_path)
         _bd("comments", "add", kids[0], "a comment bd show omits", cwd=tmp_path)
         _bd("close", kids[2], cwd=tmp_path)
-        subprocess.run(["bd", "dep", "remove", kids[3], epic], cwd=tmp_path, capture_output=True)
+        subprocess.run(
+            ["bd", "dep", "remove", kids[3], epic],
+            cwd=tmp_path,
+            env=_own_store_env(),
+            capture_output=True,
+        )
         for key, value in (
             ("bh.pairing.enabled", "true"),
             ("bh.reclaim.failover.mode", "report"),
             ("bh.pairing.secret_scan.enabled", "false"),
         ):
             subprocess.run(
-                ["bd", "config", "set", key, value], cwd=tmp_path, check=True, capture_output=True
+                ["bd", "config", "set", key, value],
+                cwd=tmp_path,
+                env=_own_store_env(),
+                check=True,
+                capture_output=True,
             )
         context = _bd("context", cwd=tmp_path)
         expected = ExpectedContext(

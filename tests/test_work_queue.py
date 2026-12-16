@@ -562,7 +562,12 @@ def test_impl_schedule_children_falls_back_to_bd_when_open_children_declines(mon
 
 def _bd_real(*args: str, cwd: Path) -> dict:
     result = subprocess.run(
-        ["bd", *args, "--json"], cwd=cwd, check=True, capture_output=True, text=True
+        ["bd", *args, "--json"],
+        cwd=cwd,
+        env=own_store_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(result.stdout)
 
@@ -633,6 +638,7 @@ def test_next_releases_and_refuses_a_seat_mismatch_against_a_real_service(tmp_pa
         proc = subprocess.Popen(
             ["bd", "serve", "--addr", f"127.0.0.1:{port}"],
             cwd=tmp_path,
+            env=own_store_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

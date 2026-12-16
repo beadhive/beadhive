@@ -65,7 +65,12 @@ ACTOR = "dev/parity"
 
 def _bd(*args: str, cwd: Path) -> Any:
     result = subprocess.run(
-        ["bd", *args, "--json"], cwd=cwd, check=True, capture_output=True, text=True
+        ["bd", *args, "--json"],
+        cwd=cwd,
+        env=_own_store_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(result.stdout) if result.stdout.strip() else None
 
@@ -120,6 +125,7 @@ def scratch(tmp_path):
         proc = subprocess.Popen(
             ["bd", "serve", "--addr", f"127.0.0.1:{port}"],
             cwd=tmp_path,
+            env=_own_store_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -139,7 +145,7 @@ def scratch(tmp_path):
             repo_root=tmp_path,
         )
         with BeadsSession(RemoteEndpoint(base), expected) as session:
-            routes = CliRoutes(SubprocessBd(timeout=120), tmp_path)
+            routes = CliRoutes(SubprocessBd(timeout=120, env=_own_store_env()), tmp_path)
             cli = BdReportStore(routes, SCOPE, error_line=err_line)
             api = ApiReportStore(
                 routes, SCOPE, api=lambda: SessionReportApi(session), error_line=err_line
