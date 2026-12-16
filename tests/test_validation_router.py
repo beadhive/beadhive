@@ -298,7 +298,14 @@ def test_remote_at_capacity_is_skipped_not_queued():
     assert go(t, trust=trust, obs=Observation(in_flight={"gh": 1})).backend.name == "gh"
     full = go(t, trust=trust, obs=Observation(in_flight={"gh": 2}))
     assert full.backend.name == "loc"
-    assert full.skipped[0].reason == "at capacity"
+    assert full.skipped[0].reason == "at capacity 2/2 (the key needs 1)"
+
+
+def test_a_local_entry_at_max_queued_names_its_load_and_limit():
+    t = table(local("a", max_queued=2), local("b"))
+    decision = go(t, obs=Observation(in_flight={"a": 2}))
+    assert decision.backend.name == "b"
+    assert decision.skipped[0].reason == "at capacity 2/2"
 
 
 def test_sharded_key_charges_shards_plus_collect():
