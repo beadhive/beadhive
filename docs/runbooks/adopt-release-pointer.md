@@ -19,12 +19,20 @@ says so on the spot.
 This page is instructions for later. Writing it ran nothing against a real unit, a real
 `~/.beadhive` or a real `~/.local/bin`.
 
+**The factory is an enrolled frame.** From v0.49.7 a frame can adopt and switch again
+(`bh-dvcc4f`); its procedure is [section 8](#8-the-factory-a-frame-from-v0497), rehearsed on a
+scratch home with a fake catalog in the
+[frame adoption rehearsal](frame-adoption-rehearsal-2026-12.md). Sections 3 and 5 are the
+non-frame path (xeno-mac, or the factory only if `host.frame_id` were unset).
+
 ## Markers
 
 - **[operator]** the operator must be present (a decision, a root password, a restart of a service
   that serves other people).
 - **[root]** needs root. On the factory this means `sudo -n` (non-interactive: it refuses and never
-  prompts), run by adopt and unadopt themselves. Nothing here asks you to type `sudo`.
+  prompts), run by adopt and unadopt themselves. Only section 8 asks the operator for root by
+  hand: the frame marker in the unit's config, if chosen (8.1), and the unit restart after a
+  frame's manual switch or rollback (8.3).
 - Unmarked steps run as the account that owns `$BH_HOME` (`bees` on the factory) and need no root.
 
 Run every `bh host runtime ...` command as that account, on the host itself, with its `BH_HOME`
@@ -34,13 +42,13 @@ Run every `bh host runtime ...` command as that account, on the host itself, wit
 
 | Constraint | Effect |
 |---|---|
-| **A frame refuses an unverified seal.** When `host.frame_id` is set, adopt refuses unless `current`'s seal says `artifact_verified: true`. The platform wheel is unverified today, because the catalog holds only the pure wheel's digest. | Check whether the factory is a frame (preflight step 2). If `host.frame_id` is set, adopt **cannot run yet**. If it is unset, this row does not apply. |
+| **A frame adopts only a verified seal.** When `host.frame_id` is set, adopt refuses unless the release it adopts is sealed `artifact_verified: true`. With no `current` (the factory today), adopt stages the running version first and also requires the staged `measured_digest` to equal the digest the frame reports for the release it runs (v0.49.7, `bh-dvcc4f.6`). Up to v0.49.6 a frame with no `current` could not adopt at all. | On a frame, use [section 8](#8-the-factory-a-frame-from-v0497). |
 | **`--allow-unverified-launcher` is refused on a frame.** | The escape hatch exists for non-frame hosts only. |
-| **A frame cannot `switch` by hand.** `bh-host-launch switch` exits 5 and points at `bh host runtime rollout run`, which does not exist yet (ADR Decision 7). | A frame's upgrade goes through the rollout flow, not this runbook's switch step. |
-| **Per-artifact catalog rows** (`hq_release_artifact`, ADR Decision 10, follow-up D14) are what lets a frame adopt. | Until they exist, the factory sections of this runbook are the prepared procedure, to run only once the preflight says it will not refuse. |
+| **A frame switches only in a declared rollout.** On a frame, `bh-host-launch switch` and `rollback` exit 5 unless given `--rollout` (v0.49.7, `bh-dvcc4f.5`); `bh host runtime switch` and `rollback` never pass it. `bh host runtime rollout run` (ADR Decision 7) does not exist yet. | Until it does, a frame's upgrade is the manual `--rollout` path in [section 8.3](#83-a-later-switch-the-manual---rollout-path). |
+| **Per-artifact catalog rows** (`hq_release_artifact`, ADR Decision 10, follow-up D14) are what lets a frame seal a release verified. A frame's `stage` refuses, retryably, until the release's rows are imported and readable. | Wait for HQ's catalog import of the release before staging on the factory. |
 
 Whether either host is a frame depends on `host.frame_id` there; the preflight shows which.
-If the preflight reports `frame true` on either host, stop at preflight: adopt will refuse.
+If the preflight reports `frame true`, use section 8 instead of sections 3 and 5.
 
 ## 1. Preflight
 
@@ -61,7 +69,7 @@ All read-only.
 
    `status` prints `frame true` or `frame false (host.frame_id is not set)` once a pointer
    exists. Before adoption it prints `launcher: none (no launcher and no release to run it from)`.
-   A frame: stop here (see the table above).
+   A frame: continue with [section 8](#8-the-factory-a-frame-from-v0497).
 3. **Eligibility of the release.** On a frame, ask the grant before staging, and switch only on
    exit 0:
 
@@ -142,8 +150,8 @@ re-triggers macOS Background Task Management approval is **not known**; ADR, Mig
 
 ### factory (system unit [root])
 
-If the preflight found `host.frame_id` set on the factory, stop: adopt refuses there. The rest of
-this section applies only when it is unset.
+If the preflight found `host.frame_id` set on the factory (it is an enrolled frame), use
+[section 8](#8-the-factory-a-frame-from-v0497). The rest of this section is the non-frame path.
 
 The factory daemon is the **system** unit `beadhive-host.service`. Adopt detects it by name in
 `/etc/systemd/system` and drives it through one root drop-in; it does not write a per-user unit.
@@ -200,8 +208,9 @@ bh doctor
 
 ## 5. The first upgrade: stage, switch and confirm
 
-Not on a frame: a frame upgrades through the rollout flow, which does not exist yet. On a
-non-frame host:
+Not on a frame: until `bh host runtime rollout run` exists, a frame upgrades through the manual
+`--rollout` path in [section 8.3](#83-a-later-switch-the-manual---rollout-path). On a non-frame
+host:
 
 1. **Stage the target, after adopt.** A release staged *before* adopt does not carry
    `allow_unverified_launcher`, so its confirm skips the launcher promotion (rehearsal, finding 4).
@@ -298,6 +307,167 @@ bh host runtime unadopt
 `launcher-restore` is the way out when only the launcher is bad; `unadopt` is the way back to the
 pre-adopt install.
 
+## 8. The factory: a frame, from v0.49.7
+
+The factory is an enrolled frame (`host.frame_id` is set in `~/.beadhive/config.yaml`) whose
+daemon is the system unit `beadhive-host.service`, and it has no `current` yet. v0.49.7 carries
+the three changes that let it adopt and switch again (`bh-dvcc4f`): a frame's first pointer from
+a verified seal and `--rollout` in `bh-host-launch` (slice 1), adopt staging the running version
+first and checking its seal and digest (slice 2), and the system unit adopted through the root
+drop-in (slice 3). The steps below were rehearsed on a scratch home with a fake HQ catalog, a
+planted system unit and planted `sudo`, in the
+[frame adoption rehearsal](frame-adoption-rehearsal-2026-12.md); "(F6)" names its section 6. A
+step marked **not exercised** was not run there.
+
+### 8.1 Before adopting
+
+1. **v0.49.7 is released and in HQ's catalog**: an active 0.49.7 manifest row and an active
+   `x86_64-unknown-linux-gnu` wheel row whose sha256 matches the platform wheel. HQ imports a
+   release from the Mac on a schedule (up to about an hour after the release). Ask the grant,
+   and go on only on exit 0 (**not exercised**; the rehearsal's catalog was a fake):
+
+   ```sh
+   bh host release-check 0.49.7
+   ```
+
+2. **Install v0.49.7 as the running `bh`** (the factory's usual install) and check that
+   `bh --version` prints `0.49.7`. Adopt stages the running version, and refuses if the staged
+   release's measured digest is not the one the frame reports for what it runs (F6, F7).
+3. **[operator] Decide the frame marker for the unit.** The launcher and the daemon read
+   `$BH_CONFIG` when it is set, else `$BH_HOME/config.yaml`. The unit sets
+   `BH_CONFIG=/etc/beadhive/host-daemon/config.yaml`, which has no `host.frame_id`, while the
+   operator's shell reads `~/.beadhive/config.yaml`, which has one. So the same `BH_HOME` is a
+   frame for the operator and not a frame for the unit (F10). Choose one:
+   - **Add `host.frame_id` to `/etc/beadhive/host-daemon/config.yaml`** ([root]). The unit then
+     treats the host as a frame too: the health gate holds every switch at `gate_s` for a manual
+     confirm (its beat leg stays inconclusive until `bh-nnh6f9`), its rollback is refused and
+     only holds, and the launcher's crash-loop rollback is refused and it keeps running
+     `current` (F8). A bad release waits for the operator's `rollback --rollout`.
+   - **Leave it unset.** The unit treats the host as not a frame: the launcher rolls back a
+     crash-looping switch by itself and the gate can roll back a failing one. Switches from the
+     operator's shell still need `--rollout`.
+4. **The rest of the preflight** ([section 1](#1-preflight)) applies: a quiet moment (adopt
+   restarts the unit, and with it the Frame Bridge), free space under `releases/`, the daemon's
+   prerequisites, and `sudo -n` for `bees`.
+
+### 8.2 Stage and adopt
+
+1. **Stage, and read the seal:**
+
+   ```sh
+   bh host runtime stage 0.49.7
+   jq '{artifact_verified, measured_digest}' /data/bees/beadhive/releases/0.49.7/.bh-release
+   ```
+
+   `artifact_verified` must be `true` (F6). On a frame, a missing or unreadable artifact row
+   refuses with nothing staged (`... a frame does not seal an unverified release it could verify
+   later: retry once the per-artifact rows are imported and readable`): wait and run it again. A
+   sha256 that differs from the row, or a manifest row that is not active, refuses for good: stop
+   and ask (F5). The `jq` read was **not exercised**.
+2. **[operator] [root] Adopt, with no flag:**
+
+   ```sh
+   bh host runtime adopt
+   ```
+
+   On a frame with no `current` it stages 0.49.7 (a no-op now), checks that the staged seal says
+   `artifact_verified: true` and that its `measured_digest` equals the running release's, then
+   makes the first pointer by running `releases/0.49.7/bin/bh` as `bh-host-launch switch 0.49.7`
+   (`current -> releases/0.49.7`, no `switch.json`). It installs `launcher/bh-host-launch` from
+   that release, links `~/.local/bin/*` through `/data/bees/beadhive/bin`, and drives the system
+   unit as in [section 3](#factory-system-unit-root): `sudo -n true`, the drop-in
+   `beadhive-host.service.d/90-bh-host-runtime.conf` (`ExecStart=` reset to
+   `/data/bees/beadhive/launcher/bh-host-launch`, `Restart=always`, `BH_UNIT_BIN_DIR`),
+   `daemon-reload` and one `try-restart`. No user unit is written (F6). Its first line:
+
+   ```text
+   adopted release 0.49.7: /etc/systemd/system/beadhive-host.service.d/90-bh-host-runtime.conf now runs the launcher
+   ```
+
+   It refuses, before `current` exists, when the staged seal is not verified, when the digests
+   differ (`... adopting it would change the frame's identity. Stage the release the frame runs,
+   or install the staged one, then adopt again`), and when given `--allow-unverified-launcher`
+   (F7). The rehearsal called adopt from Python; the line above is the CLI's rendering of the
+   same result (`host_cli.py`), followed by adopt's notes.
+3. **Verify**, as in [section 4](#4-verify), and:
+
+   ```sh
+   bh host runtime status
+   systemctl show beadhive-host.service -p ExecStart -p DropInPaths -p Restart
+   ```
+
+   `status` shows `frame true`, `current releases/0.49.7`, `previous absent`,
+   `switch none recorded` and `launcher installed` (F6). The unit shows the launcher as
+   `ExecStart`, `90-bh-host-runtime.conf` last in `DropInPaths` and `Restart=always`; that read
+   of a real manager was **not exercised**.
+
+### 8.3 A later switch: the manual `--rollout` path
+
+Until `bh host runtime rollout run` exists (slice 4, deferred), every switch after adoption is
+done by hand as below. `--rollout` declares the caller a rollout; it is not an authority (the
+launcher reads local files only) and it never admits a first pointer from an unverified seal
+(F7). `switch` and `rollback` take it; every other subcommand refuses it as a usage error,
+exit 2. `bh host runtime switch` and `rollback` do not pass it and keep exiting 5 on a frame, by
+design (F8).
+
+1. **Release-check and stage the target** `<v>`, and read its seal, as in 8.1 step 1 and 8.2
+   step 1.
+2. **[operator] Take the frame out of service.** `bh host cordon`, then `bh host drain` (wait for
+   `drained`), then `bh host park`; each is `bh host <verb> plan|apply|check <frame-id>` (see
+   `bh host <verb> --help`). **Not exercised**: these talk to HQ.
+3. **[operator] Switch**, with the launcher, as `bees`:
+
+   ```sh
+   BH_HOME=/data/bees/beadhive /data/bees/beadhive/launcher/bh-host-launch switch <v> --rollout
+   bh host runtime status
+   ```
+
+   `switch <old> -> <v> is pending`, and `current` names `<v>` (F8). Without `--rollout` it
+   exits 5 and changes nothing.
+4. **[operator] [root] Restart the daemon unit** so the launcher starts `<v>`'s daemon as attempt
+   1 (this restarts the Frame Bridge too):
+
+   ```sh
+   sudo systemctl try-restart beadhive-host.service
+   ```
+
+   **Not exercised** on a real manager; the rehearsal ran the launcher by hand.
+5. **The health gate.** With the frame marker in the unit's config (8.1 step 3), the daemon's
+   gate holds the switch at `gate_s` (600 s by default): `status` shows
+   `switch held <old> -> <v>, reason gate-timeout` (F8). Check the new daemon with
+   `bh host daemon status` and `bh doctor` (slow; run it in the background).
+6. **[operator] Confirm or roll back.**
+   - Healthy:
+
+     ```sh
+     bh host runtime confirm
+     ```
+
+     `confirmed <old> -> <v>`; `previous` names `<old>`, and the launcher is promoted from
+     `<v>`'s `bin/bh` because its seal is verified (F8).
+   - Not healthy:
+
+     ```sh
+     BH_HOME=/data/bees/beadhive /data/bees/beadhive/launcher/bh-host-launch rollback --rollout --reason operator-rollback
+     ```
+
+     `rolled back <v> -> <old> (operator-rollback)` and `current` names `<old>` again (F8). It
+     runs `<old>`'s `bh config validate` first; an exit 1 from it refuses and holds the switch
+     (`rollback-refused`), anything else inconclusive rolls back with a warning. Then restart the
+     unit as in step 4, so `<old>` runs.
+7. **[operator] Back in service**: `bh host resume`, then `bh host eligible` must show the frame
+   eligible on `<v>` (or `<old>` after a rollback). **Not exercised**: these talk to HQ.
+
+While a switch is unconfirmed on a frame, a crash-looping `<v>` is **not** rolled back by the
+launcher (with the frame marker in the unit's config): it logs `no rollback: this host holds a
+frame grant ...; running current` and keeps running `<v>` (F8). Roll it back by hand as in step 6.
+
+### 8.4 The way back
+
+`bh host runtime unadopt` as in [section 7](#7-unadopt-and-launcher-restore) (**[operator]
+[root]** on the factory). It keeps `current`, `releases/` and `launcher/`. Unadopt on a frame was
+**not exercised** in the frame rehearsal.
+
 ## What remains unproven
 
 - A real systemd manager starting, restarting (`Restart=always` after exit 75) and stopping the
@@ -305,8 +475,10 @@ pre-adopt install.
   `systemctl`, `loginctl` and `sudo`.
 - The effect of `Requires=beadhive-host.service` on the Frame Bridge when `try-restart` runs; the
   Frame Bridge also keeps using the uv tool environment, with its `uv tool install --force` race.
-- Staging or adopting on an enrolled frame with a real HQ catalog (a frame refuses today, ADR
-  Decision 10).
+- Staging or adopting on an enrolled frame with a **real** HQ catalog: the frame rehearsal used a
+  fake catalog, so `bh host release-check` and the imported per-artifact rows were not exercised.
+- A frame's manual rollout around the switch: `bh host cordon`, `drain`, `park`, `resume` and
+  `eligible`, and the unit restart that starts the switched release under a real systemd.
 - Whether a changed LaunchAgent re-triggers macOS Background Task Management approval.
 - `bh host release-check`, `bh host runtime rollback` by hand, `bh host daemon status`, `bh hive
   ready` and `bh doctor` after adoption were not part of the rehearsal; they are read-only or
@@ -314,8 +486,10 @@ pre-adopt install.
 
 ## Where each command was exercised
 
-Rehearsal sections are in [release-pointer-rehearsal-2026-12.md](release-pointer-rehearsal-2026-12.md).
-Tests are in `tests/test_host_runtime_adopt.py`.
+Rehearsal sections are in [release-pointer-rehearsal-2026-12.md](release-pointer-rehearsal-2026-12.md);
+"frame rehearsal" sections are in [frame-adoption-rehearsal-2026-12.md](frame-adoption-rehearsal-2026-12.md).
+Tests are in `tests/test_host_runtime_adopt.py`; the ones that run the real launcher need
+`BH_HOST_LAUNCH_BIN`.
 
 | Runbook command | Exercised in |
 |---|---|
@@ -327,7 +501,14 @@ Tests are in `tests/test_host_runtime_adopt.py`.
 | system-unit refusals (no `sudo -n`, ambiguous `BH_HOME`, other account) | `test_sudo_without_a_nopasswd_rule_refuses_before_any_write`, `test_an_ambiguous_system_unit_refuses_before_any_write`, `test_the_shipped_system_unit_is_recognised_when_it_runs_this_home` |
 | system-unit repair, drop-in directory cleanup, doctor warning | `test_a_system_unit_repair_reloads_and_restarts_once_more`, `test_a_drop_in_directory_adopt_created_is_removed_again`, `test_doctor_flags_a_missing_drop_in_and_adopt_repairs_it` |
 | adopt of a LaunchAgent (`KeepAlive: true`) | `test_launchd_launcher_agent_keeps_alive_unconditionally`, `test_launchd_repair_reloads_an_unchanged_agent`; the `launchd` case of `test_adopt_then_unadopt_round_trips_units_and_links` |
-| adopt refused on a frame; `switch` exit 5 | rehearsal 10; `test_a_frame_refuses_naming_the_catalog_prerequisite`, `test_cli_adopt_on_a_frame_exits_1_with_the_prerequisite` |
+| adopt refused on a frame; `switch` exit 5 (v0.49.6 and earlier) | rehearsal 10; frame rehearsal 5 |
+| frame: `stage` verified, and refused for a missing, wrong, revoked or unreadable row | frame rehearsal 5, 6 |
+| frame: `bh host runtime adopt` with no `current` (first pointer, system-unit drop-in) | frame rehearsal 6; `test_a_frame_adopts_its_first_pointer_from_a_verified_seal_through_the_real_launcher`, `test_a_frame_with_no_current_adopts_a_verified_seal_with_the_running_digest` |
+| frame: adopt refusals (unverified seal, digest mismatch, the flag) | frame rehearsal 7; `test_a_frame_with_no_current_stages_then_refuses_an_unverified_seal`, `test_a_frame_with_no_current_refuses_a_digest_mismatch_before_the_switch`, `test_the_real_launcher_refuses_a_frame_first_pointer_from_an_unverified_seal`, `test_cli_adopt_on_a_frame_exits_1_with_the_prerequisite` |
+| frame: `bh-host-launch switch <v> --rollout`, `rollback --rollout`; exit 5 without it; exit 2 elsewhere | frame rehearsal 8; `test_rollout_is_wired_end_to_end_through_the_real_launcher_on_a_frame` |
+| frame: the gate's hold, `bh host runtime confirm`, launcher promotion | frame rehearsal 8; `test_rollout_is_wired_end_to_end_through_the_real_launcher_on_a_frame` |
+| frame: the launcher's crash-loop rollback refused | frame rehearsal 8; `test_the_real_launcher_start_mode_never_declares_a_rollout` |
+| frame: `bh host release-check`, `cordon`, `drain`, `park`, `resume`, `eligible`, `jq` on the seal, `systemctl show` and `try-restart` after a switch, unadopt | **not exercised** |
 | linger refusal before any write | `test_a_linger_refusal_comes_before_any_write` (rehearsal 11 found the old behavior) |
 | `bh host runtime switch <v>` | rehearsal 5, 6 |
 | `bh host runtime confirm` | rehearsal 5 |
