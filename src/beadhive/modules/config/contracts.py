@@ -1682,10 +1682,12 @@ LANDING_COLUMNS: tuple[str, ...] = (
     "postland",
     "finish",
     "finish-exact",
+    "release-exact",
 )
 #: The only columns a trust entry may list in ``accept_at`` or ``shadow_at`` (trust ADR sections
-#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``).
-TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact")
+#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``;
+#: Amendment RX adds ``release-exact``).
+TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact", "release-exact")
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
 _TrustMode = Literal["off", "shadow", "accept"]
 TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
@@ -2450,21 +2452,34 @@ class ValidationTrustConfig(_Section):
     accept_at: list[str] = Field(
         default_factory=list,
         description=(
-            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact]; "
-            "finish-exact requires submit; any other column is refused."
+            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, "
+            "release-exact]; finish-exact and release-exact require submit; any other column "
+            "is refused."
         ),
     )
     shadow_at: list[str] = Field(
         default_factory=list,
         description=(
             "Columns at which verdicts are verified and recorded but never count, under mode "
-            "shadow or accept: a subset of [submit, merge, finish-exact], disjoint from accept_at "
-            "(trust ADR Amendment S1B, 1b.6). Empty (the default) changes nothing."
+            "shadow or accept: a subset of [submit, merge, finish-exact, release-exact], "
+            "disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the "
+            "default) changes nothing."
         ),
     )
     accept_keys: list[str] = Field(
         default_factory=list,
         description="Attest keys whose verdicts may count; empty (the default) counts none.",
+    )
+    release_push: bool = Field(
+        False,
+        description=(
+            "Step 2 of trust ADR Amendment RX (RX.6), its own switch: the release push "
+            "(`just release`'s atomic push of the bump commit with its tag) may accept a "
+            "re-verified release-exact attestation of that commit for an accepted key instead "
+            "of running it locally. Needs mode accept with release-exact in accept_at, and "
+            "every entry accepting release-exact must set it. False (the default) or removed "
+            "is the rollback: the push gate is local."
+        ),
     )
     max_age: str | None = Field(
         None,
@@ -2519,7 +2534,8 @@ class ValidationTrustConfig(_Section):
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.{field} may list only {list(TRUST_ACCEPT_COLUMNS)}; "
                 f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
-                "finish never accept a remote verdict; finish-exact is the only main-bound column)"
+                "finish never accept a remote verdict; finish-exact and release-exact are the only "
+                "main-bound columns)"
             )
         if len(set(v)) != len(v):
             raise ValueError(f"{_TRUST_SECTION}.<name>.{field} must not repeat a column")
@@ -2588,6 +2604,17 @@ class ValidationTrustConfig(_Section):
             found.append(
                 f"{where}.accept_at lists finish-exact without submit: the last gate before main "
                 "is the last to trust a remote verdict (trust ADR Amendment S1B, decision 6)"
+            )
+        if "release-exact" in self.accept_at and "submit" not in self.accept_at:
+            found.append(
+                f"{where}.accept_at lists release-exact without submit: the release gate is the "
+                "last to trust a remote verdict (trust ADR Amendment RX, decision 5)"
+            )
+        if self.release_push and not (self.mode == "accept" and "release-exact" in self.accept_at):
+            found.append(
+                f"{where}.release_push is set without release-exact accepted (mode accept, "
+                "release-exact in accept_at): the release push accepts only on top of step 1 "
+                "(trust ADR Amendment RX, RX.6 and RX.8 X8)"
             )
         overlap = [column for column in self.shadow_at if column in self.accept_at]
         if overlap:

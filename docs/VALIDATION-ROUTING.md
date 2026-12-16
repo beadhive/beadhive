@@ -17,6 +17,7 @@ Everything here is opt-in and every step has a rollback:
 | Move a key to `accept` | [validation-accept](runbooks/validation-accept.md) |
 | Roll back | [validation-rollback](runbooks/validation-rollback.md) |
 | Stage 1b: `finish-exact` in `shadow_at`, `accept_at`, rollback | [finish-exact](runbooks/finish-exact.md) |
+| Stage 1c: `release-exact` in `shadow_at`, `accept_at`, rollback | [release-exact](runbooks/release-exact.md) |
 
 The older advisory lane, `work.validation_remote`, keeps working unchanged; see
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions).
@@ -308,3 +309,12 @@ land's own merge command. A temporary ref, `refs/bh/finish-exact/<epic>`, keeps 
 
 Adding the column to `shadow_at`, reading the bar, moving it to `accept_at` (the operator's
 decision, per key) and rolling back are in the [finish-exact runbook](runbooks/finish-exact.md).
+
+**The `release-exact` bar (X1-X10).** When a hive has `release-exact` evidence (a `release-exact`
+trust report, or an accepted attested record at that column), the section also prints the bar of
+the trust ADR's Amendment RX (RX.8): each row X1 to X10 with its count, its threshold and `met` or
+`not met`, X3, X4, X5 and X10 per key, and the ingest lag. A carried verdict never pairs. In
+`bh doctor --json` it is `.validation_routing.shadow[].release_bar`. With no `release-exact`
+evidence the section is unchanged. Adding the column to `shadow_at`, reading the bar, moving it to
+`accept_at` (the operator's decision, per key) and rolling back are in the
+[release-exact runbook](runbooks/release-exact.md).

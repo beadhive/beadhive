@@ -362,6 +362,7 @@ COLUMN_ORDER: tuple[Column, ...] = (
     "postland",
     "finish",
     "finish-exact",
+    "release-exact",
 )
 
 
@@ -380,13 +381,14 @@ def reachable_columns(phase: str, integration_branch: str = "main") -> tuple[Col
         None,
     )
     seen = {landing_boundary(phase, target, integration_branch) for target in targets}
-    # A candidate is what makes a ``molecule`` finish onto the integration branch exact
-    # (Amendment S1B, row 1a).  Only that row is added: row 1b answers ``finish`` for every other
-    # phase and target, which a candidate-less enumeration already reaches where it can.
+    # A candidate is what makes a ``molecule`` finish (Amendment S1B row 1a) or a ``release``
+    # preflight (Amendment RX row 1c) onto the integration branch exact.  Only those rows are
+    # added: row 1b answers ``finish`` for every other phase and target, which a candidate-less
+    # enumeration already reaches where it can.
     with_candidate = landing_boundary(
         phase, integration_branch, integration_branch, candidate=_PLACEHOLDER_CANDIDATE
     )
-    if with_candidate == "finish-exact":
+    if with_candidate in ("finish-exact", "release-exact"):
         seen.add(with_candidate)
     return tuple(column for column in COLUMN_ORDER if column in seen)
 

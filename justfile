@@ -1175,6 +1175,21 @@ attest:
         just _require "release attest --if-needed" bh-0jndj fail "NOTHING WAS ATTESTED"; \
     fi
 
+# PROVE MAIN'S TIP WITH A REMOTE RUN (trust ADR Amendment RX, RX.3), instead of the local hour:
+# every release key goes out for the tip R as a `release-exact` run (gate or shadow by the trust
+# config) and the gate runs are waited on; an accepted key is kept in the attested store only,
+# never in the local ledger. Then every release key still without a proof runs locally, as
+# `just attest` would, so `just bump`'s preflight reads local verdicts plus accepted remote ones.
+# Refused, with nothing sent, unless `release-exact` is configured and HEAD is main's tip.
+#
+# NOT `attest-remote`: every `attest-*` recipe is an attest KEY (check-all-native runs them all,
+# check-attest-catalog matches them to the catalog). And a script rather than a `bh release
+# attest --remote` flag for now: a new flag changes the published operation catalog. It runs
+# this tree's own code (`uv run`), like `_release-origin`.
+# prove main's tip with a remote release-exact run, then run only what is still unproven locally
+remote-attest:
+    uv run --locked python scripts/release_attest_remote.py "$(git rev-parse HEAD)"
+
 # `bump-preview` and `release-preview` are a SUPERSET, not siblings (bh-k5te9): to say what the
 # next version is, `release-preview --next` must ask what this asks, so it runs the SAME
 # scripts/next-version.sh. What survives as a distinction is COST, not content — deciding "minor
@@ -1252,11 +1267,22 @@ oracle-record *flags:
 # A version AND flags together are refused, as are flags that break the transaction (--dry-run
 # --files-only --version-files-only --no-verify --changelog-to-stdout --get-next --tag-format -h).
 # `just release` stays the one-way step.
+#
+# RELEASE-EXACT (trust ADR Amendment RX, RX.5 and RX.7), only when a routed gh-actions entry lists
+# `release-exact` in `shadow_at` or `accept_at`: scripts/release_bump_gate.py fires the bump tree
+# B's own release-exact run in the background (remote evidence only), and when the column is
+# ACCEPTED it also moves B's local gate to the background, as a keys-path `attest --if-needed`
+# child that carries from R (new behaviour: today's background child runs the legacy full gate).
+# `just release` awaits it as today. Not configured, the script prints nothing and exits 4, and
+# the bump's last line runs exactly today's foreground gate; any failure of the script does too.
+# Under STEP 2 (RX.6, the entry's own `release_push` switch) exit 0 means only B's release-exact
+# run was started: B's local gate did NOT run here, and `just release` runs, before the push, the
+# release keys that run does not prove (scripts/release_push_gate.py prepare).
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
 bump *args:
     just check-oracle-drift
     python3 scripts/release_transaction.py bump -- {{ args }}
-    ${BH_EXEC:-bh} release attest --if-needed
+    uv run --locked python scripts/release_bump_gate.py || ${BH_EXEC:-bh} release attest --if-needed
 
 # is the release path clear? READ-ONLY, and a SUPERSET of `bump-preview` above rather than its
 # sibling (bh-k5te9): `--next` runs that recipe's own scripts/next-version.sh for the number, then
@@ -1307,12 +1333,20 @@ release-preview *flags:
 # `_await-bump-gate` first, so a still-running or RED bump gate stops the release while it is
 # still fully reversible. If it stops you, `bh release recover` measures the remote and says
 # which of bh-67utw's two cases you are in.
+#
+# RELEASE-EXACT STEP 2 (trust ADR Amendment RX, RX.6), only when a trust entry sets its own
+# `release_push` switch on top of step 1: scripts/release_push_gate.py waits for the bump tree B's
+# own release-exact run, runs locally ONLY the release keys it does not prove (not accepted, red,
+# advisory, expired, unverifiable), then arms the pre-push hook for this one push of B and its tag.
+# Exit 5 means a key of B is still unproven: the release stops here, before anything leaves. Step 2
+# off, it prints nothing and exits 4, and the push meets today's local hook, as does any other exit.
 # RELEASE — the ONE-WAY DOOR: main AND its tag pushed atomically, and CI publishes from the tag.
 release tag="" remote="origin":
     @just _await-bump-gate
     @just _flush-bead-state
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
+    @uv run --locked python scripts/release_push_gate.py prepare "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" || [ $? -ne 5 ]
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------

@@ -1624,6 +1624,540 @@ risk table), read the effective validate-ref base: `work.validation_remote.ref_b
 - The standing operator push grant, worded for `refs/heads/validate/*`, must be restated for the
   new base. This amendment does not restate it.
 
+## Amendment RX (2026-12-14): the `release-exact` column
+
+**Date:** 2026-12-14 · **Status: Accepted 2026-12-14** by the operator, steps 1 and 2 as the
+target, staged (step 1 first; step 2 only against its own bar). The recorded answers are in
+"Open decisions for the operator" below. · **Bead:** `bh-sb6jvj` · **Molecule:** `bh-qe5hk5` ·
+**Builds on:** Amendment S1B
+(its `candidate` argument to `landing_boundary`, its `shadow_at` field and its per-column
+rules), which molecule `bh-df0ni0` implements. · **Would amend, if accepted:** "Terms" (one
+more column and one more `landing_boundary` row), section 2 (one more column in the acceptance
+table), section 6 ("Storage and reads" and "The trust seam"), section 8 (the `accept_at` and
+`shadow_at` column set, and the staging list), section 11 (new edges), Amendment S1B 1b.1 (row
+1b's "any other case" now also excludes the new row), and the "What this ADR does not decide"
+item "Opening `finish`". Every section 1 condition, and every other rule of this ADR and of
+Amendment S1B, stands as written and applies to the new column too.
+
+This amendment is additive. It edits no text above; where it and the text above differ, the
+text above governs until the operator accepts this amendment. Default off, shadow first.
+Remote results are never written into the local ledger.
+
+### Why
+
+**Proving `main` green before `just bump` costs about an hour of local compute**, while it holds
+both heavy validation slots (the operator's request of 2026-12-14, recorded on molecule
+`bh-qe5hk5`). The bump refuses without that proof. `just bump` runs `bh release preflight`
+through `scripts/release_transaction.py` (`_preflight`, `:266-271`, called at `:373`). The
+preflight only reads; it never establishes green (`release.py:546-587`; the docstring says so
+at `:554`). Its check is `_check_release` (`release.py:379-394`, called at `:565`). Under the
+keys model that asks `selective_validation.attested_green(entry, cfg, rev, "release")` (`:389`).
+The predicate (`selective_validation.py:224-265`) reads **only** the local validation ledger.
+Every key the `release` profile requires must have a current or carried verdict from
+`key_verdicts` (`validation_ledger.py:1288-1362`), and a carry needs a local qualifying source
+verdict (`:1341-1350`). When the land-time runs have not already proven every release key, the
+operator runs `just attest`. That is `bh release attest --if-needed` on `HEAD`
+(`release.py:590-741`), which runs the missing keys locally.
+
+**A remote verdict cannot help with that today.** `release` and `push-main` sit in the `finish`
+column (Terms, `:154`). Section 2 says `finish` is never remote, and that in this fleet's
+profiles `push-main` and `release` select every key (`:337-341`). Amendment S1B rejected opening
+the whole column because `push-main` and `release` are "the gates before `main` leaves the
+factory" (Option B, `:1005-1006`). Its 1b.4 keeps both local as the backstop (`:1265-1267`), and
+its residual risk rests on that backstop (1b.7, `:1327-1328`). So a remote proof of `main` for
+the bump needs its own argument, for one reader. This amendment proposes that argument.
+
+**Two honest limits before anything else.**
+
+- Condition 12 holds `stateful`, `root-composition` and `architecture-contracts` out of
+  `accept_keys` (`:246-249`). Until molecule `bh-kc14z0` closes their runner couplings, and the
+  operator accepts the condition-12 amendment that follows it, those keys need local evidence
+  at the release tree whatever this amendment says.
+- The recommended first step, preflight-only, **moves** the local run of the release keys from
+  before the bump to after it. It does not remove it (RX.5). The saving the operator asked for
+  comes only with step 2 (RX.6), which carries a larger residual risk and needs its own
+  decision.
+
+*Line numbers.* Every citation in this amendment was read on this tree. Four differ from the
+bead's: the section 2 bullet "`finish` is never remote" is `:337-341`, not `:336-340`; S1B's
+Option B sentence is `:1005-1006`, not `:1005-1007`; `attested_green` and its helper end at
+`selective_validation.py:265` (the bead's `:270` falls inside `catalog_payload`); and the
+foreground path of `attest` ends at `release.py:741` (`:742` is blank).
+
+### Terms added
+
+- **R**: the commit `bh release preflight` is asked about. It must be the local integration
+  branch's tip. **T_R** is its tree. `just bump` commits onto R.
+- **B**: the bump commit `cz bump` writes on R: the version, the changelog and `uv.lock` (the
+  `attest` docstring, `release.py:611-616`), and the Cargo version files (the justfile's `bump`
+  comment). **T_B** is its tree. No run has seen T_B when it is written.
+- **`release-exact`**: a new column, beside S1B's `finish-exact`. In step 1 (RX.5) it holds
+  exactly one reader: `bh release preflight`'s release-profile check of R. In step 2 (RX.6), if
+  the operator ever accepts it, it also holds the release push's two readers of B. Every other
+  operation whose target is the integration branch stays in `finish`: `push-main` and the
+  pre-push hook, `bh release await`, `bh release attest`'s own local runs and its bump-parent
+  check (whose step 1 relaxation, RX.5, reads config and never this column), `bh release
+  preview`, and every land, exact-tree reuse and carry.
+- **Release label**: the `bead` dispatch input of a `release-exact` run. It is
+  `release-<the first 12 hex of the commit>`, so a run for R and a run for B never share the
+  workflow's per-bead concurrency group (S1B 1b.3 step 3).
+
+### Options
+
+**A. Release proof stays local** (the Accepted text). Safe, and the hour stays local. *Kept as
+the default and as the rollback.*
+
+**B. Open `finish` for `release` and `push-main` wholesale.** *Rejected*, for S1B's Option B
+reason: it removes the last local run before publication. `push-main` also has nothing exact to
+bind: it publishes whatever has landed since the last push, not a commit a remote run was
+dispatched for.
+
+**C. Write accepted remote verdicts into the local ledger**, so that `attested_green` and every
+other reader see them unchanged. *Rejected.* Section 6d keeps everything remote out of `runs/`,
+`verdicts/` and `carried/`. A remote verdict in the ledger would reach every `finish` reader:
+`bh release await`, the pre-push hook, the bump-parent check and exact-tree reuse at every land.
+That is Option B by the back door. **Remote results are never written into the local ledger.**
+
+**D. A column for the bump preflight only** (step 1). *Chosen, and recommended as the first
+step.* The last local check before publication stays.
+
+**E. D, then the release push's readers as well** (step 2). *A later option*, with its own
+residual risk and its own acceptance (RX.6). Accepting this amendment does not accept it.
+
+### Decision (proposed)
+
+#### RX.1 The column and its `landing_boundary` row
+
+The column uses S1B's keyword-only `candidate` argument (1b.1). One row is added, **before**
+S1B's row 1b, and so before row 2:
+
+| # | Input | Column |
+|---|---|---|
+| 1c | `candidate` is a 40 or 64 hex object id, phase is `release`, and the normalised target equals the normalised integration branch | `release-exact` |
+
+S1B's row 1b then covers every other non-`None` candidate: another phase (`push-main`, `merge`,
+`molecule` onto a container, an unknown phase), another target, or a value that is not an
+object id. All of those are `finish`. Rows 1, 1a and 2-7 are unchanged. A caller that passes no
+candidate gets exactly today's answer. `attest`'s existing release run already passes the
+integration branch as its target with no candidate, under the comment "A release tree is on
+the integration branch: the `finish` column" (`release.py:713-714`). It stays `finish`.
+
+The function cannot see which reader is calling. That is the callers' invariant, with its own
+tests: only the preflight's read passes `candidate` in step 1, and it passes R only after it has
+confirmed that R is the local integration branch's tip.
+
+The acceptance table gains a `release-exact` column. Its cells are the `finish-exact` column's,
+read the same way: **attestation (opt-in)** for `gh-actions` with `dispatch: main-with-input`;
+attestation for `local` and for same-host workers, as at every column; advisory for every other
+row, `gitea-act` included. A `gitea-act` cell needs its own amendment, as it does for S1B.
+
+#### RX.2 When a `release-exact` attestation counts: R1-R5
+
+A remote verdict counts at `release-exact` only if **every condition of section 1 holds at
+column `release-exact`**, unchanged, and these hold as well. They follow S1B's F1-F5 rule for
+rule.
+
+- **R1. The exact tree, and the exact commit.** The signed attestation's `candidate.commit`
+  equals R and its `candidate.tree` equals T_R. Both were computed from local git when the run
+  was dispatched (the run's `RunRef`), and are never read from the verdict. At read time R is
+  still the local integration branch's tip, and is the commit the preflight resolves its REV to.
+  `request.bead` equals R's release label: at this column it is part of the match, as at
+  `finish-exact` (F1). The run's route ledger entry has boundary `release-exact`, names R, and
+  has purpose `gate`. A `shadow` entry never counts, even if `release-exact` moved to
+  `accept_at` while its run was in flight. An attestation of another commit never counts, even
+  when its tree equals T_R.
+- **R2. No reuse across columns.** An attestation recorded at `submit`, `merge` or
+  `finish-exact` never counts at `release-exact`, even for an equal tree. That includes the
+  `finish-exact` attestation of the M that is now `main`'s tip. A `release-exact` attestation
+  never counts at any other column. In particular it never counts at `finish`, so `bh release
+  await`, the pre-push hook, the bump-parent check and exact-tree reuse at every land never see
+  it. Neither exact-tree reuse nor a carry moves a verdict into or out of `release-exact`, and
+  that includes the bump tree (RX.7). Each proof is a run dispatched for that exact commit.
+- **R3. The same entry, the same pins, the same allow-lists.** No new trust material is
+  introduced. The entry is the one stage 1 and stage 1b use. Its pins (section 5) are
+  unchanged. The validator digest must be in the same `validator_digests` allow-list, with its
+  commit reachable from the local integration branch (section 4). `fence_mechanisms`,
+  `fence_exempt_keys` and `accept_keys` are the same lists. A release-only pin set, identity or
+  key list is refused.
+- **R4. Every release key is covered.** Every key that `required_keys(entry, cfg, "release")`
+  selects for T_R (in this fleet, every catalog key) is either accepted at `release-exact` for
+  T_R under R1-R3 and section 1, or has local evidence at T_R exactly as today: a current
+  qualifying green, or a valid carry whose source is a local verdict. A local current red
+  outvotes any remote green; current always wins (`key_verdict`, `validation_ledger.py:1288-1351`).
+  No key is skipped because a run was dispatched, or is still in flight. The predicate's other
+  checks stay local and unchanged: the disabled-key refusal, the catalog drift check and the
+  always-run checks (`selective_validation.py:251-252`, `:265`).
+- **R5. The local land path, under `relaxed`.** The hive lands locally (`work.landing:
+  local`), it is not a shared-integration hive (the mode `_release-origin` checks, `bh-ox5obz`),
+  and its effective `work.validation` is `relaxed`. Condition 13 already covers `pr` and
+  `loose`. A `conservative` hive has chosen a local run at every boundary, and `release-exact`
+  would cut against that choice at the one boundary that publishes, so nothing counts there. A
+  shared-integration hive releases over pushes from other frames, and binding R to a branch that
+  others write needs a compare-and-swap on the shared remote, which this amendment does not
+  design. In either case the preflight passes no candidate and reads the local ledger, as today.
+
+#### RX.3 Mechanics: dispatch, ingest, read
+
+1. **Dispatch: `bh release attest --remote [REV]`** (a new flag; bead `bh-9booql`). It resolves
+   REV to a commit exactly as `attest` already does (`release.py:647-656`). It refuses unless
+   that commit is the local integration branch's tip. It also refuses, and dispatches nothing,
+   unless `release-exact` is in the `shadow_at` or `accept_at` of a routed `gh-actions` entry
+   with `dispatch: main-with-input`. That is the default-off state. Otherwise it pushes the
+   wrapper W over R to the effective validate-ref base (the validate-ref amendment above), and
+   dispatches the phase-2 workflow on `main` with `sha` = R, `bead` = R's release label and
+   `sign` true. The request names every key the `release` profile selects for T_R that the
+   entry's `accepts.keys` admits, not only the keys in `accept_keys`, so that keys not yet
+   accepted still collect evidence (as S1B 1b.3 step 3 does). The route ledger entry has
+   boundary `release-exact`, names R, and has purpose `gate` (in `accept`) or `shadow`.
+2. **Wait, then ingest.** By default the verb waits within the entry's `timeout`, because its
+   output is the point, as with `just attest`. At return it runs `attest` with boundary
+   `release-exact` and `tree` = T_R. Only an `Accepted` result is written, and only to the
+   attested store (6c). Evidence keys go through S1B's shadow evaluation. A `shadow` entry
+   survives the orphan pass and is ingested when terminal, as at `finish-exact`. The verb never
+   writes `runs/`, `verdicts/` or `carried/` (6d), never records the legacy full-gate verdict,
+   and never prints the local "attested green" line. Its own line names how many keys were
+   attested remotely for R, and which keys still need local evidence.
+3. **Read.** Only the preflight's call of `_check_release` (`release.py:565`) passes
+   `candidate` = R and the integration branch as its target. `_check_release`'s other caller,
+   `bh release preview` (`:2047`), passes neither and stays `finish`. The per-key reader behind
+   `attested_green` consults the attested source after local current and local carried
+   (section 6, "Storage and reads"), only at `release-exact`, and only for keys in
+   `accept_keys`. Every accepted attestation is re-verified at use (section 5): the bundle
+   re-verified offline, pins and allow-lists re-read from config, the TTL re-checked, and
+   `counts` re-checked at `release-exact`. The preflight still never establishes green and
+   never dispatches.
+4. **Say what the bump rests on.** The preflight's output names each key's source (local
+   current, local carried, or a `release-exact` attestation with its run URL), so the operator
+   sees which proof the bump rests on before typing anything one-way.
+
+#### RX.4 What stays in `finish`, and why
+
+- **`push-main` and the pre-push hook.** That covers ordinary `just push`, the hook's
+  `bh hive hook push-main` check (`scripts/main-push-gate.sh`), and its opt-in per-key
+  acceptance (`prepush.py:310-335`). There are three reasons:
+  - It is the backstop S1B relies on (1b.4, 1b.7). If `push-main` accepted a remote verdict, a
+    false green at `finish-exact` and one at `release-exact` would never meet a local run. The
+    stages share one validator, so they are not independent (1b.7).
+  - `push-main` publishes whatever has landed since the last push. It has no dispatched exact
+    commit to bind, so R1 cannot hold for it.
+  - The hook runs inside a push whose connection git has already opened (`bh-53o8f`; the
+    header of `scripts/main-push-gate.sh`). A remote round trip does not belong there. The hook
+    is also the belt for every route to the shared branch, from any host with the hooks
+    installed.
+- **`bh release await`**, and so `just release`'s `_await-bump-gate`. Its keys read
+  (`release.py:881`) is B's gate in step 1. `_await-bump-gate` calls `await --if-pending`,
+  which returns 0 when no background marker exists, so it is not itself a gate in the
+  foreground path.
+- **`bh release attest`'s own runs and its bump-parent check** (`release.py:694-702`). `attest`
+  writes local verdicts only, and the parent check reads local evidence only (RX.5 says what
+  happens at the bump). Under step 1 the parent check may stop refusing, but that relaxation is
+  keyed on config alone: it never reads a `release-exact` attestation, and it never needs R to be
+  the tip, which it is not once `cz bump` has written B.
+- **`bh release preview`.** It is a report, and it passes no candidate.
+- **Every land, exact-tree reuse and carry**, as section 2 and S1B already say.
+
+So under step 1 the last local check before publication remains. When B's attest ran in the
+background, `just release` awaits it (`await --if-pending`, which returns 0 when no background
+marker exists). The real gates are `bh release attest`'s refusal without B's local release
+profile green, and the local pre-push hook that the release push goes through.
+
+#### RX.5 Step 1 (recommended): preflight-only
+
+**Scope.** `release-exact` is read by the preflight only. R's preflight passes on a mix of
+local evidence and accepted `release-exact` attestations (R4).
+
+**The bump tree under step 1.** `just bump` runs the preflight on R, then `cz bump` writes B on
+R, then `bh release attest --if-needed` runs on B (the `bump` recipe, `justfile:1254-1257`;
+`release_transaction.py:373` and `:379`). So when the bump's attest runs, the tip is B and R is
+only B's parent. That attest refuses "carry-forward" unless R has a green release profile in
+the local ledger: the bump-parent check (`release.py:694-702`). After a preflight that rested on
+a remote key, that refusal would always fire.
+
+The rule: **when the config accepts `release-exact` for the hive, the bump-parent check does not
+refuse.** "Accepts" means `release-exact` is in the `accept_at` of a routed `gh-actions` entry
+with `dispatch: main-with-input` and `mode: accept`, and the hive meets R5. That is a config read
+and nothing else. The relaxation reads no attestation, no route ledger entry and no
+`release-exact` verdict, and it never asks `landing_boundary` with a candidate. It does not need
+R to be the tip, and it has no R1 to satisfy. So step 1 keeps exactly one reader of
+`release-exact`, the preflight (Terms), and the bump-parent check stays in `finish`, reading
+local evidence only (R2, RX.4). With the config not accepting `release-exact`, the refusal
+stays exactly today's.
+
+With the check relaxed, the attest of B runs the release profile on B as it does today. Each
+key the release-metadata receipt marks unaffected carries from R only if R has a local
+qualifying green for it, since a carry already requires one (`validation_ledger.py:1341-1350`).
+It may also carry from an older local root, when high-water carry is configured
+(`selective_validation.py:1247-1257`). Every other required release key runs locally on B. The
+`docs` key always runs on B (`release.py:256-258`). The attest then needs B's release profile
+green in the local ledger (`release.py:717-721`). `just release` reads that same local ledger
+through `bh release await` (`release.py:881`), unchanged; with no background marker,
+`await --if-pending` returns 0, so the refusal in `attest` and the local pre-push hook are the
+real gates.
+
+**Why keying on config alone is safe.** The relaxation never makes B's proof weaker. It can only
+replace a refusal with local runs on B, and no part of B's proof comes from anything remote.
+Every key lacking a local source at R runs locally on B. If R's release profile was green
+locally anyway, the relaxed check behaves exactly as today. A wrong config, or a hand-run
+`bh release attest --if-needed` on some other release-shaped commit, therefore costs local
+compute, never a false green. What the relaxation gives up is the refusal itself: today a bump
+on an unproven parent stops before any run on B, and under step 1 it runs the gap on B. The
+preflight, which runs inside the same transaction before `cz bump`, still refuses an unproven R
+(R4).
+
+**Foreground or background.** Today the bump's attest of B runs in the foreground
+(`justfile:1257`). Step 1 moves it to the background (`--background`, `release.py:743-776`) so
+the operator does not wait in front of `just bump`. That is **new behaviour**, not today's
+background path: the background child is started as plain `bh release attest` with no
+`--if-needed` (`release.py:771-772`), so today it takes the legacy full-gate branch
+(`release.py:733-735`) and carries nothing, and `--if-needed` is documented as ignored under
+`--background` (`release.py:600-607`). A background run that takes the keys path, with the
+receipt and the relaxed check, is part of `bh-9booql`. Until it lands, the relaxed check is
+still correct in the foreground; only the wait stays in front of the operator.
+
+**What step 1 saves, plainly.** The release keys the land-time runs did not prove still run
+locally once per release, on B instead of on R. Total local compute per release is roughly
+unchanged. What step 1 buys:
+
+- the bump no longer waits on a local run: the remote full fan-out is about 7-7.5 minutes warm
+  (Context, `bh-dv4eo` Recommendation 9), longer cold, and phase 2 runs cold until condition
+  9's seed manifest exists;
+- B's local gate runs in the background while the operator prepares the release, not in an
+  interactive wait in front of `just bump` (once `bh-9booql`'s carrying background run lands;
+  see "Foreground or background" above);
+- the column, the verb and the shadow report are built and exercised while the last local check
+  before publication still stands;
+- every release yields paired remote and local evidence on B (RX.7), which is exactly the
+  evidence step 2's bar asks for.
+
+The operator's stated goal, an hour of local compute saved per release, is met only by step 2.
+For the heavy keys it is met only after `bh-kc14z0`.
+
+#### RX.6 Step 2, a later option: the full release-boundary accept
+
+Under step 1's rules, a remote proof of B would save nothing. `bh release await` and the
+pre-push hook read the local ledger, and on a miss the hook runs the absent keys inline
+(`scripts/main-push-gate.sh`). So the full accept is, in substance, letting the release push
+itself accept. `bh release await` for B, and the pre-push hook's check when, and only when, the
+push is `just release`'s atomic push of B with its tag, would ask with phase `release` and
+`candidate` = B, which reaches `release-exact` (row 1c). Ordinary `just push`, and every other
+push, stays `finish`.
+
+That removes the last local check before publication for every accepted key. Its residual risk
+is RX.9's step 2 list. It needs its own operator decision (open decision 1) and the step 2 bar
+(RX.8); accepting this amendment does not accept it. How the hook tells the release push from
+an ordinary push (the tag ref on the hook's stdin, or a release-transaction marker) is that
+later decision's design, not this amendment's.
+
+#### RX.7 The bump tree: a second run, not a carry
+
+B is a new tree (`release.py:611-616`). The question is how B gets `release-exact` evidence.
+
+- **Option 1 (recommended): a second `release-exact` run on B.** After writing B, `just bump`
+  fires `bh release attest --remote B` in the background. The run has its own ledger entry,
+  naming B, and its own release label, so its dispatch group cannot cancel R's run. Under step
+  1 its result counts for nothing: it is shadow evidence on B, paired with B's local gate, which
+  runs anyway. Under step 2 it is the proof the release push reads. The cost is one more remote
+  run per release (minutes of runner time, in the background) and one more public Rekor entry,
+  for a commit that is published at the release anyway.
+- **Option 2: a carry from a remote parent.** The release-metadata receipt
+  (`_release_metadata_receipt`, `release.py:210-276`), which today carries B's keys from R's
+  local verdicts, would carry from R's `release-exact` attestation instead. Section 6 writes
+  such a carry to the attested store under T_B, never to `carried/`, keeping `source.producer`.
+  It saves the second run. Against it: remote evidence would reach a tree no remote run saw,
+  which R1 (the exact tree) and R2 (no carry into `release-exact`) refuse; the carry's safety
+  would rest on a local judgment, the receipt's version-only shape check, applied to remote
+  evidence; and it yields no paired evidence on B for step 2's bar. The `docs` key is
+  invalidated by the receipt anyway, because the changelog changed (`release.py:256-258`), so
+  it runs on B either way.
+
+**Recommended: option 1.** R1 and R2 then stand as written, with no exception for B.
+
+#### RX.8 Shadow first, then a bar with numbers
+
+`release-exact` goes into `shadow_at` first. In shadow the preflight reads the local ledger only,
+`just attest` still runs locally, and the shadow report (`bh-k03g64`) pairs each remote
+`release-exact` verdict with the executed local verdict for the same (tree, key, `cmd_hash`).
+Shadow runs are dispatched on integration-branch tips by `bh release attest --remote`, after
+finishes and not only at releases, because releases are rare.
+
+**Step 1 bar.** `release-exact` may move from `shadow_at` to `accept_at` only when **all** of
+these hold:
+
+| # | Bar | Number |
+|---|---|---|
+| X1 | Stage 1 in `accept` at `submit` first | at least 14 days, with zero contradicted greens (S1B's S1) |
+| X2 | Completed `release-exact` shadow runs | at least 10, on distinct integration-branch tips, each paired with an executed local release-profile run of the same tree; at least 3 of them on the R of a real bump. A run with no completed result neither counts nor resets. A contradicted green resets the count to 0 |
+| X3 | Contradicted greens | **zero**, at `release-exact` and across every stage 1 and stage 1b record for the keys to be accepted, defined as in S1B's S3. Each one needs a root-cause bead closed before counting restarts |
+| X4 | Agreeing executed pairs per key to be listed in `accept_keys` | at least 100 across every stage, of which at least 10 at `release-exact`. Carried local verdicts do not count |
+| X5 | False reds (remote red, local green) per key | at most 1 in 10 at `release-exact`, and at most 5% overall. A key above that stays out of `accept_keys` |
+| X6 | Verification health | at most 10% of completed `release-exact` runs advisory for a check failure (signature, pin, fence, TTL, identity), and no identity refusal left unexplained |
+| X7 | Rehearsal on a scratch hive | at least 3 end-to-end runs: a preflight passing on an accepted attestation, followed by a bump whose B gate runs locally in the background and is awaited by the release path; a preflight refused after `main` moved past the attested commit; and a preflight refused when one accepted key fails re-verification at use, or when a key outside `accept_keys` has no local evidence. Each outcome is recorded on the implementation bead |
+
+**Step 2 bar**, in addition, before the release push may accept (open decision 1):
+
+| # | Bar | Number |
+|---|---|---|
+| X8 | Step 1 in `accept` | at least 5 real releases, and at least 30 days |
+| X9 | Bump-tree pairs | in every release counted by X8, B's second `release-exact` run (RX.7) and B's local gate both completed and agreed, key by key; zero contradicted greens on any B |
+| X10 | Every key to be accepted at the release push already meets S1B's per-key bars | S1B's S3 and S4 (zero contradicted greens; at least 100 agreeing pairs, 20 of them at `finish-exact`), so that no key is first trusted remotely at the boundary that publishes |
+
+**What the numbers buy.** Zero failures in 10 trials bounds the failure rate only at about 30%
+(95% upper bound, the rule of three). So X2 is a smoke bar for the mechanics, and X4's 100
+pairs per key, about 3% at 95%, is the agreement bar. Neither proves the absence of a validator
+flaw common to every stage, which is why the residual risk (RX.9) stays when the bar is met.
+
+**Informational, not a bar.** The report also shows the remote dispatch-to-verdict wall (p50,
+p90), and the share of preflights where `main` moved after the dispatch.
+
+#### RX.9 Residual risk, stated plainly
+
+**Step 1.**
+
+- **A remote false green at R lets the bump happen.** A bump is local and reversible until its
+  tag leaves the machine (`bh-67utw`; `bh release recover`). Before `just release` pushes,
+  every release key has run locally on R (when it carries to B from a local verdict at R), on an
+  older local root (a high-water carry), or on B (RX.5). So a false green costs a wasted bump
+  and a recover, and reaches nothing published.
+- **Unpushed `main` history leaves the factory early.** Pushing W over R publishes `main`'s
+  unpushed ancestry under the validate-ref base, and signing records R's ids in Rekor. That is
+  the same as every stage 1 candidate and S1B's M. Stated, not mitigated.
+- **The validator that judges is the published one.** Phase 2 dispatches on GitHub's `main`, and
+  its tooling is checked out at `github.workflow_sha` (section 4). While local `main` is held
+  unpushed between releases, that validator lags the tree being released. In step 1 the local
+  gate on B bounds this.
+
+**Step 2, if ever accepted.**
+
+- **No local run of an accepted key before publication.** For every key the entry accepts, no
+  local process runs that key on R, on B, or anywhere else before `main` and the tag leave the
+  factory. CI then publishes from the tag (`.github/workflows/release.yml`; the justfile's
+  `release` recipe). A published version cannot be re-uploaded. Recovery is a yank and a patch
+  release.
+- **No independent run remains.** Stage 1, stage 1b and `release-exact` run the same validator,
+  with the same digest, on the same runner type. A systematic flaw passes all of them. With
+  `finish-exact` and `release-exact` both accepted for a key, no independent run of that key
+  remains anywhere between submit and publication. S1B's narrower argument ("A local gate still
+  precedes publication", 1b.7) stops holding for that key.
+- **A validator change is first judged by its predecessor.** A release that changes the
+  validator path set is judged by the published, previous validator. The new validator judges
+  nothing until it has been published.
+
+The operator accepts step 1's residual by accepting this amendment, and then again, key by key,
+by listing each key in `accept_keys` once its X4 count is met. Step 2's residual is accepted
+only by step 2's own decision.
+
+#### RX.10 Rollback
+
+Remove `release-exact` from `accept_at` (or from `shadow_at`). The preflight then passes no
+candidate, its column is `finish`, and it reads the local ledger exactly as today, byte for
+byte. The bump-tree refusal is back to today's, and `--remote` refuses. Stage 1 and stage 1b
+stay as configured. Attested records at `release-exact` stay on disk, ignored, as section 8
+says of every rollback. `mode: off` still rolls back everything at once.
+
+**Order.** Roll back in the reverse of the staging order: `release-exact` first, since the gate
+closest to publication is the first to stop, then `finish-exact`, then stage 1's `submit` and
+`merge`. Under open decision 5 the config refuses `release-exact` in `accept_at` unless
+`submit` is there too.
+
+**Mid-release.** A preflight running when the setting is removed re-checks `counts` at use,
+finds the column no longer accepted, and refuses or passes on local evidence alone. A bump
+already made on a remote proof is still safe under step 1. If B's local gate has started, it
+completes, and `just release` waits on it as usual. If the setting was removed before the bump's
+attest of B decided, that attest refuses as today, and the operator either runs `bh release
+attest` on B locally or undoes the bump with `bh release recover`. Under step 2, a rollback
+returns `bh release await` and the hook to local reads, so B's keys run locally at the push
+(the hook's miss path) or ahead of it (`bh release attest --background`).
+
+### Failure modes
+
+| Edge | Outcome |
+|---|---|
+| `main` moved after R's run was dispatched | R is no longer the tip: the preflight passes no candidate for it, and R's attestation is never used for any other commit (R1). Re-dispatch for the new tip, or prove it locally |
+| The preflight is asked about a commit that is not the integration tip | no candidate; `finish`; the local ledger only |
+| An attestation recorded at `submit`, `merge` or `finish-exact` for a tree equal to T_R | never counts at `release-exact` (R2) |
+| A `release-exact` attestation reaching `bh release await`, the pre-push hook, the bump-parent check, or exact-tree reuse at a land | impossible by the column filter: all of them are `finish` (R2; RX.4) |
+| A local current red at T_R for a key with a remote green | the local red wins; the preflight refuses (R4) |
+| A key outside `accept_keys`, including the three held by condition 12, with no local evidence at T_R | the preflight refuses, as today; `just attest` proves it locally (R4) |
+| The attestation expires, or a pin or digest leaves an allow-list, between the run and the preflight | re-verification at use fails: advisory; the key needs local evidence (RX.3) |
+| A `conservative`, `pr`, `loose` or shared-integration hive | no candidate; `finish`; today's preflight (R5; condition 13) |
+| `--remote` with `release-exact` in neither list | refused; nothing is dispatched |
+| A second dispatch for the same commit | the same release label, so the workflow's group cancels the earlier run: wasted, not wrong |
+| B's run and R's run in flight together | distinct release labels, distinct groups; neither cancels the other |
+| The bump's attest of B under step 1, after a preflight that leaned on a remote key | no refusal, because the config accepts `release-exact`; keys with a local source at R carry, and every other release key runs locally on B (RX.5) |
+| The bump's attest of B when the config accepts `release-exact` but R was proven locally | the parent check passes exactly as today; nothing remote is read (RX.5) |
+| The bump's attest of B when the config does not accept `release-exact` | the refusal is exactly today's (RX.5) |
+| `release-exact` reaching the bump-parent check through its relaxation | impossible: the relaxation reads config only, never an attestation, a route ledger entry or the column (RX.5) |
+| A remote red, error or vacuous verdict | never blocks; the key needs local evidence (section 1, "Green only") |
+| A remote false green at R under step 1 | caught by B's local gate before `just release` pushes; recovered with `bh release recover` (RX.9) |
+| A remote false green under step 2 | published; recovered by a yank and a patch release (RX.9) |
+
+### Dependencies
+
+- **Molecule `bh-df0ni0` (S1B).** It supplies the machinery this column uses: the `candidate`
+  argument and its rows, `shadow_at`, the target-keyed store boundary filter, the route ledger's
+  boundary and commit fields, and the shadow evaluation. Molecule `bh-qe5hk5`'s design
+  dispatches its code beads only after `bh-df0ni0` has landed **and** the operator has accepted
+  this amendment.
+- **Molecule `bh-kc14z0` (host couplings).** Until it lands and the operator accepts the
+  condition-12 amendment, `stateful`, `root-composition` and `architecture-contracts` stay out of
+  `accept_keys` and need local evidence at every release tree.
+- **Stage 1's prerequisites**, as S1B's F6 lists them: GH1, the admission identity-lock
+  follow-up, and a real fence proof.
+- **The validator path set.** New logic stays outside it. A bead that must touch it follows
+  `docs/runbooks/validator-digest-allow-list.md` and records the new digest.
+
+### Implementation deltas, per `bh-qe5hk5` bead
+
+No code is written by this amendment. If the operator accepts it, these apply:
+
+| Bead | Delta |
+|---|---|
+| `bh-0bawn4` (column and trust-seam cell) | `release-exact` in `Column`, `COLUMNS`, `LANDING_COLUMNS` and `TRUST_ACCEPT_COLUMNS` (today `modules/config/contracts.py:1677-1679`; `landing_boundary.py:62-63`); row 1c, before S1B's row 1b; the router's column order tuple. `counts` gains the `release-exact` cell (gh-actions, `main-with-input`, `mode: accept`, in `accept_at` and not in `shadow_at`, the key in `accept_keys`, condition 13, R5). `attest` at `release-exact` adds R1; the read filter enforces R2; `problems()` refuses a release-only pin set (R3) and, under open decision 5, `release-exact` in `accept_at` without `submit`. Tests: every existing row unchanged with no candidate; row 1c; row 1b for `push-main`, another target and a value that is not an object id |
+| `bh-9booql` (`--remote` and the read path) | RX.3: the `--remote` flag with its refusals, the release label, the ledger entry, waiting and ingest; the preflight-only candidate on `_check_release`'s preflight call, never on `preview`, `await`, the bump-parent check or `prepush`; the per-key source lines; RX.5's bump-tree rule, keyed on config alone (the relaxed bump-parent check reads no attestation, no route ledger entry and no `release-exact` verdict, and passes no candidate); the bump's attest of B in the background as a keys-path run that carries, which is **new behaviour**, since today's background child (`release.py:771-772`) starts plain `bh release attest` with no `--if-needed` and runs the legacy full gate; RX.7's background second run on B, if open decision 2 picks it. Tests: no `runs/`, `verdicts/` or `carried/` record is ever written for a remote result; with `release-exact` in neither list every release verb is byte for byte today's; with the config accepting `release-exact`, the relaxed parent check makes no remote read and every key without a local source at R runs locally on B; the preflight stays the only caller that passes a candidate |
+| `bh-k03g64` (shadow report, doctor, runbook) | X1-X10 with each count, its threshold and a met or not-met line, per key for X3, X4 and X5; the informational wall and moved-`main` figures; a runbook for `shadow_at`, `accept_at` and rollback; `bh doctor` notes a `release-exact` setting that is inert in a hive (R5) |
+
+### Open issues
+
+- **The release label and the workflow's plan check.** Whether the phase-2 workflow accepts a
+  `bead` input that names no bead is for `bh-9booql` to prove on a scratch run (part of X7). If
+  it does not, the label needs another carrier that R1 can match, through a follow-up.
+- **S1B's shadow-suppression rule is not extended.** It is scoped to `finish-exact` entries.
+  Release labels never collide with a bead's group, so `release-exact` needs no such rule.
+
+### Open decisions for the operator
+
+1. **Preflight-only versus the full release accept.** Recommended: **preflight-only** (step 1,
+   RX.5) now. The full release-boundary accept (step 2, RX.6) stays a later option, decided
+   against its own bar (X8-X10) and with RX.9's step 2 residual. Step 1 moves the local run
+   rather than removing it; that is the price of keeping the last local check before
+   publication.
+   **Decided 2026-12-14:** preflight-only now (step 1); step 2 staged as the target.
+2. **The bump tree: a second run versus a carry.** Recommended: **a second `release-exact` run
+   on B**, in the background (RX.7, option 1). The alternative is a carry from R's remote
+   attestation, which needs an exception to R1 and R2.
+   **Decided 2026-12-14:** a second `release-exact` run on B, in the background (option 1).
+3. **Accept this amendment at all**, or keep Option A. Recommended: accept as **Proposed →
+   shadow only**, and decide `accept` later against the bar. A shadow run costs runner time and
+   changes nothing local.
+   **Decided 2026-12-14:** accepted, steps 1 and 2 as the staged target (see Status).
+4. **The bar's numbers**, X1-X10 as proposed, or others.
+   **Decided 2026-12-14:** X1-X10 as proposed.
+5. **Order with stage 1.** Recommended: the config refuses `release-exact` in `accept_at`
+   unless `submit` is there too, as S1B's open decision 6 does for `finish-exact`. Requiring
+   `finish-exact` as well is not proposed: the two columns guard different operations.
+   **Decided 2026-12-14:** the config refuses `release-exact` in `accept_at` unless `submit` is
+   also accepted.
+
+### What this amendment does not decide
+
+- Step 2 itself, and how the pre-push hook would tell the release push from an ordinary push.
+- `push-main`, which stays `finish` and local under both steps.
+- A `gitea-act` cell at `release-exact`.
+- A per-column `accept_keys`, as in S1B.
+- Reusing a `finish-exact` attestation of `main`'s tip at `release-exact`. R2 refuses it; a
+  later amendment could argue for it.
+- The condition-12 amendment that `bh-kc14z0` precedes.
+
 ## Amendment C12 (accepted 2026-12-15) — condition 12's hold-out list after `bh-q442v` rows 6-12
 
 **Date:** 2026-12-15 · **Status: Accepted 2026-12-15 by the operator (bead `bh-3rag90.5`).**

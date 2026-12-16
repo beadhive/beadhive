@@ -201,7 +201,7 @@ class World:
             "schema": "beadhive.remote-attestation/v1",
             "producer": {"backend": BACKEND, "type": "gh-actions"},
             "candidate": {"commit": self.commit, "tree": self.tree},
-            "request": {"bead": "bh-x", "corr": CORR, "wrapper": run.head_sha},
+            "request": {"bead": run.bead, "corr": CORR, "wrapper": run.head_sha},
             "key": KEY,
             "cmd": f"just attest-{KEY}",
             "cmd_hash": CMD_HASH,
@@ -277,6 +277,7 @@ class World:
         sign: bool = True,
         mutate=None,
         claim_changes: dict | None = None,
+        bead: str = "bh-x",
         **changes,
     ) -> RemoteResult:
         """A completed fake run of ``KEY`` and its signed key attestation."""
@@ -287,7 +288,7 @@ class World:
         request = RemoteRequest(
             tree=self.tree,
             commit=self.commit,
-            bead="bh-x",
+            bead=bead,
             requester="dev",
             keys=(KeyRequest(KEY, planned or shards),),
             max_parallel=4,
@@ -392,6 +393,7 @@ def test_accept_at_and_the_seam_table_are_one_definition():
         "submit",
         "merge",
         "finish-exact",
+        "release-exact",
     )
     assert accepting_columns("gh-actions", "main-with-input") == tuple(
         config_contracts.TRUST_ACCEPT_COLUMNS
@@ -415,9 +417,10 @@ def test_opening_a_column_is_one_change_to_trust_accept_columns(world, monkeypat
 
 
 @pytest.mark.parametrize(
-    "column", [c for c in COLUMNS if c not in ("submit", "merge", "finish-exact")]
+    "column",
+    [c for c in COLUMNS if c not in ("submit", "merge", "finish-exact", "release-exact")],
 )
-def test_nothing_outside_submit_merge_and_finish_exact_ever_counts(world, column):
+def test_nothing_outside_the_accept_columns_ever_counts(world, column):
     forced = world.rule().model_copy(update={"accept_at": list(COLUMNS)})
     policy = world.policy(forced)
     assert not policy.counts(ENTRY, KEY, column)

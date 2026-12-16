@@ -54,6 +54,58 @@ A hive NOT in shared mode is unchanged: nothing is fetched, and local `main` ahe
 many landed commits is the normal hold-main flow. The `just release` check runs this tree's
 `scripts/release_origin_check.py <hive>` (exit 0 clear, 1 refused); it is not a `bh` verb.
 
+## Proving main's tip remotely before the bump (`release-exact`, bh-9booql)
+
+Trust ADR Amendment RX (`docs/design/remote-verdict-trust-adr.md`), step 1 (preflight-only).
+Off by default: nothing below happens unless a routed `gh-actions` entry with `dispatch:
+main-with-input` lists `release-exact` in its `work.validation_trust` `shadow_at` or `accept_at`.
+With it configured nowhere, `bh release attest`, `bh release preflight` and `just bump` behave
+exactly as before.
+
+| Step | What runs |
+|---|---|
+| `just remote-attest` | Main's tip R goes out as a `release-exact` run under the release label `release-<12 hex of R>`, every release key, `gate` or `shadow` by the config; the gate runs are waited on. An accepted key is kept in the attested store, never in the local ledger or a marker. Then every release key still without a proof runs locally, as `just attest` would. Refused, with nothing sent, unless `release-exact` is configured and HEAD is main's tip. |
+| `just bump` (preflight) | With `release-exact` in an `accept`-mode entry's `accept_at` and the hive on the local, `relaxed`, unshared land path (R5), a key with no local verdict is satisfied by an accepted `release-exact` attestation of R, re-verified now (TTL, pins and allow-lists re-read). The output names each key's source. A key outside `accept_keys`, an expired TTL or a removed pin refuses and names the key. A commit that is not main's tip reads the local ledger only. |
+| `just bump` (bump tree B) | B's own `release-exact` run is fired in the background (evidence only, RX.7). When the column is accepted, B's local gate also moves to the background as a keys-path `attest --if-needed` that carries from R where R has a local verdict and runs every other release key on B. That is new: the old background gate ran the full legacy command. `just release` waits on it as before. |
+
+Under step 1 the pre-push hook, `bh release await`, `bh release preview`, the bump-parent check
+and every land stay at the `finish` column and read the local ledger only: the last local check
+before publication remains. `remote-attest` is a script for now, not `bh release attest
+--remote`, because a new flag changes the published operation catalog. It is not named
+`attest-remote`, because every `attest-*` recipe is an attest key.
+`scripts/release_attest_remote.py <rev> --no-local` is its shadow-only mode (dispatch and ingest,
+no local run). Adding the column to `shadow_at`, the shadow bar (X1-X10), moving it to `accept_at`
+and rollback are in the [release-exact runbook](runbooks/release-exact.md).
+
+## Step 2: the release push reads B's `release-exact` proof (bh-qe5hk5.4)
+
+Trust ADR Amendment RX, RX.6. Its own switch, off by default and separate from step 1:
+`release_push: true` on the `work.validation_trust` entry. The config refuses it unless that entry
+is in `mode: accept` with `release-exact` in `accept_at` (step 1). Every entry accepting
+`release-exact` must set it, or step 2 stays off for the hive. The operator sets it only once the
+step 2 bar (RX.8, X8-X10) is met, and accepts RX.9's step 2 residual by doing so: for an accepted
+key, no local run happens before `main` and the tag leave the factory.
+
+| Step | What runs under step 2 |
+|---|---|
+| `just bump` (bump tree B) | B's own `release-exact` run is fired in the background, as under step 1, with a small run record beside its log (pid, host, commit; no verdict). B's local gate does **not** run now. If the remote run cannot start, step 1's background local gate runs instead. |
+| `just release` (before the push) | `scripts/release_push_gate.py prepare <tag>` waits for B's remote run, then reads B's release profile: a key with no local verdict stands on an accepted `release-exact` attestation of B, re-verified now. Any key not accepted, red, advisory, expired or unverifiable runs locally on B (a key the release receipt marks unaffected carries from R where R has a local verdict). A local red outvotes a remote green. Green: it writes the release-push record and the push goes ahead. Still unproven: exit 5, and the release stops before anything leaves. |
+| the pre-push hook | Only for a push that carries exactly one tag beside `main` while the release-push record exists: `scripts/release_push_gate.py hook <B> <tag>` re-checks the switch, the record (this B, this tag, this host), that the tag names main's tip, and every attestation, offline. Green skips the local gate; anything else runs it, unchanged. No key runs and nothing remote is asked inside the push. |
+| `bh release await` | For main's tip under step 2, also reads B's `release-exact` attestations. |
+
+How the hook tells the release push from an ordinary push is RX.6's open design point. Here it is
+both signals: the tag ref on the hook's stdin and the release-push record that only `just
+release` writes. The record lives in `<git-common-dir>/bh/release/release-push.json`. It holds no
+verdict and no remote result. Remote results are never written to the local ledger. A hive whose
+`push-main` profile selects a key its `release` profile does not keeps today's push gate.
+
+**Step 2 off** (the switch absent or false): `prepare` prints nothing and exits 4 and writes no
+record, so the release push meets today's local hook. A record left behind from before a rollback
+can still bring a tagged push to the hook's step 2 read, which re-checks the switch, finds it off
+and falls through to today's local gate. **Rollback** (RX.10): remove `release_push`. A release in
+flight then meets the local gate at the push (the hook's miss path), and `bh release await` reads
+the local ledger only again. Step 1 stays as configured.
+
 ## Exact-version rule
 
 The version must be an immediate successor of the current version (PEP 440, as the repo's
