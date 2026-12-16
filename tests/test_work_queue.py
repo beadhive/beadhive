@@ -31,6 +31,7 @@ from beadhive import guard, work, work_dispatch, work_queue
 from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 from beadhive_beads_client.service import ServiceUnavailable
 from beadhive_core import QUEUE_CAPABILITIES
+from harness.beads import own_store_env
 
 _CP = namedtuple("CP", "returncode stdout stderr")
 
@@ -574,6 +575,7 @@ def _init_owned_scratch_hive(path: Path) -> None:
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "smx", "--non-interactive"],
         cwd=path,
+        env=own_store_env(),
         check=True,
         capture_output=True,
         text=True,

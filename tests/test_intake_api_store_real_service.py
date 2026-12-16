@@ -47,6 +47,17 @@ from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 
 pytestmark = pytest.mark.real_service
 
+
+_SHARED_SERVER_ENV = frozenset(
+    {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
+)
+
+
+def _own_store_env() -> dict[str, str]:
+    """Environment for ``bd init --server``: no sandbox shared-server variable, so bd creates and
+    runs the store's OWN server (bd 1.4.0 reads ``BEADS_DOLT_SERVER_PORT`` as an external one)."""
+    return {k: v for k, v in os.environ.items() if k not in _SHARED_SERVER_ENV}
+
 SCOPE = StoreScope("isc", HiveTriplet("github", "o", "r"), frozenset({"pub"}))
 ACTOR = "dev/parity"
 
@@ -97,6 +108,7 @@ def scratch(tmp_path):
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "isc", "--non-interactive"],
         cwd=tmp_path,
+        env=_own_store_env(),
         check=True,
         capture_output=True,
         text=True,

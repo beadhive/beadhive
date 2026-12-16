@@ -21,12 +21,13 @@ binary on PATH, per this repo's marker convention.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from beadhive import hq, hq_restore
-from harness.beads import skip_if_no_bd
+from harness.beads import own_store_env, skip_if_no_bd
 from harness.world import git, reap_dolt_server
 
 # `dolt_server`: the round trip runs TWO owned-mode servers (source and restore target), so it
@@ -38,15 +39,15 @@ _INIT_TIMEOUT = 60
 
 
 def _init_server_store(path, prefix: str):
-    from beadhive.run import run
-
     path.mkdir(parents=True, exist_ok=True)
-    run(
+    subprocess.run(
         ["bd", "init", "--server", "--prefix", prefix, "--non-interactive"],
         cwd=str(path),
         check=True,
-        capture=True,
+        capture_output=True,
+        text=True,
         timeout=_INIT_TIMEOUT,
+        env=own_store_env(),
     )
 
 
