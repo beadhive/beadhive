@@ -205,12 +205,22 @@ not matter, they migrate different hives):
    ```
 
    bd doctor exits 1 on warnings alone, so read its checks rather than its exit code. On a
-   cut-over hive also check the fence (44 triggers, unchanged):
+   cut-over hive also check the fence: the 44 triggers survive the migration unchanged.
 
    ```sh
    bd -C <checkout> sql --json \
        "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = DATABASE()"
    ```
+
+   The four versioned tables v74 adds (`epoch_minted_addresses`, `id_tombstones`,
+   `issue_versions`, `store_epoch`) are guarded like the others (`bh-h4a82k.6`), but the
+   migration creates them without triggers. Until the fence install is re-run on the writer, the
+   node reports `guard: 44 of 56` and refuses to act as writer (adopt stops with "guard
+   incomplete"), and the four tables are unfenced. The install is idempotent and adds their 12
+   triggers (`FenceNode.install`); no `bh` verb re-runs it on an already cut-over hive yet, and
+   `bh hive fence cutover` must not be used for it (its re-run resets the node to the remote
+   head, which before step 5 is the unmigrated schema). Settle that step before migrating a
+   cut-over hive.
 
    **If any check fails, stop and roll back (below); nothing has been pushed.**
 5. **Publish the migrated schema**, now: `bh bd dolt push` in each migrated checkout (again

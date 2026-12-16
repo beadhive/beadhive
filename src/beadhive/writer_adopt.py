@@ -118,9 +118,10 @@ __all__ = [
 ADOPT_COMMIT_PREFIX = "bh: adopt "
 #: ``ADOPT_SENTINEL_PREFIX`` (re-exported from the port): every bump inserts a ``bh_write_mark``
 #: row with this id prefix (condition 1).
-#: The guard's 42 triggers plus the two monotonic fence triggers (condition 9, ``bh-jbb6r`` E6).
-#: A node short of them refuses to act as writer (the fence's
-#: :meth:`~beadhive_hq_storage.HiveFence.guard_conformance`). M1 owns the install.
+#: The guard's 42 triggers plus the two monotonic fence triggers on a schema v66 store
+#: (condition 9, ``bh-jbb6r`` E6); ``fence_schema.trigger_count`` is the count for a given
+#: store's tables (56 on bd 1.4's v74). A node short of its schema's set refuses to act as writer
+#: (the fence's :meth:`~beadhive_hq_storage.HiveFence.guard_conformance`). M1 owns the install.
 FENCE_TRIGGER_COUNT = 44
 #: How many push rounds step 2 makes before it reports "adopt incomplete". Configurable per
 #: call and by :data:`STEP2_ATTEMPTS_ENV`; a lost round is cheap and loops back to the data

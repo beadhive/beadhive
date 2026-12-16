@@ -74,10 +74,11 @@ def test_the_record_trailer_round_trips():
     assert fc.parse_trailer("routine commit") == {}
 
 
-def test_rollback_drops_all_44_triggers_and_the_tables_but_keeps_the_ignore_row():
+def test_rollback_drops_every_trigger_and_the_tables_but_keeps_the_ignore_row():
     statements = fc.fence_schema.rollback_statements()
     dropped = {s.split()[-1] for s in statements if s.startswith("DROP TRIGGER")}
-    assert dropped == set(fs.trigger_names()) and len(dropped) == fs.TRIGGER_COUNT == 44
+    assert set(fs.trigger_names()) < dropped  # the v66 44, and the v74 tables' 12 (IF EXISTS)
+    assert dropped == set(fs.trigger_names(fs.GUARDED_IF_PRESENT)) and len(dropped) == 56
     tables = [s.split()[-1] for s in statements if s.startswith("DROP TABLE")]
     assert tables == ["bh_write_mark", "bh_epoch_live", "bh_writer"]  # FK child first
     assert f"DROP PROCEDURE IF EXISTS {fs.GUARD_PROCEDURE}" in statements

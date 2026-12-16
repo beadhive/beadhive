@@ -18,15 +18,17 @@ Nothing here runs on its own: an operator invokes it on the current holder, one 
 * **C3** — ONE commit from the remote head (the node is reset to it first: M1's install seeds
   whenever ``bh_writer`` is absent locally, so a lagging node would fork the fence): the fence
   tables, ignore row, ``bh_writer``/``bh_epoch_live`` at ``E``, the ``cutover-E`` sentinel and
-  the guard, 44 ``bh_*`` triggers (:meth:`beadhive.fence_data.FenceNode.install`). The commit
-  message carries a ``bh-cutover:`` trailer recording ``{hive, E, holder, ref sha}``.
+  the guard, every ``bh_*`` trigger the store's schema calls for (44 on v66, 56 on v74;
+  :meth:`beadhive.fence_data.FenceNode.install`). The commit message carries a ``bh-cutover:``
+  trailer recording ``{hive, E, holder, ref sha}``.
 * **C4** — the holder's ``bh_local_ident``, after the commit (its ignore row is on ``HEAD``)
   and before the push.
 * **C5** — the coexistence managed path: reserve ``refs/bh/epoch`` (``seq + 1``, a CAS on the
   sha C1 read), push (never forced), verify the reservation is still the remote ref. A
   non-fast-forward means the holder wrote meanwhile: reset to the remote and redo C3.
-* **C6** — verify: :func:`beadhive.fence_audit.fence_audit` clean, 44 triggers, the holder's
-  guard passes (``CALL bh_guard_check()``, which writes nothing), and return the record.
+* **C6** — verify: :func:`beadhive.fence_audit.fence_audit` clean, the schema's full trigger
+  set, the holder's guard passes (``CALL bh_guard_check()``, which writes nothing), and return
+  the record.
 
 Re-running a completed cutover is idempotent: it finds the remote head already cut over with
 this host as writer, provisions a missing identity, and re-verifies.
@@ -39,8 +41,8 @@ this host as writer, provisions a missing identity, and re-verifies.
   is read BEFORE anything is dropped (the history goes with the table). The legacy carriers must
   both carry the floor at this host — otherwise the next legacy adopt could mint an epoch the
   history already saw — so a below-floor state refuses with a pointer to a coexistence adopt.
-* **R3** — one commit drops the 44 triggers, the guard procedure and the three tables, keeping
-  the ``dolt_ignore`` row.
+* **R3** — one commit drops every ``bh_*`` trigger, the guard procedure and the three tables,
+  keeping the ``dolt_ignore`` row.
 * **R4** — the same managed path (reserve, push, verify). Never ``--force``, ``reset-data`` or
   a ref rewind: the ref keeps its epoch (only ``seq`` moves) and the push is a fast-forward.
 * **R5** — the node drops its ``bh_local_ident``. Run on a replica after the rollback has been
@@ -65,7 +67,7 @@ from beadhive_hq_storage_dolt import DoltHistory, DoltMerge
 from . import fence_audit as audit_mod
 from . import fence_schema
 from .fence_data import FenceError, FenceNode, GuardReport
-from .fence_schema import LOCAL_IDENT_TABLE, TRIGGER_COUNT
+from .fence_schema import LOCAL_IDENT_TABLE
 from .host_lease_contracts import EpochFence
 from .writer_adopt import DataUnreachable, PlacementView, WriterRow
 
@@ -305,7 +307,7 @@ class FenceStatus:
             "ref": None if self.ref is None else self.ref.to_record(),
             "fence_audit": None if self.audit is None else self.audit.as_dict(),
             "trigger_count": self.trigger_count,
-            "trigger_expected": TRIGGER_COUNT,
+            "trigger_expected": None if self.guard is None else self.guard.expected_count,
             "ident": None
             if self.ident is None
             else {"frame": self.ident[0], "role": self.ident[1]},
@@ -473,7 +475,7 @@ def _verify(
         problems.append("the remote head carries no bh_writer")
     elif audit.writer_frame != host_id:
         problems.append(f"the remote bh_writer names {audit.writer_frame}, not {host_id}")
-    if guard.count != TRIGGER_COUNT or not guard.complete:
+    if guard.count != guard.expected_count or not guard.complete:
         problems.append(f"guard: {guard.describe()}")
     refusal = node.guard_check()
     if refusal is not None:
