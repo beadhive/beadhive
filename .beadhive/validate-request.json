@@ -1,0 +1,18 @@
+{
+  "bead": "bh-dvcc4f",
+  "commit": "7c25ec959c40d4bfde8673186b1301c7c37eed9c",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 4
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "20856cdc55631c9109cc245417c1ae179862eeab"
+}
