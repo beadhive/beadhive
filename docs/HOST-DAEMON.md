@@ -227,7 +227,10 @@ unit runs through `current` only after `bh host runtime adopt`, which creates `c
 the running version when there is none), the `<bin>` and `~/.local/bin` links and the launcher,
 and rewrites the unit to run `$BH_HOME/launcher/bh-host-launch` with `BH_UNIT_BIN_DIR` and an
 unconditional restart: systemd `Restart=always`, launchd `KeepAlive: true` (a plain unit keeps
-`Restart=on-failure` and `KeepAlive: {SuccessfulExit: false}`). Until then a switch changes what
+`Restart=on-failure` and `KeepAlive: {SuccessfulExit: false}`). A daemon run by an operator's
+system unit (`beadhive-host.service`, the factory's shape) is adopted through one root drop-in
+applied with `sudo -n`, never a second, per-user unit
+([HOST-RUNTIME.md, System unit](HOST-RUNTIME.md#system-unit)). Until then a switch changes what
 `<bin>` links and the launcher run, not the installed daemon unit. Everything adopt replaces is
 kept, and `bh host runtime unadopt` restores the prior unit and links exactly; it depends on
 that pre-adopt install still being present and refuses, naming what is gone, unless

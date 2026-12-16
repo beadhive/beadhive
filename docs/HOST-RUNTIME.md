@@ -770,7 +770,11 @@ older binary overwrote.
    (older than 0.44.0, no catalog, HQ unreadable at staging) is unverified, so a frame refuses
    it, and `--allow-unverified-launcher` is refused on a frame too. Any host
    refuses an unreadable or unconfirmed (`pending`, `held`) switch and a `current` that is not a
-   `releases/<v>` link.
+   `releases/<v>` link. Which daemon unit adopt drives ([System unit](#system-unit)) and what
+   driving it needs are checked here too: the `systemd --user` manager and linger, or
+   non-interactive root (`sudo -n`) for a system unit. A refusal therefore leaves no first
+   pointer, launcher or links behind (the 2026-12 rehearsal found the linger refusal only at the
+   unit step, after the links).
 2. **The release.** `current`'s release when there is one. Otherwise the running version: it is
    staged (a no-op when already sealed) and made the first pointer by `bh-host-launch switch`,
    whose launcher bootstrap installs the launcher (Python never writes `current`). A seal that
@@ -795,7 +799,8 @@ older binary overwrote.
    exits 75 and the launcher may end by `SIGTERM`, which systemd counts as a clean stop, so
    `Restart=on-failure` or launchd `SuccessfulExit: false` would leave the host without a
    daemon. Installing the changed unit restarts the daemon once. Operator-set environment and
-   unit content are kept as `bh host daemon install` keeps them.
+   unit content are kept as `bh host daemon install` keeps them. When a system unit already runs
+   this `$BH_HOME`'s daemon, adopt writes a root drop-in instead ([System unit](#system-unit)).
 
 Each change outside `releases/` and `launcher/` is written to `adopt/adopt.json` **before** it is
 made. A re-run finishes an adopt that stopped half way (a recorded `.pre-adopt` that does not
@@ -805,6 +810,46 @@ reverses one. Until the unit has been applied once (`applied` in the record), an
 so an earlier run that wrote the unit and failed before the reload cannot leave the supervisor
 on the old definition. A launcher-fronted LaunchAgent drops a kept `Program` key, which would
 otherwise win over `ProgramArguments`.
+
+### System unit
+
+A host whose daemon is a **system** unit an operator installed (the factory's
+`beadhive-host.service`, `deploy/systemd/`) is adopted through that unit (bh-8vm3zf). A
+per-user unit beside it would start a second daemon for the same `$BH_HOME`, which loses the
+singleton lock and crash-loops, while the system unit's next restart ran `current` without the
+launcher (the 2026-12 rehearsal, finding 1).
+
+- **Detection, by name only.** Adopt reads `/etc/systemd/system/beadhive-host.service` and its
+  drop-ins (`beadhive-host.service.d/*.conf`, in name order, its own excluded) the way systemd
+  does: the last assignment wins, an empty `Environment=` or `EnvironmentFile=` resets, and an
+  `EnvironmentFile=` overrides `Environment=` (only `BH_HOME` is taken from one). A unit whose
+  `BH_HOME` names another home is not this host's daemon, and adopt drives the per-user unit as
+  before. No other system unit is looked at.
+- **Refusals rather than a guess**, before anything is written: the unit exists but adopt cannot
+  tell which `BH_HOME` it runs (none set, a systemd specifier such as `%h`, or an environment
+  file it cannot read); the unit runs this `BH_HOME` as another account (`User=` absent, so
+  root, or not the account running adopt: the release store, `current` and the launcher belong
+  to the service account, ADR Decision 4); `sudo -n true` fails (no non-interactive root). A
+  repair keeps the kind of unit the first adopt chose: an adoption of a per-user unit refuses
+  once a system unit runs this `BH_HOME`, and an adoption of a system unit refuses once it no
+  longer does (`unadopt`, then `adopt`).
+- **The drop-in.** `beadhive-host.service.d/90-bh-host-runtime.conf` (it sorts after the
+  operator's `10-`, `20-` drop-ins) sets `BH_UNIT_BIN_DIR`, resets `ExecStart=` and sets it to
+  `$BH_HOME/launcher/bh-host-launch`, and sets `Restart=always`. Everything else in the unit
+  (account, `BH_HOME`, credentials and the root `ExecStartPre`, sandboxing, the operator's
+  drop-ins) is kept, and the unit file itself is never written. The drop-in is staged in
+  `adopt/` and installed with `sudo -n install -D -m 0644`; then `sudo -n systemctl
+  daemon-reload` and `sudo -n systemctl try-restart beadhive-host.service`: the one root step
+  of the ADR's migration step 3. `try-restart` restarts an active unit and leaves an inactive
+  one, so the unit's enabled and running state stays the operator's. On the factory, restarting
+  `beadhive-host.service` restarts the Frame Bridge too (`Requires=`, ADR Decision 3).
+- **unadopt** removes the drop-in (`sudo -n rm -f`), reloads, removes the drop-in directory when
+  adopt created it and it is empty again, puts the links back, and only then `try-restart`s the
+  unit once, so it starts on its own `ExecStart` with the pre-adopt links in place. Before it
+  writes anything it also checks that the system unit and its own `ExecStart` program still
+  exist (refusing, naming them, unless `--force`).
+- `bh doctor` checks the drop-in as it checks a per-user unit: missing, no longer running the
+  launcher, or no longer `Restart=always`.
 
 **The install verb refuses a launcher-fronted unit.** A daemon unit whose program is named
 `bh-host-launch` is launcher-fronted; `bh host daemon install` refuses to overwrite it (exit 1,
@@ -844,7 +889,9 @@ install.
 | `created_bin_dir` | boolean | Whether adopt created `<bin>`. |
 | `applied` | boolean, optional | Set once the launcher-fronted unit was installed and reloaded; until then every adopt forces the reload. |
 | `launcher` | path | The program the unit runs. |
-| `unit` | object or `null` | `backend`, `path` and `backup` (`null`: no unit existed before adopt). |
+| `unit` | object or `null` | `backend` (`systemd-user`, `launchagent` or `systemd-system`), `path` (for `systemd-system`, adopt's drop-in) and `backup` (`null`: no unit existed before adopt). |
+| `unit.system_unit` | unit name, `systemd-system` only | The system unit adopted (`beadhive-host.service`); `unadopt` drives it from this. A `systemd-system` record without a valid service unit name is refused by `adopt`, `unadopt` and `bh doctor`. |
+| `unit.created_dir` | boolean, `systemd-system` only | Whether adopt created the drop-in directory; `unadopt` removes it again when it is empty. |
 | `links` | array | Each link adopt made: `path`, `target`, and `aside` (the `.pre-adopt` path, or `null`). |
 
 Not done by adopt yet: the ADR's step 4 (retiring the beat, renew and conformance timers for the
