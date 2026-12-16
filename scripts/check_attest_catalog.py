@@ -26,7 +26,10 @@ KEY_RECIPES = {
     "packages": ("attest-packages", ("packages-check", "beads-client-check")),
     "bd-cli": ("attest-bd-cli", ("bd-cli-check",)),
     "hq-storage": ("attest-hq-storage", ("hq-storage-check",)),
-    "rust": ("attest-rust", ("rust-fmt-check", "rust-lint", "rust-test", "rust-deny")),
+    "rust": (
+        "attest-rust",
+        ("rust-fmt-check", "rust-lint", "rust-test", "bd-api-v0-client-check", "rust-deny"),
+    ),
 }
 ROOT = Path(__file__).resolve().parents[1]
 # The shapes that make check-all-native a generated recipe instead of a hand-listed leaf set.

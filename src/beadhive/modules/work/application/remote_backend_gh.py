@@ -755,7 +755,13 @@ DISPATCH_PURPOSES = ("gate", "shadow")
 
 @dataclass(frozen=True)
 class DispatchLookup:
-    """How long the run-name fallback looks for a dispatched run: ``attempts`` x ``delay`` s."""
+    """How long the run-name fallback and the post-dispatch read look for a dispatched run.
+
+    ``attempts`` reads, ``delay`` s apart: 40 x 3 s is a ~2 minute window (117 s of sleeping),
+    several times the tens of seconds GitHub takes to list or show a freshly dispatched run, and
+    still bounded so a run that never appears fails closed.  Not configurable: no routing key
+    governs it (``gh_timeout_seconds`` bounds one gh call, not this window).
+    """
 
     attempts: int = 40
     delay: float = 3.0
@@ -925,6 +931,21 @@ def _observed(view: object) -> str:
     return redact("observed " + " ".join(parts))
 
 
+#: How ``gh run view`` words a run that GitHub does not list yet (a 404 from the REST API).
+_NOT_FOUND = re.compile(r"HTTP 404|could not find any workflow run", re.IGNORECASE)
+
+#: Stands in for the view of a read that answered not-found, so the refusal names it.
+_NOT_FOUND_VIEW: dict = {"displayTitle": "<not found: HTTP 404>"}
+
+
+def _view_or_not_found(gh: GhRunner, args: list[str]) -> object:
+    """One ``gh run view`` read: its JSON, or ``_NOT_FOUND_VIEW`` when gh answered 404."""
+    result = gh(args)
+    if result.returncode != 0 and _NOT_FOUND.search(f"{result.stderr}\n{result.stdout}"):
+        return _NOT_FOUND_VIEW
+    return _gh_json_or_raise(lambda _args: result, args)
+
+
 def read_dispatched_run(
     gh: GhRunner,
     repository: str,
@@ -943,13 +964,15 @@ def read_dispatched_run(
     ``branch`` the run executes).  A run read just after its dispatch can still show GitHub's
     default title or no attempt yet, so the read is repeated up to ``lookup.attempts`` times with
     ``sleep(lookup.delay)`` (injected) between until it is that run; the default is one read.
+    A not-found answer (HTTP 404: the run id is not visible yet) counts as "not the dispatched
+    run yet" and is re-read the same way; any other gh error raises on the first read.
     Raises :class:`RemoteBackendError` otherwise, naming the fields gh last answered.
     """
     attempts = max(lookup.attempts, 1)
     args = ["run", "view", str(run_id), "-R", repository, "--json", ",".join(DISPATCH_RUN_FIELDS)]
     view: object = None
     for attempt in range(attempts):
-        view = _gh_json_or_raise(gh, args)
+        view = _view_or_not_found(gh, args)
         if _is_dispatched(view, title=title, branch=branch, workflow_name=workflow_name):
             break
         if attempt + 1 < attempts:

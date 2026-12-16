@@ -85,6 +85,8 @@ class FakeGh:
             return ghb.GhResult(0, json.dumps(listing))
         if args[:2] == ["run", "view"]:
             view = self.views.pop(0) if self.views else self.view
+            if isinstance(view, ghb.GhResult):
+                return view
             return ghb.GhResult(0, json.dumps(view))
         raise AssertionError(f"unexpected gh call {args}")
 
@@ -413,3 +415,54 @@ def test_the_client_names_the_workflow_as_the_workflow_names_itself():
     # the input still takes it (bh-gbbdbz).
     gate = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False)
     assert set(sent) - set(gate) == {"purpose"} and inputs["purpose"]["default"] == "gate"
+
+
+# ---- a not-found read of a just-dispatched run is re-read (bh-oceipf) ---------------------------
+
+NOT_FOUND = ghb.GhResult(
+    1, "", "HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/runs/1)"
+)
+
+
+def test_a_not_found_then_the_dispatched_run_is_found():
+    gh = FakeGh(dispatch=_printed(), views=[NOT_FOUND, NOT_FOUND])
+    found, sleeps = _dispatch(gh, lookup=ghb.DispatchLookup(attempts=5, delay=2.0))
+    assert _views(gh) == 3 and sleeps == [2.0, 2.0]
+    assert found.run.run_id == RUN_ID
+
+
+def test_a_not_found_on_every_read_is_refused_naming_the_reads():
+    gh = FakeGh(dispatch=_printed(), views=[NOT_FOUND] * 3)
+    with pytest.raises(RemoteBackendError, match="after 3 reads"):
+        _dispatch(gh, lookup=ghb.DispatchLookup(attempts=3, delay=1.0))
+    assert _views(gh) == 3
+
+
+def test_a_not_found_then_default_title_then_the_dispatched_run_is_found():
+    early = _run(displayTitle=ghb.DISPATCH_WORKFLOW_NAME)
+    gh = FakeGh(dispatch=_printed(), views=[NOT_FOUND, early])
+    found, sleeps = _dispatch(gh, lookup=ghb.DispatchLookup(attempts=5, delay=1.0))
+    assert _views(gh) == 3 and sleeps == [1.0, 1.0]
+    assert found.run.run_id == RUN_ID
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"databaseId": RUN_ID + 1}, {"workflowName": "other"}, {"headBranch": "dev"}],
+)
+def test_a_not_found_then_another_run_is_refused(changes):
+    gh = FakeGh(dispatch=_printed(), views=[NOT_FOUND], view=_run(**changes))
+    with pytest.raises(RemoteBackendError):
+        _dispatch(gh, lookup=ghb.DispatchLookup(attempts=2, delay=1.0))
+
+
+@pytest.mark.parametrize("stderr", ["HTTP 401: Bad credentials", "HTTP 502: Bad Gateway"])
+def test_a_non_not_found_gh_error_is_raised_on_the_first_read(stderr):
+    gh = FakeGh(dispatch=_printed(), views=[ghb.GhResult(1, "", stderr)])
+    with pytest.raises(RemoteBackendError, match="gh run view failed"):
+        _dispatch(gh, lookup=ghb.DispatchLookup(attempts=5, delay=1.0))
+    assert _views(gh) == 1
+
+
+def test_the_default_lookup_is_more_than_one_read():
+    assert ghb.DispatchLookup().attempts > 1 and ghb.DispatchLookup().delay > 0

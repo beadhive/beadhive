@@ -40,6 +40,11 @@ allow = [
   "CC0-1.0",
   "CDLA-Permissive-2.0", # a data licence (webpki-root-certs); asks only that its text ship
 ]
+# One crate, not the allow-list: MIT-0 (MIT without even the attribution clause) reaches the
+# graph only through the bd-api-v0-client GENERATOR (progenitor-impl -> typify -> jsonschema
+# 0.61 -> fluent-uri -> borrow-or-share), a `publish = false` repository tool that never ships
+# in `bh` (bh-euz8ao).
+exceptions = [{ crate = "borrow-or-share", allow = ["MIT-0"] }]
 
 [bans]
 multiple-versions = "warn"

@@ -14,10 +14,13 @@ two engines, exactly as the bead names them:
 What a node does:
 
 * :meth:`FenceNode.install` — the fence + guard in the composed order, idempotent
-  (:mod:`beadhive.fence_schema`), then checks that exactly :data:`TRIGGER_COUNT` = 44 ``bh_*``
-  triggers are present (:meth:`FenceNode.guard_report`). :meth:`FenceNode.require_writer_ready`
-  is the refusal a node short of 44 gets when asked to act as writer (condition 9; step 2 of
-  adopt asks through :meth:`FenceNode.trigger_count`).
+  (:mod:`beadhive.fence_schema`), then checks that every ``bh_*`` trigger the store's schema
+  calls for is present (:meth:`FenceNode.guard_report`): 44 on a schema v66 store, 56 on a v74
+  one, read from the store's own tables (:data:`~beadhive.fence_schema.PRESENT_TABLES_QUERY`).
+  :meth:`FenceNode.require_writer_ready` is the refusal a node short of them gets when asked to
+  act as writer (condition 9; step 2 of adopt asks through :meth:`FenceNode.guard_conformance`).
+  A v66 node that bd 1.4 migrates to v74 is short until the install is re-run on it
+  (``bh hive fence repair``, :func:`beadhive.fence_cutover.repair`).
 * :meth:`FenceNode.provision_ident` — this node's ``bh_local_ident``. Refuses until the
   ``dolt_ignore`` row ``bh_local_%`` is COMMITTED on ``HEAD``, and refuses if the table then
   shows up in ``dolt_status``: the identity is never staged, committed or pushed.
@@ -80,7 +83,6 @@ from .fence_schema import (
     IGNORE_PATTERN,
     INSTALL_COMMIT_MESSAGE,
     LOCAL_IDENT_TABLE,
-    TRIGGER_COUNT,
     quote,
 )
 from .run import run
@@ -151,7 +153,7 @@ class SqlFailed(FenceError, StorageUnavailable):
 
 
 class GuardIncomplete(FenceError):
-    """This node carries fewer than the 44 ``bh_*`` triggers (or no guard procedure): it
+    """This node lacks a ``bh_*`` trigger its schema calls for (or the guard procedure): it
     refuses to act as writer (condition 9, ``bh-jbb6r`` E6)."""
 
 
@@ -1222,14 +1224,22 @@ class BdServerEngine:
 
 @dataclass(frozen=True)
 class GuardReport:
-    """Which ``bh_*`` triggers (and the guard procedure) one node carries."""
+    """Which ``bh_*`` triggers (and the guard procedure) one node carries, against the set its
+    schema calls for: ``tables`` are the :data:`~beadhive.fence_schema.GUARDED_IF_PRESENT`
+    tables the node has (none on a schema v66 store)."""
 
     present: frozenset[str]
     procedure: bool
+    tables: frozenset[str] = frozenset()
 
     @property
     def expected(self) -> tuple[str, ...]:
-        return tuple(fence_schema.trigger_names())
+        return tuple(fence_schema.trigger_names(self.tables))
+
+    @property
+    def expected_count(self) -> int:
+        """How many ``bh_*`` triggers this node's schema calls for (44 on v66, 56 on v74)."""
+        return len(self.expected)
 
     @property
     def missing(self) -> tuple[str, ...]:
@@ -1242,7 +1252,7 @@ class GuardReport:
     @property
     def count(self) -> int:
         """Expected triggers present (an unknown ``bh_*`` trigger never makes up for one)."""
-        return TRIGGER_COUNT - len(self.missing)
+        return self.expected_count - len(self.missing)
 
     @property
     def total(self) -> int:
@@ -1254,7 +1264,7 @@ class GuardReport:
         return self.procedure and not self.missing
 
     def describe(self) -> str:
-        head = f"{self.count} of {TRIGGER_COUNT} bh_* triggers installed"
+        head = f"{self.count} of {self.expected_count} bh_* triggers installed"
         extra = []
         if not self.procedure:
             extra.append(f"no {fence_schema.GUARD_PROCEDURE}() procedure")
@@ -1330,6 +1340,10 @@ class FenceNode:
         row = rows[0]
         return WriterRow(str(row["frame"]), int(row["epoch"]), str(row.get("revision") or ""))
 
+    def present_tables(self) -> frozenset[str]:
+        """The :data:`~beadhive.fence_schema.GUARDED_IF_PRESENT` tables this node's store has."""
+        return fence_schema.present_tables(self.query(fence_schema.PRESENT_TABLES_QUERY))
+
     def guard_report(self) -> GuardReport:
         rows = self.query(
             "SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = database()"
@@ -1344,7 +1358,7 @@ class FenceNode:
             f"WHERE routine_schema = database() AND routine_name = "
             f"{quote(fence_schema.GUARD_PROCEDURE)}"
         )
-        return GuardReport(present=present, procedure=bool(procs))
+        return GuardReport(present=present, procedure=bool(procs), tables=self.present_tables())
 
     def require_writer_ready(self) -> GuardReport:
         """The guard check a node must pass before it acts as writer (condition 9)."""
@@ -1352,7 +1366,7 @@ class FenceNode:
         if not report.complete:
             raise GuardIncomplete(
                 f"refusing to act as writer: {report.describe()} — re-run the fence install "
-                "on this node"
+                "on this node (on the writer: `bh hive fence repair <hive>`)"
             )
         return report
 
@@ -1416,8 +1430,10 @@ class FenceNode:
         remote that is already cut over forks the fence.
 
         A drop-then-create leaves a moment without that trigger, so re-install a writer while
-        it is quiet. Raises :class:`GuardIncomplete` when the install did not leave all 44
-        ``bh_*`` triggers and the procedure in place.
+        it is quiet. Raises :class:`GuardIncomplete` when the install did not leave every
+        ``bh_*`` trigger the store's tables call for (44 on v66, 56 on v74) and the procedure in
+        place. The guarded set is read from the store first: re-running the install on a node
+        bd 1.4 migrated adds the v74 tables' triggers.
 
         ``seed_extra`` statements ride the SAME commit, after the install, only when this call
         seeds (the per-hive cutover's ``cutover-<epoch>`` sentinel, ``bh-32379`` C3); a
@@ -1427,7 +1443,7 @@ class FenceNode:
         if current is None:
             fresh = revision or writer_adopt.fresh_revision(writer, int(epoch))
             seed = (writer, int(epoch), fresh)
-        statements = fence_schema.install_statements(seed)
+        statements = fence_schema.install_statements(seed, self.present_tables())
         if seed is not None:
             statements += list(seed_extra)
         self.engine.execute(statements)

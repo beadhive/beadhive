@@ -12,6 +12,14 @@
 //! - The bead is `bd -C <hive> show <id> --json` (`bd.show`): a failed `bd` is "no such
 //!   bead" (`✗ no such bead: <id>` on stderr, exit 1), as is an answer that is neither a
 //!   non-empty object nor a list whose first item is one (`print_brief`'s `if not data`).
+//!   A hive that routes to the Beads API answers the same read over it
+//!   ([`super::beads_api`]: its `[<issue>]` is `bd show --json`'s); with no capable
+//!   service, under any route, and after the service's `404 not_found` (bd resolves a
+//!   partial id and decides the miss), `bd` reads it as before. A failed API read is the
+//!   answer as it stands. Two reads after an API read are sanctioned, both of them reads
+//!   (nothing here writes): that `not_found` re-read through `bd`, and a bead whose text
+//!   this port would delegate on (below), which delegates after an API read too: the
+//!   payload reads it again, through `bd`, as it always does.
 //! - The brief prints `# <id>  <title>`, then the description, the acceptance criteria
 //!   (`acceptance_criteria`, else `acceptance`) and the design, each only when truthy,
 //!   then the validation command: `work.validate_cmd` from the hive entry, else from the
@@ -51,7 +59,11 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static s
     }
     let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     probe_worktree(ctx, &host, &hive, bead)?;
-    let Some(data) = bead_object(work_read::bd_json(ctx, &hive.dir, &["show", bead])?) else {
+    let answer = match work_read::show_json(ctx, &host, &hive, bead)? {
+        work_read::Shown::Bead(answer) => answer,
+        work_read::Shown::Answered(done) => return Ok(done.forwarded()),
+    };
+    let Some(data) = bead_object(answer) else {
         return Ok(Finished {
             stderr: format!("✗ no such bead: {bead}\n").into_bytes(),
             code: 1,

@@ -277,8 +277,9 @@ temporary `bh hive fence` verb described only in the
 
 A cut-over hive carries its writer token in its own Dolt `main`: `bh_writer` (who writes, at which
 epoch), `bh_epoch_live` (the live epoch, a singleton), `bh_write_mark` (one row per write, stamped
-with the epoch it was written under) and 44 `bh_*` triggers (`src/beadhive/fence_schema.py`,
-`src/beadhive/fence_data.py`). Three things enforce it:
+with the epoch it was written under) and its `bh_*` triggers: 44 on a bd 1.3 (schema v66) store,
+56 on a bd 1.4 (v74) store, whose four new versioned tables are guarded too
+(`src/beadhive/fence_schema.py`, `src/beadhive/fence_data.py`). Three things enforce it:
 
 - **The remote's non-fast-forward CAS.** A stale writer that pulls first sees the new writer and
   stops. One that pushes without pulling loses the race.
