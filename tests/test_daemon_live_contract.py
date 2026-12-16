@@ -98,6 +98,41 @@ async def _await_harness(
         raise AssertionError(f"live-contract harness deadline expired: {label}") from exc
 
 
+def _snapshot_cursor(snapshot: httpx.Response) -> dict[str, Any]:
+    """Return the snapshot cursor, or fail with the real status and body, never a KeyError."""
+
+    assert snapshot.status_code == 200, (
+        f"hive snapshot answered {snapshot.status_code}, expected 200: {snapshot.text[:1000]}"
+    )
+    body = snapshot.json()
+    assert isinstance(body, dict) and "cursor" in body, (
+        f"hive snapshot 200 body has no cursor: {snapshot.text[:1000]}"
+    )
+    return body["cursor"]
+
+
+def _projection_ready(runtime: Any, app: Any) -> bool:
+    """The daemon's own readiness: published ready and the first registry scan completed."""
+
+    scans = app.state.state_broker.retained_state()["registryReconciler"]["scans"]
+    return bool(runtime.ready) and scans >= 1
+
+
+async def _wait_for_projection_ready(runtime: Any, app: Any) -> None:
+    """Wait on the daemon readiness condition instead of assuming /health 200 implies it."""
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LIVE_HARNESS_DEADLINE_SECONDS
+    while not _projection_ready(runtime, app):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            state = app.state.state_broker.retained_state()["registryReconciler"]
+            raise AssertionError(
+                f"daemon never became ready: runtime.ready={runtime.ready} registry={state}"
+            )
+        await asyncio.sleep(min(0.02, remaining))
+
+
 async def _wait_for_child_heartbeat(diagnostics: dict[str, Any], *, after: int) -> int:
     """Wait until the child event loop proves progress beyond one observed heartbeat."""
 
@@ -911,13 +946,14 @@ async def _run_live_contract_scenario_body(
         }
         set_phase("transport-connect")
         async with httpx.AsyncClient(base_url=base_url, timeout=5) as client:
+            await _wait_for_projection_ready(runtime, app)
             health = await client.get("/health")
             assert health.status_code == 200
             snapshot = await client.get(
                 "/api/v1/hives/github%2Fbeadhive%2Flive-contract/snapshot",
                 headers=auth,
             )
-            cursor = snapshot.json()["cursor"]
+            cursor = _snapshot_cursor(snapshot)
             events_path = "/api/v1/hives/github%2Fbeadhive%2Flive-contract/events"
             async with (
                 Client(stdio_mcp, timeout=20) as stdio_client,
@@ -1309,3 +1345,27 @@ async def _read_sse_events(
             event_id = ""
             data = ""
     raise AssertionError("authenticated SSE closed before an operator event arrived")
+
+
+def test_snapshot_cursor_reports_status_and_body_of_a_not_ready_daemon() -> None:
+    starved = httpx.Response(
+        503, json={"error": {"code": "snapshot_source_unavailable", "retryable": True}}
+    )
+    with pytest.raises(AssertionError, match=r"answered 503.*snapshot_source_unavailable"):
+        _snapshot_cursor(starved)
+    with pytest.raises(AssertionError, match="no cursor"):
+        _snapshot_cursor(httpx.Response(200, json={}))
+    cursor = {"subscriptionId": "s", "producerEpoch": "e", "sequence": 1}
+    assert _snapshot_cursor(httpx.Response(200, json={"cursor": cursor})) == cursor
+
+
+def test_projection_readiness_requires_runtime_ready_and_a_registry_scan() -> None:
+    from types import SimpleNamespace
+
+    def app(scans: int) -> Any:
+        broker = SimpleNamespace(retained_state=lambda: {"registryReconciler": {"scans": scans}})
+        return SimpleNamespace(state=SimpleNamespace(state_broker=broker))
+
+    assert not _projection_ready(SimpleNamespace(ready=True), app(0))
+    assert not _projection_ready(SimpleNamespace(ready=False), app(1))
+    assert _projection_ready(SimpleNamespace(ready=True), app(1))
