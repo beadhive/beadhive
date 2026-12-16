@@ -721,6 +721,19 @@ amendment's status.
     a matrix job's outputs across its legs with a non-empty value winning. That is documented
     behaviour, but no run has exercised it yet; the first GH1 rerun after the land confirms it.
     Lifting the block on accept mode is the operator's decision.
+  - **2026-12-16, `bh-kw7p2o`: the collect document is written by a job that runs no candidate
+    code.** A sharded key's collect job now needs only the plan and runs beside the shards. It
+    still runs candidate code (the collection), so it only uploads the selection
+    (`selection-<key>-of-<count>`: the collected test ids and counts) as data. A new `partition`
+    job runs after the shards and the collect job. It checks out the validator only, runs only the
+    validator's `validate_runner.py partition` and collect document writer over the downloaded
+    artifacts, and writes the collect document. The partition check is unchanged in strength: a
+    missing, duplicated or extra test id, a missing shard list or a failed collection makes the
+    document `error` and fails the run. What remains: the selection itself is still produced by
+    candidate code, as it always was, and the collect document is still read by name: a
+    candidate job that uploads under that name first is replaced only by the partition job's
+    upload retry (`overwrite`). That is no weaker than before, when the collect job, which runs
+    candidate code, wrote the document itself.
 - **Host sockets: the `/run` class is closed, two narrower ones remain.** The user-bus forgery
   the review found, and every other host socket under `/run`, is closed by the fence's private
   `/run` (above). Two cases stay outside it. A host unix socket kept elsewhere is visible
