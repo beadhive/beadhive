@@ -237,6 +237,15 @@ class PublishedQueue:
             "path": self.path,
         }
 
+    @classmethod
+    def from_dict(cls, data: Mapping) -> PublishedQueue:
+        return cls(
+            owner=_owner(data["owner"]),
+            published_at=float(data["published_at"]),
+            snapshot=QueueSnapshot.from_dict(data["snapshot"]),
+            path=str(data.get("path") or ""),
+        )
+
 
 def _read_file(path: Path) -> PublishedQueue | None:
     try:
