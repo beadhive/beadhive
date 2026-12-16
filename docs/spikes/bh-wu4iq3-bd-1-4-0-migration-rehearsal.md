@@ -255,7 +255,9 @@ remotes.
   expired defer(s)` on `bh_app` and `hl`: a deferred bead whose `defer_until` had passed went
   back to open (`bh-app-78q6.7`, deferred until 2026-10-01, then ready). That is a write by a
   read verb. On a cut-over replica that is not the writer it would hit the guard; that case
-  did not occur in the rehearsal and was not tested. `ag_infra` (73 -> 76) and
+  did not occur in the rehearsal and was not tested; `bh-h4a82k.8` (prove or contain a read that
+  wakes an expired defer on a non-writer 1.4.0 replica) is the pre-GO bead for it. `ag_infra`
+  (73 -> 76) and
   `_HUB_ISSUES_NO_IDS` (1734 -> 1737) gained ready beads too, not broken down per bead; on
   `ag_infra` `recompute-blocked` also corrected 3 stale `is_blocked` flags.
 - **The migration adds versioned tables the fence does not know.** New in v74:
@@ -319,16 +321,16 @@ test binary). On cutover day, as one change, after the operator's GO on `bh-sdm6
 | 6 | `src/beadhive/bd_floor.py` `MIN_ATOMIC_CLAIM_BD` (held together with 5 by `tests/test_dolt_fix_advisory.py`) | (1, 3, 0) | (1, 4, 0), so bh refuses a 1.3.x bd by name instead of bd's schema-skew error |
 | 7 | `scripts/check-channel-toolchain.py` `MINIMUM_BEADS_VERSION` | (1, 3, 0) | (1, 4, 0) |
 | 8 | `packages/beadhive-beads-client/.../session.py` `MIN_BD_VERSION` | (1, 3, 0) | optional (1, 4, 0); the client already negotiates with a 1.4.0 server (bh-2jtgy2) |
-| 9 | `src/beadhive/fence_schema.py` `GUARDED_TABLES` / `UNGUARDED_BD_TABLES`, `fence_data.TRIGGER_COUNT` (44) and the canary's "node short of 44" | the 14 v66 tables | classify `epoch_minted_addresses`, `id_tombstones`, `issue_versions`, `store_epoch` (section 5). **A design decision: file it as its own bead before GO** |
+| 9 | `src/beadhive/fence_schema.py` `GUARDED_TABLES` / `UNGUARDED_BD_TABLES`, `fence_data.TRIGGER_COUNT` (44) and the canary's "node short of 44" | the 14 v66 tables | classify `epoch_minted_addresses`, `id_tombstones`, `issue_versions`, `store_epoch` (section 5). **A design decision; filed as `bh-h4a82k.6` (guard the four new v74 versioned tables in the fence), a pre-GO bead** |
 | 10 | tests that pin the version: `tests/test_flake_toolchain.py` (version, asset names, SRI), `tests/test_toolchain_manifest.py:296`, `tests/test_fence_trigger_canary_pin.py` (`DEFAULT_RANGES`, `proof_line`) | 1.3.4 | 1.4.0 |
-| 11 | bh-2jtgy2's causes: A (six real_service helpers pass no `own_store_env()`), B (`test_bd_incremental_pull_skips_an_issue_edited_during_a_sync` flips; decide `github_repull_argv`), C (range-gated test) | | fix A before the pin move; B and C with it |
+| 11 | bh-2jtgy2's causes: A (six real_service helpers pass no `own_store_env()`), B (`test_bd_incremental_pull_skips_an_issue_edited_during_a_sync` flips; decide `github_repull_argv`), C (range-gated test) | | fix A before the pin move (filed as `bh-h4a82k.9`, a pre-GO bead; see item 18); B and C with it |
 | 12 | docs: `docs/DOLT.md` (tested pair bd 1.3.4 + Dolt 2.7.7), `docs/RUNTIME-INTEGRATION.md` (gc 1.5.1, bd 1.3.0 and 1.3.4), `docs/WORK.md` (1.3.0 floor), `docs/UPGRADING.md` (the release section), `CHANGELOG.md` | | 1.4.0 and gc 1.5.2 |
 | 13 | Gas City: every host with a city (the factory's `gascity-trial`, whose `path/bd` links `~/.local/bin/bd`; the gc sandbox) | gc 1.5.1 | **gc 1.5.2 before bd 1.4.0 reaches `PATH`**: 1.5.1 cannot open a v74 store; 1.5.2 works with bd >= 1.3.0, < 1.5.0 and never migrates by itself |
 | 14 | Dolt on every host | factory 2.7.7 | at least 2.6 (bd 1.4.0's requirement); check `dolt version` on the Mac and frames |
 | 15 | host environment (units, profiles, launchd, running `bd` processes) | factory: none set | none of `BEADS_DOLT_SERVER_PORT`, `BEADS_DOLT_PORT` (1.4.0 reads either as "an external server, do not start one"), `BD_ALLOW_MIGRATE`, `BD_ALLOW_REMOTE_MIGRATE`, `BD_IGNORE_SCHEMA_SKEW` |
 | 16 | `tests/test_epoch_fencing_int.py` (the `CLI_VIOLATION` text), `tests/test_dolt_remote_credentials.py` (embedded `s3://`), the oracle corpus recordings of the `bd/*` cases | 1.3.4 text and recordings | 1.4.0 text; re-record the corpus with the new binary |
-| 17 | `src/beadhive/storage_migrate.py` (`bd init --reinit-local`) and its three integration tests | works on 1.3.4 | a 1.4.0 mechanism for `bh hive migrate-storage`, or refuse it on 1.4 by name: **file it as its own bead before GO** |
-| 18 | the real_service and integration helpers that run `bd init --server` without `own_store_env()` (bh-2jtgy2 cause A, plus `tests/test_hq_backup_server_mode_int.py`) | | pass `own_store_env()`; can land before the pin move |
+| 17 | `src/beadhive/storage_migrate.py` (`bd init --reinit-local`) and its three integration tests | works on 1.3.4 | a 1.4.0 mechanism for `bh hive migrate-storage`, or refuse it on 1.4 by name: **filed as `bh-h4a82k.7` (`bh hive migrate-storage` refuses by name on bd 1.4.x), a pre-GO bead** |
+| 18 | the real_service and integration helpers that run `bd init --server` without `own_store_env()` (bh-2jtgy2 cause A, plus `tests/test_hq_backup_server_mode_int.py`) | | pass `own_store_env()`; can land before the pin move; filed as `bh-h4a82k.9` (store-creating real_service helpers pass `own_store_env()`) |
 
 Item 15 on the factory, 2026-12-14: none of those names is set in `~/.bashrc`, `~/.profile`,
 `~/.bash_profile`, `~/.zshrc`, `~/.zshenv`, `~/.config/environment.d`, `/etc/environment`,
@@ -395,10 +397,15 @@ result cleanly. The conditions, all in the runbook:
 1. commit every dirty working set with the old bd first (17 of 39 would refuse otherwise);
 2. adopters pull the migrated schema with the **old** bd, then upgrade (bd 1.4.0 cannot adopt
    an existing database);
-3. decide the fence classification of the four new versioned tables (pin item 9) before GO;
-4. decide what `bh hive migrate-storage` does on 1.4.0 (pin item 17) before GO. It is not part
-   of the migration, but bd 1.4.0 breaks it.
+3. decide the fence classification of the four new versioned tables (pin item 9) before GO
+   (`bh-h4a82k.6`);
+4. decide what `bh hive migrate-storage` does on 1.4.0 (pin item 17, `bh-h4a82k.7`) before GO. It
+   is not part of the migration, but bd 1.4.0 breaks it.
 
 The full test lane on 1.4.0 has no failure that 1.3.4 also has, and none that shows the store,
 the fence or the HTTP client broken: 3 are known (bh-2jtgy2 causes A to C), 9 are tests or
 recordings that pin 1.3.4 text or behaviour, and 3 are the `migrate-storage` change above.
+
+The operator filed four pre-GO beads from these findings: `bh-h4a82k.6` (pin item 9), `bh-h4a82k.7`
+(pin item 17), `bh-h4a82k.8` (section 5, "Reads can write") and `bh-h4a82k.9` (pin items 11 and 18,
+bh-2jtgy2 cause A). The decision `bh-sdm68x` now depends on all four.

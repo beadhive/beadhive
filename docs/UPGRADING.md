@@ -45,7 +45,11 @@ server is the HQ hive's bd store and is migrated like any other.
 1. **The pin change** (every host installs it later): the
    [pin checklist](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md#pin-checklist-for-cutover-day-not-applied),
    items 1-12 and 16-18, as one change, green with `just test-bd-next all all 4 test` and
-   `just test-bd-next fence-canary`, landed and released. Items 9 (the fence classification of
+   `just test-bd-next fence-canary`, landed and released. **Preflight: four pre-GO beads must be
+   landed before cutover** (the decision `bh-sdm68x` depends on all four): `bh-h4a82k.6` (fence
+   the four new v74 tables), `bh-h4a82k.7` (`bh hive migrate-storage` refuses by name on bd
+   1.4.x), `bh-h4a82k.8` (a read that wakes an expired defer on a non-writer 1.4.0 replica) and
+   `bh-h4a82k.9` (real_service helpers pass `own_store_env()`). Items 9 (the fence classification of
    the four new versioned tables) and 17 (`bh hive migrate-storage` on 1.4.0) need their own
    decisions first. Items 13-15 are the host steps below. Installing that release on a host
    **is** the bd upgrade; do not install it anywhere before Phase 2.
