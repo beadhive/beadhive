@@ -1434,6 +1434,36 @@ def test_a_system_unit_is_adopted_through_one_root_drop_in_and_unadopted_exactly
     ]
 
 
+def test_a_frame_with_a_system_unit_adopts_through_the_drop_in_and_adds_no_user_unit(system):
+    """bh-dvcc4f.7: a frame whose daemon is the system unit takes the root drop-in path (the
+    frame check settles the verified seal; the unit kind never reads ``frame``), so no
+    per-user unit and no ``systemctl --user`` call can start a second daemon."""
+    system.legacy()
+    system.frame = True
+    system.stage(VERSION)
+    seal_path = system.home / "releases" / VERSION / ".bh-release"
+    seal = json.loads(seal_path.read_text())
+    seal["artifact_verified"] = True
+    seal_path.write_text(json.dumps(seal))
+    os.symlink(f"releases/{VERSION}", system.home / "current")
+    base = (system.system_dir / SYSTEM_UNIT).read_bytes()
+
+    result = host_runtime_adopt.adopt(system.home, system.seams())  # no unverified flag
+
+    assert result.action == "adopted" and result.unit == str(system.unit_path())
+    assert system.launched == []
+    assert not system.unit_dir.exists()
+    assert not any("--user" in call for call in system.commands.calls)
+    assert (system.system_dir / SYSTEM_UNIT).read_bytes() == base
+    assert daemon_platform.unit_launcher_fronted(
+        system.unit_path(), system.unit_path().read_bytes()
+    )
+    record = json.loads((system.home / "adopt" / "adopt.json").read_text())
+    assert record["unit"]["backend"] == "systemd-system"
+    assert record["unit"]["system_unit"] == SYSTEM_UNIT
+    assert all(call[:2] == ("sudo", "-n") for call in system.sudo.calls)
+
+
 def test_a_drop_in_directory_adopt_created_is_removed_again(system):
     system.local_bin.mkdir(parents=True)
     os.symlink(str(system.uv_tool / "bh-host-daemon"), system.local_bin / "bh-host-daemon")
