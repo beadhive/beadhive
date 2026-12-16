@@ -1378,6 +1378,7 @@ _DOCTOR_SECTIONS = {
     "writer_fence",
     "forward",
     "validation_routing",
+    "validation_broker",
     "warnings",
     "timings",
     "skipped_sections",

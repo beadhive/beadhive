@@ -75,8 +75,17 @@ def shared_bd_hive(tmp_path_factory):
     use.
 
     The caller's session fixture closes it at session end (``BdHive.close`` is idempotent, so
-    every consuming module's fixture may)."""
+    every consuming module's fixture may); :mod:`harness.worker_exit` closes it when the worker
+    exits without reaching that teardown (a ``SIGTERM``, a crashed session)."""
+    from harness import worker_exit
     from harness.bd_serve import ApiBdHive
     from harness.shared_build import once_per_worker
 
-    return once_per_worker(BD_HIVE, lambda: ApiBdHive(tmp_path_factory.mktemp("bdhive")))
+    def build():
+        hive = ApiBdHive(tmp_path_factory.mktemp("bdhive"))
+        # Stopped at worker exit too, not only by a fixture's teardown: a worker the watchdog
+        # SIGTERMs, or one that exits past a failed session, never leaks its servers (bh-k02fo2).
+        worker_exit.at_exit(hive.close, key=BD_HIVE)
+        return hive
+
+    return once_per_worker(BD_HIVE, build)
