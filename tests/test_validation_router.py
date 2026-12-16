@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+from pathlib import Path
+
 import pytest
 
 from beadhive.modules.config.contracts import ValidationRoutingConfig
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
+from beadhive.modules.work.application.trust_policy import _shard_verdicts_check
 from beadhive.modules.work.application.validation_routing import (
     Durations,
     NoRoute,
@@ -23,9 +28,23 @@ from beadhive.modules.work.application.validation_routing import (
     sharded_keys,
     static_problems,
 )
-from beadhive.modules.work.contracts.trust_seam import AdvisoryOnly, BackendEntry
+from beadhive.modules.work.contracts.remote_backend import (
+    RemoteVerdict,
+    RunRef,
+    reconcile_shards,
+)
+from beadhive.modules.work.contracts.trust_seam import AdvisoryOnly, BackendEntry, RemoteResult
+from beadhive.modules.work.domain.advisory_verdict import (
+    NON_PYTEST_KEYS,
+    counts_problem,
+    parse_advisory_verdict,
+)
 from beadhive.modules.work.domain.landing_boundary import COLUMNS, landing_boundary
-from beadhive.modules.work.domain.remote_validation import KeyRequest, RemoteRequest
+from beadhive.modules.work.domain.remote_validation import (
+    KeyRequest,
+    RemoteRequest,
+    parse_artifact_name,
+)
 
 TREE = "a" * 40
 COMMIT = "b" * 40
@@ -162,7 +181,12 @@ def test_columns_config_and_router_order_agree():
 
     assert tuple(contracts.LANDING_COLUMNS) == tuple(COLUMNS)
     assert tuple(COLUMN_ORDER) == tuple(COLUMNS)  # fails when any Column lacks an order slot
-    assert set(contracts.TRUST_ACCEPT_COLUMNS) == {"submit", "merge", "finish-exact"}
+    assert set(contracts.TRUST_ACCEPT_COLUMNS) == {
+        "submit",
+        "merge",
+        "finish-exact",
+        "release-exact",
+    }
 
 
 @pytest.mark.parametrize("integration", ["main", "refs/heads/main"])
@@ -415,7 +439,7 @@ REACHABLE = {
     "union": ("union", "finish"),
     "postland": ("postland", "finish"),
     "push-main": ("finish",),
-    "release": ("finish",),
+    "release": ("finish", "release-exact"),
 }
 
 
@@ -675,3 +699,156 @@ def test_aggregate_error_shard_is_unknown(tmp_path):
     body = {**verdicts[0].verdict, "outcome": "error", "exit_code": None}
     errored = [type(verdicts[0])(shard=verdicts[0].shard, verdict=body)]
     assert aggregate_key(ref, KeyRequest("unit"), errored).outcome == "unknown"
+
+
+# --- non-pytest keys: a declared key skips JUnit counts, never a claimed one (bh-l1igk7) ------
+
+
+def _no_junit(verdicts, **changes):
+    """The verdicts as the validator reports a key that ran no pytest (run 49737597220's rust)."""
+    out = []
+    for v in verdicts:
+        body = {k: val for k, val in v.verdict.items() if k not in ("junit", "counts")}
+        body.update({"junit_expected": False, **changes})
+        out.append(type(v)(shard=v.shard, verdict=body, junit_paths=()))
+    return out
+
+
+@pytest.mark.parametrize("key", sorted(NON_PYTEST_KEYS))
+def test_aggregate_declared_non_pytest_key_passes_without_counts(tmp_path, key):
+    ref, verdicts = fetched(tmp_path, KeyRequest(key))
+    assert aggregate_key(ref, KeyRequest(key), _no_junit(verdicts)).outcome == "pass"
+
+
+def test_aggregate_pytest_key_claiming_no_junit_is_refused(tmp_path):
+    ref, verdicts = fetched(tmp_path, KeyRequest("stateful"))
+    result = aggregate_key(ref, KeyRequest("stateful"), _no_junit(verdicts))
+    assert result.outcome == "unknown"
+    assert any("has no JUnit counts" in r for r in result.reasons)
+
+
+def test_aggregate_pytest_key_without_counts_still_refused(tmp_path):
+    ref, verdicts = fetched(tmp_path, KeyRequest("stateful"))
+    bare = [
+        type(v)(
+            shard=v.shard,
+            verdict={k: val for k, val in v.verdict.items() if k not in ("junit", "counts")},
+            junit_paths=(),
+        )
+        for v in verdicts
+    ]
+    assert aggregate_key(ref, KeyRequest("stateful"), bare).outcome == "unknown"
+
+
+def test_aggregate_non_pytest_key_nonzero_exit_is_red(tmp_path):
+    ref, verdicts = fetched(tmp_path, KeyRequest("rust"), failing=frozenset({"rust-1-of-1"}))
+    result = aggregate_key(ref, KeyRequest("rust"), _no_junit(verdicts))
+    assert result.outcome == "red"
+
+
+def test_aggregate_non_pytest_key_error_outcome_is_unknown(tmp_path):
+    ref, verdicts = fetched(tmp_path, KeyRequest("rust"))
+    errored = _no_junit(verdicts, outcome="error", exit_code=None)
+    assert aggregate_key(ref, KeyRequest("rust"), errored).outcome == "unknown"
+
+
+def test_aggregate_non_pytest_key_missing_verdict_is_unknown(tmp_path):
+    ref, _verdicts = fetched(tmp_path, KeyRequest("rust"))
+    assert aggregate_key(ref, KeyRequest("rust"), []).outcome == "unknown"
+
+
+def test_aggregate_non_pytest_key_with_zero_counts_stays_vacuous(tmp_path):
+    ref, verdicts = fetched(tmp_path, KeyRequest("docs"))
+    zero = []
+    for v in verdicts:
+        body = {**v.verdict, "counts": {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}}
+        zero.append(type(v)(shard=v.shard, verdict=body, junit_paths=v.junit_paths))
+    assert aggregate_key(ref, KeyRequest("docs"), zero).outcome == "unknown"
+
+
+# --- literal real verdicts (runs 49737597220 rust, 49759545432 docs/unit/architecture-contracts) --
+
+REAL_VERDICTS = Path(__file__).parent / "fixtures" / "non_pytest_verdicts"
+REAL_KEYS = ("docs", "rust", "unit", "architecture-contracts")
+
+
+def _real(key: str, **changes) -> tuple[RunRef, RemoteVerdict]:
+    body = {**json.loads((REAL_VERDICTS / f"{key}.json").read_text()), **changes}
+    run_id = int(body["run_url"].rsplit("/", 1)[1])
+    ref = RunRef(
+        backend="gh-actions",
+        repository="beadhive/beadhive",
+        ref="refs/heads/validate/x",
+        head_sha="0" * 40,
+        commit=body["sha"],
+        tree=body["tree"],
+        bead=body["bead"],
+        run_id=run_id,
+        run_attempt=1,
+    )
+    return ref, RemoteVerdict(shard=parse_artifact_name(f"verdict-{key}-1-of-1"), verdict=body)
+
+
+def test_the_real_fixtures_are_the_declared_non_pytest_keys():
+    assert set(REAL_KEYS) <= NON_PYTEST_KEYS
+
+
+@pytest.mark.parametrize("key", REAL_KEYS)
+def test_real_verdict_passes_aggregate_and_reconcile(key):
+    ref, verdict = _real(key)
+    assert aggregate_key(ref, KeyRequest(key), [verdict]).outcome == "pass"
+    # a one-shard key is never reconciled by the backends; called directly, the only problem is
+    # the absent collect document, never the shard's lack of JUnit counts
+    problems = reconcile_shards(ref, KeyRequest(key), None, [verdict])
+    assert len(problems) == 1 and "no collect document" in problems[0]
+
+
+@pytest.mark.parametrize("key", REAL_KEYS)
+def test_real_verdict_passes_the_shard_verdicts_check(key):
+    ref, verdict = _real(key)
+    result = RemoteResult(ref=ref, verdicts=(verdict,))
+    check = _shard_verdicts_check({"shards": {"count": 1}}, key, result)
+    assert check.ok, check
+
+
+@pytest.mark.parametrize("key", REAL_KEYS)
+def test_real_verdict_with_a_failing_outcome_is_red(key):
+    ref, verdict = _real(key, outcome="fail", exit_code=1)
+    assert aggregate_key(ref, KeyRequest(key), [verdict]).outcome == "red"
+
+
+def test_real_verdict_relabelled_as_a_pytest_key_is_refused():
+    ref, verdict = _real("docs")
+    for key in ("stateful", "packages", "integration"):
+        body = {**verdict.verdict, "key": key}
+        shard = parse_artifact_name(f"verdict-{key}-1-of-1")
+        got = aggregate_key(ref, KeyRequest(key), [RemoteVerdict(shard=shard, verdict=body)])
+        assert got.outcome == "unknown", key
+        assert any("no JUnit counts" in r for r in got.reasons)
+
+
+def test_counts_problem_judges_the_request_key_not_the_body_key():
+    _ref_, verdict = _real("docs")
+    parsed = parse_advisory_verdict(dict(verdict.verdict))
+    assert counts_problem(parsed, "docs") is None
+    assert counts_problem(parsed, "stateful") == "has no JUnit counts"
+    # a body claiming a non-pytest key while judged as another one is never trusted
+    assert counts_problem({**parsed, "key": "stateful"}, "docs") == "has no JUnit counts"
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_non_pytest_keys_match_the_validators_expansion():
+    """Drift guard: a key is declared non-pytest exactly when its recipe expands to no pytest."""
+    if shutil.which("just") is None:
+        pytest.skip("just is not installed")
+    from scripts import validate_runner
+    from scripts.check_attest_catalog import KEY_RECIPES
+
+    declared = {
+        key
+        for key in KEY_RECIPES
+        if not validate_runner.pytest_lines(
+            validate_runner.expand(f"attest-{key}", validate_runner.just_dry_run)
+        )
+    }
+    assert declared == set(NON_PYTEST_KEYS)

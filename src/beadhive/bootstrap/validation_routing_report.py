@@ -218,6 +218,10 @@ class LocalRuns:
     runs: Callable[[str, str], list[dict]]
     is_green: Callable[[dict], bool]
     infrastructure: frozenset[str]
+    #: ``release_bumps()``: ``{R: B}`` for every ``bump:`` commit B on the integration branch
+    #: and its parent R (the release-exact bar's real bumps).  Called only when there is
+    #: ``release-exact`` evidence; ``None`` knows no bump.
+    release_bumps: Callable[[], Mapping[str, str]] | None = None
 
 
 def local_verdict_reader(local: LocalRuns) -> shadow_report.LocalVerdict:
@@ -261,7 +265,8 @@ def shadow_for_root(
         return None
     reports, skipped = shadow_report.read_trust_reports(validation_root)
     finishes = shadow_report.read_finish_records(validation_root)
-    if not reports and not skipped and not finishes:
+    accepts = shadow_report.read_attested_release_exact(validation_root)
+    if not reports and not skipped and not finishes and not accepts:
         return None
     return shadow_report.build_report(
         reports,
@@ -271,6 +276,8 @@ def shadow_for_root(
         finishes=finishes,
         stage1_first_accept=shadow_report.read_attested_submit_first(validation_root),
         now=(now or dt.datetime.now(dt.UTC)).isoformat(),
+        release_accepts=accepts,
+        release_bumps=local.release_bumps,
     )
 
 
@@ -379,6 +386,8 @@ def _render_shadow(echo, shadow: dict) -> None:
         )
     if shadow.get("bar"):
         _render_bar(echo, shadow["bar"])
+    if shadow.get("release_bar"):
+        _render_release_bar(echo, shadow["release_bar"])
 
 
 def _seconds(value) -> str:
@@ -433,3 +442,37 @@ def _render_bar(echo, bar: dict) -> None:
             f"      stale finish with no executed pair (not agreement): epic {gap['epic']}, "
             f"M {str(gap['merge'])[:12]}"
         )
+
+
+def _render_release_bar(echo, bar: dict) -> None:
+    """The release-exact shadow bar (trust ADR Amendment RX, RX.8): every row with its count,
+    its threshold and met / not met; X3, X4, X5 and X10 per key; the informational figures."""
+    echo("    release-exact shadow bar (X1-X10; the operator decides, the report only counts)")
+    for row in bar["rows"]:
+        state = "met" if row["met"] else "not met"
+        if row["id"] in ("X4", "X10") and row["met"]:
+            # Per key rows: one key meeting does not make every key eligible.
+            state = f"{row['count']} of {len(row['keys'])} keys meet"
+        echo(
+            f"      {row['id']} {row['name']}: {row['count']} (threshold {row['threshold']}): "
+            f"{state}"
+        )
+        if row["detail"]:
+            echo(f"        {row['detail']}")
+        for key in row["keys"]:
+            echo(
+                f"        {row['id']} {key['key']}: {key['count']} (threshold {key['threshold']}): "
+                f"{'met' if key['met'] else 'not met'}; {key['detail']}"
+            )
+        for reset in row.get("resets", []):
+            echo(
+                f"        ✗ reset by contradicted green: {reset['key']} (R {reset['commit'][:12]})"
+            )
+        for gap in row.get("no_completed_run", []):
+            echo(f"        no completed result: R {gap['commit'][:12]} (neither counts nor resets)")
+    info = bar["informational"]
+    echo(
+        f"      informational: ingest lag p50 {_seconds(info['ingest_lag_p50_s'])}, "
+        f"p90 {_seconds(info['ingest_lag_p90_s'])} ({info['lag_samples']} sample(s)); "
+        f"dispatch wall {info['dispatch_wall']}; moved-main share {info['moved_main_share']}"
+    )

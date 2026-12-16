@@ -1,0 +1,171 @@
+{
+  "accepted": false,
+  "binding": {
+    "bead": "bh-tlbuoo",
+    "commit": "18e19fd0a9580355f437c6572a983292bf069ade",
+    "corr": "99e0e6dc-05cf-407d-93b5-27c77e53cc03",
+    "repository": "beadhive/beadhive",
+    "run_attempt": 1,
+    "run_id": 49759545432,
+    "run_url": "https://github.com/beadhive/beadhive/actions/runs/49759545432",
+    "tree": "6c23b73f09e97130eefe5eaeb2a4c2f213189c3d",
+    "wrapper": "3bd227709ca9799b354f5dc3f4dece04b584ae6c"
+  },
+  "boundary": "finish-exact",
+  "checks": [
+    {
+      "condition": "8",
+      "detail": "holds",
+      "name": "trust-config",
+      "ok": true
+    },
+    {
+      "condition": "1.3",
+      "detail": "holds",
+      "name": "routed",
+      "ok": true
+    },
+    {
+      "condition": "2",
+      "detail": "holds",
+      "name": "dispatch-shape",
+      "ok": true
+    },
+    {
+      "condition": "1.2",
+      "detail": "holds",
+      "name": "mode",
+      "ok": true
+    },
+    {
+      "condition": "1.2",
+      "detail": "holds",
+      "name": "accept-at",
+      "ok": true
+    },
+    {
+      "condition": "1.12",
+      "detail": "key 'unit' is not in accept_keys",
+      "name": "accept-keys",
+      "ok": false
+    },
+    {
+      "condition": "1.13",
+      "detail": "holds",
+      "name": "local-landing",
+      "ok": true
+    },
+    {
+      "condition": "S1B.F5",
+      "detail": "holds",
+      "name": "finish-landing",
+      "ok": true
+    },
+    {
+      "condition": "1.4",
+      "detail": "holds",
+      "name": "signed",
+      "ok": true
+    },
+    {
+      "condition": "5",
+      "detail": "holds",
+      "name": "trusted-root",
+      "ok": true
+    },
+    {
+      "condition": "1.4",
+      "detail": "signed at 2026-12-16 09:15:17+00:00",
+      "name": "verified",
+      "ok": true
+    },
+    {
+      "condition": "1.3",
+      "detail": "holds",
+      "name": "run-binding",
+      "ok": true
+    },
+    {
+      "condition": "1.6",
+      "detail": "holds",
+      "name": "request-binding",
+      "ok": true
+    },
+    {
+      "condition": "S1B.F1",
+      "detail": "M 18e19fd0a958 of bh-tlbuoo",
+      "name": "candidate",
+      "ok": true
+    },
+    {
+      "condition": "1.7",
+      "detail": "holds",
+      "name": "green",
+      "ok": true
+    },
+    {
+      "condition": "1.7",
+      "detail": "1 shard(s)",
+      "name": "shards",
+      "ok": true
+    },
+    {
+      "condition": "1.7",
+      "detail": "the fetched shards are unknown: shard 1 has no JUnit counts",
+      "name": "shard-verdicts",
+      "ok": false
+    },
+    {
+      "condition": "1.7",
+      "detail": "no JUnit report expected",
+      "name": "junit",
+      "ok": true
+    },
+    {
+      "condition": "1.8",
+      "detail": "key 'unit' reports no fenced leg but is not fence-exempt",
+      "name": "fence",
+      "ok": false
+    },
+    {
+      "condition": "1.9",
+      "detail": "holds",
+      "name": "cache",
+      "ok": true
+    },
+    {
+      "condition": "6b",
+      "detail": "holds",
+      "name": "runner",
+      "ok": true
+    }
+  ],
+  "cmd_hash": "4ca12e10053d20e3",
+  "entry": {
+    "dispatch_shape": "main-with-input",
+    "name": "gh-actions",
+    "type": "gh-actions"
+  },
+  "key": "unit",
+  "kind": "trust-report",
+  "ledger": {
+    "bead": "bh-tlbuoo",
+    "boundary": "finish-exact",
+    "container": "96f381216b909ba512e9471d374692e217d4cb53",
+    "merge": "18e19fd0a9580355f437c6572a983292bf069ade",
+    "parent": "5bfb37e54ae1dc8f76efc6d18b9a549dbe04ef7d",
+    "purpose": "gate"
+  },
+  "mode": "accept",
+  "reason": "condition 1.12 (accept-keys): key 'unit' is not in accept_keys",
+  "recorded_at": "2026-12-16T09:15:57.600680+00:00",
+  "schema": 1,
+  "shadow": {
+    "decision": null,
+    "ingest_lag_seconds": 41.539894,
+    "purpose": "gate",
+    "ttl_as_of": "2026-12-16T09:15:16+00:00",
+    "ttl_as_of_source": "created_at"
+  },
+  "tree": "6c23b73f09e97130eefe5eaeb2a4c2f213189c3d"
+}

@@ -1887,9 +1887,10 @@ equal to the routing entry's):
 |---|---|---|
 | `type` | required | `gh-actions`. `local` is refused: a local entry counts at every column with no trust entry. |
 | `mode` | `off` | `off` (today's behaviour), `shadow` (verify and record, never count) or `accept` (may satisfy `accept_at`). Rollback: `off`. |
-| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`, `finish-exact` (the top-level epic finish onto the integration branch; refused unless `submit` is also listed). `finish`, `molecule`, `union` and `postland` are refused. |
+| `accept_at` | `[]` | Columns a verdict may satisfy: `submit`, `merge`, `finish-exact` (the top-level epic finish onto the integration branch) and `release-exact` (the release preflight of main's tip, trust ADR Amendment RX); the last two are refused unless `submit` is also listed. `finish`, `molecule`, `union` and `postland` are refused. |
 | `shadow_at` | `[]` | Columns at which verdicts are verified and recorded but never count, under `shadow` or `accept`: a subset of the `accept_at` columns, disjoint from `accept_at`. Empty changes nothing. |
 | `accept_keys` | `[]` | Keys whose verdicts may count. Empty counts none. |
+| `release_push` | `false` | Step 2 of Amendment RX (RX.6), its own switch: `just release`'s push of the bump commit B with its tag may skip the local run of a key accepted at `release-exact` for B. Refused unless `mode: accept` lists `release-exact` in `accept_at`; every entry accepting `release-exact` must set it. Rollback: remove it. See [RELEASE-BUMP.md](RELEASE-BUMP.md). |
 | `max_age` | global TTL | ISO-8601 duration; may only shorten the TTL. |
 | `fence_mechanisms`, `fence_exempt_keys` | `[]` | Mechanisms that count as fenced; keys with no fenced leg. |
 | `validator_digests` | `[]` | Allow-listed validator digests (64 lowercase hex). Empty refuses `accept` ([runbook](runbooks/validator-digest-allow-list.md)). |

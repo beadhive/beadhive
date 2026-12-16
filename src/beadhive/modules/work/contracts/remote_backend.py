@@ -69,7 +69,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
-from ..domain.advisory_verdict import AdvisoryInputError, parse_advisory_verdict
+from ..domain.advisory_verdict import AdvisoryInputError, counts_problem, parse_advisory_verdict
 from ..domain.remote_validation import (
     VERDICT_COUNT_FIELDS,
     ArtifactName,
@@ -336,8 +336,11 @@ def reconcile_shards(
             problems.append(f"{name}: shard {index} was fetched twice")
         seen.append(index)
         if verdict["counts"] is None:
-            problems.append(f"{name}: shard {index} has no JUnit counts")
-            counted = False
+            if counts_problem(verdict, key.key) is not None:
+                problems.append(f"{name}: shard {index} has no JUnit counts")
+                counted = False
+            else:  # a declared non-pytest key: nothing to count, so nothing to reconcile
+                counted = False
         else:
             tests += sum(verdict["counts"][field] for field in VERDICT_COUNT_FIELDS)
     absent = [index for index in range(1, key.shards + 1) if index not in seen]

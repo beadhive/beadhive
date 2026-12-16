@@ -116,6 +116,8 @@ DISPATCH_WINDOW_S = 900.0
 _LOCK_FILE = ".lock"
 #: The exact-tree finish column (trust ADR Amendment S1B, 1b.1).
 FINISH_EXACT = "finish-exact"
+RELEASE_EXACT = "release-exact"
+_EXACT_COLUMNS = (FINISH_EXACT, RELEASE_EXACT)
 #: The dispatch shape whose requests a ``finish-exact`` entry can be (Amendment S1B, F1).
 _MAIN_WITH_INPUT = "main-with-input"
 
@@ -941,11 +943,13 @@ def attest_checked(
         problem = run_binding_problem(found, result.ref)
     if problem is not None:
         return Advisory(f"identity refused: {problem}")
-    if found is not None and (found.boundary == FINISH_EXACT) != (boundary == FINISH_EXACT):
-        return Advisory(
-            f"S1B F2: a run dispatched for {found.boundary or 'no column'} never counts at "
-            f"{boundary}; no verdict moves into or out of finish-exact"
-        )
-    if boundary == FINISH_EXACT:
+    if found is not None and (found.boundary in _EXACT_COLUMNS or boundary in _EXACT_COLUMNS):
+        if found.boundary != boundary:
+            return Advisory(
+                f"S1B F2 / RX R2: a run dispatched for {found.boundary or 'no column'} never "
+                f"counts at {boundary}; no verdict moves into or out of {FINISH_EXACT} or "
+                f"{RELEASE_EXACT}"
+            )
+    if boundary in _EXACT_COLUMNS:
         result = replace(result, ledger=found.facts if found is not None else None)
     return policy.attest(entry, key, boundary, tree, cmd_hash, result)

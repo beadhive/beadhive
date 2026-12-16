@@ -77,6 +77,17 @@ and re-verification is exactly what it was (:func:`expected_checks`):
   record attested elsewhere never counts at ``finish-exact`` (the attested store's read filter
   skips them first; ``reverify`` refuses them when handed one anyway).
 
+**release-exact** (trust ADR Amendment RX, RX.2).  The eighth column is the second exact column
+and takes the same three checks, so its cell is F5/R5 (``finish-landing``: local, relaxed, not
+a shared land), R1 and R2.  **R1** (``candidate``): the route ledger entry's boundary is
+``release-exact`` and its purpose the caller's (``gate`` for ``attest``); the run's commit
+(``Binding.commit``, from the ledger's RunRef) is R, and the run's bead and the signed
+``request.bead`` are R's release label (``release_label``); the signed ``candidate.commit`` is R
+(the tree match is the document checks').  At use the reader names its own R and the record's
+commit must be it.  **R2** (``column``): a record counts at ``release-exact`` only if it was
+accepted there, and a ``release-exact`` record counts at no other column, ``finish-exact``
+included.  R3: no pin set, identity or allow-list is added.
+
 ``shadow_at`` columns never count: their ``accept-at`` check fails with that reason.
 :meth:`ConfiguredTrustPolicy.shadow_evaluate` is the shadow evaluation of 1b.3 ("In
 ``shadow``"): the same check list, F1 with the purpose the caller names, the TTL as of the
@@ -120,6 +131,7 @@ from ..contracts.trust_seam import (
     check_identity,
 )
 from ..domain.keyless_policy import GITHUB_HOSTED, Refusal
+from ..domain.landing_boundary import release_label
 from ..domain.remote_attestation import (
     RemoteAttestationError,
     attestation_text,
@@ -133,8 +145,10 @@ __all__ = [
     "ACCEPTING_SHAPES",
     "AT_USE_CHECKS",
     "CHECKS",
+    "EXACT_COLUMNS",
     "FINISH_EXACT",
     "FINISH_EXACT_CHECKS",
+    "RELEASE_EXACT",
     "RETURN_TIME_CHECKS",
     "STATIC_CHECKS",
     "AttestationRecorder",
@@ -154,6 +168,12 @@ __all__ = [
 
 #: The exact-tree finish column (Amendment S1B, 1b.1).
 FINISH_EXACT: Column = "finish-exact"
+#: The release-exact column (Amendment RX, RX.1): the bump preflight's read of R.
+RELEASE_EXACT: Column = "release-exact"
+#: The two exact columns.  Each has its own cell and the three checks no other column evaluates
+#: (:data:`FINISH_EXACT_CHECKS`); the ``candidate`` check is F1 at one and R1 at the other, and
+#: ``column`` keeps each one's records apart from every other column's, and from each other.
+EXACT_COLUMNS: tuple[Column, ...] = (FINISH_EXACT, RELEASE_EXACT)
 
 #: The remote ``(type, dispatch shape)`` rows of the trust ADR section 2 table that may accept
 #: at all.  Which columns they accept at is :func:`accepting_columns`.
@@ -218,7 +238,7 @@ def expected_checks(boundary: str, *, at_use: bool = False) -> tuple[str, ...]:
     (or :data:`AT_USE_CHECKS` ``at_use``), without :data:`FINISH_EXACT_CHECKS` at every column
     but ``finish-exact`` -- so those columns expect exactly what they expected before S1B."""
     names = AT_USE_CHECKS if at_use else RETURN_TIME_CHECKS
-    if boundary == FINISH_EXACT:
+    if boundary in EXACT_COLUMNS:
         return names
     return tuple(name for name in names if name not in FINISH_EXACT_CHECKS)
 
@@ -590,12 +610,13 @@ class ConfiguredTrustPolicy:
                     "branch",
                 )
             )
-        if boundary == FINISH_EXACT:
-            checks.append(self._finish_landing())
+        if boundary in EXACT_COLUMNS:
+            checks.append(self._finish_landing(boundary))
         return tuple(checks)
 
-    def _finish_landing(self) -> TrustCheck:
-        """F5: a local land, ``relaxed`` validation, and not a shared land (known false)."""
+    def _finish_landing(self, boundary: Column = FINISH_EXACT) -> TrustCheck:
+        """F5 (and R5 at ``release-exact``): a local land, ``relaxed`` validation, and not a
+        shared land (known false)."""
         if (
             self.landing in _LOCAL_LANDING
             and self.validation in _FINISH_EXACT_VALIDATION
@@ -605,7 +626,7 @@ class ConfiguredTrustPolicy:
         shared = {True: "a shared land", False: "no shared land", None: "an unknown shared land"}
         return _no(
             "finish-landing",
-            f"finish-exact needs work.landing 'local', work.validation 'relaxed' and no shared "
+            f"{boundary} needs work.landing 'local', work.validation 'relaxed' and no shared "
             f"land; this hive has {self.landing!r}, {self.validation!r} and "
             f"{shared.get(self.shared_land, 'an unknown shared land')}",
         )
@@ -746,6 +767,8 @@ class ConfiguredTrustPolicy:
                 document = verified.attestation
         if boundary == FINISH_EXACT:
             checks.append(_candidate_check(document, result.ledger, binding, purpose=purpose))
+        elif boundary == RELEASE_EXACT:
+            checks.append(_release_check(document, result.ledger, binding, purpose=purpose))
         checks.extend(
             _document_checks(
                 document,
@@ -770,7 +793,7 @@ class ConfiguredTrustPolicy:
             binding=binding,
             verified=verified,
             material=material if verified is not None else None,
-            ledger=result.ledger if boundary == FINISH_EXACT else None,
+            ledger=result.ledger if boundary in EXACT_COLUMNS else None,
             shadow=facts,
         )
 
@@ -790,6 +813,7 @@ class ConfiguredTrustPolicy:
         recorded_boundary: str | None = None,
         ledger: LedgerFacts | None = None,
         candidate: FinishCandidate | None = None,
+        release_commit: str | None = None,
     ) -> TrustReport:
         """Re-check a stored attested record at use (module docstring).
 
@@ -801,12 +825,16 @@ class ConfiguredTrustPolicy:
         accepted at (F2: ``column``, evaluated whenever either side is ``finish-exact``),
         ``ledger`` the route ledger facts it kept and ``candidate`` the READER's own finish
         candidate (F1 at use: without one nothing counts at ``finish-exact``).
+
+        ``release-exact`` (Amendment RX): the same ``recorded_boundary`` / ``ledger`` (R2 and
+        R1), and ``release_commit`` the READER's own R (R1 at use: without one nothing counts at
+        ``release-exact``).
         """
         check_identity(key, boundary, tree, cmd_hash)
         static = self.static_checks(entry, key, boundary) if not entry.is_local else ()
         rule = self.trust.get(entry.name)
         checks = list(static)
-        if FINISH_EXACT in (boundary, recorded_boundary) and not entry.is_local:
+        if (boundary in EXACT_COLUMNS or recorded_boundary in EXACT_COLUMNS) and not entry.is_local:
             checks.append(_column_check(boundary, recorded_boundary))
         expected = expected_checks(boundary, at_use=True)
         if entry.is_local or rule is None or not all(check.ok for check in checks):
@@ -845,6 +873,12 @@ class ConfiguredTrustPolicy:
                 if candidate is not None
                 else _no("candidate", "the reader named no finish candidate (M, P, C, epic)")
             )
+        elif boundary == RELEASE_EXACT:
+            checks.append(
+                _release_check(document, ledger, binding, purpose="gate", expect=release_commit)
+                if release_commit is not None
+                else _no("candidate", "the reader named no release commit (R)")
+            )
         checks.extend(
             _document_checks(
                 document,
@@ -869,7 +903,7 @@ class ConfiguredTrustPolicy:
             verified=verified,
             material=material if verified is not None else None,
             expected=expected,
-            ledger=ledger if boundary == FINISH_EXACT else None,
+            ledger=ledger if boundary in EXACT_COLUMNS else None,
         )
 
     # ---- the offline verification --------------------------------------------------------
@@ -1194,14 +1228,14 @@ def _completed_at(attestation: Mapping | None) -> dt.datetime | None:
 
 
 def _column_check(boundary: str, recorded: str | None) -> TrustCheck:
-    """F2 at use: only a ``finish-exact`` record counts at ``finish-exact``, and it counts
-    nowhere else."""
-    if boundary == FINISH_EXACT and recorded == FINISH_EXACT:
-        return _ok("column", "attested at finish-exact")
+    """F2 / R2 at use: only an exact-column record counts at that same column, and it counts
+    nowhere else: a ``finish-exact`` record never counts at ``release-exact`` or the reverse."""
+    if boundary in EXACT_COLUMNS and recorded == boundary:
+        return _ok("column", f"attested at {boundary}")
     return _no(
         "column",
         f"a record attested at {recorded or 'an unknown column'} never counts at {boundary}: "
-        "no verdict moves into or out of finish-exact",
+        f"no verdict moves into or out of {FINISH_EXACT} or {RELEASE_EXACT}",
     )
 
 
@@ -1245,6 +1279,48 @@ def _candidate_check(
     if signed_bead != found.epic:
         return _no("candidate", "the signed request.bead is not the epic")
     return _ok("candidate", f"M {found.merge[:12]} of {found.epic}")
+
+
+def _release_check(
+    document: Mapping | None,
+    ledger: LedgerFacts | None,
+    binding: Binding,
+    *,
+    purpose: str,
+    expect: str | None = None,
+) -> TrustCheck:
+    """R1: the run is the release preflight's own run for its R (module docstring).  The route
+    ledger entry's boundary is ``release-exact`` and its purpose the caller's; the run's commit
+    (the ledger's :class:`RunRef`, computed from local git) is R, and the run's bead and the
+    signed ``request.bead`` are R's release label.  ``expect`` is the reader's own R at use
+    (``None`` at return time, where the ledger is the client's own record of the run)."""
+    if ledger is None:
+        return _no("candidate", "no route ledger entry facts for the run")
+    if ledger.boundary != RELEASE_EXACT:
+        return _no("candidate", f"the route ledger entry's boundary is {ledger.boundary!r}")
+    if ledger.purpose != purpose:
+        return _no(
+            "candidate", f"the route ledger entry's purpose is {ledger.purpose!r}, not {purpose!r}"
+        )
+    if not is_object_id(binding.commit):
+        return _no("candidate", "the run's candidate commit is not an object id")
+    label = release_label(binding.commit)
+    if ledger.bead != label or binding.bead != label:
+        return _no("candidate", "the run's bead is not the release label of its commit")
+    if expect is not None and expect != binding.commit:
+        return _no("candidate", "the record names another commit than the release R")
+    if document is None:
+        return _not_evaluated("candidate", "no valid attestation")
+    try:
+        signed_commit = document["candidate"]["commit"]
+        signed_bead = document["request"]["bead"]
+    except (KeyError, TypeError):
+        return _not_evaluated("candidate", "the attestation is malformed")
+    if signed_commit != binding.commit:
+        return _no("candidate", "the signed candidate.commit is not R")
+    if signed_bead != label:
+        return _no("candidate", "the signed request.bead is not R's release label")
+    return _ok("candidate", f"R {binding.commit[:12]} ({label})")
 
 
 def _ordered(checks: Iterable[TrustCheck]) -> tuple[TrustCheck, ...]:

@@ -31,6 +31,11 @@ itself.  This module is where it meets the world (trust ADR sections 5, 6 and 8)
   (``reuse_filter(..., finish=)``) can reach the column, and the filter then reads only records
   accepted at ``finish-exact`` and re-verifies them against that candidate (F1, F2).  F5's
   shared-land input is :attr:`HiveTrustSettings.shared_land`.
+* **release-exact** (trust ADR Amendment RX).  Only a caller that names its release commit R
+  (``reuse_filter(..., release_commit=)``, phase ``release`` onto the integration branch) can
+  reach the column; the filter then reads only records accepted at ``release-exact`` and
+  re-verifies them against R (R1, R2).  With ``release-exact`` not configured the filter is
+  ``None`` before anything is read, as at every column.
 """
 
 from __future__ import annotations
@@ -63,6 +68,8 @@ __all__ = [
     "TrustInputs",
     "may_accept_at",
     "may_shadow_at",
+    "release_exact_entries",
+    "release_push_entries",
     "reuse_filter",
     "trust_inputs",
     "trust_policy_for_hive",
@@ -203,6 +210,8 @@ class AttestedReuse:
     store: AttestedStore
     boundary: Column
     candidate: FinishCandidate | None = None
+    #: The gate's own release commit R (``release-exact`` only, R1 at use).
+    release_commit: str | None = None
 
     def lookup(self, key: str, cmd_hash: str, tree: str) -> TrustReport | None:
         """An accepted re-verification of a stored attested record of ``key`` at ``tree`` and
@@ -226,6 +235,7 @@ class AttestedReuse:
                 recorded_boundary=found.boundary,
                 ledger=found.ledger,
                 candidate=self.candidate,
+                release_commit=self.release_commit,
             )
             if report.accepted:
                 return report
@@ -265,6 +275,73 @@ def may_shadow_at(cfg, boundary: str | None) -> bool:
     )
 
 
+#: The column of the release preflight's read (trust ADR Amendment RX, RX.1).
+_RELEASE_EXACT = "release-exact"
+#: The only remote row with a ``release-exact`` cell (Amendment RX, RX.1).
+_RELEASE_EXACT_ROW = ("gh-actions", "main-with-input")
+
+
+def release_exact_entries(cfg, entry, *, accept: bool) -> tuple[str, ...]:
+    """The routed ``gh-actions`` ``main-with-input`` entries whose trust rule lists
+    ``release-exact`` (trust ADR Amendment RX), by name.
+
+    With ``accept`` only the entries in ``mode: accept`` that list it in ``accept_at`` (the
+    configuration RX.5's bump-tree rule keys on); without it every entry that lists it in
+    ``shadow_at`` or ``accept_at`` under ``mode: shadow`` or ``accept`` (what ``--remote`` may
+    dispatch for, RX.3 step 1).  A config read and nothing else: no attestation, route ledger
+    entry or store is read.  A refused trust or routing configuration answers ``()``, and so
+    does a configuration that names ``release-exact`` nowhere, before anything is validated."""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping) or not any(
+        isinstance(rule, Mapping)
+        and any(
+            isinstance(rule.get(field), list) and _RELEASE_EXACT in rule[field]
+            for field in ("accept_at", "shadow_at")
+        )
+        for rule in section.values()
+    ):
+        return ()
+    inputs = trust_inputs(cfg, entry)
+    if inputs.problems:
+        return ()
+    found: list[str] = []
+    for name, backend in sorted(inputs.routed.items()):
+        rule = inputs.trust.get(name)
+        if rule is None or (backend.type, backend.dispatch_shape) != _RELEASE_EXACT_ROW:
+            continue
+        if accept:
+            listed = rule.mode == "accept" and _RELEASE_EXACT in rule.accept_at
+        else:
+            listed = rule.mode in ("shadow", "accept") and (
+                _RELEASE_EXACT in rule.accept_at or _RELEASE_EXACT in rule.shadow_at
+            )
+        if listed:
+            found.append(name)
+    return tuple(found)
+
+
+def release_push_entries(cfg, entry) -> tuple[str, ...]:
+    """The entries step 2 of Amendment RX (RX.6) lets the release push read, by name: every
+    routed entry accepting ``release-exact`` (:func:`release_exact_entries` with ``accept``),
+    and only when **each** of them sets its own ``release_push`` switch.  An entry accepting
+    ``release-exact`` without the switch could otherwise count at the release push through the
+    shared column, so one such entry answers ``()`` for the hive.  A config read and nothing
+    else; a configuration that sets ``release_push`` nowhere (the default) answers ``()``
+    before anything is validated, and so does a refused one."""
+    section = _work(cfg).get(routing_config.TRUST_KEY)
+    if not isinstance(section, Mapping) or not any(
+        isinstance(rule, Mapping) and rule.get("release_push") is True for rule in section.values()
+    ):
+        return ()
+    accepted = release_exact_entries(cfg, entry, accept=True)
+    if not accepted:
+        return ()
+    trust = trust_inputs(cfg, entry).trust
+    if not all(getattr(trust.get(name), "release_push", False) is True for name in accepted):
+        return ()
+    return accepted
+
+
 def reuse_filter(
     cfg,
     entry,
@@ -277,6 +354,7 @@ def reuse_filter(
     material: TrustMaterial | None = None,
     verifier_factory: VerifierFactory | None = None,
     finish: FinishCandidate | None = None,
+    release_commit: str | None = None,
 ) -> AttestedReuse | None:
     """The boundary read filter for a gate under ``phase`` onto ``target_ref``, or ``None``.
 
@@ -284,14 +362,20 @@ def reuse_filter(
     column ``landing_boundary(phase, target_ref, integration_branch)`` gives; only then is
     ``settings()`` read.  Also ``None`` when the hive has no validation root or its policy has a
     trust problem.  ``finish`` is the caller's finish candidate: its M is ``landing_boundary``'s
-    ``candidate`` (row 1a or 1b), and the filter re-verifies against it (Amendment S1B)."""
+    ``candidate`` (row 1a or 1b), and the filter re-verifies against it (Amendment S1B).
+    ``release_commit`` is the release preflight's R (Amendment RX): with ``phase`` ``release`` onto
+    the integration branch it is ``landing_boundary``'s ``candidate`` (row 1c), the filter reads
+    only ``release-exact`` records (R2) and re-verifies them against R (R1).  A caller passing
+    both ``finish`` and ``release_commit`` is refused: a gate has one candidate."""
     if not isinstance(phase, str) or not isinstance(cfg, Mapping):
+        return None
+    if finish is not None and release_commit is not None:
         return None
     boundary = landing_boundary(
         phase,
         target_ref,
         integration_branch,
-        candidate=finish.merge if finish is not None else None,
+        candidate=finish.merge if finish is not None else release_commit,
     )
     if not may_accept_at(cfg, boundary):
         return None
@@ -314,4 +398,5 @@ def reuse_filter(
         store=AttestedStore(hive.validation_root),
         boundary=boundary,
         candidate=finish if boundary == "finish-exact" else None,
+        release_commit=release_commit if boundary == "release-exact" else None,
     )

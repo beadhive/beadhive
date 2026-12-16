@@ -115,6 +115,7 @@ __all__ = [
 UNKNOWN = 75
 MAIN_WITH_INPUT = "main-with-input"
 _FINISH_EXACT: Column = "finish-exact"
+_RELEASE_EXACT: Column = "release-exact"
 
 RoutingEntry = LocalRoutingBackend | GhActionsRoutingBackend
 
@@ -142,6 +143,9 @@ class Candidate:
     #: Trust ADR Amendment S1B: the finish candidate's M, P and C (``commit`` is then M and
     #: ``bead`` the epic).  ``None`` -- every gate but a top-level finish -- changes nothing.
     finish: FinishCandidate | None = None
+    #: Trust ADR Amendment RX: the release commit R of a ``release-exact`` run (``commit`` is
+    #: then R and ``bead`` R's release label).  ``None`` -- every other gate -- changes nothing.
+    release: str | None = None
 
 
 @dataclass(frozen=True)
@@ -381,12 +385,24 @@ class RoutedGate:
         requests carry M, P and C and whose gate run carries evidence keys."""
         return self.candidate.finish is not None and self.router.boundary == _FINISH_EXACT
 
+    @property
+    def _exact(self) -> bool:
+        """A gate at an exact column with its own candidate: a finish (M, P, C at
+        ``finish-exact``) or a release run (R at ``release-exact``, Amendment RX, RX.3 step 1).
+        Only such a gate's run carries evidence keys."""
+        return self._finishing or (
+            self.candidate.release is not None
+            and self.candidate.release == self.candidate.commit
+            and self.router.boundary == _RELEASE_EXACT
+        )
+
     def _evidence_for(self, backend: RoutingEntry) -> list[str]:
         """The keys that ride in ``backend``'s gate request as evidence (Amendment S1B step 3):
         keys placed locally whose advisory shadow this entry would have taken -- admitted by its
-        ``accepts.keys`` but not counted by trust.  Only a finishing gate, only a
+        ``accepts.keys`` but not counted by trust.  Only an exact gate (a finish, or a release
+        run: Amendment RX names every admitted release key in R's request), only a
         ``main-with-input`` entry; otherwise none (today's request, byte for byte)."""
-        if not self._finishing or backend.dispatch_shape != MAIN_WITH_INPUT:
+        if not self._exact or backend.dispatch_shape != MAIN_WITH_INPUT:
             return []
         return [
             name

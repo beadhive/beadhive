@@ -4,7 +4,7 @@ Two sibling trees under the hive's ``<git-private>/validation`` root, neither of
 reader (``runs/``, ``verdicts/``, ``carried/``, ``advisory/``) ever looks in:
 
 * ``attested/<tree>/<cmd_hash>/<backend>-<run_id>.json`` (``<backend>-<run_id>-finish-exact.json``
-  at ``finish-exact``) -- one record per ACCEPTED key
+  at ``finish-exact``, ``-release-exact`` at ``release-exact``) -- one record per ACCEPTED key
   attestation (section 6c), written only for an ``Accepted`` report.  Beside it the exact bytes
   the verification read: ``.attestation.json`` (the signed subject), ``.sigstore.jsonl`` (the
   bundle) and, when the run had one, ``.junit.xml`` (the merged report it digests).  The record
@@ -26,6 +26,11 @@ column never sees one, even for an equal tree (T_M often equals an already-attes
 ``finish-exact`` record also keeps the route ledger facts F1 matched (``ledger``), and a shadow
 evaluation's report its ``shadow`` facts; neither key is written for any other record.
 
+**release-exact** (trust ADR Amendment RX, R2).  The same rule, with the column a reader asks
+for: a reader at ``release-exact`` sees only records accepted at ``release-exact`` (not even a
+``finish-exact`` one), and a reader at any other column, ``finish-exact`` included, never sees a
+``release-exact`` record.
+
 Files are written atomically (temp file + rename); a store that cannot be written raises
 ``OSError`` to the caller, never a silent pass.
 """
@@ -44,7 +49,7 @@ from pathlib import Path
 
 from ..contracts.trust_seam import BackendEntry, LedgerFacts
 from ..domain.remote_validation import is_name, is_object_id
-from .trust_policy import FINISH_EXACT, Binding, RetainedMaterial, TrustReport
+from .trust_policy import EXACT_COLUMNS, Binding, RetainedMaterial, TrustReport
 
 __all__ = [
     "ATTESTED_DIR",
@@ -123,12 +128,13 @@ class AttestedStore:
 
     @staticmethod
     def _stem(report: TrustReport) -> str:
-        """``<entry>-<run>``; a ``finish-exact`` report adds ``-finish-exact`` (Amendment S1B),
-        so a record or report of that column never shares a file name with another column's.
+        """``<entry>-<run>``; a ``finish-exact`` or ``release-exact`` report adds ``-<column>``
+        (Amendments S1B and RX), so a record or report of that column never shares a file name
+        with another column's.
         Every other stem is unchanged, and readers glob every name, so old files still read."""
         run = report.binding.run_id if report.binding is not None else None
         stem = f"{report.entry.name}-{run if run is not None else 'norun'}"
-        return f"{stem}-{FINISH_EXACT}" if report.boundary == FINISH_EXACT else stem
+        return f"{stem}-{report.boundary}" if report.boundary in EXACT_COLUMNS else stem
 
     # ---- the recorder --------------------------------------------------------------------
 
@@ -258,9 +264,9 @@ class AttestedStore:
 
 def _same_side(reader: str, recorded: str | None) -> bool:
     """F2: whether a record accepted at ``recorded`` may be read at ``reader`` at all."""
-    if reader == FINISH_EXACT:
-        return recorded == FINISH_EXACT
-    return recorded != FINISH_EXACT
+    if reader in EXACT_COLUMNS:
+        return recorded == reader  # R2: not even the other exact column's record
+    return recorded not in EXACT_COLUMNS
 
 
 def _entry_json(entry: BackendEntry) -> dict:
