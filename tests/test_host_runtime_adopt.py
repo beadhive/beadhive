@@ -119,6 +119,11 @@ class Host:
         }
         self.commands = Commands(dict(self.commands_answers))
         self.frame = False
+        # The fake catalog's answer at staging, and the fake measurement the frame reports for
+        # the running release (bh-dvcc4f.6). The fake stage seals ``"1" * 64``.
+        self.verified = False
+        self.running = "sha256:" + "1" * 64
+        self.measured: list[str] = []
         self.staged: list[str] = []
         self.launched: list[tuple[str, tuple[str, ...]]] = []
 
@@ -200,7 +205,7 @@ class Host:
             "measured_digest": "1" * 64,
             "artifact_sha256": "2" * 64,
             "target": "x86_64-unknown-linux-gnu",
-            "artifact_verified": False,
+            "artifact_verified": self.verified,
             "extras": [],
             "catalog_row": None,
             "sealed_at": "2026-12-06T00:00:00Z",
@@ -217,12 +222,17 @@ class Host:
         shutil.copy(self.home / "releases" / version / "bin" / "bh", launcher / "bh-host-launch")
         return 0, ""
 
+    def running_digest(self) -> str:
+        self.measured.append(self.running)
+        return self.running
+
     def seams(self) -> host_runtime_adopt.Seams:
         return host_runtime_adopt.Seams(
             key=self.key,
             backend=lambda launcher, bin_dir: self.backend(launcher, bin_dir),
             frame=self.frame,
             running_version=VERSION,
+            running_digest=self.running_digest,
             stage=self.stage,
             launch=self.launch,
             bin_dir=self.bin_dir,
@@ -466,22 +476,137 @@ def test_the_flag_is_recorded_in_the_seal(host):
     assert not host_runtime_adopt.admits_launcher(seal, frame=True)
 
 
-@pytest.mark.parametrize("flag", [False, True])
-def test_a_frame_refuses_naming_the_catalog_prerequisite(host, flag):
+@pytest.mark.parametrize("verified", [False, True])
+def test_a_frame_refuses_the_unverified_launcher_flag_before_anything(host, verified):
     host.legacy()
     host.frame = True
+    host.verified = verified
     before = host.picture()
 
     with pytest.raises(host_runtime_adopt.AdoptRefused) as refused:
-        host_runtime_adopt.adopt(host.home, host.seams(), allow_unverified_launcher=flag)
+        host_runtime_adopt.adopt(host.home, host.seams(), allow_unverified_launcher=True)
 
     message = str(refused.value)
     assert "frame" in message
     assert "per-artifact catalog rows" in message
     assert "artifact_verified: true" in message
-    assert host.staged == [] and host.launched == []
+    assert host.staged == [] and host.launched == [] and host.measured == []
     assert host.picture() == before
     assert not (host.home / "releases").exists()
+
+
+def test_a_frame_with_no_current_stages_then_refuses_an_unverified_seal(host):
+    """bh-dvcc4f.6: the running version is staged first, then the frame check reads the
+    **staged** seal and refuses it before the first pointer."""
+    host.legacy()
+    host.frame = True
+    before = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused) as refused:
+        host_runtime_adopt.adopt(host.home, host.seams())
+
+    message = str(refused.value)
+    assert f"staged seal of {VERSION}" in message
+    assert "per-artifact catalog rows" in message
+    assert "artifact_verified: true" in message
+    assert host.staged == [VERSION]
+    assert host.launched == [] and host.measured == []
+    assert not os.path.lexists(host.home / "current")
+    assert not (host.home / "adopt").exists()
+    assert host.picture() == before
+    seal = host_runtime_reader.read_seal(host.home, VERSION)
+    assert seal is not None and "allow_unverified_launcher" not in seal
+
+
+@pytest.mark.parametrize(
+    "running",
+    ["sha256:" + "f" * 64, "f" * 64, "", "sha256:"],
+    ids=["other-release", "bare-other", "empty", "prefix-only"],
+)
+def test_a_frame_with_no_current_refuses_a_digest_mismatch_before_the_switch(host, running):
+    """ADR "Migration from today's layout" step 2: the staged release's measured digest must
+    equal the one the frame reports, so no identity changes."""
+    host.legacy()
+    host.frame = True
+    host.verified = True
+    host.running = running
+    before = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="measured digest") as refused:
+        host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert "identity" in str(refused.value)
+    assert host.staged == [VERSION] and host.measured == [running]
+    assert host.launched == []
+    assert not os.path.lexists(host.home / "current")
+    assert not (host.home / "launcher").exists()
+    assert not (host.home / "adopt").exists()
+    assert host.picture() == before
+
+
+@pytest.mark.parametrize("running", ["sha256:" + "1" * 64, "1" * 64], ids=["prefixed", "bare"])
+def test_a_frame_with_no_current_adopts_a_verified_seal_with_the_running_digest(host, running):
+    """The seal stores bare hex and the measurement ``sha256:<hex>``: compared unprefixed."""
+    host.legacy()
+    host.frame = True
+    host.verified = True
+    host.running = running
+
+    result = host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert result.action == "adopted" and result.release == VERSION
+    assert host.staged == [VERSION] and len(host.measured) == 1
+    assert host.launched == [("switch", (VERSION,))]
+    assert os.readlink(host.home / "current") == f"releases/{VERSION}"
+    seal = host_runtime_reader.read_seal(host.home, VERSION)
+    assert seal is not None and "allow_unverified_launcher" not in seal
+
+
+def test_a_frame_with_a_verified_current_needs_no_running_digest(host):
+    """The digest check guards the first pointer only: a frame that already has ``current``
+    (a repair, or a pointer the rollout made) adopts ``current``'s release as it is."""
+    host.verified = True
+    host.stage(VERSION)
+    os.symlink(f"releases/{VERSION}", host.home / "current")
+    host.legacy()
+    host.frame = True
+    host.running = "sha256:" + "f" * 64
+
+    result = host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert result.action == "adopted"
+    assert host.launched == [] and host.measured == []
+
+
+def test_a_frame_refuses_an_unverified_current(host):
+    host.stage(VERSION)
+    os.symlink(f"releases/{VERSION}", host.home / "current")
+    host.legacy()
+    host.frame = True
+    before = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="per-artifact catalog rows"):
+        host_runtime_adopt.adopt(host.home, host.seams())
+
+    assert host.staged == [VERSION] and host.launched == [] and host.measured == []
+    assert host.picture() == before
+    assert not (host.home / "adopt").exists()
+
+
+def test_the_default_running_digest_refuses_when_the_release_cannot_be_measured(monkeypatch):
+    from beadhive import release_measurement
+
+    def unmeasurable():
+        raise OSError("planted: no RECORD")
+
+    monkeypatch.setattr(release_measurement, "installed_release", unmeasurable)
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="measured digest cannot be read"):
+        host_runtime_adopt._running_digest()
+
+    monkeypatch.setattr(
+        release_measurement, "installed_release", lambda: {"id": "x", "digest": "sha256:ab"}
+    )
+    assert host_runtime_adopt._running_digest() == "sha256:ab"
 
 
 def test_adopt_refuses_during_an_unconfirmed_switch(host):

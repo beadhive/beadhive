@@ -5,14 +5,20 @@ docs/HOST-RUNTIME.md ("Adoption"). Adopt, each step idempotent, so a second run 
 whose unit an older ``bh host daemon install`` overwrote:
 
 1. **Refusals first, before any write.** An unconfirmed or unreadable switch, and a ``current``
-   that is not a ``releases/<v>`` link, refuse. On a **frame**, adoption needs ``current``
+   that is not a ``releases/<v>`` link, refuse. On a **frame**, adoption needs the release
    sealed ``artifact_verified: true``, which staging sets only from a matching per-artifact
    catalog row plus an active manifest row (bh-do0bcq); otherwise a frame refuses and the
    message names that prerequisite
-   (:data:`CATALOG_PREREQUISITE`); ``--allow-unverified-launcher`` is refused there too.
+   (:data:`CATALOG_PREREQUISITE`); ``--allow-unverified-launcher`` is refused there too. A
+   frame with ``current`` checks ``current``'s seal here; a frame without one checks the seal
+   it stages in step 2 instead, before the first pointer (bh-dvcc4f.6).
 2. **The release.** ``current``'s release when there is one; otherwise the running version,
    staged (a no-op when already sealed) and then made the first pointer by
-   ``bh-host-launch switch`` (Python never writes ``current``). On a non-frame host whose seal
+   ``bh-host-launch switch`` (Python never writes ``current``). On a frame the staged seal must
+   say ``artifact_verified: true`` and its ``measured_digest`` must equal the digest the frame
+   reports for the running release (``Seams.running_digest``; ADR "Migration from today's
+   layout" step 2, "so no identity changes"); either failing refuses before the switch. On a
+   non-frame host whose seal
    is ``artifact_verified: false``, ``--allow-unverified-launcher`` is required and recorded in
    that seal as ``allow_unverified_launcher: true`` (ADR Decision 10), so later promotions of
    the same release pass the launcher rule.
@@ -174,6 +180,11 @@ class Seams:
     when *launcher* is set. ``launch(subcommand, args, target)`` runs ``bh-host-launch`` and
     returns its exit code and output.
 
+    ``running_digest()`` is the measured digest the frame reports for the running release
+    (``release_measurement.installed_release()["digest"]``, ``sha256:<hex>``); adopt calls it
+    only on a frame with no ``current``, and it raises :class:`AdoptRefused` when the running
+    release cannot be measured.
+
     ``system_unit_dir`` is where adopt looks for a system unit already running this
     ``$BH_HOME``'s daemon (:data:`SYSTEM_UNIT_NAMES`; ``None``: none is looked for), and
     ``system_backend(unit, launcher, bin_dir)`` returns the drop-in backend for one
@@ -185,6 +196,7 @@ class Seams:
     backend: Callable[[str | None, str | None], UnitBackend]
     frame: bool
     running_version: str | None
+    running_digest: Callable[[], str]
     stage: Callable[[str], None]
     launch: Callable[[str, Sequence[str], str | None], tuple[int, str]]
     bin_dir: Path
@@ -280,6 +292,35 @@ def admits_launcher(seal: dict[str, Any], *, frame: bool) -> bool:
     if seal.get("artifact_verified") is True:
         return True
     return seal.get("allow_unverified_launcher") is True and not frame
+
+
+def _bare_digest(value: object) -> str | None:
+    """*value* as bare lowercase hex (seals store bare hex, the measurement ``sha256:<hex>``);
+    ``None`` when there is no hex to compare."""
+    if not isinstance(value, str):
+        return None
+    return value.strip().removeprefix("sha256:").lower() or None
+
+
+def _check_staged_on_frame(version: str, seal: dict[str, Any], seams: Seams) -> None:
+    """The frame's first pointer (bh-dvcc4f.6): the **staged** seal must be
+    ``artifact_verified: true`` (:data:`CATALOG_PREREQUISITE`) and its ``measured_digest`` must
+    equal the digest the frame reports for the running release, so adopting changes no identity
+    (ADR "Migration from today's layout", step 2). Raises :class:`AdoptRefused` otherwise."""
+    if seal.get("artifact_verified") is not True:
+        raise AdoptRefused(
+            f"this host is a frame and the staged seal of {version} is not artifact_verified: "
+            f"true: {CATALOG_PREREQUISITE}"
+        )
+    staged = _bare_digest(seal.get("measured_digest"))
+    running = _bare_digest(seams.running_digest())
+    if staged is None or running is None or staged != running:
+        raise AdoptRefused(
+            f"this host is a frame and the staged release {version}'s measured digest "
+            f"({seal.get('measured_digest')}) is not the digest the frame reports for the "
+            f"running release ({running}); adopting it would change the frame's identity. "
+            "Stage the release the frame runs, or install the staged one, then adopt again"
+        )
 
 
 def _allow_in_seal(home: Path, version: str, seal: dict[str, Any]) -> None:
@@ -827,10 +868,14 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
     record = read_record(home)
     snap = reader.snapshot(home)
     if seams.frame:
-        version = snap.current.release
-        seal = reader.read_seal(home, version) if version else None
-        if allow_unverified_launcher or seal is None or seal.get("artifact_verified") is not True:
+        if allow_unverified_launcher:
             raise AdoptRefused(f"this host is a frame: {CATALOG_PREREQUISITE}")
+        if snap.current.kind != "absent":
+            # With no current, the staged seal is checked after staging, before the switch.
+            version = snap.current.release
+            seal = reader.read_seal(home, version) if version else None
+            if seal is None or seal.get("artifact_verified") is not True:
+                raise AdoptRefused(f"this host is a frame: {CATALOG_PREREQUISITE}")
     found = reader.classify_snapshot(snap)
     if found.row == reader.UNREADABLE:
         raise AdoptRefused(f"the switch record is unreadable ({found.detail}); see status")
@@ -864,6 +909,8 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
     seal = reader.read_seal(home, version)
     if seal is None:
         raise AdoptRefused(f"releases/{version} is not sealed")
+    if first_pointer and seams.frame:
+        _check_staged_on_frame(version, seal, seams)
     if not admits_launcher(seal, frame=seams.frame):
         if not allow_unverified_launcher:
             raise AdoptRefused(
@@ -1150,6 +1197,20 @@ def _frame() -> bool:
         return True
 
 
+def _running_digest() -> str:
+    """The measured digest this frame reports for the running release (its heartbeat's
+    source, ``release_measurement.installed_release``)."""
+    from . import release_measurement
+
+    try:
+        return release_measurement.installed_release()["digest"]
+    except Exception as exc:  # noqa: BLE001 - unmeasurable refuses (fail closed)
+        raise AdoptRefused(
+            f"the running release's measured digest cannot be read ({exc}); a frame adopts "
+            "only a staged release whose digest matches the one it reports"
+        ) from None
+
+
 def _launch(home: Path) -> Callable[[str, Sequence[str], str | None], tuple[int, str]]:
     import subprocess
 
@@ -1222,6 +1283,7 @@ def default_seams(home: Path, *, wheel: Path | None = None) -> Seams:
         backend=_backend_factory(),
         frame=_frame(),
         running_version=process_versions.installed_version(),
+        running_digest=_running_digest,
         stage=stage,
         launch=_launch(home),
         bin_dir=bin_dir_for(home),
