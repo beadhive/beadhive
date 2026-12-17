@@ -734,6 +734,21 @@ amendment's status.
     candidate job that uploads under that name first is replaced only by the partition job's
     upload retry (`overwrite`). That is no weaker than before, when the collect job, which runs
     candidate code, wrote the document itself.
+  - **2026-12-17, `bh-f0r49c`: the collect document is bound to its partition job.** The
+    residual above is closed with the `bh-m0ze1f` scheme. After its upload, each partition leg
+    writes the collect document's artifact id to its own slot of the `partition` job's outputs
+    (`collect_id_00` to `collect_id_31`), which no other job can write. The attest job no longer
+    downloads `collect-*` by name: it downloads the collect documents by those ids, beside the
+    fenced verdicts. A squat by the collect job is overwritten by the partition job's upload
+    retry, which binds its own upload and warns. When every partition upload fails, or the
+    bound document is replaced later, no collect document is bound and the key is `error`,
+    never a pass. The plan refuses a request with more than 32 sharded keys.
+    `tests/test_collect_document_squatting.py` replays the attack: the collect job uploads a
+    `collected` document that hides a selected test no shard ran, and the partition job's
+    uploads are lost. Before the fix the key was signed as `pass`; now it is refused. What
+    remains: the selection is still candidate data (above). The client still fetches the
+    collect document by name to reconcile the shard verdicts it reads, outside the validator;
+    the attestation it verifies is the one the attest job wrote from the bound document.
 - **Host sockets: the `/run` class is closed, two narrower ones remain.** The user-bus forgery
   the review found, and every other host socket under `/run`, is closed by the fence's private
   `/run` (above). Two cases stay outside it. A host unix socket kept elsewhere is visible
