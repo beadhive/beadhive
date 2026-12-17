@@ -36,6 +36,7 @@ _PLATFORM_ARCH = {"amd64": "linux-x86_64", "arm64": "linux-aarch64"}
 _BEADS = re.compile(
     r'asset = "beads_([\d.]+)_linux_(amd64|arm64)\.tar\.gz";\s*hash = "sha256-([^"]+)"'
 )
+_BEADS_CHANNEL = re.compile(r"beadsChannel = \{(.*?)\};", re.DOTALL)
 _DOLT = re.compile(r'asset = "dolt-linux-(amd64|arm64)\.tar\.gz";\s*hash = "sha256-([^"]+)"')
 _DOLT_VERSION = re.compile(r"dolthub/dolt/releases/download/v([\d.]+)/\$\{release\.asset\}")
 
@@ -47,9 +48,16 @@ def _hex(sri_b64: str) -> str:
 def flake_pins(flake_text: str) -> dict[str, dict]:
     """``{"beads"|"dolt": {"version": str, "platforms": {linux-ARCH: hex}}}`` from flake.nix."""
     pins: dict[str, dict] = {}
+    # flake.nix carries one bd release per channel (bh-evydg6). ``beads`` is the STABLE toolchain's
+    # (`packages.beads`, what [tools.bd] pins); the latest toolchain's is ``beads-latest``.
+    by_version: dict[str, dict[str, str]] = {}
     for version, arch, b64 in _BEADS.findall(flake_text):
-        pin = pins.setdefault("beads", {"version": version, "platforms": {}})
-        pin["platforms"][_PLATFORM_ARCH[arch]] = _hex(b64)
+        by_version.setdefault(version, {})[_PLATFORM_ARCH[arch]] = _hex(b64)
+    for key, channel in (("beads", "stable"), ("beads-latest", "latest")):
+        chosen = _BEADS_CHANNEL.search(flake_text)
+        version = re.search(rf'{channel} = "([\d.]+)";', chosen.group(1)) if chosen else None
+        if version and version.group(1) in by_version:
+            pins[key] = {"version": version.group(1), "platforms": by_version[version.group(1)]}
     dolt_version = _DOLT_VERSION.search(flake_text)
     for arch, b64 in _DOLT.findall(flake_text):
         pin = pins.setdefault(

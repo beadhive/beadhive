@@ -3,8 +3,8 @@
 Pure Python, no ``dolt`` / ``bd`` needed: checks that the pins in ``flake.nix`` and
 ``docker/toolchain-metadata.json`` lie inside the configured ranges
 (:func:`harness.trigger_canary.canary_ranges`: defaults ``dolt ===2.3.5 || ===2.7.7`` / ``bd
->=1.3.0,<1.4``, overridable by ``BH_FENCE_CANARY_DOLT_RANGE`` / ``BH_FENCE_CANARY_BD_RANGE``). A
-bump inside a range
+>=1.3.0,<1.4 || ===1.4.0``, overridable by ``BH_FENCE_CANARY_DOLT_RANGE`` /
+``BH_FENCE_CANARY_BD_RANGE``). A bump inside a range
 needs no test edit (the integration canary still runs on every land and proves it); a pin outside
 fails here, in ``just check``, so the range is widened deliberately after ``just fence-canary``.
 A Dolt pin must also have a profile measured on exactly that version (bh-i9pfdm, fail-closed), so
@@ -54,10 +54,10 @@ def test_every_pin_source_is_inside_the_configured_ranges():
 def test_the_default_ranges_are_pinned_and_admit_todays_pins():
     # bh-e11pm: the Dolt pin is 2.7.7 and 2.3.5 stays accepted as best effort; the range names
     # exactly those two strings, the only versions the canary has been run on.
-    assert tc.DEFAULT_RANGES == {"dolt": "===2.3.5 || ===2.7.7", "bd": ">=1.3.0,<1.4"}
+    assert tc.DEFAULT_RANGES == {"dolt": "===2.3.5 || ===2.7.7", "bd": ">=1.3.0,<1.4 || ===1.4.0"}
     assert tc.canary_ranges({}) == {
         "dolt": tc.CanaryRange((SpecifierSet("===2.3.5"), SpecifierSet("===2.7.7"))),
-        "bd": tc.CanaryRange((SpecifierSet(">=1.3.0,<1.4"),)),
+        "bd": tc.CanaryRange((SpecifierSet(">=1.3.0,<1.4"), SpecifierSet("===1.4.0"))),
     }
     for dolt in ("2.7.7", "2.3.5"):
         assert not _outside({"today": {"dolt": dolt, "bd": "1.3.4"}}, tc.canary_ranges({}))
@@ -110,7 +110,7 @@ def test_a_range_union_admits_a_version_in_any_alternative():
 def test_every_default_is_configurable_through_its_environment_variable():
     ranges = tc.canary_ranges({"BH_FENCE_CANARY_DOLT_RANGE": ">=3,<4"})
     assert str(ranges["dolt"]) == "<4,>=3"
-    assert str(ranges["bd"]) == "<1.4,>=1.3.0"  # untouched default
+    assert str(ranges["bd"]) == "<1.4,>=1.3.0 || ===1.4.0"  # untouched default
     assert set(tc.RANGE_ENV) == set(tc.DEFAULT_RANGES)
 
 
@@ -146,7 +146,9 @@ def test_a_malformed_range_is_refused_never_ignored_or_clamped(tool, bad):
         ({"dolt": "2.3.9", "bd": "1.3.4"}, False),
         ({"dolt": "2.4.0", "bd": "1.3.0"}, False),
         ({"dolt": "2.3.4", "bd": "1.3.0"}, False),
-        ({"dolt": "2.7.7", "bd": "1.4.0"}, False),
+        ({"dolt": "2.7.7", "bd": "1.4.0"}, True),  # the one 1.4 version proved (bh-2jtgy2)
+        ({"dolt": "2.7.7", "bd": "1.4.1"}, False),  # an unrun 1.4 patch
+        ({"dolt": "2.7.7", "bd": "1.5.0"}, False),
         ({"dolt": None, "bd": "1.3.0"}, False),  # an unreadable pin cannot be vouched for
         ({"dolt": "2.3.5", "bd": "garbage"}, False),
     ],
@@ -160,8 +162,8 @@ def test_the_tripwire_fires_only_when_a_pin_is_outside_the_range(pins, inside):
 
 
 def test_the_proof_line_names_the_exact_versions():
-    line = tc.proof_line({"dolt": "2.7.7", "bd": "1.3.4"}, tc.canary_ranges({}))
-    assert line == "bd 1.3.4 (in <1.4,>=1.3.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)"
+    line = tc.proof_line({"dolt": "2.7.7", "bd": "1.4.0"}, tc.canary_ranges({}))
+    assert line == "bd 1.4.0 (in <1.4,>=1.3.0 || ===1.4.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)"
 
 
 @pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
@@ -180,7 +182,7 @@ def test_a_dolt_other_than_the_pin_is_named_as_not_the_pin():
 @pytest.mark.reads_repo(paths=["flake.nix"])
 def test_the_canary_wiring_is_documented_beside_the_pins():
     flake = (ROOT / "flake.nix").read_text()
-    for release in ("beadsRelease = pkgs:", "doltRelease = pkgs:"):
+    for release in ("beadsReleases = {", "doltRelease = pkgs:"):
         head = flake[: flake.index(release)]
         comment = head[head.rindex("\n\n") :]
         assert "just fence-canary" in comment and "BH_FENCE_CANARY" in comment, (

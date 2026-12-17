@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["worktree", "path", "--bead", "fx-nope"]
+status.code = 1
+fs.sandbox = true

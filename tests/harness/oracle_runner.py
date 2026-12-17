@@ -457,6 +457,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         # for a case that records no fixture.
         from harness import oracle_corpus
 
+        # One recording per bd release (bh-evydg6): the installed bd picks which one replays.
+        args.corpus = oracle_corpus.corpus_for_installed_bd(args.corpus)
         factory = oracle_corpus.corpus_fixture_factory(
             args.corpus,
             args.templates or oracle_corpus.TEMPLATES_ROOT,

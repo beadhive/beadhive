@@ -332,6 +332,17 @@ test binary). On cutover day, as one change, after the operator's GO on `bh-sdm6
 | 17 | `src/beadhive/storage_migrate.py` (`bd init --reinit-local`) and its three integration tests | works on 1.3.4 | a 1.4.0 mechanism for `bh hive migrate-storage`, or refuse it on 1.4 by name: **filed as `bh-h4a82k.7` (`bh hive migrate-storage` refuses by name on bd 1.4.x), a pre-GO bead** |
 | 18 | the real_service and integration helpers that run `bd init --server` without `own_store_env()` (bh-2jtgy2 cause A, plus `tests/test_hq_backup_server_mode_int.py`) | | pass `own_store_env()`; can land before the pin move; filed as `bh-h4a82k.9` (store-creating real_service helpers pass `own_store_env()`) |
 
+**Amended 2026-12-17 (operator decision, option A: two toolchains; bh-evydg6).** Items 1, 3, 5, 6
+and 7 above were written for one toolchain and are replaced by the per-channel and per-store
+rules: the flake carries both bd releases (`beadsChannel`: stable 1.3.4, latest 1.4.0; `default`
+and `beads` stay stable); `[tools.bd]` stays the stable toolchain's 1.3.4 and `[tools.bd-test]`
+stays the 1.4.0 test binary; `RELEASED_BD_ADVICE` names a released 1.3.x, 1.3.4 or newer, and says
+a store migrated to schema v74 needs bd 1.4.0 or newer; `MIN_ATOMIC_CLAIM_BD` stays (1, 3, 0), and
+bh refuses a tagged 1.3.x bd by name only on a store at schema v74; `check-channel-toolchain.py`
+takes `--channel` (stable: 1.3.4 up to, not including, 1.4.0; latest: 1.4.0 or newer). Reason:
+`stable` is promoted by fast-forward from released tags of `main`, so a global 1.4.0 floor on
+`main` would make the first stable promotion past the cutover refuse bd 1.3.x.
+
 Item 15 on the factory, 2026-12-14: none of those names is set in `~/.bashrc`, `~/.profile`,
 `~/.bash_profile`, `~/.zshrc`, `~/.zshenv`, `~/.config/environment.d`, `/etc/environment`,
 `/etc/profile.d`, `/etc/beadhive/host-daemon/config.yaml`, the `beadhive-*` systemd units and

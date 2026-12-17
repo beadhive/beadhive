@@ -354,10 +354,10 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
   on macOS, the distro daemon on Linux. `bh` probes for docker/colima/podman and drives
   whichever it finds.
 - **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
-  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.0 or newer), so check
-  `bd version` after you install or upgrade. The managed path in
-  [INSTALL.md](../INSTALL.md#managed-path-recommended) pins `bd`. A host that has a HEAD build,
-  or an older `bd`, should read
+  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.0 or newer; 1.4.0 or newer
+  for a store migrated to schema v74), so check `bd version` after you install or upgrade.
+  The managed path in [INSTALL.md](../INSTALL.md#managed-path-recommended) pins `bd`. A host
+  that has a HEAD build, or an older `bd`, should read
   [the upgrade note](UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br) first.
 - `gh` is probed unconditionally — ALL five tools must be found for `setup==true`. Making
   `gh` conditional on the configured provider is a planned improvement. If you are on
