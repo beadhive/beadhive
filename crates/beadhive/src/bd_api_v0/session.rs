@@ -16,7 +16,7 @@
 //! 2. `GET /v0/beads/context`, decoded by hand so a pre-signal (bd 1.3.x) context, which
 //!    has neither `wire_revision` nor `min_client_wire_revision`, still decodes; a
 //!    context with only one of the two is refused;
-//! 3. verification: `api_version` `v0`, `bd_version` `>=1.3.0,<2`, the expected
+//! 3. verification: `api_version` `v0`, `bd_version` `>=1.3.4,<2`, the expected
 //!    `project_id` and `database` (and `repo_root` when expected), the server's wire
 //!    floor, and every required capability ([`SessionError::CapabilityMissing`]);
 //! 4. only then `GET /v0/beads/ready?limit=1`, the readiness read, with `Bd-Project-Id`
@@ -102,8 +102,10 @@ pub const PRE_SIGNAL_WIRE_REVISION: i64 = 1;
 pub const BASE_CAPABILITIES: [&str; 4] =
     ["project.enforce", "issues.get", "issues.list", "ready.list"];
 
-/// The oldest supported bd release (inclusive); any later `1.x.y` is supported.
-pub const MIN_BD_VERSION: (u64, u64, u64) = (1, 3, 0);
+/// The oldest supported bd release (inclusive); any later `1.x.y` is supported. 1.3.4 is
+/// the global bd floor (release-channels ADR OD5; bh-6wfosk.3), the same on every channel
+/// and in the Python client (`beadhive_beads_client.session.MIN_BD_VERSION`).
+pub const MIN_BD_VERSION: (u64, u64, u64) = (1, 3, 4);
 
 /// The newest supported bd major version.
 pub const MAX_BD_MAJOR: u64 = 1;
@@ -337,7 +339,7 @@ impl std::fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
-/// Whether `version` is `>=1.3.0,<2`. Only the numeric `major.minor.patch` core is
+/// Whether `version` is `>=1.3.4,<2`. Only the numeric `major.minor.patch` core is
 /// compared (a `-rc1` / `-dev` suffix is ignored); an unparseable version is unsupported.
 #[must_use]
 pub fn bd_version_supported(version: &str) -> bool {
@@ -1113,7 +1115,7 @@ fn verify_context(
 ) -> Result<(), SessionError> {
     if context.api_version != "v0" || !bd_version_supported(&context.bd_version) {
         return Err(SessionError::IncompatibleService(format!(
-            "Beads API or release version unsupported (need API v0 and bd >=1.3.0,<2; got API \
+            "Beads API or release version unsupported (need API v0 and bd >=1.3.4,<2; got API \
              {:?}, bd {:?})",
             context.api_version, context.bd_version
         )));
@@ -1164,11 +1166,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bd_version_range_is_min_1_3_0_below_2() {
+    fn the_bd_version_range_is_min_1_3_4_below_2() {
         for (version, supported) in [
-            ("1.3.0", true),
             ("1.3.4", true),
-            ("v1.3.0", true),
+            ("v1.3.4", true),
+            ("1.3.5", true),
+            ("1.3.4-rc1", true),
+            ("1.3.3", false),
+            ("1.3.0", false),
+            ("v1.3.0", false),
             ("1.4.0", true),
             ("1.4.0-rc1", true),
             ("1.99.7-dev", true),

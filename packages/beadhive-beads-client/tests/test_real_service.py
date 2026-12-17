@@ -86,7 +86,7 @@ def test_real_v13_reads_mutations_and_reconciliation() -> None:
     with BeadsSession(endpoint, expected) as session:
         assert session.context is not None
         served = session.context.bd_version
-        assert _bd_version_supported(served), f"serving bd {served!r} is not >=1.3.0,<2"
+        assert _bd_version_supported(served), f"serving bd {served!r} is not >=1.3.4,<2"
         with pytest.raises(ServiceProblem) as absent:
             session.get_issue("conf-does-not-exist")
         assert absent.value.problem.code == "not_found"
