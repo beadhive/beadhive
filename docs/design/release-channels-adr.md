@@ -1,8 +1,7 @@
 # Release channels ADR — `stable` and `latest`, per-channel bd floors, the channel stamp
 
-**Status:** **Proposed.** Not accepted: acceptance is the operator's, and until the operator
-accepts it this text is a recommendation. The points that need an operator decision are listed
-in [Open decisions](#open-decisions-for-the-operator) ·
+**Status:** **Accepted 2026-12-17** (operator, PST). The operator's answers to the eight open
+decisions are recorded in [Open decisions](#open-decisions-for-the-operator) ·
 **Date:** 2026-12-17 · **Bead:** `bh-4uklvq` · **Epic:** `bh-lo4cy0` (the release Rust `bh`
 becomes the default install, and the Nix stable/latest channels) ·
 **Amends (on acceptance):** [release-channel-branches-adr.md](release-channel-branches-adr.md),
@@ -159,7 +158,7 @@ proven itself on `latest`, and moves only when the operator promotes it.
 
 The first promotion is the operator's sequencing step: `stable` to v0.49.8. v0.49.8 has no
 per-channel outputs yet, so Decision 3 says how the check handles it, and
-[OD3](#open-decisions-for-the-operator) asks whether it waits for the soak.
+[OD3](#open-decisions-for-the-operator) records that the soak was waived.
 
 ### Rationale
 
@@ -288,7 +287,8 @@ is named as such in the code, with a test.
   stay put. See [Beads to depend on or amend](#beads-to-depend-on-or-amend).
 - `docker/toolchain-metadata.json` and `tests/test_flake_toolchain.py` describe two bd rows.
   The Docker image follows `latest`.
-- The 1.3.x refuge needs an end condition; [OD7](#open-decisions-for-the-operator).
+- The 1.3.x refuge needs an end condition; [OD7](#open-decisions-for-the-operator) defers it
+  to after the cutover.
 
 ## Decision 3 — bh knows its channel from a build-time stamp set by the flake output
 
@@ -298,7 +298,7 @@ is named as such in the code, with a test.
   `bh-native` with `release_channel` set to `stable` or `latest`. The branch picks the
   release; the output picks the channel. `github:beadhive/beadhive/stable#stable` and
   `github:beadhive/beadhive/latest#latest` are the two documented installs. What `#default`
-  means is [OD6](#open-decisions-for-the-operator).
+  means is [OD6](#open-decisions-for-the-operator): it stays on bd 1.3.x.
 - **The stamp.** One value, `stable` or `latest`, written at build time by the channel output
   into the payload the bundle installs (a data file in the `beadhive` package). It sits where
   the floors live, in the Python payload today, and moves with them when they port to Rust
@@ -456,19 +456,20 @@ other routes install `bh` alone, from release artifacts that publish on every re
 
 ## Open decisions for the operator
 
-None of these is decided by this record. Each has a recommendation the operator may take or
-change; accepting the ADR as written takes every recommendation.
+The operator accepted this record on 2026-12-17 (PST) and answered each decision below (comment
+of 2026-12-17 18:34 on `bh-4uklvq`). The Options and Recommendation columns are kept as the
+record of what was offered; the last column is the decision.
 
-| # | Decision | Options | Recommendation |
-|---|---|---|---|
-| OD1 | Where the bd difference between channels lives | (C) two bundles per release; (A) freeze `stable` at the last pre-cutover release; (B) a maintenance branch | **C** (Decision 2). It commits `main` to keeping bd 1.3.4 working while `stable` exists |
-| OD2 | The soak | 7 days from `published_at`, with the factory-ran and no-open-regression checklist and a recorded waiver; or another length | **7 days** with the checklist and waiver |
-| OD3 | The v0.49.8 seed | promote now with a waiver; or wait for the soak to end 2026-12-23 13:18 PST (published 2026-12-16 21:18Z) | The operator's call. The existing workflow can promote it today, before `bh-j7geev` lands |
-| OD4 | How "operator-only" is enforced | a `stable-channel` environment with the operator as required reviewer, and drop `repository_dispatch`; or policy only | **The environment**, which needs a `beadhive/infra` change (bh-infra writes go through the Mac session) |
-| OD5 | The hard floor outside `stable` | 1.3.4 on every channel and unstamped build; or 1.3.4 on `stable` only, 1.3.0 elsewhere | **1.3.4 everywhere.** This refuses bd 1.3.0 to 1.3.3 for PyPI, installer and Homebrew users; a user-visible change for the release notes |
-| OD6 | What `#default` means once the bundles exist | (a) keeps bd 1.3.x (the `stable` toolchain); (b) an alias of `latest`; (c) an evaluation error naming `#stable` and `#latest` | **(a).** A `nix profile upgrade` of an existing `latest#default` or `stable#default` install must not deliver bd 1.4.0, which needs the one-way store migration; 1.4.0 is an explicit choice of `#latest`. (b) keeps `latest#default` meaning `latest` but delivers 1.4.0 on upgrade; (c) is loud but breaks every existing profile's upgrade |
-| OD7 | When the 1.3.x refuge ends | a date, the bd 1.3.x upstream end of support, or no `stable` user left | Not needed now. On the trigger, `stable` freezes at its last 1.3.x release (alternative A from then on) and the 1.3.4 test lane retires |
-| OD8 | Amending the filed beads to this ADR | as listed below | Amend before `bh-evydg6` lands; `bh-evydg6` is in progress |
+| # | Decision | Options | Recommendation | Operator answer (2026-12-17) |
+|---|---|---|---|---|
+| OD1 | Where the bd difference between channels lives | (C) two bundles per release; (A) freeze `stable` at the last pre-cutover release; (B) a maintenance branch | **C** (Decision 2). It commits `main` to keeping bd 1.3.4 working while `stable` exists | Two toolchains per release: latest bd 1.4.0, stable bd 1.3.4; both ship the Rust binary. |
+| OD2 | The soak | 7 days from `published_at`, with the factory-ran and no-open-regression checklist and a recorded waiver; or another length | **7 days** with the checklist and waiver | Soak before stable promotion is 7 days. |
+| OD3 | The v0.49.8 seed | promote now with a waiver; or wait for the soak to end 2026-12-23 13:18 PST (published 2026-12-16 21:18Z) | The operator's call. The existing workflow can promote it today, before `bh-j7geev` lands | Soak waived. `stable` was already fast-forwarded to v0.49.8 (`2f8ef4986`) on 2026-12-16 17:15 PST. |
+| OD4 | How "operator-only" is enforced | a `stable-channel` environment with the operator as required reviewer, and drop `repository_dispatch`; or policy only | **The environment**, which needs a `beadhive/infra` change (bh-infra writes go through the Mac session) | Yes. An operator-only GitHub environment gates the promotion workflow; it needs a `beadhive/infra` change, filed and applied via the Mac session (bh-infra writes go through the Mac). |
+| OD5 | The hard floor outside `stable` | 1.3.4 on every channel and unstamped build; or 1.3.4 on `stable` only, 1.3.0 elsewhere | **1.3.4 everywhere.** This refuses bd 1.3.0 to 1.3.3 for PyPI, installer and Homebrew users; a user-visible change for the release notes | Yes. Raise the global bd floor from 1.3.0 to 1.3.4. |
+| OD6 | What `#default` means once the bundles exist | (a) keeps bd 1.3.x (the `stable` toolchain); (b) an alias of `latest`; (c) an evaluation error naming `#stable` and `#latest` | **(a).** A `nix profile upgrade` of an existing `latest#default` or `stable#default` install must not deliver bd 1.4.0, which needs the one-way store migration; 1.4.0 is an explicit choice of `#latest`. (b) keeps `latest#default` meaning `latest` but delivers 1.4.0 on upgrade; (c) is loud but breaks every existing profile's upgrade | `#default` stays on bd 1.3.x (stable). |
+| OD7 | When the 1.3.x refuge ends | a date, the bd 1.3.x upstream end of support, or no `stable` user left | Not needed now. On the trigger, `stable` freezes at its last 1.3.x release (alternative A from then on) and the 1.3.4 test lane retires | Decide after the cutover; target about 30 days after a clean cutover. |
+| OD8 | Amending the filed beads to this ADR | as listed below | Amend before `bh-evydg6` lands; `bh-evydg6` is in progress | Yes. Amend the dependent beads (`bh-evydg6`, `bh-j7geev`, `bh-6u4a3q`, `bh-n2g8zj`, `bh-8tsz7p`, `bh-m5h52e`) and file the `beadhive/infra` bead. |
 
 ## Beads to depend on or amend
 
