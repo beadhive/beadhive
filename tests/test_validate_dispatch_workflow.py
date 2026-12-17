@@ -408,18 +408,25 @@ def test_the_plan_splits_the_shards_by_the_validators_own_fence_list():
 
 
 @reads_workflow
-def test_only_the_fenced_shard_job_declares_outputs_one_binding_slot_each():
-    """Job outputs are per job: an unfenced job cannot write the fenced job's.  GitHub needs
-    every output named, so the fenced job declares exactly the writer's slots."""
-    from beadhive.bootstrap.remote_attestation_writer import BIND_SLOTS, bind_output
+def test_only_the_binding_jobs_declare_outputs_one_binding_slot_each():
+    """Job outputs are per job: an unfenced job (or the collect job) cannot write the fenced
+    shard job's or the partition job's.  GitHub needs every output named, so each binding job
+    declares exactly the writer's slots for its kind (bh-m0ze1f, bh-f0r49c)."""
+    from beadhive.bootstrap.remote_attestation_writer import (
+        BIND_SLOTS,
+        COLLECT_BIND_SLOTS,
+        bind_output,
+    )
 
     jobs = _workflow()["jobs"]
     with_outputs = {name for name, job in jobs.items() if "outputs" in job}
-    assert with_outputs == {"plan", "shard"}
-    names = [bind_output(slot) for slot in range(BIND_SLOTS)]
-    assert jobs["shard"]["outputs"] == {
-        name: f"${{{{ steps.bind.outputs.{name} }}}}" for name in names
-    }
+    assert with_outputs == {"plan", "shard", "partition"}
+    for job, kind, slots in (("shard", "verdict", BIND_SLOTS), ("partition", "collect", 32)):
+        names = [bind_output(slot, kind) for slot in range(slots)]
+        assert jobs[job]["outputs"] == {
+            name: f"${{{{ steps.bind.outputs.{name} }}}}" for name in names
+        }
+    assert COLLECT_BIND_SLOTS == 32
 
 
 @reads_workflow
@@ -462,8 +469,11 @@ def test_the_attest_job_counts_fenced_verdicts_only_by_the_ids_their_jobs_bound(
     assert bound["env"] == {
         "FENCED_MATRIX": "${{ needs.plan.outputs.fenced_matrix }}",
         "BOUND": "${{ toJSON(needs.shard.outputs) }}",
+        "COLLECT_MATRIX": "${{ needs.plan.outputs.collect_matrix }}",
+        "COLLECTED": "${{ toJSON(needs.partition.outputs) }}",
     }
     assert "remote_attestation_writer bound-ids" in bound["run"]
+    assert '--collect-matrix "$COLLECT_MATRIX" --collect-outputs "$COLLECTED"' in bound["run"]
     (by_id,) = [step for step in steps if "artifact-ids" in step.get("with", {})]
     # An empty artifact-ids would make the action download EVERY artifact of the run.
     assert by_id["if"] == "${{ steps.bound.outputs.ids != '' }}"
@@ -478,6 +488,34 @@ def test_the_attest_job_counts_fenced_verdicts_only_by_the_ids_their_jobs_bound(
     assert '--bound "$work/bound"' in write["run"]
     by_name = [s for s in steps if "pattern" in s.get("with", {})]
     assert all(s["with"]["path"].endswith("/bh-validate/artifacts") for s in by_name)
+    # The collect documents come only by the ids the partition jobs bound (bh-f0r49c).
+    assert [s["with"]["pattern"] for s in by_name] == ["verdict-*", "junit-*"]
+
+
+@reads_workflow
+def test_the_partition_job_binds_the_id_its_own_collect_upload_reported():
+    """bh-f0r49c: as the fenced shard binds its verdict, each partition leg publishes its
+    collect document's id in its own slot, after the last upload attempt."""
+    steps = _workflow()["jobs"]["partition"]["steps"]
+    ids = [step.get("id") for step in steps]
+    bind = steps[ids.index("bind")]
+    assert ids.index("upload3c") < ids.index("bind")
+    assert bind["if"] == "${{ !cancelled() && steps.request.outcome == 'success' }}"
+    assert bind["env"] == {
+        "SLOT": "${{ matrix.slot }}",
+        "NAME": "${{ matrix.collect_artifact }}",
+        "ARTIFACT_ID": (
+            "${{ steps.upload3a.outputs.artifact-id || steps.upload3b.outputs.artifact-id"
+            " || steps.upload3c.outputs.artifact-id }}"
+        ),
+        "FIRST": "${{ steps.upload3a.outcome }}",
+    }
+    assert "remote_attestation_writer bind" in bind["run"]
+    for upload in ("upload3a", "upload3b", "upload3c"):
+        step = steps[ids.index(upload)]
+        assert step["with"]["name"] == "${{ matrix.collect_artifact }}"
+    # The first attempt never overwrites, so a squat shows as a 409 and the retry is warned of.
+    assert "overwrite" not in steps[ids.index("upload3a")]["with"]
 
 
 def test_the_workflow_path_is_a_validator_workflow():
@@ -739,6 +777,9 @@ def test_the_partition_job_never_checks_out_or_runs_candidate_code():
         ' --github-output "$GITHUB_OUTPUT"',
         'PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P'
         ' -m beadhive.bootstrap.remote_validation "${args[@]}"',
+        'PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P'
+        ' -m beadhive.bootstrap.remote_attestation_writer bind --slot "$SLOT" --name "$NAME"'
+        ' --artifact-id "$ARTIFACT_ID" --first-attempt "$FIRST" --github-output "$GITHUB_OUTPUT"',
     ]
 
 

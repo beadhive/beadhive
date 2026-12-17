@@ -64,6 +64,13 @@
 # validator's checkout and scripts, the artifacts as untrusted data), checks that the shards'
 # test ids are exactly the selected ids as multisets, and writes the collect document the attest
 # job and the client read.  A missing, duplicated or extra test id fails the run, as before.
+#
+# The collect document is bound to the partition job the same way (bh-f0r49c): the collect job
+# runs candidate code and finishes before the partition job, so it can upload under the
+# `collect-*` name first.  After its upload each partition leg publishes the document's id as its
+# own job output (`collect_id_<slot>`), and the attest job downloads the collect documents BY
+# THOSE IDS, never by name.  A squat is overwritten by the partition job's retry (and warned
+# about), or, when every partition upload failed, nothing is bound and the key is error.
 name: validate-dispatch
 run-name: bh-validate ${{ inputs.corr }}
 
@@ -802,11 +809,48 @@ jobs:
     # selected test ids must equal the ids the shards ran, as multisets: a missing, duplicated or
     # extra id, a shard's missing test list or a failed collection writes the key's collect
     # document as error (so the attestation is error, never a pass) and fails the run.
+    #
+    # Each leg binds its collect document's id to its own slot of this job's outputs
+    # (bh-f0r49c), as the fenced shard job binds its verdicts: collect_id_00 .. collect_id_31
+    # (remote_attestation_writer.COLLECT_BIND_SLOTS; the plan refuses more sharded keys).
     needs: [plan, shard, shard-unfenced, collect]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_collect == 'true' }}
     name: partition ${{ matrix.label }} (never runs candidate code)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      collect_id_00: ${{ steps.bind.outputs.collect_id_00 }}
+      collect_id_01: ${{ steps.bind.outputs.collect_id_01 }}
+      collect_id_02: ${{ steps.bind.outputs.collect_id_02 }}
+      collect_id_03: ${{ steps.bind.outputs.collect_id_03 }}
+      collect_id_04: ${{ steps.bind.outputs.collect_id_04 }}
+      collect_id_05: ${{ steps.bind.outputs.collect_id_05 }}
+      collect_id_06: ${{ steps.bind.outputs.collect_id_06 }}
+      collect_id_07: ${{ steps.bind.outputs.collect_id_07 }}
+      collect_id_08: ${{ steps.bind.outputs.collect_id_08 }}
+      collect_id_09: ${{ steps.bind.outputs.collect_id_09 }}
+      collect_id_10: ${{ steps.bind.outputs.collect_id_10 }}
+      collect_id_11: ${{ steps.bind.outputs.collect_id_11 }}
+      collect_id_12: ${{ steps.bind.outputs.collect_id_12 }}
+      collect_id_13: ${{ steps.bind.outputs.collect_id_13 }}
+      collect_id_14: ${{ steps.bind.outputs.collect_id_14 }}
+      collect_id_15: ${{ steps.bind.outputs.collect_id_15 }}
+      collect_id_16: ${{ steps.bind.outputs.collect_id_16 }}
+      collect_id_17: ${{ steps.bind.outputs.collect_id_17 }}
+      collect_id_18: ${{ steps.bind.outputs.collect_id_18 }}
+      collect_id_19: ${{ steps.bind.outputs.collect_id_19 }}
+      collect_id_20: ${{ steps.bind.outputs.collect_id_20 }}
+      collect_id_21: ${{ steps.bind.outputs.collect_id_21 }}
+      collect_id_22: ${{ steps.bind.outputs.collect_id_22 }}
+      collect_id_23: ${{ steps.bind.outputs.collect_id_23 }}
+      collect_id_24: ${{ steps.bind.outputs.collect_id_24 }}
+      collect_id_25: ${{ steps.bind.outputs.collect_id_25 }}
+      collect_id_26: ${{ steps.bind.outputs.collect_id_26 }}
+      collect_id_27: ${{ steps.bind.outputs.collect_id_27 }}
+      collect_id_28: ${{ steps.bind.outputs.collect_id_28 }}
+      collect_id_29: ${{ steps.bind.outputs.collect_id_29 }}
+      collect_id_30: ${{ steps.bind.outputs.collect_id_30 }}
+      collect_id_31: ${{ steps.bind.outputs.collect_id_31 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
@@ -918,6 +962,19 @@ jobs:
         if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload3c.outcome == 'failure' }}
         run: |
           echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - id: bind
+        name: bind the collect document to this job (its id, a job output no other job can write)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        env:
+          SLOT: ${{ matrix.slot }}
+          NAME: ${{ matrix.collect_artifact }}
+          ARTIFACT_ID: ${{ steps.upload3a.outputs.artifact-id || steps.upload3b.outputs.artifact-id || steps.upload3c.outputs.artifact-id }}
+          FIRST: ${{ steps.upload3a.outcome }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_attestation_writer bind --slot "$SLOT" --name "$NAME" \
+            --artifact-id "$ARTIFACT_ID" --first-attempt "$FIRST" --github-output "$GITHUB_OUTPUT"
       - name: the job fails when the shards do not partition the selection
         if: ${{ !cancelled() }}
         env:
@@ -933,7 +990,8 @@ jobs:
     # as objects, to resolve its tree first-hand), reads the shard artifacts as untrusted data,
     # and restores no cache.  It runs whether the keys passed or not: the signer signs whatever
     # the run produced; acceptance is the verifier's (trust ADR section 7).  A fenced verdict
-    # counts only as the artifact its own shard job bound (bh-m0ze1f): downloaded by id.
+    # counts only as the artifact its own shard job bound (bh-m0ze1f), and a collect document
+    # only as the one its partition job bound (bh-f0r49c): both downloaded by id.
     needs: [plan, shard, shard-unfenced, collect, partition]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     name: attest (never runs candidate code)
@@ -962,24 +1020,24 @@ jobs:
         with:
           pattern: junit-*
           path: ${{ runner.temp }}/bh-validate/artifacts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: collect-*
-          path: ${{ runner.temp }}/bh-validate/artifacts
       - id: bound
-        name: the verdict artifact ids the fenced shard jobs bound (their own job outputs)
+        name: the artifact ids the fenced shard and partition jobs bound (their own job outputs)
         env:
           FENCED_MATRIX: ${{ needs.plan.outputs.fenced_matrix }}
           BOUND: ${{ toJSON(needs.shard.outputs) }}
+          COLLECT_MATRIX: ${{ needs.plan.outputs.collect_matrix }}
+          COLLECTED: ${{ toJSON(needs.partition.outputs) }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bh-validate/bound"
           PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
             -m beadhive.bootstrap.remote_attestation_writer bound-ids \
-            --matrix "$FENCED_MATRIX" --outputs "$BOUND" >>"$GITHUB_OUTPUT"
-      - name: download the bound fenced verdicts BY ID, never by name
+            --matrix "$FENCED_MATRIX" --outputs "$BOUND" \
+            --collect-matrix "$COLLECT_MATRIX" --collect-outputs "$COLLECTED" >>"$GITHUB_OUTPUT"
+      - name: download the bound fenced verdicts and collect documents BY ID, never by name
         # An id that is gone (an overwrite deleted it) leaves its key unbound: error, never a
-        # pass.  With no id left the action fails; the writer then refuses every fenced key.
+        # pass.  With no id left the action fails; the writer then refuses every fenced key and
+        # every sharded key's collect document.
         if: ${{ steps.bound.outputs.ids != '' }}
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
