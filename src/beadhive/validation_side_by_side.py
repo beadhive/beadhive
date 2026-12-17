@@ -86,8 +86,26 @@ __all__ = [
 _CHECK_PHASES = frozenset({"check", "submit", "review", "validation"})
 
 
-def group_priority(phase: str | None) -> PriorityClass:
-    """The admission class of a gate at ``phase``: check/submit before merge/land."""
+#: Phases of the release path (attest, bump, release, the push-main gate): served ahead of every
+#: other class so a release is never queued behind routine check/submit/merge work (bh-2kptjs).
+_RELEASE_PHASES = frozenset({"release", "push-main", "bump", "attest", "release-exact"})
+
+#: Set to a truthy value (``1``) by the release recipes, and by an operator running a release's
+#: finishes, to lift every gate that process starts to the release class.
+RELEASE_ENV = "BH_VALIDATION_RELEASE"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def group_priority(phase: str | None, environ: Mapping[str, str] | None = None) -> PriorityClass:
+    """The admission class of a gate at ``phase``.
+
+    Release work (a release phase, or ``BH_VALIDATION_RELEASE`` truthy in ``environ``) is
+    ``CRITICAL_PATH``; check/submit comes before merge/land.
+    """
+    if (phase or "") in _RELEASE_PHASES:
+        return PriorityClass.CRITICAL_PATH
+    if environ is not None and str(environ.get(RELEASE_ENV, "")).strip().lower() in _TRUTHY:
+        return PriorityClass.CRITICAL_PATH
     if (phase or "") in _CHECK_PHASES:
         return PriorityClass.CHECK_SUBMIT
     return PriorityClass.MERGE_LAND

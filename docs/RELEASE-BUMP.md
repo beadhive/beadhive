@@ -118,6 +118,23 @@ The version must be an immediate successor of the current version (PEP 440, as t
 - Refused, listing the allowed successors: equal or lower versions, skipped versions, malformed or
   non-canonical versions, a `v` prefix, and a version whose local tag already exists.
 
+## Release gates take priority on the validation broker (bh-2kptjs)
+
+Heavy validation work queues on the broker, which admits by priority class (critical path, then
+check/submit, then merge/land, then background; [validation broker
+ADR](design/validation-broker-adr.md)). Release work is the `critical-path` class, so with other
+heavy holders queued a release gate is admitted next, not in arrival order. No new lock was added:
+this reuses the broker's `PriorityClass` (`engine: local`; the default slots engine has no classes
+and admits first come first served).
+
+- **Automatic.** A gate in phase `release`, `push-main`, `bump`, `attest` or `release-exact` is
+  `critical-path`, and the `just attest`, `just remote-attest` and `just bump` recipes export
+  `BH_VALIDATION_RELEASE=1` so the attest keys they start inherit the class.
+- **A release's finishes and hand-run gates.** Export `BH_VALIDATION_RELEASE=1` (`1`, `true`,
+  `yes` or `on`) in the session that runs `bh work finish`, `bh release attest` or a full suite for
+  the release; every gate that process starts is lifted to the release class. Unset it afterwards.
+- It only reorders the queue: it never preempts a running holder.
+
 ## Refused cz flags
 
 Flags that skip or change the single signed release commit, the changelog, the tag or the
