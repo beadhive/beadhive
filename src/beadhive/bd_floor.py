@@ -1,4 +1,5 @@
-"""Minimum ``bd`` release for the CLI claim route (bh-rwjxt, gas-city-runtime-seam ADR Decision 5).
+"""Minimum ``bd`` release for the CLI claim route (bh-rwjxt, gas-city-runtime-seam ADR Decision 5;
+raised to 1.3.4 by the release-channels ADR, OD5).
 
 ``bd update --claim`` is the lifecycle's claim write. From bd 1.3.0 it is an atomic,
 actor-idempotent compare-and-set on the row (``ClaimIssueInTx`` in beads'
@@ -16,6 +17,11 @@ b3ef65c85, 2026-08-30), so 1.3.0 is the floor. No 1.3.x tag is present in the so
 the 1.3.4 changelog could not be consulted; the unreleased Dolt-commit-after-SQL-commit fix
 (#5740) hardens durability of a won claim, not exclusivity, and is not part of the floor.
 
+The floor is 1.3.4, not 1.3.0 (release-channels ADR, docs/design/release-channels-adr.md, OD5,
+accepted 2026-12-17): 1.3.4 is the release qualified with the pinned Dolt 2.7.7 (DOLT.md), the
+production pin, and the `stable` channel's minimum, and it is the same on every channel and on
+unstamped builds. bd 1.3.0 to 1.3.3 are refused by name.
+
 A version that is not a plain tagged release (a dev, HEAD or rc build, or no bd on PATH) is
 allowed: it cannot be judged against a tag, and a missing bd fails the claim itself with its own
 error. The parse rule is shared with ``setup.py`` via :mod:`beadhive.bd_version`, so
@@ -26,8 +32,9 @@ from __future__ import annotations
 
 from .bd_version import RELEASED_BD_ADVICE, tagged_release
 
-#: First bd release whose ``--claim`` is the atomic compare-and-set.
-MIN_ATOMIC_CLAIM_BD = (1, 3, 0)
+#: The lowest bd release bh claims with: the atomic ``--claim`` compare-and-set exists from
+#: 1.3.0, and the supported floor is 1.3.4 (release-channels ADR, OD5).
+MIN_ATOMIC_CLAIM_BD = (1, 3, 4)
 
 
 class BdTooOldError(RuntimeError):
@@ -49,6 +56,7 @@ def require_atomic_claim(version_line: str | None = None) -> None:
     floor = ".".join(str(n) for n in MIN_ATOMIC_CLAIM_BD)
     shown = ".".join(str(n) for n in found)
     raise BdTooOldError(
-        f"bd {shown} is too old to claim beads safely: `bd update --claim` is only an atomic "
-        f"compare-and-set from bd {floor}. Upgrade to {RELEASED_BD_ADVICE}."
+        f"bd {shown} is too old to claim beads safely: bh supports bd {floor} or newer "
+        f"(`bd update --claim` is an atomic compare-and-set from bd 1.3.0, and {floor} is the "
+        f"release qualified with the pinned Dolt). Upgrade to {RELEASED_BD_ADVICE}."
     )

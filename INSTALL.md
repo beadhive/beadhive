@@ -277,7 +277,7 @@ bh setup check
 Also compare `dolt version` with the [supported Dolt version](#supported-dolt-version).
 
 On this route you also need to install `bd` yourself: a **released** `bd` 1.3.x
-(1.3.0 or newer), never a build from HEAD. bh refuses to claim beads on an older
+(1.3.4 or newer), never a build from HEAD. bh refuses to claim beads on an older
 release. The [beads releases page](https://github.com/gastownhall/beads/releases)
 lists them. `brew install beads` installs whatever Homebrew's current stable
 release is; the command pins nothing, so check `bd version` after you install or

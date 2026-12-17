@@ -14,9 +14,10 @@ not depend on it or on Gas City. It declares the `beadhive.runtimes` entry point
 [seat manager](#the-seat-manager-run-a-loop-scheduled-seat-on-your-host). It is not published:
 that is a release decision.
 
-- **Supported:** Gas City 1.5.1 with its **tmux** session provider, bd 1.3.0 and 1.3.4, Dolt
-  2.3.5, tmux 3.8 (what ran in the sandbox, with stand-in seats). Every other session provider is
-  unsupported, and the runtime's pre-claim check refuses them.
+- **Supported:** Gas City 1.5.1 with its **tmux** session provider, bd 1.3.4, Dolt 2.3.5, tmux
+  3.8 (what ran in the sandbox, with stand-in seats; bd 1.3.0 also ran there, but bh's bd floor
+  is 1.3.4 since the release-channels ADR, OD5, so 1.3.0 to 1.3.3 are refused). Every other
+  session provider is unsupported, and the runtime's pre-claim check refuses them.
 - **What ran:** `bh work loop` turns in which bh claimed the bead, a gc tmux session hosted the
   seat manager and the stand-in seat, the result was recorded on the bead and the loop harvested
   it; a cancellation turn at the wall-time cap; a restarted loop adopting a live session; and the
@@ -664,9 +665,10 @@ exactly one result, locally and on the bead, and left no seat, watchdog or manag
 
 - **A third-party `close()` must not stop sessions of an adoptable runtime.** See the restart
   adoption notes above.
-- **Minimum `bd` version: 1.3.0.** `bd update --claim` is an atomic, actor-idempotent
+- **Minimum `bd` version: 1.3.4.** `bd update --claim` is an atomic, actor-idempotent
   compare-and-set from 1.3.0, and BH treats a non-zero `--claim` exit as a clean "lost the race",
-  so a second driver such as GC may claim from the same store. An older `bd` is refused by name.
+  so a second driver such as GC may claim from the same store. The floor is 1.3.4, the release
+  qualified with the pinned Dolt (release-channels ADR, OD5). An older `bd` is refused by name.
   A version that is not a plain tagged release (a dev, HEAD or rc build such as
   `bd version 1.1.0 (dev)`) cannot be judged and is allowed.
 - **HQ outside `BH_HOME`.** A runtime that keeps HQ elsewhere sets `hq.path` (or `BH_HQ`, which
