@@ -23,7 +23,7 @@ pub(crate) struct Env {
 /// implements itself, variables shown not to change the output or the effects of a
 /// read-only command, and variables every port they reach implements itself or delegates
 /// on. Anything else named `BH_*` delegates.
-const ALLOWED_BH_VARS: [&str; 18] = [
+const ALLOWED_BH_VARS: [&str; 20] = [
     // The shim's own (src/lib.rs, src/guard.rs, src/process.rs, src/uv.rs).
     "BH_NATIVE",
     // The fallback counter's opt-in (src/native/counter.rs): read by the shim only.
@@ -34,6 +34,8 @@ const ALLOWED_BH_VARS: [&str; 18] = [
     "BH_SHIM_DEV_CHECKOUT",
     "BH_UV",
     "BH_UV_BASE_URL",
+    "BH_UV_DOWNLOAD",
+    "BH_UV_DOWNLOAD_TIMEOUT_SECS",
     "BH_INSTALL_LOCK_WAIT_SECS",
     // Path overrides, implemented by `native::config::Paths`.
     "BH_HOME",

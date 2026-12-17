@@ -541,6 +541,19 @@ def test_dist_builds_bh_alone_not_the_whole_workspace() -> None:
     assert _dist_config()["precise-builds"] is True
 
 
+def test_the_release_archives_are_built_with_the_pinned_uv_download() -> None:
+    """bh-8l975m: a standalone `bh` needs no preinstalled uv. The feature rides on the crate's
+    own `[package.metadata.dist]` (not the workspace's), so a plain cargo build stays without it,
+    and `precise-builds` keeps it from leaking into any other package."""
+    import tomllib
+
+    crate = tomllib.loads((ROOT / "crates" / "beadhive" / "Cargo.toml").read_text())
+    assert crate["package"]["metadata"]["dist"]["features"] == ["uv-download"]
+    assert "uv-download" in crate["features"]
+    assert "uv-download" not in crate["features"].get("default", [])
+    assert "features" not in _dist_config()
+
+
 def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:
     import subprocess
 
