@@ -184,7 +184,7 @@ command -v bh
 
 If `bh` is found, skip to [Phase 2b](#phase-2b--wire-the-mcp-server-at-user-scope).
 
-If missing, install the native `bh` front door. Two routes pour the same prebuilt Rust binary
+If missing, install the native `bh` front door. Three routes pour the same prebuilt Rust binary
 (Linux x86_64/arm64, macOS Apple Silicon). Replace `<version>` with the release you want, for
 example `0.49.4`.
 
@@ -205,6 +205,16 @@ shell profile or open a new shell.
 ```sh
 brew install beadhive/tap/beadhive
 ```
+
+**cargo binstall** (downloads the prebuilt release archive; nothing is compiled):
+
+```sh
+cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+```
+
+binstall does not check our GitHub build attestations, so the attested installer script above
+is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. It installs
+only the native `bh` (the standalone payload and host daemons need bh-8l975m and bh-lo4cy0.2).
 
 The native `bh` is a thin front door. On first run of each version it fetches that exact
 version's Python payload (`beadhive==<version>`) with `uv` into `~/.beadhive/payload/<version>`,
