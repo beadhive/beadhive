@@ -27,6 +27,16 @@ path = "src/main.rs"
 [package.metadata.dist]
 dist = true
 
+# `cargo binstall --git https://github.com/beadhive/beadhive beadhive` fetches the release
+# archive cargo-dist uploads (`beadhive-<target>.tar.xz`, one top directory `beadhive-<target>/`
+# holding `bh` plus README/LICENSE/CHANGELOG) instead of compiling. The `v` prefix is the tag.
+# binstall's default `bin-dir` carries a `-v<version>` suffix cargo-dist does not write.
+# tests/binstall_metadata.rs renders this template against the real asset names.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/beadhive-{ target }.tar.xz"
+pkg-fmt = "txz"
+bin-dir = "beadhive-{ target }/{ bin }{ binary-ext }"
+
 [build-dependencies]
 # build.rs validates the operation catalog against its JSON Schema (buildscript/schema.rs), whose
 # `pattern` keyword needs a regex engine. Build-time only: nothing of it is in `bh`.
