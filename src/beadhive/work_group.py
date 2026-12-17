@@ -635,15 +635,19 @@ def _reconcile_landed_group(
             except work_backup.PairingRefused as exc:
                 typer.echo(f"✗ batch {group}: {exc}; no member was closed", err=True)
                 raise typer.Exit(1) from None
-        failed = [
-            m for m in members if not work_logic.close_merged(m, main, reason, data=datas.get(m))
-        ]
+        outcomes = {
+            m: work_logic.close_merged_outcome(m, main, reason, data=datas.get(m)) for m in members
+        }
+        failed = [m for m in members if not outcomes[m][0] and not outcomes[m][1]]
+        kept_open = {m: outcomes[m][1] for m in members if outcomes[m][1]}
     if rm:
         # Tolerant by construction: reconcile exists BECAUSE a previous run got part-way, so the
         # worktree it would remove may already be gone. A failure to remove an absent tree must
         # not turn a successful reconcile into an error — that would make the idempotent path
         # non-idempotent, which is the bug this bead is about.
         worktree.reclaim_merged(hive, branch)
+    for m, blockers in kept_open.items():
+        typer.echo(work_logic.kept_open_line(m, blockers))
     if failed:
         typer.echo(
             f"✗ batch {group} is ALREADY MERGED ({branch} → {base}) but these members could not "
@@ -864,9 +868,11 @@ def merge_group(cfg, group_arg, hive, rm):
                 err=True,
             )
             raise typer.Exit(1) from None
-        failed_close = [
-            m for m in members if not work_logic.close_merged(m, main, reason, data=datas.get(m))
-        ]
+        outcomes = {
+            m: work_logic.close_merged_outcome(m, main, reason, data=datas.get(m)) for m in members
+        }
+        failed_close = [m for m in members if not outcomes[m][0]]
+        kept_open = {m: outcomes[m][1] for m in failed_close if outcomes[m][1]}
 
     otel.record_merge_duration(
         time.perf_counter() - started, {"bh.merge.kind": "batch", "bh.batch": group}
@@ -902,6 +908,9 @@ def merge_group(cfg, group_arg, hive, rm):
             home=config.home,
             echo=lambda line: typer.echo(line, err=True),
         )
+    for m, blockers in kept_open.items():
+        typer.echo(work_logic.kept_open_line(m, blockers))
+    failed_close = [m for m in failed_close if m not in kept_open]
     if failed_close:
         typer.echo(
             f"✗ merged batch {group} ({len(members)} beads: {', '.join(members)}) "
@@ -912,5 +921,6 @@ def merge_group(cfg, group_arg, hive, rm):
         raise typer.Exit(1)
     typer.echo(
         f"✓ merged batch {group} ({len(members)} beads: {', '.join(members)}) "
-        f"({branch} --no-ff → {base}) and closed all members"
+        f"({branch} --no-ff → {base}) and closed "
+        + ("all members" if not kept_open else f"all but {', '.join(kept_open)} (kept open)")
     )
