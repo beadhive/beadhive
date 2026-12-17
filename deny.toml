@@ -5,6 +5,10 @@
 
 [graph]
 all-features = false
+# The release archives' feature set (crates/beadhive/Cargo.toml `[package.metadata.dist]`,
+# bh-8l975m): the uv download's HTTP client and archive readers ship in `bh`, so their licences and
+# advisories are checked too.
+features = ["beadhive/uv-download"]
 
 [advisories]
 version = 2

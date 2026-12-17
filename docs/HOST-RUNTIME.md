@@ -770,6 +770,67 @@ writes no marker. It refuses, writing nothing, when there is no `.previous` regu
 `launcher/` is not a real directory, or `switch.lock` stays held for 30 s. It writes nothing
 outside `launcher/`, except creating the empty `switch.lock` if no writer has yet.
 
+## Bootstrap a host
+
+> Transitional: this is the path while the Python payload is still carried inside the Rust
+> release. The commands are those of the
+> [adopt runbook](runbooks/adopt-release-pointer.md) and its
+> [rehearsal](runbooks/release-pointer-rehearsal-2026-12.md); read the runbook for the markers,
+> refusals, the frame path and rollback.
+
+A long-running host (daemon, frame) goes from any front door to the release pointer in four
+steps. Run them as the account that owns `$BH_HOME`, on the host.
+
+1. **Install the standalone `bh`** (standalone channel). Any one front door; each puts the same
+   Rust `bh` on the host, and only `bh`:
+
+   ```sh
+   sh beadhive-installer.sh                      # installer; verify it first, see ONBOARDING
+   brew install beadhive/tap/beadhive            # Homebrew
+   cargo binstall --git https://github.com/beadhive/beadhive beadhive
+   ```
+
+   The steps to verify the installer are in [ONBOARDING, Phase 2](ONBOARDING.md#phase-2--install-bh).
+2. **Stage a release** (standalone channel, then wheel channel). The standalone `bh` has no
+   Python of its own; on first run it fetches the Python payload for its version with `uv`. That
+   needs `uv` 0.12.1 or newer, or the pinned `uv` the first run downloads when none is found; see
+   the section "The first run and uv (standalone archives)" in `INSTALL.md`. Then `stage` builds
+   the wheel-channel environment under `$BH_HOME/releases/<v>` and seals it:
+
+   ```sh
+   bh host runtime stage <version>      # the version `bh --version` prints
+   ```
+
+3. **Adopt** (wheel channel from here). Adopt links `<bin>/<name>` to `current` and moves the
+   daemon unit onto the launcher (on the factory this is a root drop-in on the system unit; see
+   [System unit](#system-unit)). On a non-frame host it needs the operator's decision to trust the
+   launcher; a frame adopts only a verified seal:
+
+   ```sh
+   bh host runtime adopt --allow-unverified-launcher    # non-frame; plain `adopt` on a frame
+   bh host runtime status
+   ```
+
+4. **Upgrade, every time** (wheel channel). Stage the target after adopt, switch, then confirm
+   once the new daemon is healthy; `rollback` returns an unconfirmed switch:
+
+   ```sh
+   bh host runtime stage <new-version>
+   bh host runtime switch <new-version>
+   bh host runtime confirm
+   ```
+
+   A frame switches only in a declared rollout; use
+   [section 8 of the runbook](runbooks/adopt-release-pointer.md#8-the-factory-a-frame-from-v0497).
+
+**Why the pointer, not the standalone payload directory.** `~/.beadhive/payload/<v>` is built on
+the first run of a version, by whichever user runs it, and is fetched with `uv` at that moment.
+The pointer's `releases/<v>` is staged ahead of time, sealed (with the artifact's digest) and
+switched atomically with a confirm and a rollback, so the daemon runs a version you chose and
+checked. After adopt, `current/bin/bh` is the wheel's own shim: a release runs with no `uv` at run
+time (staging a release still uses it to build the environment). The standalone payload stays the
+right shape for a workstation, not for a host.
+
 ## Adoption
 
 `bh host runtime adopt` (Python, `bh-2x5kma`; ADR "Migration from today's layout") moves a host

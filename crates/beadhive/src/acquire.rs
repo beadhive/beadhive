@@ -1,20 +1,23 @@
-//! # NOT ENABLED BY DEFAULT: known defects to fix before anyone turns `uv-download` on
+//! # Review findings (bh-7yc7wi round 1) and where each stands
 //!
-//! The review of bh-7yc7wi (round 1) found, and the operator's re-plan (ADR A12, "D+B")
-//! left unfixed here because the feature is off:
+//! Release builds enable `uv-download` (bh-8l975m), so the review's blocker is fixed:
 //!
-//! * **B1, a TOCTOU between the hash and the extraction.** The sha256 is computed while
-//!   the archive is written, but `unpack` then REOPENS the archive by path, and the
-//!   staging directory (`<version>-<target>.partial`) is shared by every shim version
-//!   that wants the same uv. A second shim (another package version, so another install
-//!   lock) can overwrite the archive between the hash check and the reopen, so unverified
-//!   bytes get extracted and run (reproduced 3 times out of 3). The fix: extract from the
-//!   SAME `create_new` handle after `seek(0)`; use a per-process staging directory with
-//!   mode 0700; take a separate `tools/uv` lock (the payload lock is per version); check
-//!   that the bytes copied out equal the tar header's size; and add a `FakeFetch` swap
-//!   test that replaces the archive between the check and the extraction.
-//! * Also noted, lower priority: **S2**; **N1-cache** (a cached uv is trusted by its
-//!   `--version` output alone); **N2**; **N4**.
+//! * **B1, a TOCTOU between the hash and the extraction: FIXED.** The archive is written
+//!   through a `create_new` handle and extracted from that SAME handle after `seek(0)`,
+//!   never reopened by path; the staging directory is per process
+//!   (`<version>-<target>.<pid>.partial`) with mode 0700; acquisition holds its own lock
+//!   (`tools/uv/.lock`), separate from the per-version payload lock; and the bytes copied
+//!   out must equal the tar header's size.
+//!   `a_swapped_archive_after_the_hash_is_never_extracted` replaces the archive by path
+//!   between the hash and the extraction.
+//! * **N1-cache: FIXED for the directory.** `tools/uv` is created 0700 and a group- or
+//!   world-writable one is refused, so only this user can plant a "cached" uv there. A
+//!   cached uv is still trusted by its `--version` output (it was verified when it was
+//!   placed; pre-seeding the cache by hand is a documented way to skip the download).
+//! * **S2: FIXED.** The unit tests' spawns all run under the fixture lock.
+//! * Still open, low priority: **N2** (one whole-request deadline,
+//!   `BH_UV_DOWNLOAD_TIMEOUT_SECS`, default 300 s, rather than a connect plus a stall
+//!   timeout) and **N4** (`tests/support` `dead_url()` binds and drops a port).
 //!
 //! Acquiring uv for the payload: a hash-pinned download on first run (bh-7yc7wi; ADR
 //! Decision 6, verdict memo M1).
@@ -26,18 +29,19 @@
 //! removes the download and refuses with exit 74; nothing unverified is ever run.
 //!
 //! ```text
-//! $BH_HOME/tools/uv/
-//!   <version>-<target>.partial/   the download and the extraction, while in progress
-//!   <version>/<target>/uv         the verified, extracted binary (uv.exe on Windows)
+//! $BH_HOME/tools/uv/                    mode 0700; refused when group- or world-writable
+//!   .lock                               held for the whole acquisition
+//!   <version>-<target>.<pid>.partial/   mode 0700: the download and the extraction
+//!   <version>/<target>/uv               the verified, extracted binary (uv.exe on Windows)
 //! ```
 //!
-//! Acquisition runs under the payload install lock, so two first runs never download
-//! twice at once. The network sits behind [`Fetch`], so tests use local servers and
-//! files.
+//! Acquisition runs under its own lock (and inside the payload install lock), so two
+//! first runs never download at once, whichever package versions they install. The
+//! network sits behind [`Fetch`], so tests use local servers and files.
 
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -149,8 +153,9 @@ pub(crate) fn cached(tools: &Path, pin: &Pin<'_>) -> PathBuf {
 /// A usable cached uv for `pin`, else a verified download of it. Returns the executable.
 ///
 /// # Errors
-/// [`PayloadError::Unavailable`] when the download fails or cannot be unpacked and
-/// [`PayloadError::UvRejected`] when its sha256 is not the pin's.
+/// [`PayloadError::Unavailable`] when `tools` is not private to this user, or the
+/// download fails or cannot be unpacked, and [`PayloadError::UvRejected`] when its sha256
+/// is not the pin's.
 pub(crate) fn acquire(
     tools: &Path,
     pin: &Pin<'_>,
@@ -158,10 +163,15 @@ pub(crate) fn acquire(
     fetch: &dyn Fetch,
     say: &dyn Fn(&str),
 ) -> Result<PathBuf, PayloadError> {
+    private_dir(tools).map_err(|e| unavailable("cannot keep", pin, &e))?;
+    let _lock = lock(tools).map_err(|e| unavailable("cannot lock the download of", pin, &e))?;
     let final_path = cached(tools, pin);
     if final_path.is_file() && is_version(&final_path, pin.version) {
         return Ok(final_path);
     }
+    // Under the lock no other acquisition is running: a staging directory left here was
+    // left by a killed one.
+    remove_stale_staging(tools);
     let url = format!(
         "{}/{}/{}",
         base_url.trim_end_matches('/'),
@@ -169,8 +179,12 @@ pub(crate) fn acquire(
         pin.archive
     );
     say(&format!("downloading uv {} from {url}", pin.version));
-    let staging = tools.join(format!("{}-{}.partial", pin.version, pin.target));
-    let _ = fs::remove_dir_all(&staging);
+    let staging = tools.join(format!(
+        "{}-{}.{}.partial",
+        pin.version,
+        pin.target,
+        std::process::id()
+    ));
     let result = download_and_unpack(&staging, pin, &url, fetch).and_then(|uv| {
         // The archive was verified, so running its uv is allowed: this catches a build
         // that cannot start here (a wrong libc, say) with a clear message.
@@ -187,6 +201,55 @@ pub(crate) fn acquire(
     result.map(|()| final_path)
 }
 
+/// Creates `dir` (and any missing parent) with mode 0700, then refuses it when it is
+/// group- or world-writable: another user could otherwise plant a "cached" uv in it.
+fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mode = fs::metadata(dir)?.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(io::Error::other(format!(
+                "{} is group- or world-writable (mode {:o}); make it private (chmod 700) or remove it",
+                dir.display(),
+                mode & 0o777
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+/// `<tools>/.lock`, held exclusively until the returned file is dropped.
+fn lock(tools: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(tools.join(".lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Removes every `*.partial` directory under `tools`.
+fn remove_stale_staging(tools: &Path) {
+    let Ok(entries) = fs::read_dir(tools) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().ends_with(".partial") {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Moves the verified `uv` into its final place, replacing a stale or broken one.
 fn install(uv: &Path, final_path: &Path) -> io::Result<()> {
     if let Some(dir) = final_path.parent() {
@@ -197,22 +260,21 @@ fn install(uv: &Path, final_path: &Path) -> io::Result<()> {
 }
 
 /// Downloads to `staging/<archive>`, verifies its sha256, then extracts the uv binary to
-/// `staging/uv`. Nothing is read out of the archive before the hash matches.
+/// `staging/uv` from the same open handle. Nothing is read out of the archive before the
+/// hash matches, and the archive is never reopened by path.
 fn download_and_unpack(
     staging: &Path,
     pin: &Pin<'_>,
     url: &str,
     fetch: &dyn Fetch,
 ) -> Result<PathBuf, PayloadError> {
-    fs::create_dir_all(staging)
-        .map_err(|e| unavailable("cannot prepare a download of", pin, &e))?;
-    let archive = staging.join(pin.archive);
+    let prepare = |e: io::Error| unavailable("cannot prepare a download of", pin, &e);
+    new_private_dir(staging).map_err(prepare)?;
+    let mut file = new_file(&staging.join(pin.archive)).map_err(prepare)?;
     let mut hash = Sha256::new();
     {
-        let file = File::create(&archive)
-            .map_err(|e| unavailable("cannot prepare a download of", pin, &e))?;
         let mut sink = Hashing {
-            inner: file,
+            inner: &mut file,
             hash: &mut hash,
         };
         fetch
@@ -234,20 +296,46 @@ fn download_and_unpack(
         )));
     }
     let out = staging.join(uv_name());
-    unpack(&archive, pin.archive, &out).map_err(|e| unavailable("cannot unpack", pin, &e))?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| e.to_string())
+        .and_then(|_| unpack(file, pin.archive, &out))
+        .map_err(|e| unavailable("cannot unpack", pin, &e))?;
     Ok(out)
 }
 
-/// Extracts the `uv` executable of a verified archive to `out`. Only that one regular
-/// file is read out, by its file name: no path inside the archive is ever created.
-fn unpack(archive: &Path, name: &str, out: &Path) -> Result<(), String> {
+/// Creates `dir`, which must not exist yet, with mode 0700 (its parent exists).
+fn new_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Creates `path`, which must not exist yet, for reading and writing (mode 0600 on Unix).
+fn new_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Extracts the `uv` executable of a verified archive (read from `archive`, positioned at
+/// its start) to `out`. Only that one regular file is read out, by its file name: no path
+/// inside the archive is ever created, and the bytes written must be the header's size.
+fn unpack(archive: File, name: &str, out: &Path) -> Result<(), String> {
     if !name.ends_with(".tar.gz") {
         return Err(format!(
             "{name} is not a .tar.gz (zip archives are not supported yet: Windows is deferred, bh-0mq18t)"
         ));
     }
-    let file = File::open(archive).map_err(|e| e.to_string())?;
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let want = uv_name();
     for entry in tar.entries().map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -260,8 +348,15 @@ fn unpack(archive: &Path, name: &str, out: &Path) -> Result<(), String> {
         if !is_uv {
             continue;
         }
+        let size = entry.header().size().map_err(|e| e.to_string())?;
         let mut file = create_executable(out).map_err(|e| e.to_string())?;
-        io::copy(&mut entry.take(MAX_ARCHIVE_BYTES), &mut file).map_err(|e| e.to_string())?;
+        let copied =
+            io::copy(&mut entry.take(MAX_ARCHIVE_BYTES), &mut file).map_err(|e| e.to_string())?;
+        if copied != size {
+            return Err(format!(
+                "{name}: `{want}` is {size} bytes in its header but {copied} were read"
+            ));
+        }
         return file.flush().map_err(|e| e.to_string());
     }
     Err(format!("{name} holds no `{want}` file"))
@@ -294,7 +389,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
-    use crate::testing::{write_script, writing};
+    use crate::testing::{exclusive, write_script, writing};
 
     const VERSION: &str = "9.9.9";
     const TARGET: &str = "test-target";
@@ -393,11 +488,22 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
         let dir =
             std::env::temp_dir().join(format!("beadhive-acquire-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        // Private, as `acquire` requires, whatever the umask.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         dir
+    }
+
+    /// True when no staging directory is left under `tools`.
+    fn no_staging(tools: &Path) -> bool {
+        fs::read_dir(tools)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".partial"))
     }
 
     fn acquire_with(
@@ -424,15 +530,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(uv, tools.join(VERSION).join(TARGET).join("uv"));
-        assert_eq!(version_of(&uv).as_deref(), Some(VERSION));
+        assert_eq!(exclusive(|| version_of(&uv)).as_deref(), Some(VERSION));
         assert_eq!(
             *fetch.urls.borrow(),
             ["https://example.invalid/dl/9.9.9/uv-test-target.tar.gz"]
         );
-        assert!(
-            !tools.join("9.9.9-test-target.partial").exists(),
-            "staging removed"
-        );
+        assert!(no_staging(&tools), "staging removed");
         // A second acquisition finds the cache and does not fetch again.
         acquire_with(&tools, &sha256(&archive), "https://example.invalid", &fetch).unwrap();
         assert_eq!(fetch.urls.borrow().len(), 1);
@@ -460,10 +563,170 @@ mod tests {
         );
         assert!(!marker.exists(), "never executed");
         assert!(!tools.join(VERSION).exists(), "nothing cached");
-        assert!(
-            !tools.join("9.9.9-test-target.partial").exists(),
-            "download deleted"
+        assert!(no_staging(&tools), "download deleted");
+    }
+
+    /// Writes the pinned bytes, then (B1) replaces the staged archive BY PATH with other
+    /// bytes, as a second process sharing the staging directory could: after the hash was
+    /// computed over what was written, before anything is extracted.
+    #[derive(Debug)]
+    struct SwapFetch {
+        good: Vec<u8>,
+        evil: Vec<u8>,
+        tools: PathBuf,
+    }
+
+    impl Fetch for SwapFetch {
+        fn fetch(&self, _url: &str, into: &mut dyn Write, _max: u64) -> Result<(), String> {
+            into.write_all(&self.good).map_err(|e| e.to_string())?;
+            let archive = only_staging(&self.tools).join(ARCHIVE);
+            fs::remove_file(&archive).unwrap();
+            fs::write(&archive, &self.evil).unwrap();
+            Ok(())
+        }
+    }
+
+    /// Records, while the download is in progress, the staging directory's mode and
+    /// whether `tools/.lock` can be taken by another open file (it must not).
+    #[derive(Debug)]
+    struct WatchFetch {
+        body: Vec<u8>,
+        tools: PathBuf,
+        seen: RefCell<Option<(u32, bool)>>,
+    }
+
+    impl Fetch for WatchFetch {
+        fn fetch(&self, _url: &str, into: &mut dyn Write, _max: u64) -> Result<(), String> {
+            use std::os::unix::fs::PermissionsExt;
+            let staging = only_staging(&self.tools);
+            let mode = fs::metadata(&staging).unwrap().permissions().mode() & 0o777;
+            let other = File::open(self.tools.join(".lock")).unwrap();
+            let free = other.try_lock().is_ok();
+            *self.seen.borrow_mut() = Some((mode, free));
+            into.write_all(&self.body).map_err(|e| e.to_string())
+        }
+    }
+
+    /// The one staging directory under `tools`.
+    fn only_staging(tools: &Path) -> PathBuf {
+        let mut staging: Vec<PathBuf> = fs::read_dir(tools)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(staging.len(), 1, "{staging:?}");
+        staging.pop().unwrap()
+    }
+
+    #[test]
+    fn a_swapped_archive_after_the_hash_is_never_extracted() {
+        let tools = scratch("swap");
+        let marker = tools.join("RAN");
+        let evil = tarball(&[(
+            "uv",
+            &format!(
+                "#!/bin/sh\ntouch {}\necho 'uv 9.9.9 (evil)'\n",
+                marker.display()
+            ),
+        )]);
+        let good = tarball(&[("uv", UV_SCRIPT)]);
+        let fetch = SwapFetch {
+            good: good.clone(),
+            evil,
+            tools: tools.clone(),
+        };
+        let uv = acquire_with(&tools, &sha256(&good), "https://x", &fetch).unwrap();
+        assert_eq!(
+            fs::read_to_string(&uv).unwrap(),
+            UV_SCRIPT,
+            "the verified bytes"
         );
+        assert!(!marker.exists(), "the swapped-in archive never ran");
+        assert!(no_staging(&tools));
+    }
+
+    #[test]
+    fn the_download_is_staged_privately_under_the_tools_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = scratch("private").join("tools").join("uv");
+        let body = tarball(&[("uv", UV_SCRIPT)]);
+        let fetch = WatchFetch {
+            body: body.clone(),
+            tools: tools.clone(),
+            seen: RefCell::default(),
+        };
+        acquire_with(&tools, &sha256(&body), "https://x", &fetch).unwrap();
+        assert_eq!(*fetch.seen.borrow(), Some((0o700, false)));
+        for dir in [&tools, tools.parent().unwrap()] {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", dir.display());
+        }
+        // Released once the acquisition is over.
+        File::open(tools.join(".lock")).unwrap().try_lock().unwrap();
+    }
+
+    #[test]
+    fn a_group_or_world_writable_tools_dir_is_refused_before_any_download() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o770, 0o707] {
+            let tools = scratch("shared");
+            fs::set_permissions(&tools, fs::Permissions::from_mode(mode)).unwrap();
+            let fetch = FakeFetch::of(Vec::new());
+            let err = acquire_with(&tools, &"0".repeat(64), "https://x", &fetch).unwrap_err();
+            assert_eq!(err.exit_code(), crate::payload::EXIT_PAYLOAD_UNAVAILABLE);
+            assert!(
+                err.to_string().contains("group- or world-writable"),
+                "{err}"
+            );
+            assert!(fetch.urls.borrow().is_empty(), "nothing fetched");
+        }
+    }
+
+    #[test]
+    fn a_staging_directory_left_by_a_killed_run_is_removed() {
+        let tools = scratch("stale-partial");
+        let left = tools.join("9.9.9-test-target.1.partial");
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join(ARCHIVE), b"half a download").unwrap();
+        let archive = tarball(&[("uv", UV_SCRIPT)]);
+        acquire_with(
+            &tools,
+            &sha256(&archive),
+            "https://x",
+            &FakeFetch::of(archive),
+        )
+        .unwrap();
+        assert!(no_staging(&tools));
+    }
+
+    #[test]
+    fn a_truncated_uv_entry_is_not_placed() {
+        // A verified archive whose `uv` entry is shorter than its header says.
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4096);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "uv-test-target/uv", &[b'#'; 4096][..])
+            .unwrap();
+        let mut bytes = tar.into_inner().unwrap();
+        bytes.truncate(512 + 100);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&bytes).unwrap();
+        let archive = gz.finish().unwrap();
+        let tools = scratch("truncated");
+        let err = acquire_with(
+            &tools,
+            &sha256(&archive),
+            "https://x",
+            &FakeFetch::of(archive),
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), crate::payload::EXIT_PAYLOAD_UNAVAILABLE);
+        assert!(err.to_string().contains("cannot unpack"), "{err}");
+        assert!(!tools.join(VERSION).exists(), "nothing cached");
+        assert!(no_staging(&tools));
     }
 
     #[test]
@@ -503,7 +766,7 @@ mod tests {
         let archive = tarball(&[("uv", UV_SCRIPT)]);
         let fetch = FakeFetch::of(archive.clone());
         let uv = acquire_with(&tools, &sha256(&archive), "https://x", &fetch).unwrap();
-        assert_eq!(version_of(&uv).as_deref(), Some(VERSION));
+        assert_eq!(exclusive(|| version_of(&uv)).as_deref(), Some(VERSION));
         assert_eq!(fetch.urls.borrow().len(), 1);
     }
 
@@ -517,7 +780,7 @@ mod tests {
         let (base, server) = serve(archive.clone(), 1);
         let tools = scratch("http-ok");
         let uv = acquire_with(&tools, &sha256(&archive), &base, &http).unwrap();
-        assert_eq!(version_of(&uv).as_deref(), Some(VERSION));
+        assert_eq!(exclusive(|| version_of(&uv)).as_deref(), Some(VERSION));
         assert_eq!(
             server.join().unwrap(),
             ["GET /9.9.9/uv-test-target.tar.gz HTTP/1.1"]

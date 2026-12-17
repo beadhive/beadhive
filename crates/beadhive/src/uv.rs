@@ -7,9 +7,10 @@
 //! 1. `BH_UV`, as given (a broken override fails loudly rather than falling back);
 //! 2. the first uv on `PATH` that runs AND reports a version at least the floor (0.12.1,
 //!    the repo's pin: a floor, not an exact match);
-//! 3. otherwise exit 69 with an install hint. With the off-by-default `uv-download`
-//!    feature, a sha256-verified download of the pinned uv (`crate::acquire`) comes
-//!    before that.
+//! 3. with the `uv-download` feature (release builds enable it through cargo-dist,
+//!    bh-8l975m), a sha256-verified download of the pinned uv (`crate::acquire`), unless
+//!    `BH_UV_DOWNLOAD=0` turns it off;
+//! 4. otherwise exit 69 with an install hint.
 //!
 //! A `PATH` uv older than the floor is ignored. uv runs with `--no-config`, and on Unix
 //! its stdin (and the Python probe's) is a clone of the held first-run lock.
@@ -125,6 +126,8 @@ pub(crate) struct Download<'a> {
     /// The pinned uv for this build's target; `None` for a target with no pin.
     pub(crate) pin: Option<Pin<'a>>,
     pub(crate) target: &'a str,
+    /// False under `BH_UV_DOWNLOAD=0`: never fetch, exit 69 with the install hint.
+    pub(crate) enabled: bool,
     pub(crate) base_url: String,
     pub(crate) fetch: &'a dyn Fetch,
 }
@@ -164,6 +167,11 @@ impl UvInstaller<'_> {
         {
             let entry = self.entry;
             let d = &self.download;
+            if !d.enabled {
+                return Err(PayloadError::Unavailable(format!(
+                    "cannot install the Python payload: no uv >= {floor} on PATH, and BH_UV_DOWNLOAD turns the uv download off (install uv >= {floor}, or set {UV_VAR} to one)"
+                )));
+            }
             let Some(pin) = d.pin else {
                 return Err(PayloadError::Unavailable(format!(
                     "cannot install the Python payload: no uv >= {floor} on PATH, and this build (target {}) has no pinned uv to download (install uv >= {floor}, or set {UV_VAR} to one)",
