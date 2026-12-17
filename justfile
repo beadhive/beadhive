@@ -285,12 +285,23 @@ rust-lint:
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo clippy --workspace --all-targets -- -D warnings
+    # The release archives' feature set (crates/beadhive/Cargo.toml [package.metadata.dist]);
+    # only where the workspace has the beadhive package (a throwaway workspace does not).
+    if [ -f crates/beadhive/Cargo.toml ]; then
+        cargo clippy -p beadhive --all-targets --features uv-download -- -D warnings
+    fi
 
 rust-test:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo test --workspace
+    # The release archives' uv-download path (bh-8l975m): its unit tests and the real binary's uv
+    # resolution order. Last, so target/debug/bh is the feature build only for this one run.
+    if [ -f crates/beadhive/Cargo.toml ]; then
+        cargo test -p beadhive --features uv-download --lib -- acquire:: uv:: tests::the_uv_pin_is_embedded tests::the_download_switch
+        cargo test -p beadhive --features uv-download --test uv
+    fi
 
 rust-deny:
     #!/usr/bin/env bash

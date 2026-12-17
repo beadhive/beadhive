@@ -41,8 +41,9 @@
 //!   Python environment the shim installs and checks itself (per-version environments
 //!   under `$BH_HOME/payload/`, the `.bh-stamp`, the four lockstep refusals with exit
 //!   codes 70 to 73, and a first-run lock). There is no variable that skips that check,
-//!   and no `PATH` search for the payload. uv is a prerequisite: `BH_UV`, or a `PATH` uv
-//!   at or above the floor.
+//!   and no `PATH` search for the payload. uv comes from `BH_UV`, else a `PATH` uv at or
+//!   above the floor, else (release builds, the `uv-download` feature) a one-time
+//!   sha256-verified download of the pinned uv into `$BH_HOME/tools/uv`.
 //!
 //! A debug build (never a release build) honours `BH_SHIM_DEV_CHECKOUT`: the path of an
 //! editable payload checkout whose `.venv` it runs instead of either channel. It changes
@@ -92,6 +93,12 @@ pub const UV_BASE_URL_VAR: &str = "BH_UV_BASE_URL";
 #[cfg(feature = "uv-download")]
 pub const UV_DOWNLOAD_TIMEOUT_VAR: &str = "BH_UV_DOWNLOAD_TIMEOUT_SECS";
 
+/// `0` (or `off`, `false`, `no`) turns the first-run uv download off: with no `BH_UV` and
+/// no `PATH` uv at the floor, the shim then exits 69 instead of fetching one. Unset,
+/// empty, `1`, `on`, `true` or `yes` leaves it on. `uv-download` only.
+#[cfg(feature = "uv-download")]
+pub const UV_DOWNLOAD_VAR: &str = "BH_UV_DOWNLOAD";
+
 /// Seconds a first run waits for another's install lock before exiting 69 (default 600;
 /// 0 waits without limit).
 pub const LOCK_WAIT_VAR: &str = "BH_INSTALL_LOCK_WAIT_SECS";
@@ -118,6 +125,23 @@ fn seconds(
                     v.to_string_lossy()
                 ))
             }),
+    }
+}
+
+/// An on/off switch from `name` (unset or empty is on); anything unrecognised is an error
+/// naming the variable, never a silent fallback.
+#[cfg(feature = "uv-download")]
+fn switch(var: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Result<bool, PayloadError> {
+    let Some(v) = var(name).filter(|v| !v.is_empty()) else {
+        return Ok(true);
+    };
+    match v.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Ok(true),
+        "0" | "off" | "false" | "no" => Ok(false),
+        _ => Err(PayloadError::Unavailable(format!(
+            "{name} must be 0/off/false/no or 1/on/true/yes, not {}",
+            v.to_string_lossy()
+        ))),
     }
 }
 
@@ -369,6 +393,7 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
             tools: home::uv_dir(&home),
             pin: acquire::pin_for(TARGET),
             target: TARGET,
+            enabled: switch(&var, UV_DOWNLOAD_VAR)?,
             base_url: env::var(UV_BASE_URL_VAR)
                 .ok()
                 .filter(|u| !u.is_empty())
@@ -681,6 +706,30 @@ mod tests {
             assert_eq!(row.2.len(), 64);
         }
         assert!(UV_PINS.iter().all(|(t, _, _)| *t != "x86_64-apple-darwin"));
+    }
+
+    #[cfg(feature = "uv-download")]
+    #[test]
+    fn the_download_switch_is_on_unless_turned_off_and_rejects_garbage() {
+        for (value, want) in [
+            (None, true),
+            (Some(""), true),
+            (Some("1"), true),
+            (Some(" ON "), true),
+            (Some("yes"), true),
+            (Some("0"), false),
+            (Some("off"), false),
+            (Some("False"), false),
+            (Some("no"), false),
+        ] {
+            let var = |name: &str| (name == "S").then_some(value).flatten().map(OsString::from);
+            assert_eq!(switch(&var, "S").unwrap(), want, "{value:?}");
+        }
+        let bad = |_: &str| Some(OsString::from("later"));
+        let err = switch(&bad, "S").unwrap_err();
+        assert_eq!(err.exit_code(), EXIT_PAYLOAD_UNAVAILABLE);
+        let text = err.to_string();
+        assert!(text.contains('S') && text.contains("later"), "{text}");
     }
 
     #[test]

@@ -305,8 +305,9 @@ to run, on either route.
 Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive`
 puts the Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
 aarch64 macOS), and a pure wheel puts the Python `bh` there everywhere else. Standalone archives
-(GitHub Release assets) and the Homebrew bottle install the same shim elsewhere; they need `uv`
-on PATH (or `BH_UV`) to run the Python payload.
+(GitHub Release assets: the shell installer, `cargo binstall`) and the Homebrew bottle install the
+same shim elsewhere. Those install the Python payload with uv on the first run of each version, and
+need no preinstalled uv (see the next section).
 
 Keep **one** `bh` on PATH, preferably the wheel's. If you have several, PATH order decides which
 runs, and `bh setup check` and `bh doctor` both report it: they name every copy, say which one
@@ -319,6 +320,45 @@ install), and print the removal command for the copy to drop:
 | Homebrew | `brew uninstall beadhive` |
 | a standalone archive | delete that file |
 | pipx | `pipx uninstall beadhive` |
+
+### The first run and uv (standalone archives)
+
+A standalone `bh` (the shell installer, `cargo binstall`, a hand-copied archive, the Homebrew
+bottle) installs its exact-version Python payload into `$BH_HOME/payload/<version>/` on the first
+run of each version, with uv. It picks the uv in this order:
+
+1. `BH_UV`, a path, used as given (no version check);
+2. the first `uv` on `PATH` that reports a version at or above the floor, **0.12.1**;
+3. otherwise a **one-time download** of the pinned uv **0.12.1** for its own target, which it
+   verifies against the sha256 built into the binary BEFORE anything is extracted or run, and keeps
+   in `$BH_HOME/tools/uv/0.12.1/<target>/uv` (the directory is created 0700, and a group- or
+   world-writable one is refused). A different hash is refused with **exit 74**: the download is
+   deleted and nothing from it runs.
+
+That download is the one outbound request the shim itself makes, and only when neither `BH_UV`
+nor a `PATH` uv is usable. It fetches `https://github.com/astral-sh/uv/releases/download/0.12.1/<archive>`
+(HTTPS proxies from `HTTPS_PROXY` and friends; the uv it gets then fetches Python and the
+`beadhive` wheel, as any uv install does). The pins (`crates/beadhive/uv-pin.json`, from uv's
+published `sha256.sum`):
+
+| Target | Archive | sha256 |
+|---|---|---|
+| x86_64 Linux | `uv-x86_64-unknown-linux-gnu.tar.gz` | `90b2f223fb69d19db49e117da601f64978593417988530aa733d456141b4bcbb` |
+| aarch64 Linux | `uv-aarch64-unknown-linux-gnu.tar.gz` | `769d373e146692c639b5fbaae33b331c297a32e03d30448772051902df52bbf4` |
+| aarch64 macOS | `uv-aarch64-apple-darwin.tar.gz` | `77d2906988e8074fd43f2f329ec452ebbf9b0c257ba1c66451c71de70a6baf42` |
+
+| To | Set |
+|---|---|
+| use your own uv (no download) | `BH_UV=/path/to/uv`, or put uv >= 0.12.1 on `PATH` |
+| fetch from a mirror (still sha256-checked) | `BH_UV_BASE_URL=https://mirror.example/uv` (`<base>/0.12.1/<archive>`) |
+| pre-seed an offline host | copy the verified `uv` to `$BH_HOME/tools/uv/0.12.1/<target>/uv` (dir mode 0700) |
+| turn the download off (exit 69 with an install hint instead) | `BH_UV_DOWNLOAD=0` |
+| allow a slow link more than 300 s | `BH_UV_DOWNLOAD_TIMEOUT_SECS=<seconds>` |
+
+The Homebrew formula keeps its `uv` dependency, so a brew install never downloads uv. A `bh`
+installed by the wheel (`uv tool install --force`) never uses uv at run time at all, and a plain
+`cargo install`/`cargo build` of the crate is built without the download: it needs `BH_UV` or a
+`PATH` uv.
 
 ### Docker (nothing installed but Docker)
 
