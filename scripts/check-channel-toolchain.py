@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Refuse a release channel target whose Nix toolchain is below policy."""
+"""Refuse a release channel target whose Nix toolchain is outside its channel's policy.
+
+Release-channels ADR (docs/design/release-channels-adr.md), Decisions 2 and 3: each channel has
+its own bd floors, and the caller names the channel (`--channel`). `release.yml`'s `latest` job
+passes `latest`; `promote-stable.yml` passes `stable`.
+
+| Channel | Refused |
+|---|---|
+| `stable` | bd below 1.3.4, and bd 1.4.0 or newer (`stable` never takes bd 1.4.x) |
+| `latest` | bd below 1.3.4 (the global floor, OD5); the 1.4.0 rules are `bh-6u4a3q`'s |
+
+Every tag so far has ONE bd derivation (no per-channel bundles yet, `bh-n2g8zj`), and is checked
+in that legacy single-derivation form against the named channel's floors. A flake with more than
+one Beads derivation is refused, not guessed at, until the bundle form is taught here.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +25,13 @@ import sys
 import tomllib
 from pathlib import Path
 
-MINIMUM_BEADS_VERSION = (1, 3, 0)
+#: The global bd floor (release-channels ADR, OD5): no channel ships a bd below it.
+MINIMUM_BEADS_VERSION = (1, 3, 4)
+#: Per channel: (lowest bd allowed, first bd refused or None). `stable` never takes bd 1.4.x.
+CHANNEL_FLOORS: dict[str, tuple[tuple[int, int, int], tuple[int, int, int] | None]] = {
+    "stable": (MINIMUM_BEADS_VERSION, (1, 4, 0)),
+    "latest": (MINIMUM_BEADS_VERSION, None),
+}
 _RELEASE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 _BEADS_DERIVATION = re.compile(
     r'beadsRelease\s*=\s*pkgs:.*?pname\s*=\s*"beads";\s*version\s*=\s*"([^"]+)";'
@@ -117,7 +137,14 @@ def _read(root: Path, ref: str | None, relative: str) -> str:
     return result.stdout
 
 
-def check(root: Path, ref: str | None = None) -> str:
+def _dotted(version: tuple[int, int, int]) -> str:
+    return ".".join(map(str, version))
+
+
+def check(root: Path, ref: str | None = None, *, channel: str) -> str:
+    if channel not in CHANNEL_FLOORS:
+        known = ", ".join(sorted(CHANNEL_FLOORS))
+        raise ValueError(f"unknown release channel {channel!r}; expected one of {known}")
     label = ref or str(root)
     try:
         rows = json.loads(_read(root, ref, "docker/toolchain-metadata.json"))
@@ -146,9 +173,16 @@ def check(root: Path, ref: str | None = None) -> str:
         raise ValueError(
             f"{label}: flake Beads {flake_text} disagrees with toolchain metadata {metadata_text}"
         )
-    if flake_version < MINIMUM_BEADS_VERSION:
-        minimum = ".".join(map(str, MINIMUM_BEADS_VERSION))
-        raise ValueError(f"{label}: Beads {flake_text} is below channel minimum {minimum}")
+    minimum, ceiling = CHANNEL_FLOORS[channel]
+    if flake_version < minimum:
+        raise ValueError(
+            f"{label}: Beads {flake_text} is below the {channel} channel minimum {_dotted(minimum)}"
+        )
+    if ceiling is not None and flake_version >= ceiling:
+        raise ValueError(
+            f"{label}: Beads {flake_text} is not allowed on the {channel} channel "
+            f"(it takes bd below {_dotted(ceiling)})"
+        )
 
     derivation = matches[0].group("body")
     expected_url = (
@@ -220,11 +254,17 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--ref", help="Git tree/tag to inspect instead of the working tree")
     parser.add_argument(
+        "--channel",
+        required=True,
+        choices=sorted(CHANNEL_FLOORS),
+        help="the release channel whose bd floors apply",
+    )
+    parser.add_argument(
         "--verify-bh", action="store_true", help="build tagged packages.bh and verify its version"
     )
     args = parser.parse_args()
     try:
-        version = check(args.root.resolve(), args.ref)
+        version = check(args.root.resolve(), args.ref, channel=args.channel)
         if args.verify_bh:
             if not args.ref:
                 raise ValueError("--verify-bh requires --ref")
@@ -232,7 +272,9 @@ def main() -> int:
     except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as exc:
         print(f"channel toolchain refused: {exc}", file=sys.stderr)
         return 1
-    print(f"channel toolchain eligible: Beads {version} >= 1.3.0")
+    minimum, ceiling = CHANNEL_FLOORS[args.channel]
+    bounds = f">= {_dotted(minimum)}" + (f", < {_dotted(ceiling)}" if ceiling else "")
+    print(f"{args.channel} channel toolchain eligible: Beads {version} ({bounds})")
     return 0
 
 

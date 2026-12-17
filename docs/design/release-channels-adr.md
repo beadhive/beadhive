@@ -131,9 +131,12 @@ proven itself on `latest`, and moves only when the operator promotes it.
 
 - **Who.** The operator, and only the operator. `promote-stable.yml` keeps `workflow_dispatch`
   and drops the `repository_dispatch` trigger. Its job runs in a GitHub environment
-  (`stable-channel`) whose required reviewer is the operator, so every promotion waits for the
-  operator's approval in GitHub, which records who approved and when. No agent seat dispatches
-  or approves it. An agent may prepare the promotion (the soak evidence below) and ask.
+  (`stable-channel`) whose required reviewer is the operator, so every promotion through the
+  workflow waits for the operator's approval in GitHub, which records who approved and when. No
+  agent seat dispatches or approves it. An agent may prepare the promotion (the soak evidence
+  below) and ask. The environment gates the workflow, not the branch: `stable` has no ruleset,
+  so a token with `contents: write` can still push it directly. A `stable` ruleset is an open
+  operator decision (see [docs/RELEASE-BUMP.md](../RELEASE-BUMP.md#what-the-environment-does-not-cover)).
 - **What it may name.** An annotated release tag that is on `origin`, live and not yanked on
   PyPI, and whose `stable` toolchain passes `check-channel-toolchain.py --channel stable`
   (Decision 3). These are today's checks plus the channel argument.
@@ -165,9 +168,11 @@ per-channel outputs yet, so Decision 3 says how the check handles it, and
 - The branches ADR already settled forward-only movement, the branch shape and the rot check;
   what it left open is the trigger and the authority. A promotion is a judgement that a
   release has proven itself, so it belongs to the operator, the same as a release.
-- A GitHub environment with a required reviewer is the one gate the workflow cannot route
-  around: a dispatch from an agent still stops for the operator. Dropping
-  `repository_dispatch` removes the token-only path Amendment 1 named.
+- A GitHub environment with a required reviewer stops every run of the workflow for the
+  operator, a dispatch from an agent included, and dropping `repository_dispatch` removes the
+  token-only path through the workflow that Amendment 1 named. It does not stop a direct push:
+  `stable` has no ruleset, so a token with `contents: write` can move the branch without the
+  workflow. Closing that is an open operator decision (a `stable` ruleset), not part of OD4.
 - 7 days spans about ten releases at the current cadence, so the factory has run the candidate
   under real load and later releases have had time to expose a regression in it. A weekly
   promotion stays under the 14-day rot alarm, so a promoted-on-schedule `stable` never trips

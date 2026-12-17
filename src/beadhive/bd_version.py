@@ -20,7 +20,7 @@ import re
 #: test holds the two together): what the toolchain pins and what the fence canary range covers
 #: (``>=1.3.0,<1.4``). Never point a user at a build from HEAD, whose Dolt requirement and
 #: schema are whatever upstream's main branch holds that day.
-RELEASED_BD_ADVICE = "a released bd 1.3.x, 1.3.0 or newer"
+RELEASED_BD_ADVICE = "a released bd 1.3.x, 1.3.4 or newer"
 
 # Markers meaning "a build BETWEEN tags", matched as whole words so a commit hash that happens to
 # contain the letters (`1.1.0 (abc123rc)`) is not read as a release candidate — a false match here
