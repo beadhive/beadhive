@@ -284,8 +284,10 @@ These are properties of the code as it stands. None is hidden by the report.
    lists a dispatched run. A read that answers HTTP 404 (run not visible yet), shows GitHub's
    default title or has no attempt yet is re-read; any other gh error is raised on the first read,
    and a run that is another id, workflow, event or branch is refused. A run never seen in the
-   budget is `RemoteRunUnobserved`. No configuration key sets it: `gh_timeout_seconds` bounds one
-   gh call only.
+   budget is `RemoteRunUnobserved`. The routing entry's `dispatch_lookup_attempts` (default `40`,
+   `1`..`200`) and `dispatch_lookup_delay_seconds` (default `3.0`, `0`..`60`) set the budget; an
+   out-of-range value is refused by `bh config validate` and `bh doctor`. `gh_timeout_seconds`
+   bounds one gh call only.
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already
