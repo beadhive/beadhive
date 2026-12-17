@@ -32,9 +32,11 @@ from beadhive_validation_broker import (
     JobHandle,
     LeaseLost,
     LocalEngine,
+    Outcome,
     Owner,
     PriorityClass,
     Reservation,
+    Usage,
 )
 from beadhive_validation_broker.contract import ManualClock
 
@@ -404,12 +406,46 @@ def test_the_in_memory_fake_broker_runs_a_group_too() -> None:
         ("check", PriorityClass.CHECK_SUBMIT),
         ("review", PriorityClass.CHECK_SUBMIT),
         ("merge", PriorityClass.MERGE_LAND),
-        ("push-main", PriorityClass.MERGE_LAND),
+        ("push-main", PriorityClass.CRITICAL_PATH),
+        ("release", PriorityClass.CRITICAL_PATH),
+        ("attest", PriorityClass.CRITICAL_PATH),
+        ("bump", PriorityClass.CRITICAL_PATH),
         (None, PriorityClass.MERGE_LAND),
     ],
 )
 def test_group_priority(phase, priority) -> None:
     assert group_priority(phase) is priority
+
+
+def test_release_env_lifts_a_gate_to_the_release_class() -> None:
+    assert group_priority("check-all-native", {}) is PriorityClass.MERGE_LAND
+    assert group_priority("check-all-native", {"BH_VALIDATION_RELEASE": "1"}) is (
+        PriorityClass.CRITICAL_PATH
+    )
+    assert group_priority("check", {"BH_VALIDATION_RELEASE": "no"}) is PriorityClass.CHECK_SUBMIT
+
+
+def test_a_release_gate_is_served_next_ahead_of_queued_heavy_holders() -> None:
+    """bh-2kptjs: with N heavy holders queued, the release request is admitted first."""
+    from beadhive_validation_broker.contract import granted, job
+
+    broker = InMemoryBroker(Capacity(8.0, 8 << 30, {}), ManualClock(100.0))
+    running = broker.submit(job("running", cpu_min=8))
+    queued = [
+        broker.submit(job(f"heavy{i}", cpu_min=8, priority=group_priority("merge")))
+        for i in range(3)
+    ]
+    release = broker.submit(
+        job(
+            "release",
+            cpu_min=8,
+            priority=group_priority("check-all-native", {"BH_VALIDATION_RELEASE": "1"}),
+        )
+    )
+    broker.report(running, Outcome(0), Usage(wall_s=1.0, cpu_s=1.0, peak_memory_bytes=1))
+
+    assert granted(broker, release) is not None
+    assert all(granted(broker, handle) is None for handle in queued)
 
 
 def test_keys_are_submitted_longest_expected_first_by_default() -> None:
