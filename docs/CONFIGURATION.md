@@ -1878,6 +1878,7 @@ Each `backends` entry:
 | `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
 | `ref_base`, `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/bh/validate/`, the entry's `ref_base`, `7` | As `work.validation_remote`, with the same `ref_base` rules and defaults. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. A `candidate-ref` entry's `workflow` push trigger must cover its `ref_base` (`bh doctor` flags it). |
 | `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds`, `gh_timeout_seconds` (`gh-actions`) | `24`, `60`, `300`, `120` | As `work.validation_remote`: hours between the entry's automatic prune at a routed gate; seconds each git call, each git push or fetch, and each `gh` call may take. |
+| `dispatch_lookup_attempts`, `dispatch_lookup_delay_seconds` (`gh-actions`) | `40`, `3.0` | `1`..`200` reads and `0`..`60` seconds between them: the post-dispatch run lookup budget (about 2 minutes by default); a run never seen in it fails closed. |
 | `runner_labels`, `timeout`, `token_ref` (`gh-actions`) | `[]`, `60m`, absent | Labels checked against the workflow's `runs-on`; run deadline; `fnox:<profile>/<KEY>`, never a literal secret. |
 
 Each `work.validation_trust.<entry name>` (global layer only; one per routing entry name, `type`
