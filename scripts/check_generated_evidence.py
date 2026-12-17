@@ -13,6 +13,7 @@ still run in their lanes. On drift it names the generator to re-run, so the fix 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -21,6 +22,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,6 +167,31 @@ def _module_evidence(root: Path) -> Outcome:
     return Outcome(not errors, "\n".join(errors))
 
 
+@cache
+def _root_composition():
+    """The ``scripts/root_composition_tests.py`` module, loaded once by path."""
+    path = Path(__file__).with_name("root_composition_tests.py")
+    spec = importlib.util.spec_from_file_location("_root_composition_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _package_tests_registered(root: Path) -> Outcome:
+    """``root_composition_tests.py --validate-only``, in process: pure and no pytest.
+
+    A leaf that adds a root test importing a workspace package without a ``PACKAGE_TESTS``
+    registry line (``beadhive.adapters.impact_paths``) otherwise fails only in the stateful
+    ``root-composition`` lane, after its own check was green (bh-8e0thu).
+    """
+    try:
+        _root_composition().validate(root)
+    except SystemExit as exc:
+        return Outcome(False, str(exc.code))
+    return Outcome(True)
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config dependency ledger",
@@ -236,6 +263,13 @@ CHECKS: tuple[Check, ...] = (
         "checked gateway contract",
         "uv run python -m beadhive.gateway_contract --write",
         _command("-m", "beadhive.gateway_contract", "--check"),
+    ),
+    Check(
+        "root composition registry",
+        "src/beadhive/adapters/impact_paths.py PACKAGE_TESTS",
+        "add the test to PACKAGE_TESTS for each workspace package it imports, then "
+        "uv run python scripts/root_composition_tests.py --validate-only",
+        _package_tests_registered,
     ),
     Check(
         "Typer tree dump",
