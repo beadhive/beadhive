@@ -9,7 +9,13 @@ from beadhive import bd_floor
 
 @pytest.mark.parametrize(
     "line",
-    ["bd version 1.3.0 (abc123)", "bd version 1.3.4", "bd version 1.10.0", "bd version 2.0.0"],
+    [
+        "bd version 1.3.4 (abc123)",
+        "bd version 1.3.4",
+        "bd version 1.3.10",
+        "bd version 1.4.0",
+        "bd version 2.0.0",
+    ],
 )
 def test_supported_release_passes(line):
     bd_floor.require_atomic_claim(line)
@@ -17,10 +23,19 @@ def test_supported_release_passes(line):
 
 @pytest.mark.parametrize(
     "line",
-    ["bd version 1.2.2", "bd version 1.1.0", "bd version 0.63.3", "bd version 1.2.9 (abc123)"],
+    [
+        "bd version 1.2.2",
+        "bd version 1.1.0",
+        "bd version 0.63.3",
+        "bd version 1.2.9 (abc123)",
+        # The global floor is 1.3.4 (release-channels ADR, OD5): 1.3.0 to 1.3.3 are refused too.
+        "bd version 1.3.0",
+        "bd version 1.3.0 (abc123)",
+        "bd version 1.3.3",
+    ],
 )
 def test_old_release_is_refused_with_the_floor_in_the_message(line):
-    with pytest.raises(bd_floor.BdTooOldError, match=r"too old.*1\.3\.0"):
+    with pytest.raises(bd_floor.BdTooOldError, match=r"too old.*supports bd 1\.3\.4 or newer"):
         bd_floor.require_atomic_claim(line)
 
 
