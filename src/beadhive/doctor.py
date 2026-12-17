@@ -2037,6 +2037,9 @@ def _data_install(cfg) -> dict:
         repowise = repowise_plugin.capability_error() or "required command flags available"
     return {
         "version": version,
+        # The release-channels ADR Decision 3 stamp (bh-6wfosk.3): release_channel,
+        # release_channel_stamp and, for an unknown stamp, its raw text.
+        **install_plane.release_channel(),
         "running_from": str(running),
         "source_dir": str(source) if source is not None else None,
         "from_source": from_source,
@@ -2109,6 +2112,8 @@ def _source_pin(source: Path | None) -> str:
 def _render_install(d: dict) -> None:
     typer.echo("\n# Install")
     typer.echo(f"  version: {d['version']}")
+    if "release_channel_stamp" in d:
+        typer.echo(f"  {install_plane.describe_release_channel(d)}")
     typer.echo(f"  running from: {d['running_from']}")
     if d["from_source"]:
         typer.echo("  ✓ running from source checkout (always current)")
