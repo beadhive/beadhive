@@ -2218,7 +2218,7 @@ Neither range says which versions are supported; for Dolt, see
 | Env var | Default | Notes |
 |---|---|---|
 | `BH_FENCE_CANARY_DOLT_RANGE` | `===2.3.5 \|\| ===2.7.7` | PEP 440 specifier sets for the Dolt version (parsed with `packaging.specifiers`), joined by `\|\|`: a version passes if it satisfies any one. The default admits exactly the strings `2.3.5` and `2.7.7`, the two versions the canary was run on (bh-e11pm). |
-| `BH_FENCE_CANARY_BD_RANGE` | `>=1.3.0,<1.4` | PEP 440 specifier set for the bd version (`\|\|` works here too). |
+| `BH_FENCE_CANARY_BD_RANGE` | `>=1.3.0,<1.4 \|\| ===1.4.0` | PEP 440 specifier set for the bd version (`\|\|` works here too). |
 
 A set-but-empty or malformed value, including an empty `||` alternative, is refused with an
 error naming the variable; it is never ignored, clamped, or replaced by the default. A version is

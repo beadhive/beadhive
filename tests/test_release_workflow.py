@@ -109,13 +109,22 @@ def test_both_channels_check_the_target_tags_nix_toolchain_before_push() -> None
         str(step.get("run", "")) for step in stable_workflow["jobs"]["promote"]["steps"]
     )
 
+    # Each channel is held to its own bd (bh-evydg6): latest ships 1.4.0, stable the 1.3.4 refuge.
     command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}"'
-    assert command in latest
+    latest_command = f"{command} --channel latest"
+    stable_command = f"{command} --channel stable"
+    assert latest_command in latest
+    assert "--channel stable" not in latest
     assert "--verify-bh" in latest
-    assert latest.index(command) < latest.index('git push origin "${tag_sha}:refs/heads/latest"')
-    assert command in stable
+    assert latest.index(latest_command) < latest.index(
+        'git push origin "${tag_sha}:refs/heads/latest"'
+    )
+    assert stable_command in stable
+    assert "--channel latest" not in stable
     assert "--verify-bh" in stable
-    assert stable.index(command) < stable.index('git push origin "${tag_sha}:refs/heads/stable"')
+    assert stable.index(stable_command) < stable.index(
+        'git push origin "${tag_sha}:refs/heads/stable"'
+    )
 
 
 def test_pypi_environment_is_not_documented_as_an_approval_gate() -> None:

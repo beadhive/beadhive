@@ -593,9 +593,30 @@ def probe_server_schema_version(
         # `.beads` permissions advisory, bh-j50yv's actual repro) is not a failed probe when
         # the query answer parsed off stdout regardless.
         return SchemaProbeResult(version, f"read via `bd sql` against {hive_dir}")
+    skewed = _skew_store_version(res.stdout, res.stderr)
+    if skewed is not None:
+        return SchemaProbeResult(skewed, f"read from bd's own schema-skew refusal at {hive_dir}")
     if res.returncode != 0:
         return _probe_failure(res, tool="bd sql", target=hive_dir)
     return SchemaProbeResult(None, f"could not parse a schema_migrations row from {hive_dir}")
+
+
+#: What a bd that is OLDER than a store says instead of answering (measured: bd 1.3.4 against a
+#: bd 1.4.0 store, JSON on stderr; the text form is the same sentence). The refusal happens when
+#: the store is opened, so ``bd sql`` cannot read ``schema_migrations`` through that bd, yet the
+#: refusal itself states the store's schema. The reverse wording (``database is at v66, binary
+#: expects v74``: a NEWER bd on an old store) is deliberately not matched: it names the older
+#: store, which no caller here needs.
+_SKEW_STORE_AHEAD = re.compile(r"database is at v(\d+), binary knows up to v\d+")
+
+
+def _skew_store_version(*streams: str | None) -> int | None:
+    """The store's schema version out of a ``schema version mismatch`` refusal, else ``None``."""
+    for text in streams:
+        match = _SKEW_STORE_AHEAD.search(text or "")
+        if match:
+            return int(match.group(1))
+    return None
 
 
 # ---- mode dispatch ---------------------------------------------------------------------------

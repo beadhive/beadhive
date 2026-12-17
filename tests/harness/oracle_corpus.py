@@ -43,6 +43,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -119,6 +120,30 @@ def tool_versions() -> str:
             raise TemplateError(f"cannot read '{tool} --version'")
         found.append(f"{tool}: {first[0]}")
     return "; ".join(found)
+
+
+def corpus_for_installed_bd(corpus: Path, bd_line: str | None = None) -> Path:
+    """The recording that matches the ``bd`` on PATH (bh-evydg6, two toolchains).
+
+    bd's own output differs between releases (1.4.0 adds fields to list and search JSON), and the
+    stable and latest toolchains ship different bds, so the corpus holds one recording per bd:
+    ``corpus`` is the primary (the stable toolchain's bd), and a sibling ``<corpus>-bd-X.Y.Z``
+    holds the recording made with that tagged release. The installed bd's tag selects the sibling
+    when it exists; any other bd gets the primary, whose ``tools`` check then names the mismatch.
+    """
+    try:
+        line = bd_line if bd_line is not None else tool_versions().split("; ", 1)[0]
+    except (
+        TemplateError,
+        OSError,
+    ):  # no readable bd: the primary, whose replay then names the missing tool
+        return corpus
+    match = re.search(r"bd version (\d+\.\d+\.\d+)(?!\S)", line)
+    if match:
+        sibling = corpus.with_name(f"{corpus.name}-bd-{match.group(1)}")
+        if sibling.is_dir():
+            return sibling
+    return corpus
 
 
 def template_digest(templates_root: Path, name: str) -> str:
@@ -726,9 +751,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     rec = sub.add_parser("record")
     rec.add_argument("--only", action="append", default=[], metavar="OPERATION")
+    rec.add_argument(
+        "--corpus",
+        type=Path,
+        default=CORPUS_ROOT,
+        help="write here (the sibling <corpus>-bd-X.Y.Z records another bd's output)",
+    )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
-        record(args.only)
+        record(args.only, corpus=args.corpus)
     except OracleError as exc:
         print(f"FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

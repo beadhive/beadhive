@@ -15,8 +15,10 @@ not depend on it or on Gas City. It declares the `beadhive.runtimes` entry point
 that is a release decision.
 
 - **Supported:** Gas City 1.5.1 with its **tmux** session provider, bd 1.3.0 and 1.3.4, Dolt
-  2.3.5, tmux 3.8 (what ran in the sandbox, with stand-in seats). Every other session provider is
-  unsupported, and the runtime's pre-claim check refuses them.
+  2.3.5, tmux 3.8 (what ran in the sandbox, with stand-in seats). With the `latest` channel's
+  bd 1.4.0 (schema v74) a city needs **Gas City 1.5.2**: gc 1.5.1 cannot open a v74 store, and
+  gc 1.5.2 works with bd 1.3.0 up to, but not including, 1.5.0 and never migrates by itself. Every other
+  session provider is unsupported, and the runtime's pre-claim check refuses them.
 - **What ran:** `bh work loop` turns in which bh claimed the bead, a gc tmux session hosted the
   seat manager and the stand-in seat, the result was recorded on the bead and the loop harvested
   it; a cancellation turn at the wall-time cap; a restarted loop adopting a live session; and the
@@ -664,9 +666,13 @@ exactly one result, locally and on the bead, and left no seat, watchdog or manag
 
 - **A third-party `close()` must not stop sessions of an adoptable runtime.** See the restart
   adoption notes above.
-- **Minimum `bd` version: 1.3.0.** `bd update --claim` is an atomic, actor-idempotent
-  compare-and-set from 1.3.0, and BH treats a non-zero `--claim` exit as a clean "lost the race",
-  so a second driver such as GC may claim from the same store. An older `bd` is refused by name.
+- **Minimum `bd` version: 1.3.0**, and **1.4.0 for a store migrated to schema v74**.
+  `bd update --claim` is an atomic, actor-idempotent compare-and-set from 1.3.0, and BH treats a
+  non-zero `--claim` exit as a clean "lost the race", so a second driver such as GC may claim
+  from the same store. An older `bd` is refused by name. bd 1.4.0 migrates the store to schema
+  v74, which a 1.3.x bd cannot open, so on a v74 store BH also refuses a 1.3.x `bd` by name
+  (before bd's own schema-skew error); on a v66 store a 1.3.x `bd` keeps working. The refusal
+  follows the store, not the channel: both toolchains ship the same `bh`.
   A version that is not a plain tagged release (a dev, HEAD or rc build such as
   `bd version 1.1.0 (dev)`) cannot be judged and is allowed.
 - **HQ outside `BH_HOME`.** A runtime that keeps HQ elsewhere sets `hq.path` (or `BH_HQ`, which
