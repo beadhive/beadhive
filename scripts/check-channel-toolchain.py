@@ -10,9 +10,15 @@ passes `latest`; `promote-stable.yml` passes `stable`.
 | `stable` | bd below 1.3.4, and bd 1.4.0 or newer (`stable` never takes bd 1.4.x) |
 | `latest` | bd below 1.3.4 (the global floor, OD5); the 1.4.0 rules are `bh-6u4a3q`'s |
 
-Every tag so far has ONE bd derivation (no per-channel bundles yet, `bh-n2g8zj`), and is checked
-in that legacy single-derivation form against the named channel's floors. A flake with more than
-one Beads derivation is refused, not guessed at, until the bundle form is taught here.
+The flake has ONE bd derivation, checked in that single-derivation form against the named
+channel's floors; a flake with more than one Beads derivation is refused, not guessed at (the
+two-bd form is `bh-evydg6`'s, and teaches this check its own shape).
+
+`--verify-bh` builds what the channel installs. A tree with the channel bundles (flake outputs
+`packages.<system>.stable` and `.latest`, `bh-6wfosk.3`) builds `.#<channel>` and checks, with only
+the bundle on PATH, that its `bh` reports the project version, that `bh --version --json` carries
+the release-channel stamp equal to the channel (ADR Decision 3), and that its `bd` is the version
+the check above accepted. A tag from before the bundles builds `.#bh`, as it always did.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -42,6 +49,9 @@ _BEADS_ASSETS = re.compile(
     r"beadsReleaseAssets\s*=\s*\{(?P<body>.*?)};\s*beadsRelease\s*=", re.DOTALL
 )
 _TOOLCHAIN = re.compile(r"toolchainFor\s*=\s*pkgs:\s*\[(?P<body>.*?)\n\s*\];", re.DOTALL)
+#: A channel bundle output, `<name> = channelBundleFor "<stamp>" ...;` (flake.nix, bh-6wfosk.3).
+_CHANNEL_BUNDLE = re.compile(r'^\s*(\w+)\s*=\s*channelBundleFor\s+"([^"]*)"', re.MULTILINE)
+_BD_VERSION_OUTPUT = re.compile(r"\bversion\s+v?(\d+\.\d+\.\d+)\b")
 
 
 def _nix_code(text: str) -> str:
@@ -162,6 +172,7 @@ def check(root: Path, ref: str | None = None, *, channel: str) -> str:
     metadata_version = _version(metadata_text, source=f"{label}: bd metadata version")
 
     flake = _nix_code(_read(root, ref, "flake.nix"))
+    channel_bundles(flake, label)  # both or neither, each stamped with its own name
     matches = list(_BEADS_DERIVATION.finditer(flake))
     if len(matches) != 1:
         raise ValueError(
@@ -213,17 +224,102 @@ def check(root: Path, ref: str | None = None, *, channel: str) -> str:
     return flake_text
 
 
-def verify_bh(root: Path, ref: str) -> str:
-    """Build the tagged Nix app and compare its executable with tagged project metadata."""
+def channel_bundles(flake: str, label: str) -> set[str]:
+    """The channels whose bundle output *flake* (comments stripped) defines; empty before them.
+
+    A tree has both bundles or neither, and each output stamps its own name: a `stable` output
+    stamped `latest` would install a `bh` that advises the wrong store migration."""
+    found: dict[str, str] = {}
+    for name, stamp in _CHANNEL_BUNDLE.findall(flake):
+        if name != stamp or name not in CHANNEL_FLOORS:
+            raise ValueError(
+                f"{label}: flake output {name!r} is a channel bundle stamped {stamp!r}; "
+                f"each of {', '.join(sorted(CHANNEL_FLOORS))} must stamp its own name"
+            )
+        if name in found:
+            raise ValueError(f"{label}: flake defines the {name} channel bundle twice")
+        found[name] = stamp
+    if found and set(found) != set(CHANNEL_FLOORS):
+        missing = ", ".join(sorted(set(CHANNEL_FLOORS) - set(found)))
+        raise ValueError(f"{label}: flake has channel bundles but none for {missing}")
+    return set(found)
+
+
+def _bundle_run(package: Path, home: Path, *argv: str) -> str:
+    """Run a bundle executable with only the bundle on PATH and a scratch HOME."""
+    return subprocess.run(
+        [str(package / "bin" / argv[0]), *argv[1:]],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": str(package / "bin"), "HOME": str(home)},
+    ).stdout.strip()
+
+
+def _verify_bundle(package: Path, ref: str, channel: str, expected: str, beads: str | None) -> None:
+    """The built `.#<channel>` bundle: its `bh`, its stamp and its `bd`."""
+    for script in ("bh", "bh-host-daemon", "beadhive-frame-bridge", "bd"):
+        if not (package / "bin" / script).is_file():
+            raise ValueError(f"{ref}: packages.{channel} omits {script}")
+    with tempfile.TemporaryDirectory(prefix="verify-bh-") as home:
+        version = _bundle_run(package, Path(home), "bh", "--version")
+        if version != expected:
+            raise ValueError(
+                f"{ref}: packages.{channel} bh reports {version!r}, expected {expected!r}"
+            )
+        try:
+            stamp = json.loads(_bundle_run(package, Path(home), "bh", "--version", "--json"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{ref}: packages.{channel} bh --version --json: {exc}") from exc
+        if not isinstance(stamp, dict) or stamp.get("version") != expected:
+            raise ValueError(f"{ref}: packages.{channel} bh --version --json: {stamp!r}")
+        if stamp.get("release_channel") != channel:
+            raise ValueError(
+                f"{ref}: packages.{channel} bh is stamped "
+                f"{stamp.get('release_channel_raw')!r}, expected {channel!r}"
+            )
+        bd = _BD_VERSION_OUTPUT.search(_bundle_run(package, Path(home), "bd", "--version"))
+    if bd is None or (beads is not None and bd.group(1) != beads):
+        found = bd.group(1) if bd else "no version"
+        raise ValueError(f"{ref}: packages.{channel} bd reports {found}, expected {beads}")
+
+
+def verify_bh(root: Path, ref: str, *, channel: str | None = None, beads: str | None = None) -> str:
+    """Build what the tagged channel installs and compare it with tagged project metadata.
+
+    With *channel* and a tree that has the channel bundles, that is `.#<channel>` (its `bh`, its
+    stamp, and a `bd` equal to *beads* when given); otherwise the tagged `packages.bh`."""
     project = tomllib.loads(_read(root, ref, "pyproject.toml"))
     expected = project["project"]["version"]
     _version(expected, source=f"{ref}: project version")
+    bundled = channel is not None and channel in channel_bundles(
+        _nix_code(_read(root, ref, "flake.nix")), ref
+    )
     commit = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.strip()
+    if bundled:
+        assert channel is not None
+        built = subprocess.run(
+            [
+                "nix",
+                "build",
+                "--no-link",
+                "--print-out-paths",
+                f"git+file://{root}?rev={commit}#{channel}",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        paths = built.stdout.strip().splitlines()
+        if len(paths) != 1:
+            raise ValueError(f"{ref}: expected one packages.{channel} output, got {paths!r}")
+        _verify_bundle(Path(paths[0]), ref, channel, expected, beads)
+        return expected
     url = f"git+file://{root}?rev={commit}#bh"
     built = subprocess.run(
         ["nix", "build", "--no-link", "--print-out-paths", url],
@@ -260,7 +356,9 @@ def main() -> int:
         help="the release channel whose bd floors apply",
     )
     parser.add_argument(
-        "--verify-bh", action="store_true", help="build tagged packages.bh and verify its version"
+        "--verify-bh",
+        action="store_true",
+        help="build the tagged channel bundle (or packages.bh before the bundles) and verify it",
     )
     args = parser.parse_args()
     try:
@@ -268,7 +366,7 @@ def main() -> int:
         if args.verify_bh:
             if not args.ref:
                 raise ValueError("--verify-bh requires --ref")
-            verify_bh(args.root.resolve(), args.ref)
+            verify_bh(args.root.resolve(), args.ref, channel=args.channel, beads=version)
     except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as exc:
         print(f"channel toolchain refused: {exc}", file=sys.stderr)
         return 1

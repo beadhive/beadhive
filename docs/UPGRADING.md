@@ -326,12 +326,39 @@ minutes of pushes (two pushes of `bh`, each with its whole-store fsck). The brea
   beads. The flake already pins 1.3.4. A dev, `HEAD` or rc build, or no `bd` on `PATH`, still
   passes the floor, as before. Verified against `MIN_ATOMIC_CLAIM_BD` in
   `src/beadhive/bd_floor.py` and `RELEASED_BD_ADVICE` in `src/beadhive/bd_version.py`.
+- **The Beads API clients take the same floor (bh-6wfosk.3).** The Python client
+  (`beadhive_beads_client`) and the Rust client (`crates/beadhive`, `bd_api_v0`) now refuse a
+  `bd serve` that reports a bd below 1.3.4 at the handshake (`need API v0 and bd >=1.3.4,<2`),
+  where they accepted 1.3.0 before. The refusal is handled like any incompatible service: under
+  `work.beads.route: api` (the default) the command fails closed, and under
+  `api+cli-fallback` it selects the `bd` route before running. The fix is the same upgrade. Verified against `MIN_BD_VERSION` in
+  `packages/beadhive-beads-client/src/beadhive_beads_client/session.py` and
+  `crates/beadhive/src/bd_api_v0/session.rs`.
+
+### New: the flake's channel bundles
+
+- `packages.<system>.stable` and `packages.<system>.latest` (bh-6wfosk.3, release-channels ADR
+  Decisions 2 and 3) each install the Rust `bh` in the wheel channel (`packages.bh-native`)
+  together with that channel's toolchain. Until the bd 1.4.0 pin (bh-evydg6) lands, both carry
+  bd 1.3.4. `#default` is unchanged: the toolchain only, on bd 1.3.x (OD6).
+- A bundle's `bh` is stamped with its channel: `bh --version --json` prints `release_channel`
+  (`stable`, `latest`, or `null` for every other install route), and `bh doctor` shows it in the
+  Install section. Nothing configures it. A bundle uses the toolchain's profile name
+  (`beadhive-local-install-toolchain`), so `just local-install` treats it as the installed
+  toolchain.
+- In an environment in the Nix store, the native `bh`'s version-mismatch refusal (exit 70) now
+  says to install the flake output again, not `uv tool install --reinstall`, which cannot write
+  to the store.
 
 ### What changed for release operators
 
 - `scripts/check-channel-toolchain.py` takes a required `--channel {stable,latest}`. `stable`
   refuses a tag whose bd is below 1.3.4 or at 1.4.0 and above; `latest` refuses below 1.3.4.
   `release.yml` passes `latest`, and still moves only `latest`.
+- `--verify-bh` now builds what the channel installs: at a tag with the channel bundles, it
+  builds `.#<channel>` and checks, with only the bundle on `PATH`, that its `bh` reports the
+  project version, that its stamp is the channel, and that its `bd` is the version the check
+  accepted. A tag from before the bundles (v0.50.0 and older) still builds `.#bh`.
 - `promote-stable.yml` lost its `repository_dispatch` trigger, runs in the `stable-channel`
   environment and refuses unless that environment's operator-only gate is in effect, requires
   a 7-day soak from the GitHub release's `published_at` (or a written `soak_waiver`), and
