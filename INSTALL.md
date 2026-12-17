@@ -356,7 +356,7 @@ published `sha256.sum`):
 | allow a slow link more than 300 s | `BH_UV_DOWNLOAD_TIMEOUT_SECS=<seconds>` |
 
 The Homebrew formula keeps its `uv` dependency, so a brew install never downloads uv. A `bh`
-installed by the wheel (`uv tool install`) never uses uv at run time at all, and a plain
+installed by the wheel (`uv tool install --force`) never uses uv at run time at all, and a plain
 `cargo install`/`cargo build` of the crate is built without the download: it needs `BH_UV` or a
 `PATH` uv.
 
