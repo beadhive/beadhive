@@ -778,7 +778,7 @@ outside `launcher/`, except creating the empty `switch.lock` if no writer has ye
 > [rehearsal](runbooks/release-pointer-rehearsal-2026-12.md); read the runbook for the markers,
 > refusals, the frame path and rollback.
 
-A long-running host (daemon, frame) goes from any front door to the release pointer in four
+A long-running host (daemon, frame) goes from any front door to the release pointer in five
 steps. Run them as the account that owns `$BH_HOME`, on the host.
 
 1. **Install the standalone `bh`** (standalone channel). Any one front door; each puts the same
@@ -791,17 +791,34 @@ steps. Run them as the account that owns `$BH_HOME`, on the host.
    ```
 
    The steps to verify the installer are in [ONBOARDING, Phase 2](ONBOARDING.md#phase-2--install-bh).
-2. **Stage a release** (standalone channel, then wheel channel). The standalone `bh` has no
+2. **Pass setup** (any channel). Every `bh host` verb except `host provision` refuses until the
+   cached setup gate is green, so a blank host fails `stage` with "`bh host` requires setup".
+   The standalone `bh` ships none of the tools it drives; put `bd` (a released 1.3.x),
+   `dolt` (2.7.7), `gh` and `git-workspace` on `PATH`, then run the check:
+
+   ```sh
+   bh setup toolchain        # optional: install the pinned toolchain via nix (or install the four yourself)
+   bh setup check            # probes the four tools, caches the result; exit 0 once complete
+   bh setup show             # reports the cached state: "setup: complete"
+   ```
+
+   A scripted or unattended bootstrap runs the same `bh setup check` (it is non-interactive,
+   and `--json` gives a structured result); `bh setup guide` is the interactive walk and is not
+   needed. `BH_SKIP_SETUP_CHECK=1` bypasses the gate, but it is a debug escape hatch: use it
+   only to stage on a host whose tools are provisioned some other way, never as the normal path.
+3. **Stage a release** (standalone channel, then wheel channel). The standalone `bh` has no
    Python of its own; on first run it fetches the Python payload for its version with `uv`. That
    needs `uv` 0.12.1 or newer, or the pinned `uv` the first run downloads when none is found; see
-   the section "The first run and uv (standalone archives)" in `INSTALL.md`. Then `stage` builds
-   the wheel-channel environment under `$BH_HOME/releases/<v>` and seals it:
+   the section "The first run and uv (standalone archives)" in `INSTALL.md`. `stage` itself runs
+   `uv` from `PATH` and does not use that downloaded copy, so on a host with no `uv`, link the
+   pinned one onto `PATH` first (`ln -s $BH_HOME/tools/uv/0.12.1/<target>/uv <bin>/uv`). Then
+   `stage` builds the wheel-channel environment under `$BH_HOME/releases/<v>` and seals it:
 
    ```sh
    bh host runtime stage <version>      # the version `bh --version` prints
    ```
 
-3. **Adopt** (wheel channel from here). Adopt links `<bin>/<name>` to `current` and moves the
+4. **Adopt** (wheel channel from here). Adopt links `<bin>/<name>` to `current` and moves the
    daemon unit onto the launcher (on the factory this is a root drop-in on the system unit; see
    [System unit](#system-unit)). On a non-frame host it needs the operator's decision to trust the
    launcher; a frame adopts only a verified seal:
@@ -811,7 +828,7 @@ steps. Run them as the account that owns `$BH_HOME`, on the host.
    bh host runtime status
    ```
 
-4. **Upgrade, every time** (wheel channel). Stage the target after adopt, switch, then confirm
+5. **Upgrade, every time** (wheel channel). Stage the target after adopt, switch, then confirm
    once the new daemon is healthy; `rollback` returns an unconfirmed switch:
 
    ```sh
