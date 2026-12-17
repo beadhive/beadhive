@@ -214,7 +214,8 @@ cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
 
 binstall does not check our GitHub build attestations, so the attested installer script above
 is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. It installs
-only the native `bh` (the standalone payload and host daemons need bh-8l975m and bh-lo4cy0.2).
+only the native `bh`; for a long-running host see
+[Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host).
 
 The native `bh` is a thin front door. On first run of each version it fetches that exact
 version's Python payload (`beadhive==<version>`) with `uv` into `~/.beadhive/payload/<version>`,
@@ -230,8 +231,8 @@ server ships in the core install; fastmcp is a core dependency):
 uv tool install --force 'beadhive[otel]'
 ```
 
-Long-running hosts (daemons, frames) should follow [HOST-RUNTIME.md](HOST-RUNTIME.md) for the
-runtime layout and upgrades.
+Long-running hosts (daemons, frames) should follow
+[Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host) for the runtime layout and upgrades.
 
 Verify:
 
