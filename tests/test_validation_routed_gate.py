@@ -44,6 +44,7 @@ from beadhive.modules.work.application.remote_backend_gh import GhResult
 from beadhive.modules.work.application.remote_backend_routed import (
     EntryPushConfig,
     RoutedGhActionsBackend,
+    routed_gh_backend,
 )
 from beadhive.modules.work.application.route_ledger import RouteLedger
 from beadhive.modules.work.application.validation_router import (
@@ -1210,6 +1211,48 @@ def test_a_phase2_dispatch_whose_run_is_not_found_is_unobserved_only_if_accepted
     with pytest.raises(RemoteBackendError) as raised:
         backend.dispatch(submitted, corr="0f8fad5b-d9cb-469f-a165-70867728950e", sign=False)
     assert isinstance(raised.value, RemoteRunUnobserved) is unobserved
+
+
+@pytest.mark.parametrize(
+    ("fields", "attempts", "delay"),
+    [
+        ({}, 40, 3.0),
+        ({"dispatch_lookup_attempts": 4, "dispatch_lookup_delay_seconds": 0.5}, 4, 0.5),
+    ],
+)
+def test_the_routed_backend_uses_the_entrys_dispatch_lookup_budget(
+    tmp_path, fields, attempts, delay
+):
+    """Unset: today's 40 x 3.0 s.  Configured: the entry's budget, slept through an injected
+    sleep (no wall clock) while a run that never appears is looked up."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+
+    entry = GhActionsRoutingBackend(
+        name="gh-actions",
+        type="gh-actions",
+        repository=REPOSITORY,
+        dispatch="main-with-input",
+        **fields,
+    )
+    backend = routed_gh_backend(
+        entry, repo=tmp_path, workdir=tmp_path / "dl", integration_branch="main"
+    )
+    assert (backend.lookup.attempts, backend.lookup.delay) == (attempts, delay)
+    sleeps: list[float] = []
+    backend.sleep = sleeps.append
+    backend.gh = lambda args: GhResult(0, "" if args[:2] == ["workflow", "run"] else "[]")
+    submitted = RunRef(
+        backend="gh-actions",
+        repository=REPOSITORY,
+        ref=validate_ref_name(BEAD, COMMIT),
+        head_sha="c" * 40,
+        commit=COMMIT,
+        tree=TREE,
+        bead=BEAD,
+    )
+    with pytest.raises(RemoteBackendError):
+        backend.dispatch(submitted, corr="0f8fad5b-d9cb-469f-a165-70867728950e", sign=False)
+    assert sleeps == [delay] * (attempts - 1)
 
 
 # ---- the gate in selective_validation (a real throwaway hive) ---------------------------------

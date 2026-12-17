@@ -285,7 +285,7 @@ def run_recipes(
         engine,
         keys,
         group=group,
-        priority=group_priority("check-all-native"),
+        priority=group_priority("check-all-native", os.environ),
         owner=current_owner(),
         workspace=workspace,
         report=report,
