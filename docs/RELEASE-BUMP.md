@@ -127,12 +127,16 @@ heavy holders queued a release gate is admitted next, not in arrival order. No n
 this reuses the broker's `PriorityClass` (`engine: local`; the default slots engine has no classes
 and admits first come first served).
 
-- **Automatic.** A gate in phase `release`, `push-main`, `bump`, `attest` or `release-exact` is
-  `critical-path`, and the `just attest`, `just remote-attest` and `just bump` recipes export
-  `BH_VALIDATION_RELEASE=1` so the attest keys they start inherit the class.
+- **Automatic.** A gate run in phase `release`, `push-main`, `bump`, `attest` or `release-exact`
+  is `critical-path` (the pre-push `push-main` gate and the `bh release` gates use these phases).
+  The `just attest`, `just remote-attest` and `just bump` recipes also export
+  `BH_VALIDATION_RELEASE=1`, so the attest keys they start inherit the class.
 - **A release's finishes and hand-run gates.** Export `BH_VALIDATION_RELEASE=1` (`1`, `true`,
-  `yes` or `on`) in the session that runs `bh work finish`, `bh release attest` or a full suite for
-  the release; every gate that process starts is lifted to the release class. Unset it afterwards.
+  `yes` or `on`; anything else is ignored) in the session that runs `bh work finish`, `bh release
+  attest` or a full suite for the release. The gate's key group (`CheckoutKeyRunner.run_group`, the
+  path finish, attest and push-main use) and the native full-suite recipe read it from that
+  process's environment, so every gate it starts is lifted, whatever its phase. Unset it afterwards.
+  A gate started by another process (a daemon, another shell) does not see your export.
 - It only reorders the queue: it never preempts a running holder.
 
 ## Refused cz flags
