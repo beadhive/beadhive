@@ -34,9 +34,9 @@ and asks before each command) plus a prose fallback any agent or human can follo
 
 Doing it by hand? Lead with the native front door, then the managed path.
 
-### Native `bh` (installer script or Homebrew)
+### Native `bh` (installer script, Homebrew or cargo binstall)
 
-Both install the same prebuilt Rust `bh` (Linux x86_64/arm64, macOS Apple Silicon). Verify the
+All three install the same prebuilt Rust `bh` (Linux x86_64/arm64, macOS Apple Silicon). Verify the
 installer's build provenance, then run it:
 
 ```sh
@@ -51,6 +51,14 @@ or, with Homebrew (pours the Rust bottle; nothing is compiled):
 ```sh
 brew install beadhive/tap/beadhive
 ```
+
+or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) (downloads the same release archive):
+
+```sh
+cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+```
+
+binstall does not check our GitHub build attestations, so the attested installer script above is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. `cargo binstall` installs only the native `bh` (the standalone payload and host daemons need bh-8l975m and bh-lo4cy0.2).
 
 The native `bh` fetches its exact-version Python payload (`beadhive==<version>`) with `uv` on
 first run, into `~/.beadhive/payload/<version>`, so the first command of each version needs
