@@ -121,6 +121,7 @@ def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
         "config evidence assertions",
         "attest catalog snapshot",
         "native impact map",
+        "root composition registry",
     } <= set(names)
     assert all(check.artifact and check.regenerate for check in MODULE.CHECKS)
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
@@ -169,3 +170,35 @@ def test_pytest_failure_detail_keeps_everything_when_no_test_was_reached() -> No
     assert MODULE.pytest_failure_detail(output) == (
         "bash: scripts/hermetic.sh: No such file or directory"
     )
+
+
+def _workspace_with_unregistered_consumer(tmp_path: Path) -> None:
+    package = tmp_path / "packages" / "beadhive-example"
+    package.mkdir(parents=True)
+    (package / "pyproject.toml").write_text(
+        '[project]\nname = "beadhive-example"\n'
+        '[tool.hatch.build.targets.wheel]\npackages = ["src/beadhive_example"]\n'
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_consumer.py").write_text("import beadhive_example\n")
+
+
+@pytest.mark.parametrize(
+    ("registered", "ok"), [((), False), (("tests/test_consumer.py",), True)]
+)
+def test_precheck_fails_an_unregistered_root_dependent_and_passes_a_registered_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[str, ...], ok: bool
+) -> None:
+    _workspace_with_unregistered_consumer(tmp_path)
+    composition = MODULE._root_composition()
+    monkeypatch.setattr(composition, "PACKAGE_TESTS", {"beadhive-example": registered})
+    check = next(c for c in MODULE.CHECKS if c.name == "root composition registry")
+
+    outcome = check.run(tmp_path)
+
+    assert outcome.ok is ok
+    if not ok:
+        assert outcome.detail == (
+            "direct root dependents lack PACKAGE_TESTS coverage: "
+            "beadhive-example: tests/test_consumer.py"
+        )
