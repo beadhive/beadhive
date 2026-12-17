@@ -183,9 +183,7 @@ def _workspace_with_unregistered_consumer(tmp_path: Path) -> None:
     (tmp_path / "tests" / "test_consumer.py").write_text("import beadhive_example\n")
 
 
-@pytest.mark.parametrize(
-    ("registered", "ok"), [((), False), (("tests/test_consumer.py",), True)]
-)
+@pytest.mark.parametrize(("registered", "ok"), [((), False), (("tests/test_consumer.py",), True)])
 def test_precheck_fails_an_unregistered_root_dependent_and_passes_a_registered_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[str, ...], ok: bool
 ) -> None:
