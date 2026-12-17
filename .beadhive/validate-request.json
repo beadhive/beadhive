@@ -1,0 +1,18 @@
+{
+  "bead": "bh-lo4cy0",
+  "commit": "fdbd14d6033b69d189e7e56f78978384bb488d98",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "1e81e3647e3ae227084d3126e1744025e7af1886"
+}
