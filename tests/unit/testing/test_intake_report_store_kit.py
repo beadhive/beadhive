@@ -45,7 +45,7 @@ def test_memory_report_store_conforms_and_satisfies_the_port() -> None:
 
 
 def test_case_ids_are_unique_and_stable() -> None:
-    assert len(_CASES) == len(REPORT_STORE_CASES) == 39
+    assert len(_CASES) == len(REPORT_STORE_CASES) == 40
     assert all(case_id.startswith("store.") for case_id in _CASES)
 
 
