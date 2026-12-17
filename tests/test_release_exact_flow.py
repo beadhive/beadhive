@@ -557,7 +557,8 @@ def test_the_bump_recipe_falls_back_to_todays_foreground_gate():
     text = (Path(__file__).resolve().parents[1] / "justfile").read_text(encoding="utf-8")
     body = text.split("\nbump *args:\n", 1)[1].split("\n\n", 1)[0]
     assert body.splitlines()[-1].strip() == (
-        "uv run --locked python scripts/release_bump_gate.py"
+        "export BH_VALIDATION_RELEASE=1;"
+        " uv run --locked python scripts/release_bump_gate.py"
         " || ${BH_EXEC:-bh} release attest --if-needed"
     )
     assert "\nattest-remote" not in text  # every attest-* recipe is an attest key
