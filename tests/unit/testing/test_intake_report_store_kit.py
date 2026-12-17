@@ -66,6 +66,11 @@ class _ClearsOnEmpty(MemoryReportStore):
         row.view = dataclasses.replace(row.view, labels=kept)
 
 
+class _ClearStateIsANoOp(MemoryReportStore):
+    def clear_state(self, bead, dimension, *, reason, actor):
+        return None
+
+
 class _QueueIncludesClosed(MemoryReportStore):
     def list_open_labeled(self, label):
         return tuple(r.view for r in self._rows.values() if label in r.view.labels)
@@ -429,6 +434,7 @@ class _WorkDropsPriority(MemoryReportStore):
 _BROKEN = [
     (_AppendsState, "store.set-state-replaces-its-dimension"),
     (_ClearsOnEmpty, "store.set-state-replaces-but-never-clears"),
+    (_ClearStateIsANoOp, "store.clear-state-drops-only-its-dimension"),
     (_QueueIncludesClosed, "store.queue-key-is-open-labeled"),
     (_ClosedFindableNoMore, "store.closed-stays-readable-and-findable"),
     (_ClosedVanishes, "store.closed-stays-readable-and-findable"),
