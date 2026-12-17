@@ -3,11 +3,11 @@
 //!
 //! `cargo binstall --git https://github.com/beadhive/beadhive beadhive` reads
 //! `crates/beadhive/Cargo.toml`, renders `pkg-url` and `bin-dir` for the host target and
-//! downloads that archive. cargo-dist names each archive `beadhive-<target>.tar.xz` with one
-//! top directory `beadhive-<target>/` holding `bh`. This test renders the templates the way
-//! binstall does (`{ repo }`, `{ version }`, `{ target }`, `{ bin }`, `{ binary-ext }`) for the
-//! three published targets and pins the result to those names, so a rename in the metadata or
-//! in cargo-dist's archive layout fails here instead of at a user's install.
+//! downloads that archive. cargo-dist names each archive `beadhive-<target>.tar.xz` with
+//! one top directory `beadhive-<target>/` holding `bh`. This test renders the templates
+//! the way binstall does (repo, version, target, bin and binary-ext placeholders) for the
+//! three published targets and pins the result to those names, so a rename in the
+//! metadata or in cargo-dist's archive layout fails here instead of at a user's install.
 
 const MANIFEST: &str = include_str!("../Cargo.toml");
 
