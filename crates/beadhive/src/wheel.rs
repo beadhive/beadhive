@@ -441,4 +441,69 @@ mod tests {
         );
         assert_eq!(detect(&env.exe, "0.43.0").unwrap_err().exit_code(), 70);
     }
+
+    /// The flake's `packages.bh-native` layout (bh-n2g8zj): the platform wheel is
+    /// installed into the package's own store path, and the venv links its dist-info
+    /// directory there. `bin/bh` in the venv is a copy (`copy`) or pyproject.nix's
+    /// default link into the package. Returns the root, the venv and the venv's
+    /// `bin/bh` with links resolved, as `payload_python` passes it.
+    #[cfg(unix)]
+    fn nix_venv(name: &str, version: &str, copy: bool) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("bh-wheel-nix-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (package, venv) = (root.join("pkg"), root.join("venv"));
+        let dist = format!("beadhive-{version}.dist-info");
+        let owned = package.join("lib/python3.12/site-packages").join(&dist);
+        fs::create_dir_all(&owned).unwrap();
+        fs::write(owned.join("RECORD"), "../../../bin/bh,sha256=x,4\n").unwrap();
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::write(package.join("bin/bh"), "shim").unwrap();
+        let site = venv.join("lib/python3.12/site-packages");
+        fs::create_dir_all(&site).unwrap();
+        symlink(&owned, site.join(&dist)).unwrap();
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("bin/python3.12"), "").unwrap();
+        if copy {
+            fs::copy(package.join("bin/bh"), venv.join("bin/bh")).unwrap();
+        } else {
+            symlink(package.join("bin/bh"), venv.join("bin/bh")).unwrap();
+        }
+        let own = fs::canonicalize(venv.join("bin/bh")).unwrap();
+        (root, fs::canonicalize(&venv).unwrap(), own)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nix_venv_whose_bin_bh_is_a_copy_is_the_wheel_channel() {
+        let (root, venv, own) = nix_venv("copy", "0.43.0", true);
+        assert_eq!(
+            detect(&own, "0.43.0").unwrap(),
+            Channel::Wheel {
+                env: venv.clone(),
+                python: venv.join("bin/python3.12"),
+            }
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nix_venv_whose_bin_bh_links_into_the_package_is_the_standalone_channel() {
+        // Why the flake copies: the resolved shim is the package's, whose RECORD owns it but
+        // which has no interpreter beside it.
+        let (root, _, own) = nix_venv("link", "0.43.0", false);
+        assert_eq!(detect(&own, "0.43.0").unwrap(), Channel::Standalone);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nix_venv_whose_payload_is_another_version_is_refused() {
+        let (root, _, own) = nix_venv("mismatch", "0.42.0", true);
+        let err = detect(&own, "0.43.0").unwrap_err();
+        assert_eq!(err.refusal(), Some(Refusal::PackageMismatch));
+        assert_eq!(err.exit_code(), 70);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

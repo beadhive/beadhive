@@ -67,6 +67,23 @@ first run, into `~/.beadhive/payload/<version>`, so the first command of each ve
 network and is slower. `uv` must be on `PATH` (0.12.1 or newer; brew installs it for you).
 Long-running hosts: see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
 
+### Native `bh` from the Nix flake
+
+The flake builds the same Rust `bh` from source and installs it with its Python payload, next to
+the pinned toolchain:
+
+```sh
+nix profile add github:beadhive/beadhive/latest#default github:beadhive/beadhive/latest#bh-native
+bh --version
+```
+
+`#bh-native` is a Python environment holding the platform wheel (the release's repack of the
+Rust `bh` into the `beadhive` wheel), so `bh` runs that environment's own Python: no `uv`, no
+first-run download, nothing under `~/.beadhive/payload`. Each channel branch builds its own:
+`latest` follows every release, `stable` (`github:beadhive/beadhive/stable#...`) is the
+promoted one. Both carry `#bh-native` from the first release after 0.50.0; on an older tag use
+the managed path below.
+
 ### Managed path (recommended)
 
 `bh` doesn't work alone — it drives `bd`, `dolt`, `gh` and `git-workspace`. This is the only

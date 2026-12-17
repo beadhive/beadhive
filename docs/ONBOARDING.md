@@ -223,6 +223,18 @@ so the first command is slower and needs network; later runs reuse it. The Homeb
 depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PATH`
 ([Phase 1b](#phase-1b--install-uv)).
 
+**Nix flake** (builds the same Rust `bh` from source; needs nix, see
+[INSTALL.md](../INSTALL.md#managed-path-recommended)):
+
+```sh
+nix profile add github:beadhive/beadhive/latest#default github:beadhive/beadhive/latest#bh-native
+```
+
+`#default` is the pinned toolchain (`bd`, `dolt`, `gh`, `git-workspace`); `#bh-native` is a
+Python environment holding the platform wheel, so `bh` runs its own Python with no `uv` and no
+first-run download. Use `stable` instead of `latest` for the promoted channel; each channel
+branch builds its own. Both carry `#bh-native` from the first release after 0.50.0.
+
 **Fallback: `uv tool install`.** If neither route suits the machine, install the Python
 package directly, with the `otel` extra so OpenTelemetry signals work out of the box (the MCP
 server ships in the core install; fastmcp is a core dependency):
