@@ -314,6 +314,34 @@ minutes of pushes (two pushes of `bh`, each with its whole-store fsck). The brea
 - bd's refusal wording changed for metadata, heartbeat and external dependencies
   ([bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md)); match exit codes or JSON, not text.
 
+## 0.50.0 → next — the `bd` floor rises to 1.3.4; `stable` promotion is operator-gated
+
+### Action required
+
+- **`bd` 1.3.4 or newer is now the hard floor for claiming (release-channels ADR, OD5).** bd
+  1.3.0 to 1.3.3 were accepted before; now `bh work claim` and the loop's claim route refuse
+  them by name (`bd <found> is too old to claim beads safely: bh supports bd 1.3.4 or newer`).
+  This reaches every install route, including PyPI, the installer and Homebrew, whose `bd` is
+  yours to install. Upgrade `bd` to a released 1.3.x, 1.3.4 or newer, on every host that claims
+  beads. The flake already pins 1.3.4. A dev, `HEAD` or rc build, or no `bd` on `PATH`, still
+  passes the floor, as before. Verified against `MIN_ATOMIC_CLAIM_BD` in
+  `src/beadhive/bd_floor.py` and `RELEASED_BD_ADVICE` in `src/beadhive/bd_version.py`.
+
+### What changed for release operators
+
+- `scripts/check-channel-toolchain.py` takes a required `--channel {stable,latest}`. `stable`
+  refuses a tag whose bd is below 1.3.4 or at 1.4.0 and above; `latest` refuses below 1.3.4.
+  `release.yml` passes `latest`, and still moves only `latest`.
+- `promote-stable.yml` lost its `repository_dispatch` trigger, runs in the `stable-channel`
+  environment and refuses unless that environment's operator-only gate is in effect, requires
+  a 7-day soak from the GitHub release's `published_at` (or a written `soak_waiver`), and
+  refuses rather than creates a missing `stable`. The steps and the environment spec are in
+  [RELEASE-BUMP.md](RELEASE-BUMP.md#promoting-stable-bh-j7geev). Until `beadhive/infra`
+  applies the environment, every promotion is refused. The environment gates the workflow
+  only: `stable` has no ruleset, so a token with `contents: write` can still push it directly;
+  a `stable` ruleset is an open operator decision
+  ([RELEASE-BUMP.md](RELEASE-BUMP.md#what-the-environment-does-not-cover)).
+
 ## 0.44.1 → 0.44.2 — a frame rebind keeps the frame's principal (needs hq-service v0.1.9)
 
 **Read this first:**

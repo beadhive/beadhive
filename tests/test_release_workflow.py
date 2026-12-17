@@ -109,13 +109,27 @@ def test_both_channels_check_the_target_tags_nix_toolchain_before_push() -> None
         str(step.get("run", "")) for step in stable_workflow["jobs"]["promote"]["steps"]
     )
 
-    command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}"'
-    assert command in latest
-    assert "--verify-bh" in latest
+    command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}" --channel'
+    assert f"{command} latest --verify-bh" in latest
     assert latest.index(command) < latest.index('git push origin "${tag_sha}:refs/heads/latest"')
-    assert command in stable
-    assert "--verify-bh" in stable
-    assert stable.index(command) < stable.index('git push origin "${tag_sha}:refs/heads/stable"')
+    assert f"{command} stable --verify-bh" in stable
+    assert stable.index(command) < stable.index("scripts/promote-stable.py promote")
+
+
+def test_release_moves_only_latest() -> None:
+    """release.yml never names `stable`: promotion is promote-stable.yml's, by the operator."""
+    for name, job in _workflow()["jobs"].items():
+        text = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        assert "refs/heads/stable" not in text, name
+        assert "--channel stable" not in text, name
+    pushes = [
+        line
+        for job in _workflow()["jobs"].values()
+        for step in job.get("steps", [])
+        for line in str(step.get("run", "")).splitlines()
+        if "git push" in line and "refs/heads/" in line
+    ]
+    assert pushes and all("refs/heads/latest" in line for line in pushes)
 
 
 def test_pypi_environment_is_not_documented_as_an_approval_gate() -> None:

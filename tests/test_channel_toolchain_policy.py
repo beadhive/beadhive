@@ -17,7 +17,7 @@ POLICY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(POLICY)
 
 
-def _candidate(tmp_path: Path, *, metadata: object, flake_version: str = "1.3.0") -> Path:
+def _candidate(tmp_path: Path, *, metadata: object, flake_version: str = "1.3.4") -> Path:
     (tmp_path / "docker").mkdir()
     (tmp_path / "docker" / "toolchain-metadata.json").write_text(json.dumps(metadata))
     (tmp_path / "flake.nix").write_text(
@@ -39,74 +39,75 @@ def _candidate(tmp_path: Path, *, metadata: object, flake_version: str = "1.3.0"
 
 @pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_current_release_candidate_is_channel_eligible() -> None:
-    assert POLICY.check(ROOT) == "1.3.4"
+    assert POLICY.check(ROOT, channel="stable") == "1.3.4"
+    assert POLICY.check(ROOT, channel="latest") == "1.3.4"
 
 
-@pytest.mark.parametrize("version", ["1.2.99", "1.3.0-rc.1", "dev", ""])
+@pytest.mark.parametrize("version", ["1.2.99", "1.3.4-rc.1", "dev", ""])
 def test_old_prerelease_or_malformed_beads_is_refused(tmp_path: Path, version: str) -> None:
     root = _candidate(tmp_path, metadata=[{"name": "bd", "package": "beads", "version": version}])
     with pytest.raises(ValueError):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
 
 def test_metadata_must_agree_with_the_flake(tmp_path: Path) -> None:
     root = _candidate(
         tmp_path,
-        metadata=[{"name": "bd", "package": "beads", "version": "1.3.1"}],
-        flake_version="1.3.0",
+        metadata=[{"name": "bd", "package": "beads", "version": "1.3.5"}],
+        flake_version="1.3.4",
     )
     with pytest.raises(ValueError, match="disagrees"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
 
 def test_artifact_and_toolchain_are_bound_to_the_qualified_derivation(tmp_path: Path) -> None:
     root = _candidate(
         tmp_path,
-        metadata=[{"name": "bd", "package": "beads", "version": "1.3.0"}],
+        metadata=[{"name": "bd", "package": "beads", "version": "1.3.4"}],
     )
     flake = (root / "flake.nix").read_text()
-    (root / "flake.nix").write_text(flake.replace("beads_1.3.0_", "beads_1.2.0_"))
+    (root / "flake.nix").write_text(flake.replace("beads_1.3.4_", "beads_1.2.0_"))
     with pytest.raises(ValueError, match="assets"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
     (root / "flake.nix").write_text(flake.replace("(beadsRelease pkgs)", "pkgs.beads"))
     with pytest.raises(ValueError, match="toolchain"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
 
 def test_comments_and_strings_cannot_spoof_structural_binding(tmp_path: Path) -> None:
     root = _candidate(
         tmp_path,
-        metadata=[{"name": "bd", "package": "beads", "version": "1.3.0"}],
+        metadata=[{"name": "bd", "package": "beads", "version": "1.3.4"}],
     )
     valid = (root / "flake.nix").read_text()
     expected_url = (
-        'url = "https://github.com/gastownhall/beads/releases/download/v1.3.0/${release.asset}";'
+        'url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/${release.asset}";'
     )
-    stale_url = expected_url.replace("v1.3.0", "v1.2.0")
+    stale_url = expected_url.replace("v1.3.4", "v1.2.0")
     (root / "flake.nix").write_text(valid.replace(expected_url, f"{stale_url} # {expected_url}"))
     with pytest.raises(ValueError, match="URL"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
-    active_asset = 'asset = "beads_1.3.0_linux_amd64.tar.gz";'
+    active_asset = 'asset = "beads_1.3.4_linux_amd64.tar.gz";'
     stale_asset = 'asset = "beads_1.2.0_linux_amd64.tar.gz";'
     (root / "flake.nix").write_text(
         valid.replace(active_asset, f"{stale_asset} /* {active_asset} */")
     )
     with pytest.raises(ValueError, match="assets"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
     (root / "flake.nix").write_text(
         valid.replace("(beadsRelease pkgs)", "pkgs.beads # (beadsRelease pkgs)")
     )
     with pytest.raises(ValueError, match="toolchain"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
 
 def test_ref_reads_the_tag_tree_instead_of_the_working_tree(tmp_path: Path) -> None:
     root = _candidate(
         tmp_path,
-        metadata=[{"name": "bd", "package": "beads", "version": "1.3.0"}],
+        metadata=[{"name": "bd", "package": "beads", "version": "1.3.4"}],
     )
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(
@@ -120,7 +121,7 @@ def test_ref_reads_the_tag_tree_instead_of_the_working_tree(tmp_path: Path) -> N
     subprocess.run(["git", "-C", str(root), "tag", "eligible"], check=True)
     (root / "docker" / "toolchain-metadata.json").write_text("[]")
 
-    assert POLICY.check(root, "eligible") == "1.3.0"
+    assert POLICY.check(root, "eligible", channel="stable") == "1.3.4"
 
 
 @pytest.mark.parametrize(
@@ -130,7 +131,7 @@ def test_ref_reads_the_tag_tree_instead_of_the_working_tree(tmp_path: Path) -> N
 def test_missing_beads_row_is_refused(tmp_path: Path, metadata: object) -> None:
     root = _candidate(tmp_path, metadata=metadata)
     with pytest.raises(ValueError, match="exactly one bd"):
-        POLICY.check(root)
+        POLICY.check(root, channel="latest")
 
 
 def test_tagged_nix_bh_must_exist_and_match_project_version(
@@ -170,3 +171,70 @@ def test_tagged_nix_bh_must_exist_and_match_project_version(
     monkeypatch.setattr(POLICY.subprocess, "run", wrong_version)
     with pytest.raises(ValueError, match="reports '0.20.1'"):
         POLICY.verify_bh(tmp_path, "v0.20.2")
+
+
+def _channel_candidate(tmp_path: Path, version: str) -> Path:
+    return _candidate(
+        tmp_path,
+        metadata=[{"name": "bd", "package": "beads", "version": version}],
+        flake_version=version,
+    )
+
+
+@pytest.mark.parametrize(
+    ("channel", "version", "eligible"),
+    [
+        # The global floor is 1.3.4 (release-channels ADR, OD5) on both channels.
+        ("stable", "1.3.0", False),
+        ("stable", "1.3.3", False),
+        ("stable", "1.3.4", True),
+        ("stable", "1.3.10", True),
+        # stable never takes bd 1.4.x (Decision 2).
+        ("stable", "1.4.0", False),
+        ("stable", "2.0.0", False),
+        ("latest", "1.3.0", False),
+        ("latest", "1.3.3", False),
+        ("latest", "1.3.4", True),
+        # latest's 1.4.0 rules are bh-6u4a3q's; until then it takes anything at the floor or above.
+        ("latest", "1.4.0", True),
+        ("latest", "2.0.0", True),
+    ],
+)
+def test_each_channel_applies_its_own_bd_floors(
+    tmp_path: Path, channel: str, version: str, eligible: bool
+) -> None:
+    root = _channel_candidate(tmp_path, version)
+    if eligible:
+        assert POLICY.check(root, channel=channel) == version
+    else:
+        with pytest.raises(ValueError, match=f"{channel} channel"):
+            POLICY.check(root, channel=channel)
+
+
+def test_an_unknown_channel_is_refused(tmp_path: Path) -> None:
+    root = _channel_candidate(tmp_path, "1.3.4")
+    with pytest.raises(ValueError, match="unknown release channel"):
+        POLICY.check(root, channel="beta")
+
+
+def test_the_cli_requires_a_channel_and_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _channel_candidate(tmp_path, "1.4.0")
+    monkeypatch.setattr("sys.argv", ["check-channel-toolchain.py", "--root", str(root)])
+    with pytest.raises(SystemExit) as missing:
+        POLICY.main()
+    assert missing.value.code == 2
+    assert "--channel" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        "sys.argv", ["check-channel-toolchain.py", "--root", str(root), "--channel", "stable"]
+    )
+    assert POLICY.main() == 1
+    assert "not allowed on the stable channel" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        "sys.argv", ["check-channel-toolchain.py", "--root", str(root), "--channel", "latest"]
+    )
+    assert POLICY.main() == 0
+    assert capsys.readouterr().out == "latest channel toolchain eligible: Beads 1.4.0 (>= 1.3.4)\n"
