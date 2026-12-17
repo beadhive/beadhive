@@ -84,6 +84,7 @@ CLI_ROUTE_CASES = {
     "find_by_external_ref": "store.external-ref-lookup",
     "update_fields": "store.update-fields-leaves-empty-unchanged",
     "assign": "store.assign",
+    "_remove_labels": "store.clear-state-drops-only-its-dimension",
     "close": "store.close-is-the-held-close",
     "bound_reports": "store.bound-create-opens-a-hold",
     "reports_with_outbox": "store.read-outboxes-is-every-document-in-one-pass",
