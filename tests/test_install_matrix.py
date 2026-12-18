@@ -278,3 +278,25 @@ def test_workflow_matches_the_matrix_and_pins_actions() -> None:
             assert re.search(r"@[0-9a-f]{40}$", m.group(1)), line
     assert "pull_request" not in text.split("permissions:")[0]
     assert "secrets." not in text
+
+
+def test_resolve_waits_for_the_pypi_index_before_legs() -> None:
+    text = WORKFLOW.read_text()
+    resolve = text.split("\n  resolve:\n", 1)[1].split("\n  leg:\n", 1)[0]
+    assert "needs: resolve" in text.split("\n  leg:\n", 1)[1]
+    # the wait step follows tag resolution, inside resolve (so legs start only after it passes)
+    assert resolve.index("id: tag") < resolve.index("Wait for the PyPI simple index")
+    wait = resolve.split("Wait for the PyPI simple index", 1)[1]
+    assert "https://pypi.org/simple/" in wait
+    # bounded, with a named failure reason
+    assert "attempts=" in wait and "seq 1" in wait
+    assert "pypi-version-not-served" in wait
+    # configurable: workflow-level defaults, overridable by dispatch inputs
+    head = text.split("\njobs:\n", 1)[0]
+    for key in ("PYPI_WAIT_TIMEOUT_SECONDS", "PYPI_WAIT_INTERVAL_SECONDS"):
+        assert re.search(rf"^  {key}: \"\d+\"", head, re.M)
+    assert "pypi_wait_timeout_seconds" in head and "pypi_wait_interval_seconds" in head
+    # the already-served path never sleeps before its first poll
+    assert wait.index("curl -fsSL") < wait.index("then sleep")
+    m = re.search(r"timeout-minutes:\s*(\d+)", resolve)
+    assert m and int(m.group(1)) * 60 > 900
