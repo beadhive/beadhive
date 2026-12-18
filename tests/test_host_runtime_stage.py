@@ -436,6 +436,15 @@ def test_uv_builds_the_venv_and_installs_with_bytecode(tmp_path: Path) -> None:
     assert all(kwargs["env"]["UV_COMPILE_BYTECODE"] == "1" for _, kwargs in calls)
 
 
+def test_uv_is_the_shim_resolved_bh_uv_else_path_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BH_UV", "/scratch/tools/uv/0.12.1/t/uv")
+    assert stage_mod.UvInstaller().uv == "/scratch/tools/uv/0.12.1/t/uv"
+    monkeypatch.setenv("BH_UV", "")
+    assert stage_mod.UvInstaller().uv == "uv"
+    monkeypatch.delenv("BH_UV")
+    assert stage_mod.UvInstaller().uv == "uv"
+
+
 def test_a_failed_uv_step_refuses(tmp_path: Path) -> None:
     uv = stage_mod.UvInstaller(runner=lambda argv, **kw: subprocess.CompletedProcess(argv, 2))
     with pytest.raises(StageRefused, match="exit 2"):
