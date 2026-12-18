@@ -21,8 +21,9 @@ and the setup Guide say the same.
 - **Second supported path: the Nix flake**, which also installs and pins the toolchain. The
   channel commands are `nix profile add github:beadhive/beadhive/stable#stable` and
   `nix profile add github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the
-  channel (`release_channel`). Both still ship bd 1.3.4: `latest` moves to bd 1.4.0 only when the
-  cutover pin (`bh-evydg6`) lands. `#default` is the toolchain only, on bd 1.3.x. See the
+  channel (`release_channel`). Each ships its own bd (the cutover pin, `bh-evydg6`): `stable`
+  bd 1.3.4, `latest` bd 1.4.0 from the cutover release. `#default` is the toolchain only, on
+  bd 1.3.x. See the
   [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
   To upgrade, install the same output again.
 - **Best-effort fallback: `uv tool install beadhive`.** It installs `bh` alone, is not in the
@@ -40,7 +41,7 @@ toolchain deliberately (`#latest`). The Docker image and `docker/toolchain-metad
 ships in both: bh therefore never compares `bd` versions to decide anything but the store. It
 refuses a tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the
 bd, the store schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew
-error; on a v66 store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.0), and a
+error; on a v66 store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a
 bd 1.4.0 on a v66 store is bd's own refusal (reads fail with `database is at v66, binary expects
 v74`; migrate and pull refuse on a remote-backed store), which bh does not intercept.
 `scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:

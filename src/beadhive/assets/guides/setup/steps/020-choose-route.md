@@ -90,8 +90,8 @@ same; the evidence is [`docs/spikes/bh-62jgil-install-matrix.md`](https://github
    50202738215 on v0.51.0); no other target is claimed. Its `workflow_dispatch` and
    `workflow_run` triggers have not yet been exercised by a real run.
 2. **Second: the Nix flake** (`nix profile add github:beadhive/beadhive/stable#stable` or
-   `.../latest#latest`; `bh --version --json` prints the channel; `latest` still ships bd 1.3.4
-   until the cutover pin `bh-evydg6` lands; see the
+   `.../latest#latest`; `bh --version --json` prints the channel; `stable` ships bd 1.3.4 and
+   `latest` bd 1.4.0 from the cutover release (`bh-evydg6`); see the
    [release channels ADR](https://github.com/beadhive/beadhive/blob/main/docs/design/release-channels-adr.md)).
    This is the Guide's **managed** route.
 3. **Best-effort fallback: `uv tool install beadhive`.** This is the Guide's **pypi** route.
