@@ -40,7 +40,7 @@ host, port = args[args.index("--addr") + 1].rsplit(":", 1)
 token_file = args[args.index("--auth-token-file") + 1]
 meta = json.load(open(os.path.join(repo, ".beads", "metadata.json")))
 context = {
-    "api_version": "v0", "bd_version": "1.3.0", "schema_version": 1, "backend": "dolt",
+    "api_version": "v0", "bd_version": "1.3.4", "schema_version": 1, "backend": "dolt",
     "dolt_mode": "server", "database": meta["dolt_server_database"],
     "project_id": meta["project_id"],
     "capabilities": ["project.enforce", "issues.get", "issues.list", "ready.list"],

@@ -42,7 +42,7 @@ CAPABILITIES = [
 def context(*, project_id: str = "expected") -> dict[str, object]:
     return {
         "api_version": "v0",
-        "bd_version": "1.3.0",
+        "bd_version": "1.3.4",
         "schema_version": 1,
         "backend": "dolt",
         "dolt_mode": "embedded",
@@ -771,8 +771,13 @@ def test_service_spec_separates_probe_and_write_deadlines() -> None:
 @pytest.mark.parametrize(
     ("version", "supported"),
     [
-        ("1.3.0", True),
-        ("1.3.1", True),
+        ("1.3.4", True),
+        ("v1.3.4", True),
+        ("1.3.5", True),
+        ("1.3.4-rc1", True),
+        ("1.3.3", False),
+        ("1.3.1", False),
+        ("1.3.0", False),
         ("1.9.4", True),
         ("1.4.0-rc1", True),
         ("1.2.9", False),
@@ -783,7 +788,7 @@ def test_service_spec_separates_probe_and_write_deadlines() -> None:
         (None, False),
     ],
 )
-def test_bd_version_range_is_min_1_3_0_below_2(version: str | None, supported: bool) -> None:
+def test_bd_version_range_is_min_1_3_4_below_2(version: str | None, supported: bool) -> None:
     from beadhive_beads_client.session import _bd_version_supported
 
     assert _bd_version_supported(version) is supported

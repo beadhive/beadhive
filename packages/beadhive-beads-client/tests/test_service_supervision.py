@@ -75,7 +75,7 @@ CAPABILITIES = ["project.enforce", "issues.get", "issues.list", "ready.list"]
 def _context(project_id: str = "proj-1", database: str = "hive_db") -> dict[str, object]:
     return {
         "api_version": "v0",
-        "bd_version": "1.3.0",
+        "bd_version": "1.3.4",
         "schema_version": 1,
         "backend": "dolt",
         "dolt_mode": "server",
@@ -129,7 +129,7 @@ def test_start_publishes_private_token_free_record_and_resolves(spec: svc.Servic
     assert (record.address, record.workspace, record.bd_version) == (
         "127.0.0.1",
         "github/acme/widgets",
-        "1.3.0",
+        "1.3.4",
     )
     token = svc.read_token(spec.paths.token)
     raw = spec.paths.record.read_text()

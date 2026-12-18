@@ -173,3 +173,75 @@ def running_from() -> str:
     """Where the running bh lives — the string doctor already renders, kept here so the plane and
     its evidence are read from one place."""
     return str(Path(sys.modules["beadhive"].__file__ or "").resolve().parent)
+
+
+# ---- the release channel stamp (release-channels ADR, Decision 3; bh-6wfosk.3) ----------------
+#
+# A different question from the plane above: not HOW bh was installed but WHICH channel's bundle
+# it came from. The flake's channel outputs, `packages.<system>.stable` and `.latest`, write one
+# word into RELEASE_CHANNEL_STAMP beside this package's `__init__.py` at build time (flake.nix,
+# `bhNativeWith`). Every other build carries no stamp: PyPI, `uv tool`, Homebrew, the installer,
+# `packages.bh`, `packages.bh-native` and a source checkout are all UNSTAMPED.
+#
+# NOT CONFIGURABLE, by decision: no config key or environment variable sets or overrides it. An
+# override would let a `stable` install claim `latest` and advise a one-way store migration. A
+# stamp holding anything but a known channel is UNKNOWN: treated as unstamped, and reported by
+# `bh doctor` so the bad build is visible.
+
+#: The stamp's file name inside the installed `beadhive` package directory.
+RELEASE_CHANNEL_STAMP = "RELEASE_CHANNEL"
+#: The channels a stamp may name.
+RELEASE_CHANNELS = ("stable", "latest")
+STAMPED = "stamped"
+UNSTAMPED = "unstamped"
+UNKNOWN_STAMP = "unknown"
+
+
+def release_channel(package_dir: Path | None = None) -> dict[str, str | None]:
+    """The release channel this bh was built for, from the build-time stamp.
+
+    ``{"release_channel": "stable" | "latest" | None, "release_channel_stamp": STAMPED |
+    UNSTAMPED | UNKNOWN_STAMP, "release_channel_raw": <the stamp's text> | None}``.
+    ``release_channel`` is None unless the stamp names a known channel; ``release_channel_raw``
+    carries an unknown stamp's text so doctor can show it. Never raises: an unreadable stamp is
+    an unknown one. `package_dir` is injected for tests; production passes none.
+    """
+    stamp = (package_dir or Path(__file__).resolve().parent) / RELEASE_CHANNEL_STAMP
+    try:
+        raw = stamp.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return {
+            "release_channel": None,
+            "release_channel_stamp": UNSTAMPED,
+            "release_channel_raw": None,
+        }
+    except (OSError, UnicodeDecodeError) as exc:
+        return {
+            "release_channel": None,
+            "release_channel_stamp": UNKNOWN_STAMP,
+            "release_channel_raw": f"<unreadable: {exc.__class__.__name__}>",
+        }
+    if raw in RELEASE_CHANNELS:
+        return {
+            "release_channel": raw,
+            "release_channel_stamp": STAMPED,
+            "release_channel_raw": raw,
+        }
+    return {
+        "release_channel": None,
+        "release_channel_stamp": UNKNOWN_STAMP,
+        "release_channel_raw": raw,
+    }
+
+
+def describe_release_channel(info: dict[str, str | None]) -> str:
+    """One line for `bh doctor`: the channel, ``unstamped``, or the unknown stamp named."""
+    if info["release_channel_stamp"] == STAMPED:
+        return f"release channel: {info['release_channel']}"
+    if info["release_channel_stamp"] == UNKNOWN_STAMP:
+        return (
+            f"⚠ release channel stamp {info['release_channel_raw']!r} is not one of "
+            f"{', '.join(RELEASE_CHANNELS)}: treated as unstamped (a build defect; reinstall "
+            "from `#stable` or `#latest`)"
+        )
+    return "release channel: unstamped (not installed from a flake channel bundle)"
