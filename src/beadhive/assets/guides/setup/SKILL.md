@@ -4,7 +4,8 @@ name: beadhive-setup
 description: |
   Walk a user through setting up Beadhive on this machine without them
   reading the docs: probe what is already installed, choose ONE install
-  route (the managed nix path, or PyPI as the labelled fallback), install
+  route (the managed nix path, or PyPI as the best-effort fallback; the
+  supported default is the release Rust bh), install
   and verify `bh`, then configure it — `bh config init`, MCP wiring, the
   harness plugin, Factory HQ, and a first hive — until `bh work ready`
   answers. Offers and explains every command before running it, and never
