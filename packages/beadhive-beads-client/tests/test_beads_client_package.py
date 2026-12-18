@@ -27,7 +27,7 @@ def test_pinned_wire_models_and_artifact() -> None:
         ContextResponse.from_dict(
             {
                 "api_version": "v0",
-                "bd_version": "1.3.0",
+                "bd_version": "1.3.4",
                 "schema_version": 1,
                 "backend": "dolt",
                 "dolt_mode": "embedded",

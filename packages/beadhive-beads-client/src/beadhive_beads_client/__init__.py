@@ -1,4 +1,4 @@
-"""Beadhive's supported Beads ``/v0`` service boundary (bd >=1.3.0,<2)."""
+"""Beadhive's supported Beads ``/v0`` service boundary (bd >=1.3.4,<2)."""
 
 from .session import (
     BATCH_GET_MAX_IDS,

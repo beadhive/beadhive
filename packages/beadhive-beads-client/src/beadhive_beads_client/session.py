@@ -170,13 +170,15 @@ def capability_gated_operations() -> dict[str, tuple[str, ...]]:
 BATCH_GET_MAX_IDS = 1000
 
 #: Supported bd releases: at least this version, any later 1.x.y (major version is the cap).
-MIN_BD_VERSION = (1, 3, 0)
+#: 1.3.4 is the global bd floor (release-channels ADR OD5; bh-6wfosk.3), the same on every
+#: channel and in the Rust client (`crates/beadhive/src/bd_api_v0/session.rs`).
+MIN_BD_VERSION = (1, 3, 4)
 MAX_BD_MAJOR = 1
 _BD_VERSION_CORE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
 
 
 def _bd_version_supported(version: str | None) -> bool:
-    """Whether ``version`` is ``>=1.3.0,<2``. Only the numeric ``major.minor.patch`` core is
+    """Whether ``version`` is ``>=1.3.4,<2``. Only the numeric ``major.minor.patch`` core is
     compared (a ``-rc1``/``-dev`` suffix is ignored); an unparseable version is unsupported."""
     match = _BD_VERSION_CORE.match(version or "")
     if not match:
@@ -507,7 +509,7 @@ class BeadsSession:
     def _verify_context(self, context: ContextResponse, server_revision: int | None) -> None:
         if context.api_version != "v0" or not _bd_version_supported(context.bd_version):
             raise IncompatibleService(
-                f"Beads API or release version unsupported (need API v0 and bd >=1.3.0,<2; "
+                f"Beads API or release version unsupported (need API v0 and bd >=1.3.4,<2; "
                 f"got API {context.api_version!r}, bd {context.bd_version!r})"
             )
         if (

@@ -190,6 +190,29 @@ pub(crate) fn same_version(version: &str, ours: &str) -> bool {
             .is_some_and(|local| !local.is_empty())
 }
 
+/// The Nix store, where the flake's `packages.bh-native` and its `stable` / `latest`
+/// bundles put the environment. Only the default store location is recognised.
+const NIX_STORE: &str = "/nix/store";
+
+/// The repair for refusal 70 in `env`. A Nix store environment is immutable, so nothing
+/// can be reinstalled into it: the shim and the payload of one store path come from one
+/// build, and a mismatch there is a build defect, repaired by installing the flake output
+/// again (bh-6wfosk.3). Anywhere else, reinstall the package into the environment.
+fn mismatch_repair(env: &Path, package: &str) -> String {
+    if env.starts_with(NIX_STORE) {
+        format!(
+            "this environment is a read-only Nix store path, so nothing can be reinstalled into it: \
+             install the flake output again from a beadhive {package} release \
+             (`nix profile upgrade <entry>`, or `nix profile install` its `#stable` / `#latest`), \
+             and report the build if the mismatch persists"
+        )
+    } else {
+        format!(
+            "reinstall beadhive=={package} into that environment (`uv tool install --reinstall beadhive=={package}`)"
+        )
+    }
+}
+
 /// Decides the channel from the shim's own resolved path (see the module docs).
 ///
 /// # Errors
@@ -217,9 +240,7 @@ pub(crate) fn detect(own_exe: &Path, package: &str) -> Result<Channel, PayloadEr
                 site.dir.display()
             ),
             env: env.to_path_buf(),
-            repair: format!(
-                "reinstall beadhive=={package} into that environment (`uv tool install --reinstall beadhive=={package}`)"
-            ),
+            repair: mismatch_repair(env, package),
         });
     }
     Ok(
@@ -505,5 +526,28 @@ mod tests {
         assert_eq!(err.refusal(), Some(Refusal::PackageMismatch));
         assert_eq!(err.exit_code(), 70);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_mismatch_repair_in_a_nix_store_environment_never_suggests_uv() {
+        // A store path is immutable: `uv tool install --reinstall` cannot write to it.
+        let env = Path::new("/nix/store/0abc-beadhive-env");
+        let hint = mismatch_repair(env, "0.43.0");
+        assert!(!hint.contains("uv tool"), "{hint}");
+        assert!(hint.contains("read-only Nix store path"), "{hint}");
+        assert!(hint.contains("nix profile upgrade"), "{hint}");
+        assert!(hint.contains("beadhive 0.43.0 release"), "{hint}");
+        // Elsewhere the environment is writable and the uv reinstall is the repair.
+        let hint = mismatch_repair(
+            Path::new("/home/u/.local/share/uv/tools/beadhive"),
+            "0.43.0",
+        );
+        assert!(
+            hint.contains("uv tool install --reinstall beadhive==0.43.0"),
+            "{hint}"
+        );
+        // A path that merely starts with the same letters is not the store.
+        let hint = mismatch_repair(Path::new("/nix/storefront/env"), "0.43.0");
+        assert!(hint.contains("uv tool install --reinstall"), "{hint}");
     }
 }
