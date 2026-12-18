@@ -100,16 +100,28 @@ jobs:
           case "$TIMEOUT$INTERVAL" in *[!0-9]*|"") echo "wait settings must be whole seconds" >&2; exit 1;; esac
           [ "$INTERVAL" -gt 0 ] || { echo "poll interval must be > 0" >&2; exit 1; }
           attempts=$(( TIMEOUT / INTERVAL + 1 ))
+          reachable=0
           for i in $(seq 1 "$attempts"); do
-            # An already-served version answers on the first poll: no sleep, legs start at once.
-            if curl -fsSL "$url" | grep -Eq "${PYPI_PROJECT}-${version//./\\.}(-|\.tar\.gz)"; then
-              echo "${PYPI_PROJECT} ${version} is listed on the PyPI simple index (poll $i)"
-              exit 0
+            # Capture the page first: grep -q closing the pipe early must not turn a hit into a miss.
+            if page="$(curl -fsSL "$url")"; then
+              reachable=1
+              # An already-served version answers on the first poll: no sleep, legs start at once.
+              if grep -Eq "${PYPI_PROJECT}-${version//./\\.}(-|\.tar\.gz)" <<<"$page"; then
+                echo "${PYPI_PROJECT} ${version} is listed on the PyPI simple index (poll $i)"
+                exit 0
+              fi
             fi
             if [ "$i" -lt "$attempts" ]; then sleep "$INTERVAL"; fi
           done
-          echo "::error title=pypi-version-not-served::${PYPI_PROJECT} ${version} was not listed at ${url} within ${TIMEOUT}s"
-          echo "Failed: pypi-version-not-served (${PYPI_PROJECT} ${version} not on PyPI after ${TIMEOUT}s); legs not started." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$reachable" -eq 0 ]; then
+            reason="pypi-index-unreachable"
+            detail="the PyPI simple index at ${url} was unreachable on every poll within ${TIMEOUT}s"
+          else
+            reason="pypi-version-absent"
+            detail="${PYPI_PROJECT} ${version} was not listed at ${url} within ${TIMEOUT}s"
+          fi
+          echo "::error title=${reason}::${detail}"
+          echo "Failed: ${reason} (${detail}); legs not started." >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
   leg:
