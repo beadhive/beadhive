@@ -663,7 +663,7 @@ def _verify_artifact(
 class UvInstaller:
     """``uv venv`` and ``uv pip install`` into the release directory, bytecode at install."""
 
-    uv: str = "uv"
+    uv: str = field(default_factory=lambda: os.environ.get("BH_UV") or "uv")
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run
 
     def _run(self, argv: list[str]) -> None:

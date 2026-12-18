@@ -158,7 +158,7 @@ fn lock_holding_stdin(lock: Option<&File>) -> Result<Stdio, String> {
 impl UvInstaller<'_> {
     /// The uv to use: `BH_UV`, one on `PATH` at the floor, else (with `uv-download`) the
     /// verified download.
-    fn resolve(&self) -> Result<PathBuf, PayloadError> {
+    pub(crate) fn resolve_uv(&self) -> Result<PathBuf, PayloadError> {
         let floor = self.floor;
         if let Some(uv) = locate_uv(self.uv_var.clone(), self.path.as_deref(), floor) {
             return Ok(uv);
@@ -222,7 +222,7 @@ impl Installer for UvInstaller<'_> {
         python_minor: &str,
         lock: &File,
     ) -> Result<(), PayloadError> {
-        let uv = self.resolve()?;
+        let uv = self.resolve_uv()?;
         let entry = self.entry;
         eprintln!(
             "{entry}: installing the Python payload beadhive=={package} (Python {python_minor}) into {}",
@@ -456,5 +456,103 @@ mod tests {
             locate_uv(None, Some(OsStr::new("/nonexistent")), "1.2.3"),
             None
         );
+    }
+
+    /// The whole resolution order that the payload install and `host runtime stage`
+    /// share: `BH_UV`, a `PATH` uv at the floor, the pinned uv already under the
+    /// tools directory, then the download (bh-kg27jy).
+    #[cfg(all(unix, feature = "uv-download"))]
+    mod resolution {
+        use std::cell::Cell;
+
+        use super::*;
+        use crate::acquire::cached;
+        use crate::testing::{exclusive, write_script};
+
+        #[derive(Debug, Default)]
+        struct Counting(Cell<u32>);
+
+        impl Fetch for Counting {
+            fn fetch(&self, _: &str, _: &mut dyn std::io::Write, _: u64) -> Result<(), String> {
+                self.0.set(self.0.get() + 1);
+                Err("no network in a test".to_string())
+            }
+        }
+
+        const PIN: Pin<'static> = Pin {
+            version: "9.9.9",
+            target: "t-test",
+            archive: "uv-t-test.tar.gz",
+            sha256: "00",
+        };
+
+        fn uv_script(path: &Path, version: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            write_script(path, &format!("#!/bin/sh\necho 'uv {version} (test)'\n"));
+        }
+
+        fn resolve(
+            root: &Path,
+            uv_var: Option<OsString>,
+            path: Option<OsString>,
+            fetch: &Counting,
+        ) -> Result<PathBuf, PayloadError> {
+            let installer = UvInstaller {
+                entry: "bh",
+                uv_var,
+                path,
+                floor: PIN.version,
+                download: Download {
+                    tools: root.join("tools"),
+                    pin: Some(PIN),
+                    target: PIN.target,
+                    enabled: true,
+                    base_url: "http://127.0.0.1:9".to_string(),
+                    fetch,
+                },
+            };
+            exclusive(|| installer.resolve_uv())
+        }
+
+        #[test]
+        fn resolution_runs_bh_uv_then_path_then_pinned_then_download() {
+            let root = scratch("order");
+            let fetch = Counting::default();
+            let (old, good) = (root.join("old"), root.join("good"));
+            uv_script(&old.join("uv"), "0.1.0");
+            uv_script(&good.join("uv"), "9.9.9");
+            let pinned = cached(&root.join("tools"), &PIN);
+            uv_script(&pinned, "9.9.9");
+            // The tools directory must be private to the user, as `acquire` insists.
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let tools = root.join("tools");
+                std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let path = std::env::join_paths([&old, &good]).unwrap();
+
+            // 1. BH_UV wins over everything, unchecked.
+            let given = OsString::from("/opt/given/uv");
+            assert_eq!(
+                resolve(&root, Some(given), Some(path.clone()), &fetch).unwrap(),
+                PathBuf::from("/opt/given/uv")
+            );
+            // 2. a PATH uv at the pin beats the pinned copy; an older one is skipped.
+            assert_eq!(
+                resolve(&root, None, Some(path), &fetch).unwrap(),
+                good.join("uv")
+            );
+            // 3. no usable PATH uv: the pinned one under the tools directory, no download.
+            let only_old = std::env::join_paths([&old]).unwrap();
+            assert_eq!(
+                resolve(&root, None, Some(only_old.clone()), &fetch).unwrap(),
+                pinned
+            );
+            assert_eq!(fetch.0.get(), 0, "nothing was downloaded");
+            // 4. nothing anywhere: the download is attempted.
+            std::fs::remove_file(&pinned).unwrap();
+            assert!(resolve(&root, None, Some(only_old), &fetch).is_err());
+            assert_eq!(fetch.0.get(), 1, "the pinned uv was fetched");
+        }
     }
 }
