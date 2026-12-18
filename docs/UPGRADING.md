@@ -5,6 +5,30 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## Install support statement
+
+Which install paths are supported, and which targets are proven. The README, the onboarding guide
+and the setup Guide say the same.
+
+- **Default, supported: the release Rust `bh`**, by the attested installer script, Homebrew
+  (`beadhive/tap/beadhive`) or cargo binstall. Validated targets, from the install matrix
+  ([bh-62jgil](spikes/bh-62jgil-install-matrix.md), run 50202738215 on v0.51.0, all nine legs
+  green): x86_64 Linux, aarch64 Linux and aarch64 macOS, on all three routes. No other target is
+  claimed, and Intel macOS is not supported. The matrix's `workflow_dispatch` and `workflow_run`
+  triggers have not yet been exercised by a real run (only its `push` rehearsal). To upgrade,
+  run the same route again for the new release; these routes install no `bd`, so keep your own at
+  1.3.4 or newer.
+- **Second supported path: the Nix flake**, which also installs and pins the toolchain. The
+  channel commands are `nix profile add github:beadhive/beadhive/stable#stable` and
+  `nix profile add github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the
+  channel (`release_channel`). Both still ship bd 1.3.4: `latest` moves to bd 1.4.0 only when the
+  cutover pin (`bh-evydg6`) lands. `#default` is the toolchain only, on bd 1.3.x. See the
+  [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
+  To upgrade, install the same output again.
+- **Best-effort fallback: `uv tool install beadhive`.** It installs `bh` alone, is not in the
+  matrix, and gets no support beyond best effort. Upgrade with
+  `uv tool install --force 'beadhive[otel]'`.
+
 ## Prepared: bd 1.3.4 → 1.4.0 — the store migration (not run)
 
 **Status: prepared, not run, not released.** Production stays on bd 1.3.4 until the operator's GO

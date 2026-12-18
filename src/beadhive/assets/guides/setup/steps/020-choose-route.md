@@ -76,6 +76,28 @@ This is the only real fork in the Guide. Everything after it is the same sequenc
 the one decision worth spending the user's attention on — and the one that is awkward to
 reverse once tools are on disk.
 
+## The support statement this fork sits inside
+
+Three install paths are supported, in this order (README, ONBOARDING Phase 2 and UPGRADING say the
+same; the evidence is [`docs/spikes/bh-62jgil-install-matrix.md`](https://github.com/beadhive/beadhive/blob/main/docs/spikes/bh-62jgil-install-matrix.md)):
+
+1. **Default: the release Rust `bh`** by the installer script, Homebrew or cargo binstall. The
+   install matrix proved all three on x86_64 Linux, aarch64 Linux and aarch64 macOS (run
+   50202738215 on v0.51.0); no other target is claimed. Its `workflow_dispatch` and
+   `workflow_run` triggers have not yet been exercised by a real run.
+2. **Second: the Nix flake** (`nix profile add github:beadhive/beadhive/stable#stable` or
+   `.../latest#latest`; `bh --version --json` prints the channel; `latest` still ships bd 1.3.4
+   until the cutover pin `bh-evydg6` lands; see the
+   [release channels ADR](https://github.com/beadhive/beadhive/blob/main/docs/design/release-channels-adr.md)).
+   This is the Guide's **managed** route.
+3. **Best-effort fallback: `uv tool install beadhive`.** This is the Guide's **pypi** route.
+
+The fork below chooses between the managed route and the PyPI fallback, because those are the two
+routes this Guide installs and verifies itself. A user who wants the default (installer, Homebrew
+or binstall) follows ONBOARDING Phase 2 for the command, then rejoins this Guide at step 040, which
+reads that machine like the PyPI route: the four tools are not installed by it, so gaps are the
+expected reading. Offer it first when the user has no preference.
+
 ## Present it by consequence, not by mechanism
 
 "nix profile install" and "uv tool install" are mechanisms. A user choosing between them is

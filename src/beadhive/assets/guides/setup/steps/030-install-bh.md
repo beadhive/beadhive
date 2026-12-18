@@ -59,6 +59,10 @@ step:
   tags: [install, mutates]
 ---
 
+This step installs the second path (managed, the Nix flake) or the best-effort fallback (PyPI).
+The supported default, the release Rust `bh`, is installed by the command in ONBOARDING Phase 2
+and verified at 040.
+
 One command on the PyPI route, two on the managed route. Both are offered before they run —
 this is the first step that changes the machine.
 

@@ -110,7 +110,7 @@ and `.mise.toml`. The two paths are:
 | Tool | Version | Source | User path | Developer path | Purpose |
 |---|---|---|---|---|---|
 | `brew` | system | installer | Phase 1a | Phase 1a | system package manager |
-| `uv` | latest | `.mise.toml` | Phase 1b | `just bootstrap` | Python toolchain manager; installs `bh` |
+| `uv` | latest | `.mise.toml` | Phase 1b | `just bootstrap` | Python toolchain manager; fetches the native `bh`'s payload; the best-effort fallback installs `bh` with it |
 | `git-workspace` | system | `brew install git-workspace` | Phase 5 | Phase 5 | repo layout + fleet management |
 | `gh` | 2.95.0 | `.mise.toml` / `brew install gh` | Phase 3 (conditional) | `just bootstrap` | GitHub CLI; required for GitHub provider only |
 | `bd` (beads) | system | `Brewfile`: `brew "beads"` | Phase 3 | `just bootstrap` | beads issue tracker engine |
@@ -184,9 +184,20 @@ command -v bh
 
 If `bh` is found, skip to [Phase 2b](#phase-2b--wire-the-mcp-server-at-user-scope).
 
-If missing, install the native `bh` front door. Three routes pour the same prebuilt Rust binary
-(Linux x86_64/arm64, macOS Apple Silicon). Replace `<version>` with the release you want, for
-example `0.49.4`.
+If missing, install `bh`. The support statement, the same in the README, the setup Guide and
+[UPGRADING](UPGRADING.md#install-support-statement):
+
+- **Default, supported: the release Rust `bh`** by the installer script, Homebrew or cargo
+  binstall. The install matrix ([bh-62jgil](spikes/bh-62jgil-install-matrix.md), run 50202738215
+  on v0.51.0) proved all three routes on x86_64 Linux, aarch64 Linux and aarch64 macOS; those are
+  the supported targets and nothing else is claimed. Intel macOS is not supported. The matrix's
+  `workflow_dispatch` and `workflow_run` triggers have not yet been exercised by a real run.
+- **Second supported path: the Nix flake**, with the `stable` and `latest` channels (below; the
+  [release channels ADR](design/release-channels-adr.md)). The matrix does not cover it.
+- **Best-effort fallback: `uv tool install beadhive`** (below).
+
+Three routes pour the same prebuilt Rust binary. Replace `<version>` with the release you want,
+for example `0.51.0`.
 
 **Installer script** (verify it, then run it):
 
@@ -223,21 +234,28 @@ so the first command is slower and needs network; later runs reuse it. The Homeb
 depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PATH`
 ([Phase 1b](#phase-1b--install-uv)).
 
-**Nix flake** (builds the same Rust `bh` from source; needs nix, see
-[INSTALL.md](../INSTALL.md#managed-path-recommended)):
+These routes install no `bd`; install a released `bd` 1.3.4 or newer yourself.
+
+**Nix flake** (second supported path; builds the same Rust `bh` from source and installs the
+pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#managed-path-recommended)):
 
 ```sh
-nix profile add github:beadhive/beadhive/latest#default github:beadhive/beadhive/latest#bh-native
+nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release
+bh --version --json                                      # "release_channel": "stable" or "latest"
 ```
 
-`#default` is the pinned toolchain (`bd`, `dolt`, `gh`, `git-workspace`); `#bh-native` is a
-Python environment holding the platform wheel, so `bh` runs its own Python with no `uv` and no
-first-run download. Use `stable` instead of `latest` for the promoted channel; each channel
-branch builds its own. Both carry `#bh-native` from the first release after 0.50.0.
+The output name is the channel and the build stamps `bh` with it, so `bh --version --json` and
+`bh doctor` say which channel you are on. Both channels still ship bd 1.3.4: `latest` takes bd
+1.4.0 only when the cutover pin (`bh-evydg6`) lands, and `stable` never does. See the
+[release channels ADR](design/release-channels-adr.md). `#default` is the toolchain only, on bd
+1.3.x (the ADR's OD6); the `bh-native` output runs `bh` in its own Python environment with no
+`uv` and no first-run download. Both channels carry it from the first release after 0.50.0.
 
-**Fallback: `uv tool install`.** If neither route suits the machine, install the Python
+**Best-effort fallback: `uv tool install`.** If neither route suits the machine, install the Python
 package directly, with the `otel` extra so OpenTelemetry signals work out of the box (the MCP
-server ships in the core install; fastmcp is a core dependency):
+server ships in the core install; fastmcp is a core dependency). It installs `bh` alone and is not
+part of the install matrix:
 
 ```sh
 uv tool install --force 'beadhive[otel]'

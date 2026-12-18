@@ -6,7 +6,8 @@ guide:
   summary: |
     Set up Beadhive on this machine, step by step, without the user reading
     the docs: probe what is already here, pick ONE install route (the managed
-    nix path if nix exists, PyPI otherwise), install and verify `bh`, then
+    nix path if nix exists, the best-effort PyPI fallback otherwise; the
+    supported default, the release Rust bh, is installed per ONBOARDING Phase 2), install and verify `bh`, then
     configure it — config, MCP wiring, the harness plugin, Factory HQ and a
     first hive — until `bh work ready` answers. Every command is offered and
     explained before it runs.
@@ -106,6 +107,11 @@ first and reports *already satisfied* rather than failing or redoing.
 - **Intel macOS is unsupported: stop.** Supported platforms are Linux (x86_64, arm64) and macOS
   on Apple Silicon. When preflight reports `platform.supported == false`, step 020 ends the walk
   with the reason — there is no route, and PyPI is not a fallback for it.
+- **Support statement.** Default and supported: the release Rust `bh` (installer, Homebrew,
+  binstall), proven on x86_64 Linux, aarch64 Linux and aarch64 macOS by the install matrix
+  (`docs/spikes/bh-62jgil-install-matrix.md`, run 50202738215 on v0.51.0). Second: the Nix flake,
+  with the `stable` and `latest` channels (`docs/design/release-channels-adr.md`). Best-effort
+  fallback: `uv tool install beadhive`. Step 020 carries the detail.
 - **There is exactly ONE real fork: the install route.** Managed (nix) or PyPI. Everything
   after it is the same sequence.
 - **The method order is [INSTALL.md](https://github.com/beadhive/beadhive/blob/main/INSTALL.md)'s
