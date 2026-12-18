@@ -421,10 +421,8 @@ def live_hq(cfg: Mapping) -> SyncHive | None:
     settings = hive_sync_settings.for_hq(cfg)
     if not settings.push_enabled:
         return None
-    from . import config
-
     try:
-        hq_dir = Path(config.hq_dir())
+        hq_dir = Path(_settings_port().hq_dir())
     except Exception:  # noqa: BLE001 - no resolvable HQ here: nothing to publish
         return None
     return SyncHive(HQ, hq_dir, settings) if (hq_dir / ".beads").is_dir() else None
