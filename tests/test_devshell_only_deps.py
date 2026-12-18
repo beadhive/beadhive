@@ -67,11 +67,13 @@ def test_the_profile_install_is_guarded_so_a_re_run_is_still_a_no_op():
 @pytest.mark.reads_repo(paths=["flake.nix"])
 def test_the_flake_still_exposes_the_package_the_step_installs():
     """`.#default` is not a new mechanism — it is the buildEnv that already existed and was
-    never wired. If the flake renames it, this step silently installs nothing."""
+    never wired. If the flake renames it, this step silently installs nothing. Since the two
+    toolchains (bh-evydg6) it is that buildEnv built on the stable toolchain."""
     flake = FLAKE.read_text()
 
     assert 'name = "beadhive-local-install-toolchain"' in flake
-    assert "default = pkgs.buildEnv" in flake
+    assert "toolchainEnv = channel: pkgs: pkgs.buildEnv" in flake
+    assert 'default = toolchainEnv "stable" pkgs;' in flake
 
 
 # ---- bh doctor NAMES the devShell-only state ------------------------------------------
