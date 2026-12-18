@@ -13,6 +13,20 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.52.0 (2026-12-18)
+
+### Feat
+
+- **nix**: stable and latest flake bundles with bh-native, stamped, verified per bundle
+- **install**: read the release_channel build stamp in bh --version --json and doctor
+- **beads-client**: raise the client bd floor to 1.3.4 in Python and Rust
+
+### Fix
+
+- **host**: stage resolves uv as BH_UV, PATH at the pin, the pinned copy, then a download
+- **work**: keep a merged bead open instead of force-closing past an open blocker
+- **native**: name the Nix repair for a version mismatch in a store environment
+
 ## v0.51.0 (2026-12-17)
 
 ### Feat
