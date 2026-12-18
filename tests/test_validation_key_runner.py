@@ -248,6 +248,34 @@ def _run_group(runner, keys, broker=None):
     return result, reported, warnings
 
 
+@pytest.mark.parametrize(
+    ("release_env", "expected"),
+    [(None, "MERGE_LAND"), ("1", "CRITICAL_PATH"), ("no", "MERGE_LAND")],
+)
+def test_run_group_reads_the_release_env_for_its_priority_class(
+    hive, monkeypatch, release_env, expected
+) -> None:
+    """bh-2kptjs: the finish/attest/push-main call site passes the process env to the class."""
+    from beadhive import validation_side_by_side as sbs
+
+    seen: dict = {}
+
+    def capture(*_args, **kwargs):
+        seen.update(kwargs)
+        return sbs.GroupResult()
+
+    monkeypatch.setattr(sbs, "run_group", capture)
+    if release_env is None:
+        monkeypatch.delenv("BH_VALIDATION_RELEASE", raising=False)
+    else:
+        monkeypatch.setenv("BH_VALIDATION_RELEASE", release_env)
+    runner = CheckoutKeyRunner(
+        _RecordingWorktree(), hive.entry, "main", cfg=hive.cfg, reuse=True, phase="merge"
+    )
+    _run_group(runner, _keys("a"))
+    assert seen["priority"] is getattr(sbs.PriorityClass, expected)
+
+
 class _RootedBroker(InMemoryBroker):
     """The in-memory fake, placing every grant on one execution root (as the local engine does)."""
 

@@ -2366,6 +2366,22 @@
           "title": "Dispatch",
           "type": "string"
         },
+        "dispatch_lookup_attempts": {
+          "default": 40,
+          "description": "Reads the post-dispatch run lookup makes (run-name fallback and run view) before it fails closed, 1 to 200; with dispatch_lookup_delay_seconds a window of attempts x delay (default 40 x 3 s).",
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Dispatch Lookup Attempts",
+          "type": "integer"
+        },
+        "dispatch_lookup_delay_seconds": {
+          "default": 3.0,
+          "description": "Seconds slept between the post-dispatch run lookup's reads, 0 to 60.",
+          "maximum": 60.0,
+          "minimum": 0.0,
+          "title": "Dispatch Lookup Delay Seconds",
+          "type": "number"
+        },
         "enabled": {
           "default": true,
           "description": "Skip this entry without deleting it.",

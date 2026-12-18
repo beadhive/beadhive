@@ -255,6 +255,18 @@ class FakeBd:
                 return _CP(1, "", f"cannot close {bead_id}: simulated permanent failure")
             bead = self.beads.setdefault(bead_id, {"id": bead_id})
             forced = "--force" in args
+            open_blockers = [
+                d["id"]
+                for d in bead.get("dependencies") or []
+                if d.get("dependency_type") == "blocks" and d.get("status") != "closed"
+            ]
+            if open_blockers and not forced:  # mirrors bd: refuses unless --force (bh-4scqlp)
+                return _CP(
+                    1,
+                    "",
+                    f"cannot close blocked issue {bead_id} is blocked by "
+                    f"{', '.join(open_blockers)} (use --force)",
+                )
             if bead_id in self.close_actor_guard and not forced:
                 assignee = bead.get("assignee") or ""
                 if assignee and actor != assignee:
@@ -3102,6 +3114,138 @@ def test_merge_reports_failure_and_exits_nonzero_when_close_cannot_succeed(hive,
         _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip() == "chore(merge): bead mr-12"
     )
     assert fakebd.beads["mr-12"]["status"] != "closed"
+
+
+# ---- bh-4scqlp: never close past an open `blocks` dependency ----------------------------
+
+
+def _blocks(blocker, status="open"):
+    return {"id": blocker, "dependency_type": "blocks", "status": status}
+
+
+def _force_closes(fakebd, bead):
+    return [a for _actor, a in fakebd.calls if a[:2] == ["close", bead] and "--force" in a]
+
+
+def test_merge_keeps_bead_open_when_a_blocker_is_open(hive, fakebd, capsys):
+    """Row: open blocker x merge -> merged, bead KEPT OPEN, blocker named, no --force, exit 0."""
+    fakebd.seed("mr-40", title="t")
+    _take_to_approved(hive, fakebd, "mr-40")
+    fakebd.beads["mr-40"]["dependencies"] = [_blocks("mr-blk")]
+
+    work.merge(bead="mr-40", hive="myrepo", rm=False, molecule=False)  # exit 0: no raise
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert "and closed it" not in out
+    assert fakebd.beads["mr-40"]["status"] != "closed"
+    assert not _force_closes(fakebd, "mr-40")
+    # the code did land
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip() == "chore(merge): bead mr-40"
+    )
+    assert any(a[:2] == ["note", "mr-40"] and "mr-blk" in a[2] for _x, a in fakebd.calls)
+
+
+def test_merge_closes_when_every_blocker_is_closed(hive, fakebd):
+    """Row: closed blocker x merge -> closes as today (parent-child edges never count)."""
+    fakebd.seed("mr-41", title="t")
+    _take_to_approved(hive, fakebd, "mr-41")
+    fakebd.beads["mr-41"]["dependencies"] = [
+        _blocks("mr-done", status="closed"),
+        {"id": "mr-par", "dependency_type": "parent-child", "status": "open"},
+    ]
+
+    work.merge(bead="mr-41", hive="myrepo", rm=False, molecule=False)
+
+    assert fakebd.beads["mr-41"]["status"] == "closed"
+
+
+def test_merge_into_container_keeps_open_with_open_blocker(hive, fakebd, capsys):
+    """Row: open blocker x merge into the molecule container -> kept open, blocker named."""
+    _mol_branch(hive, "mr-1")
+    fakebd.seed("mr-1", title="epic")
+    cases = (("mr-1.1", [_blocks("mr-blk")]), ("mr-1.2", [_blocks("mr-ok", "closed")]))
+    for bid, blockers in cases:
+        fakebd.seed(bid, title="t", parent="mr-1", dependencies=blockers)
+        work.claim(bead=bid, as_="", hive="myrepo")
+        _commit(_wt_of(hive, bid), f"feat: {bid}")
+        work.submit(bead=bid, hive="myrepo")
+        fakebd.approve(bid)
+        work.merge(bead=bid, hive="myrepo", rm=False, molecule=False)
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert fakebd.beads["mr-1.1"]["status"] != "closed"
+    assert fakebd.beads["mr-1.2"]["status"] == "closed"
+    assert not _force_closes(fakebd, "mr-1.1")
+
+
+def test_reconcile_closes_a_kept_open_bead_once_the_blocker_closes(hive, fakebd, capsys):
+    """Re-running merge over the already-merged branch is the documented way out."""
+    fakebd.seed("mr-42", title="t")
+    _take_to_approved(hive, fakebd, "mr-42")
+    fakebd.beads["mr-42"]["dependencies"] = [_blocks("mr-blk")]
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)
+    assert fakebd.beads["mr-42"]["status"] != "closed"
+
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)  # still blocked
+    assert fakebd.beads["mr-42"]["status"] != "closed"
+    assert "mr-blk" in "".join(capsys.readouterr())
+
+    fakebd.beads["mr-42"]["dependencies"][0]["status"] = "closed"
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)
+    assert fakebd.beads["mr-42"]["status"] == "closed"
+
+
+def test_finish_keeps_epic_open_with_open_blocker(hive, fakebd, capsys):
+    """Row: open blocker x molecule finish -> container lands, epic kept open, blocker named,
+    swarm bead untouched; a re-run after the blocker closes reconciles and closes it."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.seed("mr-swarm", title="Swarm: mr-1", issue_type="molecule")
+    fakebd.swarms = [{"id": "mr-swarm", "epic_id": "mr-1", "status": "active"}]
+    fakebd.beads["mr-1"]["dependencies"] = [_blocks("mr-blk")]
+
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)  # exit 0
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert fakebd.beads["mr-1"]["status"] != "closed"
+    assert fakebd.beads["mr-swarm"].get("status") != "closed"
+    assert not _force_closes(fakebd, "mr-1")
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip()
+        == "chore(merge): molecule mr-1"
+    )
+
+    fakebd.beads["mr-1"]["dependencies"][0]["status"] = "closed"
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)  # reconcile
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert fakebd.beads["mr-swarm"]["status"] == "closed"
+
+
+def test_finish_closes_epic_when_blocker_is_closed(hive, fakebd):
+    """Row: closed blocker x molecule finish -> closes as today."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1"]["dependencies"] = [_blocks("mr-done", "closed")]
+
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)
+
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+
+
+def test_merge_group_keeps_only_the_blocked_member_open(hive, fakebd, capsys):
+    """Row: open blocker x batch merge -> that member kept open and named, the rest closed."""
+    _submit_and_approve_batch(hive, fakebd)
+    fakebd.beads["mr-1.2"]["dependencies"] = [_blocks("mr-blk")]
+
+    work.merge(bead="", group="mr-1.1,mr-1.2", hive="myrepo")  # exit 0
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert fakebd.beads["mr-1.1"]["status"] == "closed"
+    assert fakebd.beads["mr-1.2"]["status"] != "closed"
+    assert not _force_closes(fakebd, "mr-1.2")
 
 
 # ---- review-label hygiene (bh-mgo3): clear stale review:pending on merge + backfill -------

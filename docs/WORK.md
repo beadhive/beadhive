@@ -1421,6 +1421,27 @@ PR-governed end to end:
 `gh` is required only when the pr mode is actually used (never at import); with
 `landing: local` (the default) behavior is byte-identical to before this mode existed.
 
+## Closing past an open blocker — `bh work merge` / `finish`
+
+The merge itself never depends on bd's dependency graph: the code lands, then the bead is
+closed. bd refuses to close a bead that still has an open `blocks` dependency (`cannot close
+blocked issue ... (use --force)`). `bh` used to answer that refusal with `--force`, closing
+the bead silently past its blocker. It no longer does. A `blocks` edge still open when the
+close is attempted means the bead is **merged but kept open**: the output names every open
+blocker, a note is written on the bead, and the command exits 0 (the code is on the
+integration branch; re-run the same merge/finish verb once the blocker closes and the
+idempotent reconcile path closes it). Only open `blocks` edges count (`parent-child`, closed
+blockers and resolved gates do not). The unblocked `--force` retry stays for the other
+refusals (e.g. a pinned bead).
+
+| Open `blocks` blocker | Verb | Result |
+|---|---|---|
+| no (none or all closed) | `merge <bead>` / `--group` / `land` | merged, bead closed (unchanged) |
+| yes | `merge <bead>` into the container | merged, bead **kept open**, note + output name the blocker, exit 0 |
+| yes | `merge --group` (member with blocker) | batch merged, that member kept open and named; other members closed |
+| no | `finish` / `merge --molecule` | epic closed, origin reports and swarm bead closed, seat torn down (unchanged) |
+| yes | `finish` / `merge --molecule` | container landed, epic **kept open**, blocker named, origin reports, swarm bead, seat and container branch left in place; re-run `finish` after the blocker closes (reconcile path) |
+
 ## Conflict handling in `bh work merge`
 
 `bh work merge` resolves merge conflicts through a four-tier ladder — each tier is tried

@@ -24,8 +24,25 @@ path = "src/main.rs"
 # cargo-dist skips a `publish = false` package unless told otherwise: the release workflow builds
 # this crate's archives with `dist build` (root Cargo.toml `[workspace.metadata.dist]`, ADR A6).
 # crates.io stays off.
+#
+# `features`: the release archives (and so the shell installer, the Homebrew bottle repacked from
+# them, cargo binstall, and the platform wheels that repack the same binary) are built with
+# `uv-download` (bh-8l975m), so a standalone `bh` needs no preinstalled uv: BH_UV, else a PATH uv
+# at the floor, else a one-time sha256-pinned download (INSTALL.md, "The first run and uv").
+# A plain `cargo build` / `cargo install` stays without it.
 [package.metadata.dist]
 dist = true
+features = ["uv-download"]
+
+# `cargo binstall --git https://github.com/beadhive/beadhive beadhive` fetches the release
+# archive cargo-dist uploads (`beadhive-<target>.tar.xz`, one top directory `beadhive-<target>/`
+# holding `bh` plus README/LICENSE/CHANGELOG) instead of compiling. The `v` prefix is the tag.
+# binstall's default `bin-dir` carries a `-v<version>` suffix cargo-dist does not write.
+# tests/binstall_metadata.rs renders this template against the real asset names.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/beadhive-{ target }.tar.xz"
+pkg-fmt = "txz"
+bin-dir = "beadhive-{ target }/{ bin }{ binary-ext }"
 
 [build-dependencies]
 # build.rs validates the operation catalog against its JSON Schema (buildscript/schema.rs), whose
@@ -53,10 +70,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros", "
 workspace = true
 
 [features]
-# Off by default (ADR A12, "D+B"): uv is a prerequisite of the standalone shim. The first-run
-# download of a hash-pinned uv (`src/acquire.rs`) stays in the tree for a later decision, but
-# its HTTP client, TLS stack and archive readers are not even compiled unless this is set.
-# READ THE B1 NOTE AT THE TOP OF `src/acquire.rs` BEFORE ENABLING IT.
+# The first-run download of a hash-pinned uv (`src/acquire.rs`, bh-7yc7wi). Off for a plain
+# cargo build (its HTTP client and archive readers are not compiled then) and ON in the release
+# archives through `[package.metadata.dist] features` above (bh-8l975m; the review's B1 is fixed,
+# see the top of `src/acquire.rs`). `just rust-lint` / `just rust-test` check it as well.
 uv-download = ["dep:ureq", "dep:flate2", "dep:tar"]
 
 [dependencies]

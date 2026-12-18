@@ -70,23 +70,22 @@ def direct_package_tests(root: Path = ROOT) -> dict[str, tuple[str, ...]]:
     """Find root tests that directly import each registered workspace distribution."""
     imports = {package: set(_package_import_roots(package, root)) for package in PACKAGE_TESTS}
     dependents: dict[str, list[str]] = {package: [] for package in PACKAGE_TESTS}
+    all_roots = {name for names in imports.values() for name in names}
     for path in sorted((root / "tests").rglob("*.py")):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            source = path.read_text(encoding="utf-8")
+            if not any(name in source for name in all_roots):
+                continue  # no import root appears in the file: nothing to parse or walk
+            tree = ast.parse(source, filename=str(path))
         except (OSError, SyntaxError) as exc:
             detail = f"cannot inspect root-composition test imports in {path}: {exc}"
             raise SystemExit(detail) from exc
-        modules = {
-            alias.name.split(".", 1)[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        }
-        modules.update(
-            node.module.split(".", 1)[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
-        )
+        modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules.add(node.module.split(".", 1)[0])
         relative = path.relative_to(root).as_posix()
         for package, package_roots in imports.items():
             if modules & package_roots:

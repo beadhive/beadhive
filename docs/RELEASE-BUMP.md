@@ -118,6 +118,27 @@ The version must be an immediate successor of the current version (PEP 440, as t
 - Refused, listing the allowed successors: equal or lower versions, skipped versions, malformed or
   non-canonical versions, a `v` prefix, and a version whose local tag already exists.
 
+## Release gates take priority on the validation broker (bh-2kptjs)
+
+Heavy validation work queues on the broker, which admits by priority class (critical path, then
+check/submit, then merge/land, then background; [validation broker
+ADR](design/validation-broker-adr.md)). Release work is the `critical-path` class, so with other
+heavy holders queued a release gate is admitted next, not in arrival order. No new lock was added:
+this reuses the broker's `PriorityClass` (`engine: local`; the default slots engine has no classes
+and admits first come first served).
+
+- **Automatic.** A gate run in phase `release`, `push-main`, `bump`, `attest` or `release-exact`
+  is `critical-path` (the pre-push `push-main` gate and the `bh release` gates use these phases).
+  The `just attest`, `just remote-attest` and `just bump` recipes also export
+  `BH_VALIDATION_RELEASE=1`, so the attest keys they start inherit the class.
+- **A release's finishes and hand-run gates.** Export `BH_VALIDATION_RELEASE=1` (`1`, `true`,
+  `yes` or `on`; anything else is ignored) in the session that runs `bh work finish`, `bh release
+  attest` or a full suite for the release. The gate's key group (`CheckoutKeyRunner.run_group`, the
+  path finish, attest and push-main use) and the native full-suite recipe read it from that
+  process's environment, so every gate it starts is lifted, whatever its phase. Unset it afterwards.
+  A gate started by another process (a daemon, another shell) does not see your export.
+- It only reorders the queue: it never preempts a running holder.
+
 ## Refused cz flags
 
 Flags that skip or change the single signed release commit, the changelog, the tag or the
@@ -254,3 +275,114 @@ workflow with `rehearsal=false` for the tag: a fresh run rebuilds everything and
 `publish`, because the upload has no skip-existing and PyPI refuses the existing files, so the
 jobs after it never run. `github-release` refreshes the assets of an existing release with
 `--clobber`; `attest` signs the release manifest again over the same pure wheel.
+
+## Promoting `stable` (bh-j7geev)
+
+Release-channels ADR ([release-channels-adr.md](design/release-channels-adr.md)), Decision 1.
+`release.yml` moves only `latest`, on every publish. `stable` moves only when the operator runs
+`.github/workflows/promote-stable.yml`; nothing promotes it automatically and no agent dispatches
+or approves it. An agent may prepare the soak evidence below and ask. That is a rule of the
+process, not something GitHub enforces on the branch: the `stable-channel` environment gates the
+workflow, and `stable` itself has no ruleset (see
+[What the environment does not cover](#what-the-environment-does-not-cover)).
+
+**Before dispatching, the operator checks two things the workflow cannot:**
+
+- [ ] the factory has run the version, or a later one in the same minor line;
+- [ ] no open regression bead names it.
+
+**Dispatch** (operator only): `gh workflow run promote-stable.yml --ref main -f version=<X.Y.Z>`,
+adding `-f soak_waiver='<reason>'` only to promote before the soak ends. Then approve the
+`stable-channel` deployment in GitHub. The run refuses, and moves nothing, at the first check that
+fails:
+
+| Step | Refuses |
+|---|---|
+| environment gate (`scripts/promote-stable.py gate`) | `STABLE_CHANNEL_OPERATOR` unset on the environment; a run not dispatched by that login or not from `main`; an environment whose required reviewer is not that login alone, that lets admins bypass, or that deploys from anything but branch `main`; a run with no approval by that login for `stable-channel` |
+| version | anything not `MAJOR.MINOR.PATCH` (a leading `v` is stripped) |
+| tag (`promote-stable.py tag`) | no such tag on origin (never released), or a lightweight tag |
+| PyPI | not on PyPI, inconclusive, or yanked |
+| soak (`promote-stable.py soak`) | no published GitHub release for the tag (missing, draft or pre-release), or `published_at` less than 7 days ago with no `soak_waiver` |
+| toolchain | `scripts/check-channel-toolchain.py --channel stable --verify-bh`: bd below 1.3.4 or at 1.4.0 and above, or a tagged Nix `bh` that does not build or report the version |
+| fast-forward (`promote-stable.py promote`) | a missing `stable` (it is never created here), or a tag that does not descend from `stable` (a rewind or a fork); the push is never forced, so git also refuses it if `stable` moved since the check |
+
+Re-promoting the version `stable` already names is a no-op, not an error. The step summary is the
+audit record: requested version and actor, environment and approver, tag, PyPI, `published_at`,
+soak age or waiver reason, toolchain result, previous `stable` and the result. The environment's
+deployment history records the approval and its time.
+
+**Rollback is forward.** A bad release on `stable` is answered by a fix release, promoted with a
+waiver if it cannot wait. Moving `stable` backwards (deleting and re-creating the branch) is an
+operator act out of band, recorded as an amendment to the ADR.
+
+**Rehearsal.** The environment deploys from `main` only, so a change to the workflow is rehearsed
+against a scratch repository: `tests/test_promote_stable.py` drives `promote-stable.py` against a
+bare scratch origin, and `python3 scripts/promote-stable.py promote --repo <scratch clone> --tag
+v<X.Y.Z> --dry-run` runs the fast-forward check against any clone without pushing.
+
+### The `stable-channel` environment (a beadhive/infra setting)
+
+The workflow refuses to promote until this exists exactly as below; GitHub would otherwise
+auto-create an unprotected environment of that name on the first dispatch. It is configured in
+`beadhive/infra` (bh-infra writes go through the Mac session), not in this repository.
+
+| Setting | Value |
+|---|---|
+| Repository | `beadhive/beadhive` |
+| Environment name | `stable-channel` (the workflow names it in `jobs.promote.environment.name`) |
+| Required reviewers | exactly one: the operator's GitHub **user** account; no team, no second user |
+| Prevent self-review | **off**: the operator both dispatches and approves, and no one else may approve |
+| Wait timer | none (the soak is measured from `published_at` by the workflow) |
+| Allow administrators to bypass configured protection rules | **off** (`can_admins_bypass: false`) |
+| Deployment branches and tags | selected branches and tags, one rule: branch `main`; no tag rule |
+| Environment variable | `STABLE_CHANNEL_OPERATOR` = the operator's GitHub login, set on the environment (not as a repository variable) |
+| Environment secrets | none: the job uses only the run's `GITHUB_TOKEN` (`contents: write`, `actions: read`) |
+| Custom deployment protection rules | none |
+
+The workflow reads `vars.STABLE_CHANNEL_OPERATOR`, then `GET
+/repos/beadhive/beadhive/environments/stable-channel`, its `/deployment-branch-policies`, and
+`GET /repos/beadhive/beadhive/actions/runs/<run id>/approvals`, and checks each row above that the
+API exposes. In the GitHub Terraform/OpenTofu provider this is a `github_repository_environment`
+(`environment = "stable-channel"`, `can_admins_bypass = false`, `prevent_self_review = false`,
+`reviewers { users = [<operator user id>] }`, `deployment_branch_policy { protected_branches =
+false, custom_branch_policies = true }`), a `github_repository_environment_deployment_policy`
+(`branch_pattern = "main"`) and a `github_actions_environment_variable`
+(`variable_name = "STABLE_CHANNEL_OPERATOR"`); check the spelling against the provider version
+`beadhive/infra` pins. If a dispatch ran before the environment was applied, GitHub has already
+created an empty `stable-channel`: import it rather than create it.
+
+### What the environment does not cover
+
+The environment gates the **workflow**, not the **branch**. Today:
+
+- `stable` has **no ruleset** and no branch protection. Any token with `contents: write` (an
+  agent's, a personal access token, or another workflow's `GITHUB_TOKEN`) can `git push` `stable`
+  directly, including a forced rewind, without running `promote-stable.yml` and without the
+  operator's approval. The environment's approval record would show nothing.
+- What the workflow guarantees is narrower: a promotion made **through it** was dispatched from
+  `main` by the operator, approved by the operator, soaked (or waived in writing), and a
+  fast-forward. Its push is not forced, so git refuses a non-fast-forward of the `stable` origin
+  advertises at push time and the update fails if `stable` moved in between; origin applies no
+  fast-forward rule of its own.
+
+**Open operator decision (not specified here):** whether to add a ruleset on `stable` that
+restricts updates, deletions and force pushes, with the only bypass an app whose key is an
+environment secret of `stable-channel`, so that only an approved run of this workflow could move
+the branch. Until that is decided and applied in `beadhive/infra`, a direct push to `stable` is
+possible, and the environment's deployment history is the audit trail only for promotions made
+through the workflow.
+
+### Checking the applied environment
+
+To check the applied environment without dispatching anything, feed the gate the live answers and
+a stand-in approval:
+
+```sh
+gh api repos/beadhive/beadhive/environments/stable-channel > env.json
+gh api repos/beadhive/beadhive/environments/stable-channel/deployment-branch-policies > policies.json
+printf '[{"state":"approved","environments":[{"name":"stable-channel"}],"user":{"login":"%s"}}]' \
+  "$OPERATOR_LOGIN" > approvals.json
+python3 scripts/promote-stable.py gate --environment-json env.json \
+  --branch-policies-json policies.json --approvals-json approvals.json \
+  --operator "$OPERATOR_LOGIN" --actor "$OPERATOR_LOGIN" --ref refs/heads/main
+```

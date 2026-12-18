@@ -18,8 +18,11 @@ def _schema(version):
 @pytest.mark.parametrize(
     "line",
     [
-        "bd version 1.3.0",
+        "bd version 1.3.4 (abc123)",
+        "bd version 1.3.4",
         "bd version 1.3.4 (7ef2fd05e)",
+        "bd version 1.3.10",
+        "bd version 1.4.0",
         "bd version 1.4.0 (98652e20e)",
         "bd version 1.4.1",
         "bd version 1.10.0",
@@ -33,16 +36,27 @@ def test_supported_release_passes_without_a_store(line):
 
 @pytest.mark.parametrize(
     "line",
-    ["bd version 1.2.2", "bd version 1.1.0", "bd version 0.63.3", "bd version 1.2.9 (abc123)"],
+    [
+        "bd version 1.2.2",
+        "bd version 1.1.0",
+        "bd version 0.63.3",
+        "bd version 1.2.9 (abc123)",
+        # The global floor is 1.3.4 (release-channels ADR, OD5): 1.3.0 to 1.3.3 are refused too.
+        "bd version 1.3.0",
+        "bd version 1.3.0 (abc123)",
+        "bd version 1.3.3",
+    ],
 )
 def test_old_release_is_refused_with_the_floor_in_the_message(line):
-    with pytest.raises(bd_floor.BdTooOldError, match=r"too old.*1\.3\.0") as caught:
+    with pytest.raises(
+        bd_floor.BdTooOldError, match=r"too old.*supports bd 1\.3\.4 or newer"
+    ) as caught:
         bd_floor.require_atomic_claim(line, "/hive", store_schema=_no_probe)
     assert bd_version.RELEASED_BD_ADVICE in str(caught.value)
 
 
 def test_the_floor_is_the_1_3_line_and_the_migrated_store_is_the_1_4_line():
-    assert bd_floor.MIN_ATOMIC_CLAIM_BD == (1, 3, 0)
+    assert bd_floor.MIN_ATOMIC_CLAIM_BD == (1, 3, 4)
     assert bd_floor.MIGRATED_STORE_SCHEMA == 74
     assert bd_floor.MIN_BD_FOR_MIGRATED_STORE == (1, 4, 0)
 
@@ -53,9 +67,9 @@ def test_the_floor_is_the_1_3_line_and_the_migrated_store_is_the_1_4_line():
     ("line", "schema", "refused"),
     [
         ("bd version 1.3.4 (7ef2fd05e)", 66, False),  # rows 1, 2: a 1.3.x bd on a v66 store works
-        ("bd version 1.3.0", 66, False),
+        ("bd version 1.3.10", 66, False),
         ("bd version 1.3.4 (7ef2fd05e)", 74, True),  # rows 3, 4: refused by name
-        ("bd version 1.3.0", 74, True),
+        ("bd version 1.3.10", 74, True),
         ("bd version 1.3.4 (7ef2fd05e)", 75, True),  # a store past v74 is as unreadable
         ("bd version 1.4.0 (98652e20e)", 74, False),  # rows 5, 6
         ("bd version 1.4.1", 74, False),

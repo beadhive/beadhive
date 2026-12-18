@@ -1,8 +1,12 @@
-//! How the shim gets uv, through the real binary (bh-7yc7wi): `BH_UV` is honoured, a PATH
-//! uv is used only at the floor version or newer, and a first run does not wait forever
-//! for another's install lock (N1). The network is a local `127.0.0.1` server or a
-//! refused port, never the internet; the success path of a verified download, which needs
-//! an archive of a known hash, is the unit tests' (`acquire::tests`).
+//! How the shim gets uv, through the real binary (bh-7yc7wi, bh-8l975m): `BH_UV` is
+//! honoured, a PATH uv is used only at the floor version or newer, then (release builds,
+//! `uv-download`) the pinned download, unless `BH_UV_DOWNLOAD=0`; and a first run does
+//! not wait forever for another's install lock (N1). The network is a local `127.0.0.1`
+//! server or a refused port, never the internet; the success path of a verified download,
+//! which needs an archive of a known hash, is the unit tests' (`acquire::tests`).
+//!
+//! The release builds' order is tested with `cargo test -p beadhive --features
+//! uv-download --test uv` (`just rust-test`).
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -19,6 +23,11 @@ use beadhive::EXIT_PAYLOAD_UNAVAILABLE;
 use beadhive::EXIT_UV_REJECTED;
 #[cfg(feature = "uv-download")]
 use support::serve;
+
+/// A download base nothing can answer: a uv used from `BH_UV` or `PATH` must never get
+/// as far as asking it.
+#[cfg(feature = "uv-download")]
+const NO_DOWNLOAD: &str = "http://uv-download-must-not-happen.invalid";
 use support::{spawning, stderr, Fixture};
 
 #[test]
@@ -26,6 +35,8 @@ fn bh_uv_is_used_as_given_and_nothing_is_downloaded() {
     let fx = Fixture::new("uvoverride");
     // The fake reports 0.0.0, which is not the pin: an override is never version-checked.
     let mut cmd = fx.command("bh");
+    #[cfg(feature = "uv-download")]
+    cmd.env("BH_UV_BASE_URL", NO_DOWNLOAD);
     cmd.stdin(Stdio::null());
     let out = spawning(|| cmd.output()).unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -42,21 +53,30 @@ fn run_with_path_uv(name: &str, version: &str) -> (Fixture, std::process::Output
         .env("PATH", &path)
         .env("FAKE_UV_VERSION", version)
         .stdin(Stdio::null());
+    #[cfg(feature = "uv-download")]
+    cmd.env("BH_UV_BASE_URL", NO_DOWNLOAD);
     let out = spawning(|| cmd.output()).unwrap();
     (fx, out)
+}
+
+/// A PATH uv was used: it installed the payload, and nothing was downloaded.
+fn assert_used_without_download(fx: &Fixture, out: &std::process::Output) {
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(out));
+    assert!(fx.uv_calls().iter().any(|c| c.starts_with("pip install")));
+    assert!(!stderr(out).contains("downloading uv"), "{}", stderr(out));
+    assert!(!fx.home.join("tools").exists());
 }
 
 #[test]
 fn a_newer_path_uv_than_the_floor_is_accepted() {
     let (fx, out) = run_with_path_uv("uvnewer", "99.0.0");
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(fx.uv_calls().iter().any(|c| c.starts_with("pip install")));
+    assert_used_without_download(&fx, &out);
 }
 
 #[test]
 fn a_path_uv_at_exactly_the_floor_is_accepted() {
-    let (_fx, out) = run_with_path_uv("uvfloor", beadhive::UV_VERSION);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let (fx, out) = run_with_path_uv("uvfloor", beadhive::UV_VERSION);
+    assert_used_without_download(&fx, &out);
 }
 
 #[cfg(not(feature = "uv-download"))]
@@ -221,4 +241,78 @@ fn a_download_that_is_not_the_pinned_archive_is_refused_with_74_and_nothing_runs
     assert!(!fx.root.join("RAN").exists());
     assert!(fx.uv_calls().is_empty());
     assert!(!fx.env_dir().join(".bh-stamp").exists());
+}
+
+#[cfg(feature = "uv-download")]
+#[test]
+fn an_older_path_uv_is_ignored_and_the_pinned_download_comes_next() {
+    // The order is BH_UV, then a PATH uv at the floor, then the download: with only an
+    // older uv on PATH the shim asks the (overridden) base URL for the pinned archive.
+    let fx = Fixture::new("uvolderdl");
+    let (base, server) = serve(b"not the pinned archive".to_vec(), 1);
+    let mut cmd = fx.command("bh");
+    cmd.env_remove("BH_UV")
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", fx.uv.parent().unwrap().display()),
+        )
+        .env("FAKE_UV_VERSION", "0.0.1")
+        .env("BH_UV_BASE_URL", &base)
+        .stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(EXIT_UV_REJECTED)),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("downloading uv"), "{}", stderr(&out));
+    assert_eq!(server.join().unwrap().len(), 1);
+    // Only the `--version` probe ever ran: the older uv was not used.
+    assert!(
+        fx.uv_calls().iter().all(|c| c == "--version"),
+        "{:?}",
+        fx.uv_calls()
+    );
+}
+
+#[cfg(feature = "uv-download")]
+#[test]
+fn bh_uv_download_off_exits_69_with_the_hint_and_fetches_nothing() {
+    let fx = Fixture::new("uvdloff");
+    let mut cmd = fx.command("bh");
+    cmd.env_remove("BH_UV")
+        .env("PATH", "/nonexistent")
+        .env("BH_UV_DOWNLOAD", "0")
+        .env("BH_UV_BASE_URL", NO_DOWNLOAD)
+        .stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(EXIT_PAYLOAD_UNAVAILABLE)),
+        "{}",
+        stderr(&out)
+    );
+    let text = stderr(&out);
+    assert!(text.contains("BH_UV_DOWNLOAD"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "install uv >= {}, or set BH_UV",
+            beadhive::UV_VERSION
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("downloading uv"), "{text}");
+    assert!(!fx.home.join("tools").exists());
+}
+
+#[cfg(feature = "uv-download")]
+#[test]
+fn a_bad_download_switch_is_named_not_ignored() {
+    let fx = Fixture::new("uvdlbad");
+    let mut cmd = fx.command("bh");
+    cmd.env("BH_UV_DOWNLOAD", "later").stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(out.status.code(), Some(i32::from(EXIT_PAYLOAD_UNAVAILABLE)));
+    assert!(stderr(&out).contains("BH_UV_DOWNLOAD"), "{}", stderr(&out));
 }

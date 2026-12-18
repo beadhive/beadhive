@@ -25,19 +25,33 @@ Beadhive is conceptually, rather than how to drive it, see [beadhive.ai](https:/
 
 ## Install
 
-**Supported platforms:** Linux (x86_64, arm64) and macOS on Apple Silicon. Intel (x86_64)
-macOS is not supported.
+**Support statement.** Three install paths, in this order:
+
+1. **Default, supported: the release Rust `bh`**, installed by the attested installer script,
+   Homebrew or cargo binstall. The install matrix
+   ([`docs/spikes/bh-62jgil-install-matrix.md`](docs/spikes/bh-62jgil-install-matrix.md)) proved
+   all three routes on these targets, against release v0.51.0 (run 50202738215): x86_64 Linux
+   (`x86_64-unknown-linux-gnu`), aarch64 Linux (`aarch64-unknown-linux-gnu`) and aarch64 macOS
+   (`aarch64-apple-darwin`). Those are the supported targets; nothing else is claimed. Intel
+   (x86_64) macOS is not supported. The matrix ran by its `push` rehearsal only; its
+   `workflow_dispatch` and `workflow_run` triggers have not yet been exercised by a real run.
+2. **Second supported path: the Nix flake**, which installs `bh` together with the pinned
+   toolchain (`bd`, `dolt`, `gh`, `git-workspace`) and has the two release channels `stable` and
+   `latest`. See the [release channels ADR](docs/design/release-channels-adr.md). The install
+   matrix does not cover the flake.
+3. **Best-effort fallback: `uv tool install beadhive`** (the PyPI route). It works and gets
+   fixes, but it installs `bh` alone and is not part of the install matrix.
 
 **Agents:** point your agent at [`INSTALL.md`](INSTALL.md) — the preferred install path. It
 carries a structured `install:` frontmatter block (the agent reads it, discloses the plan,
 and asks before each command) plus a prose fallback any agent or human can follow.
 
-Doing it by hand? Lead with the native front door, then the managed path.
+Doing it by hand? Lead with the native front door, then the Nix flake.
 
-### Native `bh` (installer script or Homebrew)
+### Default: the release Rust `bh` (installer script, Homebrew or cargo binstall)
 
-Both install the same prebuilt Rust `bh` (Linux x86_64/arm64, macOS Apple Silicon). Verify the
-installer's build provenance, then run it:
+All three install the same prebuilt Rust `bh`, on the three targets the install matrix proved
+(x86_64 Linux, aarch64 Linux, aarch64 macOS). Verify the installer's build provenance, then run it:
 
 ```sh
 gh release download v<version> --repo beadhive/beadhive -p beadhive-installer.sh
@@ -52,15 +66,51 @@ or, with Homebrew (pours the Rust bottle; nothing is compiled):
 brew install beadhive/tap/beadhive
 ```
 
+or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) (the same release archive):
+
+```sh
+cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+```
+
+binstall does not check our GitHub build attestations, so the attested installer script above
+is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. It installs
+only the native `bh` (the standalone payload and host daemons need bh-8l975m and bh-lo4cy0.2).
+
 The native `bh` fetches its exact-version Python payload (`beadhive==<version>`) with `uv` on
 first run, into `~/.beadhive/payload/<version>`, so the first command of each version needs
 network and is slower. `uv` must be on `PATH` (0.12.1 or newer; brew installs it for you).
-Long-running hosts: see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
+These routes install no `bd`: install a released `bd` 1.3.4 or newer yourself (`bh setup check`
+reports what is missing). Long-running hosts: see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
 
-### Managed path (recommended)
+### Second path: the Nix flake, with release channels
 
-`bh` doesn't work alone — it drives `bd`, `dolt`, `gh` and `git-workspace`. This is the only
-route that installs and **version-pins all of them with it**, from `flake.lock`:
+The flake builds the same Rust `bh` from source and installs it with its Python payload and the
+pinned toolchain, in one command per channel:
+
+```sh
+nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release
+bh --version --json                                      # "release_channel" is "stable" or "latest"
+```
+
+The branch picks the release and the output picks the channel (`stable#stable`, `latest#latest`);
+the build stamps `bh` with its channel, which `bh --version --json` and `bh doctor` report. Both
+channels ship bd 1.3.4 today: `latest` moves to bd 1.4.0 only when the cutover pin (`bh-evydg6`)
+lands, and `stable` never takes bd 1.4.0. The channel rules, floors and promotion are in the
+[release channels ADR](docs/design/release-channels-adr.md). `#default` is the toolchain only,
+on bd 1.3.x (the ADR's OD6); `#bh-native` is the Python environment holding the platform wheel,
+so `bh` runs its own Python with no `uv` and no first-run download. Both channels carry
+`#bh-native` from the first release after 0.50.0; on an older tag use the toolchain below.
+
+### Nix toolchain plus `uv tool install` (unsupported hybrid, best-effort)
+
+**This hybrid is not a supported install path.** It is best-effort, like the PyPI route it ends
+in, and the install matrix covers neither half. For the pinned toolchain with a supported `bh`,
+use the flake's `stable#stable` / `latest#latest` above.
+
+`bh` doesn't work alone — it drives `bd`, `dolt`, `gh` and `git-workspace`. The flake is the only
+route that installs and **version-pins all of them**, from `flake.lock`. This hybrid takes the
+toolchain from the flake (`#default`) and `bh` from PyPI:
 
 ```sh
 nix profile add github:beadhive/beadhive/latest#default       # bd, dolt, gh, git-workspace, git, uv, just
@@ -79,13 +129,13 @@ edit. Don't shorten it to `github:beadhive/beadhive#default` — that resolves t
 branch*, which is not the latest release.
 
 The one precondition is nix, which needs root — a system daemon, and an APFS volume on macOS.
-[`INSTALL.md`](INSTALL.md#managed-path-recommended) carries the one-time installer, the ~130s
+[`INSTALL.md`](INSTALL.md#second-path-the-nix-flake-managed) carries the one-time installer, the ~130s
 / 2–3 GB cold cost, the platform limits (macOS: Apple Silicon only) and the nix ≥ 2.30 that
 `nix profile add` needs.
 
-### PyPI route (`uv tool install` fallback, not recommended)
+### Best-effort fallback: `uv tool install beadhive` (PyPI route)
 
-For machines where you can't install nix, or won't. It works, and it's genuinely one command
+For machines where neither the release `bh` nor nix fits. It works, and it's genuinely one command
 — but it installs **`bh` alone**, leaving the other four tools to whatever the machine happens
 to have, including a `bd` you then install by hand (a released 1.3.x):
 
@@ -95,7 +145,7 @@ bh --version                               # same check, and for the same reason
 bh setup check                             # reports which of the four tools you're missing
 ```
 
-See [`INSTALL.md`](INSTALL.md#pypi-route-not-recommended) for what that leaves you to keep
+See [`INSTALL.md`](INSTALL.md#pypi-route-best-effort-fallback) for what that leaves you to keep
 matched by hand, and for the Docker route.
 
 ### First run — rung 1

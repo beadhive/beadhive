@@ -26,6 +26,36 @@ def _requests_root_version(argv: list[str]) -> bool:
     return False
 
 
+def _root_version_json(argv: list[str]) -> bool:
+    """Whether the root options before the first subcommand include ``--json`` / ``-j``."""
+
+    for argument in argv:
+        if argument in {"--json", "-j"}:
+            return True
+        if argument == "--" or not argument.startswith("-"):
+            return False
+    return False
+
+
+def _print_root_version(argv: list[str]) -> None:
+    """``bh --version``: the package version; with ``--json``, the release channel too.
+
+    The JSON form carries the release-channels ADR Decision 3 stamp (bh-6wfosk.3), which is how
+    `scripts/check-channel-toolchain.py --verify-bh` proves a channel bundle's stamp. The native
+    `bh` answers the bare form itself and hands this one to the payload.
+    """
+
+    version = importlib.metadata.version("beadhive")
+    if not _root_version_json(argv):
+        print(version)
+        return
+    import json
+
+    from .install_plane import release_channel
+
+    print(json.dumps({"version": version, **release_channel()}, indent=2))
+
+
 _WORKTREE_GROUPS = frozenset({"worktree", "wt"})
 
 #: Verbs that run for the life of a service: never under the per-invocation config memo (the
@@ -78,7 +108,7 @@ def main() -> None:
     """Run the cheap eager paths or lazily compose the full command tree."""
 
     if _requests_root_version(sys.argv[1:]):
-        print(importlib.metadata.version("beadhive"))
+        _print_root_version(sys.argv[1:])
         return
     if sys.argv[1:2] == ["_service"]:
         # A generated service unit runs its in-tree module through the stable `bh` entry

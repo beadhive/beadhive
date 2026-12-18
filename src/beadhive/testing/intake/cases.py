@@ -249,6 +249,21 @@ def _set_state_replaces_but_never_clears(factory: ReportStoreFactory) -> None:
     assert "delivery:merged" in view.labels and "delivery:pending" not in view.labels
 
 
+def _clear_state_drops_only_its_dimension(factory: ReportStoreFactory) -> None:
+    """``clear_state`` is the raw label drop ``set_state`` cannot do: it removes one dimension's
+    ``<dimension>:<value>`` label, leaves every other dimension alone, and is idempotent."""
+    store = factory()
+    bead = store.create(draft(bound=True))
+    store.set_state(bead, "origin", "report", reason="filed", actor="dev/test")
+    store.set_state(bead, "delivery", "pending", reason="linked", actor="dev/test")
+    store.clear_state(bead, "delivery", reason="unlinked", actor="dev/test")
+    store.clear_state(bead, "delivery", reason="again", actor="dev/test")
+    view = store.get(bead)
+    assert view is not None
+    assert not any(label.startswith("delivery:") for label in view.labels)
+    assert "origin:report" in view.labels
+
+
 def _queue_key_is_open_labeled(factory: ReportStoreFactory) -> None:
     store = factory()
     open_one, closed_one, other = (
@@ -785,6 +800,9 @@ REPORT_STORE_CASES: tuple[ReportStoreCase, ...] = (
     ReportStoreCase("store.set-state-replaces-its-dimension", _set_state_replaces_its_dimension),
     ReportStoreCase(
         "store.set-state-replaces-but-never-clears", _set_state_replaces_but_never_clears
+    ),
+    ReportStoreCase(
+        "store.clear-state-drops-only-its-dimension", _clear_state_drops_only_its_dimension
     ),
     ReportStoreCase("store.queue-key-is-open-labeled", _queue_key_is_open_labeled),
     ReportStoreCase(
