@@ -1,0 +1,14 @@
+{
+  "bead": "bh-or9z8t.4",
+  "commit": "867ff3191fbf494a4e84f38d19b4dc6d814f2100",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "49058bd72fd190009c133cb2826e690fc677b718"
+}
