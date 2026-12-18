@@ -4120,6 +4120,26 @@ class HiveSyncConfig(_Section):
         "the banner off. The state is read from `<bh home>/logs/state-push.log` and clears "
         "after the next successful push (bh-aagebe).",
     )
+    behind_after: str | None = Field(
+        None,
+        description="How long a store's remote may lag its local head before `bh doctor` and "
+        "`bh hive ready` warn `N commits unpushed, last push D days ago` (bh-ilm1ey). Unset: "
+        "`1d`. `off` turns the warning off. Age is the store's flush-pending marker, else its "
+        "last recorded push in `<bh home>/logs/state-push.log`.",
+    )
+    behind_commits: int = Field(
+        20,
+        ge=1,
+        description="Unpushed commits at which `bh doctor` and `bh hive ready` warn whatever "
+        "the age (bh-ilm1ey). Default 20.",
+    )
+    behind_fetch: bool = Field(
+        False,
+        description="Let `bh doctor` and `bh hive ready` pay a network fetch (`bd federation "
+        "status`) to count a store's unpushed commits (bh-ilm1ey). Default off: without it only "
+        "stores with a pending marker or a failed push are reported, and the commit count is "
+        "unknown.",
+    )
     durable_verbs: list[str] = Field(
         default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
         description="Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are "
@@ -4138,6 +4158,13 @@ class HiveSyncConfig(_Section):
     @field_validator("unpublished_after")
     @classmethod
     def _unpublished_after(cls, v):
+        if v is None or str(v).strip().lower() == "off":
+            return v
+        return _sync_duration(v)
+
+    @field_validator("behind_after")
+    @classmethod
+    def _behind_after(cls, v):
         if v is None or str(v).strip().lower() == "off":
             return v
         return _sync_duration(v)

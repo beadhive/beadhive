@@ -1357,6 +1357,7 @@ _DOCTOR_SECTIONS = {
     "beads_routing",
     "unpublished",
     "state_unpublished",
+    "remote_behind",
     "stores",
     "store_engine",
     "dispatch",
