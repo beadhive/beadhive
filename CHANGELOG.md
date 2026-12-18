@@ -13,6 +13,23 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.51.0 (2026-12-17)
+
+### Feat
+
+- **nix**: flake packages.bh-native, the Rust bh repacked into the platform wheel in the uv2nix venv
+- **release**: operator-gated, soaked stable promotion and per-channel bd floors
+- **bd**: raise the global bd floor from 1.3.0 to 1.3.4
+- **validation**: release gates take the broker's critical-path class so they are admitted ahead of queued heavy work
+- **validation**: configurable post-dispatch run lookup budget on the gh-actions routing entry
+
+### Fix
+
+- **validation**: pass the process env to the key-group priority class so BH_VALIDATION_RELEASE lifts finish, attest and push-main gates
+- **validation**: bind each collect document to its partition job by artifact id
+- **validation**: format precheck registration test
+- **validation**: run the PACKAGE_TESTS registration check in the always-on precheck
+
 ## v0.50.0 (2026-12-17)
 
 ### Feat
