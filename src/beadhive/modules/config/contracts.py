@@ -3414,6 +3414,43 @@ class HqApiConfig(_Section):
         return self
 
 
+class HqSyncConfig(_Section):
+    """``hq.sync`` (bh-8fdm2h): the host daemon publishes HQ's Beads state on a timer, like
+    ``hive.sync.auto_push`` does for a hive. Effective on the host that holds HQ's store (the
+    factory); a host with no local HQ store does nothing."""
+
+    enabled: StrictBool = Field(
+        False,
+        description=(
+            "Run HQ's Beads publish from the host daemon: the loop pushes HQ's store every "
+            "`interval` while anything is pending, under the per-store push lock, backing off "
+            "within `retry_backoff` after a failure and leaving the flush-pending marker "
+            "(`bh doctor`, `bh hive ready`) until a push lands. Off by default; the daemon "
+            "must be running, and restarted if nothing had hive.sync or hq.sync on when it "
+            "started. `bh hq push` stays as the explicit flush."
+        ),
+    )
+    interval: str = Field(
+        "10m",
+        description="Timer between HQ publishes while anything is pending (`30s`/`10m`/`2h` "
+        "or ISO-8601; must be positive).",
+    )
+    retry_backoff: str = Field(
+        "30s..10m",
+        description="Exponential backoff `<first>..<cap>` after a failed HQ publish.",
+    )
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+    @field_validator("retry_backoff")
+    @classmethod
+    def _backoff(cls, v):
+        return _sync_backoff(v)
+
+
 class HqConfig(_Section):
     """Factory HQ remote (``hq``) — where the factory's central HQ store publishes to."""
 
@@ -3601,6 +3638,10 @@ class HqConfig(_Section):
     api: HqApiConfig = Field(default_factory=HqApiConfig)
     sql: HqSqlConfig = Field(default_factory=HqSqlConfig)
     release_catalog: HqReleaseCatalogConfig = Field(default_factory=HqReleaseCatalogConfig)
+    sync: HqSyncConfig = Field(
+        default_factory=HqSyncConfig,
+        description="The host daemon's timed publish of HQ's Beads state (bh-8fdm2h).",
+    )
 
     remote: str = Field(
         "",
