@@ -8,6 +8,8 @@ becomes the default install, and the Nix stable/latest channels) ·
 whose "What this does not settle" left open who promotes `stable` and on what trigger, and which
 had one toolchain per release ·
 **Supersedes:** nothing ·
+**Amendments:** [Amendment 1](#amendment-1--od4-the-stable-ruleset-and-its-one-github-app-bypass-proposed)
+(OD4: a `stable` ruleset whose one bypass is a GitHub App), **Proposed 2026-12-18, not accepted** ·
 **Related:** [rust-front-end-python-payload-adr.md](rust-front-end-python-payload-adr.md)
 (amendment A12: the *standalone* and *wheel* install channels),
 [UPGRADING.md](../UPGRADING.md#prepared-bd-134--140--the-store-migration-not-run) (the bd
@@ -33,6 +35,7 @@ follow which channel. Facts below were read on 2026-12-17 from `main` at `ac3fdb
 - [Consequences](#consequences)
 - [Open decisions for the operator](#open-decisions-for-the-operator)
 - [Beads to depend on or amend](#beads-to-depend-on-or-amend)
+- [Amendment 1 — OD4: the `stable` ruleset and its one GitHub App bypass (proposed)](#amendment-1--od4-the-stable-ruleset-and-its-one-github-app-bypass-proposed)
 
 ## Context
 
@@ -490,3 +493,453 @@ the planner to make.
 | `bh-8tsz7p` (install docs) | links the channel ADR | link this ADR; document `#stable` and `#latest` and Decision 5's table |
 | `bh-m5h52e` (Dolt-optional GO/NO-GO) | records an ADR on NO-GO | on either verdict, amend Decision 4 here |
 | new, in `beadhive/infra` | | the `stable-channel` environment with the operator as required reviewer (OD4) |
+
+## Amendment 1 — OD4: the `stable` ruleset and its one GitHub App bypass (proposed)
+
+**Status:** **Proposed amendment, 2026-12-18.** Not accepted: acceptance is the operator's, and
+until the operator accepts it nothing below is in effect and no GitHub setting changes ·
+**Bead:** `bh-aia858` · **Epic:** `bh-qlpgf2` (approved by the operator 2026-12-17) ·
+**Implemented by (after acceptance):** `bh-vuwfsf` (the workflow) and a `beadhive/infra` bead
+(the App, the secret, the rulesets), applied from the operator's Mac ·
+**Amends:** [Decision 1](#decision-1--stable-is-a-promoted-branch-operator-run-audited-soaked-fast-forward-only)
+("`stable` has no ruleset ... a `stable` ruleset is an open operator decision") and the
+[OD4](#open-decisions-for-the-operator) answer, which it extends from the workflow to the branch.
+
+OD4 made the operator the only one who can promote `stable` *through `promote-stable.yml`*. It
+left the branch itself open: any token with `contents: write` can push, force-push or delete
+`refs/heads/stable` without running the workflow, and a workflow file pushed on a branch is a
+second route around the environment. This amendment closes the branch with two repository
+rulesets on `refs/heads/stable`. The only actor that may move the branch is one dedicated GitHub
+App whose private key is stored **only** as a secret of the `stable-channel` environment, so GitHub
+releases it only to an operator-approved job running from `main`; the promote job mints a
+short-lived installation token from it for its one push. Everything else in Decision 1 stands:
+operator-dispatched, operator-approved, 7-day soak or a written waiver, fast-forward only, fail
+closed. The operator stays the single required reviewer on `stable-channel` (operator, 2026-12-17,
+on `bh-qlpgf2`: "keep it for now"); agents never approve a `stable-channel` deployment.
+
+### Evidence labels and sources
+
+Every external fact carries a label. **[doc]**: read in the cited GitHub documentation or source
+on 2026-12-18. **[measured]**: read live, read-only, with `gh api` or `git ls-remote` on
+2026-12-18 (names only, no secret values). **[repo]**: read from this repository or from a local
+clone of `beadhive/infra` (last commit 2026-09-30, so possibly stale). **[recalled]**: from memory,
+not re-verified; treat as a claim for the rehearsal to confirm. **[unverified]**: an open question
+the rehearsal must answer before the operator relies on it.
+
+| Id | Source |
+|---|---|
+| S1 | [Available rules for rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) |
+| S2 | [About rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) (rule layering, push rulesets) |
+| S3 | [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) (who may bypass) |
+| S4 | [REST API endpoints for rules](https://docs.github.com/en/rest/repos/rules) (the ruleset schema, `bypass_mode`, required permission, rules for a branch, ruleset history) |
+| S5 | [Managing rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository) (disable, Rule Insights) |
+| S6 | [Deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) (environment secrets, deployment branches, admin bypass) |
+| S7 | [Managing environments for deployment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) (auto-creation, deletion) |
+| S8 | [Generating an installation access token for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) |
+| S9 | [Making authenticated API requests with a GitHub App in a GitHub Actions workflow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/making-authenticated-api-requests-with-a-github-app-in-a-github-actions-workflow) |
+| S10 | [Managing private keys for GitHub Apps](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps) |
+| S11 | [Suspending a GitHub App installation](https://docs.github.com/en/apps/maintaining-github-apps/suspending-a-github-app-installation) |
+| S12 | [Registering a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) |
+| S13 | [Choosing permissions for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app) and [Permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps) |
+| S14 | `actions/create-github-app-token` at the pinned commit `fee1f7d63c2ff003460e3d139729b119787bc349` (tag `v2.2.2`, resolved through the GitHub API): [README](https://github.com/actions/create-github-app-token/blob/fee1f7d63c2ff003460e3d139729b119787bc349/README.md) and [action.yml](https://github.com/actions/create-github-app-token/blob/fee1f7d63c2ff003460e3d139729b119787bc349/action.yml) |
+| S15 | `actions/create-github-app-token` [README on `main`](https://github.com/actions/create-github-app-token/blob/main/README.md) (v3.4.0) and [PR #411](https://github.com/actions/create-github-app-token/pull/411) (Actions OIDC, merged 2026-11-17 to the beta branch) |
+| S16 | [GitHub-hosted runners](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners) |
+
+### What exists today
+
+- **`stable` has no rules in force from any source.** `GET
+  /repos/beadhive/beadhive/rules/branches/stable` returns `[]` **[measured]**. The repository has
+  one ruleset, `main-protection` (id `18841739`, active), which targets `~DEFAULT_BRANCH` only,
+  with rules `deletion`, `non_fast_forward` and `required_signatures` and no bypass actors
+  **[measured]**; it is declared in `tofu/github_repos.tf` in `beadhive/infra` **[repo]**.
+- **`stable` is at `2f8ef4986` (v0.49.8)** and `latest` at `db13ed387` (`git ls-remote`,
+  **[measured]**).
+- **The `stable-channel` environment is applied as `docs/RELEASE-BUMP.md` specifies**
+  **[measured]**: one required reviewer, the user `briancripe`; prevent self-review off; admin
+  bypass off; selected branches with one rule, branch `main`; one environment variable,
+  `STABLE_CHANNEL_OPERATOR`; **no environment secrets**.
+- **The workflow as it ships in v0.51.0** (`.github/workflows/promote-stable.yml`,
+  `scripts/promote-stable.py`) **[repo]**: `workflow_dispatch` only; one job, `promote`, in
+  `stable-channel`, with `contents: write` and `actions: read` on the run's `GITHUB_TOKEN`; the
+  gate refuses unless `STABLE_CHANNEL_OPERATOR` is set, the run was dispatched by that login from
+  `refs/heads/main`, the environment has that login as its only required reviewer with admin
+  bypass off and deploys from branch `main` only, and that login approved this run; then the
+  version, tag, PyPI, soak and toolchain checks; then a non-forced fast-forward push of `stable`
+  with `GITHUB_TOKEN`. It mints no app token.
+- **One GitHub App exists in the org, `beadhive-automation`** (Tier 2 in `beadhive/infra`'s
+  `docs/design/github-app-tiers.md`) **[repo]**. Its key is a *repository* Actions secret,
+  `AUTOMATION_APP_PRIVATE_KEY`, in `beadhive/beadhive` and `homebrew-tap`, so any workflow on any
+  branch of this repository can read it. It is the bypass actor of the tap's `main-protection`
+  ruleset only.
+
+### Threat model
+
+Each route by which `refs/heads/stable` could move outside an operator-approved promotion, and
+the control that closes it once this amendment is applied. "Forward-only" and "promotion-only"
+are the two rulesets of the [next section](#the-rulesets).
+
+| # | Route | Today | Control after this amendment | Kind | Evidence |
+|---|---|---|---|---|---|
+| T1 | A direct push (fast-forward) to `refs/heads/stable` with any token holding `contents: write`: an agent's token, a personal access token, another workflow's `GITHUB_TOKEN`, a `beadhive-automation` installation token | succeeds | **promotion-only**, rule `update`: "only users with bypass permissions can push". Its bypass list has exactly one actor, the stable App. Neither the GitHub Actions app (`GITHUB_TOKEN`) nor `beadhive-automation` is in it, and neither may ever be added | ruleset | S1, S4 [doc] |
+| T2 | A force-push (a rewind) | succeeds | **forward-only**, rule `non_fast_forward`, with **no** bypass actors, so it binds the stable App too: bypass is granted per ruleset ("the actors that can bypass the rules in this ruleset", S4) and the rules of all rulesets on a ref aggregate (S2). Everyone else is also stopped by `update` | ruleset | S2, S4 [doc]; that a bypass of one ruleset does not reach another is the documented model, to be confirmed in rehearsal step R7 |
+| T3 | Deleting `stable`, or re-creating it after a deletion | succeeds | **forward-only**, rules `deletion` and `creation`, no bypass actors. Demotion by delete-and-recreate (Decision 1) stays possible only as an operator act that first disables forward-only | ruleset | S1, S4 [doc] |
+| T4 | A workflow file pushed on a branch, the second route around the environment: (a) a branch copy of `promote-stable.yml` dispatched with `--ref <branch>`; (b) a new workflow on a branch that pushes `stable` with its `GITHUB_TOKEN`; (c) a branch workflow that mints a `beadhive-automation` token from the repository secrets | (a) refused by the deployment branch policy; (b) succeeds; (c) succeeds if `beadhive-automation` is installed on this repository with `contents: write` (not checked) | (a) **environment**: deployment branches are matched against the run's `GITHUB_REF` and only `main` passes, so the job never starts and is never given the environment's secret (S6). The gate's own `ref` check is defense in depth only, since a branch copy can delete it. (b) and (c) **promotion-only** `update`: neither token is a bypass actor. The stable App's key is not a repository secret, so no branch workflow can mint the one token that bypasses | environment + ruleset | S6 [doc] |
+| T5 | A pull-request or other non-`main` run whose job references `stable-channel` | refused | **environment**: a `pull_request` run's `GITHUB_REF` is `refs/pull/<n>/merge`, which the branch rule `main` does not match (S6), so the job cannot run and no secret is released. No workflow in this repository uses `pull_request_target` (whose ref is the base branch) **[repo]**; adding one to `main` is T9 | environment | S6 [doc] |
+| T6 | A compromised `GITHUB_TOKEN` inside the promote job | can push `stable` (`contents: write`) | `GITHUB_TOKEN` drops to `contents: read`, `actions: read`. Even with write it is not a bypass actor, so **promotion-only** refuses its push | ruleset + least privilege | S1, S4 [doc] |
+| T7 | A stolen installation token (a malicious or compromised step or dependency in the job that holds it) | no such token | The token is minted last, after every check, in a job that executes no code from the tag (the `--verify-bh` build runs the tagged `bh`, so it moves to a job with no secret; see [below](#how-the-promote-job-mints-and-uses-the-token)); it is scoped to `beadhive/beadhive` and `contents: write`, masked, revoked in the action's post step, and expires after one hour at most. **Residual:** for that window the holder can fast-forward `stable` to any commit in the repository that descends from it (not rewind or delete it: forward-only), and has `contents: write` on every other branch, subject to that branch's rules, which is no more than any `contents: write` token has today. A GitHub token cannot be scoped to one ref **[recalled]** | custody + ruleset | S8, S14 [doc] |
+| T8 | Theft of the App's private key | no such key | The key exists only as the `stable-channel` environment secret: not a repository or organization secret, not in sops, not in OpenTofu state, and not on the Mac after upload. GitHub gives environment secrets only to jobs that reference the environment, and only after a required reviewer approves (S6); the environment deploys from `main` only (S6). The job runs on a GitHub-hosted runner, a new VM per job (S16; self-hosted runners would void this, S6). **Residual:** private keys do not expire (S10), so a leaked key mints tokens from anywhere until it is deleted; forward-only still stops a rewind or delete. Detection: Rule Insights lists every bypass (S5); response: [suspend and rotate](#rotation-revocation-and-emergency-procedures) | environment + custody | S6, S10, S16 [doc] |
+| T9 | A later edit, on `main`, of `promote-stable.yml`, of `scripts/promote-stable.py`, or a new workflow that references `stable-channel` | possible for whoever can push `main` | **Honestly: no ruleset control.** `main-protection` requires signed commits and blocks force-push and deletion, but requires no pull request, so `.github/CODEOWNERS` (`* @briancripe`) enforces nothing: code-owner review is a pull-request rule, and beadhive uses no pull requests. Branch rulesets target refs, not paths, and path restrictions are push rulesets, which apply to private and internal repositories only (S2). What remains: (1) the environment's required reviewer: any job that references `stable-channel` waits for the operator, whatever its workflow file says; (2) the operator approves only a `promote-stable` run they dispatched, after reading `git log <previous stable>..main -- .github/workflows/promote-stable.yml scripts/promote-stable.py`; (3) a git push that changes a workflow file needs the `workflows` permission on the token **[recalled]** (the REST equivalents are documented, S13), which the stable App never gets. **Residual risk, accepted:** a tampered workflow that the operator approves receives the key | environment + operator review | S2, S13 [doc]; (3) [recalled] |
+| T10 | A repository admin or ruleset editor: disable or edit a ruleset, add a bypass actor, edit or delete the environment, replace its secret | possible | **The ruleset cannot stop this.** Creating, editing and deleting rulesets needs `Administration: write` (S4); environment settings and secrets are admin settings **[recalled]**. The controls are custody and audit: the operator is the only admin (the org has one seat, `beadhive/infra` 2026-08-12; the `maintainers` team has `maintain`, not `admin`, on `beadhive` **[repo]**); admin-capable credentials are used only from the operator's Mac (`bh-infra` writes go through the Mac); every ruleset change is in the ruleset history (S4, `GET .../rulesets/{id}/history`). Deleting the environment deletes its secrets (S7), and the environment GitHub then auto-creates has no reviewer and no key (S7), so a promotion fails closed at the gate and again at the mint. **Residual:** compromise of the operator's account defeats everything here | custody + audit | S4, S7 [doc] |
+| T11 | An approval of the `stable-channel` deployment by anything other than the operator in person | possible for any session holding the operator's credentials | The environment authenticates the GitHub account, not the person. Agents never approve a `stable-channel` deployment (operator, 2026-12-17); approving through the API (`POST /repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments` **[recalled]**) is in the agents-never list below. **Open:** whether any factory or agent session holds a token of the operator's account that could approve ([D9](#what-the-operator-decides-and-applies)) | custody | [recalled] |
+| T12 | A wider App: more permissions, more repositories, or a webhook | n/a | The App's permission ceiling is `contents: write` plus the implicit `metadata: read`, installed on `beadhive/beadhive` only; the token is narrowed again at mint time (`repositories`, `permission-contents`). Raising an installation's permissions needs an account administrator's approval (S14) | custody | S8, S14 [doc] |
+
+**What this does not cover.** *What* `stable` may name: release tags have no ruleset, and any
+`contents: write` token can move a tag **[measured]**: the only ruleset targets the default
+branch. A forged tag must still pass the promote checks (annotated, a published GitHub release, live
+on PyPI, the toolchain check), and the promote job pushes the exact commit the verify job checked.
+A tag ruleset for `v*` is a separate decision, not proposed here.
+
+### The rulesets
+
+Two repository rulesets on `refs/heads/stable`. Splitting them is what lets the stable App move
+the branch forward while nothing, the App included, can rewind, delete or re-create it.
+
+| Ruleset | Target | Rules | Bypass list |
+|---|---|---|---|
+| `stable-forward-only` | branch, `include: ["refs/heads/stable"]`, enforcement `active` | `creation`, `deletion`, `non_fast_forward` | **empty** |
+| `stable-promotion-only` | branch, `include: ["refs/heads/stable"]`, enforcement `active` | `update` (`update_allows_fetch_and_merge: false`) | exactly one: the stable App, `actor_type: "Integration"`, `bypass_mode: "always"` |
+
+- **Rules** (S1, S4 [doc]): `creation`, `update` and `deletion` are separate rules ("Restrict
+  creations / updates / deletions": only actors with bypass permission may create, push to, or
+  delete a matching ref); `non_fast_forward` ("Block force pushes") is a fourth, separate rule.
+  `update` requires its `update_allows_fetch_and_merge` parameter; `false`, because it concerns
+  syncing a fork from its upstream, which `stable` never does.
+- **`bypass_mode: "always"`, not the others** (S3, S4 [doc]). `pull_request` lets the actor bypass
+  only through a pull request; the promotion is a direct push and beadhive uses no pull requests.
+  `exempt` skips rule evaluation for the actor and writes **no** bypass audit entry, which would
+  remove the Rule Insights record of every promotion.
+- **`actor_id` is the App's numeric App ID** **[recalled]** (not its client ID and not the
+  installation ID). The `beadhive/infra` tap ruleset uses the automation App's ID the same way
+  **[repo]**. The App must be installed on the repository before it can be chosen as a bypass
+  actor **[recalled]**.
+- **Why not a deploy key.** A `DeployKey` bypass entry has `actor_id: null` (S4 [doc]): it grants
+  bypass to every deploy key of the repository, not to one key, and deploy keys do not expire.
+- **One ruleset instead of two** (all four rules in `stable-promotion-only`) is simpler, but then
+  the stable App bypasses `non_fast_forward` and `deletion` too, so a stolen key or token could
+  rewind or delete `stable`. Not recommended.
+- **Ordering.** `stable-forward-only` blocks nothing the v0.51.0 workflow does (a non-forced
+  fast-forward of an existing branch), so it can be applied as soon as it is accepted.
+  `stable-promotion-only` refuses the v0.51.0 workflow's `GITHUB_TOKEN` push, so it is applied
+  only after `bh-vuwfsf` lands and the App, its key and its ID are in place.
+
+`stable-forward-only.json`, ready to POST as is:
+
+```json
+{
+  "name": "stable-forward-only",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/stable"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "creation" },
+    { "type": "deletion" },
+    { "type": "non_fast_forward" }
+  ]
+}
+```
+
+`stable-promotion-only.json`. `actor_id` is `0` until the App exists; the command below sets it,
+and GitHub refuses the POST if it is left at `0`:
+
+```json
+{
+  "name": "stable-promotion-only",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [
+    { "actor_id": 0, "actor_type": "Integration", "bypass_mode": "always" }
+  ],
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/stable"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "update", "parameters": { "update_allows_fetch_and_merge": false } }
+  ]
+}
+```
+
+For the operator to run, on the Mac, with a token that has `Administration: write` on
+`beadhive/beadhive` (S4). **Not run by this bead; agents never run it.**
+
+```sh
+# 1. Any time after acceptance (blocks nothing the current workflow does):
+gh api --method POST -H 'Accept: application/vnd.github+json' \
+  -H 'X-GitHub-Api-Version: 2022-11-28' \
+  repos/beadhive/beadhive/rulesets --input stable-forward-only.json
+
+# 2. Only after bh-vuwfsf has landed and the App, its key and its ID are on stable-channel:
+APP_ID='<the stable App numeric App ID>'
+jq --argjson id "$APP_ID" '.bypass_actors[0].actor_id = $id' stable-promotion-only.json \
+  | gh api --method POST -H 'Accept: application/vnd.github+json' \
+      -H 'X-GitHub-Api-Version: 2022-11-28' \
+      repos/beadhive/beadhive/rulesets --input -
+
+# 3. Verify: expect ["creation","deletion","non_fast_forward","update"]
+gh api repos/beadhive/beadhive/rules/branches/stable --jq '[.[].type] | sort'
+```
+
+`main-protection` lives in OpenTofu in `beadhive/infra`, and a ruleset created through the API is
+invisible to tofu (branches ADR, Amendment 1). The durable form is therefore two
+`github_repository_ruleset` resources there (`repository = "beadhive"`, `target = "branch"`,
+`enforcement = "active"`, `conditions { ref_name { include = ["refs/heads/stable"], exclude = [] } }`;
+forward-only: `rules { creation = true, deletion = true, non_fast_forward = true }` and no
+`bypass_actors`; promotion-only: `rules { update = true, update_allows_fetch_and_merge = false }`
+and one `bypass_actors { actor_id = <App ID>, actor_type = "Integration", bypass_mode = "always" }`).
+Check the attribute spelling against the provider version `beadhive/infra` pins **[recalled]**.
+Whether to apply with tofu or with `gh api` is [D7](#what-the-operator-decides-and-applies). The App
+ID is not a secret and may live in tofu; the key never does.
+
+### The GitHub App
+
+A **dedicated** App, not `beadhive-automation`. `beadhive/infra`'s App-tier rule says a new App
+is justified only when the permission *ceiling* differs **[repo]**. Here the ceiling is the
+same as Tier 2, but the *bypass identity* differs: a ruleset bypass names the whole App, so
+`beadhive-automation`, whose key is a repository secret any branch workflow can read, would make
+T4 (c) a bypass. The tier document needs a rule for that case ([D3](#what-the-operator-decides-and-applies)).
+
+| Setting | Value |
+|---|---|
+| Name | `beadhive-stable-promoter` (suggestion; App names are unique across GitHub, so any `beadhive-stable-*` if taken) |
+| Owner | the `beadhive` organization |
+| Homepage URL | `https://github.com/beadhive/beadhive` |
+| Webhook | **Active: off** (S12 [doc]); no URL, no secret, no events |
+| Callback URL, user authorization during installation, device flow, setup URL | none, off, off, none |
+| Repository permissions | **Contents: Read and write**; Metadata: Read-only (mandatory; GitHub adds it with any repository permission **[recalled]**); every other: No access |
+| Organization and account permissions | none |
+| Subscribe to events | none |
+| Where can this App be installed | **Only on this account** (S12 [doc]) |
+| Installation | the `beadhive` organization, **Only select repositories: `beadhive/beadhive`** |
+| Private keys | one at a time, except during a rotation; held only as the `stable-channel` secret `STABLE_CHANNEL_APP_KEY` |
+
+The permission set, as GitHub reports it on the installation:
+
+```json
+{ "contents": "write", "metadata": "read" }
+```
+
+Not `workflows` (it would let a token change `.github/workflows/` files) unless rehearsal step
+R10 shows a fast-forward needs it ([D6](#what-the-operator-decides-and-applies)). Not
+`administration`, `environments`, `secrets` or `actions`: the App must not be able to change the
+rules or the environment that constrain it. Verify after installing, on the Mac (organization
+installation endpoints need an org-admin token **[recalled]**):
+
+```sh
+gh api orgs/beadhive/installations \
+  --jq '.installations[] | select(.app_slug == "beadhive-stable-promoter")
+        | {repository_selection, permissions, events}'
+# expect: "selected", {"contents":"write","metadata":"read"}, []
+```
+
+**Key custody.** Generate the key in the App's settings; it downloads to the Mac as a PEM file.
+Store it in one place only, then delete the download:
+
+```sh
+gh secret set STABLE_CHANNEL_APP_KEY --env stable-channel --repo beadhive/beadhive < '<downloaded .pem>'
+gh variable set STABLE_CHANNEL_APP_ID --env stable-channel --repo beadhive/beadhive --body '<App ID>'
+rm '<downloaded .pem>'
+```
+
+No copy in sops, in OpenTofu state, in a password manager or on disk: a lost key is replaced
+(rotation), never recovered ([D4](#what-the-operator-decides-and-applies)). GitHub's own guidance
+calls the private key the App's most valuable secret (S10).
+
+### How the promote job mints and uses the token
+
+**Three ways to mint, compared.**
+
+| Way | For | Against |
+|---|---|---|
+| **A. `actions/create-github-app-token` pinned by commit**, `fee1f7d63c2ff003460e3d139729b119787bc349` (v2.2.2; the pin `release.yml` already uses) | GitHub-owned and named by GitHub's docs for this (S9); scopes the token with `owner`, `repositories` and `permission-*` inputs; masks the token; revokes it in its `post` step, so it cannot outlive the job (S14) | Its JavaScript sees the key. A commit pin, not a tag, so a moved tag cannot change it |
+| B. `gh api` with a hand-built JWT | No third-party code sees the key | RS256 JWT signing in shell, the key written to `$RUNNER_TEMP`, masking and the `DELETE /installation/token` revoke hand-written in an `if: always()` step: each is easy to get wrong and none is tested elsewhere here |
+| C. Actions OIDC, no private key (v3.4.0 and later) | Removes the key, and with it T8 | **Not generally available**: PR #411 says so and targets the beta branch; the README documents a trust policy that the GitHub Docs pages above do not describe (S15) **[unverified]**. Revisit when GA: a trust policy pinned to `environment:stable-channel` on `main` would replace this whole custody section |
+
+**Recommendation: A**, the same pin as `release.yml`, so one pin is maintained. v3 renames
+`app-id` to `client-id` and still accepts `app-id` with a private key (S15 [doc]); moving to v3
+is a later pin bump that adds `STABLE_CHANNEL_APP_CLIENT_ID`.
+
+**The job shape `bh-vuwfsf` implements** (normative properties; the YAML is a sketch):
+
+1. **Split the job.** A `verify` job with no environment, no secret and `contents: read` runs
+   the version, tag, PyPI, soak and toolchain checks, including `--verify-bh`, which builds and
+   runs the tagged `bh`. It outputs the tag and the commit it verified. The `promote` job
+   (`needs: verify`, `environment: stable-channel`) runs no code from the tag. Jobs run on fresh
+   VMs (S16), so nothing the tag's code does reaches the job that holds the key. A side effect:
+   the operator is asked to approve only a run whose checks passed.
+2. **`GITHUB_TOKEN` stays read-only** in both jobs: `contents: read` (plus `actions: read` in
+   `promote`, for the gate's reads). `actions/checkout` runs with `persist-credentials: false`, so
+   `GITHUB_TOKEN` is never written to `.git/config`; the repository is public, so fetch and
+   `ls-remote` need no credentials. A persisted checkout credential would also be sent on the push
+   in place of the App token **[recalled]**.
+3. **Fail closed before any push.** In `promote`, in order: the existing gate; then a step that
+   refuses unless `secrets.STABLE_CHANNEL_APP_KEY != ''` and `vars.STABLE_CHANNEL_APP_ID` is
+   numeric (an expression that yields only `true` or `false`, never the value); then
+   `promote-stable.py promote --dry-run`, which re-checks the tag and the fast-forward and refuses
+   unless the tag still names the commit `verify` checked. The action's own `required: true` on
+   `private-key` is not a guard: the runner does not enforce required inputs **[recalled]**.
+4. **Mint last**, immediately before the push:
+
+   ```yaml
+   - name: Mint the stable App token
+     id: app-token
+     uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+     with:
+       app-id: ${{ vars.STABLE_CHANNEL_APP_ID }}
+       private-key: ${{ secrets.STABLE_CHANNEL_APP_KEY }}
+       owner: beadhive
+       repositories: beadhive
+       permission-contents: write
+   ```
+
+5. **Push with it, and only there.** The push step receives the token through `env` only
+   (for example `STABLE_PUSH_TOKEN: ${{ steps.app-token.outputs.token }}`), and
+   `promote-stable.py promote` gives it to that one `git push` through a credential helper that
+   reads the environment variable. Never on the command line, never in a remote URL, never in
+   `.git/config`, never in another step or job. The push stays non-forced.
+6. **The token ends with the job:** revoked by the action's `post` step (S14), one hour at most in
+   any case (S8). `skip-token-revoke` is never set.
+7. **Recommended, for `bh-vuwfsf` to decide:** the gate also reads `GET
+   /repos/beadhive/beadhive/rules/branches/stable` (S4) and refuses unless `creation`, `deletion`,
+   `non_fast_forward` and `update` are all in force, so a promotion never runs with a ruleset
+   silently gone, as it already refuses an environment silently unprotected.
+
+If the App is missing, uninstalled or suspended, the mint fails and the job stops. If the App is
+not the bypass actor, origin refuses the push. In both cases `stable` does not move.
+
+### The `stable-channel` environment, amended
+
+The spec in `docs/RELEASE-BUMP.md`, "The `stable-channel` environment", with the changes in bold.
+`bh-vuwfsf` updates that section when it lands.
+
+| Setting | Value |
+|---|---|
+| Repository | `beadhive/beadhive` |
+| Environment name | `stable-channel` |
+| Required reviewers | exactly one: the user `briancripe` (the operator); no team, no second user |
+| Prevent self-review | off: the operator both dispatches and approves |
+| Wait timer | none (the soak is measured from `published_at`) |
+| Allow administrators to bypass configured protection rules | off |
+| Deployment branches and tags | selected branches and tags, one rule: branch `main`; no tag rule |
+| Environment variables | `STABLE_CHANNEL_OPERATOR` = `briancripe`; **`STABLE_CHANNEL_APP_ID` = the stable App's numeric App ID** |
+| Environment secrets | **exactly one, `STABLE_CHANNEL_APP_KEY`: the stable App's private key (PEM). Was: none** |
+| Custom deployment protection rules | none |
+| The job's `GITHUB_TOKEN` | **`contents: read`, `actions: read`. Was: `contents: write`, `actions: read`** |
+| Runner | GitHub-hosted (`ubuntu-latest`); never self-hosted for this job (S6, S16) |
+
+### Rotation, revocation and emergency procedures
+
+All of these are the operator's, from the Mac.
+
+- **Routine key rotation** (cadence: [D5](#what-the-operator-decides-and-applies)). An App may
+  hold up to 25 keys, keys do not expire, and the last key cannot be deleted before a new one
+  exists (S10 [doc]). (1) Generate a new key in the App's settings. (2) `gh secret set
+  STABLE_CHANNEL_APP_KEY --env stable-channel ...` from it, as above. (3) Prove it: re-promote the
+  version `stable` already names, which mints a token and is a no-op for the branch (with
+  `bh-vuwfsf`'s job shape; check that it still mints on a no-op). (4) Delete the old key in the
+  App's settings, identified by its SHA-256 fingerprint (S10). (5) Delete the downloaded PEM.
+- **Suspected leak of the key or a token.** (1) **Suspend** the installation (the organization's
+  installed-App settings, or the App owner's `PUT /app/installations/{installation_id}/suspended`
+  **[recalled]**): the App then cannot access the organization's resources (S11 [doc]), so no
+  token minted from any key works. (2) Rotate as above, deleting the leaked key. (3) Audit:
+  Rule Insights for bypasses on `stable` (S5; also the rule-suites API), `git ls-remote origin
+  refs/heads/stable` against the last promotion's step summary, and the environment's deployment
+  history. (4) Unsuspend. Only whoever suspended can unsuspend (S11 [doc]).
+- **Revoke for good.** Uninstall the App from the organization, or delete the App. The
+  promotion-only bypass then names an actor that cannot authenticate, so **nothing** can update
+  `stable` until a new App is installed and the ruleset's `actor_id` changes.
+- **Freeze `stable`** (stop every promotion, including approved ones): delete the environment
+  secret or suspend the installation. The rulesets stay; nothing can move the branch.
+- **Disable a ruleset** (lift protection), only for an out-of-band act the operator has decided,
+  such as the delete-and-recreate demotion Decision 1 keeps out of band, or a ruleset that wrongly
+  blocks a needed promotion: `gh api --method PUT repos/beadhive/beadhive/rulesets/<id> -f
+  enforcement=disabled`, do the act, then the same with `enforcement=active` (S4, S5). Record
+  each such act as an amendment here; the ruleset history keeps the change either way (S4).
+  If the rulesets live in tofu, the tofu file is the change, or the next apply reverts it.
+
+**Agents never:** register, modify, install, uninstall or suspend the App; generate, download,
+read, set or delete its key or the environment secret; create, edit, disable or delete a ruleset
+or add a bypass actor; dispatch `promote-stable.yml`; approve a `stable-channel` deployment, in
+the UI or through the API. **Agents may:** prepare the soak evidence and this kind of record,
+draft the commands, run `tests/test_promote_stable.py` and `promote-stable.py promote --dry-run`
+against a scratch clone, and ask the operator.
+
+### Rehearsal on a scratch repository
+
+Never `origin`. A public scratch repository owned by the operator (environment secrets and
+required reviewers need a public repository on the Free plan, S6), with its **own** scratch App
+installed only there and its own key in the scratch environment; the production App and key are
+never used outside `beadhive/beadhive`. The scratch repository gets `main` with the workflow and
+script from `bh-vuwfsf`'s branch, two annotated tags, a `stable` at the older one, and an
+environment configured as above. The operator runs it (it needs admin rights and an App
+registration) or delegates a named step.
+
+| Step | Do | Expect |
+|---|---|---|
+| R1 | Apply `stable-forward-only` only; promote with the v0.51.0 workflow (`GITHUB_TOKEN`) | the fast-forward succeeds: forward-only blocks nothing the current workflow does |
+| R2 | As the operator (an admin, not a bypass actor), `git push --force` a rewind, then `git push --delete` `stable` | both refused (admins are bound unless listed **[recalled]**) |
+| R3 | Apply `stable-promotion-only`; promote with the v0.51.0 workflow | its `GITHUB_TOKEN` push is refused: the run fails and `stable` does not move |
+| R4 | A plain fast-forward push of `stable` with the operator's token, then from a workflow on a side branch with `GITHUB_TOKEN` | both refused |
+| R5 | Promote with `bh-vuwfsf`'s workflow | succeeds; Rule Insights shows one bypass by the scratch App |
+| R6 | Dispatch the workflow with `--ref <side branch>` | the job is refused by the deployment branch policy and never receives the secret |
+| R7 | With a token minted from the scratch App, push a rewind, then a delete | both refused: the App's bypass of promotion-only does not reach forward-only |
+| R8 | Remove the environment secret; dispatch | refused before any push; `stable` unchanged |
+| R9 | Suspend the scratch installation; dispatch | the mint fails; `stable` unchanged. Unsuspend |
+| R10 | Promote across a commit that changes a file in `.github/workflows/` | **[unverified]**: does an App token without `workflows` need it to fast-forward a branch to commits that change workflow files? The REST ref-update endpoints list `Workflows: write` (S13). If refused, see [D6](#what-the-operator-decides-and-applies) |
+| R11 | Rotate the scratch key (new key, update the secret, re-promote the same version, delete the old key) | the no-op promotion mints with the new key; the old key no longer mints |
+| R12 | `gh api repos/<scratch>/rules/branches/stable` | `creation`, `deletion`, `non_fast_forward`, `update` |
+
+Then delete the scratch App and repository, or keep them for the next change to the workflow.
+
+### What the operator decides and applies
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | Accept, amend or reject this amendment | Accept |
+| D2 | Two rulesets (forward-only with no bypass; promotion-only with the App) or one | **Two**: a stolen key or token cannot rewind or delete `stable` |
+| D3 | A dedicated App (`beadhive-stable-promoter`), not `beadhive-automation`; and a rule in `beadhive/infra`'s App-tier document: "a new App is also justified when it is a ruleset bypass identity" | **Dedicated**, and add the rule |
+| D4 | Key custody: the environment secret only, or also a backup copy | **The secret only**; a lost key is rotated, not restored |
+| D5 | Rotation cadence | At least yearly, and at once on any suspicion; every promotion already exercises the key |
+| D6 | The `workflows` permission, **only if** R10 shows a fast-forward needs it | Grant `workflows: write` to the App and mint with `permission-workflows: write` only then, and record the finding here |
+| D7 | Apply the rulesets with tofu in `beadhive/infra` or with `gh api` | **tofu**, so `main-protection` and these sit together and drift is visible; the `gh api` commands above are the exact REST equivalent |
+| D8 | The `verify`/`promote` job split for `bh-vuwfsf` | **Split**: the job that holds the key runs no code from the tag |
+| D9 | Confirm that no factory or agent session holds a token with `Administration` on `beadhive/beadhive`, or the operator's own credentials (which could approve a deployment) | Confirm, or say what holds them; this record could not check it without reading credentials |
+
+**What the operator applies, in order, on the Mac** (`bh-infra` writes go through the Mac):
+
+1. Accept this amendment (D1).
+2. Apply `stable-forward-only` (safe at once).
+3. Register `beadhive-stable-promoter` as specified; install it on `beadhive/beadhive` only;
+   verify the installation's permissions; generate a key; set `STABLE_CHANNEL_APP_KEY` and
+   `STABLE_CHANNEL_APP_ID` on `stable-channel`; delete the PEM.
+4. Run the rehearsal with `bh-vuwfsf`'s branch, and decide D6.
+5. Land `bh-vuwfsf` (the workflow mints and pushes with the App token; `GITHUB_TOKEN` read-only).
+6. Apply `stable-promotion-only` with the App ID, and verify the rules on `stable` (step 3 of the
+   commands above).
+7. Prove the whole path with a no-op re-promotion of the version `stable` already names.
+
+Between steps 5 and 6 the App token pushes without a bypass being needed, so promotion keeps
+working; before step 5, applying step 6 would stop every promotion.
+
+**Beads.** `bh-vuwfsf` implements the job shape above, its tests, and the `docs/RELEASE-BUMP.md`
+update ("The `stable-channel` environment" and "What the environment does not cover").
+A new `beadhive/infra` bead carries steps 2, 3 and 6 (the App, the secret and variable, the two
+rulesets) and the App-tier rule (D3). On acceptance, Decision 1's sentence that a `stable` ruleset
+is an open operator decision is superseded by this amendment.
