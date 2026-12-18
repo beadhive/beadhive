@@ -169,6 +169,21 @@ def resolve(fleet: Mapping | None, own: Mapping | None = None) -> SyncSettings:
     )
 
 
+def for_hq(cfg: Mapping | None) -> SyncSettings:
+    """The effective publish settings of HQ's own store (``hq.sync``, bh-8fdm2h): push only,
+    on the timer, the hive defaults for everything else, no pull."""
+    section = _section(_section(cfg, "hq"), "sync")
+    first, cap = _backoff(section.get("retry_backoff") or DEFAULT_RETRY_BACKOFF)
+    return SyncSettings(
+        push_enabled=_bool(section.get("enabled", False)),
+        push_interval_s=_seconds(
+            section.get("interval") or DEFAULT_PUSHER_INTERVAL, DEFAULT_PUSHER_INTERVAL
+        ),
+        backoff_first_s=first,
+        backoff_cap_s=cap,
+    )
+
+
 def for_entry(entry: Mapping | None, cfg: Mapping | None) -> SyncSettings:
     """The effective ``hive.sync`` for the registered hive `entry` under the merged `cfg`."""
     return resolve(

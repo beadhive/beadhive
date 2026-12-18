@@ -404,9 +404,30 @@ def _active_entries(cfg: Mapping) -> list[tuple[Mapping, hive_sync_settings.Sync
 
 
 def configured(cfg: Mapping | None = None) -> bool:
-    """Whether any registered hive has ``hive.sync`` auto-push or auto-pull on in *cfg* (the
-    merged config; loaded when ``None``), whether or not it has a checkout here."""
-    return bool(_active_entries(_settings_port().load() if cfg is None else cfg))
+    """Whether any registered hive has ``hive.sync`` auto-push or auto-pull on, or HQ has
+    ``hq.sync`` on, in *cfg* (the merged config; loaded when ``None``), whether or not it has
+    a checkout here."""
+    cfg = _settings_port().load() if cfg is None else cfg
+    return bool(_active_entries(cfg)) or hive_sync_settings.for_hq(cfg).push_enabled
+
+
+#: The sync-record key of HQ's own store (HQ's bead prefix).
+HQ = "hq"
+
+
+def live_hq(cfg: Mapping) -> SyncHive | None:
+    """HQ's own store as a loop member (bh-8fdm2h) when ``hq.sync.enabled`` is on and this host
+    holds a local HQ Beads store; ``None`` otherwise. Cheap: it runs every tick."""
+    settings = hive_sync_settings.for_hq(cfg)
+    if not settings.push_enabled:
+        return None
+    from . import config
+
+    try:
+        hq_dir = Path(config.hq_dir())
+    except Exception:  # noqa: BLE001 - no resolvable HQ here: nothing to publish
+        return None
+    return SyncHive(HQ, hq_dir, settings) if (hq_dir / ".beads").is_dir() else None
 
 
 def live_hives(cfg: Mapping | None = None) -> list[SyncHive]:
@@ -427,9 +448,22 @@ def live_hives(cfg: Mapping | None = None) -> list[SyncHive]:
     return found
 
 
+def live_members(cfg: Mapping | None = None) -> list[SyncHive]:
+    """What the loop serves: :func:`live_hives` plus HQ's own store when ``hq.sync`` is on."""
+    if cfg is None:
+        cfg = _settings_port().load()
+    found = live_hives(cfg)
+    hq = live_hq(cfg)
+    return found + [hq] if hq is not None else found
+
+
 def live_route(hive: SyncHive) -> Route:
-    """Who pushes what for `hive` on this host, decided as the guard decides it."""
+    """Who pushes what for `hive` on this host, decided as the guard decides it. HQ's store is
+    published by the host that holds it, straight to ``main``."""
     from . import write_policy
+
+    if hive.hive == HQ:
+        return Route(MAIN, MAIN)
 
     where = write_policy.off_primary(hive_dir=hive.hive_dir)
     policy = write_policy.for_dir(hive.hive_dir)
@@ -495,7 +529,22 @@ def live_pending(hive: SyncHive, route: Route) -> int | None:
 def live_push(hive: SyncHive, route: Route) -> Any:
     """:meth:`Engine.push_state`: the writer's managed push of ``main``, or (under ``open``,
     off the writer) the publish of ``refs/dolt/frame/<id>`` it diverts to."""
+    if hive.hive == HQ:
+        return live_hq_push(hive)
     return _engine().push_state(hive.hive_dir, message="bh: hive.sync auto-push")
+
+
+def live_hq_push(hive: SyncHive) -> Any:
+    """HQ's timed publish (bh-8fdm2h): mark the store unpushed, then the same
+    :meth:`Engine.push_state` ``bh hq push`` uses, so the per-store push lock serializes the two
+    and a success settles the marker (``bh doctor`` reads it as ``flush pending`` until then)."""
+    from . import state_push
+
+    try:
+        state_push.note_unpushed(hive.hive_dir, hive=HQ)
+    except (OSError, RuntimeError, ValueError):
+        pass  # the marker is advisory: it never stops the publish
+    return _engine().push_state(hive.hive_dir, message="bh: hq.sync auto-push")
 
 
 def live_settled(hive: SyncHive, at: float) -> None:
@@ -522,10 +571,10 @@ def build_loop(
     ``None`` otherwise (no thread at all). *cfg* is the config the daemon already loaded, so
     deciding costs no second load; without it the config is loaded here. Each round of the loop
     then reads the hives afresh."""
-    if not live_hives(cfg):
+    if not live_members(cfg):
         return None
     return SyncLoop(
-        hives=live_hives,
+        hives=live_members,
         route=live_route,
         pending=live_pending,
         push=live_push,
