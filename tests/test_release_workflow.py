@@ -110,21 +110,29 @@ def test_both_channels_check_the_target_tags_nix_toolchain_before_push() -> None
     )
 
     # Each channel is held to its own bd (bh-evydg6): latest ships 1.4.0, stable the 1.3.4 refuge.
-    command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}"'
-    latest_command = f"{command} --channel latest"
-    stable_command = f"{command} --channel stable"
-    assert latest_command in latest
+    command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}" --channel'
+    assert f"{command} latest --verify-bh" in latest
     assert "--channel stable" not in latest
-    assert "--verify-bh" in latest
-    assert latest.index(latest_command) < latest.index(
-        'git push origin "${tag_sha}:refs/heads/latest"'
-    )
-    assert stable_command in stable
     assert "--channel latest" not in stable
-    assert "--verify-bh" in stable
-    assert stable.index(stable_command) < stable.index(
-        'git push origin "${tag_sha}:refs/heads/stable"'
-    )
+    assert latest.index(command) < latest.index('git push origin "${tag_sha}:refs/heads/latest"')
+    assert f"{command} stable --verify-bh" in stable
+    assert stable.index(command) < stable.index("scripts/promote-stable.py promote")
+
+
+def test_release_moves_only_latest() -> None:
+    """release.yml never names `stable`: promotion is promote-stable.yml's, by the operator."""
+    for name, job in _workflow()["jobs"].items():
+        text = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        assert "refs/heads/stable" not in text, name
+        assert "--channel stable" not in text, name
+    pushes = [
+        line
+        for job in _workflow()["jobs"].values()
+        for step in job.get("steps", [])
+        for line in str(step.get("run", "")).splitlines()
+        if "git push" in line and "refs/heads/" in line
+    ]
+    assert pushes and all("refs/heads/latest" in line for line in pushes)
 
 
 def test_pypi_environment_is_not_documented_as_an_approval_gate() -> None:
@@ -548,6 +556,19 @@ def test_dist_builds_bh_alone_not_the_whole_workspace() -> None:
     would unify its dependency features into the shipped `bh` (bh-euz8ao). `precise-builds`
     makes `dist build` compile each released package with `-p` instead."""
     assert _dist_config()["precise-builds"] is True
+
+
+def test_the_release_archives_are_built_with_the_pinned_uv_download() -> None:
+    """bh-8l975m: a standalone `bh` needs no preinstalled uv. The feature rides on the crate's
+    own `[package.metadata.dist]` (not the workspace's), so a plain cargo build stays without it,
+    and `precise-builds` keeps it from leaking into any other package."""
+    import tomllib
+
+    crate = tomllib.loads((ROOT / "crates" / "beadhive" / "Cargo.toml").read_text())
+    assert crate["package"]["metadata"]["dist"]["features"] == ["uv-download"]
+    assert "uv-download" in crate["features"]
+    assert "uv-download" not in crate["features"].get("default", [])
+    assert "features" not in _dist_config()
 
 
 def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:

@@ -57,7 +57,7 @@ class FakeDispatchService:
                 200,
                 json={
                     "api_version": "v0",
-                    "bd_version": "1.3.0",
+                    "bd_version": "1.3.4",
                     "schema_version": 1,
                     "backend": "dolt",
                     "dolt_mode": "server",

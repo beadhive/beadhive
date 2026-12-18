@@ -4,58 +4,53 @@ install:
   id: beadhive
   summary: 'Beadhive — the `bh` CLI of the bead-machine: a software factory that uses beads, with cross-repo beads issue tracking.'
   methods:
-    # Alternatives — pick ONE. Order is preference, and the FIRST is the recommended
-    # one (bh-vmdq.1, 2026-08-06): the managed path is the only route that also installs
-    # and PINS the four tools `bh` drives (bd, dolt, gh, git-workspace) via flake.lock.
-    # Everything below it installs `bh` alone and leaves those four to the machine.
+    # Alternatives — pick ONE. Order is preference, and the FIRST is the default. The support
+    # statement (README, ONBOARDING Phase 2, UPGRADING; bh-8tsz7p, bh-bwn2ka.3):
+    #   1. DEFAULT, supported: the release Rust `bh` — Homebrew, the attested installer script, or
+    #      cargo binstall. The install matrix (docs/spikes/bh-62jgil-install-matrix.md) proved all
+    #      three on x86_64 Linux, aarch64 Linux and aarch64 macOS. Nothing else is claimed.
+    #   2. SECOND supported path: the Nix flake, `stable#stable` or `latest#latest`, which also
+    #      installs and PINS the four tools `bh` drives (bd, dolt, gh, git-workspace) via
+    #      flake.lock. The install matrix does not cover it.
+    #   3. BEST-EFFORT fallback: `uv tool install` (and its pipx / pip siblings): `bh` alone.
     #
-    # The managed path is listed as `kind: script` rather than excluded like Docker,
-    # because neither Docker objection applies: it ends with `bh` natively on the HOST
-    # PATH, so `verify` and every `configure` step below work unchanged.
-    #
-    # ITS ONE PRECONDITION IS NIX, which this entry deliberately does NOT install: that
-    # needs root (and on macOS creates an APFS volume), so it is a human step, not
-    # something an install agent should perform unattended. If nix is absent the command
-    # fails immediately with `nix: command not found` and an agent falls through to the
-    # PyPI methods below — which is the correct outcome, since "cannot install nix" is
-    # exactly who the PyPI route is for. The prose below covers installing nix.
-    #
-    # `nix profile add` (not the deprecated `install` alias) needs NIX >= 2.30.0, the release
-    # that renamed it — `add` is absent from 2.29.0's `src/nix/profile.cc` and present in
-    # 2.30.0's, tag dated 2025-07-08. The installer below pins a current nix, so this only
-    # binds a host with a pre-existing older one, where it fails loudly with `unknown command`
-    # rather than doing the wrong thing quietly. The remaining `nix profile install` call sites
-    # are code, not docs, and are bh-2igmr.
-    #
-    # `latest` IS A RELEASE CHANNEL BRANCH — not a version, and NOT the default branch. CI
-    # moves it onto each release's commit only after that release has actually published, so
-    # this line carries no version and needs no release-day edit (bh-7daa6; the reasoning is
-    # docs/design/release-channel-branches-adr.md).
-    #
-    # DO NOT "SIMPLIFY" THIS TO `github:beadhive/beadhive#default`. That resolves the DEFAULT
-    # BRANCH, which is not the latest release and is gated on nothing: `main` measured 4 commits
-    # ahead of v0.8.4 on 2026-08-07, and 31 commits ahead of the release on 2026-08-06. Paired
-    # with the `uv tool install` below — which pulls the RELEASED wheel — that hands a new user
-    # toolchain-from-`main` plus bh-from-release, and the skew is invisible because both halves
-    # exit 0. That argument is why a `v0.8.0` tag was pinned here originally, and it is still
-    # correct; it argues against `#default`, not FOR a pin, and the channel answers it without
-    # one. Immutability now lives one layer down, on the commit and its tag, the way npm's
-    # `latest` dist-tag and a Docker tag's `sha256:` digest do.
-    #
-    # SCOPE — THE CHANNEL IS FOR THIS BOOTSTRAP CASE ONLY: no `bh` is installed yet, so there is
-    # no version to derive from. `bh setup toolchain` must KEEP deriving `v{version}` from the
-    # installed package (`src/beadhive/setup.py`, `toolchain_flake_ref()`); that is strictly
-    # better there, because it names the immutable tag matching the `bh` that is running, so the
-    # tool and its toolchain cannot disagree. `tests/test_flake_toolchain.py` asserts that ref is
-    # a `v*` tag — switching it to a channel "for consistency" fails that test on purpose.
+    # Homebrew leads the machine-readable list because it is the one default route an agent can
+    # run verbatim: the attested installer needs a release version substituted (see the second
+    # entry), and binstall does not check build attestations. The README leads its prose with the
+    # installer for the same reason it is the verified path.
+    - kind: package
+      manager: homebrew
+      os: [macos, linux]
+      command: brew install beadhive/tap/beadhive
+    # The attested installer script. `<version>` is the release to install (for example 0.51.0);
+    # an agent substitutes it from `gh release list --repo beadhive/beadhive`. Installs
+    # ~/.beadhive/bin/bh.
     - kind: script
       os: [macos, linux]
-      command: nix profile add github:beadhive/beadhive/latest#default && uv tool install --force 'beadhive[otel]'
-    # PyPI installers (uv > pipx > pip) pour prebuilt wheels — seconds, no toolchain —
-    # but install `bh` ONLY. Run `bh setup check` afterwards to see what is missing.
-    # Homebrew is last because it compiles the native deps (pydantic-core, cryptography,
-    # rpds-py) from source unless a bottle is already published — minutes, and a full
-    # rust+llvm build.
+      command: gh release download v<version> --repo beadhive/beadhive -p beadhive-installer.sh && gh attestation verify beadhive-installer.sh --repo beadhive/beadhive --source-ref refs/tags/v<version> && sh beadhive-installer.sh
+    - kind: script
+      os: [macos, linux]
+      command: cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+    # Second supported path: the Nix flake. The precondition is NIX, which this entry
+    # deliberately does NOT install: that needs root (and on macOS creates an APFS volume), so
+    # it is a human step, not something an install agent performs unattended. If nix is absent
+    # the command fails with `nix: command not found` and the agent falls through to the next
+    # method. `nix profile add` needs NIX >= 2.30.0 (the release that renamed it).
+    #
+    # `stable` and `latest` are RELEASE CHANNEL BRANCHES, not versions and not the default
+    # branch: CI moves them only after a release has published, so these lines carry no version
+    # and need no release-day edit (docs/design/release-channels-adr.md). The OUTPUT names the
+    # channel (`stable#stable`, `latest#latest`) and the build stamps `bh` with it. Do NOT
+    # shorten either to `github:beadhive/beadhive#default`: that resolves the default branch
+    # (not a release) and `#default` is the toolchain only, with no `bh` in it.
+    - kind: script
+      os: [macos, linux]
+      command: nix profile add github:beadhive/beadhive/stable#stable
+    - kind: script
+      os: [macos, linux]
+      command: nix profile add github:beadhive/beadhive/latest#latest
+    # Best-effort fallback: PyPI installers (uv > pipx > pip) pour prebuilt wheels — seconds, no
+    # toolchain — but install `bh` ONLY. Run `bh setup check` afterwards to see what is missing.
     - kind: package
       manager: uv
       os: [macos, linux]
@@ -66,10 +61,6 @@ install:
     - kind: package
       manager: pip
       command: pip install --upgrade 'beadhive[otel]'
-    - kind: package
-      manager: homebrew
-      os: [macos, linux]
-      command: brew install beadhive/tap/beadhive
     # The Docker path is documented in prose below but DELIBERATELY absent here.
     # Two reasons, both checked rather than assumed:
     #   1. The schema has no container/docker/image kind — it allows only package,
@@ -138,10 +129,54 @@ Guide stops rather than choosing a route.
 
 ## 1. Install `bh` (pick ONE)
 
-`bh` doesn't work alone — it drives four other tools: `bd` (beads), `dolt`, `gh`
-and `git-workspace`. **That is the whole difference between these two routes.**
-The managed path installs and version-pins all five together. The PyPI route
-installs `bh` and leaves the other four to whatever your machine happens to have.
+Three paths, in this order (the same support statement as the README, ONBOARDING Phase 2 and
+[UPGRADING](docs/UPGRADING.md#install-support-statement)):
+
+1. **Default, supported: the release Rust `bh`**, by Homebrew, the attested installer script or
+   `cargo binstall`. The [install matrix](docs/spikes/bh-62jgil-install-matrix.md) proved all
+   three on x86_64 Linux, aarch64 Linux and aarch64 macOS; nothing else is claimed.
+2. **Second supported path: the Nix flake**, `stable#stable` or `latest#latest`. It installs `bh`
+   together with the pinned toolchain. The install matrix does not cover it.
+3. **Best-effort fallback: `uv tool install --force`** (the PyPI route). It works and gets fixes, but it
+   installs `bh` alone and is not part of the install matrix.
+
+`bh` doesn't work alone — it drives four other tools: `bd` (beads), `dolt`, `gh` and
+`git-workspace`. **That is the whole difference between the Nix flake and the other routes.**
+The flake installs and version-pins all five together. The default and the PyPI route install `bh`
+and leave the other four to whatever your machine happens to have (install a released `bd` 1.3.4
+or newer yourself; `bh setup check` reports what is missing).
+
+### Default: the release Rust `bh`
+
+Homebrew pours the Rust bottle; nothing is compiled:
+
+```sh
+brew install beadhive/tap/beadhive
+bh --version                               # must print the released version
+```
+
+Or the attested installer script. Replace `<version>` with the release you want, for example
+`0.51.0`; verify the build provenance, then run it. It installs `~/.beadhive/bin/bh`
+(`BEADHIVE_INSTALL_DIR=<dir>` installs `<dir>/bh`):
+
+```sh
+gh release download v<version> --repo beadhive/beadhive -p beadhive-installer.sh
+gh attestation verify beadhive-installer.sh --repo beadhive/beadhive --source-ref refs/tags/v<version>
+sh beadhive-installer.sh
+bh --version
+```
+
+Or `cargo binstall`, which fetches the same release archive. It does not check our build
+attestations, so the installer script above is the verified path:
+
+```sh
+cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+bh --version
+```
+
+On first run of each version the native `bh` fetches its exact-version Python payload with `uv`
+([below](#the-first-run-and-uv-standalone-archives)). Intel (x86_64) macOS is not a supported
+target. Run `bh setup check` afterwards, and install `bd` yourself.
 
 ### Supported Dolt version
 
@@ -155,7 +190,7 @@ Keep an HQ server on Dolt 2.3.5 for now: hq-service does not accept 2.7.7 yet. W
 on 2.7.7, and what best effort means, is in
 [docs/DOLT.md](docs/DOLT.md#supported-dolt-version).
 
-### Managed path (recommended)
+### Second path: the Nix flake (managed)
 
 Two commands, after a one-time nix install.
 
@@ -169,60 +204,34 @@ curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix 
 It leaves uninstall receipts, so `/nix/nix-installer uninstall` backs the whole
 thing out cleanly if you're only evaluating.
 
-**b. Install the toolchain and `bh`:**
+**b. Install `bh` and the toolchain, one command per channel:**
 
 ```sh
-# Until the first published release includes Fleet membership APIs, pin the
-# approved source commit and managed-check closure from its handoff:
-nix profile add github:beadhive/beadhive/<fleet-commit>#default
-uv tool install --force 'beadhive[otel] @ git+https://github.com/beadhive/beadhive.git@<fleet-commit>'
-bh --version
+nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release
+bh --version --json                                      # "release_channel" is "stable" or "latest"
 ```
 
-Do not substitute the floating `latest` channel or infer API availability from
-version `0.20.2`. Use the exact source revision and matching validation closure
-recorded in the approved Fleet handoff. After a release passes the channel
-build/version checks, use that published release's documented install pins.
+The branch picks the release and the output picks the channel; the build stamps `bh` with its
+channel, which `bh --version --json` and `bh doctor` report. Both ship bd 1.3.4 today; see the
+[release channels ADR](docs/design/release-channels-adr.md). `#default` is the toolchain only
+(no `bh`), so it is not an install command for `bh`.
 
-On NixOS, install the `bh` package from the same exact revision when you want
-the CLI, host daemon, and Frame Bridge from Nix rather than a UV-managed CLI:
+`stable` and `latest` are **release channel branches**, not versions: CI moves them onto a
+release's commit once that release has published, so these lines stay current without anyone
+editing them here. Do not shorten either to `github:beadhive/beadhive#default` — that resolves the
+repository's *default branch*, which is not a release. (`bh setup toolchain`, which runs on a
+machine that already **has** `bh`, deliberately uses the immutable `v{version}` tag matching the
+running `bh` instead; see [the ADR](docs/design/release-channel-branches-adr.md).)
 
-```sh
-nix profile add github:beadhive/beadhive/<fleet-commit>#default
-nix profile add github:beadhive/beadhive/<fleet-commit>#bh
-bh --version
-```
+Pinning an exact source revision (for example a Fleet handoff's `<fleet-commit>`) is a source
+build, not a channel install: use `nix profile add github:beadhive/beadhive/<fleet-commit>#bh`,
+which provides `bh`, `bh-host-daemon` and `beadhive-frame-bridge` from the committed `uv.lock`
+with the `otel` extra, and runs on NixOS without `programs.nix-ld`. The later runtime catalog
+bead `bh-h441d.1` consumes this one package; it owns the broader catalog and deployment work.
 
-`packages.bh` uses the committed `uv.lock`, includes the `otel` extra, and
-provides `bh`, `bh-host-daemon`, and `beadhive-frame-bridge`. It runs on NixOS
-without `programs.nix-ld`. Keep the UV command above for non-Nix installations
-and existing UV-managed setups. The `latest` channel and PyPI wheel install the
-published release; Fleet membership APIs require the exact approved source
-revision and matching managed-check closure until their first channel-qualified
-release is published. The later runtime catalog bead `bh-h441d.1`
-consumes this one package; it owns the broader catalog and deployment work.
-
-`--force` is load-bearing if you **already have `bh`**. Without it `uv tool
-install` prints "already installed", exits 0, and leaves the old `bh` in place —
-a fresh nix toolchain wrapped around a stale binary, with nothing in the output
-saying so. Measured on macOS with 0.7.1 installed: the unforced command reported
-"Installed 2 executables: bh, bh-mcp" and `bh --version` still said 0.7.1. That
-is why the third line is a step and not a suggestion — this path is done when
-`bh --version` says the released version, not when the install exits 0.
-
-`latest` is a **release channel branch**, not a version: CI moves it onto each
-release's commit once that release has published, so this line stays current
-without anyone editing it here. Do not shorten it to
-`github:beadhive/beadhive#default` — that resolves the repository's *default
-branch*, which is not the latest release and would install a toolchain the
-released `bh` does not ship. (`bh setup toolchain`, which runs on a machine that
-already **has** `bh`, deliberately uses the immutable `v{version}` tag matching
-the running `bh` instead; the channel exists for this bootstrap case, where there
-is no installed version to derive from. See
-[the ADR](docs/design/release-channel-branches-adr.md).)
-
-Measured cold on an Apple Silicon Mac: **~130 seconds** and ~2–3 GB of disk for
-step b, almost all of it download rather than compilation.
+Measured cold on an Apple Silicon Mac, the toolchain download is **~130 seconds** and ~2–3 GB of
+disk, almost all of it download rather than compilation.
 
 **Requirements and limits, stated up front:**
 
@@ -236,8 +245,7 @@ step b, almost all of it download rather than compilation.
   `nix profile install` spelling still works.
 - **You need root for step a.** On a corporate-managed machine that forbids a
   root daemon install or an APFS volume, this path is not available to you at
-  all — that is what the PyPI route is for, and it is a legitimate reason to
-  use it.
+  all — use the default route above, or the best-effort fallback below.
 
 **Optional add-ons for plugins** (Orca and friends) are **plain nixpkgs installs**, not flake
 outputs — `flake.nix` exposes `bh` and the toolchain outputs `beads`, `default`, `image` and `metadata`, and there is
@@ -250,19 +258,18 @@ nix profile install nixpkgs#<package>
 Those are **not** pinned by `flake.lock` — only the four toolchain deps are. That is the
 tradeoff for not inventing a flake output per plugin.
 
-### PyPI route (not recommended)
+### PyPI route (best-effort fallback)
 
-Use this if you can't install nix, or won't. It works, and it is genuinely one
+Use this if neither the default route nor nix fits. It works, and it is genuinely one
 command — but it installs **`bh` only**:
 
 ```sh
 uv tool install --force 'beadhive[otel]'   # puts `bh` on PATH (~/.local/bin)
 pipx install --force 'beadhive[otel]'      # or: pip install --upgrade 'beadhive[otel]'
-brew install beadhive/tap/beadhive         # slower — see note
 bh --version                               # must print the released version
 ```
 
-Same reason for `--force` as the managed path above: unforced, every one of
+Same reason for `--force` as any reinstall: unforced, every one of
 these no-ops on a machine that already has `bh` and exits 0 anyway. Trust
 `bh --version`, not the exit code.
 
@@ -277,22 +284,17 @@ bh setup check
 Also compare `dolt version` with the [supported Dolt version](#supported-dolt-version).
 
 On this route you also need to install `bd` yourself: a **released** `bd` 1.3.x
-(1.3.0 or newer), never a build from HEAD. bh refuses to claim beads on an older
+(1.3.4 or newer), never a build from HEAD. bh refuses to claim beads on an older
 release, and on a store already migrated to schema v74 it needs a released `bd` 1.4.0 or
 newer (a 1.3.x `bd` cannot open that store, and bh says so by name). The [beads releases page](https://github.com/gastownhall/beads/releases)
 lists them. `brew install beads` installs whatever Homebrew's current stable
 release is; the command pins nothing, so check `bd version` after you install or
 upgrade. Homebrew's `beads` formula also depends on its `dolt` formula, which pins
-nothing either, so compare `dolt version` too. **The managed path above needs none
+nothing either, so compare `dolt version` too. **The Nix flake above needs none
 of this**: its `bd` and Dolt are pinned together. If you are moving from an older
 `bd` or from a HEAD build, read
 [the upgrade note](docs/UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br)
 first.
-
-Homebrew is last because it builds `bh`'s native deps (pydantic-core,
-cryptography, rpds-py) from source unless a bottle is published for your
-platform — a full rust + llvm build, minutes. Prefer `uv` unless you specifically
-want the `brew` workflow.
 
 The `[otel]` extra enables OpenTelemetry signals out of the box; drop it if you
 don't want them. The MCP server ships in the core install.
@@ -306,8 +308,9 @@ to run, on either route.
 Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive`
 puts the Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
 aarch64 macOS), and a pure wheel puts the Python `bh` there everywhere else. Standalone archives
-(GitHub Release assets) and the Homebrew bottle install the same shim elsewhere; they need `uv`
-on PATH (or `BH_UV`) to run the Python payload.
+(GitHub Release assets: the shell installer, `cargo binstall`) and the Homebrew bottle install the
+same shim elsewhere. Those install the Python payload with uv on the first run of each version, and
+need no preinstalled uv (see the next section).
 
 Keep **one** `bh` on PATH, preferably the wheel's. If you have several, PATH order decides which
 runs, and `bh setup check` and `bh doctor` both report it: they name every copy, say which one
@@ -320,6 +323,45 @@ install), and print the removal command for the copy to drop:
 | Homebrew | `brew uninstall beadhive` |
 | a standalone archive | delete that file |
 | pipx | `pipx uninstall beadhive` |
+
+### The first run and uv (standalone archives)
+
+A standalone `bh` (the shell installer, `cargo binstall`, a hand-copied archive, the Homebrew
+bottle) installs its exact-version Python payload into `$BH_HOME/payload/<version>/` on the first
+run of each version, with uv. It picks the uv in this order:
+
+1. `BH_UV`, a path, used as given (no version check);
+2. the first `uv` on `PATH` that reports a version at or above the floor, **0.12.1**;
+3. otherwise a **one-time download** of the pinned uv **0.12.1** for its own target, which it
+   verifies against the sha256 built into the binary BEFORE anything is extracted or run, and keeps
+   in `$BH_HOME/tools/uv/0.12.1/<target>/uv` (the directory is created 0700, and a group- or
+   world-writable one is refused). A different hash is refused with **exit 74**: the download is
+   deleted and nothing from it runs.
+
+That download is the one outbound request the shim itself makes, and only when neither `BH_UV`
+nor a `PATH` uv is usable. It fetches `https://github.com/astral-sh/uv/releases/download/0.12.1/<archive>`
+(HTTPS proxies from `HTTPS_PROXY` and friends; the uv it gets then fetches Python and the
+`beadhive` wheel, as any uv install does). The pins (`crates/beadhive/uv-pin.json`, from uv's
+published `sha256.sum`):
+
+| Target | Archive | sha256 |
+|---|---|---|
+| x86_64 Linux | `uv-x86_64-unknown-linux-gnu.tar.gz` | `90b2f223fb69d19db49e117da601f64978593417988530aa733d456141b4bcbb` |
+| aarch64 Linux | `uv-aarch64-unknown-linux-gnu.tar.gz` | `769d373e146692c639b5fbaae33b331c297a32e03d30448772051902df52bbf4` |
+| aarch64 macOS | `uv-aarch64-apple-darwin.tar.gz` | `77d2906988e8074fd43f2f329ec452ebbf9b0c257ba1c66451c71de70a6baf42` |
+
+| To | Set |
+|---|---|
+| use your own uv (no download) | `BH_UV=/path/to/uv`, or put uv >= 0.12.1 on `PATH` |
+| fetch from a mirror (still sha256-checked) | `BH_UV_BASE_URL=https://mirror.example/uv` (`<base>/0.12.1/<archive>`) |
+| pre-seed an offline host | copy the verified `uv` to `$BH_HOME/tools/uv/0.12.1/<target>/uv` (dir mode 0700) |
+| turn the download off (exit 69 with an install hint instead) | `BH_UV_DOWNLOAD=0` |
+| allow a slow link more than 300 s | `BH_UV_DOWNLOAD_TIMEOUT_SECS=<seconds>` |
+
+The Homebrew formula keeps its `uv` dependency, so a brew install never downloads uv. A `bh`
+installed by the wheel (`uv tool install --force`) never uses uv at run time at all, and a plain
+`cargo install`/`cargo build` of the crate is built without the download: it needs `BH_UV` or a
+`PATH` uv.
 
 ### Docker (nothing installed but Docker)
 
@@ -394,8 +436,8 @@ release it came from — and **PyPI forbids local segments outright**, so a
 locally-built artifact can never be published by accident. That guarantee comes
 from the packaging ecosystem, not from our discipline.
 
-`bh setup check` is the one that tells the two routes apart. On the managed path
-it reports **4 of 4** — that is the whole point of it. On the PyPI route it
+`bh setup check` is the one that tells the two routes apart. On the Nix flake
+it reports **4 of 4** — that is the whole point of it. On the default and PyPI routes it
 reports whatever your machine already had, and anything it lists as missing or
 unpinned is yours to install and keep matched by hand.
 

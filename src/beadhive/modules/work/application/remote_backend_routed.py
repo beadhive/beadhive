@@ -402,4 +402,7 @@ def routed_gh_backend(
         git=bounded_git_runner(float(entry.git_timeout_seconds), float(entry.push_timeout_seconds)),
         gh=lambda args: run_gh(args, timeout=gh_timeout),
         integration_branch=integration_branch,
+        lookup=DispatchLookup(
+            attempts=entry.dispatch_lookup_attempts, delay=entry.dispatch_lookup_delay_seconds
+        ),
     )

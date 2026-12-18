@@ -132,7 +132,8 @@ def test_the_flake_carries_both_bd_releases_as_immutable_archives():
 
 def test_each_channel_is_mapped_to_its_bd_and_default_follows_stable():
     """F1-F3: `stable` ships 1.3.4, `latest` ships 1.4.0, and `default` and `beads` are the
-    stable toolchain, so upgrading an existing profile never delivers the one-way 1.4.0."""
+    stable toolchain, so upgrading an existing profile never delivers the one-way 1.4.0. Each
+    channel bundle (bh-6wfosk.3) is built on its own channel's toolchain."""
     text = FLAKE.read_text()
     channel = re.search(r"beadsChannel = \{(.*?)\};", text, re.DOTALL)
     assert channel
@@ -142,8 +143,8 @@ def test_each_channel_is_mapped_to_its_bd_and_default_follows_stable():
     ]
     assert "beadsRelease = beadsReleaseFor beadsChannel.stable;" in text
     outputs = text[text.index("packages = forAll") :]
-    assert 'stable = toolchainEnv "stable" pkgs;' in outputs
-    assert 'latest = toolchainEnv "latest" pkgs;' in outputs
+    assert 'stable = channelBundleFor "stable" (toolchainFor "stable" pkgs) pkgs;' in outputs
+    assert 'latest = channelBundleFor "latest" (toolchainFor "latest" pkgs) pkgs;' in outputs
     assert 'default = toolchainEnv "stable" pkgs;' in outputs
     assert "beads = beadsRelease pkgs;" in outputs
     assert "devShells" in text and 'packages = toolchainFor "stable" pkgs;' in text

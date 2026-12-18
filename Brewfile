@@ -47,7 +47,7 @@ brew "dolt"
 # branch, so nothing fixes which Dolt it needs or which schema it writes. HEAD was used while no
 # tagged release carried the `bd dolt pull` hang fix (beads#4770); the 1.3.x releases carry it.
 #
-# THIS LINE PINS NOTHING. bh needs a bd 1.3.x release (1.3.0 or newer). Homebrew's stable was
+# THIS LINE PINS NOTHING. bh needs a bd 1.3.x release (1.3.4 or newer). Homebrew's stable was
 # 1.3.4 and the formula had no versioned variant on 2026-11-28, but stable will move and
 # `brew bundle` may upgrade it, so check `bd version` afterwards. The formula also depends on
 # the unpinned `dolt` formula. The pinned bd and Dolt come from the flake (INSTALL.md).

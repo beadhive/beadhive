@@ -77,6 +77,24 @@ def test_defaults_are_routing_disabled_and_no_trust():
     assert not entry.accepts_at("submit")
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"dispatch_lookup_attempts": 0},
+        {"dispatch_lookup_attempts": 201},
+        {"dispatch_lookup_delay_seconds": -1},
+        {"dispatch_lookup_delay_seconds": 61},
+    ],
+)
+def test_the_dispatch_lookup_budget_is_bounded(bad):
+    entry = GhActionsRoutingBackend.model_validate(_gh())
+    assert (entry.dispatch_lookup_attempts, entry.dispatch_lookup_delay_seconds) == (40, 3.0)
+    assert "dispatch_lookup" in _refused(GhActionsRoutingBackend, _gh(**bad))
+    assert GhActionsRoutingBackend.model_validate(
+        _gh(dispatch_lookup_attempts=200, dispatch_lookup_delay_seconds=0)
+    )
+
+
 def test_routing_defaults_match_the_adr():
     section = ValidationRoutingConfig()
     assert (section.advisory_shadow, section.retry_unknown, section.unhealthy_after) == (

@@ -313,7 +313,7 @@ class CheckoutKeyRunner:
             engine,
             keys,
             group=group,
-            priority=validation_side_by_side.group_priority(phase),
+            priority=validation_side_by_side.group_priority(phase, os.environ),
             owner=current_owner(),
             workspace=workspace,
             report=report,

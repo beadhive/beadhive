@@ -51,18 +51,90 @@
       bhVersion = (builtins.fromTOML (builtins.readFile ./pyproject.toml)).project.version;
       # The runtime graph comes from uv.lock. Build each locked wheel in a sandbox and
       # expose only this project's console scripts from the assembled environment.
-      bhFor = pkgs:
+      #
+      # `extraOverlays` is how `bhNativeFor` swaps the pure wheel for the platform wheel, and
+      # `fixVenv` runs after the venv is assembled. `bhFor` (`packages.bh`) passes neither.
+      bhWith = { extraOverlays ? [ ], fixVenv ? "" }: pkgs:
         let
           workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
           python = pkgs.python312;
           pythonBase = pkgs.callPackage pyproject-nix.build.packages { inherit python; };
-          pythonSet = pythonBase.overrideScope (pkgs.lib.composeManyExtensions [
+          pythonSet = pythonBase.overrideScope (pkgs.lib.composeManyExtensions ([
             pyproject-build-systems.overlays.wheel
             (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
-          ]);
-          venv = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" ]; };
+          ] ++ extraOverlays));
+          venv0 = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" ]; };
+          venv = if fixVenv == "" then venv0 else venv0.overrideAttrs
+            (old: { postInstall = (old.postInstall or "") + fixVenv; });
           inherit (pkgs.callPackages pyproject-nix.build.util { }) mkApplication;
         in mkApplication { inherit venv; package = pythonSet.beadhive; };
+      bhFor = bhWith { };
+
+      # THE RUST `bh` FROM SOURCE (bh-n2g8zj): Cargo.lock through nixpkgs' rustPlatform, whose
+      # rustc is the 1.97.1 rust-toolchain.toml pins, so no extra flake input. `-p beadhive`
+      # alone, never the workspace, as the release builds it (root Cargo.toml, `precise-builds`).
+      # Without the `uv-download` feature: this binary only runs in the wheel channel, which
+      # needs no uv. The crate's tests run in the `rust` attest key, not here.
+      bhRustFor = pkgs: pkgs.rustPlatform.buildRustPackage {
+        pname = "beadhive-shim";
+        version = bhVersion;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ];
+        };
+        cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = [ "-p" "beadhive" ];
+        doCheck = false;
+      };
+
+      # `packages.bh-native` (bh-n2g8zj): the Rust `bh` in the WHEEL CHANNEL
+      # (crates/beadhive/src/wheel.rs), the shape a released platform wheel installs:
+      #
+      # 1. the pure wheel is built as for `packages.bh`, then repacked with the binary by the same
+      #    scripts/platform-wheel.py release.yml runs, so beadhive's dist-info RECORD lists
+      #    `../../../bin/bh` and the four other entry points stay Python console scripts;
+      # 2. the uv2nix venv installs that platform wheel;
+      # 3. the venv's `bin/bh` becomes a real file. pyproject.nix links each non-Python file of a
+      #    venv's `bin/` into the package's own store path, and the shim resolves its own path
+      #    before it looks for the RECORD that owns it: through the link it would land in the
+      #    package's store path, with no interpreter beside it, and fall to the standalone
+      #    channel (which needs uv). The copy sits beside the venv's `python3.12` and is the file
+      #    the venv's RECORD row resolves to. `checks.<system>.bh-native` proves the result
+      #    offline and with no uv.
+      #
+      # Transitional by design: the Python payload it carries shrinks as ports land in Rust.
+      #
+      # `releaseChannel` is the release-channels ADR Decision 3 stamp (bh-6wfosk.3): `stable` or
+      # `latest` writes that one word to `beadhive/RELEASE_CHANNEL` in the installed package,
+      # which `install_plane.release_channel` reads (`bh --version --json`, `bh doctor`). Only
+      # the channel bundles below pass one; `packages.bh-native` stays unstamped. The Rust shim
+      # is the same derivation either way, so a second channel rebuilds only the Python package.
+      bhNativeWith = { releaseChannel ? null }: pkgs:
+        let
+          shim = bhRustFor pkgs;
+          python = pkgs.python312;
+          pureWheel = "dist/beadhive-${bhVersion}-py3-none-any.whl";
+        in
+        assert releaseChannel == null || builtins.elem releaseChannel [ "stable" "latest" ];
+        bhWith {
+          extraOverlays = [ (final: prev: {
+            beadhive = prev.beadhive.overrideAttrs (old: {
+              postBuild = (old.postBuild or "") + ''
+                ${python.interpreter} scripts/platform-wheel.py --wheel ${pureWheel} \
+                  --shim ${shim}/bin/bh --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
+                  --out dist
+                rm ${pureWheel}
+              '';
+              postInstall = (old.postInstall or "") + pkgs.lib.optionalString (releaseChannel != null) ''
+                printf '%s\n' ${releaseChannel} > "$out/${python.sitePackages}/beadhive/RELEASE_CHANNEL"
+              '';
+            });
+          }) ];
+          fixVenv = ''
+            cp --remove-destination "$(readlink -f "$out/bin/bh")" "$out/bin/bh"
+          '';
+        } pkgs;
+      bhNativeFor = bhNativeWith { };
 
       # Package the immutable upstream release archives, rather than rebuilding either CLI from
       # source. The version, release commit and GitHub-published archive digests are kept together
@@ -363,6 +435,22 @@
         paths = toolchainFor channel pkgs;
       };
 
+      # THE CHANNEL BUNDLES (release-channels ADR Decisions 2 and 3; bh-6wfosk.3): one install
+      # per channel, `github:beadhive/beadhive/<branch>#stable` or `#latest`, carrying the Rust
+      # `bh` stamped with the channel and that channel's toolchain. `toolchain` is passed in, so
+      # the toolchain each channel ships is chosen where the outputs are listed: each channel
+      # takes its own toolchain (`toolchainFor <channel>`, bh-evydg6), so `stable` ships bd 1.3.4
+      # and only `latest` ever ships bd 1.4.0.
+      #
+      # The env NAME is the toolchain's on purpose: `setup.TOOLCHAIN_ENV_NAME` is the idempotence
+      # probe of `just local-install` and `bh setup`, and a bundle carries that toolchain, so a
+      # profile holding a bundle is not given a second, colliding `#default` beside it.
+      # `scripts/check-channel-toolchain.py --verify-bh` builds each and checks the stamp.
+      channelBundleFor = channel: toolchain: pkgs: pkgs.buildEnv {
+        name = "beadhive-local-install-toolchain";
+        paths = [ (bhNativeWith { releaseChannel = channel; } pkgs) ] ++ toolchain;
+      };
+
       metadataFor = pkgs: builtins.toJSON (map (p: {
         name = binOf p;
         package = p.pname or p.name;
@@ -374,12 +462,12 @@
         let pkgs = pkgsFor system; in {
           beads = beadsRelease pkgs;
           bh = bhFor pkgs;
-          # The two toolchains (bh-evydg6). Same env NAME on purpose: it is the idempotence probe
-          # of both provisioning paths (setup.TOOLCHAIN_ENV_NAME), and a profile holds one.
-          stable = toolchainEnv "stable" pkgs;
-          latest = toolchainEnv "latest" pkgs;
-          # ADR OD6 (a): `default` stays the stable toolchain, so upgrading an existing profile
-          # never delivers bd 1.4.0 (whose store migration is one-way).
+          # The channel bundles (bh-6wfosk.3, above). Each names its channel twice: once for the
+          # stamp, once for the toolchain it ships (bh-evydg6): stable bd 1.3.4, latest bd 1.4.0.
+          stable = channelBundleFor "stable" (toolchainFor "stable" pkgs) pkgs;
+          latest = channelBundleFor "latest" (toolchainFor "latest" pkgs) pkgs;
+          # ADR OD6 (a): `default` stays the stable toolchain without bh, so upgrading an
+          # existing profile never delivers bd 1.4.0 (whose store migration is one-way).
           default = toolchainEnv "stable" pkgs;
           image = pkgs.buildEnv {
             name = "beadhive-image-toolchain";
@@ -390,11 +478,39 @@
           # system string spelled out or `--impure` to read builtins.currentSystem, and the docker
           # build would have to compute it. This just builds.
           metadata = pkgs.writeText "beadhive-toolchain-metadata.json" (metadataFor pkgs);
+          # The Rust `bh` in the wheel channel, with the Python payload (bh-n2g8zj).
+          bh-native = bhNativeFor pkgs;
         });
 
       checks = forAll (system:
-        let pkgs = pkgsFor system; in
-        if system == "x86_64-linux" then {
+        let pkgs = pkgsFor system; in {
+          # `packages.bh-native` runs in the wheel channel (bh-n2g8zj), in the build sandbox: no
+          # network and no uv. Forced to the payload, `bh --version` answers only if the shim ran
+          # its own venv's interpreter; the standalone channel would need uv (or the network) to
+          # install a payload under $HOME/.beadhive/payload. Shim and payload agree on the version.
+          bh-native = pkgs.runCommand "bh-native-wheel-channel" { } ''
+            export HOME="$TMPDIR/home" PATH=${pkgs.coreutils}/bin
+            bh=${self.packages.${system}.bh-native}/bin/bh
+            test "$("$bh" --version)" = "${bhVersion}"
+            test "$(BH_NATIVE=0 "$bh" --version)" = "${bhVersion}"
+            test ! -e "$HOME/.beadhive/payload"
+            touch "$out"
+          '';
+          # The channel bundles (bh-6wfosk.3), offline, with only the bundle on PATH: each `bh` is
+          # the wheel channel's, stamped with its own output name, and each carries a working bd.
+          channel-bundles = pkgs.runCommand "beadhive-channel-bundles" { } (pkgs.lib.concatMapStrings
+            (channel: let bundle = self.packages.${system}.${channel}; in ''
+              export HOME="$TMPDIR/home-${channel}" PATH=${bundle}/bin
+              test "$(bh --version)" = "${bhVersion}"
+              bh --version --json | ${pkgs.jq}/bin/jq -e \
+                '.version == "${bhVersion}" and .release_channel == "${channel}"
+                 and .release_channel_stamp == "stamped"' >/dev/null
+              bd --version >/dev/null
+              ${pkgs.coreutils}/bin/test ! -e "$HOME/.beadhive/payload"
+            '') [ "stable" "latest" ] + ''
+              ${pkgs.coreutils}/bin/touch "$out"
+            '');
+        } // (if system == "x86_64-linux" then {
           bh-no-nix-ld = pkgs.testers.runNixOSTest {
             name = "bh-no-nix-ld";
             # CI workers without /dev/kvm still have to boot and assert the VM.
@@ -438,7 +554,7 @@
               )
             '';
           };
-        } else { });
+        } else { }));
 
       # `nix develop` for a shell with the toolchain on PATH — how install.sh drives it.
       devShells = forAll (system:

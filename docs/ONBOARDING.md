@@ -110,7 +110,7 @@ and `.mise.toml`. The two paths are:
 | Tool | Version | Source | User path | Developer path | Purpose |
 |---|---|---|---|---|---|
 | `brew` | system | installer | Phase 1a | Phase 1a | system package manager |
-| `uv` | latest | `.mise.toml` | Phase 1b | `just bootstrap` | Python toolchain manager; installs `bh` |
+| `uv` | latest | `.mise.toml` | Phase 1b | `just bootstrap` | Python toolchain manager; fetches the native `bh`'s payload; the best-effort fallback installs `bh` with it |
 | `git-workspace` | system | `brew install git-workspace` | Phase 5 | Phase 5 | repo layout + fleet management |
 | `gh` | 2.95.0 | `.mise.toml` / `brew install gh` | Phase 3 (conditional) | `just bootstrap` | GitHub CLI; required for GitHub provider only |
 | `bd` (beads) | system | `Brewfile`: `brew "beads"` | Phase 3 | `just bootstrap` | beads issue tracker engine |
@@ -184,9 +184,20 @@ command -v bh
 
 If `bh` is found, skip to [Phase 2b](#phase-2b--wire-the-mcp-server-at-user-scope).
 
-If missing, install the native `bh` front door. Two routes pour the same prebuilt Rust binary
-(Linux x86_64/arm64, macOS Apple Silicon). Replace `<version>` with the release you want, for
-example `0.49.4`.
+If missing, install `bh`. The support statement, the same in the README, the setup Guide and
+[UPGRADING](UPGRADING.md#install-support-statement):
+
+- **Default, supported: the release Rust `bh`** by the installer script, Homebrew or cargo
+  binstall. The install matrix ([bh-62jgil](spikes/bh-62jgil-install-matrix.md), run 50202738215
+  on v0.51.0) proved all three routes on x86_64 Linux, aarch64 Linux and aarch64 macOS; those are
+  the supported targets and nothing else is claimed. Intel macOS is not supported. The matrix's
+  `workflow_dispatch` and `workflow_run` triggers have not yet been exercised by a real run.
+- **Second supported path: the Nix flake**, with the `stable` and `latest` channels (below; the
+  [release channels ADR](design/release-channels-adr.md)). The matrix does not cover it.
+- **Best-effort fallback: `uv tool install beadhive`** (below).
+
+Three routes pour the same prebuilt Rust binary. Replace `<version>` with the release you want,
+for example `0.51.0`.
 
 **Installer script** (verify it, then run it):
 
@@ -206,22 +217,55 @@ shell profile or open a new shell.
 brew install beadhive/tap/beadhive
 ```
 
+**cargo binstall** (downloads the prebuilt release archive; nothing is compiled):
+
+```sh
+cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+```
+
+binstall does not check our GitHub build attestations, so the attested installer script above
+is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. It installs
+only the native `bh`; for a long-running host see
+[Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host).
+
 The native `bh` is a thin front door. On first run of each version it fetches that exact
 version's Python payload (`beadhive==<version>`) with `uv` into `~/.beadhive/payload/<version>`,
 so the first command is slower and needs network; later runs reuse it. The Homebrew formula
 depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PATH`
 ([Phase 1b](#phase-1b--install-uv)).
 
-**Fallback: `uv tool install`.** If neither route suits the machine, install the Python
+These routes install no `bd`; install a released `bd` 1.3.4 or newer yourself.
+
+**Nix flake** (second supported path; builds the same Rust `bh` from source and installs the
+pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed)):
+
+```sh
+nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release
+bh --version --json                                      # "release_channel": "stable" or "latest"
+```
+
+The output name is the channel and the build stamps `bh` with it, so `bh --version --json` and
+`bh doctor` say which channel you are on. Each channel ships its own bd (the cutover pin,
+`bh-evydg6`): `stable` ships bd 1.3.4 and never takes 1.4.0, and `latest` ships bd 1.4.0 from the
+cutover release. See the
+[release channels ADR](design/release-channels-adr.md). `#default` is the toolchain only, on bd
+1.3.x (the ADR's OD6); the `bh-native` output runs `bh` in its own Python environment with no
+`uv` and no first-run download. Both channels carry it from the first release after 0.50.0.
+Taking only the toolchain from the flake (`#default`) and `bh` from PyPI is an unsupported,
+best-effort hybrid, as in the [README](../README.md); use `stable#stable` or `latest#latest`.
+
+**Best-effort fallback: `uv tool install`.** If neither route suits the machine, install the Python
 package directly, with the `otel` extra so OpenTelemetry signals work out of the box (the MCP
-server ships in the core install; fastmcp is a core dependency):
+server ships in the core install; fastmcp is a core dependency). It installs `bh` alone and is not
+part of the install matrix:
 
 ```sh
 uv tool install --force 'beadhive[otel]'
 ```
 
-Long-running hosts (daemons, frames) should follow [HOST-RUNTIME.md](HOST-RUNTIME.md) for the
-runtime layout and upgrades.
+Long-running hosts (daemons, frames) should follow
+[Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host) for the runtime layout and upgrades.
 
 Verify:
 
@@ -354,10 +398,10 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
   on macOS, the distro daemon on Linux. `bh` probes for docker/colima/podman and drives
   whichever it finds.
 - **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
-  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.0 or newer; 1.4.0 or newer
+  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.4 or newer; 1.4.0 or newer
   for a store migrated to schema v74), so check `bd version` after you install or upgrade.
-  The managed path in [INSTALL.md](../INSTALL.md#managed-path-recommended) pins `bd`. A host
-  that has a HEAD build, or an older `bd`, should read
+  The managed path in [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed) pins `bd`.
+  A host that has a HEAD build, or an older `bd`, should read
   [the upgrade note](UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br) first.
 - `gh` is probed unconditionally — ALL five tools must be found for `setup==true`. Making
   `gh` conditional on the configured provider is a planned improvement. If you are on

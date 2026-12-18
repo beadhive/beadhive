@@ -1999,6 +1999,22 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
         ge=1,
         description="Seconds each gh call of the entry (run list, run view, ...) may take.",
     )
+    dispatch_lookup_attempts: int = Field(
+        40,
+        ge=1,
+        le=200,
+        description=(
+            "Reads the post-dispatch run lookup makes (run-name fallback and run view) before "
+            "it fails closed, 1 to 200; with dispatch_lookup_delay_seconds a window of "
+            "attempts x delay (default 40 x 3 s)."
+        ),
+    )
+    dispatch_lookup_delay_seconds: float = Field(
+        3.0,
+        ge=0.0,
+        le=60.0,
+        description="Seconds slept between the post-dispatch run lookup's reads, 0 to 60.",
+    )
 
     @field_validator("repository")
     @classmethod

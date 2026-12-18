@@ -285,12 +285,23 @@ rust-lint:
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo clippy --workspace --all-targets -- -D warnings
+    # The release archives' feature set (crates/beadhive/Cargo.toml [package.metadata.dist]);
+    # only where the workspace has the beadhive package (a throwaway workspace does not).
+    if [ -f crates/beadhive/Cargo.toml ]; then
+        cargo clippy -p beadhive --all-targets --features uv-download -- -D warnings
+    fi
 
 rust-test:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo test --workspace
+    # The release archives' uv-download path (bh-8l975m): its unit tests and the real binary's uv
+    # resolution order. Last, so target/debug/bh is the feature build only for this one run.
+    if [ -f crates/beadhive/Cargo.toml ]; then
+        cargo test -p beadhive --features uv-download --lib -- acquire:: uv:: tests::the_uv_pin_is_embedded tests::the_download_switch
+        cargo test -p beadhive --features uv-download --test uv
+    fi
 
 rust-deny:
     #!/usr/bin/env bash
@@ -1210,7 +1221,7 @@ demo-live-ingress:
 # enough to have `release attest` without it fails exactly as cryptically.
 # prove this tree green and stamp the verdict — idempotent, so it's cheap on an already-proven tree
 attest:
-    @if ${BH_EXEC:-bh} release attest --help 2>/dev/null | grep -q -- --if-needed; then \
+    @export BH_VALIDATION_RELEASE=1; if ${BH_EXEC:-bh} release attest --help 2>/dev/null | grep -q -- --if-needed; then \
         ${BH_EXEC:-bh} release attest "$(git rev-parse HEAD)" --if-needed; \
     else \
         just _require "release attest --if-needed" bh-0jndj fail "NOTHING WAS ATTESTED"; \
@@ -1229,7 +1240,7 @@ attest:
 # this tree's own code (`uv run`), like `_release-origin`.
 # prove main's tip with a remote release-exact run, then run only what is still unproven locally
 remote-attest:
-    uv run --locked python scripts/release_attest_remote.py "$(git rev-parse HEAD)"
+    BH_VALIDATION_RELEASE=1 uv run --locked python scripts/release_attest_remote.py "$(git rev-parse HEAD)"
 
 # `bump-preview` and `release-preview` are a SUPERSET, not siblings (bh-k5te9): to say what the
 # next version is, `release-preview --next` must ask what this asks, so it runs the SAME
@@ -1323,7 +1334,7 @@ oracle-record *flags:
 bump *args:
     just check-oracle-drift
     python3 scripts/release_transaction.py bump -- {{ args }}
-    uv run --locked python scripts/release_bump_gate.py || ${BH_EXEC:-bh} release attest --if-needed
+    export BH_VALIDATION_RELEASE=1; uv run --locked python scripts/release_bump_gate.py || ${BH_EXEC:-bh} release attest --if-needed
 
 # is the release path clear? READ-ONLY, and a SUPERSET of `bump-preview` above rather than its
 # sibling (bh-k5te9): `--next` runs that recipe's own scripts/next-version.sh for the number, then

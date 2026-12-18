@@ -759,8 +759,9 @@ class DispatchLookup:
 
     ``attempts`` reads, ``delay`` s apart: 40 x 3 s is a ~2 minute window (117 s of sleeping),
     several times the tens of seconds GitHub takes to list or show a freshly dispatched run, and
-    still bounded so a run that never appears fails closed.  Not configurable: no routing key
-    governs it (``gh_timeout_seconds`` bounds one gh call, not this window).
+    still bounded so a run that never appears fails closed.  A gh-actions routing entry sets it
+    with ``dispatch_lookup_attempts`` / ``dispatch_lookup_delay_seconds`` (these are the
+    defaults); ``gh_timeout_seconds`` bounds one gh call, not this window.
     """
 
     attempts: int = 40
@@ -963,7 +964,8 @@ def read_dispatched_run(
     on ``branch``, named ``title``, with an attempt number and a head sha (the commit of
     ``branch`` the run executes).  A run read just after its dispatch can still show GitHub's
     default title or no attempt yet, so the read is repeated up to ``lookup.attempts`` times with
-    ``sleep(lookup.delay)`` (injected) between until it is that run; the default is one read.
+    ``sleep(lookup.delay)`` (injected) between until it is that run;
+    with no ``lookup`` it is one read (``_ONE_READ``).
     A not-found answer (HTTP 404: the run id is not visible yet) counts as "not the dispatched
     run yet" and is re-read the same way; any other gh error raises on the first read.
     Raises :class:`RemoteBackendError` otherwise, naming the fields gh last answered.
