@@ -246,8 +246,9 @@ bh --version --json                                      # "release_channel": "s
 ```
 
 The output name is the channel and the build stamps `bh` with it, so `bh --version --json` and
-`bh doctor` say which channel you are on. Both channels still ship bd 1.3.4: `latest` takes bd
-1.4.0 only when the cutover pin (`bh-evydg6`) lands, and `stable` never does. See the
+`bh doctor` say which channel you are on. Each channel ships its own bd (the cutover pin,
+`bh-evydg6`): `stable` ships bd 1.3.4 and never takes 1.4.0, and `latest` ships bd 1.4.0 from the
+cutover release. See the
 [release channels ADR](design/release-channels-adr.md). `#default` is the toolchain only, on bd
 1.3.x (the ADR's OD6); the `bh-native` output runs `bh` in its own Python environment with no
 `uv` and no first-run download. Both channels carry it from the first release after 0.50.0.

@@ -94,9 +94,9 @@ bh --version --json                                      # "release_channel" is 
 ```
 
 The branch picks the release and the output picks the channel (`stable#stable`, `latest#latest`);
-the build stamps `bh` with its channel, which `bh --version --json` and `bh doctor` report. Both
-channels ship bd 1.3.4 today: `latest` moves to bd 1.4.0 only when the cutover pin (`bh-evydg6`)
-lands, and `stable` never takes bd 1.4.0. The channel rules, floors and promotion are in the
+the build stamps `bh` with its channel, which `bh --version --json` and `bh doctor` report. Each
+channel ships its own bd (the cutover pin, `bh-evydg6`): `stable` ships bd 1.3.4 and never takes
+bd 1.4.0, and `latest` ships bd 1.4.0 from the cutover release. The channel rules, floors and promotion are in the
 [release channels ADR](docs/design/release-channels-adr.md). `#default` is the toolchain only,
 on bd 1.3.x (the ADR's OD6); `#bh-native` is the Python environment holding the platform wheel,
 so `bh` runs its own Python with no `uv` and no first-run download. Both channels carry

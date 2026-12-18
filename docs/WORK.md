@@ -244,7 +244,7 @@ of several, with a mutation test showing the guard is load-bearing (below).
 - `bd update --claim` is an **atomic, actor-idempotent claim** from bd 1.3.0 (a conditional
   write on the row: exactly one of two racing claimers succeeds, the loser exits non-zero). A
   non-zero exit is therefore a clean lost race — a decline, never surfaced as an error. A bd
-  older than 1.3.0 is refused by name (`bd_floor.require_atomic_claim`), and so is a tagged 1.3.x
+  older than 1.3.4, the supported floor, is refused by name (`bd_floor.require_atomic_claim`), and so is a tagged 1.3.x
   bd on a store already migrated to schema v74, which only bd 1.4.0 or newer can open (the store
   decides, not the channel; a v66 store keeps working with 1.3.x). What stays optimistic is
   WHICH bead a driver picks off `bd ready`: the pick-then-claim loop moves to the next candidate
