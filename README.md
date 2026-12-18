@@ -102,10 +102,14 @@ on bd 1.3.x (the ADR's OD6); `#bh-native` is the Python environment holding the 
 so `bh` runs its own Python with no `uv` and no first-run download. Both channels carry
 `#bh-native` from the first release after 0.50.0; on an older tag use the toolchain below.
 
-### Nix toolchain plus `uv tool install` (toolchain-only variant of the flake path)
+### Nix toolchain plus `uv tool install` (unsupported hybrid, best-effort)
+
+**This hybrid is not a supported install path.** It is best-effort, like the PyPI route it ends
+in, and the install matrix covers neither half. For the pinned toolchain with a supported `bh`,
+use the flake's `stable#stable` / `latest#latest` above.
 
 `bh` doesn't work alone — it drives `bd`, `dolt`, `gh` and `git-workspace`. The flake is the only
-route that installs and **version-pins all of them**, from `flake.lock`. This variant takes the
+route that installs and **version-pins all of them**, from `flake.lock`. This hybrid takes the
 toolchain from the flake (`#default`) and `bh` from PyPI:
 
 ```sh
@@ -125,7 +129,7 @@ edit. Don't shorten it to `github:beadhive/beadhive#default` — that resolves t
 branch*, which is not the latest release.
 
 The one precondition is nix, which needs root — a system daemon, and an APFS volume on macOS.
-[`INSTALL.md`](INSTALL.md#managed-path-recommended) carries the one-time installer, the ~130s
+[`INSTALL.md`](INSTALL.md#second-path-the-nix-flake-managed) carries the one-time installer, the ~130s
 / 2–3 GB cold cost, the platform limits (macOS: Apple Silicon only) and the nix ≥ 2.30 that
 `nix profile add` needs.
 
@@ -141,7 +145,7 @@ bh --version                               # same check, and for the same reason
 bh setup check                             # reports which of the four tools you're missing
 ```
 
-See [`INSTALL.md`](INSTALL.md#pypi-route-not-recommended) for what that leaves you to keep
+See [`INSTALL.md`](INSTALL.md#pypi-route-best-effort-fallback) for what that leaves you to keep
 matched by hand, and for the Docker route.
 
 ### First run — rung 1
