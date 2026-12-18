@@ -809,10 +809,10 @@ steps. Run them as the account that owns `$BH_HOME`, on the host.
 3. **Stage a release** (standalone channel, then wheel channel). The standalone `bh` has no
    Python of its own; on first run it fetches the Python payload for its version with `uv`. That
    needs `uv` 0.12.1 or newer, or the pinned `uv` the first run downloads when none is found; see
-   the section "The first run and uv (standalone archives)" in `INSTALL.md`. `stage` itself runs
-   `uv` from `PATH` and does not use that downloaded copy, so on a host with no `uv`, link the
-   pinned one onto `PATH` first (`ln -s $BH_HOME/tools/uv/0.12.1/<target>/uv <bin>/uv`). Then
-   `stage` builds the wheel-channel environment under `$BH_HOME/releases/<v>` and seals it:
+   the section "The first run and uv (standalone archives)" in `INSTALL.md`. `stage` resolves
+   `uv` the same way (`BH_UV`, then a `PATH` one, then the pinned copy, else the download), so a
+   host with no `uv` needs no setup first. Then `stage` builds the wheel-channel environment under
+   `$BH_HOME/releases/<v>` and seals it:
 
    ```sh
    bh host runtime stage <version>      # the version `bh --version` prints
