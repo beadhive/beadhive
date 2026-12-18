@@ -50,6 +50,7 @@ def test_host_daemon_settings_are_exposed_by_the_narrow_daemon_port():
     assert set(daemon_settings.allowed_names) == {
         "BINARY_ALIAS",
         "home",
+        "hq_dir",  # HQ's own store for the hq.sync publish (bh-8fdm2h)
         "load",
         "load_host",  # the HOST layer alone, for a load-inconclusive start (bh-gb9kb7)
         "otel_flush_timeout",

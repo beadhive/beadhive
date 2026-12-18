@@ -3657,6 +3657,10 @@
           "description": "HOST-only. What a host not marked `hq.service_host` gets when something opens HQ SQL: `warn` writes one stderr line per process and call site, naming the opener and caller, and changes no exit code or output; `refuse` raises before connecting; `off` is silent. Unset (default, 0.40.0): an `hq.route: api` host warns and an `hq.route: sql` host is untouched and silent; a later release makes `warn` plus refuse the default. The guard never selects a route and never falls back. `BH_HQ_SQL_GUARD` overrides it for one process.",
           "title": "Sql Guard"
         },
+        "sync": {
+          "$ref": "#/$defs/HqSyncConfig",
+          "description": "The host daemon's timed publish of HQ's Beads state (bh-8fdm2h)."
+        },
         "tenure": {
           "anyOf": [
             {
@@ -3991,6 +3995,32 @@
         }
       },
       "title": "HqSqlConnection",
+      "type": "object"
+    },
+    "HqSyncConfig": {
+      "additionalProperties": false,
+      "description": "``hq.sync`` (bh-8fdm2h): the host daemon publishes HQ's Beads state on a timer, like\n``hive.sync.auto_push`` does for a hive. Effective on the host that holds HQ's store (the\nfactory); a host with no local HQ store does nothing.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Run HQ's Beads publish from the host daemon: the loop pushes HQ's store every `interval` while anything is pending, under the per-store push lock, backing off within `retry_backoff` after a failure and leaving the flush-pending marker (`bh doctor`, `bh hive ready`) until a push lands. Off by default; the daemon must be running, and restarted if nothing had hive.sync or hq.sync on when it started. `bh hq push` stays as the explicit flush.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "interval": {
+          "default": "10m",
+          "description": "Timer between HQ publishes while anything is pending (`30s`/`10m`/`2h` or ISO-8601; must be positive).",
+          "title": "Interval",
+          "type": "string"
+        },
+        "retry_backoff": {
+          "default": "30s..10m",
+          "description": "Exponential backoff `<first>..<cap>` after a failed HQ publish.",
+          "title": "Retry Backoff",
+          "type": "string"
+        }
+      },
+      "title": "HqSyncConfig",
       "type": "object"
     },
     "IdentityConfig": {
