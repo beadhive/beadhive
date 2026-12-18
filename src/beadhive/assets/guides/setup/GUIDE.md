@@ -5,9 +5,9 @@ guide:
   version: "0.1.0"
   summary: |
     Set up Beadhive on this machine, step by step, without the user reading
-    the docs: probe what is already here, pick ONE install route (the managed
-    nix path if nix exists, the best-effort PyPI fallback otherwise; the
-    supported default, the release Rust bh, is installed per ONBOARDING Phase 2), install and verify `bh`, then
+    the docs: probe what is already here, pick ONE install route (the native
+    release Rust bh, the supported default; the managed Nix flake, the second
+    supported path; or the best-effort PyPI fallback), install and verify `bh`, then
     configure it — config, MCP wiring, the harness plugin, Factory HQ and a
     first hive — until `bh work ready` answers. Every command is offered and
     explained before it runs.
@@ -112,16 +112,17 @@ first and reports *already satisfied* rather than failing or redoing.
   (`docs/spikes/bh-62jgil-install-matrix.md`, run 50202738215 on v0.51.0). Second: the Nix flake,
   with the `stable` and `latest` channels (`docs/design/release-channels-adr.md`). Best-effort
   fallback: `uv tool install beadhive`. Step 020 carries the detail.
-- **There is exactly ONE real fork: the install route.** Managed (nix) or PyPI. Everything
+- **There is exactly ONE real fork: the install route.** Native (the default),
+  managed (nix) or PyPI. Everything
   after it is the same sequence.
 - **The method order is [INSTALL.md](https://github.com/beadhive/beadhive/blob/main/INSTALL.md)'s
-  and is read from it, not re-argued here** — managed path first, PyPI a labelled fallback,
-  Homebrew last. That file's `methods:` comment block carries the whole reasoning, including
-  why Homebrew is last. Do not re-rank the routes inside this Guide; see the decision record,
+  and is read from it, not re-argued here** — the release Rust `bh` first, the Nix flake second,
+  PyPI a labelled best-effort fallback. That file's `methods:` comment block carries the whole
+  reasoning. Do not re-rank the routes inside this Guide; see the decision record,
   Decision 2.
 - **This Guide does not install nix.** It offers the installer command, explains what it does
   to the machine, and waits for a human. If nix is absent and the user declines, the correct
-  outcome is to fall through to the PyPI route — which is exactly who that route is for.
+  outcome is to fall through to the native route (or PyPI) — which is exactly who those routes are for.
   Decision 3 of the decision record.
 - **Probe before every action.** A step that treats an already-completed state as an error
   fails for the majority of its users.

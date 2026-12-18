@@ -237,7 +237,7 @@ depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PA
 These routes install no `bd`; install a released `bd` 1.3.4 or newer yourself.
 
 **Nix flake** (second supported path; builds the same Rust `bh` from source and installs the
-pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#managed-path-recommended)):
+pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed)):
 
 ```sh
 nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
@@ -251,6 +251,8 @@ The output name is the channel and the build stamps `bh` with it, so `bh --versi
 [release channels ADR](design/release-channels-adr.md). `#default` is the toolchain only, on bd
 1.3.x (the ADR's OD6); the `bh-native` output runs `bh` in its own Python environment with no
 `uv` and no first-run download. Both channels carry it from the first release after 0.50.0.
+Taking only the toolchain from the flake (`#default`) and `bh` from PyPI is an unsupported,
+best-effort hybrid, as in the [README](../README.md); use `stable#stable` or `latest#latest`.
 
 **Best-effort fallback: `uv tool install`.** If neither route suits the machine, install the Python
 package directly, with the `otel` extra so OpenTelemetry signals work out of the box (the MCP
@@ -397,7 +399,7 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
 - **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
   never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.4 or newer), so check
   `bd version` after you install or upgrade. The managed path in
-  [INSTALL.md](../INSTALL.md#managed-path-recommended) pins `bd`. A host that has a HEAD build,
+  [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed) pins `bd`. A host that has a HEAD build,
   or an older `bd`, should read
   [the upgrade note](UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br) first.
 - `gh` is probed unconditionally — ALL five tools must be found for `setup==true`. Making

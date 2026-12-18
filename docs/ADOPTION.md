@@ -100,7 +100,7 @@ all. `bh` drives four other tools — `bd`, `dolt`, `gh` and `git-workspace` —
 rung where they are installed and **version-pinned together** by `flake.lock`, rather than
 being whatever the machine happened to have.
 
-Starting from nothing, this is [INSTALL.md's managed path](../INSTALL.md#managed-path-recommended)
+Starting from nothing, this is [INSTALL.md's managed path](../INSTALL.md#second-path-the-nix-flake-managed)
 — it carries the nix installer (needs root: a system daemon, and an APFS volume on macOS) and
 the pinned flake reference. One source for that, not two.
 
