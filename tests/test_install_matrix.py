@@ -290,7 +290,10 @@ def test_resolve_waits_for_the_pypi_index_before_legs() -> None:
     assert "https://pypi.org/simple/" in wait
     # bounded, with a named failure reason
     assert "attempts=" in wait and "seq 1" in wait
-    assert "pypi-version-not-served" in wait
+    assert "pypi-version-absent" in wait and "pypi-index-unreachable" in wait
+    # the page is captured before grep -q reads it, so pipefail cannot turn a hit into a miss
+    assert not re.search(r"curl[^\n]*\|\s*grep", wait)
+    assert re.search(r"page=.*curl", wait) and "<<<" in wait
     # configurable: workflow-level defaults, overridable by dispatch inputs
     head = text.split("\njobs:\n", 1)[0]
     for key in ("PYPI_WAIT_TIMEOUT_SECONDS", "PYPI_WAIT_INTERVAL_SECONDS"):
