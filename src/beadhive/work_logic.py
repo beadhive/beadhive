@@ -1449,6 +1449,51 @@ def _guard_holds_claim(data, actor, bead):
         raise typer.Exit(1)
 
 
+def open_blockers(data) -> list[str]:
+    """Ids of the open ``blocks`` dependencies in a `bd show` payload (`dependencies[]` rows carry
+    the blocker's own `status` and a `dependency_type`). `parent-child` and every other edge kind
+    never count, nor does a closed blocker (a resolved gate included)."""
+    out = []
+    for dep in (data or {}).get("dependencies") or []:
+        if not isinstance(dep, dict) or str(dep.get("dependency_type") or "") != "blocks":
+            continue
+        if str(dep.get("status") or "") != "closed":
+            out.append(str(dep.get("id") or "?"))
+    return out
+
+
+def close_merged_outcome(bead, main, reason, data=None) -> tuple[bool, list[str]]:
+    """:func:`close_merged` plus WHY it did not close: ``(closed, open_blockers)``. A non-empty
+    blocker list means the bead was deliberately KEPT OPEN (merged-but-open): bd refuses to close
+    past an open ``blocks`` dependency and bh never answers that with ``--force``. A note naming
+    the blockers is written on the bead; the caller reports it. ``(False, [])`` is a genuine
+    close failure."""
+    fresh = bd.show(bead, main)
+    if fresh is None:
+        fresh = data
+    blockers = open_blockers(fresh)
+    if blockers:
+        try:
+            bd_cli.routes(main).issue_note(
+                bead,
+                f"merged but kept open: blocked by open {', '.join(blockers)} "
+                f"({reason}); re-run the merge/finish verb once they close",
+            )
+        except Exception:  # noqa: BLE001 - the output line still names the blockers
+            pass
+        return False, blockers
+    return close_merged(bead, main, reason, data=fresh), []
+
+
+def kept_open_line(bead, blockers) -> str:
+    """The one-line account of a merged-but-kept-open bead (the blocker names are load-bearing)."""
+    return (
+        f"⚠ {bead} is merged but KEPT OPEN: blocked by open {', '.join(blockers)} "
+        "(bd refuses to close past an open blocker; bh does not --force it). "
+        "Re-run the same merge/finish once the blocker closes."
+    )
+
+
 def close_merged(bead, main, reason, data=None) -> bool:
     """Close `bead` after a successful merge/land — AS THE BEAD'S ASSIGNEE, not as the merging
     actor (bh-r8el). In the normal dispatcher/merger flow the seat that did the work
@@ -1459,11 +1504,15 @@ def close_merged(bead, main, reason, data=None) -> bool:
     (`bd close --force` was the manual workaround every merge needed; this makes the common
     case not need it at all — the fallback stays for the genuine edge case: no assignee to
     close as, or the assignee-scoped attempt still fails for some other reason, e.g. a pinned
-    bead). `data` reuses an already-fetched `bd show` payload; omit it to fetch it here.
-    Returns whether the bead is actually closed — callers must report exactly this outcome and
-    never assume success (bh-3nuo)."""
+    bead). `--force` is never used to close past an open ``blocks`` dependency (bh-4scqlp): a
+    bead with one stays open and this returns False — use :func:`close_merged_outcome` to tell
+    that apart from a close failure. `data` reuses an already-fetched `bd show` payload; omit it
+    to fetch it here. Returns whether the bead is actually closed — callers must report exactly
+    this outcome and never assume success (bh-3nuo)."""
     if data is None:
         data = bd.show(bead, main)
+    if open_blockers(data):
+        return False
     assignee = str((data or {}).get("assignee") or "").strip()
     if assignee:
         res = bd_cli.routes(main).issue_close(bead, reason=reason, actor=assignee)
