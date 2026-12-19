@@ -297,7 +297,8 @@ def test_an_unknown_channel_is_refused_before_the_tree_is_read() -> None:
         POLICY.check(ROOT, None, "nightly")
 
 
-@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
+# The guard cannot see which files a spawned script reads, so it records "**" for it.
+@pytest.mark.reads_repo(paths=["**"])
 @pytest.mark.parametrize("channel", ["stable", "latest"])
 def test_the_command_line_takes_each_channel(channel: str) -> None:
     done = subprocess.run(
