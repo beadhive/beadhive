@@ -13,6 +13,13 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## Unreleased
+
+### Changed
+
+- **deps**: two bd toolchains, one per channel (bh-evydg6). The channel bundles `packages.<system>.stable` and `packages.<system>.latest` each ship their own toolchain beside the stamped `bh-native`: `stable` bd 1.3.4, `latest` bd 1.4.0, both with Dolt 2.7.7; `default` (the toolchain without `bh`) and `beads` stay on the stable toolchain, so an upgrade never delivers bd 1.4.0, and the image follows `latest`. `scripts/check-channel-toolchain.py --channel latest` now requires bd 1.4.0 on a tree carrying the two toolchains. A `chore` commit is not listed by `just bump`, so this entry is written by hand.
+- **deps**: `bh work claim` refuses a tagged bd 1.3.x by name when the hive's store is at schema v74 (bd 1.4.0 or newer is needed); on a v66 store a 1.3.x bd keeps working, and the claim floor stays 1.3.4. The oracle corpus records both bds (`tests/oracle/corpus` for 1.3.4, `tests/oracle/corpus-bd-1.4.0` for 1.4.0). See [`docs/UPGRADING.md`](docs/UPGRADING.md).
+
 ## v0.52.0 (2026-12-18)
 
 ### Feat

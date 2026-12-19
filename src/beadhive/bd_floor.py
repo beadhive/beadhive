@@ -21,6 +21,13 @@ The floor is 1.3.4, not 1.3.0 (release-channels ADR, docs/design/release-channel
 accepted 2026-12-17): 1.3.4 is the release qualified with the pinned Dolt 2.7.7 (DOLT.md), the
 production pin, and the `stable` channel's minimum, and it is the same on every channel and on
 unstamped builds. bd 1.3.0 to 1.3.3 are refused by name.
+Since bh-evydg6 the STORE can require more than that floor. bd 1.4.0 migrates the store schema
+from v66 to v74 (one way), and a 1.3.x bd cannot open a migrated store. Both toolchains ship the
+same ``bh``: ``stable`` carries bd 1.3.4 and ``latest`` carries bd 1.4.0, so a version floor of
+1.4.0 would break every stable-shaped build on a v66 store. The refusal therefore follows the
+store, not the version: a tagged 1.3.x bd is refused BY NAME when the hive's store is at schema
+v74 or later (:data:`MIGRATED_STORE_SCHEMA`), before bd fails with its own schema-skew error. On
+a v66 store a 1.3.x bd keeps working, and a store whose schema cannot be read is not judged.
 
 A version that is not a plain tagged release (a dev, HEAD or rc build, or no bd on PATH) is
 allowed: it cannot be judged against a tag, and a missing bd fails the claim itself with its own
@@ -36,13 +43,42 @@ from .bd_version import RELEASED_BD_ADVICE, tagged_release
 #: 1.3.0, and the supported floor is 1.3.4 (release-channels ADR, OD5).
 MIN_ATOMIC_CLAIM_BD = (1, 3, 4)
 
+#: The store schema bd 1.4.0 migrates to (v66 -> v74, one way): a store at or past it can only
+#: be opened by a bd that knows it.
+MIGRATED_STORE_SCHEMA = 74
+
+#: The first bd release that opens a store at :data:`MIGRATED_STORE_SCHEMA`.
+MIN_BD_FOR_MIGRATED_STORE = (1, 4, 0)
+
 
 class BdTooOldError(RuntimeError):
     """The installed bd predates the atomic ``--claim`` this tool relies on."""
 
 
-def require_atomic_claim(version_line: str | None = None) -> None:
-    """Raise :class:`BdTooOldError` when the local bd is a release below the atomic-claim floor.
+def _store_schema(hive_dir) -> int | None:
+    """The hive store's schema version, or ``None`` when it cannot be read (never a guess)."""
+    from pathlib import Path
+
+    from . import dolt_health, store_locator
+
+    try:
+        hive = Path(hive_dir)
+        return dolt_health.probe_raw_schema_version(
+            hive, dolt_mode=store_locator.dolt_mode(hive)
+        ).version
+    except Exception:  # an unprobeable store is "cannot judge", the module's rule
+        return None
+
+
+def require_atomic_claim(
+    version_line: str | None = None, hive_dir=None, *, store_schema=_store_schema
+) -> None:
+    """Raise :class:`BdTooOldError` when the local bd cannot do this claim.
+
+    Two refusals, both by name and both only for a TAGGED release: a bd below the atomic-claim
+    floor, and a bd below :data:`MIN_BD_FOR_MIGRATED_STORE` on a store already at
+    :data:`MIGRATED_STORE_SCHEMA` (only probed, via ``store_schema(hive_dir)``, for a tagged bd
+    below 1.4.0 and only when ``hive_dir`` is given).
 
     ``version_line`` is ``bd --version``'s output; omitted, the process-memoized local probe is
     used."""
@@ -51,12 +87,23 @@ def require_atomic_claim(version_line: str | None = None) -> None:
 
         version_line = dolt_health._local_bd_version_string()
     found = tagged_release(version_line)
-    if found is None or found >= MIN_ATOMIC_CLAIM_BD:
+    if found is None:
         return
-    floor = ".".join(str(n) for n in MIN_ATOMIC_CLAIM_BD)
     shown = ".".join(str(n) for n in found)
-    raise BdTooOldError(
-        f"bd {shown} is too old to claim beads safely: bh supports bd {floor} or newer "
-        f"(`bd update --claim` is an atomic compare-and-set from bd 1.3.0, and {floor} is the "
-        f"release qualified with the pinned Dolt). Upgrade to {RELEASED_BD_ADVICE}."
-    )
+    if found < MIN_ATOMIC_CLAIM_BD:
+        floor = ".".join(str(n) for n in MIN_ATOMIC_CLAIM_BD)
+        raise BdTooOldError(
+            f"bd {shown} is too old to claim beads safely: bh supports bd {floor} or newer "
+            f"(`bd update --claim` is an atomic compare-and-set from bd 1.3.0, and {floor} is the "
+            f"release qualified with the pinned Dolt). Upgrade to {RELEASED_BD_ADVICE}."
+        )
+    if found >= MIN_BD_FOR_MIGRATED_STORE or hive_dir is None:
+        return
+    schema = store_schema(hive_dir)
+    if schema is not None and schema >= MIGRATED_STORE_SCHEMA:
+        needed = ".".join(str(n) for n in MIN_BD_FOR_MIGRATED_STORE)
+        raise BdTooOldError(
+            f"bd {shown} cannot open this hive's store: it is at schema v{schema} (migrated by "
+            f"bd {needed}) and a 1.3.x bd only knows up to v66. The minimum bd for this store "
+            f"is {needed}. Upgrade to {RELEASED_BD_ADVICE}."
+        )

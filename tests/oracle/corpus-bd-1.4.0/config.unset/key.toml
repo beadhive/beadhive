@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["config", "unset", "work.validate_cmd"]
+status.code = 0
+fs.sandbox = true

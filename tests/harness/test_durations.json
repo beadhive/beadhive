@@ -4580,7 +4580,7 @@
 "tests.test_dolt_remote_credentials::test_one_redaction_rule_for_every_rendered_url[s3://b/db wJalrXUtnFEMI-fixture-secret-***]": 0.01,
 "tests.test_dolt_remote_credentials::test_one_redaction_rule_for_every_rendered_url[s3://b/db-s3://b/db]": 0.01,
 "tests.test_dolt_remote_credentials::test_one_redaction_rule_for_every_rendered_url[s3://b/db?endpoint=https://m:9000&token=wJalrXUtnFEMI-fixture-secret-s3://b/db?endpoint=https://m:9000&token=***]": 0.01,
-"tests.test_dolt_remote_credentials::test_pinned_embedded_bd_speaks_aws_but_not_s3": 11.29,
+"tests.test_dolt_remote_credentials::test_pinned_embedded_bd_speaks_aws_and_s3": 11.29,
 "tests.test_dolt_remote_credentials::test_profile_variable_and_shared_files_count_as_ambient": 0.02,
 "tests.test_dolt_remote_credentials::test_server_env_fails_closed_naming_what_is_missing": 0.01,
 "tests.test_dolt_remote_credentials::test_server_env_is_empty_by_default": 0.01,

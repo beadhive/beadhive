@@ -138,42 +138,87 @@
 
       # Package the immutable upstream release archives, rather than rebuilding either CLI from
       # source. The version, release commit and GitHub-published archive digests are kept together
-      # here so the binary that is qualified is exactly the binary installed. Beads v1.3.4 was
-      # cut at 7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde. It adds no schema migration over 1.3.0
-      # (both are at schema v66; bh-tc117 qualification), so it still supports this hive's
-      # v62 -> v66 migration; that migration remains a later, explicitly gated operation.
-      # 1.3.0 stays the supported floor (bd_floor.MIN_ATOMIC_CLAIM_BD and the channel minimum in
-      # scripts/check-channel-toolchain.py): this pin is what the flake installs, not the minimum.
+      # here so the binary that is qualified is exactly the binary installed.
+      #
+      # TWO bd RELEASES, ONE PER CHANNEL (bh-evydg6, operator decision 2026-12-17, option A; ADR
+      # docs/design/release-channels-adr.md Decision 2). `stable` is promoted by fast-forward from
+      # released tags of main and must never take bd 1.4.0, so the bd difference lives in which
+      # toolchain a flake output builds, not in which commit is released:
+      #
+      #   1.3.4  Beads v1.3.4 was cut at 7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde. It adds no
+      #          schema migration over 1.3.0 (both are at schema v66; bh-tc117 qualification). The
+      #          `stable` toolchain, and so `default` and `beads` (the unchanged install path of
+      #          an existing profile), ship it. It is the 1.3.x refuge for a host whose stores
+      #          are not migrated.
+      #   1.4.0  Beads v1.4.0 was cut at 98652e20e06d6e1f5d20c54533dd5640119f6bc2. It migrates the
+      #          store schema from v66 to v74 (`bd migrate schema`, one-way: a 1.3.x bd cannot
+      #          open a migrated store; the bh-wu4iq3 rehearsal and the runbook in
+      #          docs/UPGRADING.md). Only the `latest` toolchain, and the image, ship it.
+      #
+      # bh itself does not compare versions to choose: it refuses a 1.3.x bd by name only on a
+      # store already at v74 (bd_floor.require_atomic_claim). The claim floor stays 1.3.0
+      # (bd_floor.MIN_ATOMIC_CLAIM_BD). scripts/check-channel-toolchain.py --channel holds each
+      # channel's bd to its own range (stable: 1.3.4 up to but excluding 1.4.0; latest: 1.4.0).
       #
       # PIN BUMP => TRIGGER CANARY (ADR condition 9, bh-p07dv). The hive write guard is shaped by
-      # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the bd version here
+      # Dolt/bd trigger behaviour measured on exactly these binaries. Moving a bd version here
       # (then `just toolchain-metadata`) fails `just check` only if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4; docs/CONFIGURATION.md). Then run
-      # `just fence-canary` on the new binary and widen the range deliberately. A bump inside the range needs no test
-      # edit; the canary still runs on every integration land and prints the versions it proved.
-      beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";
-      beadsReleaseAssets = {
-        x86_64-linux = {
-          asset = "beads_1.3.4_linux_amd64.tar.gz";
-          hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0; docs/CONFIGURATION.md). Then
+      # run `just fence-canary` on the new binary and widen the range deliberately. A bump inside
+      # the range needs no test edit; the canary still runs on every integration land and prints
+      # the versions it proved.
+      beadsReleases = {
+        "1.3.4" = {
+          commit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";
+          assets = {
+            x86_64-linux = {
+              asset = "beads_1.3.4_linux_amd64.tar.gz";
+              hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
+            };
+            aarch64-linux = {
+              asset = "beads_1.3.4_linux_arm64.tar.gz";
+              hash = "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=";
+            };
+            aarch64-darwin = {
+              asset = "beads_1.3.4_darwin_arm64.tar.gz";
+              hash = "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=";
+            };
+          };
         };
-        aarch64-linux = {
-          asset = "beads_1.3.4_linux_arm64.tar.gz";
-          hash = "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=";
-        };
-        aarch64-darwin = {
-          asset = "beads_1.3.4_darwin_arm64.tar.gz";
-          hash = "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=";
+        "1.4.0" = {
+          commit = "98652e20e06d6e1f5d20c54533dd5640119f6bc2";
+          assets = {
+            x86_64-linux = {
+              asset = "beads_1.4.0_linux_amd64.tar.gz";
+              hash = "sha256-qhXtBkWtVszM+xUtY2yIh3o7hxXFwMSlF9py2rC4HF0=";
+            };
+            aarch64-linux = {
+              asset = "beads_1.4.0_linux_arm64.tar.gz";
+              hash = "sha256-rus63zvsXW2FpoLW5F20L2dND4dOTdF7jMdQR90jOtA=";
+            };
+            aarch64-darwin = {
+              asset = "beads_1.4.0_darwin_arm64.tar.gz";
+              hash = "sha256-K7aMZbpEdnySyJWK11+qs2sFhtoAglQwx/sK8lJyADk=";
+            };
+          };
         };
       };
-      beadsRelease = pkgs:
-        let release = beadsReleaseAssets.${pkgs.stdenv.hostPlatform.system}; in
+      # Which bd each channel's toolchain ships. `default` follows `stable` (ADR OD6 a).
+      beadsChannel = {
+        stable = "1.3.4";
+        latest = "1.4.0";
+      };
+      beadsReleaseFor = version: pkgs:
+        let
+          pin = beadsReleases.${version};
+          release = pin.assets.${pkgs.stdenv.hostPlatform.system};
+        in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "beads";
-          version = "1.3.4";
+          inherit version;
           src = pkgs.fetchurl {
-            url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/${release.asset}";
+            url = "https://github.com/gastownhall/beads/releases/download/v${version}/${release.asset}";
             inherit (release) hash;
           };
           sourceRoot = ".";
@@ -190,15 +235,17 @@
             install -Dm644 README.md CHANGELOG.md -t "$out/share/doc/beads"
             runHook postInstall
           '';
-          passthru.releaseCommit = beadsReleaseCommit;
+          passthru.releaseCommit = pin.commit;
           meta = {
             description = "Beads issue tracker for coding agents";
             homepage = "https://github.com/gastownhall/beads";
             license = pkgs.lib.licenses.mit;
             mainProgram = "bd";
-            platforms = builtins.attrNames beadsReleaseAssets;
+            platforms = builtins.attrNames pin.assets;
           };
         };
+      # The bd of the stable toolchain: what `packages.beads` and `default` install.
+      beadsRelease = beadsReleaseFor beadsChannel.stable;
 
       # In this hive's shared-server mode the standalone Dolt CLI IS the server, so its version
       # governs every database on the server. Dolt 2.7.7 is the pin since bh-e11pm: qualified on
@@ -213,7 +260,7 @@
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the Dolt version here
       # (then `just toolchain-metadata`) fails `just check` if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4; docs/CONFIGURATION.md) or names a Dolt version no
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0; docs/CONFIGURATION.md) or names a Dolt version no
       # trigger profile was measured on (exact versions only, bh-i9pfdm: an unrun patch release
       # inside the range fails too). Run `just fence-canary` on the new binary, add the version to
       # DOLT_PROFILES (tests/harness/trigger_canary.py) and widen the range deliberately. The
@@ -289,8 +336,11 @@
       # (claude-code 2.1.220, codex 0.146.0 as of the pinned rev), but claude-code is UNFREE
       # and adding it would make every `nix develop` here fail without `allowUnfree` — which
       # is the same "you accept those terms yourself" line `harness.py` already draws.
-      toolchainFor = pkgs: [
-        (beadsRelease pkgs)   # bd — deps.py, required always
+      #
+      # BY CHANNEL (bh-evydg6): the two toolchains differ in exactly one line, the bd release
+      # (`beadsChannel`); everything else is shared. `stable` is what `default` builds.
+      toolchainFor = channel: pkgs: [
+        (beadsReleaseFor beadsChannel.${channel} pkgs)   # bd — deps.py, required always
         (doltRelease pkgs)    #      deps.py, required always
         pkgs.gh               #      deps.py, required always
         pkgs.git-workspace    #      deps.py, required always. 1.10.1 prebuilt — the mise/brew
@@ -339,7 +389,8 @@
       # is the unrelated Python jq-wrapper with different syntax; picking it would fail at runtime
       # rather than here, which is the worst place for this particular mistake to surface.
       imageToolchainFor = pkgs:
-        builtins.filter (p: p != pkgs.git && p != pkgs.uv && p != pkgs.procps) (toolchainFor pkgs)
+        builtins.filter (p: p != pkgs.git && p != pkgs.uv && p != pkgs.procps)
+          (toolchainFor "latest" pkgs)
         ++ [ pkgs.jq pkgs.yq-go ];
 
       # WHAT EACH SHIPPED BINARY IS AND WHAT IT IS LICENSED UNDER (bh-8b8o.2), straight from
@@ -379,12 +430,17 @@
         let n = p.pname or p.name; in
         if n == "beads" then "bd" else if n == "yq-go" then "yq" else n;
 
+      toolchainEnv = channel: pkgs: pkgs.buildEnv {
+        name = "beadhive-local-install-toolchain";
+        paths = toolchainFor channel pkgs;
+      };
+
       # THE CHANNEL BUNDLES (release-channels ADR Decisions 2 and 3; bh-6wfosk.3): one install
       # per channel, `github:beadhive/beadhive/<branch>#stable` or `#latest`, carrying the Rust
       # `bh` stamped with the channel and that channel's toolchain. `toolchain` is passed in, so
-      # the toolchain each channel ships is chosen where the outputs are listed: today both
-      # channels take the one toolchain this flake defines (bd 1.3.4). The bd 1.4.0 pin is
-      # bh-evydg6's, and only ever reaches `latest`; until it lands `latest` ships bd 1.3.4.
+      # the toolchain each channel ships is chosen where the outputs are listed: each channel
+      # takes its own toolchain (`toolchainFor <channel>`, bh-evydg6), so `stable` ships bd 1.3.4
+      # and only `latest` ever ships bd 1.4.0.
       #
       # The env NAME is the toolchain's on purpose: `setup.TOOLCHAIN_ENV_NAME` is the idempotence
       # probe of `just local-install` and `bh setup`, and a bundle carries that toolchain, so a
@@ -407,13 +463,12 @@
           beads = beadsRelease pkgs;
           bh = bhFor pkgs;
           # The channel bundles (bh-6wfosk.3, above). Each names its channel twice: once for the
-          # stamp, once for the toolchain it ships, which today is the one toolchain.
-          stable = channelBundleFor "stable" (toolchainFor pkgs) pkgs;
-          latest = channelBundleFor "latest" (toolchainFor pkgs) pkgs;
-          default = pkgs.buildEnv {
-            name = "beadhive-local-install-toolchain";
-            paths = toolchainFor pkgs;
-          };
+          # stamp, once for the toolchain it ships (bh-evydg6): stable bd 1.3.4, latest bd 1.4.0.
+          stable = channelBundleFor "stable" (toolchainFor "stable" pkgs) pkgs;
+          latest = channelBundleFor "latest" (toolchainFor "latest" pkgs) pkgs;
+          # ADR OD6 (a): `default` stays the stable toolchain without bh, so upgrading an
+          # existing profile never delivers bd 1.4.0 (whose store migration is one-way).
+          default = toolchainEnv "stable" pkgs;
           image = pkgs.buildEnv {
             name = "beadhive-image-toolchain";
             paths = imageToolchainFor pkgs;
@@ -504,7 +559,7 @@
       # `nix develop` for a shell with the toolchain on PATH — how install.sh drives it.
       devShells = forAll (system:
         let pkgs = pkgsFor system; in {
-          default = pkgs.mkShell { packages = toolchainFor pkgs; };
+          default = pkgs.mkShell { packages = toolchainFor "stable" pkgs; };
         });
     };
 }

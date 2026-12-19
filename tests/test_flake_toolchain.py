@@ -41,12 +41,12 @@ FLAKE = Path(__file__).resolve().parent.parent / "flake.nix"
 METADATA = FLAKE.parent / "docker" / "toolchain-metadata.json"
 
 #: dep name -> the nix attribute or override that supplies it. Hand-written on purpose: `bd`
-#: is a `beadsRelease pkgs` archive derivation, not `pkgs.bd`, so no derivation
+#: is a `beadsReleaseFor` archive derivation, not `pkgs.bd`, so no derivation
 #: reproduces this map.
 NIX_ATTR: dict[str, str] = {
     "git-workspace": "pkgs.git-workspace",
     "gh": "pkgs.gh",
-    "bd": "(beadsRelease pkgs)",
+    "bd": "(beadsReleaseFor beadsChannel.${channel} pkgs)",
     "dolt": "(doltRelease pkgs)",
     # `ps` (bh-x2yy0). Present in `toolchainFor` because it is a HOST requirement, and filtered
     # back out of `imageToolchainFor` for exactly git's reason: GPL, and the image's apt layer
@@ -58,7 +58,7 @@ NIX_ATTR: dict[str, str] = {
 def _toolchain_block() -> str:
     """The body of `toolchainFor`, comments stripped — the list of packages it actually supplies."""
     text = FLAKE.read_text()
-    match = re.search(r"toolchainFor = pkgs: \[(.*?)\n      \];", text, re.DOTALL)
+    match = re.search(r"toolchainFor = channel: pkgs: \[(.*?)\n      \];", text, re.DOTALL)
     assert match, "could not locate `toolchainFor` in flake.nix"
     return "\n".join(line.split("#")[0] for line in match.group(1).splitlines())
 
@@ -84,30 +84,78 @@ def test_the_flake_points_at_deps_py_rather_than_annotating_each_line():
     they now name a DERIVATION rather than a source. One pointer to `deps.py` replaces them."""
     text = FLAKE.read_text()
     assert "deps.py" in text
-    match = re.search(r"toolchainFor = pkgs: \[(.*?)\n      \];", text, re.DOTALL)
+    match = re.search(r"toolchainFor = channel: pkgs: \[(.*?)\n      \];", text, re.DOTALL)
     assert match
     assert "PROBE_TABLE" not in match.group(1)
 
 
-def test_beads_is_the_final_immutable_134_release_archive():
+#: Each bd release the flake carries: version -> (release commit, {platform: SRI hash}).
+BEADS_RELEASES = {
+    "1.3.4": (
+        "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde",
+        {
+            "linux_amd64": "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=",
+            "linux_arm64": "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=",
+            "darwin_arm64": "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=",
+        },
+    ),
+    "1.4.0": (
+        "98652e20e06d6e1f5d20c54533dd5640119f6bc2",
+        {
+            "linux_amd64": "sha256-qhXtBkWtVszM+xUtY2yIh3o7hxXFwMSlF9py2rC4HF0=",
+            "linux_arm64": "sha256-rus63zvsXW2FpoLW5F20L2dND4dOTdF7jMdQR90jOtA=",
+            "darwin_arm64": "sha256-K7aMZbpEdnySyJWK11+qs2sFhtoAglQwx/sK8lJyADk=",
+        },
+    ),
+}
+
+
+def test_the_flake_carries_both_bd_releases_as_immutable_archives():
+    """F1, F2 (bh-evydg6): bd 1.3.4 (stable) and 1.4.0 (latest), each with its release commit and
+    the SRI hash GitHub publishes for every asset, fetched by URL from its own release tag."""
     text = FLAKE.read_text()
-    assert 'version = "1.3.4";' in text
-    assert 'beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";' in text
-    assert 'asset = "beads_1.3.4_linux_amd64.tar.gz";' in text
-    assert 'hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";' in text
-    assert "github.com/gastownhall/beads/releases/download/v1.3.4/" in text
+    for version, (commit, assets) in BEADS_RELEASES.items():
+        assert f'commit = "{commit}";' in text, version
+        for platform, hash_ in assets.items():
+            asset = f"beads_{version}_{platform}.tar.gz"
+            assert f'asset = "{asset}";' in text, asset
+            assert f'hash = "{hash_}";' in text, asset
+    # one derivation function builds either, fetching the release named by its version
+    assert "github.com/gastownhall/beads/releases/download/v${version}/${release.asset}" in text
+    assert "inherit version;" in text
+    assert text.count('pname = "beads";') == 1
     assert "fetchFromGitHub" not in text
     assert "vendorHash" not in text
-    assert "1.3.4-rc" not in text
-    assert "beads_1.3.0_" not in text
+    assert "1.4.0-rc" not in text
     assert "beadsRc" not in text
-    for asset, hash_ in {
-        "beads_1.3.4_linux_amd64.tar.gz": "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=",
-        "beads_1.3.4_linux_arm64.tar.gz": "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=",
-        "beads_1.3.4_darwin_arm64.tar.gz": "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=",
-    }.items():
-        assert f'asset = "{asset}";' in text
-        assert f'hash = "{hash_}";' in text
+
+
+def test_each_channel_is_mapped_to_its_bd_and_default_follows_stable():
+    """F1-F3: `stable` ships 1.3.4, `latest` ships 1.4.0, and `default` and `beads` are the
+    stable toolchain, so upgrading an existing profile never delivers the one-way 1.4.0. Each
+    channel bundle (bh-6wfosk.3) is built on its own channel's toolchain."""
+    text = FLAKE.read_text()
+    channel = re.search(r"beadsChannel = \{(.*?)\};", text, re.DOTALL)
+    assert channel
+    assert re.findall(r'(\w+) = "([^"]+)";', channel.group(1)) == [
+        ("stable", "1.3.4"),
+        ("latest", "1.4.0"),
+    ]
+    assert "beadsRelease = beadsReleaseFor beadsChannel.stable;" in text
+    outputs = text[text.index("packages = forAll") :]
+    assert 'stable = channelBundleFor "stable" (toolchainFor "stable" pkgs) pkgs;' in outputs
+    assert 'latest = channelBundleFor "latest" (toolchainFor "latest" pkgs) pkgs;' in outputs
+    assert 'default = toolchainEnv "stable" pkgs;' in outputs
+    assert "beads = beadsRelease pkgs;" in outputs
+    assert "devShells" in text and 'packages = toolchainFor "stable" pkgs;' in text
+
+
+def test_the_image_and_its_metadata_follow_latest():
+    """F4: the Docker image is built from the latest toolchain, so its metadata names bd 1.4.0."""
+    text = FLAKE.read_text()
+    assert '(toolchainFor "latest" pkgs)' in text
+    rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
+    assert rows["bd"]["version"] == "1.4.0"
 
 
 def test_dolt_is_the_immutable_277_release_archive():
@@ -138,7 +186,6 @@ def test_toolchain_uses_release_asset_derivations_and_metadata_matches():
 
     rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
     assert rows["bd"]["package"] == "beads"
-    assert rows["bd"]["version"] == "1.3.4"
     assert rows["dolt"]["package"] == "dolt"
     assert rows["dolt"]["version"] == "2.7.7"
 
@@ -232,7 +279,7 @@ def test_the_toolchain_flake_ref_is_a_tag_and_carries_no_version_literal():
 
 def test_linux_beads_is_relocated_and_proven_without_nix_ld():
     text = FLAKE.read_text()
-    beads = text.split("beadsRelease = pkgs:", 1)[1].split("doltReleaseCommit", 1)[0]
+    beads = text.split("beadsReleaseFor = version: pkgs:", 1)[1].split("doltReleaseCommit", 1)[0]
     assert "nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux" in beads
     assert "pkgs.autoPatchelfHook" in beads
     assert (

@@ -109,8 +109,11 @@ def test_both_channels_check_the_target_tags_nix_toolchain_before_push() -> None
         str(step.get("run", "")) for step in stable_workflow["jobs"]["promote"]["steps"]
     )
 
+    # Each channel is held to its own bd (bh-evydg6): latest ships 1.4.0, stable the 1.3.4 refuge.
     command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}" --channel'
     assert f"{command} latest --verify-bh" in latest
+    assert "--channel stable" not in latest
+    assert "--channel latest" not in stable
     assert latest.index(command) < latest.index('git push origin "${tag_sha}:refs/heads/latest"')
     assert f"{command} stable --verify-bh" in stable
     assert stable.index(command) < stable.index("scripts/promote-stable.py promote")

@@ -131,7 +131,10 @@ def test_drift_when_flake_hash_changes(tree: Path) -> None:
 
 def test_drift_when_flake_version_moves(tree: Path) -> None:
     flake = (tree / "flake.nix").read_text(encoding="utf-8")
-    (tree / "flake.nix").write_text(flake.replace("beads_1.3.4_", "beads_1.3.5_"), encoding="utf-8")
+    moved = flake.replace("beads_1.3.4_", "beads_1.3.5_").replace(
+        'stable = "1.3.4";', 'stable = "1.3.5";'
+    )
+    (tree / "flake.nix").write_text(moved, encoding="utf-8")
     assert any("flake.nix beads is '1.3.5'" in e for e in drift.check(tree))
 
 
@@ -456,9 +459,10 @@ def test_the_setup_action_apt_retry_is_bounded_then_fails_loudly(tmp_path: Path)
 
 def test_the_bd_test_binary_never_moves_the_production_pin() -> None:
     tools = _manifest()["tools"]
-    assert tools["bd"]["version"] == "1.3.4"  # production stays on 1.3.4 (flake.nix)
+    # [tools.bd] is the STABLE toolchain's bd (flake.nix beadsChannel.stable): 1.3.4, bh-evydg6
+    assert tools["bd"]["version"] == "1.3.4"
     test = tools["bd-test"]
-    assert test["version"] == "1.4.0"
+    assert test["version"] == "1.4.0"  # the latest toolchain's bd, as a test binary
     assert test["own_prefix"] == "bd-test-1.4.0" and not test.get("default", False)
     assert "flake" not in test and "mise" not in test
     manifest = _manifest()

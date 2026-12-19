@@ -21,8 +21,9 @@ and the setup Guide say the same.
 - **Second supported path: the Nix flake**, which also installs and pins the toolchain. The
   channel commands are `nix profile add github:beadhive/beadhive/stable#stable` and
   `nix profile add github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the
-  channel (`release_channel`). Both still ship bd 1.3.4: `latest` moves to bd 1.4.0 only when the
-  cutover pin (`bh-evydg6`) lands. `#default` is the toolchain only, on bd 1.3.x. See the
+  channel (`release_channel`). Each ships its own bd (the cutover pin, `bh-evydg6`): `stable`
+  bd 1.3.4, `latest` bd 1.4.0 from the cutover release. `#default` is the toolchain only, on
+  bd 1.3.x. See the
   [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
   To upgrade, install the same output again.
 - **Best-effort fallback: `uv tool install beadhive`.** It installs `bh` alone, is not in the
@@ -31,8 +32,23 @@ and the setup Guide say the same.
 
 ## Prepared: bd 1.3.4 → 1.4.0 — the store migration (not run)
 
-**Status: prepared, not run, not released.** Production stays on bd 1.3.4 until the operator's GO
-on `bh-sdm68x`. This section is the runbook for that day. It was rehearsed on copies of all 39
+**Status: pin prepared (bh-evydg6), migration not run, not released.** The flake carries two
+toolchains (operator decision 2026-12-17, option A): `packages.<system>.latest` ships bd 1.4.0 and
+`packages.<system>.stable` ships bd 1.3.4, both with Dolt 2.7.7. `default` and `beads` stay on the
+stable toolchain, so upgrading an existing profile never delivers bd 1.4.0; install the latest
+toolchain deliberately (`#latest`). The Docker image and `docker/toolchain-metadata.json` follow
+`latest`. `stable` is promoted by fast-forward from released tags of `main`, so the same `bh`
+ships in both: bh therefore never compares `bd` versions to decide anything but the store. It
+refuses a tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the
+bd, the store schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew
+error; on a v66 store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a
+bd 1.4.0 on a v66 store is bd's own refusal (reads fail with `database is at v66, binary expects
+v74`; migrate and pull refuse on a remote-backed store), which bh does not intercept.
+`scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:
+1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). Do not release the `latest` toolchain
+with the pin before the factory stores are on v74: production stays on bd 1.3.4 until the
+operator's GO on `bh-sdm68x`. This section is the runbook for that day. It
+was rehearsed on copies of all 39
 databases of the factory's shared server
 ([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)); the test lane is
 [bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Never run any step below on a live store

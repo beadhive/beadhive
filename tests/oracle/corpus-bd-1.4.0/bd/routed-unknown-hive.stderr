@@ -1,0 +1,3 @@
+✗ no hive matching 'nope' (hive_match=flexible)
+  see registered hives:    bh hive list
+  see discoverable hives:  bh hive list --available

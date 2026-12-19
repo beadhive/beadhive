@@ -20,7 +20,6 @@ import mmap
 import shutil
 
 import pytest
-from packaging.specifiers import SpecifierSet
 
 from beadhive import replica_bootstrap
 from harness import trigger_canary as tc
@@ -48,7 +47,7 @@ def test_gate_refused_matches_the_pinned_wording_and_nothing_else():
 @pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
 def test_supported_bd_binary_still_emits_the_refusal_wording():
     version = tc.installed_versions()["bd"]
-    spec = SpecifierSet(tc.DEFAULT_RANGES["bd"])
+    spec = tc.canary_ranges({})["bd"]  # the default range; it may be a `||` union of sets
     if not tc.version_in_range(version, spec):
         pytest.skip(f"bd {version!r} is outside the supported range {spec}")
     marker = replica_bootstrap.GATE_BUSY_MARKER
