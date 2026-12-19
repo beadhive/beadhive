@@ -30,7 +30,13 @@ older or newer. Dolt 2.4.x to 2.7.6 and any 2.7.x after 2.7.7 were not run.
 ### What 2.7.7 was tested on
 
 x86_64 Linux with bd 1.3.4 (bh-2uwj1, bh-rvznw, bh-6q7g3; the reports are in
-[`docs/spikes/`](spikes/)). Every store was a disposable one created for the test.
+[`docs/spikes/`](spikes/)). Every store was a disposable one created for the test. The toolchain
+ships two bd releases, one per channel (bh-evydg6), both with Dolt 2.7.7: `stable` ships bd 1.3.4
+(the tested pair above) and `latest` ships bd 1.4.0 (bd 1.4.0 needs Dolt 2.6 or newer), proved on
+scratch stores by the migration rehearsal
+([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)) and the test lane
+([bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md)). Which bd a store needs is the store's
+schema, not the channel: a store migrated to v74 needs bd 1.4.0 or newer.
 
 | Setup | Dolt 2.7.7 |
 |---|---|
@@ -42,7 +48,7 @@ x86_64 Linux with bd 1.3.4 (bh-2uwj1, bh-rvznw, bh-6q7g3; the reports are in
 | `s3://` remotes | tested only against a local S3-compatible stand-in, not real S3 |
 | `aws://` remotes | not recommended: tested only against a local stand-in, and 2.3.5 restoring an `aws://` backup made by 2.7.7 was not run |
 | Replicas of one hive on 2.3.5 and on 2.7.7 at the same time | not tested |
-| bd 1.3.0 with 2.7.7 | some lanes passed in bh-2uwj1; use bd 1.3.4 |
+| bd 1.3.0 with 2.7.7 | some lanes passed in bh-2uwj1; use bd 1.3.4 (stable) or 1.4.0 (latest) |
 | arm64 Linux and macOS | not run; the flake pins those archives by GitHub's published digest |
 | Going back from 2.7.7 to 2.3.5 | worked in every case measured: archive files, a journal cut by a crash, remotes and backups on `file://`, stores first made by 2.2.3 and 2.3.1 |
 | Large or long-lived real stores, stores first made before Dolt 2.2.3, more than four hives on one shared server, clients reaching a server over the network, a long soak, and the unit and stateful suites on 2.7.7 | not tested |

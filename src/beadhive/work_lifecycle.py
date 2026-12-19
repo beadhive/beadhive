@@ -251,7 +251,7 @@ class GuardedFrameLease:
         from . import bd_floor, guard
 
         guard.require_capability("claim", hive_dir=self.main)
-        bd_floor.require_atomic_claim()
+        bd_floor.require_atomic_claim(hive_dir=self.main)
         return self.leases.acquire(bead, actor=actor)
 
 

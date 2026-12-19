@@ -27,8 +27,11 @@ FENCED = pytest.mark.skipif(
     not isolation.inside_fence(), reason="drives real bh/bd: fenced runs only"
 )
 
-CORPUS = oco.CORPUS_ROOT
+#: One recording per bd release (bh-evydg6): the installed bd picks the corpus, so every test below
+#: runs against the recording that matches the toolchain it runs under (stable 1.3.4, latest 1.4.0).
+CORPUS = oco.corpus_for_installed_bd(oco.CORPUS_ROOT)
 TEMPLATES = oco.TEMPLATES_ROOT
+ALL_CORPORA = (oco.CORPUS_ROOT, oco.CORPUS_ROOT.with_name("corpus-bd-1.4.0"))
 
 #: The M3 commands (epic bh-3p67sy) that have a catalog operation, by operation. ``--version`` is
 #: not one: the catalog excludes the root callback (see UNRECORDED below).
@@ -235,7 +238,10 @@ def test_no_corpus_or_template_file_is_git_ignored():
     if subprocess.run(["git", "-C", str(root), "rev-parse"], capture_output=True).returncode:
         pytest.skip("not a git checkout")
     files = [
-        str(p.relative_to(root)) for r in (CORPUS, TEMPLATES) for p in r.rglob("*") if p.is_file()
+        str(p.relative_to(root))
+        for r in (*ALL_CORPORA, TEMPLATES)
+        for p in r.rglob("*")
+        if p.is_file()
     ]
     done = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "--stdin"],
@@ -329,7 +335,7 @@ def leak_report(files: list[Path], base: Path) -> list[str]:
 
 
 def test_the_corpus_and_templates_hold_no_host_secret_path_or_token():
-    files = [p for root in (CORPUS, TEMPLATES) for p in root.rglob("*") if p.is_file()]
+    files = [p for root in (*ALL_CORPORA, TEMPLATES) for p in root.rglob("*") if p.is_file()]
     assert len(files) > 100
     leaks = leak_report(files, CORPUS.parent)  # labels only: no value is in this frame
     assert not leaks, f"host values found (names only): {leaks}"
@@ -522,6 +528,34 @@ def test_the_bytes_dump_scrubs_the_world_path_and_declares_only_that(tmp_path):
     dumper = oco.config_bytes_dump(world, oco._scrub(world))
     assert "<WORLD>/x" in dumper() and str(world) not in dumper()
     assert set(dumper.loosenings) == {"effects:scrub:<WORLD>"}
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("bd: bd version 1.3.4 (7ef2fd05e)", "corpus"),
+        ("bd: bd version 1.4.0 (98652e20e)", "corpus-bd-1.4.0"),
+        ("bd: bd version 1.4.1 (abcdef)", "corpus"),  # no recording: the tools check names it
+        ("bd: bd version 1.4.0-rc.1", "corpus"),
+        ("bd: bd version 1.4.0 (dev)", "corpus-bd-1.4.0"),  # the tag is what selects it
+        ("bd: garbage", "corpus"),
+    ],
+)
+def test_the_installed_bd_selects_its_recording(line, expected):
+    assert oco.corpus_for_installed_bd(oco.CORPUS_ROOT, line).name == expected
+
+
+@pytest.mark.parametrize(("name", "bd"), [("corpus", "1.3.4"), ("corpus-bd-1.4.0", "1.4.0")])
+def test_each_toolchains_bd_has_a_complete_recording_that_verifies(name, bd):
+    """The oracle drift check must be green with the stable bd and with the latest bd, so each
+    has its own digest-checked recording of the same cases, tagged with its own bd."""
+    folder = oco.CORPUS_ROOT.with_name(name)
+    report = oc.verify_corpus(folder)
+    assert report.ok, report.summary()
+    assert report.checked == len(oco.CASES)
+    for operation in sorted(os.listdir(folder)):
+        for case in json.loads((folder / operation / oc.CASES_FILE).read_text())["cases"].values():
+            assert f"bd: bd version {bd} (" in case["fixture"]["tools"], (operation, name)
 
 
 def test_every_case_records_the_tool_versions_it_was_recorded_with():

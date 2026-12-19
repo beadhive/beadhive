@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["bd", "comments", "fx-aaa"]
+status.code = 0
+fs.sandbox = true
