@@ -17,12 +17,19 @@ until rows are in Dolt history bd also re-fetches every linked issue one by one,
 skip. Sync 2 only moves the mark past that commit. Sync 3's listing triggers the edit; sync 4 asks
 for issues updated since a mark newer than the edit and never sees it. Re-pulling the number —
 the overlap re-pull's ``--issues=2`` — repairs it.
+
+Only bd 1.3.x reproduces the skip. On bd 1.4.0 sync 4 lists the edited issue and the store takes
+the edit (measured 2026-12-19, bh-qw7ks6), so the reproduction runs on a bd older than 1.4.0 and
+``test_bd_1_4_pull_lists_an_issue_edited_during_a_sync`` pins the fix on 1.4.0 and later. The
+stable channel still pins bd 1.3.4 and ``latest`` ships 1.4.0, so both stay exercised.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -48,6 +55,31 @@ _SHARED_SERVER_ENV = frozenset(
     {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
 )
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+@functools.cache
+def _bd_version() -> tuple[int, int, int]:
+    out = subprocess.run(
+        ["bd", "version"], capture_output=True, text=True, check=True, timeout=_TIMEOUT
+    ).stdout
+    match = re.search(r"bd version (\d+)\.(\d+)\.(\d+)", out)
+    assert match, out
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def _skips_mid_sync_edits() -> bool:
+    """Whether an incremental pull skips an issue edited during the previous sync: bd 1.3.x
+    does, bd 1.4.0 does not (measured on 1.3.4 and 1.4.0)."""
+    return _bd_version() < (1, 4, 0)
+
+
+def _sync_four_times(store: Path, api: str, github) -> None:
+    _bd(store, api, *github_pull_only_argv())  # sync 1: three issues created
+    _bd(store, api, "dolt", "commit", "-m", "commit the pulled rows")
+    _bd(store, api, *github_pull_only_argv())  # sync 2: the mark passes the commit
+    _bd(store, api, *github_pull_only_argv())  # sync 3: #2 is edited after its listing
+    assert github.edit_stamp is not None
+    _bd(store, api, *github_pull_only_argv())  # sync 4
 
 
 def _iso(epoch: float) -> str:
@@ -194,13 +226,10 @@ def _title(root: Path, api: str, number: int) -> str:
 
 
 def test_bd_incremental_pull_skips_an_issue_edited_during_a_sync(store, stub):
+    if not _skips_mid_sync_edits():
+        pytest.skip(f"bd {_bd_version()} lists a mid-sync edit; only bd < 1.4.0 skips it")
     github, api = stub
-    _bd(store, api, *github_pull_only_argv())  # sync 1: three issues created
-    _bd(store, api, "dolt", "commit", "-m", "commit the pulled rows")
-    _bd(store, api, *github_pull_only_argv())  # sync 2: the mark passes the commit
-    _bd(store, api, *github_pull_only_argv())  # sync 3: #2 is edited after its listing
-    assert github.edit_stamp is not None
-    _bd(store, api, *github_pull_only_argv())  # sync 4
+    _sync_four_times(store, api, github)
 
     after_edit = github.listings[3]["since"]
     assert _epoch(after_edit) > _epoch(github.edit_stamp)  # bd's mark is newer than the edit
@@ -208,4 +237,14 @@ def test_bd_incremental_pull_skips_an_issue_edited_during_a_sync(store, stub):
     assert _title(store, api, 2) == "issue 2"  # GitHub says EDITED; the store never will
 
     _bd(store, api, *github_repull_argv([2]))  # the overlap re-pull's shape
+    assert _title(store, api, 2) == "issue 2 EDITED during a sync"
+
+
+def test_bd_1_4_pull_lists_an_issue_edited_during_a_sync(store, stub):
+    if _skips_mid_sync_edits():
+        pytest.skip(f"bd {_bd_version()} skips a mid-sync edit; bd 1.4.0 and later list it")
+    github, api = stub
+    _sync_four_times(store, api, github)
+
+    assert github.listings[3]["returned"] == 1  # sync 4 lists the issue edited during sync 3
     assert _title(store, api, 2) == "issue 2 EDITED during a sync"
