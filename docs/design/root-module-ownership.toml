@@ -32,6 +32,7 @@ rationale = "Existing package-root process composition debt scheduled for bootst
 paths = [
   "src/beadhive/cli_entrypoint.py",
   "src/beadhive/host_daemon_entrypoint.py",
+  "src/beadhive/remote_behind.py",
 ]
 
 [[root_class]]

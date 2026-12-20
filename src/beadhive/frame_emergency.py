@@ -25,10 +25,45 @@ def audit(event, record, *, prefix=None, revision=None):
     )
 
 
+#: The identity fields a signed heartbeat receipt binds (:func:`_require_beat`), each mapped
+#: to where a data-switched SQL frame's server-stamped session row binds it instead
+#: (bh-r70zoy). The session row is an ``UPDATE`` stamped by the HQ server in its own runtime
+#: database by the one account provisioned for the incarnation, so its identity is the
+#: committed registry route that owns the table, read AS OF the same verified authority head
+#: as the grant. A receipt field missing here has no session-row equivalent and is refused
+#: by name (:func:`_require_session`), never skipped.
+SESSION_ROW_EQUIVALENTS = {
+    "frame_id": "registry route frame_id",
+    "holderIdentity": "registry route holder_identity",
+    "instance_ref": "registry route instance_ref",
+    "beadyard_id": "signed registration beadyard_id",
+    "key_id": "registry route signer_fingerprint",
+    "epoch": "registry route and session row epoch",
+    "audience": "session read at the grant's own authority head",
+    "config_revision": "committed hive policies at that head",
+}
+
+
 def authorize(
-    record, *, prefix, reason, duration, revision, now, registration, beat, execution_digest
+    record,
+    *,
+    prefix,
+    reason,
+    duration,
+    revision,
+    now,
+    registration,
+    beat,
+    execution_digest,
+    session=None,
 ):
-    """Caller verified signed registration/receipt and original revision/host/release CAS."""
+    """Caller verified signed registration/receipt and original revision/host/release CAS.
+
+    The liveness evidence is the verified heartbeat receipt ``beat`` when there is one. A
+    data-switched SQL frame has none: its ``session``
+    (:class:`~beadhive.hq_sql_session.SessionEvidence`) is judged instead, binding the same
+    identity (:data:`SESSION_ROW_EQUIVALENTS`), and must be fresh and carry a current
+    measured release."""
     if (
         type(duration) not in (int, float)
         or not math.isfinite(duration)
@@ -37,7 +72,7 @@ def authorize(
         or record["cordoned"]
         or not record["desired"]["declared"]
         or registration is None
-        or beat is None
+        or (beat is None and session is None)
     ):
         raise ValueError("emergency admission requires declared uncordoned live grant and evidence")
     authority, desired = record["authority"], record["desired"]
@@ -46,11 +81,16 @@ def authorize(
     expiry = authority["candidate_expires_at"]
     if expiry is not None and now >= expiry:
         raise ValueError("emergency admission cannot revive expired candidate authority")
-    _require_identity(registration, beat, authority, desired)
-    running = beat.release.model_dump()
+    _require_registration(registration, authority, desired)
+    if beat is not None:
+        _require_beat(beat, authority)
+        running = beat.release.model_dump()
+    else:
+        running = _require_session(session, authority, revision)
     # The release the frame runs is its verified beat's measured release, as the eligibility
-    # predicate ``release_matches`` reads it. The registration's release is what the frame ran
-    # when it registered and is never refreshed, so it is informational here (bh-4y946b).
+    # predicate ``release_matches`` reads it (on the session carrier: its evidence row's). The
+    # registration's release is what the frame ran when it registered and is never refreshed,
+    # so it is informational here (bh-4y946b).
     if running != desired["release"]:
         raise ValueError(
             "emergency admission release mismatch: the frame runs "
@@ -83,8 +123,8 @@ def describe_release(release):
     return f"{release.get('id')} ({release.get('digest')})"
 
 
-def _require_identity(registration, beat, authority, desired):
-    """The signed registration and verified beat name exactly the granted incarnation.
+def _require_registration(registration, authority, desired):
+    """The signed registration names exactly the granted incarnation and its capabilities.
 
     Every identity field is compared; the refusal names the first that differs."""
     expected = {
@@ -101,7 +141,11 @@ def _require_identity(registration, beat, authority, desired):
         or registration.capabilities.model_dump() != desired["caps"]
     ):
         raise ValueError("emergency admission capabilities mismatch: registration capabilities")
-    granted = {
+
+
+def _beat_identity(authority):
+    """What a verified heartbeat receipt must carry, field by field."""
+    return {
         "frame_id": authority["frame_id"],
         "holderIdentity": authority["holder_identity"],
         "instance_ref": authority["instance_ref"],
@@ -111,9 +155,68 @@ def _require_identity(registration, beat, authority, desired):
         "audience": authority["audience"],
         "config_revision": authority["config_revision"],
     }
-    for field, value in granted.items():
+
+
+def _require_beat(beat, authority):
+    """The verified beat names exactly the granted incarnation; the refusal names the field."""
+    for field, value in _beat_identity(authority).items():
         if getattr(beat, field) != value:
             raise ValueError(f"emergency admission identity mismatch: heartbeat {field}")
+
+
+def _require_session(session, authority, revision):
+    """Judge a session-row frame's liveness; return the release its evidence row measured.
+
+    Binds every identity field a receipt binds (:data:`SESSION_ROW_EQUIVALENTS`; the
+    beadyard through the signed registration, already compared), then requires the session
+    row fresh by the HQ server's clock and committed TTL, and the evidence row for the
+    grant's epoch, measured and fresh. Conformance stays waived, as on the receipt path."""
+    missing = [field for field in _beat_identity(authority) if field not in SESSION_ROW_EQUIVALENTS]
+    if missing:
+        raise ValueError(
+            "emergency admission identity unbound: the session row has no equivalent of the "
+            f"heartbeat's {missing[0]}"
+        )
+    route = {
+        "frame_id": authority["frame_id"],
+        "holder_identity": authority["holder_identity"],
+        "instance_ref": authority["instance_ref"],
+        "signer_fingerprint": authority["key_fingerprint"],
+        "epoch": authority["epoch"],
+    }
+    for field, value in route.items():
+        if getattr(session, field) != value:
+            raise ValueError(f"emergency admission identity mismatch: session route {field}")
+    observation = session.observation
+    if observation.session_epoch_matches is not True:
+        raise ValueError("emergency admission identity mismatch: session row epoch")
+    if session.authority_head != revision:
+        raise ValueError(
+            "emergency admission identity mismatch: session audience (read at another "
+            "authority head)"
+        )
+    if authority["config_revision"] not in session.config_revisions:
+        raise ValueError(
+            "emergency admission identity mismatch: session config_revision (no committed "
+            "hive policy binds the grant's)"
+        )
+    if observation.fresh is not True:
+        raise ValueError(
+            f"emergency admission requires a fresh session row: it is {observation.status} "
+            f"(renewed {observation.renewed_at or 'never'}, age {observation.age_seconds} s, "
+            f"ttl {observation.session_ttl_s} s)"
+        )
+    if observation.evidence_epoch_matches is not True:
+        raise ValueError("emergency admission identity mismatch: session evidence epoch")
+    if not observation.measured_at or observation.evidence_status == "unmeasured":
+        raise ValueError("emergency admission requires a measured release: evidence unmeasured")
+    age = observation.evidence_age_seconds
+    if age is None or not age < observation.evidence_ttl_s:
+        raise ValueError(
+            "emergency admission requires a current measured release: evidence measured "
+            f"{observation.measured_at}, age {age} s, ttl {observation.evidence_ttl_s} s"
+        )
+    return dict(observation.evidence_release)
 
 
 def revoke(record, now):

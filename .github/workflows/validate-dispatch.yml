@@ -24,7 +24,8 @@
 #   only job with `id-token: write` and `attestations: write`; every other job is read-only.
 #
 # Dispatch inputs reach scripts through env:, never through ${{ }} inside run:.  Every action is
-# pinned by commit sha.  No cache step of any kind.
+# pinned by commit sha.  No cache step of any kind, except the legs' opt-in compile cache below,
+# which is off unless the operator sets the repository variable BH_VALIDATE_LEG_CACHE to `on`.
 #
 # The fence proof is the VALIDATOR's, never the candidate's (bh-08gx1e; trust ADR section 7,
 # amendment F1).  The runner from tooling/ runs every command of a key from the candidate's tree
@@ -71,6 +72,29 @@
 # own job output (`collect_id_<slot>`), and the attest job downloads the collect documents BY
 # THOSE IDS, never by name.  A squat is overwritten by the partition job's retry (and warned
 # about), or, when every partition upload failed, nothing is bound and the key is error.
+#
+# A leg-split key's recipe leaves run IN PARALLEL (bh-b0sb1d): LEG_KEYS below names each such key
+# and its leg count (`rust:5`: fmt, clippy, test, the bd /v0 client check and deny each on its own
+# runner, so the key is no longer the run's long pole).  The plan takes the key's one shard out of
+# the shard jobs and plans its legs and one combine entry: plan -> leg -> legs-verdict -> attest.
+# Each `leg` job runs the candidate's own `just attest-<key>` with a `just` shim that skips the
+# leaves another leg runs (scripts/validate_runner.py `leg`; the leaves are the recipe's own
+# unindented `just <leaf>` lines, leaf j in leg j % N + 1, so the legs partition them by
+# construction) and uploads its leg document as data.  The `legs-verdict` job never checks out or
+# runs the candidate: it folds the legs into the key's ONE verdict (`legs-combine`, then the
+# validator's verdict CLI), uploaded under the key's usual verdict-<key>-1-of-1 name, so the key
+# still has one verdict and one attestation.  A leg that exited non-zero makes the key fail; a
+# missing, foreign or inconsistent leg makes it error, never a pass.  Only an unsharded key the
+# validator runs unfenced (FENCE_NOT_APPLICABLE_KEYS) can be leg-split; the plan refuses others.
+#
+# The legs' compile cache is opt-in (LEG_CACHE, from the repository variable
+# BH_VALIDATE_LEG_CACHE; off by default).  Its key is exact (the key, the leg, the runner, the
+# toolchain digest and the Cargo.lock digest; `validate_runner.py cache-key`) and the restore
+# has no prefix fallback.  GitHub's cache scope is the ref and every dispatch runs on the default
+# branch, so a key cannot keep one candidate's entries from another: a leg that restored records
+# cache `restore-unverified` and one that saved records `save`, and the verifier counts only
+# `none` (trust ADR section 1, condition 9).  With the cache on a run is faster and advisory;
+# a cache restore never decides a verdict, and a cold run is the verdict that counts.
 name: validate-dispatch
 run-name: bh-validate ${{ inputs.corr }}
 
@@ -132,6 +156,13 @@ env:
   # the runner, the verdict writer and the attestation writer read this one list, never the
   # candidate's recipes.  tests/test_validate_runner.py pins it to this repo's justfile.
   FENCE_NOT_APPLICABLE_KEYS: "architecture-contracts docs rust unit"
+  # The keys whose recipe leaves run as parallel legs (bh-b0sb1d), <key>:<legs>: the plan, the
+  # leg jobs and the legs-verdict job read this one list.  Each must be an unsharded key in
+  # FENCE_NOT_APPLICABLE_KEYS.
+  LEG_KEYS: "rust:5"
+  # The legs' opt-in compile cache (above): `on` only when the operator sets the repository
+  # variable BH_VALIDATE_LEG_CACHE to `on`; a run with it on is advisory for the leg-split keys.
+  LEG_CACHE: ${{ vars.BH_VALIDATE_LEG_CACHE == 'on' && 'on' || 'off' }}
 
 jobs:
   plan:
@@ -146,6 +177,10 @@ jobs:
       unfenced_max_parallel: ${{ steps.plan.outputs.unfenced_max_parallel }}
       collect_matrix: ${{ steps.plan.outputs.collect_matrix }}
       has_collect: ${{ steps.plan.outputs.has_collect }}
+      leg_matrix: ${{ steps.plan.outputs.leg_matrix }}
+      has_legs: ${{ steps.plan.outputs.has_legs }}
+      leg_max_parallel: ${{ steps.plan.outputs.leg_max_parallel }}
+      legs_matrix: ${{ steps.plan.outputs.legs_matrix }}
       max_parallel: ${{ steps.plan.outputs.max_parallel }}
       tree: ${{ steps.plan.outputs.tree }}
       commit: ${{ steps.plan.outputs.commit }}
@@ -180,7 +215,7 @@ jobs:
           if ! PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
               -m beadhive.bootstrap.remote_attestation_writer dispatch-plan --repo tooling \
               --wrapper "$WRAPPER" --sha "$SHA" --bead "$BEAD" --corr "$CORR" --backend "$BACKEND" \
-              --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+              --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" --leg-keys "$LEG_KEYS" \
               --github-output >"$planned" 2>"$RUNNER_TEMP/plan.err"; then
             echo "::error title=dispatch refused::$(tr '\n' ' ' <"$RUNNER_TEMP/plan.err")"
             exit 1
@@ -985,6 +1020,377 @@ jobs:
             exit 1
           fi
 
+  leg:
+    # The parallel legs of the LEG_KEYS keys (bh-b0sb1d), all at once: they are the run's long
+    # pole.  Each runs the candidate's own recipe on the bare runner (a leg-split key is always
+    # one the validator runs unfenced) with a `just` shim that skips the leaves another leg runs,
+    # and uploads its leg document and log as data under `leg-<key>-leg-<i>-of-<n>`.  It writes
+    # no verdict and declares no outputs: the legs-verdict job folds the legs, running no
+    # candidate code.  The opt-in compile cache (LEG_CACHE) is restored by its exact key only,
+    # before the leg runs, and what the leg did with it goes into its document.
+    needs: plan
+    if: ${{ needs.plan.outputs.has_legs == 'true' }}
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.leg_max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.leg_matrix) }}
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: check out the candidate C by sha into candidate/ (tested, never run as tooling)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - id: request
+        name: check the checkout and measure it, before any candidate code runs
+        env:
+          EXPECT_TREE: ${{ needs.plan.outputs.tree }}
+          EXPECT_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/reports"
+          echo "BH_TEST_REPORT_DIR=$work/reports" >>"$GITHUB_ENV"
+          tree="$(git -C candidate rev-parse 'HEAD^{tree}')"
+          commit="$(git -C candidate rev-parse HEAD)"
+          if [ "$tree" != "$EXPECT_TREE" ] || [ "$commit" != "$EXPECT_COMMIT" ]; then
+            echo "::error title=wrong checkout::the checkout is not the request's commit and tree"
+            exit 1
+          fi
+          echo "tree=$tree" >>"$GITHUB_OUTPUT"
+          echo "sha=$commit" >>"$GITHUB_OUTPUT"
+      - uses: ./tooling/.github/actions/validate-setup
+        with:
+          key: ${{ matrix.key }}
+          tooling: tooling
+          candidate: candidate
+      - id: cache-key
+        name: the compile cache's exact key (opt-in; the validator's script, the candidate as data)
+        if: ${{ env.LEG_CACHE == 'on' }}
+        env:
+          KEY: ${{ matrix.key }}
+          LEG: ${{ matrix.leg }}
+          LEGS: ${{ matrix.legs }}
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" cache-key --key "$KEY" \
+            --leg "$LEG" --legs "$LEGS" --checkout candidate --github-output "$GITHUB_OUTPUT"
+      - id: restore
+        name: restore the compile cache by its exact key only (no prefix fallback)
+        if: ${{ env.LEG_CACHE == 'on' && steps.cache-key.outputs.enabled == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: ${{ steps.cache-key.outputs.cache_key }}
+          path: |
+            candidate/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+      - id: cache-mode
+        name: what this leg did with the cache (none unless the opt-in cache is on)
+        env:
+          ENABLED: ${{ env.LEG_CACHE == 'on' && steps.cache-key.outputs.enabled == 'true' }}
+          OUTCOME: ${{ steps.restore.outcome }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          # A miss saves after the leg (save); a hit, or a restore that failed partway, is
+          # restore-unverified.  Either is advisory; only none counts (condition 9).
+          if [ "$ENABLED" != true ]; then
+            mode=none
+          elif [ "$OUTCOME" = success ] && [ "$HIT" != true ]; then
+            mode=save
+          else
+            mode=restore-unverified
+          fi
+          echo "mode=$mode" >>"$GITHUB_OUTPUT"
+      - id: run
+        working-directory: candidate
+        env:
+          KEY: ${{ matrix.key }}
+          LEG: ${{ matrix.leg }}
+          LEGS: ${{ matrix.legs }}
+          TREE: ${{ steps.request.outputs.tree }}
+          SHA: ${{ steps.request.outputs.sha }}
+          CACHE_MODE: ${{ steps.cache-mode.outputs.mode }}
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" leg --key "$KEY" \
+            --leg "$LEG" --legs "$LEGS" --tree "$TREE" --sha "$SHA" --cache-mode "$CACHE_MODE" \
+            --out "$RUNNER_TEMP/bh-validate/leg" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: upload artifact (attempt 1/3)
+        id: upload6a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.leg_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/leg/leg.json
+            ${{ runner.temp }}/bh-validate/leg/key.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload6a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload6b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload6a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.leg_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/leg/leg.json
+            ${{ runner.temp }}/bh-validate/leg/key.log
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload6b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload6c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload6b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.leg_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/leg/leg.json
+            ${{ runner.temp }}/bh-validate/leg/key.log
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload6c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - name: save the compile cache (opt-in, a miss only; the leg already recorded save)
+        if: ${{ !cancelled() && steps.cache-mode.outputs.mode == 'save' && steps.run.outputs.rc == '0' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: ${{ steps.cache-key.outputs.cache_key }}
+          path: |
+            candidate/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+      - name: the job fails when the leg failed
+        if: ${{ !cancelled() }}
+        env:
+          RC: ${{ steps.run.outputs.rc }}
+        run: |
+          if [ "${RC:-1}" != 0 ]; then
+            echo "::error title=leg failed::the leg exited with ${RC:-no result}"
+            exit 1
+          fi
+
+  legs-verdict:
+    # One job per leg-split key, after its legs (bh-b0sb1d).  It NEVER checks out or runs the
+    # candidate: the validator's checkout, C fetched as objects (to measure its tree first-hand),
+    # the legs' documents downloaded as untrusted data, and the validator's own scripts.  It
+    # folds the legs into the key's one result (validate_runner.py legs-combine: a red leg is a
+    # red key; a missing, foreign or inconsistent leg is error, never a pass), writes the key's
+    # ONE verdict with the validator's CLI and uploads it under the key's usual
+    # verdict-<key>-1-of-1 and junit-<key>-1-of-1 names, where the attest job reads an unfenced
+    # key's verdict.  It restores no cache.
+    needs: [plan, leg]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_legs == 'true' }}
+    name: legs ${{ matrix.label }} (never runs candidate code)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.legs_matrix) }}
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: fetch the candidate's objects only (nothing checked out, nothing executed)
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: git -C tooling fetch --quiet --no-tags --depth=1 origin "$COMMIT"
+      - id: request
+        env:
+          REQUEST_JSON: ${{ needs.plan.outputs.request }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/legs"
+          printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
+      - name: download the legs' documents (data only; a missing one is an error)
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: leg-${{ matrix.key }}-leg-*-of-${{ matrix.legs }}
+          path: ${{ runner.temp }}/bh-validate/legs
+      - id: combine
+        name: fold the legs into the key's one result (the validator's script, data only)
+        env:
+          KEY: ${{ matrix.key }}
+          LEGS: ${{ matrix.legs }}
+          TREE: ${{ needs.plan.outputs.tree }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          python3 -I tooling/scripts/validate_runner.py legs-combine --key "$KEY" --legs "$LEGS" \
+            --legs-dir "$work/legs" --tree "$TREE" --sha "$COMMIT" --out "$work/run" \
+            --proof "$work/fence/fence-proof.json" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: write the verdicts (the validator's CLI, with the candidate's tree measured first-hand)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        env:
+          KEY: ${{ matrix.key }}
+          INDEX: ${{ matrix.index }}
+          COUNT: ${{ matrix.count }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          BACKEND: ${{ needs.plan.outputs.backend }}
+          RC: ${{ steps.combine.outputs.rc }}
+          WALL: ${{ steps.combine.outputs.wall_seconds }}
+          CACHE_MODE: ${{ steps.combine.outputs.cache_mode }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          args=(verdict --request "$work/request.json" --key "$KEY" --index "$INDEX" --count "$COUNT"
+            --tree "$(git -C tooling rev-parse "$COMMIT^{tree}")"
+            --sha "$(git -C tooling rev-parse "$COMMIT^{commit}")"
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+            --no-junit --out "$work/verdict"
+            --backend "$BACKEND" --v2 --producer-backend "$BACKEND" --key-log "$work/run/key.log"
+            --fence-proof "$work/fence/fence-proof.json"
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" --cache-mode "${CACHE_MODE:-none}")
+          if [ -n "$RC" ]; then
+            args+=(--exit-code "$RC" --wall-seconds "$WALL")
+          else
+            args+=(--error --wall-seconds "${WALL:-0}") # a leg is missing or inconsistent: error
+          fi
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_validation "${args[@]}"
+      - name: stage the JUnit artifact (the legs' report and log)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/junit"
+          for f in "$work"/run/legs.json "$work"/run/key.log; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p -- "$f" "$work/junit/"; fi
+          done
+      - name: upload artifact (attempt 1/3)
+        id: upload7a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload7a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload7b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload7a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload7b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload7c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload7b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload7c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - name: upload artifact (attempt 1/3)
+        id: upload8a
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload8a.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 2/3, the upload only, never the tests)
+        id: upload8b
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload8a.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+      - name: wait before the upload retry
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload8b.outcome == 'failure' }}
+        run: sleep 20
+      - name: upload artifact (attempt 3/3, the upload only, never the tests)
+        id: upload8c
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload8b.outcome == 'failure' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+      - name: an upload that still failed is infrastructure, not a red key
+        if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload8c.outcome == 'failure' }}
+        run: |
+          echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
+      - name: the job fails when the key failed
+        if: ${{ !cancelled() }}
+        env:
+          OK: ${{ steps.combine.outputs.legs_ok }}
+          RC: ${{ steps.combine.outputs.rc }}
+        run: |
+          if [ "$OK" != true ]; then
+            echo "::error title=key failed::the legs did not all pass (rc=${RC:-error})"
+            exit 1
+          fi
+
   attest:
     # The ONLY job that may sign.  It never checks out or executes the candidate (C is fetched
     # as objects, to resolve its tree first-hand), reads the shard artifacts as untrusted data,
@@ -992,7 +1398,7 @@ jobs:
     # the run produced; acceptance is the verifier's (trust ADR section 7).  A fenced verdict
     # counts only as the artifact its own shard job bound (bh-m0ze1f), and a collect document
     # only as the one its partition job bound (bh-f0r49c): both downloaded by id.
-    needs: [plan, shard, shard-unfenced, collect, partition]
+    needs: [plan, shard, shard-unfenced, collect, partition, legs-verdict]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     name: attest (never runs candidate code)
     runs-on: ubuntu-24.04

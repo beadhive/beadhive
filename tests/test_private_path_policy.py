@@ -413,6 +413,8 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("doctor.py", "_data_store_engine", ".beads")
     | _owned("doctor.py", "_this_host_manifest", ".beads")
     | _owned("doctor.py", "_data_warnings", ".beads")
+    | _owned("doctor.py", "_data_remote_behind", ".beads")
+    | _owned("hive_sync_loop.py", "live_hq", ".beads")
     | _owned("doctor.py", "_bd_schema_skew_warnings", ".beads")
     | _owned("dolt_health.py", "probe_embedded_schema_version", ".dolt")
     | _owned("dolt_health.py", "probe_embedded_lineage", ".dolt")
@@ -513,6 +515,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("worktree_repair.py", "_roll_back", ".git")
     | _owned("worktree_local_reclaim.py", "discover_roots", ".git")
     | _owned("worktree_local_reclaim.py", "_check_local_nodes", ".git")
+    | _owned("cache_locality.py", "_main_checkout", ".git")
     | _owned("worktree_local_reclaim.py", "_default_roots", ".beadhive")
     # Recovery reads existing disposable caches and pre-migration claim markers only.
     | _owned("worktree_local_reclaim.py", "_check_clean", ".venv")
