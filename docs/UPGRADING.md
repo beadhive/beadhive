@@ -244,8 +244,14 @@ not matter, they migrate different hives):
    bd -C <checkout> doctor --json                  # read the checks: no "error" status
    ```
 
-   bd doctor exits 1 on warnings alone, so read its checks rather than its exit code. On a
-   cut-over hive also check the fence: the 44 triggers survive the migration unchanged.
+   bd doctor exits 1 on warnings alone, so read its checks rather than its exit code. An
+   `error` on `Repo Fingerprint` alone is not a migration failure. It means the stored
+   `repo_id` no longer hashes the checkout's `origin`, usually because of a re-init from another
+   checkout, a renamed repo or an init before the remote existed. Compare the stored value with
+   the one before the migration; if they are equal, continue. The fix is
+   `bd migrate --update-repo-id` on the writer
+   ([bh-bqf3bh](spikes/bh-bqf3bh-repo-fingerprint-diagnosis.md)). On a cut-over hive also
+   check the fence: the 44 triggers survive the migration unchanged.
 
    ```sh
    bd -C <checkout> sql --json \
