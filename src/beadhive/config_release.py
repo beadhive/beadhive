@@ -56,6 +56,15 @@ def release_conflict_estimator(cfg, entry) -> str:
     return str(release_value(cfg, entry, "conflict_estimator", "file-overlap"))
 
 
+def release_preflight_defers_to_push(cfg=None) -> bool:
+    """``release.preflight_defers_to_push`` (bh-er64ua; default false): may THIS host's bump
+    preflight pass without a release proof of R when the release push will prove B (step 2 of
+    trust ADR Amendment RX, RX.6)?  HOST-scoped, so it is read from the host-merged top-level
+    section only -- never from a per-hive ``release`` override, which lives in the fleet
+    document.  Only ``True`` itself turns it on."""
+    return release_cfg(cfg).get("preflight_defers_to_push") is True
+
+
 # ---- release channel staleness (bh-7daa6.6) ---------------------------------
 # How long `stable` may trail `latest` before `bh doctor` says so. Per-hive-overridable like the
 # rest of `release.*`, because the right number is a function of the hive's own release cadence.
@@ -218,6 +227,7 @@ __all__ = [
     "release_conflict_estimator",
     "release_channel_stale_days",
     "release_channel_stale_releases",
+    "release_preflight_defers_to_push",
     "claude_cfg",
     "claude_value",
     "claude_source",
