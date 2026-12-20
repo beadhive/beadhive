@@ -99,6 +99,9 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         # Elected-tenure cache (bh-ofszz): host-local refresh interval and switch.
         "hq.tenure_refresh",
         "hq.tenure_cache",
+        # HQ's own host-local Beads publish timer (bh-8fdm2h): an opt-in on the host that holds
+        # HQ's store; a fleet push can never switch it on.
+        "hq.sync",
     }
 )
 
