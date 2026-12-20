@@ -132,6 +132,64 @@ verdicts are the same. Each read still re-verifies every proof. The hook's re-re
 it is the guard that B is still proven at the push. `prepare`, the hook and B's run each print
 how long their read took.
 
+## Step 2 without R's proof: `just bump` then `just release` (bh-er64ua)
+
+Under step 2, `just release` already proves every release key of B, the exact tree it publishes,
+before anything is pushed. R's proof at the bump preflight then only fails early, and it costs a
+second full GitHub round trip per release (`just remote-attest`, about 16 minutes on v0.54.0). The
+host key `release.preflight_defers_to_push` (default `false`;
+[CONFIGURATION.md](CONFIGURATION.md#release-preflight-defers-to-push)) lets the preflight pass
+without it. The key only takes effect when all of these hold:
+
+- the key is `true` in **this host's** config document. Only the host layer is read: a value
+  in a fleet document (`fleet.yaml` or the SQL route's) or in a per-hive `release` override is
+  ignored, so each frame opts in for its own bump;
+- the hive's config accepts `release-exact` and turns on step 2 (`release_push`, RX.6);
+- R is the integration branch's tip;
+- R's read refused only because release keys have no proof: it gave one line per release key,
+  and every failing key has no local verdict and no accepted `release-exact` attestation of R.
+  A local current verdict at R that is not green is a measured red, not a missing proof, and
+  still refuses. So does a read that gives no per-key lines (an unresolved tree, an empty
+  catalog, a disabled catalog key: B's read at `just release` would refuse the same way, only
+  later), and a read where every key has a proof but the catalog drift or always-run check
+  failed;
+- the catalog drift check and the always-run check pass at R. R's read runs them only once
+  every key is green, so on this path the preflight runs both itself, exactly as a proven R
+  would have them run: the drift check on R's tree, the always-run set in the hive's clone,
+  whose HEAD is R at the preflight.
+
+Otherwise the preflight refuses. With the key off, `release-exact` not accepted, or R not the
+tip, the output is byte for byte today's. With the key on and step 2 off, or with any refusal
+above, it adds one line naming why the key did not apply. R is still read first: a green R
+passes with the usual per-key sources, and the origin/main compare (shared integration), the
+clean-tree check and the bump-parent check (RX.5) are unchanged.
+
+The step-2 path, with no `just remote-attest`:
+
+| Step | What happens |
+|---|---|
+| `just bump` | The preflight reads R. When R is not proven, it passes and says so: `→ R <sha> not proven: B's release-exact run and the release push will prove every release key of B before the push`, followed by each key's line. The bump writes B and its local tag, and fires B's own `release-exact` run in the background, as under step 2. B's local gate does not run now. If B's run cannot start, step 1's background local gate runs every key on B instead. The bump-parent relaxation (RX.5) is a config read, so it holds with nothing proven at R: no key carries from R, and every key runs on B. |
+| `just release` | `scripts/release_push_gate.py prepare` proves every release key of B, as in the step-2 table above: accepted keys from B's run, every other key locally on B. Green arms the push. |
+
+**When B's run comes back red on a key.** That key has no accepted attestation, so `prepare` runs
+it locally on B. If the local run is red too, `prepare` exits 5 with `✗ release push: B <sha> is
+not proven (...) — NOTHING WAS PUSHED`, and `just release` stops before `push-main.sh`. Main and
+the tag are still local. Undo the bump with `bh release recover` (it measures the remote first),
+then `bh release recover --apply`, which restores the pre-bump tip and deletes the local tag. Fix
+forward on main, then run `just bump` again.
+
+**Why this changes no trust rule.** Every published tree is still proven exactly: B's
+`release-exact` attestations name B's commit and tree, and the rest of B's keys run locally on
+B (R1). Nothing carries into `release-exact`: R's proof is not used for B, and nothing from R
+becomes a `release-exact` verdict of B (R2). The change removes a check of R, a tree that is
+never published. It removes no check of B. `just remote-attest` is still available. It warns
+early, and on a host without the key it gives the proof the preflight needs.
+
+The key is read by the `bh` that `just bump` runs (`BH_EXEC`, the installed `bh` by default). A
+`bh` older than this change refuses the unknown key when it loads the host config, so set the key
+only after the installed `bh` includes this change. Rollback: `bh config unset
+release.preflight_defers_to_push --scope host`.
+
 ## Exact-version rule
 
 The version must be an immediate successor of the current version (PEP 440, as the repo's

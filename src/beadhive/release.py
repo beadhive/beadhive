@@ -419,7 +419,10 @@ def _check_release(
     (:func:`selective_validation.release_exact_accepted`) and REV is the integration branch's
     tip, is R handed to the predicate, so a key with no local verdict may stand on an accepted
     ``release-exact`` attestation of R re-verified now.  ``preview`` passes nothing and so do
-    ``await``, the bump-parent check and the pre-push hook: they stay ``finish``, local."""
+    ``await``, the bump-parent check and the pre-push hook: they stay ``finish``, local.
+
+    There, and only when R's read refuses, the host's ``release.preflight_defers_to_push``
+    may stand B's mandatory proof at the release push in for R's (:func:`_deferred_to_push`)."""
     from . import prepush, selective_validation
 
     try:
@@ -430,13 +433,101 @@ def _check_release(
         if config.gate_model(cfg, entry) == "keys" and selective_validation.configured(cfg, entry):
             release_commit = _release_candidate(cfg, entry, rev) if release_exact else None
             if release_commit is not None:
-                return _check_release_exact(entry, cfg, rev, release_commit, on_miss)
+                ok, detail, sources = _check_release_exact(entry, cfg, rev, release_commit, on_miss)
+                if ok:
+                    return ok, detail
+                return _deferred_to_push(entry, cfg, release_commit, detail, sources)
             if selective_validation.attested_green(entry, cfg, rev, "release"):
                 return True, f"✓ attested green: release profile for {rev[:12]}"
             return False, f"• no green release profile for {rev[:12]} — {on_miss}"
         return prepush.check_push_main(rev, hive_id=hive, gate_cmd=gate, on_miss=on_miss)
     except Exception as exc:
         return False, f"• release proof lookup failed ({type(exc).__name__}: {exc}) — {on_miss}"
+
+
+def _deferred_to_push(
+    entry, cfg, release_commit: str, refusal: str, sources: dict[str, tuple[bool, str]]
+) -> tuple[bool, str]:
+    """The preflight's R read refused (``refusal``, with its per-key ``sources`` from
+    :func:`_check_release_exact`): may the bump go ahead on B's proof at the release push
+    instead (bh-er64ua)?
+
+    Only when this host opts in (``release.preflight_defers_to_push``, default off, read from
+    the HOST layer only) and step 2 of trust ADR Amendment RX is on for the hive
+    (:func:`_release_push_on`, which needs ``release-exact`` accepted, RX.6): then ``just
+    release`` refuses before any push unless every release key of B has a proof (B's own
+    ``release-exact`` run for accepted keys, a local run for the rest;
+    :func:`release_push_prepare`), so a MISSING proof at R is a fail-early check only.  What
+    defers is exactly that and nothing else (:func:`_not_deferrable`).  Every other case
+    returns ``refusal`` (off: byte for byte today's)."""
+    if not config.release_preflight_defers_to_push():
+        return False, refusal
+    if not _release_push_on(cfg, entry):
+        return False, (
+            f"{refusal}\n  · release.preflight_defers_to_push is on, but release-exact step 2 "
+            "(release_push, RX.6) is off for this hive: R's proof is still required"
+        )
+    why = _not_deferrable(entry, cfg, release_commit, sources)
+    if why:
+        return False, f"{refusal}\n  · release.preflight_defers_to_push is on, but {why}"
+    lines = [line for line in refusal.splitlines()[1:] if line.startswith("    ")]
+    head = (
+        f"→ R {release_commit[:12]} not proven: B's release-exact run and the release push will "
+        "prove every release key of B before the push (release.preflight_defers_to_push, "
+        "RX.6); `just release` refuses, with nothing pushed, if one is left without proof"
+    )
+    return True, "\n".join([head, *lines])
+
+
+def _not_deferrable(
+    entry, cfg, release_commit: str, sources: dict[str, tuple[bool, str]]
+) -> str | None:
+    """Why R's refusal is NOT only release keys without proof, or ``None`` when it is.
+
+    Defers only when the read produced one line per required release key, at least one key
+    failed, and every failing key has no proof at all (no local verdict, no accepted
+    ``release-exact`` attestation of R; :func:`selective_validation.source_without_proof`).
+    So it keeps the refusal for:
+
+    * no per-key lines (an unresolved tree, an empty catalog, a disabled key: the predicate
+      refuses before reading any key, and B's read at ``just release`` would refuse the same
+      way, only later);
+    * no key missing (every key has a source, so the catalog drift or always-run check failed);
+    * a local CURRENT verdict at R that is not green (a measured red is not a missing proof).
+
+    Then, because ``attested_green`` runs its catalog drift and always-run checks only once
+    every key is green, both run here on R exactly as they would for a proven R: a drifted
+    catalog or a failing always-run set at R refuses now rather than at ``just release``.
+    The always-run set runs in the hive's clone, whose HEAD is R at the preflight, the same rev
+    today's green read checks it at."""
+    from . import selective_validation
+
+    required = {key.name for key in selective_validation.required_keys(entry, cfg, "release")}
+    if not sources or set(sources) != required:
+        return (
+            "R's release read gave no result per release key (an unresolved tree, an empty "
+            "catalog or a disabled key): there is no missing proof for B's to stand in for"
+        )
+    failing = {name: text for name, (good, text) in sources.items() if not good}
+    if not failing:
+        return (
+            "every release key of R has a proof and the catalog drift or always-run check "
+            "failed: B's proof does not stand in for that"
+        )
+    red = sorted(
+        n for n, text in failing.items() if not selective_validation.source_without_proof(text)
+    )
+    if red:
+        return (
+            f"R has a local verdict that is not green for {', '.join(red)}: a measured red is "
+            "not a missing proof"
+        )
+    tree = validation_ledger.tree_of(entry, release_commit)
+    if not selective_validation.catalog_ok(entry, cfg, tree):
+        return "the catalog drift check fails at R: B's proof does not stand in for that"
+    if not validation_ledger.always_run_ok(entry, cfg):
+        return "the always-run check fails at R: B's proof does not stand in for that"
+    return None
 
 
 def _commit_of(main: Path, rev: str) -> str:
@@ -483,7 +574,8 @@ def _release_candidate(cfg, entry, rev: str) -> str | None:
 def _check_release_exact(entry, cfg, rev: str, release_commit: str, on_miss: str):
     """The release profile for R with the ``release-exact`` source (RX.3 steps 3-4): the verdict
     and one line per key naming the proof it rests on (local current, local carried, or a
-    ``release-exact`` attestation with its run) or, on a refusal, why it has none."""
+    ``release-exact`` attestation with its run) or, on a refusal, why it has none -- and the
+    per-key ``sources`` those lines came from, for :func:`_deferred_to_push` to reuse."""
     from . import selective_validation
 
     sources: dict[str, tuple[bool, str]] = {}
@@ -499,14 +591,15 @@ def _check_release_exact(entry, cfg, rev: str, release_commit: str, on_miss: str
             f"✓ attested green: release profile for {rev[:12]} (R {release_commit[:12]}; "
             "release-exact read)"
         )
-        return True, "\n".join([head, *lines])
+        return True, "\n".join([head, *lines]), sources
     missing = sorted(name for name, (good, _text) in sources.items() if not good)
     why = (
         f"  without proof: {', '.join(missing)}"
         if missing
         else "  every key has a source, but the catalog drift or always-run check failed"
     )
-    return False, "\n".join([f"• no green release profile for {rev[:12]} — {on_miss}", why, *lines])
+    refusal = "\n".join([f"• no green release profile for {rev[:12]} — {on_miss}", why, *lines])
+    return False, refusal, sources
 
 
 def _marker_path(entry) -> Path | None:

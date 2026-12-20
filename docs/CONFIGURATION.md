@@ -1907,6 +1907,22 @@ equal to the routing entry's):
 `bh doctor` shows each hive's effective table, every inert note and the shadow agreement report
 (`validation_routing` in `bh doctor --json`).
 
+### `release.preflight_defers_to_push` — the bump preflight under step 2 (host) {#release-preflight-defers-to-push}
+
+| Key | Default | Effect |
+|---|---|---|
+| `release.preflight_defers_to_push` | `false` | HOST-only (bh-er64ua). `true` lets `bh release preflight` (inside `just bump`) pass without a release proof of R, main's tip, when the hive's config accepts `release-exact` and turns on `release_push` (step 2, above). `just release` then proves every release key of B before the push, and refuses with nothing pushed if one is left without proof. The preflight says which path it took (`→ R <sha> not proven: ...`). Only release keys of R without any proof are deferred; the catalog drift and always-run checks still run at R. A key with a local current verdict at R that is not green, a disabled catalog key (any read with no per-key lines), and a failing drift or always-run check still refuse. With `release_push` off, `release-exact` not accepted, or a commit that is not main's tip, the preflight refuses as it does with the key off. |
+
+The key belongs to the host partition: set it with `bh config set
+release.preflight_defers_to_push true --scope host`. `--scope fleet` is refused for it, and the SQL
+fleet document refuses any host-only value. It is read from the host config document only: a value
+written into `fleet.yaml` by hand, and a per-hive `release` override (`managed_repos[].release`),
+are ignored. The installed `bh` that `just bump` runs
+(`BH_EXEC`) must include this change before the key is set: an older `bh` refuses the unknown key
+when it loads the host config. The step-2 `just bump` then `just release` path, the failure and
+recover path, and why trust rules R1 and R2 still hold are in
+[RELEASE-BUMP.md](RELEASE-BUMP.md#step-2-without-rs-proof-just-bump-then-just-release-bh-er64ua).
+
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
 | Key | Default | Values | Effect |

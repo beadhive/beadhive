@@ -4382,6 +4382,21 @@ class ReleaseConfig(_Section):
             "a slow-cadence hive."
         ),
     )
+    preflight_defers_to_push: bool = Field(
+        False,
+        description=(
+            "HOST-scoped (bh-er64ua). When true, `bh release preflight` (inside `just bump`) "
+            "does not require a release proof of R, the integration branch's tip, for a hive "
+            "whose config accepts release-exact AND turns on step 2 (`release_push`, trust ADR "
+            "Amendment RX, RX.6): B's own release-exact run and `just release`'s step-2 read "
+            "prove every release key of B before anything is pushed. Only release keys of R "
+            "WITHOUT proof are deferred: a local current verdict at R that is not green, a "
+            "disabled catalog key, an unresolved tree, a catalog drift or a failing always-run "
+            "check at R still refuses. False (the default): R's proof is required, as before. "
+            "Read from the HOST config document only; a fleet document (fleet.yaml or SQL) "
+            "and a per-hive `release` override do not set it."
+        ),
+    )
 
 
 # ---- backfill ----------------------------------------------------------------

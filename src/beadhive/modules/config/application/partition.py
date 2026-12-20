@@ -102,6 +102,9 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         # HQ's own host-local Beads publish timer (bh-8fdm2h): an opt-in on the host that holds
         # HQ's store; a fleet push can never switch it on.
         "hq.sync",
+        # Whether THIS frame's bump preflight may stand on the release push's proof of B instead
+        # of R's (bh-er64ua, RX.6): host-local so the factory opts in without a fleet publish.
+        "release.preflight_defers_to_push",
     }
 )
 
