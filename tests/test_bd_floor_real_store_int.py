@@ -13,8 +13,9 @@ Both bds are needed: the 1.3.x one is the ``bd`` on PATH (the stable toolchain's
 is the test binary of ``[tools.bd-test]`` (``BH_TEST_BD`` or the lane's own install prefix, never
 on PATH). Under the ``just test-bd-next`` lane ``BH_TEST_BD`` makes the 1.4.0 binary the ``bd`` on
 PATH, so the 1.3.x one is found by :func:`harness.bd_binary.production_bd` (PATH minus the test
-binary) and put first on PATH for the test (bh-qnsuoj). Either missing, or no tagged 1.3.x bd
-anywhere on PATH, skips: a store is only created
+binary) and put first on PATH for the test (bh-qnsuoj). Either missing skips; the first non-test
+``bd`` that :func:`production_bd` returns is taken as the 1.3.x one (its version is not checked
+here): a store is only created
 here, never migrated, and only ever under ``tmp_path``.
 """
 
