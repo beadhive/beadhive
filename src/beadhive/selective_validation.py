@@ -41,6 +41,13 @@ FAIL_FAST_ENV = "BH_VALIDATION_FAIL_FAST"
 #: ``work.validate.fail_fast``: the config twin of the env opt-in (the env var wins when set).
 #: A STRING entry in the free-form ``work.validate`` map, like ``precheck``: not a phase command.
 FAIL_FAST_KEY = "fail_fast"
+#: The start of every ``attested_green`` ``sources`` line for a key with NO proof at all: no
+#: local verdict (current or carried) and, on the release preflight's read, no accepted
+#: ``release-exact`` attestation of R.  A local current red never starts with it
+#: (:data:`SOURCE_NOT_GREEN`), and :func:`source_without_proof` tells the two apart.
+SOURCE_NO_PROOF = "no local verdict"
+#: The ``sources`` line for a key whose local current verdict is a measured red.
+SOURCE_NOT_GREEN = "local current verdict is not green"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -295,7 +302,7 @@ def _attested_green(
             verdict.record or {}
         ):
             green = False  # current-red (or malformed): a real result no carry can outvote
-            _source(sources, name, False, "local current verdict is not green")
+            _source(sources, name, False, SOURCE_NOT_GREEN)
         elif verdict.state == states.CURRENT:
             _source(sources, name, True, "local current verdict")
         elif verdict.state == states.CARRIED:
@@ -315,6 +322,12 @@ def _attested_green(
 def _source(sources, name: str, ok: bool, line: str) -> None:
     if sources is not None:
         sources[name] = (ok, line)
+
+
+def source_without_proof(line: str) -> bool:
+    """Is this ``attested_green`` ``sources`` line a key with no proof at all (no local
+    verdict, no accepted ``release-exact`` attestation), rather than a measured red?"""
+    return line.startswith(SOURCE_NO_PROOF)
 
 
 class _ReleaseExactRead:
@@ -366,12 +379,12 @@ class _ReleaseExactRead:
 
     def missing(self, name: str) -> str:
         if self.release_commit is None:
-            return "no local verdict"
+            return SOURCE_NO_PROOF
         reuse = self._reuse()
         if reuse is None or reuse.boundary != "release-exact":
-            return "no local verdict, and no trust entry accepts release-exact now"
+            return f"{SOURCE_NO_PROOF}, and no trust entry accepts release-exact now"
         return (
-            "no local verdict, and no release-exact attestation for this commit re-verifies "
+            f"{SOURCE_NO_PROOF}, and no release-exact attestation for this commit re-verifies "
             "now (TTL, pins, validator digests or accept_keys)"
         )
 
@@ -2128,6 +2141,8 @@ __all__ = [
     "FAIL_FAST_ENV",
     "FULL_GATE_PHASES",
     "PRECHECK_PHASE",
+    "SOURCE_NOT_GREEN",
+    "SOURCE_NO_PROOF",
     "UNRESOLVED_IMPACT_EXIT",
     "attested_green",
     "cheapest_first",
@@ -2148,5 +2163,6 @@ __all__ = [
     "release_push_accepted",
     "required_keys",
     "reverify_finish",
+    "source_without_proof",
     "warn_impact_fallback",
 ]

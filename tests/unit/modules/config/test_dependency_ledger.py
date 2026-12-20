@@ -84,7 +84,8 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
     # + 5 from the validation routing report and GH1 script tests (bh-dc5ova).
     # + 3 from the SQL-route hq push dry-run tests (bh-ilm1ey).
     # + 2 from the remote-behind doctor surface tests (bh-ilm1ey).
-    assert len(points) == 403
+    # + 1 from the bump preflight's HOST-layer key tests (bh-er64ua).
+    assert len(points) == 404
     provisioning_patches = {
         (point["line"], point["target"], point["facade_target"], point["kind"])
         for point in points
