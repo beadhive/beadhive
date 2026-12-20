@@ -353,10 +353,19 @@ digest cannot be re-activated.
 
 ### Admit and re-provision use the reference release
 
-`admit` (Git and SQL) still pins the registration and first beat to `desired.release` exactly.
-That is fine for a fresh grant, whose reference the operator chooses. An already-upgraded in-range
-host cannot be re-admitted as it stands: **admit or re-provision a host on the grant's reference
-release, or re-plan the reference** (rotate to the new release as the reference) first.
+`admit` (Git and SQL) still pins the first beat (the release the frame runs) to `desired.release`
+exactly. That is fine for a fresh grant, whose reference the operator chooses. An already-upgraded
+in-range host cannot be re-admitted as it stands: **admit or re-provision a host on the grant's
+reference release, or re-plan the reference** (rotate to the new release as the reference) first.
+
+The registration's release is informational (`bh-qe7a5u`). A registration is immutable for its
+incarnation, so after an in-place upgrade it still names the release the frame registered on.
+Ordinary admit and hive lease adoption (the SQL receiver and the Git receive guard) judge the
+running release against the grant, as emergency admission does since `bh-4y946b`, and accept a
+registration release that equals it or is a strictly older plain version (`0.29.1` under a frame
+running `0.53.1`). A registration naming a newer release than the one running (a downgrade), the
+same version on another digest, a pre-release or other non-numeric id that differs, or no release
+at all is still refused. Accepting a new registration still requires its release to be the grant's.
 
 ### Factory dogfood (operator-approved, not yet run)
 

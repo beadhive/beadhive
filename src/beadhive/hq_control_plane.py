@@ -483,6 +483,30 @@ def _session_summary(session) -> dict:
     }
 
 
+def _require_admit_release(registered, running, desired):
+    """Ordinary admit judges the release the frame runs (bh-qe7a5u).
+
+    *running* is the verified heartbeat's measured release and must be exactly the grant's
+    ``desired.release``, as before. The registration's release is what the frame ran when it
+    registered and is never refreshed, so it is informational: it may lag the running release
+    after an in-place upgrade, never lead it or be missing
+    (:func:`~beadhive.hq_authority_guard.registration_release_current`). Each refusal names
+    both values."""
+    from .frame_emergency import describe_release
+
+    if running != desired["release"]:
+        raise ControlPlaneError(
+            f"admit release mismatch: the frame runs {describe_release(running)} but its grant "
+            f"names {describe_release(desired['release'])}"
+        )
+    if not guard.registration_release_current(registered, running):
+        raise ControlPlaneError(
+            "admit release mismatch: the registration names "
+            f"{describe_release(registered)}, which is not the running release "
+            f"{describe_release(running)} or an earlier release it was upgraded from"
+        )
+
+
 class GitControlPlane:
     def __init__(self, hq_dir, *, authority_anchor=None, clock=time.time, policy_digest=""):
         self.hq_dir, self.clock = Path(hq_dir), clock
@@ -1580,11 +1604,7 @@ class GitControlPlane:
                 or now >= state["expires_at"]
             ):
                 raise ControlPlaneError("admit requires fresh trusted observation")
-            if (
-                lease["release"] != desired["release"]
-                or registration.get("release") != desired["release"]
-            ):
-                raise ControlPlaneError("admit release mismatch")
+            _require_admit_release(registration.get("release"), lease["release"], desired)
             if registration.get("capabilities") != desired["caps"]:
                 raise ControlPlaneError("admit capability mismatch")
             conformance = lease["conformance"]
@@ -2593,8 +2613,6 @@ class SqlControlPlane:
                         and now >= authority["candidate_expires_at"]
                     )
                     or now - receipts[0][2] >= latest.leaseDurationSeconds
-                    or latest.release.model_dump() != record["desired"]["release"]
-                    or registration.release.model_dump() != record["desired"]["release"]
                     or registration.capabilities.model_dump() != record["desired"]["caps"]
                     or latest.conformance.status != "conformant"
                     or latest.conformance.profile != record["desired"]["profile"]
@@ -2602,6 +2620,11 @@ class SqlControlPlane:
                     or any(check.status == "fail" for check in latest.conformance.checks)
                 ):
                     raise ControlPlaneError("admit requires current complete trusted evidence")
+                _require_admit_release(
+                    registration.release.model_dump() if registration.release else None,
+                    latest.release.model_dump(),
+                    record["desired"],
+                )
                 if reviewing_emergency:
                     record["emergency"].update(review_required=False, revoked_at=now)
                 if not reviewing_emergency and target["active"] and not supersede:
