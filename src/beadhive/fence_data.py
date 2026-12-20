@@ -1568,17 +1568,22 @@ class FenceNode:
 # =============================================================================================
 
 
-def engine_for(hive_dir: Path) -> FenceEngine | None:
+def engine_for(
+    hive_dir: Path, *, remote: str = _REMOTE, env: Mapping[str, str] | None = None
+) -> FenceEngine | None:
     """The engine for ``hive_dir``'s store per bd's own persisted mode, or ``None`` when the
-    mode is unknown or the store is not on this host. Filesystem facts only, no subprocess."""
+    mode is unknown or the store is not on this host. Filesystem facts only, no subprocess.
+    ``remote`` / ``env`` are passed to the engine (defaults: ``origin``, the process env)."""
     hive_dir = Path(hive_dir)
     mode = store_locator.dolt_mode(hive_dir)
     if mode == "embedded":
         db = store_locator.embedded_database_dir(hive_dir)
-        return DoltCliEngine(db) if (db / ".dolt").is_dir() else None
+        return DoltCliEngine(db, remote=remote, env=env) if (db / ".dolt").is_dir() else None
     if mode == "server":
         db = store_locator.database_dir(hive_dir)
-        return BdServerEngine(hive_dir, db_dir=db if (db / ".dolt").is_dir() else None)
+        return BdServerEngine(
+            hive_dir, remote=remote, env=env, db_dir=db if (db / ".dolt").is_dir() else None
+        )
     return None
 
 
