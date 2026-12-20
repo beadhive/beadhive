@@ -23,6 +23,22 @@ def _local_failure_log(monkeypatch, tmp_path_factory):
     return home
 
 
+_REAL_CONTROL_PLANE_MANIFEST = report._control_plane_manifest
+_REAL_LOCAL_MANIFEST = report._local_manifest
+
+
+@pytest.fixture(autouse=True)
+def _no_real_frame_manifest(monkeypatch):
+    """No test reads this host's real HQ (control plane or local clone) for frame caps; a test of
+    the caps lookup restores the real readers over a fake plane and a scratch HQ dir."""
+
+    def absent():
+        raise FileNotFoundError("no frame manifest in tests")
+
+    monkeypatch.setattr(report, "_control_plane_manifest", absent)
+    monkeypatch.setattr(report, "_local_manifest", absent)
+
+
 @pytest.fixture
 def plane(monkeypatch):
     release = {"id": "beadhive-factory-v0.21.3", "digest": "sha256:" + "a" * 64}
@@ -702,6 +718,173 @@ def test_hives_ready_still_requires_hive_whose_frame_policy_matches(monkeypatch)
 def test_hives_ready_requires_all_when_caps_unknown(monkeypatch):
     check, seen = _hives_ready(monkeypatch, [_ARM], None, set())
     assert check["status"] == "fail" and seen == ["arm"]
+
+
+# ---- frame caps come from the control-plane manifest, then the local one (bh-w8an3p) --------
+
+_FRAME = "frame-x"
+
+
+def _manifest(arch: str) -> dict:
+    return {
+        "host_id": _FRAME,
+        "frame_id": "frame",
+        "state": "active",
+        "release": {"id": "release", "digest": "sha256:" + "1" * 64},
+        "capabilities": {
+            "isolation": "kvm",
+            "trust_zone": "self-hosted",
+            "arch": arch,
+            "harnesses": ["claude"],
+            "max_sessions": 2,
+        },
+        "instance_ref": "vm",
+        "label": "fixture",
+        "os": "linux",
+        "arch": arch,
+        "role": "executor",
+        "identity": {"kind": "none"},
+    }
+
+
+@pytest.fixture
+def frame_hq(monkeypatch, tmp_path):
+    """The real caps readers over a scratch HQ dir (no local manifest) and a fake HQ route.
+
+    ``route(name, committed=...)`` sets the host's ``hq.route``; on ``api`` the control plane is
+    the real :func:`control_plane` dispatch onto a fake hq-service whose committed config holds
+    ``committed`` as ``hosts/frame-x.yaml`` (parsed by the real committed-manifest reader)."""
+    from beadhive import hq_control_plane
+
+    monkeypatch.setattr(report, "_control_plane_manifest", _REAL_CONTROL_PLANE_MANIFEST)
+    monkeypatch.setattr(report, "_local_manifest", _REAL_LOCAL_MANIFEST)
+    monkeypatch.setattr(report.config, "hq_dir", lambda: tmp_path)
+    monkeypatch.setattr(report.host, "host_id", lambda: _FRAME)
+    monkeypatch.delenv("BH_HQ_ROUTE", raising=False)
+
+    def route(name, committed=None):
+        monkeypatch.setattr(hq_control_plane.config, "load_host", lambda: {"hq": {"route": name}})
+        documents = []
+        if committed is not None:
+            out = StringIO()
+            YAML().dump(committed, out)
+            documents.append(SimpleNamespace(path=f"hosts/{_FRAME}.yaml", content=out.getvalue()))
+        snapshot = SimpleNamespace(documents=documents)
+        api = SimpleNamespace(
+            load_host_manifest=lambda host_id: hq_control_plane._committed_host_manifest(
+                snapshot, host_id
+            )
+        )
+        monkeypatch.setattr(hq_control_plane, "api_control_plane", lambda _host_config: api)
+
+    route.hq_dir = tmp_path
+    return route
+
+
+def _measure_default_caps(monkeypatch, entries, ready_prefixes):
+    """``measure_conformance`` with caps left to the frame lookup (the conformance job's path)."""
+    monkeypatch.setattr(report, "config_valid", lambda: True)
+    seen = []
+
+    def ready(entry):
+        seen.append(entry["prefix"])
+        return entry["prefix"] in ready_prefixes
+
+    monkeypatch.setattr(report, "hive_ready", ready)
+    checks = report.measure_conformance({"managed_repos": entries}, host_id=_FRAME)
+    return {c["id"]: c for c in checks}["hives-ready"], seen
+
+
+def _hive(prefix, arch):
+    return {"prefix": prefix, "frame_policy": {"requires": {"arch": arch}}}
+
+
+@pytest.mark.parametrize(
+    ("frame_arch", "excluded_arch"),
+    [
+        ("arm64", "x86_64-linux"),  # the reported Mac: x86-only hives on an arm64 frame
+        ("x86_64-linux", "arm64"),  # the factory: arm64-only hives on an x86_64-linux frame
+    ],
+)
+def test_api_route_without_local_manifest_reads_caps_from_the_control_plane(
+    monkeypatch, frame_hq, frame_arch, excluded_arch
+):
+    frame_hq("api", committed=_manifest(frame_arch))
+    assert not (frame_hq.hq_dir / "hosts").exists()  # no local manifest on this host
+    entries = [_hive("infra", excluded_arch), _hive("hl", excluded_arch), _hive("own", frame_arch)]
+    check, seen = _measure_default_caps(monkeypatch, entries, {"own"})
+    assert check["status"] == "pass"
+    assert seen == ["own"]  # excluded hives are not required ready
+    assert "skipped (frame_policy excludes this frame): infra, hl" in check["evidence"]
+    assert "unreadable" not in check["evidence"]
+
+
+def test_caps_unreadable_from_every_source_fails_closed_naming_the_sources(
+    monkeypatch, frame_hq, _local_failure_log
+):
+    frame_hq("api", committed=None)  # hq-service has no committed manifest; no local one either
+    entries = [_hive("infra", "arm64")]
+    check, seen = _measure_default_caps(monkeypatch, entries, set())
+    assert check["status"] == "fail" and seen == ["infra"]  # still required, as before
+    assert check["evidence"] == (
+        "measured check failed; frame capabilities unreadable (control-plane manifest: "
+        "CommittedManifestAbsent; local manifest: FileNotFoundError): frame_policy not applied"
+    )
+    line = (_local_failure_log / report.FAILURE_LOG_RELATIVE_PATH).read_text()
+    assert "hive=infra subcheck=frame_caps reason=unreadable" in line
+
+
+def test_caps_unreadable_still_passes_when_every_policed_hive_is_ready(monkeypatch, frame_hq):
+    frame_hq("api", committed=None)
+    check, seen = _measure_default_caps(monkeypatch, [_hive("infra", "arm64")], {"infra"})
+    assert check["status"] == "pass" and seen == ["infra"]
+    assert check["evidence"].startswith("measured check passed; frame capabilities unreadable (")
+
+
+def test_caps_unreadable_without_frame_policies_leaves_evidence_unchanged(monkeypatch, frame_hq):
+    frame_hq("api", committed=None)
+    check, _ = _measure_default_caps(monkeypatch, [{"prefix": "plain"}], {"plain"})
+    assert check["evidence"] == "measured check passed"
+
+
+def test_manifest_without_capabilities_is_named_as_such(frame_hq):
+    committed = _manifest("arm64")
+    del committed["capabilities"]
+    frame_hq("api", committed=committed)
+    caps, gap = report._frame_caps()
+    assert caps is None
+    assert "control-plane manifest: no capabilities" in gap
+    assert "local manifest: FileNotFoundError" in gap
+
+
+def _save_local(hq_dir, arch):
+    from beadhive import hosts
+
+    hosts.save(hq_dir, hosts.HostManifest.model_validate(_manifest(arch)))
+
+
+def test_git_route_reads_the_local_manifest_through_the_control_plane(monkeypatch, frame_hq):
+    frame_hq("sql")  # no SQL binding enabled + default hq.mode git: the HQ-clone plane
+    _save_local(frame_hq.hq_dir, "x86_64-linux")
+    monkeypatch.setattr(report, "_local_manifest", lambda: pytest.fail("plane read it first"))
+    entries = [_hive("infra", "arm64"), _hive("own", "x86_64-linux")]
+    check, seen = _measure_default_caps(monkeypatch, entries, {"own"})
+    assert check["status"] == "pass" and seen == ["own"]
+    assert "skipped (frame_policy excludes this frame): infra" in check["evidence"]
+
+
+def test_falls_back_to_the_local_manifest_when_the_control_plane_is_unreadable(
+    monkeypatch, frame_hq
+):
+    from beadhive.hq_control_plane import ControlPlaneError
+
+    def unreachable():
+        raise ControlPlaneError("plane down")
+
+    monkeypatch.setattr(report, "_control_plane_manifest", unreachable)
+    _save_local(frame_hq.hq_dir, "x86_64-linux")
+    caps, gap = report._frame_caps()
+    assert gap is None and caps["arch"] == "x86_64-linux"
 
 
 def test_failure_log_names_hive_and_subcheck_and_stays_out_of_evidence(
