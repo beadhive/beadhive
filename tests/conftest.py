@@ -89,6 +89,24 @@ def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
     monkeypatch.setattr(fleet_reader_guard, "switches", lambda: [])
 
 
+_DOCTOR_MODULES = ("test_doctor", "test_machine_json", "test_mcp_doctor_resource")
+
+
+@pytest.fixture(autouse=True)
+def _doctor_plugin_root_off_the_checkout(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory
+) -> None:
+    """Doctor tests never read the checkout's gitignored ``.mcp.json`` (bh-vk36yr): the plugin
+    root falls back to the source checkout, so a primary checkout's local file would be read.
+    ``BH_PLUGIN_DIR`` points it at an empty scratch directory, so results are identical with and
+    without a local ``.mcp.json``. A test that sets ``BH_PLUGIN_DIR`` itself overrides this."""
+    if not request.module.__name__.rpartition(".")[2].startswith(_DOCTOR_MODULES):
+        return
+    monkeypatch.setenv(
+        "BH_PLUGIN_DIR", str(tmp_path_factory.mktemp("doctor-plugin-root", numbered=True))
+    )
+
+
 @pytest.fixture(autouse=True)
 def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hives-ready remeasure (bh-7akxs) never retries or waits in a test by default; a test of
