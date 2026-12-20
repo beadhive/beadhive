@@ -1259,7 +1259,18 @@ class BdEngine:
         args = ["dolt", "pull"]
         if remote:
             args += ["--remote", remote]
-        return self._state_call(args, cwd, env=_extra_env(transfer_env(args, cwd), extra_env))
+        env = _extra_env(transfer_env(args, cwd), extra_env)
+
+        def run_pull():
+            return self._state_call(args, cwd, env=env)
+
+        # A fenced replica never merges: level, fast-forward, level (bh-cwyj6s). Writers,
+        # single-host hives and `open` replicas pull exactly as before.
+        replica = importlib.import_module("beadhive.replica_sync")
+        store = replica.store_for(Path(cwd), remote=remote, env=env) if cwd is not None else None
+        if store is None:
+            return run_pull()
+        return replica.pull(store, run_pull, remote=remote or "origin", where=str(cwd))
 
     # ---- remote lifecycle (bh-b1scz.3; docs/design/hq-dolt-remote-descriptor-adr.md) ----
 
