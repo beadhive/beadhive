@@ -212,6 +212,32 @@ the one above, unchanged. In `bh doctor --json` the bar is `.validation_routing.
 never use it: `work.landing` not `local`, `work.validation` not `relaxed`, or
 `work.integration.mode` `shared` (F5). It is never a refusal.
 
+## Which bd the runners use
+
+A `gh-actions` runner and this host can validate the same key on different bd versions.
+
+| Where a key runs | bd | Why |
+|---|---|---|
+| `validate-dispatch.yml` (phase 2): every shard and collect job | **1.3.4** | `validate-setup` installs `[tools.bd]` from the **validator's** (`tooling`) `scripts/toolchain.toml` |
+| `validate.yml` (phase 1) | **1.3.4** | the same action, from the candidate's `scripts/toolchain.toml` |
+| `local` (this host) | the `bd` on `PATH` | 1.4.0 on the factory since the 2026-12-18 cutover; 1.3.4 on a stable-channel host |
+
+The runners never install `[tools.bd-test]`, so they move to bd 1.4.x only when `[tools.bd]` does
+(with the stable channel, bh-or9z8t.3). Measured on 2026-12-20: every job of run `50584719763`
+(the integration, stateful, root-composition and rust shards and both collect jobs) printed
+`bd 1.3.4: bd version 1.3.4 (7ef2fd05e)` in its `validate-setup` step.
+
+So a remote verdict and a local one for the same tree can come from different bd versions. The
+real-bd tests are green on both: where bd 1.3.4 and 1.4.0 behave differently, a test gates on the
+measured bd version and asserts each version's behaviour; it never loosens an assertion
+(bh-6thfou). To run them on each bd by hand: `just test-bd-next all all` runs them on the bd
+1.4.0 test binary, and `just test-bd-next all all 4 production`, with the bd 1.3.4 pin first on
+`PATH`, runs them on 1.3.4. The stateful lane takes the bd from `BH_TEST_BD`
+(`BH_TEST_BD=<bd> just attest-stateful`). The two tests that need both bds at once
+(`tests/test_bd_floor_real_store_int.py` and the v66 migration in `tests/test_fence_v74_int.py`)
+skip in both lanes; they run with the bd 1.3.4 pin first on `PATH`, `BH_TEST_BD` unset and the
+1.4.0 test binary in its own prefix.
+
 ## Known limits
 
 These are properties of the code as it stands. None is hidden by the report.
