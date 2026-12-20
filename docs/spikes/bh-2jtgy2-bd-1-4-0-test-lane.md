@@ -97,6 +97,19 @@ The root `conftest` calls `activate()`, which puts the shim first on `PATH` for 
 process and everything it spawns. If `BH_TEST_BD` is unset, nothing changes. If it is set but
 unusable, the run stops (`pytest.UsageError`); it never falls back to the production bd.
 
+### Pitfalls (bh-qnsuoj)
+
+- The test `bd` is first on `PATH`, so a test that also needs the production 1.3.x bd must not use
+  `shutil.which("bd")`: use `harness.bd_binary.production_bd()` (PATH minus the test binary).
+  `tests/test_bd_floor_real_store_int.py` does, and so runs (is not skipped) in this lane.
+- The oracle-drift PATH shim: a stand-in `bd` placed under `/tmp` or `~/.cache` is invisible inside
+  the isolate fence, so a drift or oracle check that relies on such a shim silently runs the real
+  `bd` (or none). Put any shim on a path the fence mounts (the run's `build/test-bd-next/<stamp>/`
+  directory or the fence's private `TMPDIR`), and print `bd --version` from inside to prove it.
+- Each claim under a tagged 1.3.x bd makes one `bd sql` schema probe (15 s timeout) to learn the
+  store's schema (`bd_floor.require_atomic_claim`); a 1.4+ or untagged bd makes none. It is
+  documented, not cached, because a cached schema goes stale across `bd migrate schema`.
+
 ### Commands run
 
 ```sh

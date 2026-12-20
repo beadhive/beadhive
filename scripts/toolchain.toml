@@ -104,6 +104,7 @@ version = "1.4.0"
 kind = "archive"
 default = false   # test lane only; pass --tool bd-test
 own_prefix = "bd-test-1.4.0"
+flake = "beads-latest"   # the latest toolchain's 1.4.0 pin: its hashes are drift-checked (bh-qnsuoj)
 version_cmd = ["bd", "version"]
 source = "https://github.com/gastownhall/beads/releases/download/v1.4.0/checksums.txt (a test binary for bh-h4a82k, not the production pin)"
 

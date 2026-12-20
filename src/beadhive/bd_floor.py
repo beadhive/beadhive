@@ -81,7 +81,12 @@ def require_atomic_claim(
     below 1.4.0 and only when ``hive_dir`` is given).
 
     ``version_line`` is ``bd --version``'s output; omitted, the process-memoized local probe is
-    used."""
+    used.
+
+    Cost: the store probe is one ``bd sql`` schema read (15 s timeout, ``dolt_health``), made by
+    each claim under a tagged 1.3.x bd and by nothing else; a 1.4+ or untagged bd, or a call with
+    no ``hive_dir``, never runs it. It is not cached: a claim is its own process, and a cached
+    schema would go stale across a ``bd migrate schema`` in the same process."""
     if version_line is None:
         from . import dolt_health
 
@@ -105,5 +110,5 @@ def require_atomic_claim(
         raise BdTooOldError(
             f"bd {shown} cannot open this hive's store: it is at schema v{schema} (migrated by "
             f"bd {needed}) and a 1.3.x bd only knows up to v66. The minimum bd for this store "
-            f"is {needed}. Upgrade to {RELEASED_BD_ADVICE}."
+            f"is {needed}. Upgrade to bd {needed} or newer."
         )
