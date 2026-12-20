@@ -63,7 +63,7 @@
             pyproject-build-systems.overlays.wheel
             (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
           ] ++ extraOverlays));
-          venv0 = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" ]; };
+          venv0 = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" "release-verify" ]; };
           venv = if fixVenv == "" then venv0 else venv0.overrideAttrs
             (old: { postInstall = (old.postInstall or "") + fixVenv; });
           inherit (pkgs.callPackages pyproject-nix.build.util { }) mkApplication;
