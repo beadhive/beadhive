@@ -60,6 +60,7 @@ def _ok(stdout="Pull complete.\n"):
 AUTO = ("a" * 32, "auto-commit before pull", "beads")
 MERGE = ("b" * 32, "Merge branch 'origin/main' into main", "root")
 WORK = ("c" * 32, "bd: update bh-1 status", "dev")
+RECOMPUTE = ("f" * 32, "bd: recompute is_blocked after pull", "beads")
 
 
 @pytest.mark.parametrize(
@@ -69,6 +70,13 @@ WORK = ("c" * 32, "bd: update bh-1 status", "dev")
         ("Merge branch 'origin/main' into main", True),
         ("Merge branch 'backup/main' into main", True),
         ("bd init", True),
+        # measured on bd 1.4.0: bd recomputes is_blocked after a pull (merge AND fast-forward)
+        ("bd: recompute is_blocked after pull", True),
+        # pinned: only the exact subjects bd writes unasked
+        ("bd init --force", False),
+        ("bd initialize", False),
+        ("bd: recompute is_blocked (full)", False),
+        ("doctor: recompute is_blocked for all issues", False),
         (fence_orphan.REPLICA_WORKING_SET_MESSAGE, True),
         ("auto-commit before pull\n\nbody", True),
         ("bd: create issue", False),
@@ -142,6 +150,48 @@ def test_pull_levels_pulls_then_levels_again_and_reports_what_it_kept():
     assert res.stdout.startswith("Pull complete.\n")
     assert res.stdout.count("replica: kept") == 2
     assert [c for c in store.mutations() if c[0] == "reset"] == [("reset", TRACKING)] * 2
+
+
+def test_pull_keeps_bds_post_pull_recompute_instead_of_refusing():
+    """bd 1.4.0 commits ``bd: recompute is_blocked after pull`` even on a fast-forward over a
+    remote whose derived ``is_blocked`` is stale (measured, bh-cwyj6s). The after-pull level
+    keeps it and resets; it must not refuse, or the replica stops syncing."""
+    store = FakeStore(head="d" * 32)
+
+    def run_pull():
+        store.ahead = [dict(zip(("commit_hash", "message", "committer"), RECOMPUTE, strict=True))]
+        return _ok()
+
+    res = fence_orphan.replica_pull(store, run_pull, clock=lambda: NOW)
+    assert res.returncode == 0, res.stderr
+    assert not hasattr(res, "replica_refused")
+    assert "replica: kept ffffffff 'bd: recompute is_blocked after pull'" in res.stdout
+    assert ("reset", TRACKING) in store.mutations()
+    assert fence_orphan.kept_lines(res) == [
+        line for line in res.stdout.splitlines() if line.startswith("replica: kept")
+    ]
+
+
+def test_a_refusal_after_the_pull_carries_the_named_commits():
+    store = FakeStore()
+
+    def run_pull():
+        store.ahead = [dict(zip(("commit_hash", "message", "committer"), WORK, strict=True))]
+        return _ok()
+
+    res = fence_orphan.replica_pull(store, run_pull)
+    assert res.returncode == 1
+    assert [c.hash for c in res.replica_refused.commits] == [WORK[0]]
+    assert "the level after it refused" in res.stderr
+
+
+def test_refusal_summary_is_one_line_naming_every_commit():
+    exc = fence_orphan.ReplicaRefused(
+        "✗ x: long\n    text", [fence_orphan.LocalCommit(WORK[0], WORK[1], WORK[2])]
+    )
+    line = exc.summary()
+    assert "\n" not in line
+    assert "cccccccc 'bd: update bh-1 status' by dev" in line
 
 
 def test_pull_refuses_before_pulling_on_a_foreign_commit():
@@ -291,3 +341,39 @@ def test_an_adopt_whose_level_cannot_run_goes_on(monkeypatch, tmp_path):
 
     monkeypatch.setattr(fence_orphan, "level_before_adopt", level)
     host_adopt._level_replica("hl", tmp_path)  # logged, not raised
+
+
+# ---- claim / resume refresh (work._pull_state) ----------------------------------------------
+
+
+class _PullEngine:
+    def __init__(self, result):
+        self.result = result
+
+    def pull_state(self, cwd, **_kw):
+        return self.result
+
+
+def test_claim_refresh_warning_names_the_refused_commit(monkeypatch, capsys):
+    from beadhive import work
+
+    exc = fence_orphan.ReplicaRefused(
+        "✗ /hive: multi\n    line", [fence_orphan.LocalCommit(WORK[0], WORK[1], WORK[2])]
+    )
+    res = fence_orphan.replica_refused_result(exc)
+    monkeypatch.setattr(engine, "get_engine", lambda cfg: _PullEngine(res))
+    reason = work._pull_state({}, "/hive")
+    err = capsys.readouterr().err
+    assert "state pull refused" in err
+    assert "cccccccc 'bd: update bh-1 status' by dev" in err
+    assert "cccccccc" in reason
+
+
+def test_claim_refresh_reports_what_a_level_kept(monkeypatch, capsys):
+    from beadhive import work
+
+    kept = "replica: kept ffffffff 'bd: recompute is_blocked after pull' by beads on bh/x"
+    res = _ok(f"Pull complete.\n{kept}\n")
+    monkeypatch.setattr(engine, "get_engine", lambda cfg: _PullEngine(res))
+    assert work._pull_state({}, "/hive") == ""
+    assert f"→ {kept}" in capsys.readouterr().err

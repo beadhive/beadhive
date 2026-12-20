@@ -59,6 +59,8 @@ from .writer_adopt import DataUnreachable, WriterRow
 
 __all__ = [
     "BD_AUTO_COMMIT",
+    "BD_INIT",
+    "BD_RECOMPUTE_AFTER_PULL",
     "MERGE_PREFIX",
     "ORPHAN_PATTERN",
     "REPLICA_KEPT_PREFIX",
@@ -69,6 +71,7 @@ __all__ = [
     "ReplicaStore",
     "bd_owned",
     "fenced_replica",
+    "kept_lines",
     "level_before_adopt",
     "level_replica",
     "local_commits",
@@ -549,6 +552,29 @@ def merge_orphan(node: FenceNode, branch: str, *, frame: str) -> MergeResult:
 # reset), then bd's own ``bd dolt pull`` (now a fast-forward), then level again in case bd still
 # committed something of its own. Writers, single-host hives, forwarded checkouts and ``open``
 # replicas keep the plain ``bd dolt pull``.
+#
+# bd's own commits, measured on bd 1.4.0 (98652e20e) with two bd server-mode frames sharing a
+# ``git+file://`` remote (committer ``beads`` for bd's, the SQL user for the merge):
+#
+# * ``auto-commit before pull`` — a pull over a dirty working set commits it first.
+# * ``Merge branch 'origin/main' into main`` — a pull whose local main is not an ancestor.
+# * ``bd init`` — a joining frame's own init commit on top of the remote it cloned (exactly
+#   that subject; ``bd init`` writes no other message into the store).
+# * ``bd: recompute is_blocked after pull`` — after ANY pull that changed issues, bd recomputes
+#   the derived ``is_blocked`` column over the pulled range and commits when it differs. Seen
+#   both after a merge (the writer added a dependency while the replica's dirty set closed its
+#   target) and on a plain fast-forward over a remote whose ``is_blocked`` was stale (the
+#   writer closed the target by raw SQL). The fast-forward case is the one a levelled replica
+#   hits, so without it in the set the after-pull level would refuse and the replica would stop
+#   syncing. Kept and reset like the others: a replica mirrors the writer, derived staleness
+#   included, and the writer's next recompute repairs it. A pull that changes nothing (already
+#   level) commits nothing.
+#
+# Left out on purpose: ``bd: recompute is_blocked (full)`` and ``doctor: recompute is_blocked for
+# all issues`` are written only by an operator's ``bd recompute-blocked`` / ``bd doctor --fix``,
+# never by a pull; ``bd: recheck blocked after …`` was not seen on any pull. An unrecognised
+# commit refuses loudly (naming it) rather than being reset, so a missing entry costs a stopped
+# replica, never lost work.
 
 #: The dated branches a replica level keeps local commits on (local only; never pushed).
 REPLICA_KEPT_PREFIX = "bh/replica-kept/"
@@ -556,6 +582,11 @@ REPLICA_KEPT_PREFIX = "bh/replica-kept/"
 REPLICA_WORKING_SET_MESSAGE = "bh: replica working set kept before pull"
 #: bd's own pre-pull commit (measured: bd 1.3.4 and 1.4.0, committer ``beads``).
 BD_AUTO_COMMIT = "auto-commit before pull"
+#: bd's post-pull recompute of the derived ``is_blocked`` column (measured: bd 1.4.0, committer
+#: ``beads``; after a merge AND on a fast-forward over a stale remote).
+BD_RECOMPUTE_AFTER_PULL = "bd: recompute is_blocked after pull"
+#: A joining frame's own init commit (measured: bd 1.4.0, committer ``beads``; exact subject).
+BD_INIT = "bd init"
 
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
 #: Subjects of commits bd (or this module) makes on a replica without anyone asking: the
@@ -563,8 +594,9 @@ _PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
 #: working set this module keeps. Anything else is somebody's work and is never reset.
 _BD_OWNED = (
     re.compile(re.escape(BD_AUTO_COMMIT)),
+    re.compile(re.escape(BD_RECOMPUTE_AFTER_PULL)),
     re.compile(r"Merge branch '[A-Za-z0-9._-]+/main' into main"),
-    re.compile(r"bd init"),
+    re.compile(re.escape(BD_INIT)),
     re.compile(re.escape(REPLICA_WORKING_SET_MESSAGE)),
 )
 
@@ -605,6 +637,15 @@ class ReplicaRefused(RuntimeError):
     def __init__(self, message: str, commits: Sequence[LocalCommit]):
         super().__init__(message)
         self.commits = tuple(commits)
+
+    def summary(self) -> str:
+        """One line naming every refused commit, for a one-line warning (the message itself
+        spans several lines, and a first-line reader would lose the names)."""
+        named = "; ".join(c.describe() for c in self.commits) or "(none named)"
+        return (
+            f"not the hive's writer, and local main carries {len(self.commits)} commit(s) bd "
+            f"did not make on its own: {named} — nothing kept or reset (a replica never merges)"
+        )
 
 
 @dataclass(frozen=True)
@@ -747,6 +788,14 @@ def _pull_result(pulled, *, stdout_extra: str = "", stderr_extra: str = "", retu
     )
 
 
+def kept_lines(result: object) -> list[str]:
+    """The ``replica: kept …`` lines a :func:`replica_pull` appended to its stdout."""
+    stdout = getattr(result, "stdout", "")
+    if not isinstance(stdout, str):
+        return []
+    return [line for line in stdout.splitlines() if line.startswith("replica: kept ")]
+
+
 def replica_refused_result(exc: ReplicaRefused) -> subprocess.CompletedProcess:
     """A failed pull carrying the refusal (``.replica_refused`` is the exception)."""
     result = subprocess.CompletedProcess(
@@ -788,7 +837,13 @@ def replica_pull(
     try:
         outcome.after = level_replica(store, remote=remote, branch=branch, where=where, clock=clock)
     except ReplicaRefused as exc:
-        return _pull_result(pulled, stderr_extra=f"{exc}\n", returncode=1)
+        refused = _pull_result(
+            pulled,
+            stderr_extra=f"{exc}\n  (bd's pull itself landed; the level after it refused.)\n",
+            returncode=1,
+        )
+        refused.replica_refused = exc
+        return refused
     except Exception as exc:  # noqa: BLE001 - the pull itself landed; say the check did not
         outcome.notes.append(
             f"replica: could not check the pull left main level with {tracking} "

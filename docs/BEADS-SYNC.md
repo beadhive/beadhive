@@ -171,9 +171,12 @@ local case falls out for free.
   refresh) and `bh host adopt` first levels `main` with `<remote>/main`: bd's own commits (the
   auto-commit, its pull merges, a join's `bd init`) and any uncommitted working set are kept on
   a local dated branch `bh/replica-kept/<UTC stamp>-<hash>` and `main` is reset, so bd's pull
-  is a fast-forward; whatever bd still commits during the pull is kept and reset the same way.
-  Any other local commit refuses the pull (and the adopt), naming the commit, with nothing
-  reset. The writer, a single-host hive and a forwarded checkout pull exactly as before.
+  is a fast-forward; whatever bd still commits during the pull is kept and reset the same way —
+  on bd 1.4.0 that includes `bd: recompute is_blocked after pull`, which bd commits even on a
+  fast-forward when the pulled range leaves the derived `is_blocked` column stale (the replica
+  then mirrors the writer's value until the writer recomputes). Any other local commit refuses
+  the pull (and the adopt), naming the commit, with nothing reset; the `claim`/`resume` warning
+  names it too. The writer, a single-host hive and a forwarded checkout pull exactly as before.
 - **The `hive.sync` loop as the single pusher (`hive.sync.single_pusher`, bh-kptl2v; opt-in,
   default off).** With the key on for a hive, the host daemon's `hive.sync` loop is the ONE
   pusher of that hive's store on this host. The lifecycle verbs (`submit`, `assign`, `finish`,

@@ -106,3 +106,37 @@ def test_a_replica_ends_level_keeps_bds_commits_and_refuses_its_own(tmp_path):
         assert r.query("select hashof('main') h")[0]["h"] == mine, "nothing was reset"
         assert "fifth" not in r.issue_titles(), "nothing was pulled"
         assert len(_kept(r)) == 1
+
+
+def test_a_replica_keeps_bds_post_pull_recompute_and_stays_level(tmp_path):
+    """bd 1.4.0 commits ``bd: recompute is_blocked after pull`` even on a fast-forward, when the
+    pulled range leaves the derived ``is_blocked`` stale (here the writer closed a dependency's
+    target by raw SQL). The after-pull level keeps that commit and resets; it must not refuse,
+    or the replica would stop syncing (bh-cwyj6s review finding)."""
+    with Cluster(tmp_path / "cl", [("w", BD_SERVER), ("r", BD_SERVER)]) as cluster:
+        w, r = cluster["w"], cluster["r"]
+        target, blocked = _create(w, "target"), _create(w, "blocked")
+        w.bd("dep", "add", blocked, target).check()
+        w.push().check()
+        first = fence_orphan.replica_pull(_store(r), _bd_pull(r), where=str(r.hive))
+        assert first.returncode == 0, first.stderr
+        assert _heads(r)[0] == _heads(r)[1]
+
+        close = f"update issues set status = 'closed', closed_at = now() where id = '{target}'"
+        w.sql(close).check()
+        w.commit("raw: close the target without a recompute").check()
+        w.push().check()
+        pulled = fence_orphan.replica_pull(_store(r), _bd_pull(r), where=str(r.hive))
+        assert pulled.returncode == 0, pulled.stderr
+        assert repr(fence_orphan.BD_RECOMPUTE_AFTER_PULL) in pulled.stdout
+        assert _heads(r)[0] == _heads(r)[1], "the replica ends level with the remote"
+        recomputes = [
+            kept
+            for kept in _kept(r)
+            if r.query(f"select message from dolt_log('origin/main..{kept}')")
+            == [{"message": fence_orphan.BD_RECOMPUTE_AFTER_PULL}]
+        ]
+        assert len(recomputes) == 1
+
+        again = fence_orphan.replica_pull(_store(r), _bd_pull(r), where=str(r.hive))
+        assert again.returncode == 0 and fence_orphan.kept_lines(again) == []
