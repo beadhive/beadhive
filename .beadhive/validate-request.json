@@ -1,0 +1,14 @@
+{
+  "bead": "bh-34saje",
+  "commit": "f016ac4fa7146eebf5053bcd06e16a1e67261a0c",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "14094923463fdf875160c2a430487f97f7bf2b5c"
+}
