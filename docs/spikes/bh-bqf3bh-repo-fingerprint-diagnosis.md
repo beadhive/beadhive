@@ -64,7 +64,9 @@ every clone uses the same `origin`.
 
 Each step needs the operator's go: each writes a hive store and pushes it to its remote. Run
 each one on that store's writer, with the hive quiet. Read the dry run first, and do not run
-the write if the dry run's `New:` value differs from the one listed.
+the write if the dry run's `New:` value differs from the one listed. The dry run and the follow-up
+`bd doctor --json` also open the store (a 1.4.0 open can wake expired defers), so they fall
+under the same operator go.
 
 ```sh
 # bh_gw — dry run New: 271b501d

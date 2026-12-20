@@ -133,6 +133,10 @@ server is the HQ hive's bd store and is migrated like any other.
    - every bd proxy: `ps -eww -o pid=,args= | grep -E '[b]d db-proxy-child'` (the factory ran a
      bd **1.3.0** proxy on 2026-12-14: it must be stopped with the rest);
    - the databases: `ls /data/bees/beads/shared-server/dolt` (directories other than `.dolt*`);
+   - **the before-counts, taken now with the old bd** (`bd -C <checkout> count --json` per
+     hive): bd 1.4.0's `bd sql` refuses an unmigrated database, so the count the later phases
+     compare against cannot be taken after the upgrade. Write each down; this is the "Phase 0
+     count";
    - the old bd's store path, kept for Phase 3 after the upgrade has moved `bd`:
      `readlink -f "$(command -v bd)" | tee ~/bd-1.3.4-path` (factory:
      `/nix/store/ks17wgh76kx9h7yl1pqqh42f8jk8ic1l-beads-1.3.4/bin/bd`).
@@ -234,6 +238,10 @@ not matter, they migrate different hives):
    …` as above. Expect about 16-24 s per database with 39 on the factory's server, about 12
    minutes for all of them. A refusal naming `dirty tables` means Phase 1 step 2 was skipped
    for it.
+
+   `bd migrate --force --json` can report `applied 0` even when it applied the migrations. Do
+   not trust that field: check the database's `dolt_log` for the migration commit, or
+   `SELECT MAX(version) FROM schema_migrations` (74), before running it again.
 4. **Verify each database** (from its checkout, bd 1.4.0):
 
    ```sh
@@ -244,14 +252,17 @@ not matter, they migrate different hives):
    bd -C <checkout> doctor --json                  # read the checks: no "error" status
    ```
 
-   bd doctor exits 1 on warnings alone, so read its checks rather than its exit code. An
-   `error` on `Repo Fingerprint` alone is not a migration failure. It means the stored
-   `repo_id` no longer hashes the checkout's `origin`, usually because of a re-init from another
-   checkout, a renamed repo or an init before the remote existed. Compare the stored value with
-   the one before the migration; if they are equal, continue. The fix is
-   `bd migrate --update-repo-id` on the writer
-   ([bh-bqf3bh](spikes/bh-bqf3bh-repo-fingerprint-diagnosis.md)). On a cut-over hive also
-   check the fence: the 44 triggers survive the migration unchanged.
+   bd doctor exits 1 on warnings alone, so read its checks rather than its exit code.
+   `bd sql` and `count` work only once the database is migrated, which is why the comparison
+   count comes from Phase 0 step 5. An `error` on `Repo Fingerprint` alone is not a migration
+   failure. It means the stored `repo_id` no longer hashes the checkout's `origin`, usually
+   because of a re-init from another checkout, a renamed repo or an init before the remote
+   existed. Compare the stored value with the one before the migration; if they are equal,
+   continue. The fix is `bd migrate --update-repo-id` on the writer; run it with `--dry-run`
+   first. The dry run and the follow-up `bd doctor --json` both open the store (a 1.4.0 open
+   can wake expired defers), so they fall under the operator go
+   ([bh-bqf3bh](spikes/bh-bqf3bh-repo-fingerprint-diagnosis.md)). On a cut-over hive also check
+   the fence: the 44 triggers survive the migration unchanged.
 
    ```sh
    bd -C <checkout> sql --json \
@@ -319,6 +330,34 @@ for `bh-infra`, every frame), **after that hive's migrator finished Phase 2 step
 2. **Upgrade bd** on the host (Phase 2 step 1), if not done.
 3. **Verify** as in Phase 2 step 4, minus the migration, then the hooks and the services
    (Phase 2 steps 6 to 8).
+
+**A host-scoped phase must account for every registered hive.** Conformance (`bh hive ready`,
+`bh doctor`) reads every hive registered on the host, not only the ones the phase touches: a
+host that has upgraded bd while a registered hive it does not migrate is still at v66 (or has
+not pulled v74) reads as non-conforming until that hive's Phase 3 is done. Before a host's phase,
+list its registered hives (`bh host beads status --all`) and give each one an owner and a step;
+run `bh hive ready` for all of them afterwards, not just the migrated ones.
+
+**An adopter whose origin differs from HQ's declared remote must repoint first.** Check each
+adopter clone's remote against the remote HQ declares for that hive (`bd -C <checkout> dolt
+remote -v` against the hive's declared remote). If they differ, repoint the clone to the
+declared remote before the step 1 pull; otherwise the pull fetches a stale lineage that never
+receives the migrated v74 head.
+
+**A Garage/S3-backed hive (`bh`) needs its own adopter step.** Its remote is an S3 endpoint, and
+the first fetch of the migrated store can take 5 minutes or more, while bd's client gives up
+after about 11 seconds. Do not rely on `bh bd dolt pull` there: run the fetch with the host's
+`dolt` (2.6 or later, as Phase 2 step 1 checks), not bd's own dolt CLI, directly in the
+database's directory so the fetch is not subject to bd's timeout. On a shared-server hive such
+as `bh`, that directory is `<shared-server-dir>/<db>` (the factory:
+`dolt -C /data/bees/beads/shared-server/dolt/bh fetch origin`); only a per-hive owned server
+keeps it at `.beads/dolt/<db>`. Run it with the store's S3 credentials in the environment
+(names only in any log), then `bh bd dolt pull` (a fast-forward from the local objects) and the
+step 3 checks. Expect the fsck-length wait; do not start a second fetch.
+
+**Emergency admission.** On 2026-12-18 the factory's emergency admission could not be used
+during the cutover; `bh-54imu6` fixes it, and bh 0.53.1 is the first release containing the
+fix. Before relying on it in a later cutover, confirm `bh --version` is 0.53.1 or later.
 
 Frames that are being retired can be retired instead.
 
