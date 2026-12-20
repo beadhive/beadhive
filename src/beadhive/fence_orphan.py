@@ -60,6 +60,8 @@ from .writer_adopt import DataUnreachable, WriterRow
 __all__ = [
     "BD_AUTO_COMMIT",
     "BD_INIT",
+    "BD_MERGE_AFTER_FETCH",
+    "BD_MERGE_FROM_URL",
     "BD_RECOMPUTE_AFTER_PULL",
     "MERGE_PREFIX",
     "ORPHAN_PATTERN",
@@ -554,11 +556,17 @@ def merge_orphan(node: FenceNode, branch: str, *, frame: str) -> MergeResult:
 # committed something of its own. Writers, single-host hives, forwarded checkouts and ``open``
 # replicas keep the plain ``bd dolt pull``.
 #
-# bd's own commits, measured on bd 1.4.0 (98652e20e) with two bd server-mode frames sharing a
-# ``git+file://`` remote (committer ``beads`` for bd's, the SQL user for the merge):
+# bd's own commits, measured on bd 1.4.0 (98652e20e) and bd 1.3.4 (7ef2fd05e) with two bd
+# server-mode frames sharing a ``git+file://`` remote (committer ``beads`` for bd's, the SQL user
+# for the merge):
 #
-# * ``auto-commit before pull`` — a pull over a dirty working set commits it first.
-# * ``Merge branch 'origin/main' into main`` — a pull whose local main is not an ancestor.
+# * ``auto-commit before pull`` — a pull over a dirty working set commits it first (both).
+# * ``Merge branch 'origin/main' into main`` (bd 1.4.0) or ``Merge branch 'main' of <remote
+#   URL> into main`` (bd 1.3.4, whose pull is Dolt's own ``DOLT_PULL``) — a pull whose local main
+#   is not an ancestor. Only the 1.4.0 subject was known at first, so a 1.3.4 replica that had
+#   taken one plain diverging pull was refused for bd's own merge on every pull after it
+#   (bh-5c9xbu). Either merge only joins the two sides: every commit on the local side is still
+#   in ``<remote>/main..main`` and checked on its own.
 # * ``bd init`` — a joining frame's own init commit on top of the remote it cloned (exactly
 #   that subject; ``bd init`` writes no other message into the store).
 # * ``bd: recompute is_blocked after pull`` — after ANY pull that changed issues, bd recomputes
@@ -583,11 +591,17 @@ REPLICA_KEPT_PREFIX = "bh/replica-kept/"
 REPLICA_WORKING_SET_MESSAGE = "bh: replica working set kept before pull"
 #: bd's own pre-pull commit (measured: bd 1.3.4 and 1.4.0, committer ``beads``).
 BD_AUTO_COMMIT = "auto-commit before pull"
-#: bd's post-pull recompute of the derived ``is_blocked`` column (measured: bd 1.4.0, committer
-#: ``beads``; after a merge AND on a fast-forward over a stale remote).
+#: bd's post-pull recompute of the derived ``is_blocked`` column (measured: bd 1.3.4 and 1.4.0,
+#: committer ``beads``; after a merge AND on a fast-forward over a stale remote).
 BD_RECOMPUTE_AFTER_PULL = "bd: recompute is_blocked after pull"
 #: A joining frame's own init commit (measured: bd 1.4.0, committer ``beads``; exact subject).
 BD_INIT = "bd init"
+#: The merge a diverging pull writes on bd 1.4.0 (fetch, then merge the tracking ref; committer
+#: the SQL user): ``Merge branch 'origin/main' into main``.
+BD_MERGE_AFTER_FETCH = r"Merge branch '[A-Za-z0-9._-]+/main' into main"
+#: The merge a diverging pull writes on bd 1.3.4 (``DOLT_PULL`` names the remote's URL; committer
+#: the frame's Dolt user): ``Merge branch 'main' of git+file:///…/remote.git into main``.
+BD_MERGE_FROM_URL = r"Merge branch 'main' of \S+ into main"
 
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
 #: Subjects of commits bd (or this module) makes on a replica without anyone asking: the
@@ -596,7 +610,8 @@ _PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
 _BD_OWNED = (
     re.compile(re.escape(BD_AUTO_COMMIT)),
     re.compile(re.escape(BD_RECOMPUTE_AFTER_PULL)),
-    re.compile(r"Merge branch '[A-Za-z0-9._-]+/main' into main"),
+    re.compile(BD_MERGE_AFTER_FETCH),
+    re.compile(BD_MERGE_FROM_URL),
     re.compile(re.escape(BD_INIT)),
     re.compile(re.escape(REPLICA_WORKING_SET_MESSAGE)),
 )
