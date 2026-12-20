@@ -75,12 +75,51 @@ names) lives in ``beadhive.bootstrap.remote_validation`` and is never redefined 
     duplicate or extra id) each make ``partitioned=false``.  Prints the report as JSON and
     appends ``partitioned=``, ``selected=`` and ``deselected=`` (0 unless partitioned) to
     ``--github-output``; exits 0 either way, so the collect document is always written.
+
+``leg --key K --leg I --legs N --out DIR [--tree T --sha C] [--cache-mode M]
+[--not-applicable-keys L] [--github-output FILE]``
+    ``validate-dispatch.yml``'s ``leg`` job (bh-b0sb1d): one of N parallel legs of a key whose
+    recipe is a list of leaves (the rust key: fmt, clippy, test, the bd /v0 client check,
+    deny).  The leaves are the recipe's unindented ``just <recipe>`` lines (its dry run), in
+    order; leaf ``j`` (0-based) belongs to leg ``j % N + 1``, so the legs partition them by
+    construction.  The leg runs the key's own ``just attest-<key>`` with a ``just`` shim first
+    on PATH that skips the leaves another leg runs and is the real ``just`` for everything else
+    (the recipe's other lines -- its guard and preamble -- run in every leg that runs); a leg
+    with no leaf runs nothing, except leg 1, which always runs the recipe.  Only a key in
+    ``--not-applicable-keys`` can be a leg (legs run unfenced), and a key that runs pytest is
+    refused: it is sharded by tests, never by legs.  Writes ``DIR/leg.json`` (the leaves, this
+    leg's share, what it ran, its exit code and wall time, the cache mode and the measured tree
+    and commit) and ``DIR/key.log``, and appends ``rc=`` and ``wall_seconds=``.  Exits 0
+    whatever the leaves' result.
+
+``legs-combine --key K --legs N --legs-dir DIR --tree T --sha C --out DIR [--proof FILE]
+[--not-applicable-keys L] [--github-output FILE]``
+    The ``legs-verdict`` job's step: data only, never candidate code.  Reads the N downloaded
+    ``leg-<key>-leg-<i>-of-<N>`` artifacts (untrusted) and folds them into the key's ONE
+    result: a leg that exited non-zero makes the key fail with the first such exit code (leg
+    order); otherwise a missing or malformed leg, a leg naming another key, leg, tree or commit,
+    legs that disagree on the leaves, or a share that is not the index rule's is an error, never
+    a pass.  Writes ``DIR/legs.json`` (the report), ``DIR/key.log`` (every leg's log) and the
+    validator's ``not-applicable`` proof to ``--proof``, and appends ``rc=`` (empty on error),
+    ``wall_seconds=`` (the slowest leg), ``cache_mode=`` and ``legs_ok=``.
+
+``cache-key --key K --leg I --legs N --checkout DIR [--github-output FILE]``
+    The opt-in compile cache's exact key for one leg (bh-b0sb1d): the key, the leg, the
+    runner's OS and architecture, a digest of the toolchain (``rustc -vV`` in the checkout and
+    its ``rust-toolchain.toml``/``rust-toolchain`` and ``rustfmt-nightly.toml``) and a digest of
+    ``Cargo.lock``.  Appends ``cache_key=`` and ``enabled=`` (false without a ``Cargo.lock``).
+    GitHub's cache scope is the ref, and every dispatch runs on the default branch, so a key
+    does not separate trust domains: a restored entry is always recorded
+    ``restore-unverified`` (a miss that saves, ``save``), and the verifier counts only
+    ``none`` (trust ADR section 1, condition 9).  A cache therefore only ever makes a run
+    faster and advisory; it never decides a verdict.
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -137,6 +176,40 @@ HOST_ESCAPE_SOCKETS = (
     "/run/buildkit/buildkitd.sock",
 )
 _KEY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+#: A leg-split key's leaf: an unindented ``just <recipe>`` line of its dry run (bh-b0sb1d).
+_LEAF = re.compile(r"^just ([A-Za-z0-9_-]+)$")
+LEG_FILE = "leg.json"
+LEG_SCHEMA = 1
+LEGS_FILE = "legs.json"
+KEY_LOG = "key.log"
+#: The shim appends ``ran <recipe>`` / ``skipped <recipe>`` here for every call it sees.
+LEAF_LOG = "leaves.log"
+#: What a leg did with the compile cache (remote_attestation.CACHE_MODES less restore-verified,
+#: which needs a signed seed manifest no leg has).
+LEG_CACHE_MODES = ("none", "restore-unverified", "save")
+#: A leg's ``just`` shim (bh-b0sb1d).  A single-argument call of a leaf another leg runs is a
+#: no-op; any other call is the real ``just``, with the shim off PATH and its variables gone, so
+#: only the key recipe's own lines see it.
+LEG_SHIM = """#!/bin/sh
+# validate_runner.py leg: skip the leaves another leg runs; everything else is the real just.
+if [ "$#" -eq 1 ]; then
+  for skip in $BH_VALIDATE_LEG_SKIP; do
+    if [ "$1" = "$skip" ]; then
+      echo "validate leg: skipping just $1 (another leg runs it)"
+      printf 'skipped %s\\n' "$1" >>"$BH_VALIDATE_LEG_LOG"
+      exit 0
+    fi
+  done
+  printf 'ran %s\\n' "$1" >>"$BH_VALIDATE_LEG_LOG"
+fi
+real="$BH_VALIDATE_REAL_JUST"
+PATH="$BH_VALIDATE_LEG_PATH"
+export PATH
+unset BH_VALIDATE_LEG_SKIP BH_VALIDATE_REAL_JUST BH_VALIDATE_LEG_LOG BH_VALIDATE_LEG_PATH
+exec "$real" "$@"
+"""
 
 
 class RunnerError(Exception):
@@ -698,6 +771,289 @@ def cmd_disjoint(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---- a leg-split key's parallel legs (bh-b0sb1d) ------------------------------------------------
+
+
+def leg_label(key: str, leg: int, legs: int) -> str:
+    """``<key>-leg-<leg>-of-<legs>``: the leg job's name and its ``leg-`` artifact's suffix
+    (remote_attestation_writer.leg_label, pinned equal by the tests)."""
+    return f"{key}-leg-{leg}-of-{legs}"
+
+
+def recipe_leaves(dry_run_text: str) -> list[str]:
+    """The recipe's leaves: its unindented ``just <recipe>`` lines, in order, each once."""
+    leaves: list[str] = []
+    for raw in dry_run_text.splitlines():
+        match = _LEAF.match(raw.rstrip())
+        if match and match.group(1) not in leaves:
+            leaves.append(match.group(1))
+    return leaves
+
+
+def assign_leaves(leaves: Sequence[str], leg: int, legs: int) -> list[str]:
+    """Leg ``leg``'s share (1-based): leaf ``j`` belongs to leg ``j % legs + 1``."""
+    return [leaf for pos, leaf in enumerate(leaves) if pos % legs == leg - 1]
+
+
+def write_leg_shim(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    shim = directory / "just"
+    shim.write_text(LEG_SHIM, encoding="utf-8")
+    shim.chmod(0o755)
+    return shim
+
+
+def _logged_leaves(path: Path, leaves: Sequence[str]) -> list[str]:
+    """The leaves the shim let through, in the order they ran."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    ran = [line[4:] for line in text.splitlines() if line.startswith("ran ")]
+    return [name for name in ran if name in leaves]
+
+
+def cmd_leg(args: argparse.Namespace) -> int:
+    if args.key not in parse_keys(args.not_applicable_keys):
+        raise RunnerError(
+            f"{args.key} is not a key the validator runs unfenced; only such a key runs as legs"
+        )
+    env, _ = _prepare_environment(args)
+    env.pop(FENCE_PROOF_ENV, None)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    recipe = f"attest-{args.key}"
+    listings: dict[str, str] = {}
+
+    def dry_run(name: str) -> str:
+        if name not in listings:
+            listings[name] = just_dry_run(name, env)
+        return listings[name]
+
+    if pytest_lines(expand(recipe, dry_run)):
+        raise RunnerError(f"{recipe} runs pytest: such a key is sharded by tests, never by legs")
+    leaves = recipe_leaves(dry_run(recipe))
+    assigned = assign_leaves(leaves, args.leg, args.legs)
+    skipped = [leaf for leaf in leaves if leaf not in assigned]
+    runs = args.leg == 1 or bool(assigned)
+    real_just = shutil.which("just", path=env.get("PATH"))
+    if real_just is None:
+        raise RunnerError("just is not on PATH")
+    sys.stdout.write(
+        f"== validate_runner: {args.key} leg {args.leg}/{args.legs}, unfenced (not-applicable)\n"
+        f"   leaves: {' '.join(leaves) or '(none)'}\n"
+        f"   this leg: {' '.join(assigned) or '(none)'}"
+        f"{'' if runs else ' -- nothing to run'}\n"
+    )
+    leaf_log = out / LEAF_LOG
+    leaf_log.unlink(missing_ok=True)
+    rc = 0
+    started = time.monotonic()
+    with (out / KEY_LOG).open("w", encoding="utf-8") as log:
+        log.write(f"leg {args.leg}/{args.legs} of {args.key}: {' '.join(assigned) or '(none)'}\n")
+        if runs:
+            shim = write_leg_shim(out / "shim")
+            leg_env = dict(env)
+            leg_env.update(
+                {
+                    "PATH": os.pathsep.join(filter(None, [str(shim.parent), env.get("PATH", "")])),
+                    "BH_VALIDATE_LEG_PATH": env.get("PATH", ""),
+                    "BH_VALIDATE_LEG_SKIP": " ".join(skipped),
+                    "BH_VALIDATE_REAL_JUST": real_just,
+                    "BH_VALIDATE_LEG_LOG": str(leaf_log.resolve()),
+                }
+            )
+            rc = _stream([real_just, recipe], leg_env, log)
+    wall = time.monotonic() - started
+    document = {
+        "schema": LEG_SCHEMA,
+        "key": args.key,
+        "leg": args.leg,
+        "legs": args.legs,
+        "leaves": leaves,
+        "assigned": assigned,
+        "ran": _logged_leaves(leaf_log, leaves),
+        "rc": rc,
+        "wall_seconds": round(wall, 3),
+        "junit_expected": False,
+        "cache_mode": args.cache_mode,
+        "tree": args.tree,
+        "sha": args.sha,
+    }
+    (out / LEG_FILE).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    _emit(args.github_output, rc=rc, wall_seconds=f"{wall:.3f}")
+    return 0
+
+
+def _leg_problems(document: object, *, key: str, leg: int, legs: int, tree: str, sha: str) -> list:
+    label = leg_label(key, leg, legs)
+    if not isinstance(document, dict) or document.get("schema") != LEG_SCHEMA:
+        return [f"{label}: {LEG_FILE} is not a leg document"]
+    found: list[str] = []
+    if (document.get("key"), document.get("leg"), document.get("legs")) != (key, leg, legs):
+        found.append(f"{label}: the leg document names another key or leg")
+    if document.get("tree") != tree or document.get("sha") != sha:
+        found.append(f"{label}: the leg document does not name the candidate tree and commit")
+    for field in ("leaves", "assigned", "ran"):
+        value = document.get(field)
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            found.append(f"{label}: {field} is not a list of recipe names")
+    rc = document.get("rc")
+    if isinstance(rc, bool) or not isinstance(rc, int):
+        found.append(f"{label}: rc is not an exit code")
+    wall = document.get("wall_seconds")
+    if isinstance(wall, bool) or not isinstance(wall, (int, float)) or wall < 0:
+        found.append(f"{label}: wall_seconds is not a duration")
+    if document.get("junit_expected") is not False:
+        found.append(f"{label}: a leg-split key never expects JUnit")
+    if document.get("cache_mode") not in LEG_CACHE_MODES:
+        found.append(f"{label}: cache_mode is not one of {', '.join(LEG_CACHE_MODES)}")
+    return found
+
+
+def legs_report(legs_dir: Path, *, key: str, legs: int, tree: str, sha: str) -> dict:
+    """Fold a key's N leg documents into its one result (``legs-combine``); data only."""
+    problems: list[str] = []
+    valid: dict[int, dict] = {}
+    for leg in range(1, legs + 1):
+        label = leg_label(key, leg, legs)
+        path = legs_dir / f"leg-{label}" / LEG_FILE
+        if not path.is_file() or path.is_symlink():
+            problems.append(f"{label}: no {LEG_FILE} (the leg's artifact is missing)")
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            problems.append(f"{label}: {LEG_FILE} is unreadable")
+            continue
+        found = _leg_problems(document, key=key, leg=leg, legs=legs, tree=tree, sha=sha)
+        problems.extend(found)
+        if not found:
+            valid[leg] = document
+    leaf_lists = {tuple(document["leaves"]) for document in valid.values()}
+    if len(leaf_lists) > 1:
+        problems.append(f"{key}: the legs disagree on the recipe's leaves")
+    for leg, document in sorted(valid.items()):
+        if document["assigned"] != assign_leaves(document["leaves"], leg, legs):
+            problems.append(f"{leg_label(key, leg, legs)}: its share is not the index rule's")
+    failed = [(leg, valid[leg]["rc"]) for leg in sorted(valid) if valid[leg]["rc"] != 0]
+    if failed:
+        rc: int | None = failed[0][1]
+    elif problems:
+        rc = None
+    else:
+        rc = 0
+    modes = {document["cache_mode"] for document in valid.values()}
+    mode = next((m for m in ("restore-unverified", "save") if m in modes), "none")
+    return {
+        "key": key,
+        "legs": legs,
+        "rc": rc,
+        "ok": rc == 0 and not problems,
+        "failed_legs": [leg for leg, _ in failed],
+        "problems": problems,
+        "leaves": list(next(iter(leaf_lists))) if len(leaf_lists) == 1 else None,
+        "ran": {str(leg): valid[leg]["ran"] for leg in sorted(valid)},
+        "wall_seconds": max((float(d["wall_seconds"]) for d in valid.values()), default=0.0),
+        "cache_mode": mode,
+    }
+
+
+def cmd_legs_combine(args: argparse.Namespace) -> int:
+    if args.key not in parse_keys(args.not_applicable_keys):
+        raise RunnerError(f"{args.key} is not a key the validator runs unfenced; it has no legs")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    legs_dir = Path(args.legs_dir)
+    report = legs_report(legs_dir, key=args.key, legs=args.legs, tree=args.tree, sha=args.sha)
+    (out / LEGS_FILE).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    with (out / KEY_LOG).open("w", encoding="utf-8") as log:
+        for leg in range(1, args.legs + 1):
+            label = leg_label(args.key, leg, args.legs)
+            source = legs_dir / f"leg-{label}" / KEY_LOG
+            log.write(f"===== {label} =====\n")
+            if source.is_file() and not source.is_symlink():
+                log.write(source.read_text(encoding="utf-8", errors="replace"))
+            else:
+                log.write("(no log)\n")
+    if args.proof:
+        proof = Path(args.proof)
+        proof.parent.mkdir(parents=True, exist_ok=True)
+        write_not_applicable_proof(proof)  # the validator's call: legs run unfenced
+    sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    _emit(
+        args.github_output,
+        rc="" if report["rc"] is None else report["rc"],
+        wall_seconds=f"{report['wall_seconds']:.3f}",
+        cache_mode=report["cache_mode"],
+        legs_ok=str(report["ok"]).lower(),
+    )
+    return 0
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _rustc_version(checkout: Path) -> str:
+    try:
+        done = subprocess.run(
+            ["rustc", "-vV"],  # noqa: S607
+            cwd=checkout,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=600,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "rustc: unavailable"
+    return done.stdout if done.returncode == 0 else "rustc: unavailable"
+
+
+TOOLCHAIN_FILES = ("rust-toolchain.toml", "rust-toolchain", "rustfmt-nightly.toml")
+
+
+def compile_cache_key(
+    checkout: Path,
+    *,
+    key: str,
+    leg: int,
+    legs: int,
+    rustc_version: str,
+    os_name: str,
+    arch: str,
+) -> str | None:
+    """The exact cache key of one leg's compile cache, or None without a ``Cargo.lock``."""
+    lock = checkout / "Cargo.lock"
+    if not lock.is_file() or lock.is_symlink():
+        return None
+    parts = [f"rustc\0{rustc_version}"]
+    for name in TOOLCHAIN_FILES:
+        path = checkout / name
+        if path.is_file() and not path.is_symlink():
+            parts.append(f"{name}\0{_sha256_hex(path.read_bytes())}")
+    toolchain = _sha256_hex("\n".join(parts).encode())
+    return (
+        f"bh-validate-{leg_label(key, leg, legs)}-{os_name}-{arch}"
+        f"-toolchain-{toolchain[:24]}-lock-{_sha256_hex(lock.read_bytes())[:24]}"
+    ).lower()
+
+
+def cmd_cache_key(args: argparse.Namespace) -> int:
+    checkout = Path(args.checkout)
+    cache_key = compile_cache_key(
+        checkout,
+        key=args.key,
+        leg=args.leg,
+        legs=args.legs,
+        rustc_version=_rustc_version(checkout),
+        os_name=os.environ.get("RUNNER_OS", "unknown"),
+        arch=os.environ.get("RUNNER_ARCH", "unknown"),
+    )
+    _emit(args.github_output, cache_key=cache_key or "", enabled=str(cache_key is not None).lower())
+    return 0
+
+
 def cmd_fence(args: argparse.Namespace) -> int:
     """Run ``args.command`` in the validator's fence; its exit status, 125 when none is built."""
     port = load_isolation_port()
@@ -778,6 +1134,36 @@ def _parser() -> argparse.ArgumentParser:
     dis.add_argument("--github-output")
     dis.set_defaults(run=cmd_disjoint)
 
+    leg = sub.add_parser("leg", help="run one parallel leg of a leg-split key")
+    common(leg)
+    leg.add_argument("--leg", type=int, required=True)
+    leg.add_argument("--legs", type=int, required=True)
+    leg.add_argument("--tree", help="the tree the job measured, recorded in the leg document")
+    leg.add_argument("--sha", help="the commit the job measured, recorded in the leg document")
+    leg.add_argument("--cache-mode", default="none", choices=LEG_CACHE_MODES)
+    leg.add_argument("--not-applicable-keys", default="", help="keys the validator runs unfenced")
+    leg.set_defaults(run=cmd_leg)
+
+    comb = sub.add_parser("legs-combine", help="fold a key's legs into its one result")
+    comb.add_argument("--key", required=True)
+    comb.add_argument("--legs", type=int, required=True)
+    comb.add_argument("--legs-dir", required=True, help="the downloaded leg-<key>-* artifacts")
+    comb.add_argument("--tree", required=True, help="the request's tree")
+    comb.add_argument("--sha", required=True, help="the request's commit")
+    comb.add_argument("--out", required=True)
+    comb.add_argument("--proof", help="write the validator's not-applicable proof here")
+    comb.add_argument("--not-applicable-keys", default="", help="keys the validator runs unfenced")
+    comb.add_argument("--github-output")
+    comb.set_defaults(run=cmd_legs_combine)
+
+    ck = sub.add_parser("cache-key", help="the opt-in compile cache's exact key for one leg")
+    ck.add_argument("--key", required=True)
+    ck.add_argument("--leg", type=int, required=True)
+    ck.add_argument("--legs", type=int, required=True)
+    ck.add_argument("--checkout", required=True, help="the candidate's checkout (data only)")
+    ck.add_argument("--github-output")
+    ck.set_defaults(run=cmd_cache_key)
+
     fen = sub.add_parser("fence", help="run a command in the validator's own fence")
     fen.add_argument("--checkout", required=True, help="the checkout under test")
     fen.add_argument("--proof", help="record the fence proof here (outside the fence)")
@@ -801,6 +1187,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.subcommand in ("disjoint", "partition"):
         if args.count < 1:
             sys.stderr.write("validate_runner: a positive --count is required\n")
+            return 2
+    elif args.subcommand in ("leg", "legs-combine", "cache-key"):
+        if args.legs < 2 or (args.subcommand != "legs-combine" and not 1 <= args.leg <= args.legs):
+            sys.stderr.write("validate_runner: --legs must be 2 or more and --leg within it\n")
+            return 2
+        if args.subcommand == "leg" and not args.out:
+            sys.stderr.write("validate_runner: --out is required\n")
             return 2
     elif args.count < 1 or not args.out:
         sys.stderr.write("validate_runner: --out and a positive --count are required\n")
