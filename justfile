@@ -1329,7 +1329,10 @@ oracle-record *flags:
 # the bump's last line runs exactly today's foreground gate; any failure of the script does too.
 # Under STEP 2 (RX.6, the entry's own `release_push` switch) exit 0 means only B's release-exact
 # run was started: B's local gate did NOT run here, and `just release` runs, before the push, the
-# release keys that run does not prove (scripts/release_push_gate.py prepare).
+# release keys that run does not prove (scripts/release_push_gate.py prepare). Under step 2 the
+# HOST key release.preflight_defers_to_push (default off, bh-er64ua) lets LINE 1's preflight pass
+# without R's proof, saying so, because `just release` proves every key of B before the push; a
+# measured red at R still refuses. See docs/RELEASE-BUMP.md.
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
 bump *args:
     just check-oracle-drift
