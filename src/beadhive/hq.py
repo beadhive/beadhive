@@ -900,6 +900,28 @@ def publish_registration(*, dry_run: bool = False) -> HostPublication | None:
     return report
 
 
+def _sql_dry_run_line(hq_dir: Path) -> str:
+    """What ``bh hq push --dry-run`` says on the SQL route (bh-ilm1ey): whether anything is
+    pending, from the remote comparison (one fetch, as the git route's dry run pays) and the
+    pusher's flush-pending marker, or that it cannot tell."""
+    from . import remote_behind, state_push, state_unpublished
+
+    found = remote_behind.probe(hq_dir, fetch=True)
+    try:
+        marked = state_push.store_key(hq_dir) in state_unpublished.read_pending()
+    except Exception:
+        marked = False
+    if found.status in ("ahead", "diverged"):
+        n = f"{found.ahead} commit(s)" if found.ahead else "commits"
+        return f"DRY-RUN: would publish HQ-origin Beads state ({n} pending)"
+    if marked:
+        return "DRY-RUN: would publish HQ-origin Beads state (a flush is pending)"
+    if found.status in ("clean", "behind"):
+        return "DRY-RUN: nothing pending; HQ-origin Beads state matches its remote"
+    why = f": {found.reason}" if found.reason else ""
+    return f"DRY-RUN: cannot tell whether anything is pending ({found.status}{why})"
+
+
 def push(*, dry_run: bool = False) -> None:
     """`bh hq push`: publish BOTH halves of HQ to its wired remote (bh-z9hl) — the
     discoverable, repeatable counterpart to `_wire_remote`'s one-shot first push. Idempotent:
@@ -923,7 +945,7 @@ def push(*, dry_run: bool = False) -> None:
             typer.echo("HQ Beads: no local store to publish")
             return
         if dry_run:
-            typer.echo("DRY-RUN: would publish HQ-origin Beads state")
+            typer.echo(_sql_dry_run_line(hq_dir))
             return
         pushed = engine.get_engine(config.load()).push_state(hq_dir, message="hq push")
         if pushed.returncode:
