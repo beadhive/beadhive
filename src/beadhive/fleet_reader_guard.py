@@ -75,6 +75,12 @@ KEY_MIN_READER: dict[str, str] = {
     # validate-ref base (bh-am7yv4), on the advisory lane and on each gh-actions routing entry.
     "work.validation_remote.ref_base": "0.50.0",
     "work.validation_routing.backends[].ref_base": "0.50.0",
+    # Keys of the 0.54.0 cycle (absent from the v0.53.x config schema): HQ's host-local Beads
+    # publish timer (bh-8fdm2h), covering enabled, interval and retry_backoff.
+    "hq.sync": "0.54.0",
+    "hq.sync.enabled": "0.54.0",
+    "hq.sync.interval": "0.54.0",
+    "hq.sync.retry_backoff": "0.54.0",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
