@@ -101,6 +101,7 @@ INTEGRATION_CORE = (
     "tests/test_open_shared_gates_int.py",
     "tests/test_bd_repo_sync_additive.py",
     "tests/test_bd_read_wake_int.py",
+    "tests/test_bd_floor_real_store_int.py",
 )
 #: The opt-in switches of the self-provisioning ``real_service`` tests.
 SCRATCH_OPT_INS = (

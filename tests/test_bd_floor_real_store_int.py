@@ -11,7 +11,11 @@ server-mode store, by the real ``bd sql`` probe of a real 1.3.x bd:
 
 Both bds are needed: the 1.3.x one is the ``bd`` on PATH (the stable toolchain's), the 1.4.0 one
 is the test binary of ``[tools.bd-test]`` (``BH_TEST_BD`` or the lane's own install prefix, never
-on PATH). Either missing, or a PATH bd that is not a tagged 1.3.x, skips: a store is only created
+on PATH). Under the ``just test-bd-next`` lane ``BH_TEST_BD`` makes the 1.4.0 binary the ``bd`` on
+PATH, so the 1.3.x one is found by :func:`harness.bd_binary.production_bd` (PATH minus the test
+binary) and put first on PATH for the test (bh-qnsuoj). Either missing skips; the first non-test
+``bd`` that :func:`production_bd` returns is taken as the 1.3.x one (its version is not checked
+here): a store is only created
 here, never migrated, and only ever under ``tmp_path``.
 """
 
@@ -25,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from beadhive import bd_floor, bd_version
-from harness import server_store
+from harness import bd_binary, server_store
 from harness.beads import own_store_env
 
 _TEST_BD = Path(
@@ -41,8 +45,11 @@ def _version(binary: str | Path) -> tuple[int, int, int] | None:
     return bd_version.tagged_release(done.stdout)
 
 
+_OLD_BD = bd_binary.production_bd()
+
+
 def _have_both() -> bool:
-    on_path = shutil.which("bd")
+    on_path = _OLD_BD
     if on_path is None or not _TEST_BD.is_file() or not os.access(_TEST_BD, os.X_OK):
         return False
     old, new = _version(on_path), _version(_TEST_BD)
@@ -70,8 +77,13 @@ def _init_store(repo: Path, binary: str) -> None:
 
 
 @pytest.fixture
-def own_env(monkeypatch):
-    """The probe runs ``bd`` with the process environment: point it at the store's own server."""
+def own_env(monkeypatch, tmp_path):
+    """The probe runs ``bd`` with the process environment: point it at the store's own server,
+    and make the 1.3.x bd the ``bd`` on PATH (in the test-bd-next lane the 1.4.0 one is)."""
+    shim = tmp_path / "old-bd-shim"
+    shim.mkdir()
+    (shim / "bd").symlink_to(Path(_OLD_BD).resolve())
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
     for key, value in own_store_env().items():
         monkeypatch.setenv(key, value)
     for key in ("BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"):
@@ -79,6 +91,7 @@ def own_env(monkeypatch):
 
 
 def test_a_1_3_bd_claims_on_a_v66_store_and_is_refused_by_name_on_a_v74_one(tmp_path, own_env):
+    assert shutil.which("bd") == str(tmp_path / "old-bd-shim" / "bd")
     old_line = subprocess.run(["bd", "--version"], capture_output=True, text=True).stdout.strip()
     v66, v74 = tmp_path / "v66", tmp_path / "v74"
     _init_store(v66, "bd")  # made by the 1.3.x bd: schema v66
@@ -108,7 +121,7 @@ def test_a_1_3_bd_claims_on_a_v66_store_and_is_refused_by_name_on_a_v74_one(tmp_
         message = str(caught.value)
         assert "schema v74" in message
         assert "minimum bd for this store is 1.4.0" in message
-        assert bd_version.RELEASED_BD_ADVICE in message
+        assert message.endswith("Upgrade to bd 1.4.0 or newer.")
         assert old_line.split()[2] in message
 
         # row 5: the 1.4.0 bd claims on the v74 store (it is not even probed)

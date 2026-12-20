@@ -67,3 +67,20 @@ def activate(environ: MutableMapping[str, str] | None = None) -> Path | None:
     (shim / "bd").symlink_to(binary.resolve())
     env["PATH"] = f"{shim}{os.pathsep}{env.get('PATH', '')}"
     return binary
+
+
+def production_bd(environ: MutableMapping[str, str] | None = None) -> str | None:
+    """The first ``bd`` on PATH that is NOT the ``BH_TEST_BD`` binary (bh-qnsuoj), or ``None``.
+
+    In the bd test lane the test binary is first on PATH, so ``shutil.which("bd")`` answers 1.4.0;
+    a test that needs the production 1.3.x bd as well (the store-aware refusal) walks past it.
+    Unset ``BH_TEST_BD``, this is plain ``shutil.which``."""
+    env = os.environ if environ is None else environ
+    test = configured(env)
+    skip = test.resolve() if test is not None else None
+    for directory in env.get("PATH", "").split(os.pathsep):
+        candidate = Path(directory or ".") / "bd"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            if skip is None or candidate.resolve() != skip:
+                return str(candidate)
+    return None
