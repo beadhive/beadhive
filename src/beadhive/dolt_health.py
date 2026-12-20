@@ -73,19 +73,23 @@ directory apart, silently interchangeable (`bh-z9h7`). Don't re-derive a store p
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import json
 import os
 import re
 import socket
 import stat
+import subprocess
 import tempfile
+import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import config, fleet, store_locator
-from .run import ps_argv, run
+from .run import ChildTimeout, bounded, ps_argv, run
 
 # bd's own shared-server defaults (internal/doltserver/doltserver.go) — read-only CONSTANTS
 # mirrored here, never a bh config choice. A hive never picks these; bd does.
@@ -510,12 +514,16 @@ def probe_embedded_schema_version(
     *,
     timeout: float = DEFAULT_SCHEMA_PROBE_TIMEOUT,
     metadata_only: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> SchemaProbeResult:
     """The real migration version for an embedded-mode store, queried directly via the ``dolt``
     CLI against ``db_dir`` — bypassing bd's embedded-mode ``bd sql`` refusal entirely, since the
     refusal is bd's own gate, not Dolt's (see module docstring finding 3). Read-only: a bare
     ``SELECT`` against an existing store; verified (this bead) to leave ``dolt_status`` empty
-    afterward — nothing is staged or committed by running it."""
+    afterward — nothing is staged or committed by running it.
+
+    ``env``, when given, is the EXACT environment for the ``dolt`` child (no gap-fills) — the
+    scratch probe passes its scrubbed one (`scratch_probe_env`)."""
     if metadata_only:
         return _probe_embedded_metadata(db_dir, metadata_root=".dolt")
     dolt_dir = db_dir / ".dolt"
@@ -542,11 +550,13 @@ def probe_embedded_schema_version(
             None,
             None,
         )
+    env_kw: dict = {} if env is None else {"env": dict(env), "exact_env": True}
     res = run(
         ["dolt", "--data-dir", str(db_dir), "sql", "-q", SCHEMA_MIGRATIONS_QUERY, "-r", "json"],
         check=False,
         capture=True,
         timeout=timeout,
+        **env_kw,
     )
     version = _parse_max_version(res.stdout)
     if version is not None:
@@ -807,6 +817,126 @@ def _write_local_cache(data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
+# ---- scratch-probe isolation (bh-nzprm1) ------------------------------------------------------
+#
+# The scratch `bd init` below used to inherit the caller's whole environment and HOME. On a host
+# whose bd is configured for the shared dolt server — `BEADS_DOLT_SHARED_SERVER` /
+# `BEADS_DOLT_SERVER_HOST` / `_PORT` / `_SOCKET` in the environment, or a global bd config under
+# `~` — that "throwaway" init went to the SERVER: it hung 30 s on xeno-mac (bd 1.4.0) and broke
+# every `bh hive ready`, and at worst would have created a `schemaprobe<hex>` database there.
+# The probe now runs bd in a constructed environment: an ALLOWLIST of harmless names copied from
+# the caller, HOME and every XDG dir pointed inside the scratch directory (so no global bd, dolt
+# or git config applies), and no server flag on the argv. bd 1.3.x/1.4.x has no `--embedded`
+# flag; embedded is what `bd init` does when neither a flag, an env var nor a config selects a
+# server, so taking all three away IS forcing embedded mode.
+
+#: The only caller environment names the scratch probe's children see (`LC_*` is added by
+#: prefix). Anything else — every `BEADS_*` server/credential name, `BD_*`, `DOLT_*`, `GIT_*` —
+#: is dropped by construction rather than by a denylist that has to know every bd release's
+#: names.
+SCRATCH_ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "TZ", "USER", "LOGNAME")
+
+#: Name prefixes that select or configure a bd server, bd itself or dolt's global config. The
+#: allowlist already excludes them; `_assert_scratch_isolated` re-checks the built env so a
+#: future allowlist edit cannot let one through.
+SERVER_ENV_PREFIXES = ("BEADS_", "BD_", "DOLT_")
+
+#: `bd init` flags that select a server, the shared server, a remote or another database. The
+#: scratch argv carries none of them; `_assert_scratch_isolated` refuses one if it ever appears.
+SERVER_INIT_FLAGS = (
+    "--server",
+    "--shared-server",
+    "--external",
+    "--global",
+    "--database",
+    "--db",
+    "--remote",
+    "--team-server",
+    "--recreate-missing",
+)
+
+#: Scratch layout: (env name, path under the scratch root). HOME and the XDG dirs are what keep
+#: a global bd config (`~/.beads/...`, `$XDG_CONFIG_HOME/bd/...`) and the operator's git/dolt
+#: config out of the probe.
+_SCRATCH_DIRS = (
+    ("HOME", "home"),
+    ("XDG_CONFIG_HOME", "home/.config"),
+    ("XDG_DATA_HOME", "home/.local/share"),
+    ("XDG_STATE_HOME", "home/.local/state"),
+    ("XDG_CACHE_HOME", "home/.cache"),
+    ("XDG_RUNTIME_DIR", "run"),
+    ("TMPDIR", "tmp"),
+)
+_SCRATCH_WORK = "work"  # the `bd init` cwd; its `.beads/` is the throwaway store
+
+REASON_PROBE_FAILED = "bd_schema_probe_failed"
+REASON_PROBE_TIMEOUT = "bd_schema_probe_timeout"
+REASON_FALLBACK = "bd_schema_fallback"
+PROBE_FAILURE_REASONS = (REASON_PROBE_FAILED, REASON_PROBE_TIMEOUT)
+
+#: Opt-in (default off): when the scratch probe fails, answer from `KNOWN_BD_SCHEMA_VERSIONS`
+#: instead of "unknown". Truthy values: 1 / true / yes / on.
+ENV_SCHEMA_FALLBACK = "BH_BD_SCHEMA_FALLBACK"
+
+#: Measured `LatestVersion()` per bd release line (each by this module's own scratch probe:
+#: 1.3.0 and 1.3.4 -> 66, 1.4.0 -> 74). Used ONLY as a labelled fallback when the probe fails and
+#: `BH_BD_SCHEMA_FALLBACK` is on — never cached as measured. Pattern is matched against the
+#: `bd --version` string.
+KNOWN_BD_SCHEMA_VERSIONS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (re.compile(r"\bversion 1\.3\.\d+\b"), 66),
+    (re.compile(r"\bversion 1\.4\.0\b"), 74),
+)
+
+
+def scratch_probe_env(scratch: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The exact environment the scratch probe's ``bd`` and ``dolt`` run with, creating the
+    scratch HOME/XDG/TMPDIR directories it names. *base* (default ``os.environ``) contributes
+    only `SCRATCH_ENV_ALLOWLIST` names and ``LC_*``."""
+    base = os.environ if base is None else base
+    env = {name: base[name] for name in SCRATCH_ENV_ALLOWLIST if base.get(name)}
+    env.update({k: v for k, v in base.items() if k.startswith("LC_") and v})
+    for name, rel in _SCRATCH_DIRS:
+        path = scratch / rel
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        env[name] = str(path)
+    # git: no system config, and no discovery of a repository enclosing the scratch dir.
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CEILING_DIRECTORIES"] = str(scratch)
+    return {k: v for k, v in env.items() if not k.startswith(SERVER_ENV_PREFIXES)}
+
+
+def scratch_init_args(prefix: str) -> list[str]:
+    """The scratch probe's one `bd init` arguments (after ``bd``) — embedded by omission of
+    every server flag."""
+    return ["init", "--prefix", prefix, "--non-interactive"]
+
+
+class ScratchIsolationError(RuntimeError):
+    """The scratch probe was about to run bd with something that could reach a server."""
+
+
+def _assert_scratch_isolated(args: list[str], env: Mapping[str, str], scratch: Path) -> None:
+    """Refuse to spawn unless *args* carries no server flag, *env* no server-selecting name,
+    and HOME/XDG/TMPDIR all point inside *scratch*. The last line of the server-safety
+    guarantee: every code path of the probe goes through here before bd runs."""
+    for arg in args:
+        flag = arg.split("=", 1)[0]
+        if (
+            flag in SERVER_INIT_FLAGS
+            or flag.startswith("--server-")
+            or flag.startswith("--proxied-server")
+        ):
+            raise ScratchIsolationError(f"server flag {flag!r} on the scratch bd argv")
+    leaked = sorted(k for k in env if k.startswith(SERVER_ENV_PREFIXES))
+    if leaked:
+        raise ScratchIsolationError(f"server env names in the scratch env: {', '.join(leaked)}")
+    root = scratch.resolve()
+    for name, _rel in _SCRATCH_DIRS:
+        value = env.get(name)
+        if not value or not Path(value).resolve().is_relative_to(root):
+            raise ScratchIsolationError(f"{name} is not inside the scratch directory")
+
+
 def _scratch_probe_local_version(timeout: float) -> SchemaProbeResult:
     """Learn the LOCAL bd binary's own `LatestVersion()` empirically: no CLI surface reports it
     directly in the non-error path (module docstring, finding 3's own gap applies here too), so
@@ -814,6 +944,18 @@ def _scratch_probe_local_version(timeout: float) -> SchemaProbeResult:
     `~/.beadhive` — and reads its freshly-created schema version, which is `LatestVersion()` by
     construction (a fresh `bd init` runs every migration the binary knows). Cached by the caller
     so this only runs once per bd binary, not once per check (`local_bd_schema_version`).
+
+    ISOLATED (bh-nzprm1, see the section comment above): bd and dolt run with
+    `scratch_probe_env` — no `BEADS_*`/`BD_*`/`DOLT_*` name, HOME and XDG inside the scratch
+    dir — and `scratch_init_args`, which carries no server flag; `_assert_scratch_isolated`
+    checks both before anything spawns. A scratch store whose metadata nonetheless says
+    `dolt_mode: "server"` is reported as a failure, never queried.
+
+    BOUNDED: one wall-clock budget of *timeout* seconds covers `bd init` and the `dolt` read.
+    `bd init` runs under `run.bounded` (own process group, reaped on expiry), so a wedged bd —
+    or anything it started — cannot outlive the bound. Every failure, the timeout included,
+    comes back as a `SchemaProbeResult` with ``version=None``, a ``probe failed: ...`` detail
+    and a `PROBE_FAILURE_REASONS` reason code; nothing raises into the readiness check.
 
     bh-j68p3 MEASURED this cold, at 20 registered hives on beadhive-factory: `bd init` here
     costs ~4.7-4.9s regardless of `--skip-agents --skip-hooks --quiet` (three separate 3-run
@@ -829,30 +971,95 @@ def _scratch_probe_local_version(timeout: float) -> SchemaProbeResult:
     materializing a store; `bd version --json`'s `schema_version` and `bd migrate
     --inspect`'s are the module docstring's two decoys). The EXISTING cache already keys on
     `bd --version`'s exact string (`local_bd_schema_version`), so this runs once per bd
-    binary, not once per cache-clear — the cheaper fix bh-j68p3 asks for as a fallback is
-    already in place; there was nothing further to change there.
+    binary, not once per cache-clear.
+    """
+    try:
+        with tempfile.TemporaryDirectory(prefix="bh-wnly-schema-probe-") as tmp:
+            return _scratch_probe_in(Path(tmp), timeout)
+    except ScratchIsolationError as exc:
+        return SchemaProbeResult(None, f"probe failed: refused — {exc}", None, REASON_PROBE_FAILED)
+    except OSError as exc:
+        return SchemaProbeResult(None, f"probe failed: {exc}", None, REASON_PROBE_FAILED)
+
+
+def _scratch_probe_in(scratch: Path, timeout: float) -> SchemaProbeResult:
+    """`_scratch_probe_local_version`'s body, inside an existing scratch directory.
 
     bd-seam-justified: this scratch-only probe must not add dolt_health -> bd to the cyclic
-    legacy graph; cwd and timeout remain explicit at the lower process boundary.
+    legacy graph, and it needs an exact scrubbed environment plus a process-group bound that the
+    bd seam does not offer; cwd and timeout remain explicit at the lower process boundary.
     """
-    with tempfile.TemporaryDirectory(prefix="bh-wnly-schema-probe-") as tmp:
-        scratch = Path(tmp)
-        prefix = f"schemaprobe{uuid.uuid4().hex[:8]}"
-        init = run(
-            ["bd", "init", "--prefix", prefix, "--non-interactive"],
-            check=False,
-            capture=True,
-            cwd=str(scratch),
+    deadline = time.monotonic() + timeout
+    env = scratch_probe_env(scratch)
+    work = scratch / _SCRATCH_WORK
+    work.mkdir()
+    prefix = f"schemaprobe{uuid.uuid4().hex[:8]}"
+    args = scratch_init_args(prefix)
+    _assert_scratch_isolated(args, env, scratch)
+    try:
+        init = bounded(
+            ["bd", *args],
             timeout=timeout,
+            label="bd schema probe (scratch `bd init`)",
+            capture=True,
+            env=env,
+            cwd=str(work),
+            exact_env=True,
         )
-        if init.returncode != 0:
-            return _probe_failure(init, tool="bd init", target=scratch)
+    except ChildTimeout:
+        return SchemaProbeResult(
+            None,
+            f"probe failed: scratch `bd init` did not finish within {timeout:g}s and was "
+            "terminated",
+            None,
+            REASON_PROBE_TIMEOUT,
+        )
+    if init.returncode != 0:
+        failed = _probe_failure(init, tool="bd init", target="the scratch directory")
+        return SchemaProbeResult(None, f"probe failed: {failed.detail}", None, REASON_PROBE_FAILED)
+    if store_locator.dolt_mode(work) == "server":
+        return SchemaProbeResult(
+            None,
+            'probe failed: the scratch `bd init` recorded dolt_mode="server"; not queried',
+            None,
+            REASON_PROBE_FAILED,
+        )
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return SchemaProbeResult(
+            None,
+            f"probe failed: the {timeout:g}s budget was spent by `bd init`",
+            None,
+            REASON_PROBE_TIMEOUT,
+        )
+    try:
         probed = probe_embedded_schema_version(
-            store_locator.embedded_database_dir(scratch, database=prefix), timeout=timeout
+            store_locator.embedded_database_dir(work, database=prefix),
+            timeout=remaining,
+            env=env,
         )
-        if probed.version is None:
-            return probed
-        return SchemaProbeResult(probed.version, "measured via a throwaway scratch `bd init`")
+    except subprocess.TimeoutExpired:
+        return SchemaProbeResult(
+            None,
+            f"probe failed: reading the scratch store did not finish within {timeout:g}s",
+            None,
+            REASON_PROBE_TIMEOUT,
+        )
+    if probed.version is None:
+        return SchemaProbeResult(None, f"probe failed: {probed.detail}", None, REASON_PROBE_FAILED)
+    return SchemaProbeResult(probed.version, "measured via a throwaway scratch `bd init`")
+
+
+def _fallback_enabled() -> bool:
+    return os.environ.get(ENV_SCHEMA_FALLBACK, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def known_bd_schema_version(version_string: str) -> int | None:
+    """The measured `LatestVersion()` for a known bd release, from `KNOWN_BD_SCHEMA_VERSIONS`."""
+    for pattern, version in KNOWN_BD_SCHEMA_VERSIONS:
+        if pattern.search(version_string):
+            return version
+    return None
 
 
 def local_bd_schema_version(*, timeout: float = SCRATCH_INIT_TIMEOUT) -> SchemaProbeResult:
@@ -860,7 +1067,12 @@ def local_bd_schema_version(*, timeout: float = SCRATCH_INIT_TIMEOUT) -> SchemaP
     `schema_skew_advisory` needs. Cached under `config.cache_dir()`, keyed by `bd --version`'s
     exact output, so the (relatively expensive — a real `bd init`) scratch probe only runs once
     per bd binary rather than once per invocation; a `brew upgrade beads` changes the version
-    string and naturally invalidates the cache."""
+    string and naturally invalidates the cache.
+
+    Only a MEASURED value is cached. When the probe fails, the result carries a
+    `PROBE_FAILURE_REASONS` reason code — or, with `BH_BD_SCHEMA_FALLBACK` on and a known bd
+    release, the `KNOWN_BD_SCHEMA_VERSIONS` value with reason code `REASON_FALLBACK` and a
+    ``fallback:`` detail. Neither is written to the cache, so the next run probes again."""
     # No `timeout=` argument: shape H, one host-global question with one bound. Passing the
     # caller's timeout through was a SECOND bug in the old `@cache` version — it keyed the memo
     # on the bound, so the 15 s caller (`hive_schema`) and the 30 s caller (here) each got their
@@ -878,7 +1090,18 @@ def local_bd_schema_version(*, timeout: float = SCRATCH_INIT_TIMEOUT) -> SchemaP
     if probed.version is not None:
         cache[version_string] = {"version": probed.version, "detail": probed.detail}
         _write_local_cache(cache)
-    return probed
+        return probed
+    known = known_bd_schema_version(version_string) if _fallback_enabled() else None
+    if known is None:
+        return probed
+    return dataclasses.replace(
+        probed,
+        version=known,
+        detail=(
+            f"fallback: known-version table for {version_string} (not measured; {probed.detail})"
+        ),
+        reason_code=REASON_FALLBACK,
+    )
 
 
 # ---- who is actually running (bh-hqmcl) ------------------------------------------------------

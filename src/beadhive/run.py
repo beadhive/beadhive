@@ -560,22 +560,36 @@ class ChildTimeout(RuntimeError):
     carrying was very likely never filed."""
 
 
-def bounded(cmd, *, timeout: float, label: str = "", capture=False, env=None, cwd=None):
+def bounded(
+    cmd,
+    *,
+    timeout: float,
+    label: str = "",
+    capture=False,
+    env=None,
+    cwd=None,
+    exact_env: bool = False,
+):
     """Run `cmd` under a hard wall-clock bound, in its own process group, armed to die with bh.
 
     On expiry the whole child group is reaped and :class:`ChildTimeout` is raised NAMING the
     command and the bound — bh-toitp's first acceptance criterion ("terminated and reported as a
     failure naming the hive and the verb — not left running and not silently dropped").
 
-    Otherwise it matches :func:`run`: the environment is CONSTRUCTED the same way, and a missing
-    binary still comes back as exit 127 rather than a raised FileNotFoundError.
+    Otherwise it matches :func:`run`: the environment is CONSTRUCTED the same way (or, with
+    ``exact_env=True`` and an explicit mapping, launched with exactly those keys and no
+    gap-fills), and a missing binary still comes back as exit 127 rather than a raised
+    FileNotFoundError.
     """
+    if exact_env and env is None:
+        raise ValueError("exact_env=True requires an explicit env mapping")
+    launch_env = dict(env) if exact_env else child_env(env)
     with _span(cmd):
         try:
             proc = subprocess.Popen(
                 cmd,
                 text=True,
-                env=child_env(env),
+                env=launch_env,
                 cwd=cwd,
                 stdout=subprocess.PIPE if capture else None,
                 stderr=subprocess.PIPE if capture else None,
