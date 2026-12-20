@@ -1,0 +1,14 @@
+{
+  "bead": "bh-nzprm1",
+  "commit": "0adcba8859ef0d78e1443f7c9606a8da337590e2",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "56466a4370fd4a84f536f823bf71c717b86813e0"
+}
