@@ -1,0 +1,14 @@
+{
+  "bead": "bh-r70zoy",
+  "commit": "f66f70e235804478606376ba6d6c36164c3af46e",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "c423996a0c765c8124bd906a8bc42123aba6bff8"
+}
