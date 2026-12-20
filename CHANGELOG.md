@@ -13,6 +13,16 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.1 (2026-12-20)
+
+### Fix
+
+- **release**: the bump preflight may stand on the release push proof of B (opt-in host key)
+
+### Perf
+
+- **release**: read B's release proofs once per scan and time the push tail
+
 ## v0.54.0 (2026-12-20)
 
 ### Feat

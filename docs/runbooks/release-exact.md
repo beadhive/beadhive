@@ -135,6 +135,55 @@ Only when X1-X7 are met, and only for the keys whose own X4 and X5 rows are met.
 This bead and the report never perform step 3. Step 2 (the release push accepting the column) is
 a separate decision against X8-X10 and is not part of this runbook.
 
+## Releasing under step 2 without `just remote-attest` (bh-er64ua)
+
+Once the operator has turned step 2 on (`release_push: true`), a frame may skip R's proof at the
+bump. It opts in with its own host key (default off):
+
+```sh
+bh config set release.preflight_defers_to_push true --scope host
+```
+
+Set it only once the `bh` that `just bump` runs (`BH_EXEC`, the installed `bh` by default)
+includes this change: an older `bh` refuses the unknown key in the host config. `--scope fleet`
+is refused for this key, and only the host config document is read for it: a value in
+`fleet.yaml` or a per-hive `release` override is ignored. The key has no effect unless
+`release-exact` is accepted and `release_push` is on for the hive; otherwise the preflight
+refuses as it does with the key off.
+
+The release is then two steps:
+
+1. `just bump`. The preflight reads R first. A green R passes as usual. An unproven R passes
+   with `→ R <sha> not proven: B's release-exact run and the release push will prove every
+   release key of B before the push`, and one line per key. Only keys WITHOUT proof are
+   deferred, and the catalog drift and always-run checks still run at R. These still refuse the
+   bump: a key with a local current verdict at R that is not green, a disabled catalog key (or
+   any read with no per-key lines), and a failing catalog drift or always-run check at R. The
+   bump writes B and its tag and fires B's `release-exact` run in the background. B's local
+   gate does not run now.
+2. `just release`. `scripts/release_push_gate.py prepare` runs B's local-only keys, waits for
+   B's run, reads B's release profile, and runs locally on B every key the run did not prove.
+   Green arms the push.
+
+**If B's run is red on a key.** `prepare` runs that key locally on B. If it is red there too,
+`prepare` exits 5 (`✗ release push: B <sha> is not proven (...) — NOTHING WAS PUSHED`) and
+`just release` stops before the push. Main and the tag are still local:
+
+```sh
+bh release recover           # measures the remote: the tag never left, so the undo is safe
+bh release recover --apply   # back to R, local tag deleted
+```
+
+Fix forward on main and run `just bump` again.
+
+**R1 and R2 still hold.** B, the published tree, is still proven exactly: from B's own
+`release-exact` attestations (they name B's commit and tree) and from local runs on B (R1).
+Nothing carries into `release-exact`: R's proof is never used for B (R2). The key skips a check of
+R, which is never published, and no check of B. `just remote-attest` stays available as an
+early warning. Rollback: `bh config unset release.preflight_defers_to_push --scope host`. Details
+are in [RELEASE-BUMP.md](../RELEASE-BUMP.md#step-2-without-rs-proof-just-bump-then-just-release-bh-er64ua)
+and [CONFIGURATION.md](../CONFIGURATION.md#release-preflight-defers-to-push).
+
 ## Roll back
 
 Removing the column from **both** lists restores today's release exactly: the preflight passes no

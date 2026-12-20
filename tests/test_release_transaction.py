@@ -248,6 +248,22 @@ def test_skipped_exact_version_refuses_before_mutation(tmp_path: Path) -> None:
 
 
 @pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
+def test_a_dirty_tree_refuses_the_bump_before_the_preflight_runs(tmp_path: Path) -> None:
+    """The clean-tree check comes first, whatever the preflight would answer (bh-er64ua: the
+    host's ``release.preflight_defers_to_push`` relaxes only R's release proof, nothing here)."""
+    release_repo = _release_repo(tmp_path)
+    (release_repo.root / "change.txt").write_text("uncommitted\n")
+
+    result = release_repo.transaction("bump", "0.16.2")
+
+    assert result.returncode == 1
+    assert "release bump requires a clean working tree" in result.stderr
+    assert not (tmp_path / "bh.log").exists()  # `bh release preflight` never ran
+    assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
+    assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == ""
+
+
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_generator_failure_rolls_back_files_commit_and_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path, generator_fails=True)
 
