@@ -69,6 +69,12 @@ RECOMPUTE = ("f" * 32, "bd: recompute is_blocked after pull", "beads")
         ("auto-commit before pull", True),
         ("Merge branch 'origin/main' into main", True),
         ("Merge branch 'backup/main' into main", True),
+        # measured on bd 1.3.4: its pull is Dolt's DOLT_PULL, whose merge names the remote URL
+        ("Merge branch 'main' of git+file:///tmp/cl/remote.git into main", True),
+        ("Merge branch 'main' of https://example.invalid/hive into main", True),
+        ("Merge branch 'frame/x' of git+file:///tmp/cl/remote.git into main", False),
+        ("Merge branch 'main' of  into main", False),
+        ("Merge branch 'main' of a b into main", False),
         ("bd init", True),
         # measured on bd 1.4.0: bd recomputes is_blocked after a pull (merge AND fast-forward)
         ("bd: recompute is_blocked after pull", True),
