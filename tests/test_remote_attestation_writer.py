@@ -268,6 +268,10 @@ def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
         "unfenced_max_parallel",
         "collect_matrix",
         "has_collect",
+        "leg_matrix",
+        "has_legs",
+        "leg_max_parallel",
+        "legs_matrix",
         "request",
         "wrapper",
         "corr",
@@ -280,6 +284,89 @@ def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
     assert contract.parse_request(json.loads(lines["request"])) == contract.parse_request(body)
     assert writer.main([*argv[:-7], "--corr", "x", "--backend", "gh"]) == 2
     assert "corr is malformed" in capsys.readouterr().err
+
+
+# ---- a leg-split key's legs (bh-b0sb1d) --------------------------------------------------------
+
+
+def _leg_plan(keys, legs="rust:5", unfenced=UNFENCED):
+    request = contract.parse_request(_request("e" * 40, "f" * 40, keys=keys))
+    return writer.split_matrix(contract.plan(request), unfenced, writer.parse_leg_keys(legs))
+
+
+def test_a_leg_key_leaves_the_shard_jobs_for_its_legs_and_one_combine_entry():
+    split = _leg_plan((("stateful", 2), ("rust", 1), ("docs", 1)))
+    unfenced = json.loads(split["unfenced_matrix"])["include"]
+    assert [entry["key"] for entry in unfenced] == ["docs"]
+    fenced = json.loads(split["fenced_matrix"])["include"]
+    assert {entry["key"] for entry in fenced} == {"stateful"}
+    legs = json.loads(split["leg_matrix"])["include"]
+    assert legs == [
+        {
+            "key": "rust",
+            "leg": leg,
+            "legs": 5,
+            "label": f"rust-leg-{leg}-of-5",
+            "leg_artifact": f"leg-rust-leg-{leg}-of-5",
+        }
+        for leg in range(1, 6)
+    ]
+    (combine,) = json.loads(split["legs_matrix"])["include"]
+    # The combine entry IS the key's planned shard: the same verdict and JUnit artifact names.
+    shard = next(
+        entry
+        for entry in contract.plan(
+            contract.parse_request(_request("e" * 40, "f" * 40, keys=(("rust", 1),)))
+        )["matrix"]["include"]
+    )
+    assert combine == shard | {"legs": 5}
+    assert combine["verdict_artifact"] == "verdict-rust-1-of-1"
+    assert (split["has_legs"], split["leg_max_parallel"]) == ("true", "5")
+
+
+def test_a_request_without_a_leg_key_plans_no_legs():
+    split = _leg_plan((("docs", 1),))
+    assert split["has_legs"] == "false" and json.loads(split["leg_matrix"]) == {"include": []}
+    assert json.loads(split["legs_matrix"]) == {"include": []}
+    assert writer.split_matrix(contract.plan(REQUEST), UNFENCED)["has_legs"] == "false"
+
+
+def test_a_sharded_or_fenced_leg_key_is_refused():
+    with pytest.raises(writer.DispatchPlanError, match="never sharded by tests"):
+        _leg_plan((("rust", 2),))
+    with pytest.raises(writer.DispatchPlanError, match="not-applicable list"):
+        _leg_plan((("stateful", 1),), legs="stateful:2")
+
+
+@pytest.mark.parametrize(
+    "text", ["rust", "rust:1", "rust:17", "rust:x", "rust:5 rust:4", "-x:2", "rust:05"]
+)
+def test_a_malformed_leg_list_is_refused(text):
+    with pytest.raises(writer.DispatchPlanError):
+        writer.parse_leg_keys(text)
+
+
+def test_the_leg_list_parses_comma_or_space_separated():
+    assert writer.parse_leg_keys("rust:5, docs:2") == {"rust": 5, "docs": 2}
+    assert writer.parse_leg_keys("") == {}
+
+
+def test_dispatch_plan_cli_plans_the_legs_of_the_validators_leg_keys(tmp_path, git_env, capsys):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    candidate = _commit(repo, {"src/thing.py": "planted = 1\n"}, "candidate")
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    body = _request(candidate, tree, keys=(("rust", 1), ("docs", 1)))
+    wrapper = _commit(repo, {contract.REQUEST_PATH: json.dumps(body)}, "wrapper")
+    argv = ["dispatch-plan", "--repo", str(repo), "--wrapper", wrapper, "--sha", candidate]
+    argv += ["--bead", "bh-x", "--corr", CORR, "--backend", "gh-fast"]
+    argv += ["--not-applicable-keys", "architecture-contracts docs rust unit", "--github-output"]
+    assert writer.main([*argv, "--leg-keys", "rust:5"]) == 0
+    lines = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert len(json.loads(lines["leg_matrix"])["include"]) == 5
+    assert [e["key"] for e in json.loads(lines["unfenced_matrix"])["include"]] == ["docs"]
+    assert writer.main([*argv, "--leg-keys", "rust:1"]) == 2
+    assert "legs 2.." in capsys.readouterr().err
 
 
 # ---- the workflow identity --------------------------------------------------------------------
