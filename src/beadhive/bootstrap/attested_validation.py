@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +70,7 @@ __all__ = [
     "may_shadow_at",
     "release_exact_entries",
     "release_push_entries",
+    "release_push_keys",
     "reuse_filter",
     "trust_inputs",
     "trust_policy_for_hive",
@@ -340,6 +341,40 @@ def release_push_entries(cfg, entry) -> tuple[str, ...]:
     if not all(getattr(trust.get(name), "release_push", False) is True for name in accepted):
         return ()
     return accepted
+
+
+def release_push_keys(cfg, entry, keys: Iterable[str]) -> frozenset[str] | None:
+    """Of ``keys``, those B's ``release-exact`` run may prove for the release push (RX.6): an
+    entry step 2 reads (:func:`release_push_entries`) whose routing entry's ``accepts`` admits
+    the key and whose trust rule lists it in ``accept_keys``.  Every other key can only ever be
+    proven locally, so the release push may run it without waiting for B's run.
+
+    ``None`` when step 2 reads no entry or the configuration is refused or unreadable: the
+    caller then cannot tell the two apart and keeps today's order.  A config read and nothing
+    else: no attestation, route ledger entry or store is read."""
+    entries = release_push_entries(cfg, entry)
+    if not entries:
+        return None
+    inputs = trust_inputs(cfg, entry)
+    if inputs.problems:
+        return None
+    try:
+        routing = routing_config.effective_routing(_work(cfg), _work(entry) or None)
+    except ValueError:  # a pydantic ValidationError is a ValueError too
+        return None
+    if not routing.enabled:
+        return None
+    backends = {backend.name: backend for backend in routing.enabled_backends()}
+    wanted = tuple(keys)
+    found: set[str] = set()
+    for name in entries:
+        backend, rule = backends.get(name), inputs.trust.get(name)
+        if backend is None or rule is None:
+            continue
+        found.update(
+            key for key in wanted if backend.accepts.admits(key) and key in rule.accept_keys
+        )
+    return frozenset(found)
 
 
 def reuse_filter(

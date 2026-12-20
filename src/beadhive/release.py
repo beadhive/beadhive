@@ -1353,11 +1353,33 @@ def _await_remote_run(
         wait(poll)
 
 
-def _release_push_local(entry, cfg, cmd: str, main: Path, sha: str) -> int:
+def _release_push_local_only(entry, cfg) -> tuple[str, ...]:
+    """B's release keys its ``release-exact`` run can never prove (no entry step 2 reads both
+    routes the key -- its ``accepts`` -- and accepts it -- ``accept_keys``), in catalog order.
+    They need a local proof whatever B's run returns, so :func:`release_push_prepare` runs them
+    while it waits.  ``()`` when step 2's entries or keys cannot be read: nothing runs before
+    the wait, today's order."""
+    from . import selective_validation
+    from .bootstrap import attested_validation
+
+    try:
+        names = [key.name for key in selective_validation.required_keys(entry, cfg, "release")]
+        remote = attested_validation.release_push_keys(cfg, entry, names)
+    except Exception:  # noqa: BLE001 -- unreadable: today's order, every key after the wait
+        return ()
+    if remote is None:
+        return ()
+    return tuple(name for name in names if name not in remote)
+
+
+def _release_push_local(
+    entry, cfg, cmd: str, main: Path, sha: str, *, only: tuple[str, ...] | None = None
+) -> int:
     """Step 2's local half on B, before the push: the release profile from a clean checkout,
     never routed.  A key accepted at ``release-exact`` for B is reused from its re-verified
     attestation and runs nowhere (never written locally); a key the release-metadata receipt
-    marks unaffected carries from R where R has a local verdict; every other key runs here."""
+    marks unaffected carries from R where R has a local verdict; every other key runs here.
+    ``only`` narrows the run to the keys it names (``None``: the whole release profile)."""
     from . import config_work_settings, selective_validation
     from .bootstrap.impact import attest_keys
     from .modules.work.domain.landing_boundary import release_label
@@ -1365,6 +1387,8 @@ def _release_push_local(entry, cfg, cmd: str, main: Path, sha: str) -> int:
 
     parent = _commit_of(main, f"{sha}^")
     keys = attest_keys(config_work_settings.attest_config(cfg, entry))
+    if only is not None:
+        keys = tuple(key for key in keys if key.name in only)  # the receipt names the run's keys
     receipt = _release_metadata_receipt(entry, main, parent, sha, keys) if parent else None
     return selective_validation.run(
         entry,
@@ -1379,6 +1403,7 @@ def _release_push_local(entry, cfg, cmd: str, main: Path, sha: str) -> int:
         bead=release_label(sha),
         routed=False,
         release_commit=sha,
+        only_keys=only,
     )
 
 
@@ -1399,19 +1424,23 @@ def release_push_prepare(
     read past the config, so the release pushes through today's local hook.  On, for the bump
     commit B the tag names (the integration branch's tip):
 
-    1. wait for B's own ``release-exact`` run (RX.7), fired by ``just bump``;
-    2. read B's release profile: a key with no local verdict stands on an accepted
-       ``release-exact`` attestation of B, re-verified now;
-    3. if a key has no proof (not accepted, red, advisory, expired or unverifiable), run the
-       release profile on B locally, which runs only those keys (and nothing remote), and read
-       again;
-    4. green: write the release-push record that arms the hook for this push, and exit 0.  Still
+    1. run B's local-only release keys locally (:func:`_release_push_local_only`: those no
+       entry step 2 reads routes and accepts), while B's own ``release-exact`` run (RX.7), fired
+       by ``just bump``, is still going -- they need a local proof whatever it returns;
+    2. wait for that run, for what is left of ``timeout`` (counted from the start, on the
+       injected clock);
+    3. read B's release profile: a key with no local verdict stands on an accepted
+       ``release-exact`` attestation of B, re-verified now; a local red outvotes it;
+    4. if a key has no proof (not accepted, red, advisory, expired or unverifiable), run the
+       release profile on B locally for those keys (and nothing remote) -- a local-only key
+       step 1 already ran is not run twice -- and read again;
+    5. green: write the release-push record that arms the hook for this push, and exit 0.  Still
        unproven: :data:`RELEASE_PUSH_REFUSED`, and ``just release`` stops before the push.
 
     Remote results are never written to the local ledger; the record holds no verdict.  A
     validation bypass, a tag that is not on the tip or a ``push-main`` profile wider than the
     ``release`` profile is not step 2's push: today's gate runs."""
-    from . import validation_bypass
+    from . import selective_validation, validation_bypass
 
     entry, cmd, refusal = _resolve(hive, gate)
     if refusal:
@@ -1437,16 +1466,32 @@ def release_push_prepare(
         f"→ release-exact step 2 (RX.6): B {sha[:12]} ({tag}) — accepted keys from B's own "
         "release-exact run, every other release key locally, before the push"
     )
-    _await_remote_run(main, sha, timeout, poll, monotonic=monotonic, sleep=sleep)
-    ok, lines, missing = _release_push_read(entry, cfg, sha)
-    rc = 0
-    if not ok:
+    now = monotonic or time.monotonic
+    started = now()
+    rc, early = 0, _release_push_local_only(entry, cfg)
+    if early and selective_validation.catalog_ok(entry, cfg, sha):
         typer.echo(
-            f"· no proof yet for {', '.join(missing) or 'the drift or always-run check'}: "
-            "running B's release profile locally"
+            f"· running B's local-only release keys ({', '.join(early)}) while B's "
+            "release-exact run goes on"
         )
-        rc = _release_push_local(entry, cfg, cmd, main, sha)
-        ok, lines, missing = _release_push_read(entry, cfg, sha)
+        rc = _release_push_local(entry, cfg, cmd, main, sha, only=early)
+    else:
+        early = ()  # nothing ran early: a drifted catalog runs today's way, after the wait
+    left = max(0.0, timeout - (now() - started))
+    _await_remote_run(main, sha, left, poll, monotonic=monotonic, sleep=sleep)
+    ok, lines, missing = _release_push_read(entry, cfg, sha)
+    if not ok:
+        again = tuple(name for name in missing if name not in early)
+        if again or not missing or not early:
+            typer.echo(
+                f"· no proof yet for {', '.join(again) or 'the drift or always-run check'}: "
+                "running B's release profile locally"
+            )
+            local = _release_push_local(
+                entry, cfg, cmd, main, sha, only=again if early and again else None
+            )
+            rc = rc or local
+            ok, lines, missing = _release_push_read(entry, cfg, sha)
     typer.echo("\n".join(lines))
     if not ok or rc != 0:
         why = (
