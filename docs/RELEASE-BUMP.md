@@ -106,6 +106,32 @@ and falls through to today's local gate. **Rollback** (RX.10): remove `release_p
 flight then meets the local gate at the push (the hook's miss path), and `bh release await` reads
 the local ledger only again. Step 1 stays as configured.
 
+### Timing note: the tail after B's run (bh-34saje)
+
+This is the time from GitHub finishing B's `release-exact` run to the push. The v0.54.0 column
+comes from its release log and file times. The "after" column is a dry rehearsal of each read on
+the same ledger (about 21,500 run manifests), with no push. Wait lags give the maximum and, in
+brackets, the average.
+
+| Step | v0.54.0 | After |
+|---|---|---|
+| B's background run sees GitHub's result and ingests it | ~38 s (polls up to 60 s apart) | polls up to 15 s apart (7.5 s); ingest unchanged |
+| B's background run: closing proof read | ~70 s | 12.4 s |
+| `prepare` sees B's process end | up to 10 s | up to 2 s |
+| `prepare`: proof read, then the record | ~76 s | 14.1 s |
+| `push-main.sh` reads origin before the push | <1 s | <1 s |
+| pre-push `bh-fence` | 3.2 s | 3.9 s (unchanged) |
+| pre-push `main-gate`: the hook's re-read | 76.7 s | 17.9 s |
+| transport, then the ls-remote checks | ~3 s | ~3 s |
+| **total** | **~273 s** | **~60-80 s** |
+
+Each of the three proof reads looked up every key's verdict twice. Every lookup parsed every run
+manifest again, so each read made 22 full scans. Now each read runs inside one manifest-cache
+scope and parses the manifests once, and each script loads the effective config once. The
+verdicts are the same. Each read still re-verifies every proof. The hook's re-read stays, because
+it is the guard that B is still proven at the push. `prepare`, the hook and B's run each print
+how long their read took.
+
 ## Step 2 without R's proof: `just bump` then `just release` (bh-er64ua)
 
 Under step 2, `just release` already proves every release key of B, the exact tree it publishes,

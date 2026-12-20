@@ -92,6 +92,13 @@ done
 # attestation of B, offline: no key runs and nothing remote is asked while git holds the
 # connection open. Exit 0 skips the local gate; anything else -- the switch off after rollback, a
 # record for another B or tag, no `uv` -- falls through to it, unchanged.
+#
+# WHAT THIS STILL COSTS WHEN B IS FULLY PROVEN, AND WHY IT STAYS (bh-34saje): that re-read only.
+# No key runs and no proof is re-derived; it re-verifies the proofs `prepare` read moments ago,
+# because that is the guard that every release key of B is still proven AT THE PUSH (a local red
+# recorded since, a TTL run out, the switch turned off). In v0.54.0 it took 76.7 s, nearly all of
+# it re-parsing ~21,500 run manifests once per key lookup; it now parses them once per read
+# (~17 s on the same ledger). Its last line prints how long the read took.
 common=$(git rev-parse --git-common-dir 2>/dev/null || true)
 if [ "$tags" -eq 1 ] && [ -n "$common" ] && [ -f "$common/bh/release/release-push.json" ]; then
   if uv run --locked python scripts/release_push_gate.py hook "$gate" "$tag" --gate "$gate_cmd"; then

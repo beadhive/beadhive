@@ -1374,12 +1374,14 @@ def _gate_router(
     repo: str | None = None,
     head_rev: str | None = None,
     release_commit: str | None = None,
+    pacing=None,
 ):
     """The routing executor for this gate (routing ADR item 5), ``None`` when routing is off,
     or ``2`` when an enabled routing configuration is refused (printed; no key runs).
 
     ``repo`` and ``head_rev`` name the candidate whose recipes decide which sharded keys can be
-    sharded (bh-ep351k); without them no key is shardable."""
+    sharded (bh-ep351k); without them no key is shardable.  ``pacing`` paces the remote polls
+    (``None``: the router's default :class:`Pacing`)."""
     if not _routing_requested(cfg, entry):
         return None
     # Only now, with routing requested, is the routed path imported (bh-6l46wa.6): this module
@@ -1421,6 +1423,7 @@ def _gate_router(
             hold_identity=lambda tree, cmd_hash: remote_placement(hive, tree, cmd_hash),
             **({"candidate": candidate} if candidate is not None else {}),
             **({"release_commit": release_commit} if release_commit is not None else {}),
+            **({"pacing": pacing} if pacing is not None else {}),
             recipe_shardability=(
                 routing.recipe_shardability(repo, head_rev) if repo and head_rev else None
             ),
@@ -1616,6 +1619,13 @@ class ReleaseDispatch:
     sent: tuple[str, ...] = ()
 
 
+#: The longest gap between two polls of a ``release-exact`` run (bh-34saje).  The default pacing
+#: grows to 60 s, so B's run was noticed up to a minute after GitHub finished it, and the release
+#: push waits on that.  One release run every release: the extra ~25 polls of a ~10 min run are
+#: cheap.  Only the pacing changes; every deadline and the accept read are the default ones.
+RELEASE_POLL_MAX_DELAY = 15.0
+
+
 def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -> ReleaseDispatch:
     """Dispatch R = ``commit`` as a ``release-exact`` run and wait for it (trust ADR Amendment
     RX, RX.3 steps 1-2); the caller has checked R is the integration branch's tip.
@@ -1631,6 +1641,7 @@ def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -
     written to ``runs/``, ``verdicts/`` or ``carried/``.  Shadows are released for a later
     reclaim pass to ingest once terminal."""
     from . import registry
+    from .modules.work.application.validation_router import Pacing
     from .modules.work.domain.landing_boundary import release_label
 
     repo = repo_path or str(registry.hive_dir(entry))
@@ -1652,6 +1663,7 @@ def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -
         repo=repo,
         head_rev=commit,
         release_commit=commit,
+        pacing=Pacing(max_delay=RELEASE_POLL_MAX_DELAY),
     )
     if router is None or isinstance(router, int):
         return ReleaseDispatch(refused="no router for this gate (routing refused or off)")
