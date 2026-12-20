@@ -973,6 +973,51 @@ def _render_state_unpublished(findings: list[dict]) -> None:
         typer.echo(f"  ⚠ {f['hive']}: {f['line']}")
 
 
+# ---- remote behind local (bh-ilm1ey) -------------------------------------------------------
+# Each hive's store and HQ's, compared with the remote: commits not pushed and how long ago the
+# last push was. Silent when every store is in sync or under the hive.sync.behind_* thresholds.
+# The commit count needs a network fetch, so it only runs with hive.sync.behind_fetch on.
+
+
+@_fleet_safe
+def _data_remote_behind(cfg) -> list[dict]:
+    import datetime
+
+    from . import remote_behind, state_push
+
+    now = datetime.datetime.now(datetime.UTC)
+    targets = [
+        (f"{e['provider']}/{e['org']}/{e['repo']}", registry.hive_dir(e))
+        for e in registry.hives(cfg)
+    ]
+    targets.append(("HQ", config.hq_dir()))
+    rows = []
+    for label, path in targets:
+        try:
+            if not (path / ".beads").is_dir():
+                continue
+            found = remote_behind.evaluate(
+                cfg,
+                label=label,
+                store=state_push.store_key(path),
+                path=path,
+                now=now,
+            )
+        except Exception:
+            continue
+        if found is not None:
+            rows.append({"store": label, "commits": found.commits, "line": found.line()})
+    return rows
+
+
+def _render_remote_behind(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# remote behind local ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['store']}: {f['line']}")
+
+
 # ---- bd routing section (bh-5lpl9.1) -------------------------------------------
 # bd falls back to its actor-based `routing.mode auto` heuristic when `routing.mode` is unset;
 # bh routes by subject and visibility instead (docs/design/beads-methodology-divergence-adr.md),
@@ -3936,6 +3981,7 @@ SECTION_NAMES: tuple[str, ...] = (
     "beads_routing",
     "unpublished",
     "state_unpublished",
+    "remote_behind",
     "stores",
     "store_engine",
     "dispatch",
@@ -4136,6 +4182,7 @@ def _collect(
         "beads_routing": lambda: _data_beads_routing(cfg),
         "unpublished": lambda: _data_unpublished(cfg),
         "state_unpublished": lambda: _data_state_unpublished(cfg),
+        "remote_behind": lambda: _data_remote_behind(cfg),
         "stores": lambda: _data_stores(cfg),
         "store_engine": lambda: _data_store_engine(cfg),
         "dispatch": lambda: _data_dispatch(cfg),
@@ -4606,6 +4653,7 @@ def doctor(
         ("beads_routing", lambda d: _render_beads_routing(d or [])),
         ("unpublished", lambda d: _render_unpublished(d or [])),
         ("state_unpublished", lambda d: _render_state_unpublished(d or [])),
+        ("remote_behind", lambda d: _render_remote_behind(d or [])),
         ("stores", lambda d: _render_stores(d or [])),
         ("store_engine", lambda d: _render_store_engine(d)),
         ("dispatch", lambda d: _render_dispatch(d)),

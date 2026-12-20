@@ -671,28 +671,28 @@
       {
         "facade_target": "beadhive.config.worktrees_root",
         "kind": "direct-facade",
-        "line": 2391,
+        "line": 2392,
         "path": "tests/test_doctor.py",
         "target": "beadhive.config.worktrees_root"
       },
       {
         "facade_target": "beadhive.config.worktrees_root",
         "kind": "direct-facade",
-        "line": 2461,
+        "line": 2462,
         "path": "tests/test_doctor.py",
         "target": "beadhive.config.worktrees_root"
       },
       {
         "facade_target": "beadhive.config.enforce_signing",
         "kind": "direct-facade",
-        "line": 2639,
+        "line": 2640,
         "path": "tests/test_doctor.py",
         "target": "beadhive.config.enforce_signing"
       },
       {
         "facade_target": "beadhive.config.enforce_signing",
         "kind": "direct-facade",
-        "line": 2652,
+        "line": 2653,
         "path": "tests/test_doctor.py",
         "target": "beadhive.config.enforce_signing"
       },
@@ -1474,6 +1474,13 @@
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 51,
+        "path": "tests/test_hq_sync_publish.py",
+        "target": "beadhive.config.hq_dir"
+      },
+      {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
         "line": 549,
@@ -2172,6 +2179,41 @@
         "line": 2156,
         "path": "tests/test_release_flow.py",
         "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.fleet_sql_selected",
+        "kind": "direct-facade",
+        "line": 112,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.fleet_sql_selected"
+      },
+      {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 113,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.hq_dir"
+      },
+      {
+        "facade_target": "beadhive.config.fleet_snapshot",
+        "kind": "direct-facade",
+        "line": 114,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.fleet_snapshot"
+      },
+      {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 165,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.hq_dir"
+      },
+      {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 183,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.load",
@@ -3506,6 +3548,7 @@
       "tests/test_hq_sql_provision_history_int.py",
       "tests/test_hq_sql_runtime_int.py",
       "tests/test_hq_sql_session_int.py",
+      "tests/test_hq_sync_publish.py",
       "tests/test_hq_tenure_cache.py",
       "tests/test_hq_why.py",
       "tests/test_hub.py",
@@ -3543,6 +3586,7 @@
       "tests/test_publish_boundary.py",
       "tests/test_registry.py",
       "tests/test_release_flow.py",
+      "tests/test_remote_behind.py",
       "tests/test_report.py",
       "tests/test_report_target.py",
       "tests/test_retire.py",

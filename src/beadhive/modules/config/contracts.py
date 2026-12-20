@@ -3414,6 +3414,43 @@ class HqApiConfig(_Section):
         return self
 
 
+class HqSyncConfig(_Section):
+    """``hq.sync`` (bh-8fdm2h): the host daemon publishes HQ's Beads state on a timer, like
+    ``hive.sync.auto_push`` does for a hive. Effective on the host that holds HQ's store (the
+    factory); a host with no local HQ store does nothing."""
+
+    enabled: StrictBool = Field(
+        False,
+        description=(
+            "Run HQ's Beads publish from the host daemon: the loop pushes HQ's store every "
+            "`interval` while anything is pending, under the per-store push lock, backing off "
+            "within `retry_backoff` after a failure and leaving the flush-pending marker "
+            "(`bh doctor`, `bh hive ready`) until a push lands. Off by default; the daemon "
+            "must be running, and restarted if nothing had hive.sync or hq.sync on when it "
+            "started. `bh hq push` stays as the explicit flush."
+        ),
+    )
+    interval: str = Field(
+        "10m",
+        description="Timer between HQ publishes while anything is pending (`30s`/`10m`/`2h` "
+        "or ISO-8601; must be positive).",
+    )
+    retry_backoff: str = Field(
+        "30s..10m",
+        description="Exponential backoff `<first>..<cap>` after a failed HQ publish.",
+    )
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+    @field_validator("retry_backoff")
+    @classmethod
+    def _backoff(cls, v):
+        return _sync_backoff(v)
+
+
 class HqConfig(_Section):
     """Factory HQ remote (``hq``) — where the factory's central HQ store publishes to."""
 
@@ -3601,6 +3638,10 @@ class HqConfig(_Section):
     api: HqApiConfig = Field(default_factory=HqApiConfig)
     sql: HqSqlConfig = Field(default_factory=HqSqlConfig)
     release_catalog: HqReleaseCatalogConfig = Field(default_factory=HqReleaseCatalogConfig)
+    sync: HqSyncConfig = Field(
+        default_factory=HqSyncConfig,
+        description="The host daemon's timed publish of HQ's Beads state (bh-8fdm2h).",
+    )
 
     remote: str = Field(
         "",
@@ -4079,6 +4120,26 @@ class HiveSyncConfig(_Section):
         "the banner off. The state is read from `<bh home>/logs/state-push.log` and clears "
         "after the next successful push (bh-aagebe).",
     )
+    behind_after: str | None = Field(
+        None,
+        description="How long a store's remote may lag its local head before `bh doctor` and "
+        "`bh hive ready` warn `N commits unpushed, last push D days ago` (bh-ilm1ey). Unset: "
+        "`1d`. `off` turns the warning off. Age is the store's flush-pending marker, else its "
+        "last recorded push in `<bh home>/logs/state-push.log`.",
+    )
+    behind_commits: int = Field(
+        20,
+        ge=1,
+        description="Unpushed commits at which `bh doctor` and `bh hive ready` warn whatever "
+        "the age (bh-ilm1ey). Default 20.",
+    )
+    behind_fetch: bool = Field(
+        False,
+        description="Let `bh doctor` and `bh hive ready` pay a network fetch (`bd federation "
+        "status`) to count a store's unpushed commits (bh-ilm1ey). Default off: without it only "
+        "stores with a pending marker or a failed push are reported, and the commit count is "
+        "unknown.",
+    )
     durable_verbs: list[str] = Field(
         default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
         description="Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are "
@@ -4097,6 +4158,13 @@ class HiveSyncConfig(_Section):
     @field_validator("unpublished_after")
     @classmethod
     def _unpublished_after(cls, v):
+        if v is None or str(v).strip().lower() == "off":
+            return v
+        return _sync_duration(v)
+
+    @field_validator("behind_after")
+    @classmethod
+    def _behind_after(cls, v):
         if v is None or str(v).strip().lower() == "off":
             return v
         return _sync_duration(v)

@@ -590,6 +590,28 @@ def _state_published_check(root: Path) -> Check:
     return Check("state published", False, "warn", found[0].line())
 
 
+def _remote_behind_check(cfg, root: Path) -> Check:
+    """Optional: this hive's remote lags its local head past ``hive.sync.behind_after`` or
+    ``behind_commits`` (bh-ilm1ey). Never fails the gate; ``na`` when in sync or unprovable."""
+    import datetime
+
+    from . import remote_behind, state_push
+
+    try:
+        found = remote_behind.evaluate(
+            cfg,
+            label=root.name,
+            store=state_push.store_key(root),
+            path=root,
+            now=datetime.datetime.now(datetime.UTC),
+        )
+    except Exception:  # advisory: a probe that cannot answer reports nothing
+        found = None
+    if found is None:
+        return Check("remote behind", False, "na", "remote is not behind local")
+    return Check("remote behind", False, "warn", found.line())
+
+
 def _push_lock_check(root: Path) -> Check:
     """Optional: this hive's store push lock is wedged when its holder has held it past the push
     timeout with no bd/dolt child (bh-hm1jnw), so every later push of the store queues behind
@@ -812,6 +834,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_tracked_sync_remote_check(entry, root))
     checks.append(_host_daemon_check(cfg))
     checks.append(_state_published_check(root))
+    checks.append(_remote_behind_check(cfg, root))
     checks.append(_push_lock_check(root))
     checks.append(_schema_version_check(entry, root))
     seat_programs = _seat_program_check(cfg, entry)

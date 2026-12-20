@@ -146,6 +146,19 @@ def find(
     return sorted(streak.values(), key=lambda u: u.since)
 
 
+def last_success(lines: Iterable[str], store: str) -> datetime.datetime | None:
+    """When ``store``'s newest successful push was recorded in ``lines``, else ``None``."""
+    found: datetime.datetime | None = None
+    for raw in lines:
+        m = _LINE.match(raw)
+        if m is None or m["mark"] != "✓" or m["store"] != store:
+            continue
+        at = _when(m["at"])
+        if at is not None and (found is None or at > found):
+            found = at
+    return found
+
+
 def current(
     *,
     log: Path | None = None,
