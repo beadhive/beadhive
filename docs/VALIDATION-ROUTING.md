@@ -292,6 +292,22 @@ These are properties of the code as it stands. None is hidden by the report.
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already
     accepted the dispatch, that run is left behind as an orphan that nothing records.
+11. **The rust key runs as five parallel legs on GitHub, and its compile cache is opt-in and
+    never counts.** The phase-2 workflow lists `rust:5` in `LEG_KEYS` (bh-b0sb1d). The rust
+    key's leaves (fmt, clippy, test, the bd /v0 client check, deny: the `just <leaf>` lines of
+    `attest-rust`) each run on their own runner, and a `legs-verdict` job that runs no candidate
+    code folds them into the key's one verdict, `verdict-rust-1-of-1`. The key still has one
+    verdict and one attestation. A leg that fails makes the key fail, and a missing or
+    inconsistent leg makes it `error`. A leg-split key must stay unsharded: a request that
+    shards `rust` (a routing entry with `shards` above 1 for it) is refused at plan time. The
+    legs' compile cache is off unless the repository variable `BH_VALIDATE_LEG_CACHE` is `on`.
+    Its key is exact (the toolchain and `Cargo.lock` digests, the leg, the runner), with no
+    prefix fallback. Every dispatch runs on the default branch and shares its cache scope, so a
+    key cannot keep one candidate's entries from another. A leg that restored records
+    `restore-unverified` and one that saved records `save`, and the `cache` check counts only
+    `none`. Turning the cache on makes rust runs faster and advisory. Every validator change
+    here rotates the validator digest (see the
+    [allow-list runbook](runbooks/validator-digest-allow-list.md)).
 
 ## What is not available
 

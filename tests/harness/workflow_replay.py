@@ -11,16 +11,20 @@ modelled:
   first, every upload gets a new id, a download by ``pattern`` takes whoever holds each name and
   one by ``artifact-ids`` takes exactly those ids (warning on a missing one, failing when none is
   left), each into ``<path>/<artifact name>/``;
+* ``actions/cache/restore`` and ``actions/cache/save`` act on an in-memory cache of keys
+  (:attr:`WorkflowReplay.caches`): an exact key hits, nothing else (the workflow uses no
+  ``restore-keys``), and a save records the key (bh-b0sb1d);
 * the validator's setup action is a no-op, and the steps that run candidate code -- a shard's
-  key run (``id: run``) and a collect job's collection (``id: collect``, bh-kw7p2o) -- call a
-  test-supplied :data:`KeyHook`, which may also act as the candidate: with the job's runtime
-  token it can upload any artifact under any name (``bh-qpxui`` E10 row 2).  Every other step,
-  the partition check's validator script included, runs as written;
+  key run and a leg's run (``id: run``) and a collect job's collection (``id: collect``,
+  bh-kw7p2o) -- call a test-supplied :data:`KeyHook`, which may also act as the candidate:
+  with the job's runtime token it can upload any artifact under any name (``bh-qpxui`` E10
+  row 2).  Every other step, the partition check's validator script included, runs as written;
 * job outputs of a matrix job are merged the way GitHub documents: every leg evaluates the job's
   ``outputs:``, and a non-empty value overrides, so legs that set distinct names all survive.
 
 Expressions (``${{ }}``, ``if:``) are evaluated by a small interpreter covering what the workflow
-uses: contexts, ``!``, ``==``, ``!=``, ``&&``, ``||`` (GitHub's value semantics), string literals,
+uses: contexts (``vars`` is the replay's ``variables``, the workflow-level ``env`` rendered with
+it), ``!``, ``==``, ``!=``, ``&&``, ``||`` (GitHub's value semantics), string literals,
 ``fromJSON``, ``toJSON`` and the status functions, with the implicit ``success() &&`` GitHub adds
 to an ``if:`` that names none.
 """
@@ -336,10 +340,11 @@ class JobRun:
 #: runs candidate code (:data:`CANDIDATE_STEPS`); raising fails the step.
 KeyHook = Callable[[str, Mapping, Mapping[str, str], ArtifactStore, Path], Mapping[str, str]]
 
-#: The step ids that run candidate code: a shard's key run and a collect job's collection.
+#: The step ids that run candidate code: a shard's key run, a leg's run and a collect job's
+#: collection.
 CANDIDATE_STEPS = frozenset({"run", "collect"})
 #: The runner subcommands that run candidate code; only a hooked step may name one.
-_CANDIDATE_RUNNER = re.compile(r"python3[^\n]*validate_runner\.py[^\n]*\s(?:run|collect)\s")
+_CANDIDATE_RUNNER = re.compile(r"python3[^\n]*validate_runner\.py[^\n]*\s(?:run|collect|leg)\s")
 
 
 def _git_env(home: Path) -> dict[str, str]:
@@ -373,11 +378,17 @@ def validator_files(root: Path, workflow: str) -> dict[str, bytes]:
 
 
 def make_origin(
-    path: Path, validator: Mapping[str, bytes], keys: list[dict], *, bead: str = "bh-x"
+    path: Path,
+    validator: Mapping[str, bytes],
+    keys: list[dict],
+    *,
+    bead: str = "bh-x",
+    candidate_files: Mapping[str, str] | None = None,
 ) -> Origin:
     """The local "github" repository at ``path``: the ``validator`` files on ``main``, and the
-    candidate C (one planted file) with its wrapper W (C plus a request for ``keys``) on C's
-    validate ref, fetchable by sha.  Git runs with planted identity and no user config."""
+    candidate C (one planted file, plus ``candidate_files``) with its wrapper W (C plus a
+    request for ``keys``) on C's validate ref, fetchable by sha.  Git runs with planted
+    identity and no user config."""
     from beadhive.modules.work.domain import remote_validation as contract
 
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **_git_env(path.parent)}
@@ -401,7 +412,10 @@ def make_origin(
         if entry.name != ".git":
             shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
     (path / "thing.py").write_text("planted = 1\n", encoding="utf-8")
-    git("add", "thing.py")
+    for name, text in (candidate_files or {}).items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text, encoding="utf-8")
+    git("add", "-A")
     git("commit", "-q", "-m", "candidate")
     candidate, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
     request = {
@@ -462,6 +476,7 @@ class WorkflowReplay:
         key_hook: KeyHook,
         repository: str = "example/example",
         run_id: int = 77,
+        variables: Mapping[str, str] | None = None,
     ) -> None:
         self.document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
         self.workflow_path = ".github/workflows/" + workflow.name
@@ -473,6 +488,9 @@ class WorkflowReplay:
         self.run_id = run_id
         declared = self.document[True]["workflow_dispatch"]["inputs"]
         self.inputs = {name: spec.get("default") for name, spec in declared.items()} | dict(inputs)
+        self.variables = dict(variables or {})
+        #: The run's cache entries by exact key: the leg that saved each (bh-b0sb1d).
+        self.caches: dict[str, str] = {}
         self.needs: dict[str, dict] = {}
         self.legs: dict[str, list[JobRun]] = {}
         self._count = 0
@@ -494,7 +512,7 @@ class WorkflowReplay:
         return [needs] if isinstance(needs, str) else list(needs)
 
     def _context(self, job: str) -> dict:
-        return {
+        context = {
             "github": {
                 "workflow_sha": self.origin.validator,
                 "repository": self.repository,
@@ -502,9 +520,12 @@ class WorkflowReplay:
                 "run_attempt": "1",
             },
             "inputs": self.inputs,
+            "vars": self.variables,
             "needs": {name: self.needs.get(name, {}) for name in self.job_needs(job)},
-            "env": {k: _text(v) for k, v in (self.document.get("env") or {}).items()},
         }
+        workflow_env = self.document.get("env") or {}
+        context["env"] = {k: _text(render(v, context)) for k, v in workflow_env.items()}
+        return context
 
     def job_status(self, job: str) -> dict[str, bool]:
         results = [self.needs.get(name, {}).get("result") for name in self.job_needs(job)]
@@ -661,6 +682,14 @@ class WorkflowReplay:
             }
         if uses.startswith("actions/download-artifact@"):
             return self._download(with_, notes) | {"__annotations__": notes}
+        if uses.startswith("actions/cache/restore@"):
+            assert set(with_) == {"key", "path"}, with_  # exact keys only: no restore-keys
+            hit = str(with_["key"]) in self.caches
+            return {"cache-hit": "true" if hit else "", "cache-primary-key": str(with_["key"])}
+        if uses.startswith("actions/cache/save@"):
+            assert set(with_) == {"key", "path"}, with_
+            self.caches.setdefault(str(with_["key"]), str(leg.get("label") or job))
+            return {}
         if uses:
             raise AssertionError(f"the replay does not model {uses}")
         self._count += 1
