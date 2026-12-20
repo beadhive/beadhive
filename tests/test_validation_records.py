@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from beadhive import host, private_paths, validation_records
+from beadhive.modules.work.adapters import run_store_fs
 
 
 def _repo(tmp_path):
@@ -292,7 +293,9 @@ def test_verdict_pointer_protects_but_audit_use_does_not_pin_raw_artifacts(tmp_p
             }
         )
     )
-    assert validation_records._verdict_run_ids(repo / ".git/bh/validation") == {run["run_id"]}
+    assert run_store_fs.FilesystemRunStore(repo / ".git/bh/validation").verdict_run_ids() == {
+        run["run_id"]
+    }
     validation_records.mark_artifacts_uploaded(repo, run["run_id"])
 
     assert Path(run["artifacts"]["directory"]).is_dir()

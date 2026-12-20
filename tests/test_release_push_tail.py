@@ -40,7 +40,8 @@ from tests.test_release_push_step2 import (
     _step,
 )
 
-from beadhive import config_store, release, selective_validation, validation_records
+from beadhive import config_store, release, selective_validation
+from beadhive.modules.work.adapters import run_store_fs
 
 _FIXTURES = (hive, _minted_host_identity)
 
@@ -51,7 +52,7 @@ def _scoped(monkeypatch, module, name: str) -> list[bool]:
     real = getattr(module, name)
 
     def spy(*args, **kwargs):
-        seen.append(validation_records._MANIFEST_CACHE is not None)
+        seen.append(run_store_fs._MANIFEST_CACHE is not None)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, spy)
@@ -72,7 +73,7 @@ def test_prepare_and_the_hook_read_inside_one_manifest_cache_scope(hive, monkeyp
     assert _hook(bumped) == 0
 
     assert seen == [True, True]  # prepare's read, then the hook's re-read
-    assert validation_records._MANIFEST_CACHE is None  # the scope ends with the read
+    assert run_store_fs._MANIFEST_CACHE is None  # the scope ends with the read
     assert "skipping the local push gate" in capsys.readouterr().err
 
 
@@ -87,7 +88,7 @@ def test_the_background_runs_closing_read_is_inside_one_manifest_cache_scope(hiv
 
     assert need == ["docs"]  # unit has a local green; docs is neither local nor accepted
     assert seen == [True]
-    assert validation_records._MANIFEST_CACHE is None
+    assert run_store_fs._MANIFEST_CACHE is None
 
 
 def test_a_local_red_recorded_after_prepare_still_sends_the_hook_to_its_local_gate(
