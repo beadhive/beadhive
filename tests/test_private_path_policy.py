@@ -413,6 +413,8 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("doctor.py", "_data_store_engine", ".beads")
     | _owned("doctor.py", "_this_host_manifest", ".beads")
     | _owned("doctor.py", "_data_warnings", ".beads")
+    | _owned("doctor.py", "_data_remote_behind", ".beads")
+    | _owned("hive_sync_loop.py", "live_hq", ".beads")
     | _owned("doctor.py", "_bd_schema_skew_warnings", ".beads")
     | _owned("dolt_health.py", "probe_embedded_schema_version", ".dolt")
     | _owned("dolt_health.py", "probe_embedded_lineage", ".dolt")
