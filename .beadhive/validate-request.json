@@ -1,0 +1,22 @@
+{
+  "bead": "bh-zs258m",
+  "commit": "598112990b9fa27e300ada1e0eb07514dcd72739",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "91475aab603d23d1deca7ac52939f6cfaa46f2dd"
+}
