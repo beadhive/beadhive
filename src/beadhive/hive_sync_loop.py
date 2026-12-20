@@ -12,7 +12,9 @@ Trust-profiles ADR section 5. Today bead state moves only inside verbs; with
   :meth:`Engine.push_state`, whose managed preflight still checks ``bh_writer`` exactly as a
   manual push does; a replica under the ``open`` write policy publishes only its frame-private
   ``refs/dolt/frame/<id>`` (the same ``push_state`` diverts it); any other non-writer pushes
-  nothing and records a ``skipped`` outcome saying so.
+  nothing and records a ``skipped`` outcome saying so. HQ's own store (``hq.sync``) is routed
+  the same way for its ``kind=hq`` entry: only the holder of HQ's writer authority pushes its
+  ``main`` (:func:`live_hq_route`); there is no frame-ref divert for HQ.
 * **Pull** on ``auto_pull.interval``. A non-writer runs ``bd dolt pull``. The writer under the
   ``open`` write policy instead runs the frame-ref merge slice
   (:func:`beadhive.frame_merge.after_pull`): every published frame ref is merged into ``main``
@@ -457,11 +459,12 @@ def live_members(cfg: Mapping | None = None) -> list[SyncHive]:
 
 def live_route(hive: SyncHive) -> Route:
     """Who pushes what for `hive` on this host, decided as the guard decides it. HQ's store is
-    published by the host that holds it, straight to ``main``."""
+    published straight to ``main`` only by the holder of HQ's writer authority
+    (:func:`live_hq_route`)."""
     from . import write_policy
 
     if hive.hive == HQ:
-        return Route(MAIN, MAIN)
+        return live_hq_route(hive)
 
     where = write_policy.off_primary(hive_dir=hive.hive_dir)
     policy = write_policy.for_dir(hive.hive_dir)
@@ -477,6 +480,41 @@ def live_route(hive: SyncHive) -> Route:
         reason=f"not the writer ({where.writer or '?'} is; this frame is "
         f"{where.this_frame or '?'}); only the writer pushes main, and the write policy here is "
         f"{described}",
+    )
+
+
+def live_hq_route(hive: SyncHive, cfg: Mapping | None = None) -> Route:
+    """HQ's route (bh-glo8e3.3): ``main`` only on the holder of HQ's writer authority, decided
+    by the guard's own fence check (:func:`beadhive.write_policy.off_primary`: the in-data
+    ``bh_writer`` once HQ is cut over, else the host lease the epoch fence is bound to) for
+    HQ's registered ``kind=hq`` entry, since HQ's checkout does not resolve to it by directory.
+    Any other host gets :data:`NONE` with a reason naming the holder, so the loop records a
+    skip as it does for a non-writer hive: no push, no unpushed marker, no retries. Authority
+    that cannot be read fails closed (:data:`NONE`). Never the ``open`` frame-ref divert: a
+    non-holder publishes nothing of HQ's. The push itself stays :meth:`Engine.push_state`, the
+    same fenced path ``bh hive sync remotes --push`` takes."""
+    from . import registry, write_policy
+
+    try:
+        cfg = _settings_port().load() if cfg is None else cfg
+        entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
+        if not entry or not entry.get("prefix"):
+            return Route(
+                NONE,
+                reason="cannot decide who writes HQ: no kind=hq entry is registered on this "
+                "host; HQ's main is not pushed",
+            )
+        where = write_policy.off_primary(cfg=cfg, hive_dir=hive.hive_dir, entry=entry)
+    except Exception as exc:  # noqa: BLE001 - unreadable authority never pushes HQ's main
+        return Route(NONE, reason=f"cannot decide who writes HQ: {exc}; HQ's main is not pushed")
+    if where is None:
+        return Route(MAIN, MAIN)
+    fence = "in-data bh_writer" if where.cut_over else "host lease"
+    holder = f"{where.writer} holds HQ's {fence}" if where.writer else f"no host holds HQ's {fence}"
+    return Route(
+        NONE,
+        reason=f"not HQ's writer ({holder}; this host is {where.this_frame or '?'}); only the "
+        "holder of HQ's writer authority pushes HQ's main",
     )
 
 
@@ -528,6 +566,8 @@ def live_push(hive: SyncHive, route: Route) -> Any:
     """:meth:`Engine.push_state`: the writer's managed push of ``main``, or (under ``open``,
     off the writer) the publish of ``refs/dolt/frame/<id>`` it diverts to."""
     if hive.hive == HQ:
+        if route is not None and route.kind != MAIN:
+            raise RuntimeError(f"HQ's main is not pushed from this host: {route.reason}")
         return live_hq_push(hive)
     return _engine().push_state(hive.hive_dir, message="bh: hive.sync auto-push")
 
