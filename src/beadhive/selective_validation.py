@@ -410,10 +410,15 @@ def _archive_checkout(entry, rev: str, target: Path) -> None:
 
 
 def _run_bounded(
-    argv: list[str], *, cwd: Path | str, input: str, timeout: float
+    argv: list[str],
+    *,
+    cwd: Path | str | None = None,
+    input: str | None = None,
+    timeout: float,
 ) -> subprocess.CompletedProcess:
     """``subprocess.run(argv, input=..., capture_output=True, text=True, timeout=timeout)``
-    without the stdlib's sleep-polling reap.
+    without the stdlib's sleep-polling reap.  With no ``input`` the child's stdin is
+    ``/dev/null``.
 
     A timed ``subprocess.run`` reaps its child in a busy loop of real ``time.sleep`` calls (1 ms,
     doubling to 50 ms) whenever the child has closed its pipes but is not reaped yet -- a race a
@@ -426,7 +431,7 @@ def _run_bounded(
     proc = subprocess.Popen(
         argv,
         cwd=cwd,
-        stdin=subprocess.PIPE,
+        stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -704,11 +709,13 @@ def semantic_selection(attest, repo: str, base_rev: str, head_rev: str, keys: Se
 
 
 def _git_out(repo: str, *args: str) -> str | None:
-    """stdout of ``git -C repo args`` or ``None`` on any failure (doubt, never a guess)."""
+    """stdout of ``git -C repo args`` or ``None`` on any failure (doubt, never a guess).
+
+    Bounded by :func:`_run_bounded`, not a timed ``subprocess.run``: the release push runs this
+    on the thread that then waits for B's remote run on the injected clock, and a timed
+    ``subprocess.run`` reaped late reaches the stdlib's real ``time.sleep`` (bh-48qlu1)."""
     try:
-        proc = subprocess.run(
-            ["git", "-C", repo, *args], capture_output=True, text=True, check=False, timeout=60
-        )
+        proc = _run_bounded(["git", "-C", repo, *args], timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.returncode == 0 else None

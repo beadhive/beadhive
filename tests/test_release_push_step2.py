@@ -683,6 +683,36 @@ def test_the_wait_is_bounded_from_the_start_of_prepare(hive, monkeypatch, capsys
     assert clock.slept == [10] * 5
 
 
+def test_the_overlap_reads_no_real_clock_when_children_reap_late(hive, monkeypatch, capsys):
+    """Pin for bh-48qlu1: with every child reaped late (the GitHub runner's Python 3.12 run),
+    the local-only run before B's wait -- its git reads, real children -- still never reaches a
+    real ``time.sleep`` or ``time.monotonic`` on the waiting thread."""
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {"unit": _Hit()})
+    children = []
+    real_bounded = selective_validation._run_bounded
+    monkeypatch.setattr(
+        selective_validation,
+        "_run_bounded",
+        lambda argv, **kw: children.append(argv[0]) or real_bounded(argv, **kw),
+    )
+    _late_reap(monkeypatch)
+    _guard_real_clock(monkeypatch, monotonic=True)
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    events = _timeline(monkeypatch, polls=2)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0, capsys.readouterr()
+    assert "git" in children, "the local-only run's git reads (real children) ran"
+    assert _ran(events) == ["just attest-docs"]
+    assert clock.slept == [7, 7]
+
+
 @pytest.mark.parametrize("keys", [None, {"unit", "docs"}], ids=["unreadable", "all-routed"])
 def test_with_no_local_only_key_nothing_runs_before_the_wait(hive, monkeypatch, keys):
     _step(monkeypatch, step2=True)
