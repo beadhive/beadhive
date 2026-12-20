@@ -213,7 +213,12 @@ class SqlTrustedReceiver:
         return request
 
     @staticmethod
-    def _bound_registration(cursor, route, record, owner):
+    def _bound_registration(cursor, route, record, owner, running):
+        """The incarnation's accepted signed registration binds it to *owner*.
+
+        *running* is the release the frame runs (its verified beat's measured release, already
+        judged against the grant); the registration's release, never refreshed after an
+        in-place upgrade, may lag it but never lead it (bh-qe7a5u)."""
         from .host_manifest_contracts import HostManifest
 
         row = runtime_statements(cursor).registration(
@@ -249,7 +254,7 @@ class SqlTrustedReceiver:
             or manifest.host_id != route.holder_identity
             or manifest.instance_ref != route.instance_ref
             or manifest.release is None
-            or manifest.release.model_dump() != record["desired"]["release"]
+            or not guard.registration_release_current(manifest.release.model_dump(), running)
             or manifest.capabilities is None
             or manifest.capabilities.model_dump() != record["desired"]["caps"]
         ):
@@ -565,7 +570,9 @@ class SqlTrustedReceiver:
                     ):
                         raise ReceiverError("hive lease requires fresh conformant receipt")
                     if operation == "adopt" and authority.get("beadyard_id") is not None:
-                        self._bound_registration(sql, route, record, authority["beadyard_id"])
+                        self._bound_registration(
+                            sql, route, record, authority["beadyard_id"], beat.release.model_dump()
+                        )
                     caps = record["desired"]["caps"]
                     if type(caps.get("max_sessions")) is not int or caps["max_sessions"] <= 0:
                         raise ReceiverError("no frame intake capacity")
