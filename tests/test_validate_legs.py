@@ -124,9 +124,13 @@ def _combine(tmp_path: Path, legs: int, **changes) -> dict:
 # ---- the leaves and their partition ----------------------------------------------------------
 
 
-@reads_recipe
+@pytest.mark.reads_repo(paths=["justfile"])
 @needs_just
-def test_the_rust_keys_leaves_are_its_recipes_five_just_lines():
+def test_the_rust_keys_leaves_are_its_recipes_five_just_lines(tmp_path, monkeypatch):
+    # A dry run only parses the justfile, so run just on a copy outside the checkout: a just
+    # started in the checkout counts as a whole-tree read.
+    (tmp_path / "justfile").write_text(JUSTFILE.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
     listing = runner.just_dry_run("attest-rust", {**os.environ, "PATH": os.environ["PATH"]})
     assert runner.recipe_leaves(listing) == LEAVES
 

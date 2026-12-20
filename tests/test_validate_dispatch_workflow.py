@@ -925,11 +925,17 @@ def test_the_leg_keys_are_unsharded_keys_the_validator_runs_unfenced():
 
 @pytest.mark.reads_repo(paths=[WORKFLOW_PATH, "justfile"])
 @pytest.mark.skipif(not __import__("shutil").which("just"), reason="just is not installed")
-def test_each_rust_leaf_gets_a_leg_of_its_own():
+def test_each_rust_leaf_gets_a_leg_of_its_own(tmp_path, monkeypatch):
     from scripts import validate_runner as runner
 
     from beadhive.bootstrap.remote_attestation_writer import parse_leg_keys
 
+    # A dry run only parses the justfile: run just on a copy outside the checkout, since a just
+    # started in the checkout counts as a whole-tree read.
+    (tmp_path / "justfile").write_text(
+        (ROOT / "justfile").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
     leaves = runner.recipe_leaves(runner.just_dry_run("attest-rust", dict(os.environ)))
     legs = parse_leg_keys(_env("LEG_KEYS"))["rust"]
     assert len(leaves) == legs
