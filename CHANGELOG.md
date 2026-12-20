@@ -13,6 +13,28 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.0 (2026-12-20)
+
+### Feat
+
+- **validation**: plan leg-split keys into parallel legs and one combine entry
+- **doctor**: warn when a hive or HQ store remote is behind local by commits or age
+- **sync**: the host daemon publishes HQ Beads state on a timer (hq.sync)
+
+### Fix
+
+- **test**: gate the replica-kept expectations on the measured bd version
+- **fence-orphan**: recognise bd 1.3.4's pull merge as bd's own on a replica
+- **release**: bound the overlap's git reads without the stdlib's sleep-polling reap
+- **fence-orphan**: route synthesized pull argv through a named program constant
+- **sync**: the hq.sync timer honours HQ's writer fence
+- **config**: classify hq.sync as host-local, floor its keys, own the .beads exceptions
+- **doctor**: own remote_behind in the root module manifest
+- **beads**: a replica keeps bd's post-pull is_blocked recompute instead of refusing
+- **beads**: a fenced replica levels with the remote instead of merging on pull
+- **beads**: run the real-store floor test in the core test-bd-next scope
+- **beads**: v74 refusal names bd 1.4.0, real-store test runs in the bd lane, bd-test pin drift-checked
+
 ## v0.53.2 (2026-12-20)
 
 ### Fix
