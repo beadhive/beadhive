@@ -5,9 +5,9 @@ Two bd frames in server mode share one ``git+file://`` hive remote (``harness.wr
 
 Measured first, and pinned here: bd still commits the working set before it pulls
 (``auto-commit before pull``) and then merges, so a replica's ``main`` diverges from the
-writer's. :func:`beadhive.replica_sync.pull` instead keeps that on a dated branch and ends level
-with the remote, and refuses — touching nothing — when local ``main`` carries a commit bd did
-not make on its own.
+writer's. :func:`beadhive.fence_orphan.replica_pull` instead keeps that on a dated branch and
+ends level with the remote, and refuses — touching nothing — when local ``main`` carries a
+commit bd did not make on its own.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import shutil
 
 import pytest
 
-from beadhive import engine, fence_data, replica_sync
+from beadhive import engine, fence_data, fence_orphan
 from harness.writer_fencing import BD_SERVER, Cluster, Frame
 
 pytestmark = [
@@ -45,7 +45,7 @@ def _heads(frame: Frame) -> tuple[str, str]:
 
 def _kept(frame: Frame) -> list[str]:
     rows = frame.query("select name from dolt_branches")
-    return sorted(r["name"] for r in rows if r["name"].startswith(replica_sync.KEPT_PREFIX))
+    return sorted(r["name"] for r in rows if r["name"].startswith(fence_orphan.REPLICA_KEPT_PREFIX))
 
 
 def _create(frame: Frame, title: str) -> str:
@@ -65,14 +65,14 @@ def test_a_replica_ends_level_keeps_bds_commits_and_refuses_its_own(tmp_path):
         w.push().check()
         r.pull().check()
         ahead = r.query("select message from dolt_log('origin/main..main')")
-        assert replica_sync.BD_AUTO_COMMIT in {row["message"] for row in ahead}
+        assert fence_orphan.BD_AUTO_COMMIT in {row["message"] for row in ahead}
         assert _heads(r)[0] != _heads(r)[1]  # diverged from the writer
 
         # Row 1: a dirty working set on top of bd's auto-commit -> level, both kept.
         r.sql(f"update issues set notes = 'replica-dirty-2' where id = '{first}'").check()
         _create(w, "third")
         w.push().check()
-        pulled = replica_sync.pull(_store(r), _bd_pull(r), where=str(r.hive))
+        pulled = fence_orphan.replica_pull(_store(r), _bd_pull(r), where=str(r.hive))
         assert pulled.returncode == 0, pulled.stderr
         assert "replica: kept" in pulled.stdout
         local, remote = _heads(r)
@@ -82,14 +82,14 @@ def test_a_replica_ends_level_keeps_bds_commits_and_refuses_its_own(tmp_path):
         assert r.query(f"select notes from issues where id = '{first}'")[0]["notes"] in ("", None)
         (kept,) = _kept(r)
         log = r.query(f"select message from dolt_log('{kept}')")
-        assert replica_sync.BD_AUTO_COMMIT in {row["message"] for row in log}
+        assert fence_orphan.BD_AUTO_COMMIT in {row["message"] for row in log}
         kept_notes = r.query(f"select notes from issues as of '{kept}' where id = '{first}'")
         assert kept_notes == [{"notes": "replica-dirty-2"}]
 
         # A level replica's next pull is a plain fast-forward: nothing more kept.
         _create(w, "fourth")
         w.push().check()
-        again = replica_sync.pull(_store(r), _bd_pull(r), where=str(r.hive))
+        again = fence_orphan.replica_pull(_store(r), _bd_pull(r), where=str(r.hive))
         assert again.returncode == 0 and "replica: kept" not in again.stdout
         assert _heads(r)[0] == _heads(r)[1] and len(_kept(r)) == 1
 
@@ -99,9 +99,9 @@ def test_a_replica_ends_level_keeps_bds_commits_and_refuses_its_own(tmp_path):
         mine = r.query("select hashof('main') h")[0]["h"]
         _create(w, "fifth")
         w.push().check()
-        refused = replica_sync.pull(_store(r), _bd_pull(r), where=str(r.hive))
+        refused = fence_orphan.replica_pull(_store(r), _bd_pull(r), where=str(r.hive))
         assert refused.returncode == 1
-        assert isinstance(refused.replica_refused, replica_sync.ReplicaRefused)
+        assert isinstance(refused.replica_refused, fence_orphan.ReplicaRefused)
         assert mine[:8] in refused.stderr and "replica: my own work" in refused.stderr
         assert r.query("select hashof('main') h")[0]["h"] == mine, "nothing was reset"
         assert "fifth" not in r.issue_titles(), "nothing was pulled"

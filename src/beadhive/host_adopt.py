@@ -284,13 +284,13 @@ class ReplicaNotLevel(AdoptError):
 
 
 def _level_replica(prefix: str, hive_cwd: Path) -> None:
-    """:func:`beadhive.replica_sync.level_before_adopt`, its refusal as an adopt error; any
+    """:func:`beadhive.fence_orphan.level_before_adopt`, its refusal as an adopt error; any
     other pull failure is logged and the adopt goes on (it reads the remote itself)."""
-    from . import replica_sync  # lazy: adopt's import graph stays as it was
+    from . import fence_orphan  # lazy: adopt's import graph stays as it was
 
     try:
-        problem = replica_sync.level_before_adopt(hive_cwd)
-    except replica_sync.ReplicaRefused as exc:
+        problem = fence_orphan.level_before_adopt(hive_cwd)
+    except fence_orphan.ReplicaRefused as exc:
         raise ReplicaNotLevel(f"{prefix}: adopt refused before the fence moved.\n{exc}") from exc
     except Exception as exc:  # noqa: BLE001 - an undecidable level never blocks the adopt
         problem = f"{type(exc).__name__}: {str(exc)[:300]}"
