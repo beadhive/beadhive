@@ -1474,6 +1474,13 @@
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 51,
+        "path": "tests/test_hq_sync_publish.py",
+        "target": "beadhive.config.hq_dir"
+      },
+      {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
         "line": 549,
@@ -3506,6 +3513,7 @@
       "tests/test_hq_sql_provision_history_int.py",
       "tests/test_hq_sql_runtime_int.py",
       "tests/test_hq_sql_session_int.py",
+      "tests/test_hq_sync_publish.py",
       "tests/test_hq_tenure_cache.py",
       "tests/test_hq_why.py",
       "tests/test_hub.py",
