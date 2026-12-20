@@ -159,3 +159,47 @@ def test_check_is_included_in_scan(monkeypatch, tmp_path):
 
     labels = [c.label for c in checks]
     assert "bd schema version" in labels
+
+
+def test_warn_names_the_probe_failure_reason(monkeypatch, tmp_path):
+    """bh-nzprm1: bd is installed but the isolated scratch probe failed or timed out — the
+    check returns (never raises or hangs) and says "probe failed" with the reason."""
+    hq_dir = tmp_path / "hq"
+    (hq_dir / ".beads").mkdir(parents=True)
+    monkeypatch.setattr(config, "hq_dir", lambda: hq_dir)
+    failed = dolt_health.SchemaProbeResult(
+        None,
+        "probe failed: scratch `bd init` did not finish within 30s and was terminated",
+        None,
+        dolt_health.REASON_PROBE_TIMEOUT,
+    )
+    monkeypatch.setattr(dolt_health, "local_bd_schema_version", lambda **k: failed)
+    check = hive_ready._schema_version_check(_ENTRY, _ExplodingPath())
+    assert check.state == "warn"
+    assert check.detail.startswith("probe failed:")
+    assert "30s" in check.detail
+
+
+def test_fallback_value_is_labelled(monkeypatch, tmp_path):
+    hq_dir = tmp_path / "hq"
+    (hq_dir / ".beads").mkdir(parents=True)
+    hive_schema.save(
+        hq_dir,
+        hive_schema.HiveSchemaRecord(
+            provider="github",
+            org="acme",
+            repo="zf",
+            schema_version=80,
+            dolt_mode="embedded",
+            observed_at="2026-08-03T00:00:00Z",
+            observed_by_host="h",
+            observed_by_bd_version="bd version 1.5.0",
+        ),
+    )
+    monkeypatch.setattr(config, "hq_dir", lambda: hq_dir)
+    fallback = dolt_health.SchemaProbeResult(74, "fallback: x", None, dolt_health.REASON_FALLBACK)
+    monkeypatch.setattr(dolt_health, "local_bd_schema_version", lambda **k: fallback)
+    check = hive_ready._schema_version_check(_ENTRY, _ExplodingPath())
+    assert check.state == "warn"
+    assert "v74" in check.detail
+    assert "fallback" in check.detail
