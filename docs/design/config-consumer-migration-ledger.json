@@ -2202,6 +2202,20 @@
         "target": "beadhive.config.fleet_snapshot"
       },
       {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 165,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.hq_dir"
+      },
+      {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 183,
+        "path": "tests/test_remote_behind.py",
+        "target": "beadhive.config.hq_dir"
+      },
+      {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
         "line": 122,

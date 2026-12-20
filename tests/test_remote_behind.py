@@ -146,3 +146,71 @@ def test_sql_dry_run_says_it_cannot_tell(sql_hq, monkeypatch, capsys):
 def test_sql_dry_run_honours_a_flush_pending_marker(sql_hq, monkeypatch, capsys):
     monkeypatch.setattr(state_unpublished, "read_pending", lambda *a, **k: {STORE: NOW})
     assert "a flush is pending" in dry_run(monkeypatch, capsys, "unknown")
+
+
+# ---- surfaces: doctor warn path, hive ready check, marker roundtrip (bh-ilm1ey) ----------------
+
+
+def _behind(commits=3):
+    return remote_behind.Behind(
+        store=STORE, commits=commits, since=NOW - datetime.timedelta(days=4), now=NOW
+    )
+
+
+def test_doctor_section_warns_for_hq_store_that_is_behind(tmp_path, monkeypatch, capsys):
+    from beadhive import doctor, registry
+
+    (tmp_path / ".beads").mkdir()
+    monkeypatch.setattr(registry, "hives", lambda cfg: [])
+    monkeypatch.setattr(config, "hq_dir", lambda: tmp_path)
+    monkeypatch.setattr(remote_behind, "evaluate", lambda cfg, **kw: _behind())
+
+    rows = doctor._data_remote_behind({})
+    assert [r["store"] for r in rows] == ["HQ"]
+    assert rows[0]["commits"] == 3
+
+    doctor._render_remote_behind(rows)
+    out = capsys.readouterr().out
+    assert "remote behind local (1)" in out
+    assert "HQ: 3 commits unpushed, last push 4.0 days ago" in out
+
+
+def test_doctor_section_is_silent_when_in_sync(tmp_path, monkeypatch, capsys):
+    from beadhive import doctor, registry
+
+    (tmp_path / ".beads").mkdir()
+    monkeypatch.setattr(registry, "hives", lambda cfg: [])
+    monkeypatch.setattr(config, "hq_dir", lambda: tmp_path)
+    monkeypatch.setattr(remote_behind, "evaluate", lambda cfg, **kw: None)
+
+    rows = doctor._data_remote_behind({})
+    assert rows == []
+    doctor._render_remote_behind(rows)
+    assert capsys.readouterr().out == ""
+
+
+def test_hive_ready_remote_behind_check_warns_and_is_na_when_in_sync(tmp_path, monkeypatch):
+    from beadhive import hive_ready
+
+    monkeypatch.setattr(remote_behind, "evaluate", lambda cfg, **kw: _behind(5))
+    warn = hive_ready._remote_behind_check({}, tmp_path)
+    assert (warn.label, warn.required, warn.state) == ("remote behind", False, "warn")
+    assert "5 commits unpushed" in warn.detail
+
+    monkeypatch.setattr(remote_behind, "evaluate", lambda cfg, **kw: None)
+    quiet = hive_ready._remote_behind_check({}, tmp_path)
+    assert quiet.state == "na"
+
+
+def test_note_unpushed_marker_roundtrips_through_read_pending(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    first = state_push.note_unpushed(store, now=1_000_000.0, locks=locks)
+    state_push.note_unpushed(store, now=1_000_500.0, locks=locks)
+
+    pending = state_unpublished.read_pending(locks)
+    key = state_push.store_key(store)
+    assert set(pending) == {key}
+    assert pending[key] == datetime.datetime.fromtimestamp(first, tz=UTC)
