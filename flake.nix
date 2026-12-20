@@ -53,22 +53,49 @@
       # expose only this project's console scripts from the assembled environment.
       #
       # `extraOverlays` is how `bhNativeFor` swaps the pure wheel for the platform wheel, and
-      # `fixVenv` runs after the venv is assembled. `bhFor` (`packages.bh`) passes neither.
-      bhWith = { extraOverlays ? [ ], fixVenv ? "" }: pkgs:
+      # `fixVenv` runs after the venv is assembled. `bhFor` (`packages.bh`) passes neither, and
+      # keeps the wheel it built (`keepWheel`): that pure wheel is the PyPI one, the reference
+      # the `release-measurement` check folds.
+      #
+      # MEASURED FILES ARE THE WHEEL'S, BYTE FOR BYTE (bh-ppkfrd). A frame's heartbeat reports
+      # `installed_release()`, a hash over the installed `beadhive/` files, and HQ looks that
+      # digest up in the release catalog, which records the fold of the PyPI wheel
+      # (scripts/release-manifest.py). stdenv's fixup runs patchShebangs over the output, which
+      # rewrote `#!/bin/sh` in the five guides/setup/scripts/*.sh to a store bash, so a Nix
+      # install measured a digest no catalog row carries and session renew refused it under a
+      # release_policy grant. The fix is here, never in the measurement: no shebang patching for
+      # the beadhive package. Nothing else in it needs it: its console scripts are written
+      # with the store interpreter by the installer, and the five scripts are run with `sh`.
+      # The `release-measurement` check below fails the build if the two digests diverge again.
+      bhWith = { extraOverlays ? [ ], fixVenv ? "", keepWheel ? false }: pkgs:
         let
           workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
           python = pkgs.python312;
           pythonBase = pkgs.callPackage pyproject-nix.build.packages { inherit python; };
+          wheelIdentical = final: prev: {
+            beadhive = prev.beadhive.overrideAttrs (old: {
+              dontPatchShebangs = true;
+            } // pkgs.lib.optionalAttrs keepWheel {
+              # pyproject-nix copies the built wheel into a `dist` output when one is declared.
+              outputs = [ "out" "dist" ];
+            });
+          };
           pythonSet = pythonBase.overrideScope (pkgs.lib.composeManyExtensions ([
             pyproject-build-systems.overlays.wheel
             (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
+            wheelIdentical
           ] ++ extraOverlays));
           venv0 = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" "release-verify" ]; };
           venv = if fixVenv == "" then venv0 else venv0.overrideAttrs
             (old: { postInstall = (old.postInstall or "") + fixVenv; });
           inherit (pkgs.callPackages pyproject-nix.build.util { }) mkApplication;
-        in mkApplication { inherit venv; package = pythonSet.beadhive; };
-      bhFor = bhWith { };
+        in (mkApplication { inherit venv; package = pythonSet.beadhive; }).overrideAttrs (old: {
+          # For the `release-measurement` check: the env whose python runs installed_release(),
+          # and (with keepWheel) the directory holding the wheel this package installed.
+          passthru = (old.passthru or { }) // { beadhiveVenv = venv; }
+            // pkgs.lib.optionalAttrs keepWheel { beadhiveWheel = pythonSet.beadhive.dist; };
+        });
+      bhFor = bhWith { keepWheel = true; };
 
       # THE RUST `bh` FROM SOURCE (bh-n2g8zj): Cargo.lock through nixpkgs' rustPlatform, whose
       # rustc is the 1.97.1 rust-toolchain.toml pins, so no extra flake input. `-p beadhive`
@@ -446,10 +473,13 @@
       # probe of `just local-install` and `bh setup`, and a bundle carries that toolchain, so a
       # profile holding a bundle is not given a second, colliding `#default` beside it.
       # `scripts/check-channel-toolchain.py --verify-bh` builds each and checks the stamp.
-      channelBundleFor = channel: toolchain: pkgs: pkgs.buildEnv {
-        name = "beadhive-local-install-toolchain";
-        paths = [ (bhNativeWith { releaseChannel = channel; } pkgs) ] ++ toolchain;
-      };
+      channelBundleFor = channel: toolchain: pkgs:
+        let bh = bhNativeWith { releaseChannel = channel; } pkgs; in
+        pkgs.buildEnv {
+          name = "beadhive-local-install-toolchain";
+          paths = [ bh ] ++ toolchain;
+          passthru = { inherit bh; };
+        };
 
       metadataFor = pkgs: builtins.toJSON (map (p: {
         name = binOf p;
@@ -508,6 +538,33 @@
               bd --version >/dev/null
               ${pkgs.coreutils}/bin/test ! -e "$HOME/.beadhive/payload"
             '') [ "stable" "latest" ] + ''
+              ${pkgs.coreutils}/bin/touch "$out"
+            '');
+          # MEASUREMENT PARITY (bh-ppkfrd, see bhWith): every output that ships beadhive must
+          # measure, through its own env's installed_release(), the digest
+          # scripts/release-manifest.py folds from the pure wheel (the PyPI wheel, the catalogue's
+          # measured digest). A divergence names the differing files and fails the build.
+          release-measurement = let
+            measure = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./scripts/release-parity.py
+                ./scripts/release-manifest.py
+                ./src/beadhive/release_measurement.py
+              ];
+            };
+            wheelDir = self.packages.${system}.bh.beadhiveWheel;
+            outputs = {
+              bh = self.packages.${system}.bh;
+              bh-native = self.packages.${system}.bh-native;
+              stable = self.packages.${system}.stable.bh;
+              latest = self.packages.${system}.latest.bh;
+            };
+          in pkgs.runCommand "beadhive-release-measurement-parity" { } (pkgs.lib.concatStrings
+            (pkgs.lib.mapAttrsToList (name: app: ''
+              HOME="$TMPDIR/home-${name}" ${app.beadhiveVenv}/bin/python \
+                ${measure}/scripts/release-parity.py --label packages.${name} ${wheelDir}/*.whl
+            '') outputs) + ''
               ${pkgs.coreutils}/bin/touch "$out"
             '');
         } // (if system == "x86_64-linux" then {
