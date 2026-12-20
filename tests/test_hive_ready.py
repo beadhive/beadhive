@@ -1113,3 +1113,169 @@ def test_hive_ready_never_consults_doctor_sections(world, monkeypatch, capsys):
     assert _run() == 0
     assert "ready for AGF" in capsys.readouterr().out
     assert calls["n"] == 0
+
+
+# ---- dolt remote (bh-l0mdoq) -------------------------------------------------------------
+# A required line that reuses dolt_remote_reconcile.reconcile_hive read-only. A fake Engine
+# stands in for `bd dolt remote list`; any mutation it is asked for fails the test.
+
+HQ_URL = "s3://acme-beads/beads/myrepo"
+STALE_URL = "git+ssh://git@github.com/myorg/myrepo.git"
+
+
+class _RemoteEngine:
+    def __init__(self, remotes=None, list_ok=True):
+        self.remotes = dict(remotes or {})
+        self.list_ok = list_ok
+        self.mutations: list[str] = []
+
+    def list_remotes(self, cwd):
+        from beadhive import engine
+
+        if not self.list_ok:
+            return engine.RemoteListing(ok=False, error="timeout")
+        rows = tuple(engine.DoltRemoteEntry(n, u) for n, u in self.remotes.items())
+        return engine.RemoteListing(ok=True, remotes=rows)
+
+    def __getattr__(self, item):  # add/remove/replace/push/pull/fetch/reset: never reached
+        self.mutations.append(item)
+        raise AttributeError(item)
+
+
+def _remote_world(monkeypatch, remotes, *, writer=None, list_ok=True):
+    """Install a fake engine; `writer` names another frame (this host is a replica) or None
+    (this host is the writer)."""
+    from beadhive import dolt_remote_reconcile, engine, write_policy
+
+    fake = _RemoteEngine(remotes, list_ok=list_ok)
+    monkeypatch.setattr(engine, "get_engine", lambda *a, **k: fake)
+    monkeypatch.setattr(dolt_remote_reconcile, "_leased", lambda cfg, entry: False)
+    where = (
+        None
+        if writer is None
+        else write_policy.OffPrimary("mr", writer, "this-frame", cut_over=True)
+    )
+    monkeypatch.setattr(write_policy, "off_primary", lambda **k: where)
+    return fake
+
+
+def _with_descriptor(url=HQ_URL):
+    cfg = config.load()
+    entry = next(e for e in cfg["managed_repos"] if e["prefix"] == "mr")
+    entry["dolt_remote"] = {"url": url, "name": "origin"}
+    config.save(cfg)
+
+
+def _remote_line(world):
+    cfg = config.load()
+    entry = registry.find_entry(cfg, "github", "myorg", "myrepo")
+    root = world.ws_root / "github" / "myorg" / "myrepo"
+    return hive_ready._dolt_remote_check(cfg, entry, root)
+
+
+def test_dolt_remote_mismatch_fails_hive_ready(world, monkeypatch, capsys):
+    _make_ready(world)
+    _with_descriptor()
+    fake = _remote_world(monkeypatch, {"origin": STALE_URL})
+
+    assert _run(verbose=True) == 1
+    out = capsys.readouterr().out
+    assert "✗ dolt remote" in out and "not ready for AGF" in out
+    assert fake.mutations == []  # read-only: nothing repointed
+
+
+def test_dolt_remote_in_sync_is_a_required_ok_line(world, monkeypatch, capsys):
+    _make_ready(world)
+    _with_descriptor()
+    _remote_world(monkeypatch, {"origin": HQ_URL})
+
+    assert _run() == 0
+    line = _remote_line(world)
+    assert (line.required, line.state) == (True, "ok")
+
+
+def test_dolt_remote_hint_on_a_replica_is_repoint_fetch_reset(world, monkeypatch):
+    _make_ready(world)
+    _with_descriptor()
+    fake = _remote_world(monkeypatch, {"origin": STALE_URL}, writer="writer-frame")
+
+    line = _remote_line(world)
+    assert (line.required, line.state) == (True, "missing")
+    assert "writer-frame" in line.detail
+    assert f"bd dolt remote remove origin` then `bd dolt remote add origin {HQ_URL}" in line.detail
+    assert "DOLT_FETCH('origin')" in line.detail
+    assert "DOLT_RESET('--hard', 'origin/main')" in line.detail
+    lowered = line.detail.lower()
+    for forbidden in ("bootstrap", "pull", "merge", "migration"):
+        assert forbidden not in lowered, forbidden
+    assert fake.mutations == []
+
+
+def test_dolt_remote_hint_on_the_writer_keeps_the_migration_wording(world, monkeypatch):
+    _make_ready(world)
+    _with_descriptor()
+    _remote_world(monkeypatch, {"origin": STALE_URL}, writer=None)
+
+    line = _remote_line(world)
+    assert (line.required, line.state) == (True, "missing")
+    assert "moving a corpus is a migration (bh-ksmt0)" in line.detail
+    assert "DOLT_RESET" not in line.detail and "DOLT_FETCH" not in line.detail
+
+
+def test_dolt_remote_unreadable_fence_keeps_the_writer_wording(world, monkeypatch):
+    from beadhive import guard, write_policy
+
+    _make_ready(world)
+    _with_descriptor()
+    _remote_world(monkeypatch, {"origin": STALE_URL})
+
+    def unreadable(**_k):
+        raise guard.WriterUnreadable("mr: cannot read the local bh_writer")
+
+    monkeypatch.setattr(write_policy, "off_primary", unreadable)
+    line = _remote_line(world)
+    assert line.state == "missing" and "migration (bh-ksmt0)" in line.detail
+    assert "DOLT_RESET" not in line.detail
+
+
+def test_dolt_remote_not_applicable_without_a_descriptor(world, monkeypatch, capsys):
+    _make_ready(world)
+    fake = _remote_world(monkeypatch, {"origin": STALE_URL})
+
+    assert _run() == 0
+    line = _remote_line(world)
+    assert (line.required, line.state) == (False, "na")
+    assert fake.mutations == []
+
+
+def test_dolt_remote_not_applicable_without_a_local_store(world, monkeypatch):
+    _make_ready(world)
+    _with_descriptor()
+    _remote_world(monkeypatch, {"origin": STALE_URL})
+    (world.ws_root / "github" / "myorg" / "myrepo" / ".beads").rmdir()
+
+    line = _remote_line(world)
+    assert (line.required, line.state) == (False, "na")
+
+
+def test_dolt_remote_missing_registration_and_unreadable_listing_only_warn(world, monkeypatch):
+    _make_ready(world)
+    _with_descriptor()
+    fake = _remote_world(monkeypatch, {})
+    line = _remote_line(world)
+    assert (line.required, line.state) == (False, "warn")
+    assert "--reconcile" in line.detail and fake.mutations == []
+
+    _remote_world(monkeypatch, {"origin": STALE_URL}, list_ok=False)
+    line = _remote_line(world)
+    assert (line.required, line.state) == (False, "warn")
+
+
+def test_dolt_remote_name_mismatch_is_a_required_failure(world, monkeypatch):
+    _make_ready(world)
+    _with_descriptor()
+    _remote_world(monkeypatch, {"hq": HQ_URL})
+
+    line = _remote_line(world)
+    assert (line.required, line.state) == (True, "missing")
+    assert line.detail.startswith("name-mismatch")
