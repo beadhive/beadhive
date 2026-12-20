@@ -276,3 +276,264 @@ def test_unsupported_framework_has_visible_copy_fallback_and_cannot_be_pruned(tm
     assert "no cache controls exported" in selected.diagnostic
     with pytest.raises(cache_locality.CacheLocalityError, match="does not prune"):
         cache_locality.prune_cache(selected)
+
+
+# --- co-located durable root when the XDG cache is on another filesystem (bh-uy9pes) ---
+
+GIB = 1024**3
+
+
+def _split_devices(monkeypatch, *, xdg: Path, other: tuple[Path, ...] = ()) -> None:
+    """Fake devices: the XDG tree (and ``other``) on device 1, everything else on device 2."""
+    far = (str(xdg), *(str(path) for path in other))
+
+    def device(path: Path) -> int:
+        return 1 if str(path).startswith(far) else 2
+
+    monkeypatch.setattr(cache_locality, "_device", device)
+    monkeypatch.setattr(cache_locality, "_total_bytes", lambda _path: 200 * GIB)
+
+
+def _colocated_env(tmp_path: Path, **values: str) -> dict[str, str]:
+    return {
+        "XDG_CACHE_HOME": str(tmp_path / "xdg"),
+        "BH_HOME": str(tmp_path / "bh-home"),
+        "BH_CACHE_MIN_FREE_INODES": "0",
+        **values,
+    }
+
+
+def _need(monkeypatch, need: int = GIB) -> None:
+    monkeypatch.setattr(
+        cache_locality, "measure_need", lambda _adapter, _checkout: (need, "measured from fake")
+    )
+
+
+def test_cross_device_xdg_cache_uses_a_hardlinking_root_on_the_targets_filesystem(
+    tmp_path, monkeypatch
+) -> None:
+    checkout = tmp_path / "worktrees" / "verify-1"
+    checkout.mkdir(parents=True)
+    _split_devices(monkeypatch, xdg=tmp_path / "xdg")
+    monkeypatch.setattr(cache_locality, "_capacity", lambda _path: (18 * GIB, 10**6))
+    _need(monkeypatch)
+
+    selected = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER,
+        checkout,
+        environ=_colocated_env(tmp_path),
+        ephemeral=False,
+        disk_policy=cache_locality.validation_disk.DiskSettings(floor="10G"),
+    )
+
+    expected = Path(os.path.realpath(tmp_path / "bh-home")) / "framework-cache" / "uv"
+    assert selected.tier == "durable"
+    assert selected.managed and selected.admitted
+    assert selected.path == expected and expected.is_dir()
+    assert selected.cache_device == selected.target_device == 2
+    assert selected.link_method == "hardlink"
+    assert selected.environment == {"UV_CACHE_DIR": str(expected), "UV_LINK_MODE": "hardlink"}
+    assert "co-located durable cache admitted" in selected.diagnostic
+    assert "needs 1.0G (measured from fake)" in selected.diagnostic
+    assert "has 18.0G free, leaving 17.0G against the 10.0G work.validation_disk floor" in (
+        selected.diagnostic
+    )
+
+
+@pytest.mark.parametrize(
+    ("free", "policy", "floor"),
+    [
+        (10 * GIB + GIB // 2, {"floor": "10G"}, "10.0G"),  # 10.5G free - 1G need < 10G floor
+        (12 * GIB + GIB // 2, {"floor": "5G", "floors": {"worktree": "12G"}}, "12.0G"),
+        (21 * GIB, {"floor": "10%", "floors": {"uv_cache": "10.5%"}}, "21.0G"),  # of 200G
+    ],
+)
+def test_target_filesystem_below_the_floor_stays_on_copy_mode_naming_the_floor(
+    tmp_path, monkeypatch, free, policy, floor
+) -> None:
+    checkout = tmp_path / "worktrees" / "verify-1"
+    checkout.mkdir(parents=True)
+    _split_devices(monkeypatch, xdg=tmp_path / "xdg")
+    monkeypatch.setattr(cache_locality, "_capacity", lambda _path: (free, 10**6))
+    _need(monkeypatch)
+
+    selected = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER,
+        checkout,
+        environ=_colocated_env(tmp_path),
+        ephemeral=False,
+        disk_policy=cache_locality.validation_disk.DiskSettings(**policy),
+    )
+
+    assert selected.tier == "native-copy"
+    assert selected.link_method == "copy"
+    assert selected.environment["UV_LINK_MODE"] == "copy"
+    assert selected.path == tmp_path / "xdg" / "uv"
+    assert "co-located durable cache" in selected.diagnostic
+    assert f"below the {floor} work.validation_disk floor" in selected.diagnostic
+    assert "needs 1.0G (measured from fake)" in selected.diagnostic
+    assert selected.diagnostic.endswith("using native cache with explicit copy mode")
+    assert not (tmp_path / "bh-home").exists()  # refused before anything was created
+
+
+def test_disabled_disk_floor_admits_the_colocated_root(tmp_path, monkeypatch) -> None:
+    checkout = tmp_path / "worktrees" / "verify-1"
+    checkout.mkdir(parents=True)
+    _split_devices(monkeypatch, xdg=tmp_path / "xdg")
+    monkeypatch.setattr(cache_locality, "_capacity", lambda _path: (2 * GIB, 10**6))
+    _need(monkeypatch)
+
+    selected = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER,
+        checkout,
+        environ=_colocated_env(tmp_path),
+        ephemeral=False,
+        disk_policy=cache_locality.validation_disk.DiskSettings(enabled=False),
+    )
+
+    assert selected.tier == "durable" and selected.link_method == "hardlink"
+
+
+def test_explicit_durable_cache_dir_is_honoured_and_never_replaced_by_the_colocated_root(
+    tmp_path, monkeypatch
+) -> None:
+    checkout = tmp_path / "worktrees" / "verify-1"
+    checkout.mkdir(parents=True)
+    explicit = tmp_path / "explicit-durable"
+    _split_devices(monkeypatch, xdg=tmp_path / "xdg", other=(explicit,))
+    monkeypatch.setattr(cache_locality, "_capacity", lambda _path: (18 * GIB, 10**6))
+    _need(monkeypatch)
+    env = _colocated_env(tmp_path, BH_DURABLE_CACHE_DIR=str(explicit))
+    policy = cache_locality.validation_disk.DiskSettings()
+
+    far = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER, checkout, environ=env, ephemeral=False, disk_policy=policy
+    )
+    assert far.tier == "native-copy" and far.link_method == "copy"
+    assert "durable cache and dependency target are on different devices" in far.diagnostic
+    assert "co-located" not in far.diagnostic
+    assert not (tmp_path / "bh-home").exists()
+
+    monkeypatch.setattr(cache_locality, "_device", lambda _path: 7)  # explicit root now local
+    near = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER, checkout, environ=env, ephemeral=False, disk_policy=policy
+    )
+    assert near.tier == "durable" and near.path == explicit / "uv"
+    assert near.link_method == "hardlink"
+
+
+def test_bh_home_on_another_filesystem_too_stays_on_copy_mode(tmp_path, monkeypatch) -> None:
+    checkout = tmp_path / "worktrees" / "verify-1"
+    checkout.mkdir(parents=True)
+    home = tmp_path / "bh-home"
+    _split_devices(monkeypatch, xdg=tmp_path / "xdg", other=(Path(os.path.realpath(home)),))
+    monkeypatch.setattr(cache_locality, "_capacity", lambda _path: (18 * GIB, 10**6))
+    _need(monkeypatch)
+
+    selected = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER,
+        checkout,
+        environ=_colocated_env(tmp_path),
+        ephemeral=False,
+        disk_policy=cache_locality.validation_disk.DiskSettings(),
+    )
+
+    assert selected.tier == "native-copy"
+    assert "no managed durable root on the dependency target's filesystem" in selected.diagnostic
+
+
+def test_colocated_root_resolves_a_symlinked_bh_home(tmp_path) -> None:
+    data = tmp_path / "data" / "beadhive"
+    data.mkdir(parents=True)
+    link = tmp_path / "home" / ".beadhive"
+    link.parent.mkdir()
+    link.symlink_to(data, target_is_directory=True)
+
+    assert cache_locality.colocated_root({"BH_HOME": str(link)}) == (
+        Path(os.path.realpath(data)) / "framework-cache"
+    )
+    assert cache_locality.colocated_caches("uv", {"BH_HOME": str(link)}) == []
+    (data / "framework-cache" / "uv").mkdir(parents=True)
+    assert cache_locality.colocated_caches("uv", {"BH_HOME": str(link)}) == [
+        Path(os.path.realpath(data)) / "framework-cache" / "uv"
+    ]
+
+
+def test_need_is_measured_from_the_workspaces_populated_dependency_directory(tmp_path) -> None:
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "verify-1").mkdir(parents=True)
+    (main / ".git" / "worktrees" / "verify-1" / "commondir").write_text("../..\n")
+    venv = main / ".venv" / "lib"
+    venv.mkdir(parents=True)
+    (venv / "a.py").write_bytes(b"x" * 10_000)
+    os.link(venv / "a.py", venv / "a-link.py")  # a hard link is one allocation
+    checkout = tmp_path / "verify-1"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'verify-1'}\n")
+
+    need, source = cache_locality.measure_need(cache_locality.UV_ADAPTER, checkout)
+
+    assert source == f"measured from {main / '.venv'}"
+    assert need == os.stat(venv / "a.py").st_blocks * 512
+
+    (checkout / ".venv").mkdir()
+    (checkout / ".venv" / "b.py").write_bytes(b"y")
+    own, source = cache_locality.measure_need(cache_locality.UV_ADAPTER, checkout)
+    assert source == f"measured from {checkout / '.venv'}"
+    assert own == os.stat(checkout / ".venv" / "b.py").st_blocks * 512
+
+
+def test_need_falls_back_to_the_lockfile_then_unmeasured(tmp_path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    assert cache_locality.measure_need(cache_locality.UV_ADAPTER, checkout)[0] == 0
+    (checkout / "uv.lock").write_text(
+        "version = 1\n"
+        "[[package]]\nname = 'a'\nsdist = { url = 'a.tar.gz', size = 50 }\n"
+        "wheels = [{ url = 'a1.whl', size = 300 }, { url = 'a2.whl', size = 200 }]\n"
+        "[[package]]\nname = 'b'\nsdist = { url = 'b.tar.gz', size = 70 }\n"
+    )
+
+    need, source = cache_locality.measure_need(cache_locality.UV_ADAPTER, checkout)
+
+    assert need == 370 and source.startswith("estimated from")
+    assert cache_locality.measure_need(cache_locality.PNPM_ADAPTER, checkout) == (
+        0,
+        "unmeasured: no populated dependency directory to measure",
+    )
+
+
+def test_disk_policy_comes_from_a_loaded_config_mapping(monkeypatch) -> None:
+    monkeypatch.delenv("BH_VALIDATION_DISK_FLOOR", raising=False)
+    cfg = {"work": {"validation_disk": {"floor": "7G"}}}
+    assert cache_locality.disk_policy_for(cfg).floor == "7G"
+    assert cache_locality.disk_policy_for({"work": {"validation_disk": {"bogus": 1}}}) == (
+        cache_locality.validation_disk.DiskSettings()
+    )
+    assert cache_locality.disk_policy_for(None) is None
+
+
+def test_colocated_root_after_an_earlier_fallback_still_says_fallback(
+    tmp_path, monkeypatch
+) -> None:
+    checkout = tmp_path / "worktrees" / "verify-1"
+    checkout.mkdir(parents=True)
+    real = tmp_path / "real-uv"
+    real.mkdir()
+    linked = tmp_path / "linked-uv"
+    linked.symlink_to(real, target_is_directory=True)
+    _split_devices(monkeypatch, xdg=tmp_path / "xdg")
+    monkeypatch.setattr(cache_locality, "_capacity", lambda _path: (18 * GIB, 10**6))
+    _need(monkeypatch)
+
+    selected = cache_locality.resolve_cache(
+        cache_locality.UV_ADAPTER,
+        checkout,
+        environ=_colocated_env(tmp_path, UV_CACHE_DIR=str(linked)),
+        ephemeral=False,
+        disk_policy=cache_locality.validation_disk.DiskSettings(),
+    )
+
+    assert selected.tier == "durable" and selected.link_method == "hardlink"
+    assert selected.diagnostic.startswith("cache fallback (explicit native cache unsafe:")
+    assert "co-located durable cache admitted" in selected.diagnostic

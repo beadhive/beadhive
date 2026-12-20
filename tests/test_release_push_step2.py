@@ -16,6 +16,12 @@ stubbed ``uv``, ``bh`` and ``just``.
 | step 2 off | push gate byte for byte step 1's (local) | ``test_step_2_off_*`` |
 | rollback | disabling the switch restores the local push gate | ``test_rollback_*`` |
 | remote results | never in the local ledger or a marker | ``_assert_nothing_local`` callers |
+| prepare with a pending remote run (bh-nikdq5) | local-only keys start before the remote result
+  arrives; the wait stays bounded | ``test_local_only_keys_start_*``, ``test_the_wait_is_bounded_*``
+  |
+| a routed key comes back unproven | it still runs locally afterwards | ``test_a_routed_key_*`` |
+| local red with remote green (overlap) | refused | ``test_a_local_red_still_beats_*``,
+  ``test_a_red_local_only_key_*`` |
 """
 
 from __future__ import annotations
@@ -505,6 +511,220 @@ def test_the_guard_detects_the_wait_reaching_the_real_clock(hive, monkeypatch, w
 
     with pytest.raises(_RealClockUsed, match=r"(?s)reached through:.*in _await_remote_run"):
         release._await_remote_run(hive["repo"], bumped, 30, 10, **kw)
+
+
+# ---- the overlap (bh-nikdq5): local-only keys run while B's remote run is still going -------
+
+
+def _remote_keys(monkeypatch, keys) -> None:
+    """The routing backend's ``accepts`` (with ``accept_keys``), planted: B's ``release-exact``
+    run may prove ``keys`` and nothing else; ``None`` is a step 2 config that reads no entry."""
+    from beadhive.bootstrap import attested_validation
+
+    monkeypatch.setattr(
+        attested_validation,
+        "release_push_keys",
+        lambda _cfg, _entry, _names: None if keys is None else frozenset(keys),
+    )
+
+
+def _timeline(monkeypatch, *, polls: int, red: tuple[str, ...] = (), clock=None) -> list:
+    """One ordered event list: every local key run, every liveness poll of B's remote run (a
+    fake run, planted by :func:`_remote_run_record`, still going for ``polls`` polls) and every
+    read of B's release profile.  A local
+    key run costs 100 s on ``clock`` when given."""
+    events: list = []
+
+    def fake(entry, rev, cmd, cfg=None, reuse=False, **_kw):
+        events.append(("run", cmd))
+        if clock is not None:
+            clock.now += 100
+        code = 1 if any(cmd.endswith(name) for name in red) else 0
+        validation_ledger.record(entry, rev, cmd, code)
+        return code
+
+    alive = iter([True] * polls + [False])
+
+    def still_running(_marker):
+        running = next(alive, False)
+        events.append(("poll", running))
+        return running
+
+    real_read = release._release_push_read
+
+    def read(*args):
+        events.append(("read",))
+        return real_read(*args)
+
+    monkeypatch.setattr(worktree, "clean_checkout", fake)
+    monkeypatch.setattr(release, "_still_running", still_running)
+    monkeypatch.setattr(release, "_release_push_read", read)
+    return events
+
+
+def _ran(events) -> list[str]:
+    return [event[1] for event in events if event[0] == "run"]
+
+
+def test_local_only_keys_start_before_bs_remote_result_arrives(hive, monkeypatch, capsys):
+    """docs is no release-push entry's: it runs first, while B's run is still going (the fake
+    run answers ``running`` twice), and the remote read of unit comes only after the wait."""
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {"unit": _Hit()})
+    _guard_real_clock(monkeypatch, monotonic=True)
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    events = _timeline(monkeypatch, polls=2)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0, capsys.readouterr()
+    assert events == [
+        ("run", "just attest-docs"),  # before any poll, any wait and any read
+        ("poll", True),
+        ("poll", True),
+        ("poll", False),
+        ("read",),
+    ]
+    assert clock.slept == [7, 7]
+    out = capsys.readouterr().out
+    assert "running B's local-only release keys (docs) while B's release-exact run goes on" in out
+    assert "no proof yet" not in out  # nothing ran after the wait
+    assert "✓ docs: local current verdict" in out and "✓ unit: release-exact attestation" in out
+
+
+def test_a_routed_key_without_remote_proof_still_runs_locally_after_the_wait(
+    hive, monkeypatch, capsys
+):
+    """unit is routed but comes back unaccepted, red, advisory or expired (no re-verified hit):
+    today's fallback runs it locally, after the read; docs, already run, is not run twice."""
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {})  # unit: unaccepted, red, advisory or expired remotely
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    events = _timeline(monkeypatch, polls=1)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0, capsys.readouterr()
+    assert events == [
+        ("run", "just attest-docs"),
+        ("poll", True),
+        ("poll", False),
+        ("read",),
+        ("run", "just attest-unit"),
+        ("read",),
+    ]
+    out = capsys.readouterr().out
+    assert "no proof yet for unit: running B's release profile locally" in out
+    assert "✓ unit: local current verdict" in out
+
+
+def test_a_local_red_still_beats_a_remote_green_with_the_overlap(hive, monkeypatch, capsys):
+    bumped = _remote_run_record(hive)
+    _record(hive, "unit", rc=1, rev=bumped)  # a real local red at B
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {"unit": _Hit()})  # B's run proved unit green
+    clock = _FakeClock()
+    events = _timeline(monkeypatch, polls=1, red=("unit",))
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == release.RELEASE_PUSH_REFUSED
+    assert _ran(events) == ["just attest-docs", "just attest-unit"]  # never the remote green
+    assert "without proof: unit" in capsys.readouterr().err
+    assert not _record_path(hive).exists()
+
+
+def test_a_red_local_only_key_refuses_and_is_not_run_twice(hive, monkeypatch, capsys):
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {"unit": _Hit()})
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    events = _timeline(monkeypatch, polls=1, red=("docs",))
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == release.RELEASE_PUSH_REFUSED
+    assert _ran(events) == ["just attest-docs"]
+    err = capsys.readouterr().err
+    assert "without proof: docs" in err and "NOTHING WAS PUSHED" in err
+    assert not _record_path(hive).exists()
+
+
+def test_the_wait_is_bounded_from_the_start_of_prepare(hive, monkeypatch, capsys):
+    """The local-only run takes 100 s of the 150 s budget: B's never-ending run is waited on for
+    the 50 s left, on the injected clock."""
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {"unit": _Hit()})
+    _guard_real_clock(monkeypatch, monotonic=True)
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    _timeline(monkeypatch, polls=10**6, clock=clock)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=150, poll=10, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0, capsys.readouterr()
+    assert clock.slept == [10] * 5
+
+
+@pytest.mark.parametrize("keys", [None, {"unit", "docs"}], ids=["unreadable", "all-routed"])
+def test_with_no_local_only_key_nothing_runs_before_the_wait(hive, monkeypatch, keys):
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, keys)
+    _reuse(monkeypatch, {"unit": _Hit()})
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    events = _timeline(monkeypatch, polls=1)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == 0
+    assert events == [
+        ("poll", True),
+        ("poll", False),
+        ("read",),
+        ("run", "just attest-docs"),  # today's order: docs runs after the wait
+        ("read",),
+    ]
+
+
+def test_a_drifted_catalog_runs_nothing_early(hive, monkeypatch, capsys):
+    """Catalog drift: the local-only run would be the whole legacy command, so it waits and runs
+    once, today's way, after the read."""
+    _step(monkeypatch, step2=True)
+    _remote_keys(monkeypatch, {"unit"})
+    _reuse(monkeypatch, {"unit": _Hit()})
+    monkeypatch.setattr(selective_validation, "catalog_drift", lambda *a, **k: "planted drift")
+    clock = _FakeClock()
+    _remote_run_record(hive)
+    events = _timeline(monkeypatch, polls=0)
+
+    rc = release.release_push_prepare(
+        TAG, "mr", GATE_CMD, timeout=1e9, poll=7, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+
+    assert rc == release.RELEASE_PUSH_REFUSED
+    assert _ran(events) == [GATE_CMD]  # once, after the read
+    assert events.index(("read",)) < events.index(("run", GATE_CMD))
+    assert "running B's local-only release keys" not in capsys.readouterr().out
 
 
 # ---- step 2 off: today's (step 1's) push gate, byte for byte -------------------------------
