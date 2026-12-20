@@ -117,12 +117,12 @@ def test_every_job_runs_the_validator_from_its_own_commit_and_tests_the_candidat
             if step["with"]["path"] == "candidate":
                 assert step["with"]["ref"] == CANDIDATE, name
         candidate = [s for s in checkouts if s["with"]["path"] == "candidate"]
-        assert bool(candidate) == (name in ("shard", "shard-unfenced", "collect")), name
+        assert bool(candidate) == (name in ("shard", "shard-unfenced", "collect", "leg")), name
     # The setup action comes from the validator's checkout, never the candidate's; the collect
     # job's is the slim `collect` profile (bh-kw7p2o), every shard's the full default.
     setups = [(n, s) for n, s in _steps(document) if "validate-setup" in str(s.get("uses", ""))]
     common = {"key": "${{ matrix.key }}", "tooling": "tooling", "candidate": "candidate"}
-    assert sorted(name for name, _ in setups) == ["collect", "shard", "shard-unfenced"]
+    assert sorted(name for name, _ in setups) == ["collect", "leg", "shard", "shard-unfenced"]
     for name, step in setups:
         assert step["uses"] == "./tooling/.github/actions/validate-setup"
         profile = {"profile": "collect"} if name == "collect" else {}
@@ -145,7 +145,14 @@ def test_every_script_and_module_runs_from_the_tooling_path():
 @reads_workflow
 def test_the_signing_job_never_checks_out_or_runs_the_candidate_and_signs_only_on_request():
     attest = _workflow()["jobs"]["attest"]
-    assert attest["needs"] == ["plan", "shard", "shard-unfenced", "collect", "partition"]
+    assert attest["needs"] == [
+        "plan",
+        "shard",
+        "shard-unfenced",
+        "collect",
+        "partition",
+        "legs-verdict",
+    ]
     text = yaml.safe_dump(attest)
     assert "validate-setup" not in text and "validate_runner" not in text
     assert "actions/cache" not in text
@@ -167,7 +174,15 @@ def test_run_blocks_never_interpolate_contexts_and_use_no_secrets():
     text = WORKFLOW.read_text(encoding="utf-8") + ACTION.read_text(encoding="utf-8")
     assert not re.search(r"\$\{\{\s*secrets\b", text)
     assert "GITHUB_TOKEN" not in text and "self-hosted" not in text
-    assert "actions/cache" not in text  # phase 2 runs cold until a signed seed manifest exists
+    # Phase 2 runs cold until a signed seed manifest exists: the only cache is the legs' opt-in
+    # compile cache, which never counts (test_the_legs_compile_cache_is_opt_in_exact_and_advisory).
+    cached = [
+        name
+        for name, step in _steps(_workflow())
+        if str(step.get("uses", "")).startswith("actions/cache")
+    ]
+    assert cached == ["leg", "leg"]
+    assert "actions/cache" not in ACTION.read_text(encoding="utf-8")
     for _, step in _steps(_workflow()):
         assert "${{" not in step.get("run", "")  # inputs reach scripts through env: only
     for job in _workflow()["jobs"].values():
@@ -663,7 +678,7 @@ def test_every_artifact_upload_is_retried_boundedly_and_never_reruns_the_tests(p
     # The tests are never re-run by the retry: the key run is a single step of each shard job.
     for name, job in document["jobs"].items():
         runs = [step for step in job["steps"] if step.get("id") == "run"]
-        assert len(runs) == (1 if name in ("shard", "shard-unfenced") else 0), name
+        assert len(runs) == (1 if name in ("shard", "shard-unfenced", "leg") else 0), name
 
 
 # ---- the collect job runs beside the shards; the partition check is data only (bh-kw7p2o) -----
@@ -721,6 +736,8 @@ def test_the_collect_job_is_off_the_critical_path_of_run_49759545432():
         "collect": 3.6,
         "partition": 0.3,
         "attest": 0.3,
+        "leg": 0.0,  # that run predates the leg-split keys (bh-b0sb1d)
+        "legs-verdict": 0.0,
     }
     total, path = _critical_path(jobs, minutes)
     assert path == ["plan", "shard", "partition", "attest"]
@@ -882,3 +899,196 @@ def test_an_unknown_setup_profile_is_refused(profile, ok):
         check=False,
     )
     assert (done.returncode == 0) is ok, done.stdout
+
+
+# ---- a leg-split key's legs run in parallel and fold into its one verdict (bh-b0sb1d) ----------
+
+
+def _env(name: str) -> str:
+    return _workflow()["env"][name]
+
+
+@reads_workflow
+def test_the_leg_keys_are_unsharded_keys_the_validator_runs_unfenced():
+    from beadhive.bootstrap.remote_attestation_writer import parse_leg_keys
+    from beadhive.modules.work.domain.remote_attestation import parse_fence_not_applicable_keys
+
+    legs = parse_leg_keys(_env("LEG_KEYS"))
+    assert legs == {"rust": 5}
+    assert set(legs) <= parse_fence_not_applicable_keys(_env("FENCE_NOT_APPLICABLE_KEYS"))
+    plan = _workflow()["jobs"]["plan"]
+    script = next(s["run"] for s in plan["steps"] if s.get("id") == "plan")
+    assert '--leg-keys "$LEG_KEYS"' in script
+    for output in ("leg_matrix", "has_legs", "leg_max_parallel", "legs_matrix"):
+        assert plan["outputs"][output] == f"${{{{ steps.plan.outputs.{output} }}}}"
+
+
+@pytest.mark.reads_repo(paths=[WORKFLOW_PATH, "justfile"])
+@pytest.mark.skipif(not __import__("shutil").which("just"), reason="just is not installed")
+def test_each_rust_leaf_gets_a_leg_of_its_own():
+    from scripts import validate_runner as runner
+
+    from beadhive.bootstrap.remote_attestation_writer import parse_leg_keys
+
+    leaves = runner.recipe_leaves(runner.just_dry_run("attest-rust", dict(os.environ)))
+    legs = parse_leg_keys(_env("LEG_KEYS"))["rust"]
+    assert len(leaves) == legs
+    assert all(len(runner.assign_leaves(leaves, leg, legs)) == 1 for leg in range(1, legs + 1))
+
+
+@reads_workflow
+def test_the_legs_run_off_the_plan_and_the_attest_job_waits_for_their_one_verdict():
+    jobs = _workflow()["jobs"]
+    leg, combine = jobs["leg"], jobs["legs-verdict"]
+    assert leg["needs"] == "plan" and _ancestors(jobs, "leg") == {"plan"}
+    assert leg["if"] == "${{ needs.plan.outputs.has_legs == 'true' }}"
+    assert leg["strategy"] == {
+        "fail-fast": False,
+        "max-parallel": "${{ fromJSON(needs.plan.outputs.leg_max_parallel) }}",
+        "matrix": "${{ fromJSON(needs.plan.outputs.leg_matrix) }}",
+    }
+    assert leg["name"] == "${{ matrix.label }}" and "outputs" not in leg
+    assert combine["needs"] == ["plan", "leg"]
+    assert combine["if"] == (
+        "${{ !cancelled() && needs.plan.result == 'success'"
+        " && needs.plan.outputs.has_legs == 'true' }}"
+    )
+    assert combine["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.legs_matrix) }}"
+    assert "legs-verdict" in jobs["attest"]["needs"]
+    # The legs never wait for a shard job, and no shard job waits for a leg.
+    for name in ("shard", "shard-unfenced", "collect", "partition"):
+        assert "leg" not in _ancestors(jobs, name) and "legs-verdict" not in _ancestors(jobs, name)
+    total, path = _critical_path(
+        jobs,
+        {name: 0.1 for name in jobs} | {"leg": 9.0},
+    )
+    assert path == ["plan", "leg", "legs-verdict", "attest"]
+
+
+@reads_workflow
+def test_the_leg_job_runs_the_validators_leg_runner_from_the_candidates_tree():
+    steps = _workflow()["jobs"]["leg"]["steps"]
+    (run,) = [step for step in steps if step.get("id") == "run"]
+    assert run["working-directory"] == "candidate"
+    script = " ".join(run["run"].replace("\\\n", " ").split())
+    assert script == (
+        'python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" leg --key "$KEY"'
+        ' --leg "$LEG" --legs "$LEGS" --tree "$TREE" --sha "$SHA" --cache-mode "$CACHE_MODE"'
+        ' --out "$RUNNER_TEMP/bh-validate/leg" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"'
+        ' --github-output "$GITHUB_OUTPUT"'
+    )
+    # The tree and commit are measured before any candidate code runs, in a step of their own.
+    ids = [step.get("id") for step in steps]
+    assert ids.index("request") < ids.index("run")
+    request = steps[ids.index("request")]
+    assert 'echo "tree=$tree" >>"$GITHUB_OUTPUT"' in request["run"]
+    uploads = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert {s["with"]["name"] for s in uploads} == {"${{ matrix.leg_artifact }}"}
+    assert "verdict" not in yaml.safe_dump(uploads)  # a leg writes no verdict
+    fail = steps[-1]
+    assert fail["if"] == "${{ !cancelled() }}" and "exit 1" in fail["run"]
+
+
+@reads_workflow
+def test_the_legs_verdict_job_never_checks_out_or_runs_candidate_code():
+    """The job that folds the legs into the key's one verdict checks out the validator only,
+    fetches C as objects (its tree measured first-hand), sets nothing up and runs only the
+    validator's combine and verdict writer over downloaded data."""
+    combine = _workflow()["jobs"]["legs-verdict"]
+    assert "permissions" not in combine
+    uses = {str(step["uses"]).split("@")[0] for step in combine["steps"] if step.get("uses")}
+    assert uses == {"actions/checkout", "actions/download-artifact", "actions/upload-artifact"}
+    (checkout,) = [s for s in combine["steps"] if "actions/checkout@" in str(s.get("uses"))]
+    assert checkout["with"] == {"ref": TOOLING, "path": "tooling", "persist-credentials": False}
+    downloads = [s["with"] for s in combine["steps"] if "download-artifact@" in str(s.get("uses"))]
+    assert downloads == [
+        {
+            "pattern": "leg-${{ matrix.key }}-leg-*-of-${{ matrix.legs }}",
+            "path": "${{ runner.temp }}/bh-validate/legs",
+        }
+    ]
+    commands: list[str] = []
+    for step in combine["steps"]:
+        assert "working-directory" not in step
+        script = step.get("run", "").replace("\\\n", " ")
+        assert "candidate" not in script and "validate-setup" not in script
+        for word in ("uv ", "just ", "pytest", "bash ", "sh -c", "source ", "eval ", "checkout"):
+            assert word not in script, (step.get("name"), word)
+        commands += [" ".join(line.split()) for line in script.splitlines() if "python3" in line]
+    assert commands == [
+        'python3 -I tooling/scripts/validate_runner.py legs-combine --key "$KEY" --legs "$LEGS"'
+        ' --legs-dir "$work/legs" --tree "$TREE" --sha "$COMMIT" --out "$work/run"'
+        ' --proof "$work/fence/fence-proof.json" --not-applicable-keys'
+        ' "$FENCE_NOT_APPLICABLE_KEYS" --github-output "$GITHUB_OUTPUT"',
+        'PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P'
+        ' -m beadhive.bootstrap.remote_validation "${args[@]}"',
+    ]
+    uploads = [s for s in combine["steps"] if "upload-artifact@" in str(s.get("uses"))]
+    assert {s["with"]["name"] for s in uploads} == {
+        "${{ matrix.verdict_artifact }}",
+        "${{ matrix.junit_artifact }}",
+    }
+
+
+@reads_workflow
+def test_the_legs_verdict_is_the_keys_one_verdict_measured_first_hand():
+    steps = _workflow()["jobs"]["legs-verdict"]["steps"]
+    (write,) = [s for s in steps if "remote_validation" in s.get("run", "")]
+    script = write["run"]
+    assert '--tree "$(git -C tooling rev-parse "$COMMIT^{tree}")"' in script
+    assert '--sha "$(git -C tooling rev-parse "$COMMIT^{commit}")"' in script
+    assert '--index "$INDEX" --count "$COUNT"' in script and "--no-junit" in script
+    assert '--cache-mode "${CACHE_MODE:-none}"' in script
+    assert "args+=(--error" in script  # a missing or inconsistent leg: error, never a pass
+    assert write["env"]["RC"] == "${{ steps.combine.outputs.rc }}"
+    fail = steps[-1]
+    assert fail["env"]["OK"] == "${{ steps.combine.outputs.legs_ok }}" and "exit 1" in fail["run"]
+
+
+@reads_workflow
+def test_the_legs_compile_cache_is_opt_in_exact_and_advisory(tmp_path):
+    """Acceptance row 3: the cache is keyed on the lockfile and the toolchain (the validator's
+    cache-key), restored by that exact key with no prefix fallback, off unless the operator
+    turns it on, and whatever a leg did with it is recorded so the verifier counts only a cold
+    run (``none``)."""
+    assert _env("LEG_CACHE") == "${{ vars.BH_VALIDATE_LEG_CACHE == 'on' && 'on' || 'off' }}"
+    steps = _workflow()["jobs"]["leg"]["steps"]
+    by_id = {step.get("id"): step for step in steps if step.get("id")}
+    key = by_id["cache-key"]
+    assert key["if"] == "${{ env.LEG_CACHE == 'on' }}"
+    assert 'validate_runner.py" cache-key' in key["run"] and "--checkout candidate" in key["run"]
+    caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+    assert [s["uses"].split("@")[0] for s in caches] == [
+        "actions/cache/restore",
+        "actions/cache/save",
+    ]
+    restore, save = caches
+    for step in caches:
+        assert PINNED.fullmatch(step["uses"].split(" ")[0])
+        assert step["continue-on-error"] is True  # a cache problem is never a red or green key
+        assert step["with"]["key"] == "${{ steps.cache-key.outputs.cache_key }}"
+        assert set(step["with"]) == {"key", "path"}  # no restore-keys: exact keys only
+    assert restore["with"]["path"] == save["with"]["path"]
+    assert "candidate/target" in restore["with"]["path"].split()
+    assert restore["if"] == (
+        "${{ env.LEG_CACHE == 'on' && steps.cache-key.outputs.enabled == 'true' }}"
+    )
+    assert "steps.cache-mode.outputs.mode == 'save'" in save["if"]
+    ids = [step.get("id") for step in steps]
+    assert ids.index("restore") < ids.index("cache-mode") < ids.index("run")
+    assert by_id["run"]["env"]["CACHE_MODE"] == "${{ steps.cache-mode.outputs.mode }}"
+    for name in ("legs-verdict", "attest", "plan", "partition"):
+        assert "actions/cache" not in yaml.safe_dump(_workflow()["jobs"][name]), name
+
+    def mode(enabled: str, outcome: str, hit: str) -> str:
+        out = tmp_path / "out"
+        out.write_text("")
+        env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "ENABLED": enabled}
+        env |= {"OUTCOME": outcome, "HIT": hit}
+        subprocess.run(["bash", "-e", "-c", by_id["cache-mode"]["run"]], env=env, check=True)
+        return out.read_text().strip()
+
+    assert mode("false", "", "") == "mode=none"  # off (the default): a cold run, it counts
+    assert mode("true", "success", "") == "mode=save"  # a miss: built cold, then saved
+    assert mode("true", "success", "true") == "mode=restore-unverified"
+    assert mode("true", "failure", "") == "mode=restore-unverified"  # partway: never none
