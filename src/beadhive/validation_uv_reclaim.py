@@ -28,6 +28,10 @@ it quiet for the clean:
   ancestors excepted);
 * it never runs on CI (``CI`` or ``GITHUB_ACTIONS`` set): a runner is single-use.
 
+The co-located durable cache verify checkouts link from when the XDG cache is on another
+filesystem (``$BH_HOME/framework-cache/uv``, bh-uy9pes) is reclaimed on the same terms, against
+its own filesystem's free space.
+
 Configuration is ``work.validation_uv_reclaim``; ``BH_VALIDATION_UV_RECLAIM=0`` disables it for
 one invocation.  The runner, ``statvfs``, the repo root, the slot root and the process scan are
 injectable.
@@ -45,7 +49,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import validation_disk, validation_memory
+from . import cache_locality, validation_disk, validation_memory
 
 Runner = Callable[[Sequence[str], float], "subprocess.CompletedProcess[str]"]
 
@@ -259,6 +263,7 @@ def maybe_reclaim(
     runner: Runner = _run,
     uv_processes: Callable[[], Sequence[int]] = other_uv_processes,
     echo: Callable[[str], None] | None = None,
+    managed_caches: Sequence[Path] | None = None,
 ) -> dict | None:
     """Reclaim when the uv cache filesystem has less than ``trigger_free``; never raises.
 
@@ -266,19 +271,32 @@ def maybe_reclaim(
     Only on a quiet host (see the module docstring): a held slot or lane lock, or another uv
     process, skips the reclaim with a ``deferred`` record and one ``echo`` line.  Returns the
     reclaim record, or ``None`` when disabled (CI included) or not needed.
+
+    ``managed_caches`` are further uv caches to reclaim on the same terms, each against its own
+    filesystem's free space; by default (live ``paths`` only) the co-located durable cache that
+    verify checkouts use when the XDG cache is on another filesystem (bh-uy9pes).  With more
+    than one cache due, the record lists each under ``caches``.
     """
     try:
         policy = settings(cfg)
         if not policy.enabled:
             return None
         resolved = validation_disk.default_paths(cfg) if paths is None else paths
-        cache_dir = Path(resolved["uv_cache"])
-        probe = validation_disk._existing(cache_dir)
-        st = statvfs(str(probe))
-        total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
-        trigger = validation_memory.parse_size(policy.trigger_free, total)
-        if not trigger or free >= trigger or not cache_dir.is_dir():
+        if managed_caches is None:
+            managed_caches = cache_locality.colocated_caches("uv") if paths is None else ()
+        due: list[tuple[Path, int]] = []
+        for cache_dir in dict.fromkeys(
+            Path(os.path.realpath(p)) for p in (resolved["uv_cache"], *managed_caches)
+        ):
+            probe = validation_disk._existing(cache_dir)
+            st = statvfs(str(probe))
+            total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+            trigger = validation_memory.parse_size(policy.trigger_free, total)
+            if trigger and free < trigger and cache_dir.is_dir():
+                due.append((cache_dir, free))
+        if not due:
             return None
+        free = min(free for _cache, free in due)
         ws_root = root or find_workspace_root(Path.cwd())
         if ws_root is None and not policy.extra_packages:
             return {"status": "skipped", "note": "not inside a uv workspace"}
@@ -294,13 +312,19 @@ def maybe_reclaim(
                 if echo is not None:
                     echo(f"  → uv cache reclaim skipped: {note}; it runs on a quiet host")
                 return {"status": "deferred", "note": note, "free_before_bytes": free}
-            record = clean(
-                cache_dir,
-                packages or policy.extra_packages,
-                timeout=policy.timeout_seconds,
-                runner=runner,
-            )
-        record["free_before_bytes"] = free
-        return record
+            records = []
+            for cache_dir, cache_free in due:
+                record = clean(
+                    cache_dir,
+                    packages or policy.extra_packages,
+                    timeout=policy.timeout_seconds,
+                    runner=runner,
+                )
+                record["free_before_bytes"] = cache_free
+                records.append(record)
+        if len(records) == 1:
+            return records[0]
+        failed = [r["status"] for r in records if r["status"] != "ok"]
+        return {"status": failed[0] if failed else "ok", "caches": records}
     except Exception as exc:  # reclaim is best-effort; admission must still decide on the floor
         return {"status": "error", "note": f"{type(exc).__name__}: {exc}"}

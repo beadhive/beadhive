@@ -6,10 +6,11 @@ Usage:
   scripts/release_push_gate.py prepare TAG [--hive HIVE] [--gate CMD] [--timeout S] [--poll S]
   scripts/release_push_gate.py hook SHA TAG [--hive HIVE] [--gate CMD]
 
-``prepare`` is ``just release``'s step before the push: it waits for B's own release-exact run,
-runs locally only the release keys that run does not prove, and arms the pre-push hook for this
-one push.  Exit 0 armed, 5 refused (a release key of B is still without proof: nothing is
-pushed), anything else -- 4 when step 2 is off, which prints nothing -- means today's push.
+``prepare`` is ``just release``'s step before the push: it runs the release keys B's own
+release-exact run can never prove while that run goes on, waits for it, runs locally only the
+routed keys it did not prove, and arms the pre-push hook for this one push.  Exit 0 armed, 5
+refused (a release key of B is still without proof: nothing is pushed), anything else -- 4
+when step 2 is off, which prints nothing -- means today's push.
 
 ``hook`` is ``scripts/main-push-gate.sh``'s read for that push: exit 0 skips the hook's local
 gate, anything else runs it.  Read only: no key runs and nothing is dispatched.
