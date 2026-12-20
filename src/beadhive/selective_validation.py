@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 
 import typer
@@ -942,6 +942,7 @@ def run(
     outcomes: dict | None = None,
     release_commit: str | None = None,
     routed: bool = True,
+    only_keys: Collection[str] | None = None,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
@@ -989,7 +990,9 @@ def run(
     It is dropped (today's ``finish`` gate) unless ``head_rev`` is R and the request is named for
     R's release label.  ``routed=False`` places every pending key locally, whatever
     ``work.validation_routing`` says: ``just remote-attest``'s local half, whose remote
-    half has already been dispatched.  The defaults change nothing.
+    half has already been dispatched.  ``only_keys`` narrows the phase's keys to those named
+    (the release push's local-only keys, run while B's remote run is still going, RX.6); every
+    other key is reported and neither run nor reused.  The defaults change nothing.
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
@@ -1015,6 +1018,7 @@ def run(
             outcomes_out=outcomes,
             release_commit=release_commit,
             routed=routed,
+            only_keys=only_keys,
         )
 
 
@@ -1698,6 +1702,7 @@ def _run(
     outcomes_out: dict | None = None,
     release_commit: str | None = None,
     routed: bool = True,
+    only_keys: Collection[str] | None = None,
 ) -> int:
     if release_commit is not None:
         from . import registry
@@ -1747,6 +1752,11 @@ def _run(
             active_keys = required
         else:
             typer.echo(f"  · {phase} profile names no active key — running every active key")
+    if only_keys is not None:
+        for key in active_keys:
+            if key.name not in only_keys:
+                typer.echo(f"  · {key.name}: not run here (its proof is read separately)")
+        active_keys = tuple(key for key in active_keys if key.name in only_keys)
     from . import registry
 
     repo = repo_path or str(registry.hive_dir(entry))
