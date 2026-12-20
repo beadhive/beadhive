@@ -17,8 +17,15 @@ candidate's tree:
     refuses inputs that disagree with the request file (routing ADR, ``bh-uf4cd`` Rec. 1).
     Prints the job outputs: the contract's plan lines (:func:`remote_validation.github_output`),
     the matrices split from its one matrix (:func:`split_matrix`: the fenced shards and the
-    collect jobs, each with its binding slot, and the unfenced shards), the request JSON, and
-    the echoed ``wrapper``, ``corr`` and ``backend``.  Exit 2 with a named error otherwise.
+    collect jobs, each with its binding slot, the unfenced shards, and the legs of the
+    ``--leg-keys`` keys with their one combine entry each), the request JSON, and the echoed
+    ``wrapper``, ``corr`` and ``backend``.  Exit 2 with a named error otherwise.
+
+    ``--leg-keys`` (the workflow's ``LEG_KEYS``, ``<key>:<legs>`` items, bh-b0sb1d) names the
+    keys whose recipe leaves run as parallel legs instead of one job: ``rust:5`` runs the rust
+    key's leaves in five ``leg`` jobs, and its one ``legs-verdict`` job folds them into the
+    key's single ``verdict-rust-1-of-1``, so the key still has one verdict and one attestation.
+    Only an unsharded key the validator runs unfenced can be leg-split; any other is refused.
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer bind --slot <n> --name <artifact>
 --artifact-id <id> --first-attempt <outcome> --github-output <file>``
@@ -90,14 +97,18 @@ __all__ = [
     "BIND_SLOTS",
     "COLLECT_BIND_SLOTS",
     "DispatchPlanError",
+    "MAX_LEGS",
     "bind_output",
     "bound_collect",
     "bound_ids",
     "bound_verdict",
     "build_key_attestation",
     "dispatch_plan",
+    "leg_label",
     "main",
     "merge_junit",
+    "parse_leg_keys",
+    "split_legs",
     "split_matrix",
     "split_parallel",
     "workflow_from_env",
@@ -118,6 +129,9 @@ COLLECT_BIND_SLOTS = 32
 _BINDINGS = {"verdict": ("verdict_id", BIND_SLOTS), "collect": ("collect_id", COLLECT_BIND_SLOTS)}
 #: An artifact id as ``actions/upload-artifact`` reports it: a positive decimal.
 _ARTIFACT_ID = re.compile(r"[1-9][0-9]{0,18}")
+#: Most legs one leg-split key may run (bh-b0sb1d): a key's recipe has a handful of leaves.
+MAX_LEGS = 16
+_LEG_ITEM = re.compile(r"(?P<key>[A-Za-z0-9][A-Za-z0-9._-]{0,127}):(?P<legs>[1-9][0-9]?)")
 
 
 class DispatchPlanError(ValueError):
@@ -167,6 +181,71 @@ def bind_output(slot: int, kind: str = "verdict") -> str:
     return f"{prefix}_{slot:02d}"
 
 
+def parse_leg_keys(text: str | None) -> dict[str, int]:
+    """The validator's leg-split keys (``LEG_KEYS``): ``<key>:<legs>`` items, comma or space
+    separated, ``legs`` 2..:data:`MAX_LEGS`.  :class:`DispatchPlanError` on anything else."""
+    legs: dict[str, int] = {}
+    for item in (part for part in re.split(r"[\s,]+", text or "") if part):
+        match = _LEG_ITEM.fullmatch(item)
+        if match is None or not 2 <= int(match["legs"]) <= MAX_LEGS:
+            raise DispatchPlanError(f"a leg key is <key>:<legs> with legs 2..{MAX_LEGS}: {item!r}")
+        if match["key"] in legs:
+            raise DispatchPlanError(f"leg key {match['key']!r} is listed twice")
+        legs[match["key"]] = int(match["legs"])
+    return legs
+
+
+def leg_label(key: str, leg: int, legs: int) -> str:
+    """``<key>-leg-<leg>-of-<legs>``: a leg job's name and its ``leg-`` artifact's suffix."""
+    return f"{key}-leg-{leg}-of-{legs}"
+
+
+def split_legs(
+    shards: Sequence[Mapping], legs: Mapping[str, int], not_applicable: Iterable[str]
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """``(other shards, leg entries, combine entries)``: the leg-split keys' shards taken out.
+
+    Each leg-split key's one shard entry becomes ``legs`` leg entries (``key``, ``leg``,
+    ``legs``, ``label``, ``leg_artifact``) and one combine entry: the shard entry itself plus
+    ``legs``, so the combine job uploads exactly the verdict and JUnit artifacts the shard job
+    would have.  A leg-split key must be unsharded and run unfenced (its legs run candidate code
+    on the bare runner and its verdict is read by name): :class:`DispatchPlanError` otherwise.
+    """
+    unfenced_keys = frozenset(not_applicable)
+    others: list[dict] = []
+    leg_entries: list[dict] = []
+    combine: list[dict] = []
+    for entry in shards:
+        key = entry["key"]
+        if key not in legs:
+            others.append(dict(entry))
+            continue
+        if entry["count"] != 1:
+            raise DispatchPlanError(
+                f"leg key {key!r} is requested in {entry['count']} shards; a leg-split key "
+                "runs its recipe's leaves in parallel and is never sharded by tests"
+            )
+        if key not in unfenced_keys:
+            raise DispatchPlanError(
+                f"leg key {key!r} is not in the validator's not-applicable list; only a key "
+                "the validator runs unfenced can be split into legs"
+            )
+        count = legs[key]
+        for leg in range(1, count + 1):
+            label = leg_label(key, leg, count)
+            leg_entries.append(
+                {
+                    "key": key,
+                    "leg": leg,
+                    "legs": count,
+                    "label": label,
+                    "leg_artifact": f"leg-{label}",
+                }
+            )
+        combine.append({**entry, "legs": count})
+    return others, leg_entries, combine
+
+
 def split_parallel(total: int, fenced: int, unfenced: int) -> tuple[int, int]:
     """``(fenced, unfenced)`` max-parallel for the two shard jobs, which run side by side.
 
@@ -182,7 +261,9 @@ def split_parallel(total: int, fenced: int, unfenced: int) -> tuple[int, int]:
     return max(1, total - share), share
 
 
-def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[str, str]:
+def split_matrix(
+    planned: Mapping, not_applicable: Iterable[str] = (), legs: Mapping[str, int] | None = None
+) -> dict[str, str]:
     """The plan's one matrix split: fenced shards and collects (each with a ``slot``), the rest.
 
     The collect jobs run beside the shard jobs (bh-kw7p2o); the workflow's partition job, after
@@ -196,10 +277,16 @@ def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[s
     the key's collect document (bh-f0r49c).  Raises :class:`DispatchPlanError` when there are
     more fenced shards than :data:`BIND_SLOTS`, or more sharded keys than
     :data:`COLLECT_BIND_SLOTS`.
+
+    The shards of the leg-split keys (``legs``, the workflow's ``LEG_KEYS``; bh-b0sb1d) run in
+    neither shard job: :func:`split_legs` turns each into its legs (``leg_matrix``, all at
+    once: they are the long pole) and one combine entry (``legs_matrix``).
     """
     unfenced_keys = frozenset(not_applicable)
     include = planned["matrix"]["include"]
-    shards = [entry for entry in include if entry["job"] == "shard"]
+    shards, leg_entries, combine = split_legs(
+        [entry for entry in include if entry["job"] == "shard"], legs or {}, unfenced_keys
+    )
     fenced = [entry for entry in shards if entry["key"] not in unfenced_keys]
     unfenced = [entry for entry in shards if entry["key"] in unfenced_keys]
     collects = [entry for entry in include if entry["job"] == "collect"]
@@ -229,6 +316,10 @@ def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[s
             {"include": [{**entry, "slot": slot} for slot, entry in enumerate(collects)]}
         ),
         "has_collect": "true" if collects else "false",
+        "leg_matrix": _compact({"include": leg_entries}),
+        "has_legs": "true" if leg_entries else "false",
+        "leg_max_parallel": str(max(1, len(leg_entries))),
+        "legs_matrix": _compact({"include": combine}),
     }
 
 
@@ -283,9 +374,10 @@ def _cmd_dispatch_plan(args: argparse.Namespace) -> int:
         backend=args.backend,
     )
     not_applicable = remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys)
+    split = split_matrix(planned, not_applicable, parse_leg_keys(args.leg_keys))
     lines = [
         contract.github_output(planned),
-        *(f"{name}={value}\n" for name, value in split_matrix(planned, not_applicable).items()),
+        *(f"{name}={value}\n" for name, value in split.items()),
         f"request={_compact(request.to_json())}\n",
         f"wrapper={args.wrapper}\n",
         f"corr={args.corr}\n",
@@ -910,6 +1002,11 @@ def _parser() -> argparse.ArgumentParser:
         "--not-applicable-keys",
         default="",
         help="the validator's keys run unfenced: their shards go to the unfenced shard job",
+    )
+    p.add_argument(
+        "--leg-keys",
+        default="",
+        help="the validator's leg-split keys (<key>:<legs>): their leaves run as parallel legs",
     )
     p.add_argument("--github-output", action="store_true", help="(the only output format)")
     p.set_defaults(run=_cmd_dispatch_plan)
