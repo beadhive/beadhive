@@ -503,6 +503,78 @@ def _tracked_sync_remote_check(entry, root: Path) -> Check:
     return Check("tracked sync.remote", True, "missing", finding)
 
 
+def _off_writer(cfg, root: Path):
+    """The :class:`~beadhive.write_policy.OffPrimary` naming the hive's writer when this host is
+    not it, else ``None`` (this host is the writer, a single-host factory, or the fence cannot be
+    read). ``None`` keeps the writer's migration wording: a reset hint is only safe where the
+    hive's writer is known to be another frame."""
+    from . import write_policy
+
+    try:
+        return write_policy.off_primary(cfg=cfg, hive_dir=root)
+    except Exception:  # noqa: BLE001 - unreadable fence: fall back to the writer's wording
+        return None
+
+
+def _repoint_hint(name: str, desired: str, writer: str) -> str:
+    """Steps for a replica whose HQ-declared remote already holds the corpus: repoint the
+    registration, fetch, then hard-reset to the remote head. Printed only, never run."""
+    return (
+        f"this host is not the hive's writer ({writer or 'another frame'}), so HQ's remote "
+        "already holds the corpus — repoint, fetch and reset: "
+        f"(1) `bd dolt remote remove {name}` then `bd dolt remote add {name} {desired}`; "
+        f"(2) `bd sql \"CALL DOLT_FETCH('{name}')\"`; "
+        f"(3) `bd sql \"CALL DOLT_RESET('--hard', '{name}/main')\"` "
+        "(discards local commits that are not on HQ's remote)"
+    )
+
+
+def _dolt_remote_check(cfg, entry, root: Path) -> Check:
+    """Required: bd's Dolt remote registration matches the hive's HQ descriptor (bh-l0mdoq).
+
+    Reuses :func:`beadhive.dolt_remote_reconcile.reconcile_hive` read-only (``dry_run``, no
+    credential resolution): one local ``bd dolt remote list``, no network round trip, and
+    nothing is ever repointed. ``no-descriptor`` / ``no-local-store`` are not applicable; a
+    missing registration is an advisory ``hive remote --reconcile`` nudge, and an unreadable
+    listing is advisory too (an operational fact, like a down server). A registration that
+    points elsewhere fails, and its remediation depends on this host's role: the writer must move
+    the corpus (a migration), a replica only repoints, fetches and resets."""
+    from . import dolt_remote_reconcile as reconcile
+
+    label = "dolt remote"
+    if not (entry or {}).get("dolt_remote"):
+        return Check(label, False, "na", "no HQ remote descriptor")
+    try:
+        report = reconcile.reconcile_hive(
+            entry, cfg, dry_run=True, check_credentials=False, hive_dir=root
+        )
+    except Exception as exc:  # noqa: BLE001 - a readiness line, never a crash
+        return Check(label, False, "warn", f"{type(exc).__name__} while comparing")
+    outcome = reconcile.Outcome
+    if report.outcome in {outcome.NO_DESCRIPTOR, outcome.NO_LOCAL_STORE}:
+        return Check(label, False, "na", report.detail)
+    if report.outcome == outcome.IN_SYNC:
+        return Check(label, True, "ok", f"{report.remote} → {report.desired}")
+    if report.outcome == outcome.WOULD_ADD:
+        return Check(
+            label,
+            False,
+            "warn",
+            f"{report.remote!r} not registered — `{config.BINARY_ALIAS} hive remote "
+            f"{report.hive} --reconcile`",
+        )
+    if report.outcome == outcome.ERROR:
+        return Check(label, False, "warn", report.detail)
+    if report.outcome != outcome.MIGRATION_REQUIRED:
+        return Check(label, True, "missing", f"{report.outcome.value}: {report.detail}")
+    where = f"{report.remote} → {report.actual}, HQ declares {report.desired}"
+    off = _off_writer(cfg, root)
+    if off is not None:
+        hint = _repoint_hint(report.remote, report.desired, off.writer)
+        return Check(label, True, "missing", f"{where}; {hint}")
+    return Check(label, True, "missing", f"{where}; {report.detail}")
+
+
 def _state_published_check(root: Path) -> Check:
     """Optional: this hive's bead state is unpublished when its newest push failed (or a flush
     is pending) with no success since, read from the push log alone (bh-aagebe). Never fails
@@ -677,6 +749,10 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     store_check = _internal_store_check(entry, root)
     if store_check is not None:
         checks.append(store_check)
+        # No database to list remotes from: the store line above already names the fix.
+        checks.append(Check("dolt remote", False, "na", "no internal store to compare"))
+    else:
+        checks.append(_dolt_remote_check(cfg, entry, root))
     # Escalation parent: every host needs a kind=hq hive so `bh escalate` always has a
     # target — 'escalation parent: none' is on track to become invalid config (bh-ufne).
     hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)

@@ -119,7 +119,7 @@ bh hive remote --all --json                # versioned report (bh.hive-remote-re
 | `would-add` / `added` | the registration was missing / has been installed | nothing (a second run is `in-sync`) |
 | `no-descriptor` | the hive has no HQ remote | nothing (today's behaviour) |
 | `no-local-store` | no `.beads/` on this host | onboard the hive (section 5) |
-| `migration-required` | the remote name points elsewhere | move the corpus with the `bh-ksmt0` migration; reconcile never replaces |
+| `migration-required` | the remote name points elsewhere | on the hive's writer, move the corpus with the `bh-ksmt0` migration; on a replica whose HQ remote already holds the corpus, repoint (`bd dolt remote remove`/`add`), fetch and hard-reset to `<remote>/main`. Reconcile never replaces |
 | `name-mismatch` | the HQ URL is registered under another name | rename deliberately (`bd dolt remote remove`/`add`) or fix the descriptor's `name` |
 | `credentials-missing` | no credential source on this host | section 2 |
 | `unsupported` | an extension-point family, or `s3://` on an embedded store | pick an implemented URL, or move to server mode |
@@ -127,6 +127,10 @@ bh hive remote --all --json                # versioned report (bh.hive-remote-re
 
 Registering a remote transfers no data. `bh doctor` shows the same comparison under
 **HQ Dolt remotes** for every hive that declares one, and stays silent otherwise.
+`bh hive ready` runs it too, read-only, as the required `dolt remote` line: a registration
+that points elsewhere (or under another name) fails readiness, and the printed fix depends on
+whether this host is the hive's writer. A missing registration or an unreadable listing only
+warns; `no-descriptor` and `no-local-store` are not applicable. Nothing is ever repointed.
 
 ## 5. Bootstrap a hive on a new host
 

@@ -13,6 +13,28 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.53.2 (2026-12-20)
+
+### Fix
+
+- **validation**: link verify checkouts from a durable uv cache on their own filesystem
+- **host**: admit and hive lease adoption judge the running release, not the registration's
+- **host**: emergency admission accepts a SQL frame live by its session row
+
+### Perf
+
+- **release**: run B's local-only release keys while waiting for its remote run
+
+## v0.53.1 (2026-12-20)
+
+### Fix
+
+- **host**: emergency admission checks the running release and names the SQL opt-in on api
+- **hive**: bh hive ready fails a Dolt remote that differs from HQ's descriptor
+- **heartbeat**: hives-ready reads frame caps through the HQ control plane
+- **ci**: capture the PyPI index page before grepping; distinguish unreachable from absent
+- **ci**: install-matrix resolve waits for the PyPI simple index before legs start
+
 ## v0.53.0 (2026-12-19)
 
 ### Fix

@@ -12,6 +12,8 @@ it, and removing it is the rollback.  Planted dummy pins only.
 | Step 1 accepted, switch set | on | ``test_the_step_2_predicate`` |
 | One accepting entry without the switch | off for the hive | ``test_every_accepting_entry_*`` |
 | Rollback: the switch removed | off, step 1 unchanged | ``test_removing_the_switch_*`` |
+| Keys B's run may prove (bh-nikdq5) | routing ``accepts`` and ``accept_keys`` both; ``None`` when
+  step 2 reads no entry | ``test_release_push_keys_*`` |
 """
 
 from __future__ import annotations
@@ -132,3 +134,41 @@ def test_the_step_2_predicate_reads_nothing_past_the_raw_section_when_unset(hive
     monkeypatch.setattr(attested_validation, "trust_inputs", boom)
     for cfg in (_cfg(None), _cfg(_routing()), _trust_cfg(), _trust_cfg(accept_at=ACCEPTED)):
         assert not selective_validation.release_push_accepted(cfg, entry)
+
+
+# ---- the keys B's release-exact run may prove (bh-nikdq5) ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("accepts", "accept_keys", "remote"),
+    [
+        (None, ["unit"], {"unit"}),  # accepts every key; the trust rule counts unit only
+        (["docs"], ["unit", "docs"], {"docs"}),  # the routing entry takes docs only
+        (["docs"], ["unit"], set()),  # routed and accepted never meet: every key is local
+    ],
+    ids=["accept-keys", "routing-accepts", "disjoint"],
+)
+def test_release_push_keys_reads_accepts_and_accept_keys(hive, accepts, accept_keys, remote):
+    from beadhive.bootstrap import attested_validation
+
+    entry, _repo = hive
+    backend = gh("gh-m", dispatch="main-with-input")
+    if accepts is not None:
+        backend["accepts"] = {"keys": accepts}
+    cfg = _cfg(
+        {"enabled": True, "backends": [backend, local()]},
+        trust={"gh-m": _rule(accept_at=ACCEPTED, accept_keys=accept_keys, release_push=True)},
+    )
+    assert attested_validation.release_push_keys(cfg, entry, ("unit", "docs")) == remote
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [_cfg(None), _trust_cfg(accept_at=ACCEPTED), _trust_cfg(shadow_at=[EXACT], release_push=True)],
+    ids=["no-routing", "switch-unset", "refused"],
+)
+def test_release_push_keys_is_none_when_step_2_reads_no_entry(hive, cfg):
+    from beadhive.bootstrap import attested_validation
+
+    entry, _repo = hive
+    assert attested_validation.release_push_keys(cfg, entry, ("unit", "docs")) is None

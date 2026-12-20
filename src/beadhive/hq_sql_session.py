@@ -78,6 +78,7 @@ __all__ = [
     "LivenessPolicy",
     "NotSwitched",
     "SessionError",
+    "SessionEvidence",
     "SessionObservation",
     "SessionRenewer",
     "SessionRoute",
@@ -462,6 +463,9 @@ class SessionObservation:
     # Catalog row for the committed manifest's release (bh-vfrem.7); set by the control plane
     # only under a release_policy when the manifest differs from the grant's reference release.
     manifest_release_catalog_row: dict | None = None
+    # Whether the evidence row is for the registry route's epoch (bh-r70zoy). Fails closed: only
+    # :func:`read_eligibility` sets it, from the same statement.
+    evidence_epoch_matches: bool = False
 
     @property
     def sha(self) -> str:
@@ -478,6 +482,25 @@ class SessionObservation:
             "evidence_status": self.evidence_status,
             "predicates": dict(self.predicates),
         }
+
+
+@dataclass(frozen=True)
+class SessionEvidence:
+    """One incarnation's session-row liveness as the operator reads it for emergency admission
+    (bh-r70zoy): the committed registry route that owns the session table, AS OF the verified
+    authority head ``authority_head``, the one-statement :class:`SessionObservation` read in
+    the same transaction, and the ``config_revision`` values the committed hive policies at
+    that head bind. Facts only; :func:`beadhive.frame_emergency.authorize` judges them."""
+
+    authority_head: str
+    principal: str
+    frame_id: str
+    holder_identity: str
+    instance_ref: str
+    epoch: int
+    signer_fingerprint: str
+    observation: SessionObservation
+    config_revisions: frozenset = frozenset()
 
 
 def _seconds(value) -> float | None:
@@ -590,4 +613,5 @@ def read_eligibility(
         evidence_table=route.evidence,
         candidate=candidate,
         predicates=predicates,
+        evidence_epoch_matches=_evidence_epoch == grant_epoch,
     )

@@ -2225,11 +2225,19 @@ def _frame_lifecycle(
                 result["local_execution_release"] = installed_release()
             except (ImportError, OSError, ValueError, RuntimeError):
                 result["local_execution_release"] = None
-            result["waived_predicates"] = ["admission_review", "heartbeat_freshness", "conformance"]
+            session_row = result.get("liveness_carrier") == "session"
+            # A session-row frame has no signed beat: its liveness IS the server-stamped
+            # session row, so its freshness is checked, never waived (bh-r70zoy).
+            result["waived_predicates"] = (
+                ["admission_review", "conformance"]
+                if session_row
+                else ["admission_review", "heartbeat_freshness", "conformance"]
+            )
             result["mandatory_checks"] = [
                 "current_authority",
                 "exact_incarnation_and_signer",
-                "registered_release_and_caps",
+                "running_release_and_registered_caps",
+                *(["fresh_session_row_and_measured_release"] if session_row else []),
                 "canonical_hq",
                 "hive_scope_and_requirements",
                 "dispatch_policy",

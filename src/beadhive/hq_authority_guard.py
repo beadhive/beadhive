@@ -635,6 +635,44 @@ def requirements(requires, caps):
             raise ValueError("hive capability requirements unsatisfied")
 
 
+#: A plain release version (``0.53.1``): the only shape whose order is judged. A pre-release,
+#: local or non-numeric id is never ordered, so it qualifies only by being the running release.
+_PLAIN_RELEASE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+
+
+def _release_order(release):
+    """``0.53.1`` -> ``(0, 53, 1)`` (trailing zeros dropped, so ``1.0 == 1``); else ``None``."""
+    ident = release.get("id") if isinstance(release, dict) else None
+    if not isinstance(ident, str) or not _PLAIN_RELEASE.fullmatch(ident):
+        return None
+    parts = [int(part) for part in ident.split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def registration_release_current(registered, running):
+    """Whether a frame's signed registration release is consistent with the release it runs.
+
+    The registration is immutable per incarnation (the receiver refuses different evidence
+    for one), so its release is what the frame ran when it registered and is never refreshed;
+    after an in-place upgrade it names an older release. The release the frame runs is its
+    verified heartbeat's measured release, which every caller first judges against the grant.
+    The registration release is therefore informational except that it may not contradict the
+    running one: it must equal it, or be a strictly older plain version (an upgrade since
+    registration). A registration newer than the running release (a downgrade), the same
+    version on another digest, an unordered id, or a missing or unmeasured release on either
+    side is refused (bh-qe7a5u)."""
+    if not isinstance(registered, dict) or not isinstance(running, dict):
+        return False
+    if not running.get("id") or not running.get("digest") or not registered.get("digest"):
+        return False
+    if registered == running:
+        return True
+    older, newer = _release_order(registered), _release_order(running)
+    return older is not None and newer is not None and older < newer
+
+
 def enforce_hive_lease(old, new, reference, state, policy, head):
     envelope = parentless_payload(new, "hive-lease.json")
     if set(envelope) != {
@@ -768,7 +806,11 @@ def enforce_hive_lease(old, new, reference, state, policy, head):
         if operation == "adopt" and (
             beat_id != authority_id
             or (receipt["registration"] or {}).get("beadyard_id") != authority_id
-            or (receipt["registration"] or {}).get("release") != record["desired"]["release"]
+            # The running release (``beat["release"]``) was judged against the grant above;
+            # the registration's may lag it after an upgrade, never lead it (bh-qe7a5u).
+            or not registration_release_current(
+                (receipt["registration"] or {}).get("release"), beat["release"]
+            )
             or (receipt["registration"] or {}).get("capabilities") != record["desired"]["caps"]
         ):
             raise ValueError("bound hive adoption requires fresh matching identity evidence")

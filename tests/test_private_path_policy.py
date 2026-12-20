@@ -513,6 +513,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("worktree_repair.py", "_roll_back", ".git")
     | _owned("worktree_local_reclaim.py", "discover_roots", ".git")
     | _owned("worktree_local_reclaim.py", "_check_local_nodes", ".git")
+    | _owned("cache_locality.py", "_main_checkout", ".git")
     | _owned("worktree_local_reclaim.py", "_default_roots", ".beadhive")
     # Recovery reads existing disposable caches and pre-migration claim markers only.
     | _owned("worktree_local_reclaim.py", "_check_clean", ".venv")

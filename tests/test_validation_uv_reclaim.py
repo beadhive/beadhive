@@ -306,3 +306,46 @@ def test_real_uv_removes_only_workspace_packages_and_venv_still_imports(tmp_path
     for name in names:  # the live venv's hard-linked copies are unaffected
         done = subprocess.run([str(py), "-c", f"import {name}"], capture_output=True, timeout=60)
         assert done.returncode == 0, done.stderr
+
+
+def test_a_managed_colocated_cache_is_reclaimed_on_the_same_terms(armed, tmp_path):
+    """bh-uy9pes: the co-located durable cache verify checkouts link from is reclaimed too."""
+    managed = tmp_path / "bh-home" / "framework-cache" / "uv"
+    managed.mkdir(parents=True)
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rec = reclaim.maybe_reclaim(
+        {}, statvfs=_fake(5 * GIB), runner=runner, managed_caches=[managed], **armed
+    )
+
+    assert [argv[argv.index("--cache-dir") + 1] for argv in calls] == [
+        os.path.realpath(armed["paths"]["uv_cache"]),
+        os.path.realpath(managed),
+    ]
+    assert rec["status"] == "ok" and len(rec["caches"]) == 2
+    assert all(c["free_before_bytes"] == 5 * GIB for c in rec["caches"])
+
+
+def test_a_managed_cache_on_a_roomy_filesystem_is_left_alone(armed, tmp_path):
+    managed = tmp_path / "roomy" / "uv"
+    managed.mkdir(parents=True)
+    calls = []
+
+    def statvfs(path):
+        free = 100 * GIB if path.startswith(str(tmp_path / "roomy")) else 5 * GIB
+        return SimpleNamespace(f_frsize=1, f_blocks=200 * GIB, f_bavail=free)
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rec = reclaim.maybe_reclaim(
+        {}, statvfs=statvfs, runner=runner, managed_caches=[managed], **armed
+    )
+
+    assert len(calls) == 1 and str(managed) not in calls[0]
+    assert rec["status"] == "ok" and "caches" not in rec
