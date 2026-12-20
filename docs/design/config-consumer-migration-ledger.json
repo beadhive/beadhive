@@ -3586,6 +3586,7 @@
       "tests/test_publish_boundary.py",
       "tests/test_registry.py",
       "tests/test_release_flow.py",
+      "tests/test_release_preflight_defers.py",
       "tests/test_remote_behind.py",
       "tests/test_report.py",
       "tests/test_report_target.py",
