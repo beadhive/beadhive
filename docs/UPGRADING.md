@@ -339,15 +339,18 @@ receives the migrated v74 head.
 
 **A Garage/S3-backed hive (`bh`) needs its own adopter step.** Its remote is an S3 endpoint, and
 the first fetch of the migrated store can take 5 minutes or more, while bd's client gives up
-after about 11 seconds. Do not rely on `bh bd dolt pull` there: run the fetch with the old
-bd's own dolt CLI directly in the checkout (`dolt -C <checkout>/.beads/dolt fetch`, with the
-store's S3 credentials in the environment, names only in any log) so the fetch is not subject
-to bd's timeout, then `bh bd dolt pull` (a fast-forward from the local objects) and the
+after about 11 seconds. Do not rely on `bh bd dolt pull` there: run the fetch with the host's
+`dolt` (2.6 or later, as Phase 2 step 1 checks), not bd's own dolt CLI, directly in the
+database's directory so the fetch is not subject to bd's timeout. On a shared-server hive such
+as `bh`, that directory is `<shared-server-dir>/<db>` (the factory:
+`dolt -C /data/bees/beads/shared-server/dolt/bh fetch origin`); only a per-hive owned server
+keeps it at `.beads/dolt/<db>`. Run it with the store's S3 credentials in the environment
+(names only in any log), then `bh bd dolt pull` (a fast-forward from the local objects) and the
 step 3 checks. Expect the fsck-length wait; do not start a second fetch.
 
 **Emergency admission.** On 2026-12-18 the factory's emergency admission could not be used
-during the cutover; `bh-54imu6` fixes it. Before relying on it in a later cutover, confirm the
-installed bh includes that fix.
+during the cutover; `bh-54imu6` fixes it, and bh 0.53.1 is the first release containing the
+fix. Before relying on it in a later cutover, confirm `bh --version` is 0.53.1 or later.
 
 Frames that are being retired can be retired instead.
 
