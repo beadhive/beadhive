@@ -10,6 +10,10 @@ the factory's **local** sccache can gain an added, read-mostly layer that pulls,
 only**, from whatever the public runners use. The earlier (b), a homelab Garage reached by the
 runners, is recorded once below as NO-GO by operator constraint. Evidence E12-E18 and the
 second probe round (Method 6-8) are new; E1-E11 and the (a), (c), (d) measurements are kept.
+**Revision 3 (2026-12-20, review):** E1 now covers three run shapes (rust only, rust + stateful,
+full) and Recommendation 4's gain is bounded per shape; E11 and E6 are reconciled with E13's
+`cache-mode`; untested claims are labelled; sccache's basedirs history (E5) and E16's hit
+cascade are added.
 
 ## Question
 
@@ -52,6 +56,9 @@ stateful shards, except where the evidence shows they now set the run's wall clo
    and 13:16 PST). Per job: queue, duration, end offset; per step: setup vs leg; inside the leg,
    cargo's own `Finished ... in Ns` lines (the compile time) and the test binaries' output. For
    comparison, the pre-split full runs **50673276239** and **50675446214** (job timings only).
+   Revision 3 adds the job timings of three later production runs at other trees:
+   **50684896980** and **50687154760** (rust + stateful) and **50688442608** (full), 13:53-14:40
+   PST.
 2. **Four probe runs on one throwaway ref**, `refs/heads/bh/validate/sccache-probe-bh-64mw8a`.
    Each probe commit is `main` 504948ebf with `.github/workflows/validate.yml` replaced by a probe
    workflow, so the push ran the probe instead of the advisory lane (`validate.yml` is the only
@@ -129,23 +136,38 @@ All probe results are untrusted measurements: nothing signed, nothing ingested, 
 
 ## Evidence
 
-### E1 — After the split, rust is no longer the full run's long pole
+### E1 — After the split, the rust test leg is the long pole only when no slower shard runs
 
-Job durations (seconds; start offsets are all ~15 s after the run is created):
+Job durations (seconds; start offsets are all ~10-15 s after the run is created). The rust legs
+are numbered as in the column heads; "slowest other job" is the longest non-rust leg of the
+same run:
 
-| Run | fmt (1) | clippy (2) | test (3) | bd-client (4) | deny (5) | run wall |
-|---|---|---|---|---|---|---|
-| 50679636198 (post-split, rust only) | 144 | 219 | **402** | 179 | 147 | 462 |
-| 50681087625 (post-split, rust only) | 121 | 261 | **401** | 163 | 142 | 458 |
+| Run | shape | fmt (1) | clippy (2) | test (3) | bd-client (4) | deny (5) | slowest other job | run wall |
+|---|---|---|---|---|---|---|---|---|
+| 50679636198 (post-split) | rust only | 144 | 219 | **402** | 179 | 147 | none | 462 |
+| 50681087625 (post-split) | rust only | 121 | 261 | **401** | 163 | 142 | none | 458 |
+| 50684896980 | rust + stateful | 123 | 265 | **417** | 160 | 148 | 386 (`stateful-1-of-6`) | 473 |
+| 50687154760 | rust + stateful | 151 | 212 | **452** | 149 | 118 | 442 (`stateful-2-of-6`) | 515 |
+| 50688442608 | full | 133 | 211 | 447 | 159 | 145 | **743** (`integration-2-of-8`) | 808 |
+
+(50684896980, 50687154760 and 50688442608 are production `validate-dispatch` runs of
+2026-12-20, 13:53-14:40 PST, read with `gh run view` / `gh api .../jobs`; 50688442608's
+`stateful-4-of-6` was red, which does not change its timings.)
 
 Pre-split, `rust-1-of-1` ran 579 s and 565 s while the slowest shard of the same full runs ran
 540 s (`integration-4-of-8`, 50673276239) and 555 s (`integration-6-of-8`, 50675446214); those
-runs took 631 s and 626 s. The integration and stateful shards are unchanged by the split, so in
-a **full** run the critical path is now the slowest integration shard (~540-555 s), and the
-slowest rust leg (~400 s) has ~140-150 s of slack. **A faster rust leg does not shorten a full
-run at all.** It shortens only runs whose keys are rust alone (both post-split runs were), where
-the test leg (~400 s) sets the wall clock: plan ~12 s, test leg ~400 s, legs-verdict ~16 s,
-attest ~20 s.
+runs took 631 s and 626 s. The integration and stateful shards are unchanged by the split, so
+what a faster rust test leg buys depends on the run's shape:
+
+- **Rust only** (both post-split runs above): the test leg (~400 s) sets the wall clock: plan
+  ~12 s, test leg ~400 s, legs-verdict ~16 s, attest ~20 s. Every second off the test leg comes
+  off the run, down to the next rust leg (clippy, ~210-260 s).
+- **Rust + stateful** (50684896980, 50687154760): the test leg is still the long pole, but only
+  by 31 s and 10 s over the slowest stateful shard (386 s, 442 s). A faster test leg shortens
+  these runs by at most that margin, ~10-30 s, after which the stateful shard decides.
+- **Full** (rust + stateful + integration, 50688442608 and the pre-split pair): the slowest
+  integration shard (~540-745 s) is the critical path and the slowest rust leg has ~140-300 s of
+  slack. **A faster rust leg does not shorten a full run at all.**
 
 ### E2 — Inside a rust leg: setup ~2 min, compile ~2 min, tests ~3 min
 
@@ -243,14 +265,19 @@ the compile's `cwd`. In 0.17.0 `basedirs` is applied only to C/C++ (`src/compile
 repeat: 306 keys were written in two different probe namespaces, because the runner's paths
 (`/home/runner/work/beadhive/beadhive`, `/home/runner/.cargo`) are fixed. Factory worktrees each
 have their own path, so on the factory today only registry crates (one `CARGO_HOME`) are shared
-across worktrees. sccache **v0.22.0** (released 2026-12-19) strips basedirs from Rust arguments,
-env-deps, `CARGO_*` values and `cwd` (`rust.rs`, `strip_basedirs_os`, `cargo_build_root_basedir`);
-measured in round 2 (E16, E17).
+across worktrees. Rust basedirs **first shipped in sccache 0.20.0** (2026-11-23: "`SCCACHE_BASEDIRS`
+now applies to Rust compiles", #2918, with listed env-deps hashed verbatim, #3022); **0.21.0**
+(2026-12-04) added a per-compile `SCCACHE_BASEDIRS` read from each compile's environment (#3065)
+and strips the Cargo build directory from env-dep values (#3051); **v0.22.0** (released
+2026-12-19) strips basedirs from Rust arguments, env-deps, `CARGO_*` values and `cwd` (`rust.rs`,
+`strip_basedirs_os`, `cargo_build_root_basedir`). Only 0.22.0 was measured, in round 2 (E16,
+E17); release notes are the only evidence for 0.20.0 and 0.21.0.
 
 ### E6 — Who can write a GitHub Actions cache entry, and what sccache's knobs do
 
-- **Every job holds a cache-write capability for its ref's scope.** `ACTIONS_RUNTIME_TOKEN` is
-  the job's cache credential; the threat table already records that candidate code holds it
+- **By default, without `cache-mode`, every job holds a cache-write capability for its ref's
+  scope** (E13 adds the opt-in exception). `ACTIONS_RUNTIME_TOKEN` is the job's cache
+  credential; the threat table already records that candidate code holds it
   (`bh-qpxui` E10 row 2; ADR section 1, condition 9). `sccache-action` makes that explicit: it
   `core.exportVariable`s `ACTIONS_RUNTIME_TOKEN` and `ACTIONS_RESULTS_URL` into `GITHUB_ENV`
   (`src/setup.ts:70-80` at fc920bf), so every later step, the candidate's `build.rs`, proc-macros
@@ -268,7 +295,8 @@ measured in round 2 (E16, E17).
   entry is evicted (7 days unused, or LRU when over 10 GB). Dependency keys are deterministic
   (E5: the same 306 keys recurred across namespaces) and computable by anyone with the same
   toolchain, and dependency objects are exactly what a warm run reuses.
-- **S3 is different.** `SCCACHE_S3_NO_CREDENTIALS=true` reads a public bucket anonymously
+- **S3 is different from GHA's default (without `cache-mode`).** `SCCACHE_S3_NO_CREDENTIALS=true`
+  reads a public bucket anonymously
   (`docs/S3.md`: "useful for implementing a readonly cache for pull requests"), so a reader can
   hold **no** write capability at all. Any credential given to a workflow that runs candidate code
   can be read by that code; on a public repository it must be assumed exfiltrated.
@@ -327,7 +355,13 @@ the key from its own inputs, so a stale or mismatched *key* cannot be served; bu
 checks that the *content* stored under a key is what those inputs compile to (it cannot without
 compiling). Whoever writes a key first decides what every later reader of that key links. Read-only
 candidates close the path only when (1) read-only is a missing capability, not a client setting,
-and (2) every writer is trusted. On GHA (1) cannot hold for a job that runs candidate code (E6).
+and (2) every writer is trusted. On GHA, (1) does not hold by default (E6: every job's token can
+write), but it does hold for a job declared `cache-mode: read` (or `none`), whose token cannot
+save (E13; that enforcement is documented, not yet tested here). Condition (2) still does not
+hold for a live shared tier: any workflow left at `write` (every one today) is a writer, and even
+with writers confined to trusted workflows, nothing verifies an entry's content per entry, so a
+reader cannot tell a trusted writer's entry from a wrong one. Only a signed digest checked before
+use (LC.2) closes that.
 
 | Option | Who can write | Who reads | Poisoning path | What would make a cached run count |
 |---|---|---|---|---|
@@ -392,6 +426,9 @@ a denied save fails as `cache write denied:` without failing the job. Defaults: 
 trusted triggers (`push`, `workflow_dispatch`, `schedule`, ...), `read` for low-trust ones
 (`pull_request_target`, `issue_comment`, `workflow_run`). Both round-2 runs set `cache-mode:
 none` on their job and GitHub accepted it (the job log's "Set up job" prints `Cache mode: none`).
+**Untested here: the server-side enforcement itself.** Neither run attempted a save, so that a
+`read` (or `none`) token is actually refused when it calls the cache API directly, bypassing any
+client setting, rests on GitHub's documentation; Recommendation 2's probe tests it.
 
 This corrects E6 in part: a candidate job **can** be read-only by capability, not just by client
 configuration. Every `validate-dispatch` run is a `workflow_dispatch` on `main`, so today it gets
@@ -458,6 +495,12 @@ proc-macros):
 | seeded from run 50690171199 (path remap) | n/a | **173** (Rust 173 of 228, 75.9 %; C 0) | 106.5 s (load 23) |
 | multi-level, same objects as a read-only L1 (E15) | n/a | **173** | 90.0 s |
 
+Why 155 hits when only 79 cold keys matched: a crate's key includes the **content** of the
+extern rlibs it links (`util.rs:hash_all_externs`), so once a dependency hits, the factory links
+the runner's bytes and its dependents' keys become the runner's keys too; in a cold factory
+build the factory's own rlibs (different embedded paths) push every dependent's key away. Hits
+cascade up the graph; cold keys do not.
+
 What still misses, and why:
 
 - **C and assembly (31 of 31):** the C compiler is part of the key, and the hosts' compilers
@@ -496,11 +539,11 @@ checkout's cold cache:
 
 Every bead worktree, review checkout and `bh verify` checkout has its own path, so under 0.17.0
 each one compiles every Rust crate cold even with a warm factory cache; 0.22.0 turns that into a
-warm build (~45 s instead of ~2 min at 4 jobs). 0.22.0 also reads `SCCACHE_BASEDIRS` from each
-compile's environment, which is what `scripts/rust-env.sh` sets per checkout, instead of only the
-server's. The factory builds every tree before any runner does (beads land locally and are
-pushed only at a release), so its own cache already holds almost everything a runner layer could
-add.
+warm build (~45 s instead of ~2 min at 4 jobs). Since 0.21.0 sccache also reads `SCCACHE_BASEDIRS`
+from each compile's environment, which is what `scripts/rust-env.sh` sets per checkout, instead
+of only the server's (E5). The factory builds every tree before any runner does (beads land
+locally and are pushed only at a release), so its own cache already holds almost everything a
+runner layer could add.
 
 ### E18 — (b5) Trust direction: the factory would execute runner-compiled code
 
@@ -522,7 +565,9 @@ add.
     `gh attestation verify <file> --repo beadhive/beadhive --signer-workflow
     beadhive/beadhive/.github/workflows/<seed>.yml --source-ref refs/heads/main
     --deny-self-hosted-runners` before the objects reach any sccache level. That signer identity
-    is what condition 9 calls `seed_identity`.
+    is what condition 9 calls `seed_identity`. **Untested:** no attestation was produced or
+    verified in this spike; this flow is designed from `gh attestation verify`'s documented
+    flags only.
   - *External bucket:* the write role trusts only the seed workflow's OIDC `job_workflow_ref` at
     `refs/heads/main`; a `validate-dispatch` job cannot mint that identity. Objects are read
     live, one by one, with no manifest, so trust rests on the bucket's ACL; a signed manifest of
@@ -548,7 +593,8 @@ snapshot is what (c) should carry.
   (E13) would now confine writers to trusted workflows, but nothing verifies an entry's content,
   so condition 9 still would not count it. It is also barely worth it as advisory: −30 s warm on
   the test leg, ~0 on clippy, +18-71 s cold, ~30 % failed writes, ~250-370 cache entries per leg
-  (E3), and a full run gains nothing because rust is off the critical path (E1).
+  (E3), and a full run gains nothing because rust is off the critical path (E1); a rust +
+  stateful run gains at most its 10-30 s margin.
 - **(b, withdrawn) homelab Garage S3 shared by factory and runners: NO-GO by operator
   constraint.** The operator will not expose a shared cache from inside the homelab, and the
   evidence agreed independently: runners would need Garage reachable from the internet and a
@@ -596,10 +642,16 @@ A ranked plan. Each step stands on its own; stop after any of them.
    job that runs candidate code can save into `main`'s scope; only a seed workflow (step 4)
    declares `write`. It costs nothing today (`LEG_CACHE` is off), closes the junk-first denial
    of (c) and the `setup-uv` path of E10. A small bead; verify on a probe ref that the existing
-   restore steps still work under `read`.
+   restore steps still work under `read`, and that a **direct save is refused** under `read`: a
+   probe step that calls the cache API with the job's own `ACTIONS_RUNTIME_TOKEN` (not through
+   an action that honours the mode) must fail with `cache write denied:` and leave no entry.
+   That server-side refusal is untested so far (E13) and is what LC.2 relies on.
 3. **Bump the factory's sccache pin to 0.22.0 (E17).** The cheapest compile-speed lever on the
    factory: every new worktree and verify checkout becomes a warm build (258 of 259 hits, ~45 s
-   instead of ~2 min at 4 jobs); under 0.17.0 each one compiles every Rust crate cold. With it,
+   instead of ~2 min at 4 jobs); under 0.17.0 each one compiles every Rust crate cold. The pin
+   bump may choose a lower floor (E5): Rust basedirs first shipped in 0.20.0, but the factory's
+   one shared server needs 0.21.0's per-compile `SCCACHE_BASEDIRS` to honour what
+   `rust-env.sh` sets per checkout; only 0.22.0 was measured. With it,
    set `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH` in
    `scripts/rust-env.sh` unless an audit of the dependencies shows no library bakes those paths
    (E16). `.mise.toml` and `rust-env.sh` are product config, so this is its own bead.
@@ -625,10 +677,24 @@ A ranked plan. Each step stands on its own; stop after any of them.
    - **Cadence:** a workflow dispatched on `main` builds GitHub's `main`, so a seed reflects the
      last **pushed** `main`; with pushes held until a release, seeds refresh at release pushes.
      A candidate whose `Cargo.lock` or toolchain differs from the seed's misses the exact key and
-     runs cold, which is valid. Two snapshots per seed (~0.5 + ~1.0 GB) fit the 10 GB budget with
-     room for the uv caches.
-   - **Expected gain:** a rust-only run's test leg from ~400 s to ~300 s (E4: −98 s net), so its
-     wall from ~460 s to ~360 s. A full run is unchanged (E1); the integration shards decide it.
+     runs cold, which is valid. Evidence that this is rare: since `v0.52.0`, the only commits
+     touching `Cargo.lock` are the five `bump:` commits (15a835e31, 2b17c379f, e6e5251c4,
+     504948ebf, c8a9e4e04) of 98 on `main`, and `rust-toolchain.toml` has not changed since
+     2026-12-02 (b55bd2563). So the key changes once per release, at the bump; a seed refreshed
+     at that release's push matches every candidate until the next local bump, and candidates
+     between a local bump and its push run cold. Two snapshots per seed (~0.5 + ~1.0 GB) fit
+     the 10 GB budget with room for the uv caches.
+   - **Expected gain, per run shape (E1):** the test leg drops by ~98 s net (E4), so
+     - *rust only:* wall from ~460 s to ~360 s (the test leg sets it; clippy, ~210-260 s, is
+       next);
+     - *rust + stateful:* ~10-30 s, because the slowest stateful shard was only 31 s and 10 s
+       behind the test leg (50684896980, 50687154760) and takes over as the long pole;
+     - *full:* nothing; the slowest integration shard (~540-745 s) decides it.
+     Not in these figures: the manifest verification (recomputing the digest of ~1 GB restored
+     plus a signature check, unmeasured), and cargo's file-mtime ordering: cargo judges workspace
+     (path) crates fresh by comparing source mtimes against the restored fingerprints, so a seed
+     several commits behind the candidate (seeds refresh only at release pushes) can rebuild
+     more workspace crates than E4's probe did, where the snapshot was one edit behind.
    - **Residual, stated:** a restored `target/` carries cargo's incremental state from the seed;
      an incremental-compilation bug could differ from a cold build. A seed is `main`'s own
      trusted tree, so this is an accuracy risk, not a poisoning path. If the operator wants it
@@ -651,7 +717,8 @@ A ranked plan. Each step stands on its own; stop after any of them.
      an artifact, and its signing job attests that artifact's digest;
    - the host selects the newest run of that seed workflow file whose commit is on its own
      `main`, downloads it (`gh run download`, ~19 s for ~230 MB), runs `gh attestation verify
-     --signer-workflow <seed workflow> --source-ref refs/heads/main --deny-self-hosted-runners`,
+     --signer-workflow <seed workflow> --source-ref refs/heads/main --deny-self-hosted-runners`
+     (untested: no attestation was produced or verified in this spike, E18),
      and only then exposes it, read-only, as a lower level (a local shim, or a sync into a
      separate `SCCACHE_DIR` used only for such runs); a bucket outside the homelab with
      OIDC-restricted writes and anonymous reads is the native alternative (`disk,s3`, E15);
@@ -724,8 +791,9 @@ above it and adds no new trust root.
 
 ### Probe refs and Actions runs used
 
-- Production runs read (read-only): 50679636198, 50681087625 (post-split); 50673276239,
-  50675446214 (pre-split).
+- Production runs read (read-only): 50679636198, 50681087625 (post-split, rust only);
+  50684896980, 50687154760 (rust + stateful), 50688442608 (full); 50673276239, 50675446214
+  (pre-split).
 - Probe runs: 50681589483, 50682240928, 50682999141, 50684044643, all on
   `refs/heads/bh/validate/sccache-probe-bh-64mw8a` (probe commits 993c7d5f6, 742d20c4c,
   fe85a1da7, 7c96f8c2b).
