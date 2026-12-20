@@ -458,6 +458,17 @@ a **deprecated alias** that prints a deprecation line. `rebind` is a value of th
 `action` argument of the `hq.authority` operation, so the operation catalog and wire contract
 are unchanged.
 
+**The operator client certificate (`hq.route: api`, `bh-vu6vpc`).** Over the api route the
+Gateway binds the rebind routes (and every other operator mutation: `release-policy`,
+`publish-manifest`, the release-catalog import, the join's `POST /incarnations`) to the
+`operator` kind, so the `--operator-key` signature alone is not enough: the call must also present
+the operator's mTLS client certificate. Set `hq.api.operator_cert` and `hq.api.operator_key`
+(absolute PEM paths, host-scoped) on the operator host; bh presents that pair on the operator
+routes only and keeps `hq.api.client_cert` for everything else. Without it the host presents its
+own certificate and the Gateway answers 403 "principal is not bound to this route". The fence
+notice a fleet-config publish prints names this requirement next to the rebind command. See
+[`hq.api`](CONFIGURATION.md).
+
 **Re-binding a frame grant (`--frame`, SQL HQ, `bh-2chzr`).** A plain rebind keeps every frame
 grant's `config_revision`, so it never re-admits a frame to a changed hive policy. A grant whose
 revision differs from the hive's signed `frame_policy.config_revision` cannot take that hive's
