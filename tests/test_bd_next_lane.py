@@ -130,3 +130,15 @@ def test_the_rust_build_names_the_real_service_executable_only() -> None:
         ]
     )
     assert lane.rust_test_executables(messages) == [Path("/t/debug/deps/bd_api_v0_real_service-1")]
+
+
+def test_production_bd_walks_past_the_lane_test_binary(tmp_path: Path) -> None:
+    """bh-qnsuoj: in the lane `bd` on PATH is the test binary; the 1.3.x one is still findable."""
+    production = _fake_bd(tmp_path / "prod", "1.3.4")
+    test = _fake_bd(tmp_path / "next", "1.4.0")
+    env = {"PATH": os.pathsep.join([str(test.parent), str(production.parent)])}
+    assert bd_binary.production_bd(env) == str(test)  # unset: plain PATH lookup
+    env[bd_binary.TEST_BD_ENV] = str(test)
+    assert bd_binary.production_bd(env) == str(production)
+    only_test = {"PATH": str(test.parent), bd_binary.TEST_BD_ENV: str(test)}
+    assert bd_binary.production_bd(only_test) is None
