@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import argparse
 
-from beadhive import release
+from beadhive import config, release
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     prepare = verbs.add_parser("prepare")
     prepare.add_argument("tag")
     prepare.add_argument("--timeout", type=float, default=3600.0)
-    prepare.add_argument("--poll", type=float, default=10.0)
+    prepare.add_argument("--poll", type=float, default=2.0)
     hook = verbs.add_parser("hook")
     hook.add_argument("sha")
     hook.add_argument("tag")
@@ -40,11 +40,15 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--hive", default="")
         sub.add_argument("--gate", default="")
     args = parser.parse_args(argv)
-    if args.verb == "prepare":
-        return release.release_push_prepare(
-            args.tag, args.hive, args.gate, timeout=args.timeout, poll=args.poll
-        )
-    return release.release_push_hook(args.sha, args.tag, args.hive, args.gate)
+    # One effective-config load per invocation, as every one-shot `bh` verb does (bh-pc9rf): on
+    # a SQL-HQ host each load re-qualifies the fleet snapshot, and the hook's read loaded it ~200
+    # times (bh-34saje).  The memo's own TTL and file signatures still re-read a changed config.
+    with config.process_load_memo():
+        if args.verb == "prepare":
+            return release.release_push_prepare(
+                args.tag, args.hive, args.gate, timeout=args.timeout, poll=args.poll
+            )
+        return release.release_push_hook(args.sha, args.tag, args.hive, args.gate)
 
 
 if __name__ == "__main__":

@@ -944,7 +944,14 @@ def _fire_background(entry, main: Path, sha: str, cmd: str, cmdline: list[str]) 
 BUMP_GATE_NOT_TAKEN = 4
 
 
-def attest_remote(rev: str = "HEAD", hive: str = "", gate: str = "", *, local: bool = True) -> int:
+def attest_remote(
+    rev: str = "HEAD",
+    hive: str = "",
+    gate: str = "",
+    *,
+    local: bool = True,
+    monotonic: Callable[[], float] | None = None,
+) -> int:
     """Prove the integration branch's tip R with a ``release-exact`` run (trust ADR Amendment RX,
     RX.3): ``just remote-attest`` through ``scripts/release_attest_remote.py``.
 
@@ -968,7 +975,11 @@ def attest_remote(rev: str = "HEAD", hive: str = "", gate: str = "", *, local: b
     Never writes ``runs/``, ``verdicts/`` or ``carried/`` for a remote result, never records the
     legacy full-gate verdict and never prints the local "attested green" line.  Exit 0 when every
     release key of R now has a proof the preflight can read (a local verdict, or a remote
-    acceptance), else 1."""
+    acceptance), else 1.
+
+    ``monotonic`` is the injected clock of the two timing lines (default: the real one, looked up
+    at call time): how long the remote half and the closing proof read took, so the release log
+    shows where B's run spends the time after GitHub's run ends (bh-34saje)."""
     from . import selective_validation, validation_bypass
     from .modules.work.domain.landing_boundary import release_label
 
@@ -1012,7 +1023,10 @@ def attest_remote(rev: str = "HEAD", hive: str = "", gate: str = "", *, local: b
         return REFUSED
     label = release_label(sha)
     typer.echo(f"→ release-exact: R {sha[:12]} ({label}) — every release key, remote first")
+    now = monotonic or time.monotonic
+    started = now()
     dispatched = selective_validation.dispatch_release(entry, cfg, commit=sha, repo_path=str(main))
+    typer.echo(f"  · remote half (dispatch, wait, ingest): {now() - started:.1f}s")
     if dispatched.refused:
         typer.echo(f"✗ release-exact: {dispatched.refused} — nothing dispatched", err=True)
         return REFUSED
@@ -1035,7 +1049,9 @@ def attest_remote(rev: str = "HEAD", hive: str = "", gate: str = "", *, local: b
         )
     else:
         rc = _attest_remote_local(entry, cfg, cmd, main, sha, label)
+    read = now()
     need = _release_keys_needing_local(entry, cfg, sha, dispatched.accepted)
+    typer.echo(f"  · proof read of R's release keys: {now() - read:.1f}s")
     if need:
         typer.echo(
             f"✗ release-exact: still need local evidence for R {sha[:12]}: {', '.join(need)}",
@@ -1084,12 +1100,16 @@ def _attest_remote_local(entry, cfg, cmd: str, main: Path, sha: str, label: str)
 
 def _release_keys_needing_local(entry, cfg, sha: str, accepted) -> list[str]:
     """The release keys of ``sha``'s tree with no proof: no qualifying local verdict and not
-    accepted remotely, or a local current red (which outvotes any remote green)."""
-    from . import selective_validation
+    accepted remotely, or a local current red (which outvotes any remote green).
+
+    One manifest-cache scope for the whole read, as :func:`_release_push_read` (bh-34saje): B's
+    background run ends on this read, and ``just release`` waits for that end."""
+    from . import selective_validation, validation_records
 
     tree = validation_ledger.tree_of(entry, sha)
     keys = selective_validation.required_keys(entry, cfg, "release")
-    verdicts = validation_ledger.key_verdicts(entry, tree, keys, cfg=cfg)
+    with validation_records.manifest_cache():
+        verdicts = validation_ledger.key_verdicts(entry, tree, keys, cfg=cfg)
     states = validation_ledger.KeyVerdictState
     need: list[str] = []
     for key in keys:
@@ -1292,13 +1312,19 @@ def _release_push_target(cfg, entry, main: Path, tag: str) -> tuple[str, str]:
 def _release_push_read(entry, cfg, sha: str) -> tuple[bool, list[str], list[str]]:
     """B's release profile with the ``release-exact`` source (RX.6): the verdict, one line per
     key naming its proof, and the keys without one.  Every attestation is re-verified now (TTL,
-    pins, allow-lists, ``accept_keys``); a local current red outvotes a remote green."""
-    from . import selective_validation
+    pins, allow-lists, ``accept_keys``); a local current red outvotes a remote green.
+
+    Inside one manifest-cache scope (bh-34saje): each key's verdict lookup scans every retained
+    run manifest, and B's 11 keys made 22 scans of ~21,500 manifests (~65 of the hook's 76 s in
+    v0.54.0).  The scope parses each manifest once and re-reads any whose file identity changed,
+    so the verdicts read are exactly the unscoped ones."""
+    from . import selective_validation, validation_records
 
     sources: dict[str, tuple[bool, str]] = {}
-    ok = selective_validation.attested_green(
-        entry, cfg, sha, "release", release_commit=sha, sources=sources
-    )
+    with validation_records.manifest_cache():
+        ok = selective_validation.attested_green(
+            entry, cfg, sha, "release", release_commit=sha, sources=sources
+        )
     lines = [
         f"    {'✓' if good else '✗'} {name}: {text}"
         for name, (good, text) in sorted(sources.items())
@@ -1413,7 +1439,7 @@ def release_push_prepare(
     gate: str = "",
     *,
     timeout: float = 3600.0,
-    poll: float = 10.0,
+    poll: float = 2.0,
     monotonic: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> int:
@@ -1477,8 +1503,10 @@ def release_push_prepare(
         rc = _release_push_local(entry, cfg, cmd, main, sha, only=early)
     else:
         early = ()  # nothing ran early: a drifted catalog runs today's way, after the wait
-    left = max(0.0, timeout - (now() - started))
+    waited = now()
+    left = max(0.0, timeout - (waited - started))
     _await_remote_run(main, sha, left, poll, monotonic=monotonic, sleep=sleep)
+    read = now()
     ok, lines, missing = _release_push_read(entry, cfg, sha)
     if not ok:
         again = tuple(name for name in missing if name not in early)
@@ -1493,6 +1521,13 @@ def release_push_prepare(
             rc = rc or local
             ok, lines, missing = _release_push_read(entry, cfg, sha)
     typer.echo("\n".join(lines))
+    # Where the time went (bh-34saje): the tail after B's run ends is the wait's last poll plus
+    # the read, so a release log alone shows it.  The injected clock, never the real one.
+    done = now()
+    typer.echo(
+        f"· release push timing: local-only keys {waited - started:.1f}s, wait for B's run "
+        f"{read - waited:.1f}s, proof read {done - read:.1f}s"
+    )
     if not ok or rc != 0:
         why = (
             f"without proof: {', '.join(missing)}"
@@ -1524,7 +1559,14 @@ def release_push_prepare(
     return 0
 
 
-def release_push_hook(sha: str, tag: str, hive: str = "", gate: str = "") -> int:
+def release_push_hook(
+    sha: str,
+    tag: str,
+    hive: str = "",
+    gate: str = "",
+    *,
+    monotonic: Callable[[], float] | None = None,
+) -> int:
     """The pre-push hook's step 2 check (RX.6), through ``scripts/release_push_gate.py hook``,
     called by ``scripts/main-push-gate.sh`` only for a push carrying a tag ref beside the
     integration branch while a release-push record exists.
@@ -1534,9 +1576,17 @@ def release_push_hook(sha: str, tag: str, hive: str = "", gate: str = "") -> int
     profile reads green now with the ``release-exact`` source (every attestation re-verified at
     use; a local red wins).  Read only: no key runs, nothing is dispatched or waited on (the
     push's connection is already open, RX.4) and nothing is written.  Every other outcome is
-    :data:`RELEASE_PUSH_NOT_TAKEN`, and the hook runs today's local gate."""
+    :data:`RELEASE_PUSH_NOT_TAKEN`, and the hook runs today's local gate.
+
+    The re-read is the hook's whole cost (bh-34saje) and it is kept on purpose: it is the
+    guard that every release key of B is still proven at the push (a local red recorded since
+    ``prepare``, an attestation past its TTL, the switch turned off), and it runs no key, so it
+    repeats no proven work.  ``monotonic`` (injected; default the real clock at call time) only
+    times it for the release log."""
     from . import host
 
+    now = monotonic or time.monotonic
+    started = now()
     entry, _cmd, refusal = _resolve(hive, gate)
     if refusal:
         return RELEASE_PUSH_NOT_TAKEN
@@ -1566,7 +1616,7 @@ def release_push_hook(sha: str, tag: str, hive: str = "", gate: str = "") -> int
         return RELEASE_PUSH_NOT_TAKEN
     typer.echo(
         f"✓ release push: every release key of B {sha[:12]} has a proof (release-exact read, "
-        "RX.6) — skipping the local push gate",
+        f"RX.6) — skipping the local push gate (read in {now() - started:.1f}s)",
         err=True,
     )
     return 0

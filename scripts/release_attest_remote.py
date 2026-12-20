@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 
-from beadhive import release
+from beadhive import config, release
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,7 +30,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate", default="")
     parser.add_argument("--no-local", action="store_true")
     args = parser.parse_args(argv)
-    return release.attest_remote(args.rev, args.hive, args.gate, local=not args.no_local)
+    # One effective-config load per invocation, as every one-shot `bh` verb does (bh-pc9rf); the
+    # memo's TTL still re-reads a fleet change during the remote wait (bh-34saje).
+    with config.process_load_memo():
+        return release.attest_remote(args.rev, args.hive, args.gate, local=not args.no_local)
 
 
 if __name__ == "__main__":
