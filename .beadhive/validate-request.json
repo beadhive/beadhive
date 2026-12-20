@@ -1,0 +1,14 @@
+{
+  "bead": "bh-vk36yr",
+  "commit": "022583a697179e64f703aa86b27a9a1a28a91522",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "51d0ade99e262a84debddfea310a7da56c232057"
+}
