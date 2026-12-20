@@ -464,7 +464,7 @@ def test_the_bd_test_binary_never_moves_the_production_pin() -> None:
     test = tools["bd-test"]
     assert test["version"] == "1.4.0"  # the latest toolchain's bd, as a test binary
     assert test["own_prefix"] == "bd-test-1.4.0" and not test.get("default", False)
-    assert "flake" not in test and "mise" not in test
+    assert test["flake"] == "beads-latest" and "mise" not in test
     manifest = _manifest()
     assert "bd-test" not in installer.select_tools(manifest, [], False)
     assert "bd-test" not in installer.select_tools(manifest, [], True)  # --all skips it
@@ -495,3 +495,17 @@ def test_drift_when_a_test_binary_would_shadow_the_pin_on_path(tree: Path) -> No
     assert any("'bd' is installed by bd, bd-test" in e for e in errors), errors
     _edit(manifest, "[tools.bd-test]\n", '[tools.bd-test]\nown_prefix = "a/b"\n')
     assert any("own_prefix must be one plain directory name" in e for e in drift.check(tree))
+
+
+def test_drift_when_the_bd_test_hash_or_version_leaves_the_flakes_1_4_0_pin(tree: Path) -> None:
+    """bh-qnsuoj: [tools.bd-test] is checked against flake.nix's `latest` bd, not left unchecked."""
+    assert drift.check(tree) == []
+    manifest = tree / "scripts" / "toolchain.toml"
+    text = manifest.read_text(encoding="utf-8")
+    good = "aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d"
+    _edit(manifest, good, "0" * 64)
+    assert any("bd-test linux-x86_64" in e and "beads-latest" in e for e in drift.check(tree))
+    manifest.write_text(text, encoding="utf-8")
+    head = 'version = "1.4.0"\nkind = "archive"\ndefault = false'
+    _edit(manifest, head, head.replace("1.4.0", "1.4.1"))
+    assert any("beads-latest is '1.4.0'" in e for e in drift.check(tree))

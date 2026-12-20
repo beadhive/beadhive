@@ -1476,7 +1476,7 @@
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 51,
+        "line": 61,
         "path": "tests/test_hq_sync_publish.py",
         "target": "beadhive.config.hq_dir"
       },

@@ -80,7 +80,7 @@ Installed here: `/home/bees/.local/lib/beadhive/bd-test-1.4.0/bd`, binary sha256
 | Suite | What runs |
 |---|---|
 | `real-service` | `-m real_service` in `packages/beadhive-beads-client/tests`, `packages/beadhive-core/tests` and `tests`, with every `BEADS_*_SCRATCH` opt-in on. They run against a **fresh** `bd init --server` store in the fence's private `TMPDIR`. Two servers run on that store: a supervised `bd serve` (`beadhive_beads_client.service.start`, which mints its own token; gives `BEADS_SERVICE_DIR` and `BEADS_V13_AUTH_*`) and a plain loopback `bd serve` (gives `BEADS_V13_URL`). Every process is stopped by its pid. |
-| `integration` | The `-m integration` tests in the 14 root files whose subject is `bd` (`INTEGRATION_CORE`: runtime and seat-manager conformance, branch merge, local lock, readiness, container refresh, intake store, backfill, dolt health, server-mode onboard, replica bootstrap, GitHub pull, shared gates, repo sync), plus the whole `packages/beadhive-bd-cli/tests`. `scope=all` runs the complete `-m integration` lane instead. |
+| `integration` | The `-m integration` tests in the 15 root files whose subject is `bd` (`INTEGRATION_CORE`: runtime and seat-manager conformance, branch merge, local lock, readiness, container refresh, intake store, backfill, dolt health, server-mode onboard, replica bootstrap, GitHub pull, shared gates, repo sync, bd floor real store), plus the whole `packages/beadhive-bd-cli/tests`. `scope=all` runs the complete `-m integration` lane instead. |
 | `fence-canary` | `-m fence_canary` over `tests` and `packages/beadhive-hq-storage-dolt/tests`, the same selection as `just fence-canary`. For this run only, `BH_FENCE_CANARY_BD_RANGE` is set to `>=1.3.0,<1.4 \|\| ===1.4.0`; the default range in `tests/harness/trigger_canary.py` is unchanged. |
 
 `against=production` is the **control run**: the same suites on the pinned bd on `PATH`.
@@ -96,6 +96,19 @@ The harness seam is `tests/harness/bd_binary.py`. `BH_TEST_BD` names the binary.
 The root `conftest` calls `activate()`, which puts the shim first on `PATH` for the test
 process and everything it spawns. If `BH_TEST_BD` is unset, nothing changes. If it is set but
 unusable, the run stops (`pytest.UsageError`); it never falls back to the production bd.
+
+### Pitfalls (bh-qnsuoj)
+
+- The test `bd` is first on `PATH`, so a test that also needs the production 1.3.x bd must not use
+  `shutil.which("bd")`: use `harness.bd_binary.production_bd()` (PATH minus the test binary).
+  `tests/test_bd_floor_real_store_int.py` does, and so runs (is not skipped) in this lane.
+- The oracle-drift PATH shim: a stand-in `bd` placed under `/tmp` or `~/.cache` is invisible inside
+  the isolate fence, so a drift or oracle check that relies on such a shim silently runs the real
+  `bd` (or none). Put any shim on a path the fence mounts (the run's `build/test-bd-next/<stamp>/`
+  directory or the fence's private `TMPDIR`), and print `bd --version` from inside to prove it.
+- Each claim under a tagged 1.3.x bd makes one `bd sql` schema probe (15 s timeout) to learn the
+  store's schema (`bd_floor.require_atomic_claim`); a 1.4+ or untagged bd makes none. It is
+  documented, not cached, because a cached schema goes stale across `bd migrate schema`.
 
 ### Commands run
 

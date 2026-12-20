@@ -257,9 +257,18 @@ def _pull_state(cfg, main) -> str:
     Returns why the pull failed (``""`` when it succeeded or there was no remote), so a caller
     that needs the outcome (the open-hive overlap check, bh-s295ru) reuses it instead of
     pulling a second time."""
-    from . import engine
+    from . import engine, fence_orphan
 
     res = engine.get_engine(cfg).pull_state(main)
+    # A fenced replica's level (bh-cwyj6s): name what was kept, and on a refusal name the
+    # commit(s) — the refusal spans several lines and err_line would keep only the first.
+    refused = getattr(res, "replica_refused", None)
+    if isinstance(refused, fence_orphan.ReplicaRefused):
+        typer.echo(f"⚠ state pull refused: {refused.summary()}", err=True)
+        return refused.summary()
+    if res.returncode == 0:
+        for line in fence_orphan.kept_lines(res):
+            typer.echo(f"→ {line}", err=True)
     if res.returncode != 0 and "no remote" not in bd.err_line(res).lower():
         reason = bd.err_line(res) or f"exit {res.returncode}"
         typer.echo(f"⚠ state pull failed: {reason}", err=True)

@@ -87,7 +87,9 @@ def test_the_store_decides_whether_a_1_3_bd_may_claim(line, schema, refused):
         assert f"bd {shown}" in message
         assert f"schema v{schema}" in message
         assert "minimum bd for this store is 1.4.0" in message
-        assert bd_version.RELEASED_BD_ADVICE in message
+        # bh-qnsuoj: a user already on 1.3.4 is told 1.4.0 or newer, never "a released bd 1.3.x"
+        assert message.endswith("Upgrade to bd 1.4.0 or newer.")
+        assert "1.3.x" in message and "released bd 1.3.x" not in message
     else:
         bd_floor.require_atomic_claim(line, "/hive", store_schema=_schema(schema))
 
