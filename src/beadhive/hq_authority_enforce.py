@@ -515,8 +515,9 @@ API_UNSIGNED_REFUSAL = (
     "this host's authority mode is signed, so it refuses the record and learns nothing from "
     "it. To follow the trusted fleet, set hq.authority_mode: trusted in this host's config (or "
     f"{MODE_ENV}=trusted); to keep this host signed, have the operator republish the "
-    "authority with --operator-key (bh hq authority rebind --operator-key <key> --confirm). "
-    f"See {API_TRUSTED_DOCS}"
+    "authority with --operator-key (bh hq authority rebind --operator-key <key> --confirm; on "
+    "an hq.route: api operator host it presents the operator client certificate, "
+    f"hq.api.operator_cert). See {API_TRUSTED_DOCS}"
 )
 
 
