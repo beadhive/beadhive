@@ -443,6 +443,18 @@ def verified_anchor_role(hq_dir, anchor):
     return GitControlPlane(hq_dir, authority_anchor=anchor)._policy()["client"]["role"]
 
 
+def _release_cas_refusal(expected, running):
+    """The ``--expected-release`` refusal: both values, and which release it is compared to.
+
+    The CAS compares against the release the frame runs (its latest verified heartbeat's
+    measured digest, the ``release`` a plan prints), never the registration's (bh-4y946b)."""
+    return (
+        f"expected release mismatch: --expected-release {expected or '(empty)'} but the frame "
+        f"runs {running or '(no verified heartbeat)'} (the latest verified heartbeat's "
+        "release, printed as `release` by plan/check)"
+    )
+
+
 class GitControlPlane:
     def __init__(self, hq_dir, *, authority_anchor=None, clock=time.time, policy_digest=""):
         self.hq_dir, self.clock = Path(hq_dir), clock
@@ -1443,6 +1455,7 @@ class GitControlPlane:
             "state": current,
             "cordoned": record["cordoned"],
             "release": release,
+            "registration_release": ((r["registration"] or {}).get("release") or {}).get("digest"),
             "toplevel": lease.get("toplevel") if lease else None,
             "image": lease.get("image") if lease else None,
             "capabilities": (r["registration"] or {}).get("capabilities"),
@@ -1458,12 +1471,10 @@ class GitControlPlane:
             return result
         if action != "apply" or not confirm or authority_mode.key_required(operator_key):
             raise ControlPlaneError("apply requires explicit --confirm and separate operator key")
-        if (
-            expected != sha
-            or expected_host_id != a["holder_identity"]
-            or expected_release != release
-        ):
+        if expected != sha or expected_host_id != a["holder_identity"]:
             raise ControlPlaneError("expected authoritative revision/host/release mismatch")
+        if expected_release != release:
+            raise ControlPlaneError(_release_cas_refusal(expected_release, release))
         updates = []
         remote = self._remote(policy)
         if verb in {"emergency-admit", "emergency-revoke"}:
@@ -2440,6 +2451,11 @@ class SqlControlPlane:
                 "state": record["state"],
                 "cordoned": record["cordoned"],
                 "release": release,
+                "registration_release": (
+                    registration.release.digest
+                    if registration is not None and registration.release is not None
+                    else None
+                ),
                 "toplevel": latest.toplevel if latest else None,
                 "image": latest.image if latest else None,
                 "capabilities": (registration.capabilities.model_dump() if registration else None),
@@ -2455,12 +2471,10 @@ class SqlControlPlane:
                 return result
             if action != "apply" or not confirm or authority_mode.key_required(operator_key):
                 raise ControlPlaneError("apply requires explicit --confirm and operator key")
-            if (
-                expected != head
-                or expected_host_id != authority["holder_identity"]
-                or expected_release != release
-            ):
+            if expected != head or expected_host_id != authority["holder_identity"]:
                 raise ControlPlaneError("original authority/holder/release CAS mismatch")
+            if expected_release != release:
+                raise ControlPlaneError(_release_cas_refusal(expected_release, release))
             state = json.loads(json.dumps(original))
             target = state["frames"][frame]
             record = target[slot] if slot != "retired" else None
@@ -3555,6 +3569,10 @@ API_UNROUTED = frozenset(
     }
 )
 
+#: The frame-lifecycle verbs of the operator's emergency break-glass. hq-service exposes no
+#: route for either, so an api host refuses them naming the SQL-route opt-in (bh-4y946b).
+EMERGENCY_VERBS = frozenset({"emergency-admit", "emergency-revoke"})
+
 #: Seconds a committed config snapshot read through the port stays valid when the service
 #: names no validity (the SQL store's default ``hq.sql.cache_ttl``).
 API_CONFIG_VALID_FOR_S = 30.0
@@ -4583,6 +4601,22 @@ class ApiControlPlane:
             return hq_api_operator.release_policy(self, frame, action, **kwargs)
         except hq_api_operator.ApiOperatorError as exc:
             raise ControlPlaneError(str(exc)) from None
+
+    def lifecycle(self, verb, *_args, **_kwargs):
+        """Frame lifecycle verbs have no hq-service route yet (``lifecycle`` stays in
+        :data:`API_UNROUTED`). Emergency admission/revocation is the operator's break-glass, so
+        its refusal names the explicit way out rather than the generic unrouted error: the
+        protected SQL route, opted into for this one invocation (bh-4y946b). Nothing is
+        written and SQL is never tried implicitly."""
+        if verb in EMERGENCY_VERBS:
+            raise HqPlaneUnavailable(
+                f"lifecycle: {verb}: hq-service has no emergency-admission route, so an "
+                "hq.route api host cannot write it; opt in to the protected SQL route for "
+                f"this one command: BH_HQ_ROUTE=sql {config.BINARY_ALIAS} host {verb} ... "
+                "--operator-settings <file> (or $BH_HQ_OPERATOR_SETTINGS) naming the "
+                "hq.sql.authority_writer binding"
+            )
+        raise _no_api_route("lifecycle")
 
     def __getattr__(self, name):
         if name in API_UNROUTED:

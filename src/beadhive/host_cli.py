@@ -2229,7 +2229,7 @@ def _frame_lifecycle(
             result["mandatory_checks"] = [
                 "current_authority",
                 "exact_incarnation_and_signer",
-                "registered_release_and_caps",
+                "running_release_and_registered_caps",
                 "canonical_hq",
                 "hive_scope_and_requirements",
                 "dispatch_policy",

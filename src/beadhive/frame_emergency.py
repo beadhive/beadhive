@@ -46,26 +46,17 @@ def authorize(
     expiry = authority["candidate_expires_at"]
     if expiry is not None and now >= expiry:
         raise ValueError("emergency admission cannot revive expired candidate authority")
-    if (
-        registration.frame_id != authority["frame_id"]
-        or registration.host_id != authority["holder_identity"]
-        or registration.instance_ref != authority["instance_ref"]
-        or registration.beadyard_id != authority["beadyard_id"]
-        or registration.release is None
-        or registration.capabilities is None
-        or registration.release.model_dump() != desired["release"]
-        or registration.capabilities.model_dump() != desired["caps"]
-        or beat.frame_id != authority["frame_id"]
-        or beat.holderIdentity != authority["holder_identity"]
-        or beat.instance_ref != authority["instance_ref"]
-        or beat.beadyard_id != authority["beadyard_id"]
-        or beat.key_id != authority["key_fingerprint"]
-        or beat.epoch != authority["epoch"]
-        or beat.audience != authority["audience"]
-        or beat.config_revision != authority["config_revision"]
-        or beat.release.model_dump() != desired["release"]
-    ):
-        raise ValueError("emergency admission identity/release/capabilities mismatch")
+    _require_identity(registration, beat, authority, desired)
+    running = beat.release.model_dump()
+    # The release the frame runs is its verified beat's measured release, as the eligibility
+    # predicate ``release_matches`` reads it. The registration's release is what the frame ran
+    # when it registered and is never refreshed, so it is informational here (bh-4y946b).
+    if running != desired["release"]:
+        raise ValueError(
+            "emergency admission release mismatch: the frame runs "
+            f"{describe_release(running)} but its grant names "
+            f"{describe_release(desired['release'])}"
+        )
     record["state"] = "active"
     record["authority"]["candidate_expires_at"] = None
     record["emergency"] = {
@@ -83,6 +74,46 @@ def authorize(
         "execution_digest": execution_digest,
     }
     guard.validate_emergency(record, now)
+
+
+def describe_release(release):
+    """``<id> (<digest>)`` for a ``{id, digest}`` release, for refusal messages."""
+    if not isinstance(release, dict):
+        return repr(release)
+    return f"{release.get('id')} ({release.get('digest')})"
+
+
+def _require_identity(registration, beat, authority, desired):
+    """The signed registration and verified beat name exactly the granted incarnation.
+
+    Every identity field is compared; the refusal names the first that differs."""
+    expected = {
+        "frame_id": authority["frame_id"],
+        "host_id": authority["holder_identity"],
+        "instance_ref": authority["instance_ref"],
+        "beadyard_id": authority["beadyard_id"],
+    }
+    for field, value in expected.items():
+        if getattr(registration, field) != value:
+            raise ValueError(f"emergency admission identity mismatch: registration {field}")
+    if (
+        registration.capabilities is None
+        or registration.capabilities.model_dump() != desired["caps"]
+    ):
+        raise ValueError("emergency admission capabilities mismatch: registration capabilities")
+    granted = {
+        "frame_id": authority["frame_id"],
+        "holderIdentity": authority["holder_identity"],
+        "instance_ref": authority["instance_ref"],
+        "beadyard_id": authority["beadyard_id"],
+        "key_id": authority["key_fingerprint"],
+        "epoch": authority["epoch"],
+        "audience": authority["audience"],
+        "config_revision": authority["config_revision"],
+    }
+    for field, value in granted.items():
+        if getattr(beat, field) != value:
+            raise ValueError(f"emergency admission identity mismatch: heartbeat {field}")
 
 
 def revoke(record, now):

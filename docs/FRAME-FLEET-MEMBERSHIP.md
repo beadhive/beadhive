@@ -204,7 +204,7 @@ bh host admit plan frame-builder-01
 bh host admit apply frame-builder-01 \
   --expected-revision <authority-revision> \
   --expected-host-id <host-incarnation> \
-  --expected-release <release-id> \
+  --expected-release <running-release-digest> \
   --operator-key <approved-operator-key> --confirm
 bh host admit check frame-builder-01
 ```
@@ -227,6 +227,17 @@ Apply a reviewed plan with that verb's `apply` action, `--expected-revision`,
 and `--confirm`; use `check` to read back protected state. `drain apply` also
 requires `--deadline`. `frame-retire` is frame lifecycle retirement; `bh host
 retire` is the separate host-local decommission workflow.
+
+`--expected-release` is the digest of the release the frame runs: the `release` a plan or
+check prints, read from its latest verified heartbeat. The registration's release
+(`registration_release` in the same output) is what the frame ran when it registered and is
+never refreshed, so it is shown for information only; a mismatch refusal prints both the
+expected and the running value (`bh-4y946b`). `bh host emergency-admit` likewise binds the
+running release to the grant's and keeps every identity check (frame, host, instance,
+beadyard, signing key, epoch). hq-service has no emergency-admission route yet, so on an
+`hq.route: api` host `emergency-admit` and `emergency-revoke` refuse and name the explicit
+opt-in: run that one command as `BH_HQ_ROUTE=sql bh host emergency-admit ...
+--operator-settings <file>` against the protected SQL authority writer.
 
 **Writer placements stay on the incarnation** (`bh-7e01c`). A hive's writer placement (its HQ
 host lease) names a `host_id`, so a frame that joins with a new incarnation, for example on a

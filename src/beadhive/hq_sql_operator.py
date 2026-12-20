@@ -181,13 +181,16 @@ class SqlRuntimeOperator:
                     if registration_row[4] != authority["key_fingerprint"]:
                         raise SqlOperatorError("registration signer differs from grant")
                     registration = HostManifest.model_validate_json(registration_row[2])
+                    # The registration's release is what the frame ran when it registered; it
+                    # is never refreshed, so it is returned for the caller to judge, not
+                    # refused here: ordinary admit still requires it to equal the grant's,
+                    # emergency admission judges the running release instead (bh-4y946b).
                     if (
                         registration.frame_id != frame
                         or registration.host_id != holder_identity
                         or registration.instance_ref != authority["instance_ref"]
                         or registration.beadyard_id != authority.get("beadyard_id")
                         or registration.release is None
-                        or registration.release.model_dump() != record["desired"]["release"]
                         or registration.capabilities is None
                         or registration.capabilities.model_dump() != record["desired"]["caps"]
                     ):

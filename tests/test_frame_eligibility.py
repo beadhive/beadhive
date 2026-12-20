@@ -968,6 +968,276 @@ def test_emergency_requires_both_trusted_identity_evidence(emergency_frame, miss
         )
 
 
+# ---- bh-4y946b: emergency admission judges the running release, not the registration's ----
+
+OLD_RELEASE = {"id": "0.29.1", "digest": "sha256:" + "a" * 64}
+
+
+def _registered_on(frame, release):
+    """The frame's signed registration as it was when it registered on *release*."""
+    return hosts.HostManifest.model_validate(
+        {**frame.model_dump(mode="json", exclude_none=True), "release": release}
+    )
+
+
+def _pending_record(template):
+    import copy
+
+    record = copy.deepcopy(template)
+    record.pop("emergency")
+    record["state"] = "pending"
+    record["authority"]["candidate_expires_at"] = 2000
+    return record
+
+
+def _authorize(record, registration, beat):
+    from beadhive import frame_emergency
+
+    frame_emergency.authorize(
+        record,
+        prefix="bh",
+        reason="repair",
+        duration=600,
+        revision="original",
+        now=1000,
+        registration=registration,
+        beat=beat,
+        execution_digest="sha256:" + "3" * 64,
+    )
+
+
+def test_emergency_admits_a_frame_whose_registration_names_an_older_release(emergency_frame):
+    frame, facts, template = emergency_frame
+    record = _pending_record(template)
+    _authorize(record, _registered_on(frame, OLD_RELEASE), facts.observation.lease)
+    assert record["state"] == "active"
+    # The grant still binds the release the frame runs, which is the grant's own.
+    assert record["emergency"]["release"] == facts.observation.lease.release.model_dump()
+
+
+@pytest.mark.parametrize(
+    "carrier,field,value",
+    [
+        ("registration", "frame_id", "other-frame"),
+        ("registration", "host_id", "other-host"),
+        ("registration", "instance_ref", "other-vm"),
+        ("registration", "beadyard_id", "00000000-0000-4000-8000-000000000000"),
+        ("heartbeat", "frame_id", "other-frame"),
+        ("heartbeat", "holderIdentity", "other-host"),
+        ("heartbeat", "instance_ref", "other-vm"),
+        ("heartbeat", "beadyard_id", "00000000-0000-4000-8000-000000000000"),
+        ("heartbeat", "key_id", "other-key"),
+        ("heartbeat", "epoch", 10),
+        ("heartbeat", "audience", "other-audience"),
+        ("heartbeat", "config_revision", "other-config"),
+    ],
+)
+def test_emergency_still_refuses_each_identity_mismatch(emergency_frame, carrier, field, value):
+    frame, facts, template = emergency_frame
+    record = _pending_record(template)
+    registration = _registered_on(frame, OLD_RELEASE)
+    beat = facts.observation.lease
+    if carrier == "registration":
+        registration = registration.model_copy(update={field: value})
+    else:
+        beat = beat.model_copy(update={field: value})
+    with pytest.raises(ValueError, match=f"identity mismatch: {carrier} {field}$"):
+        _authorize(record, registration, beat)
+    assert record["state"] == "pending" and "emergency" not in record
+
+
+def test_emergency_refuses_capabilities_that_differ_from_the_grant(emergency_frame):
+    frame, facts, template = emergency_frame
+    record = _pending_record(template)
+    registration = _registered_on(frame, OLD_RELEASE)
+    registration = hosts.HostManifest.model_validate(
+        {
+            **registration.model_dump(mode="json", exclude_none=True),
+            "capabilities": {**record["desired"]["caps"], "max_sessions": 99},
+        }
+    )
+    with pytest.raises(ValueError, match="capabilities mismatch"):
+        _authorize(record, registration, facts.observation.lease)
+
+
+def test_emergency_refuses_a_running_release_the_grant_does_not_name(emergency_frame):
+    frame, facts, template = emergency_frame
+    record = _pending_record(template)
+    beat = facts.observation.lease.model_copy(
+        update={"release": facts.observation.lease.release.model_copy(update=OLD_RELEASE)}
+    )
+    granted = record["desired"]["release"]
+    with pytest.raises(ValueError, match="release mismatch") as refused:
+        _authorize(record, frame, beat)
+    # Both the running and the granted release are named.
+    assert OLD_RELEASE["digest"] in str(refused.value)
+    assert granted["digest"] in str(refused.value)
+
+
+def _sql_operator_plane(frame, template, beat, *, registration):
+    """A SqlControlPlane over an in-memory operator store holding one pending candidate."""
+    import copy
+
+    from beadhive.hq_control_plane import ControlPlaneError, SqlControlPlane
+
+    record = _pending_record(template)
+    record["receipt"] = {}
+
+    class Operator:
+        head = "original"
+        state = {
+            "frames": {"frame": {"active": None, "candidate": record, "retired": []}},
+            "expires_at": 3000,
+            "issued_at": 900,
+            "revision": 1,
+        }
+        published = 0
+
+        def load(self, **kwargs):
+            policy = {"valid_until": 3000, "config_revision": "config", "requires": {}}
+            return self.head, copy.deepcopy(self.state), None, {"bh": policy}
+
+        def evidence(self, *args, **kwargs):
+            return None, registration, [(1, "signed", 1, beat)]
+
+        def publish(self, state, *, operator_key, expected_revision, **kwargs):
+            if operator_key != "operator" or expected_revision != self.head:
+                raise ControlPlaneError("operator permission/CAS denied")
+            self.published += 1
+            self.state, self.head = state, "new-revision"
+
+    operator = Operator()
+    plane = SqlControlPlane.__new__(SqlControlPlane)
+    plane.clock = lambda: 1000
+    plane._operator = lambda: operator
+    plane._operator_deadline = lambda: 999999999
+    return plane, operator
+
+
+def test_emergency_plan_apply_check_on_a_running_release_newer_than_registration(
+    emergency_frame,
+):
+    frame, facts, template = emergency_frame
+    beat = facts.observation.lease
+    plane, operator = _sql_operator_plane(
+        frame, template, beat, registration=_registered_on(frame, OLD_RELEASE)
+    )
+    options = dict(emergency_prefix="bh", emergency_reason="repair")
+    plan = plane.lifecycle("emergency-admit", "frame", "plan", **options)
+    # The plan names the running release (what --expected-release must carry) and shows the
+    # registration's stale one for information only.
+    assert plan["release"] == beat.release.digest
+    assert plan["registration_release"] == OLD_RELEASE["digest"]
+    applied = plane.lifecycle(
+        "emergency-admit",
+        "frame",
+        "apply",
+        expected=plan["revision"],
+        expected_host_id=plan["host_id"],
+        expected_release=plan["release"],
+        operator_key="operator",
+        confirm=True,
+        execution_digest="sha256:" + "3" * 64,
+        **options,
+    )
+    assert operator.published == 1
+    assert applied["state"] == "active" and applied["emergency"]["status"] == "active"
+    checked = plane.lifecycle("emergency-admit", "frame", "check", **options)
+    assert checked["state"] == "active"
+    assert checked["emergency"]["review_required"] is True
+
+
+def test_expected_release_is_the_running_release_and_its_refusal_names_both(emergency_frame):
+    from beadhive.hq_control_plane import ControlPlaneError
+
+    frame, facts, template = emergency_frame
+    beat = facts.observation.lease
+    plane, operator = _sql_operator_plane(
+        frame, template, beat, registration=_registered_on(frame, OLD_RELEASE)
+    )
+    with pytest.raises(ControlPlaneError, match="expected release mismatch") as refused:
+        plane.lifecycle(
+            "emergency-admit",
+            "frame",
+            "apply",
+            expected="original",
+            expected_host_id="host",
+            # The stale registration release is not what the CAS compares against.
+            expected_release=OLD_RELEASE["digest"],
+            operator_key="operator",
+            confirm=True,
+            emergency_prefix="bh",
+            emergency_reason="repair",
+            execution_digest="sha256:" + "3" * 64,
+        )
+    assert OLD_RELEASE["digest"] in str(refused.value)
+    assert beat.release.digest in str(refused.value)
+    assert operator.published == 0
+
+
+def test_sql_evidence_returns_a_registration_on_an_older_release(emergency_frame, monkeypatch):
+    """The protected evidence read no longer refuses a registration whose release predates the
+    grant's (it is never refreshed); its identity is still checked there (bh-4y946b)."""
+    from beadhive import hq_sql_operator
+
+    frame, _facts, template = emergency_frame
+    record = _pending_record(template)
+    record["public_key"] = "unused"
+    registration = _registered_on(frame, OLD_RELEASE)
+
+    class Sql:
+        def begin(self):
+            pass
+
+        def head(self):
+            return "head"
+
+        def registration_record(self, *args):
+            return (None, None, registration.model_dump_json(), None, "key")
+
+        def floor(self, *args):
+            return None
+
+        def public_observation(self, *args):
+            return None
+
+    class Connection:
+        def cursor(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    state = {"frames": {"frame": {"active": None, "candidate": record, "retired": []}}}
+    operator = hq_sql_operator.SqlRuntimeOperator.__new__(hq_sql_operator.SqlRuntimeOperator)
+    operator._open = lambda **kwargs: (Connection(), None)
+    operator._identity = lambda sql: None
+    operator.authority = SimpleNamespace(
+        verified_state_at=lambda *args, **kwargs: (state, None, None),
+        fresh_runtime_head_fence=lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(hq_sql_operator, "runtime_statements", lambda cursor: Sql())
+    _record, returned, receipts = operator.evidence("frame", "host", expected_revision="head")
+    assert returned.release.model_dump() == OLD_RELEASE and receipts == []
+    mismatched = registration.model_copy(update={"instance_ref": "other-vm"})
+    monkeypatch.setattr(
+        Sql,
+        "registration_record",
+        lambda self, *args: (None, None, mismatched.model_dump_json(), None, "key"),
+    )
+    with pytest.raises(hq_sql_operator.SqlOperatorError, match="registration differs"):
+        operator.evidence("frame", "host", expected_revision="head")
+
+
 def test_emergency_commands_are_privileged_and_not_projected_to_mcp():
     from beadhive.kernel.operations import operations
 
