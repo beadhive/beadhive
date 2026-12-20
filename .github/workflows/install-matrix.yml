@@ -29,6 +29,14 @@ on:
         description: "Release tag to install (vX.Y.Z); empty = the latest release"
         type: string
         default: ""
+      pypi_wait_timeout_seconds:
+        description: "Bound on waiting for the PyPI simple index to list the tag's version (default PYPI_WAIT_TIMEOUT_SECONDS)"
+        type: string
+        default: ""
+      pypi_wait_interval_seconds:
+        description: "Seconds between PyPI index polls (default PYPI_WAIT_INTERVAL_SECONDS)"
+        type: string
+        default: ""
   workflow_run:
     workflows: [release]
     types: [completed]
@@ -37,6 +45,14 @@ on:
 
 permissions:
   contents: read
+
+# Defaults for the resolve job's wait for the PyPI simple index (bh-pnw2ik): the release run
+# finishes before PyPI serves the version, and the binstall/installer legs need it served.
+# A dispatch can override both through its inputs.
+env:
+  PYPI_PROJECT: beadhive
+  PYPI_WAIT_TIMEOUT_SECONDS: "900"
+  PYPI_WAIT_INTERVAL_SECONDS: "20"
 
 concurrency:
   group: install-matrix-${{ github.event.workflow_run.head_sha || github.ref }}
@@ -51,7 +67,7 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 25
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -71,6 +87,42 @@ jobs:
           case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 1;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Installing \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the PyPI simple index to list the version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          TIMEOUT: ${{ inputs.pypi_wait_timeout_seconds || env.PYPI_WAIT_TIMEOUT_SECONDS }}
+          INTERVAL: ${{ inputs.pypi_wait_interval_seconds || env.PYPI_WAIT_INTERVAL_SECONDS }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          url="https://pypi.org/simple/${PYPI_PROJECT}/"
+          case "$TIMEOUT$INTERVAL" in *[!0-9]*|"") echo "wait settings must be whole seconds" >&2; exit 1;; esac
+          [ "$INTERVAL" -gt 0 ] || { echo "poll interval must be > 0" >&2; exit 1; }
+          attempts=$(( TIMEOUT / INTERVAL + 1 ))
+          reachable=0
+          for i in $(seq 1 "$attempts"); do
+            # Capture the page first: grep -q closing the pipe early must not turn a hit into a miss.
+            if page="$(curl -fsSL "$url")"; then
+              reachable=1
+              # An already-served version answers on the first poll: no sleep, legs start at once.
+              if grep -Eq "${PYPI_PROJECT}-${version//./\\.}(-|\.tar\.gz)" <<<"$page"; then
+                echo "${PYPI_PROJECT} ${version} is listed on the PyPI simple index (poll $i)"
+                exit 0
+              fi
+            fi
+            if [ "$i" -lt "$attempts" ]; then sleep "$INTERVAL"; fi
+          done
+          if [ "$reachable" -eq 0 ]; then
+            reason="pypi-index-unreachable"
+            detail="the PyPI simple index at ${url} was unreachable on every poll within ${TIMEOUT}s"
+          else
+            reason="pypi-version-absent"
+            detail="${PYPI_PROJECT} ${version} was not listed at ${url} within ${TIMEOUT}s"
+          fi
+          echo "::error title=${reason}::${detail}"
+          echo "Failed: ${reason} (${detail}); legs not started." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
   leg:
     name: ${{ matrix.route }} (${{ matrix.target }})
