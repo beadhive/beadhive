@@ -455,6 +455,34 @@ def _release_cas_refusal(expected, running):
     )
 
 
+def _session_release(session) -> str:
+    """The release digest a session-row frame's evidence row measured, as the plan prints it
+    for ``--expected-release``; empty when there is no session or no current measurement."""
+    if session is None:
+        return ""
+    observation = session.observation
+    if not observation.evidence_epoch_matches or not observation.measured_at:
+        return ""
+    return str((observation.evidence_release or {}).get("digest") or "")
+
+
+def _session_summary(session) -> dict:
+    """The session-row liveness an emergency plan/check shows (stamps and ages, no secrets)."""
+    observation = session.observation
+    return {
+        "status": observation.status,
+        "fresh": observation.fresh,
+        "renewed_at": observation.renewed_at,
+        "age_seconds": observation.age_seconds,
+        "session_ttl_s": observation.session_ttl_s,
+        "evidence_status": observation.evidence_status,
+        "evidence_measured_at": observation.measured_at,
+        "evidence_age_seconds": observation.evidence_age_seconds,
+        "evidence_ttl_s": observation.evidence_ttl_s,
+        "evidence_release": dict(observation.evidence_release or {}),
+    }
+
+
 class GitControlPlane:
     def __init__(self, hq_dir, *, authority_anchor=None, clock=time.time, policy_digest=""):
         self.hq_dir, self.clock = Path(hq_dir), clock
@@ -2440,7 +2468,27 @@ class SqlControlPlane:
                 streak += 1
             from . import frame_emergency
 
-            release = latest.release.digest if latest else ""
+            session = None
+            if (
+                verb == "emergency-admit"
+                and slot != "retired"
+                and latest is None
+                and self.session_liveness_reader is True
+            ):
+                # A data-switched frame is live by its server-stamped session row and has no
+                # accepted receipts (bh-r70zoy); emergency admission judges that row instead.
+                try:
+                    session = operator.session_evidence(
+                        frame,
+                        authority["holder_identity"],
+                        expected_revision=head,
+                        deadline=budget,
+                    )
+                except ValueError as exc:
+                    if isinstance(exc, ControlPlaneError):
+                        raise
+                    raise ControlPlaneError(f"emergency admission: {exc}") from None
+            release = latest.release.digest if latest else _session_release(session)
             result = {
                 "frame_id": frame,
                 "host_id": authority["holder_identity"],
@@ -2459,7 +2507,9 @@ class SqlControlPlane:
                 "toplevel": latest.toplevel if latest else None,
                 "image": latest.image if latest else None,
                 "capabilities": (registration.capabilities.model_dump() if registration else None),
-                "attestor_evidence_kind": "ed25519-runtime-signature",
+                "attestor_evidence_kind": (
+                    "hq-server-session-row" if session is not None else "ed25519-runtime-signature"
+                ),
                 "consecutive_verified_beats": streak,
                 "conformance": (latest.conformance.model_dump() if latest else None),
                 "emergency": frame_emergency.status(record, self.clock()),
@@ -2467,6 +2517,9 @@ class SqlControlPlane:
                 if slot == "candidate" and entry["active"]
                 else None,
             }
+            if session is not None:
+                result["liveness_carrier"] = "session"
+                result["session"] = _session_summary(session)
             if action in {"plan", "check"}:
                 return result
             if action != "apply" or not confirm or authority_mode.key_required(operator_key):
@@ -2499,17 +2552,25 @@ class SqlControlPlane:
                     requirements(policy["requires"], record["desired"]["caps"])
                     if policy["config_revision"] != authority["config_revision"]:
                         raise ControlPlaneError("emergency hive config revision mismatch")
-                    frame_emergency.authorize(
-                        record,
-                        prefix=emergency_prefix,
-                        reason=emergency_reason,
-                        duration=emergency_duration,
-                        revision=head,
-                        now=now,
-                        registration=registration,
-                        beat=latest,
-                        execution_digest=execution_digest,
-                    )
+                    try:
+                        frame_emergency.authorize(
+                            record,
+                            prefix=emergency_prefix,
+                            reason=emergency_reason,
+                            duration=emergency_duration,
+                            revision=head,
+                            now=now,
+                            registration=registration,
+                            beat=latest,
+                            execution_digest=execution_digest,
+                            session=session,
+                        )
+                    except ValueError as exc:
+                        # Fixed text naming the refused field (never key material), not the
+                        # generic outage below.
+                        if isinstance(exc, ControlPlaneError):
+                            raise
+                        raise ControlPlaneError(str(exc)) from None
                     if slot == "candidate":
                         target["active"], target["candidate"] = record, None
                 else:

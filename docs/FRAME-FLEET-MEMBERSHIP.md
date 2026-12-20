@@ -239,6 +239,20 @@ beadyard, signing key, epoch). hq-service has no emergency-admission route yet, 
 opt-in: run that one command as `BH_HQ_ROUTE=sql bh host emergency-admit ...
 --operator-settings <file>` against the protected SQL authority writer.
 
+**Session-row frames** (`bh-r70zoy`). A data-switched SQL frame (`bh-owqdg`) is live by its
+server-stamped session row and has no signed heartbeat receipts. On the SQL authority writer,
+`emergency-admit` then judges that row: the plan prints `liveness_carrier: session`, the
+session's stamps and ages, and as `release` the release its evidence row measured. Each
+identity field a receipt binds has a session-row equivalent: frame, holder, instance, signing
+key and epoch come from the committed registry route that owns the session table, read at the
+grant's own authority head (which stands in for the receipt's audience); the session and
+evidence rows must name the grant's epoch; the beadyard comes from the signed registration;
+the config revision must be one the committed hive policies at that head bind. The session
+row must be fresh by the HQ server's clock and committed TTL (on this carrier freshness is
+checked, not waived), and the evidence row measured and current. A stale or foreign session,
+another epoch, another config revision, an unmeasured release or a downgrade is refused, and
+the refusal names the field. Conformance stays waived, and the 1800 s lifetime cap holds.
+
 **Writer placements stay on the incarnation** (`bh-7e01c`). A hive's writer placement (its HQ
 host lease) names a `host_id`, so a frame that joins with a new incarnation, for example on a
 route cut-over, leaves every placement on the old one. Neither the join nor the retirement
