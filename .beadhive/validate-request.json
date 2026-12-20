@@ -1,0 +1,14 @@
+{
+  "bead": "bh-mos345",
+  "commit": "0b031333b79bdd937cd4a377f3a2bfa54f0d2fb0",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "230802e15df21ae1fbc2e02999c8af9260ac7611"
+}
