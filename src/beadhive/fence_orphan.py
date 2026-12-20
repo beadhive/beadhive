@@ -103,6 +103,7 @@ ORPHAN_PATTERN = re.compile(
     r"frame/(?P<frame>[A-Za-z0-9._-]+)/orphan-(?P<epoch>[0-9]+)-(?P<n>[0-9a-z]+)"
 )
 _FRAME = re.compile(r"[A-Za-z0-9._-]+")
+_BD_PROGRAM = "bd"
 
 
 class OrphanError(FenceError):
@@ -776,12 +777,17 @@ def level_replica(
     return outcome
 
 
+def _pull_argv() -> list[str]:
+    """Display argv recorded on synthesized pull results (never executed)."""
+    return [_BD_PROGRAM, "dolt", "pull"]
+
+
 def _pull_result(pulled, *, stdout_extra: str = "", stderr_extra: str = "", returncode=None):
     stdout = (getattr(pulled, "stdout", "") or "") + stdout_extra
     stderr = (getattr(pulled, "stderr", "") or "") + stderr_extra
     rc = getattr(pulled, "returncode", 1) if returncode is None else returncode
     return subprocess.CompletedProcess(
-        args=getattr(pulled, "args", ["bd", "dolt", "pull"]),
+        args=getattr(pulled, "args", _pull_argv()),
         returncode=rc,
         stdout=stdout,
         stderr=stderr,
@@ -799,7 +805,7 @@ def kept_lines(result: object) -> list[str]:
 def replica_refused_result(exc: ReplicaRefused) -> subprocess.CompletedProcess:
     """A failed pull carrying the refusal (``.replica_refused`` is the exception)."""
     result = subprocess.CompletedProcess(
-        args=["bd", "dolt", "pull"], returncode=1, stdout="", stderr=f"{exc}\n"
+        args=_pull_argv(), returncode=1, stdout="", stderr=f"{exc}\n"
     )
     result.replica_refused = exc
     return result
