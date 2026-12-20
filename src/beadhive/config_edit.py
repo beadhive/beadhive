@@ -295,6 +295,17 @@ def _set_in(api, dotted: str, raw: str, as_json: bool, cfg, *, persist: bool, sc
             )
         )
         return {"ok": False, "problems": problems, "old": None, "new": None}
+    if scope == api.SCOPE_FLEET and parts == ["release", "preflight_defers_to_push"]:
+        # Each frame opts in for its own bump preflight (bh-er64ua); a fleet document must never
+        # switch it on for every host (the SQL route refuses any host-only value there too).
+        problems.append(
+            api._problem(
+                "error",
+                "release.preflight_defers_to_push is host-owned (each frame opts in for its own "
+                "bump preflight); set it with --scope host",
+            )
+        )
+        return {"ok": False, "problems": problems, "old": None, "new": None}
     if persist and scope == api.SCOPE_HOST:
         try:
             api._reject_fleet_override_for_key(parts, value)
