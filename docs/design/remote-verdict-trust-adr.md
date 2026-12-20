@@ -1976,6 +1976,11 @@ is RX.9's step 2 list. It needs its own operator decision (open decision 1) and 
 an ordinary push (the tag ref on the hook's stdin, or a release-transaction marker) is that
 later decision's design, not this amendment's.
 
+*Cross-reference (bh-er64ua, not part of the amendment).* Under step 2 a host may opt in
+(`release.preflight_defers_to_push`) to let the bump preflight pass without R's proof, since the
+release push proves B before anything leaves. No rule above changes. See
+[RELEASE-BUMP.md](../RELEASE-BUMP.md#step-2-without-rs-proof-just-bump-then-just-release-bh-er64ua).
+
 #### RX.7 The bump tree: a second run, not a carry
 
 B is a new tree (`release.py:611-616`). The question is how B gets `release-exact` evidence.
