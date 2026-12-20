@@ -163,6 +163,17 @@ local case falls out for free.
   background push and pull records a typed outcome in `$BH_HOME/state/hive-sync.json`;
   `bh doctor` (write policy section) shows pending commits, the last push, the last error and
   the next retry per hive.
+- **A replica never merges on pull (bh-cwyj6s).** `bd dolt pull` commits the working set first
+  (`auto-commit before pull`, still so on bd 1.4.0) and then merges, which on a frame that is
+  not the writer leaves commits nobody will push and a later conflict. So on a *fenced* replica
+  (not the hive's writer, and not under the `open` write policy, whose replicas own commits)
+  every bh pull (`bh hive sync remotes`, the daemon's `auto_pull`, the `claim`/`resume`
+  refresh) and `bh host adopt` first levels `main` with `<remote>/main`: bd's own commits (the
+  auto-commit, its pull merges, a join's `bd init`) and any uncommitted working set are kept on
+  a local dated branch `bh/replica-kept/<UTC stamp>-<hash>` and `main` is reset, so bd's pull
+  is a fast-forward; whatever bd still commits during the pull is kept and reset the same way.
+  Any other local commit refuses the pull (and the adopt), naming the commit, with nothing
+  reset. The writer, a single-host hive and a forwarded checkout pull exactly as before.
 - **The `hive.sync` loop as the single pusher (`hive.sync.single_pusher`, bh-kptl2v; opt-in,
   default off).** With the key on for a hive, the host daemon's `hive.sync` loop is the ONE
   pusher of that hive's store on this host. The lifecycle verbs (`submit`, `assign`, `finish`,

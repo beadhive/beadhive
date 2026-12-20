@@ -292,6 +292,8 @@ def _level_replica(prefix: str, hive_cwd: Path) -> None:
         problem = replica_sync.level_before_adopt(hive_cwd)
     except replica_sync.ReplicaRefused as exc:
         raise ReplicaNotLevel(f"{prefix}: adopt refused before the fence moved.\n{exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - an undecidable level never blocks the adopt
+        problem = f"{type(exc).__name__}: {str(exc)[:300]}"
     if problem:
         log.get_logger(__name__).warning(
             "adopt_replica_level_failed", hive_prefix=prefix, error=problem

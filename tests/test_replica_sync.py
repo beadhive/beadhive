@@ -281,3 +281,11 @@ def test_adopt_refuses_a_replica_with_a_foreign_commit_before_any_remote(monkeyp
             label="f2",
         )
     assert "cccccccc" in str(caught.value) and isinstance(caught.value, host_adopt.AdoptError)
+
+
+def test_an_adopt_whose_level_cannot_run_goes_on(monkeypatch, tmp_path):
+    def level(_hive_dir):
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(replica_sync, "level_before_adopt", level)
+    host_adopt._level_replica("hl", tmp_path)  # logged, not raised
