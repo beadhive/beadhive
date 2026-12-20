@@ -33,15 +33,19 @@ newer version of the same run but never deletes, moves or squashes one.
   identity so a derived index can prove an answer is still current.
 
 **Adapters.** ``modules.work.adapters.run_store_fs.FilesystemRunStore`` (a directory of
-manifests under the git-private ``validation`` root) is the default and, today, only
-implementation; ``validation_records.run_store`` composes it. The port is shaped for two more:
+manifests under the git-private ``validation`` root) is the default;
+``validation_records.run_store_at`` composes the store, choosing the adapter from the host-scoped
+``work.validation_run_store`` key:
 
-- an *index* adapter (bh-p65vt6) wraps the filesystem store: writes go to the manifest first,
-  then to the index in the same call; :meth:`~RunRecordStore.runs` and
-  :meth:`~RunRecordStore.latest_run` are answered from an index keyed by :class:`RunQuery`
-  fields, each answer verified against :meth:`~RunRecordStore.manifest_identity` and, on a
-  missing, stale or unreadable index, answered by the wrapped scan and repaired;
-- a *shared* adapter (for example HQ/Dolt between frames) implements the same operations
+- the *index* adapter, ``modules.work.adapters.run_store_index.SqliteIndexRunStore``
+  (``sqlite``; bh-p65vt6), wraps the filesystem store: writes go to the manifest first, then to
+  the index in the same call; :meth:`~RunRecordStore.runs` and
+  :meth:`~RunRecordStore.latest_run` are answered from an SQLite index keyed by
+  :class:`RunQuery` fields, each answer verified against the manifest's identity (the same
+  :class:`ManifestIdentity` :meth:`~RunRecordStore.manifest_identity` exposes) and, on a
+  missing, stale or unreadable index, answered by the wrapped scan and repaired. A whole-store
+  listing fingerprint catches runs the index never saw (written by an older bh);
+- a *shared* adapter (for example HQ/Dolt between frames) can implement the same operations
   against a remote table; manifests stay the audit trail it mirrors.
 
 Every method fails closed: a missing or unreadable store reads as empty or ``None``, and a write

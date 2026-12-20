@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Literal
 
 from . import host, private_paths, state_services
+from .config_consumer_ports import work_settings as config
 from .modules.state import ValidationQuery, ValidationRecord
-from .modules.work.adapters import run_store_fs
+from .modules.work.adapters import run_store_fs, run_store_index
 from .modules.work.adapters.run_store_fs import manifest_cache as manifest_cache
 from .modules.work.contracts.run_store import RunQuery, RunRecordStore
 from .modules.work.domain import remote_validation as remote_contract
@@ -122,13 +123,35 @@ def _validation_root(hive: str | Path, *, create: bool = False) -> Path | None:
     return root / "validation" if root is not None else None
 
 
-def run_store_at(validation_root: Path) -> RunRecordStore:
+def run_store_adapter() -> str:
+    """This host's run-record store adapter: ``work.validation_run_store`` from the HOST config
+    document (``filesystem``, the default, or ``sqlite``; bh-p65vt6)."""
+    return config.validation_run_store()
+
+
+def run_store_at(validation_root: Path, *, adapter: str | None = None) -> RunRecordStore:
     """The run-record store for an already-resolved ``validation`` root.
 
     The one adapter-selection point: every reader and writer of validation runs obtains its
-    store here or through :func:`run_store`.
+    store here or through :func:`run_store`. ``adapter`` (default: :func:`run_store_adapter`)
+    picks the filesystem store or, for ``sqlite``, the filesystem store wrapped by its verified
+    SQLite index (``modules.work.adapters.run_store_index``); manifests are the same either way.
     """
-    return run_store_fs.FilesystemRunStore(validation_root)
+    store = run_store_fs.FilesystemRunStore(validation_root)
+    if (adapter or run_store_adapter()) == "sqlite":
+        return run_store_index.SqliteIndexRunStore(store, validation_root=validation_root)
+    return store
+
+
+def rebuild_run_index(hive: str | Path) -> int | None:
+    """Recreate the hive's run index from its manifests (read only); runs indexed, or ``None``
+    when the hive's private root cannot be resolved. Works whichever adapter is configured."""
+    root = _validation_root(hive)
+    if root is None:
+        return None
+    store = run_store_at(root, adapter="sqlite")
+    assert isinstance(store, run_store_index.SqliteIndexRunStore)
+    return store.rebuild()
 
 
 def run_store(hive: str | Path, *, create: bool = False) -> RunRecordStore | None:

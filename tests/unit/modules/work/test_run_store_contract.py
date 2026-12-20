@@ -1,8 +1,9 @@
 """Port contract for ``RunRecordStore``: what every adapter must do (bh-987m0n).
 
-Runs against the filesystem adapter (a plain temporary directory as the validation root, no git)
-and the in-memory test fake, so higher-layer tests that substitute the fake rely on behaviour the
-real adapter is proven to have. No clocks are read: manifests carry planted timestamps.
+Runs against the filesystem adapter (a plain temporary directory as the validation root, no git),
+the SQLite index adapter wrapping it (bh-p65vt6) and the in-memory test fake, so higher-layer tests
+that substitute the fake rely on behaviour the real adapters are proven to have. No clocks are
+read: manifests carry planted timestamps.
 """
 
 from __future__ import annotations
@@ -10,14 +11,18 @@ from __future__ import annotations
 import pytest
 
 from beadhive.modules.work.adapters.run_store_fs import FilesystemRunStore
+from beadhive.modules.work.adapters.run_store_index import SqliteIndexRunStore
 from beadhive.modules.work.contracts.run_store import RunQuery, RunRecordStore
 from harness.run_store_fake import FakeRunStore
 
 
-@pytest.fixture(params=["filesystem", "fake"])
+@pytest.fixture(params=["filesystem", "sqlite-index", "fake"])
 def store(request, tmp_path) -> RunRecordStore:
     if request.param == "filesystem":
         return FilesystemRunStore(tmp_path / "validation")
+    if request.param == "sqlite-index":
+        root = tmp_path / "validation"
+        return SqliteIndexRunStore(FilesystemRunStore(root), validation_root=root)
     return FakeRunStore()
 
 
