@@ -407,8 +407,10 @@ Once `just release` has pushed the bump commit and its tag, dispatch the seed wo
 (`gh workflow run validate-seed.yml --ref main`, never with an input): the bump changed
 `Cargo.lock`, so the rust legs' cache key changed with it, and a seed built from the pushed `main`
 matches every candidate until the next bump. See the
-[seed runbook](runbooks/validate-seed.md); a seed counts for nothing until the operator publishes
-`seed_identity` and the legs verify it (trust ADR Amendment LC).
+[seed runbook](runbooks/validate-seed.md#operator-runbook-enable-refresh-verify-rollback)
+(enable, refresh, verify, rollback, and the validator-digest allow-list step at the tag); a seed
+counts for nothing until the operator publishes `seed_identity` and the legs verify it (trust ADR
+Amendment LC).
 
 ## Promoting `stable` (bh-j7geev)
 

@@ -17,6 +17,101 @@ A seed counts for nothing on its own. A leg restores it only after verifying it,
 the dispatch carries the trust entry's `seed_identity` ([below](#the-legs-verified-restore-lc2));
 until the operator publishes `seed_identity`, every leg runs as before (cold, `none`).
 
+## Operator runbook: enable, refresh, verify, rollback
+
+This is the one operator-facing checklist for the seeded leg cache; the sections below are the
+reference it points into. Every step that changes a setting, variable, secret, pin, allow-list or
+fleet config is the **operator's**: agents prepare the values and the commands, never apply them.
+`BH_VALIDATE_LEG_CACHE` stays off throughout; the seed path does not use it.
+
+### Enable (operator)
+
+Do these in order; skip none:
+
+1. A release that ships `validate-seed.yml` (with the key subject) is out, and every reader (every
+   host and frame that verifies verdicts or sends dispatches) runs a release that knows the
+   `seed_identity` and `seed_trusted_root_sha256` pins, so none refuses the config as an unknown
+   key.
+2. The release's validator digest is allow-listed ([below](#the-allow-list-at-the-tag-step)).
+3. A seed exists: dispatch it after the release push ([Refresh](#refresh-after-each-release-push))
+   and check both `sign` jobs signed (`seed-lint` / `seed-test` artifacts present).
+4. From xeno-mac, publish the two pins on the `gh-actions` entry (read the entry first, then set
+   what is missing; fleet sets need the SQL route):
+
+   ```sh
+   BH_HQ_ROUTE=sql bh config set --scope fleet work.validation_trust.gh-actions.pins.seed_identity \
+     'https://github.com/beadhive/beadhive/.github/workflows/validate-seed.yml@refs/heads/main'
+   BH_HQ_ROUTE=sql bh config set --scope fleet work.validation_trust.gh-actions.pins.seed_trusted_root_sha256 \
+     '<sha256 of gh attestation trusted-root>'
+   bh config validate
+   ```
+
+   `seed_identity` must not equal `pins.identity` and must name exactly `refs/heads/main`.
+
+### Refresh after each release push
+
+After `just release` pushes the bump commit and its tag, dispatch the seed on `main`, never with
+an input:
+
+```sh
+gh workflow run validate-seed.yml --ref main
+```
+
+An entry cannot be overwritten: a re-dispatch with an unchanged key builds and saves nothing. To
+reseed a key, delete its entry first (`gh cache delete <key> --ref refs/heads/main`), then
+dispatch. Detail: [Cadence](#cadence-after-each-release-push).
+
+### Verify
+
+- A leg's document records `cache_mode` `restore-verified` and
+  `cache_entry=<key>=<manifest_sha256>` (the sha256 of the seed manifest's canonical bytes). Legs 2
+  and 3 (rust-lint, rust-test) should show it; a refused or unverifiable seed shows `none`, never
+  red ([Fallback](#the-legs-verified-restore-lc2)).
+- The key's attestation lists `restore-verified` with two manifests (lint and test).
+- The post-release measurement (rust test-leg time before and after, expected about 98 s faster)
+  is tracked by **bh-ua74zy**; follow [Measured](#measured-deferred-until-the-seed-workflow-is-on-main).
+
+### Rollback (LC.5)
+
+Either, whichever is faster:
+
+- Remove `seed_identity` (operator, same SQL route as enable). Dispatches stop sending it, every
+  leg runs cold and records `none`, and stored `restore-verified` records stop counting at their
+  next re-verification.
+- Stop dispatching the seed workflow. Legs go cold once its entries are evicted, or at once if
+  deleted (`gh cache delete <key> --ref refs/heads/main`).
+
+### The allow-list-at-the-tag step
+
+Required after **every** release that touches a validator path: `.github/workflows/validate-dispatch.yml`,
+`.github/actions/validate-setup/*`, or any file in `VALIDATOR_TOOLING_PATHS`
+(`src/beadhive/modules/work/domain/validator_digest.py`), including `scripts/validate_runner.py`,
+`scripts/validate_leg_seed.py`, `scripts/validate_seed.py` and
+`src/beadhive/bootstrap/remote_validation.py`. `validate-seed.yml` itself is not in the set. The
+digest depends only on blob ids, so compute it **at the release tag**, never at a branch
+(a branch tip can move or differ from what shipped):
+
+```sh
+git fetch origin --tags
+TAG=v<version>
+uv run python -c "from beadhive.modules.work.application.validator_digest import validator_digest; print(validator_digest('$TAG', workflow='.github/workflows/validate-dispatch.yml').digest)"
+git diff "$OLD_TAG" "$TAG" -- .github/workflows/validate-dispatch.yml .github/actions/validate-setup scripts
+```
+
+Hand the operator an **additive** set: read the current list
+(`bh config get work.validation_trust.gh-actions.validator_digests --scope fleet`), then give back
+every digest to keep plus the new one, because the list is replaced whole:
+
+```sh
+bh config set --scope fleet work.validation_trust.gh-actions.validator_digests \
+  '["<old digest>","<new digest>"]' --json
+```
+
+The Mac confirms the digest against the tag before setting it, and after setting, a verifier run
+must say `verified` and `bh doctor --json | jq '.validation_routing.scopes[].backends[].trust.validator_digests'`
+counts it. The full numbered procedure (including checking a signed attestation's digest) is in
+the [allow-list runbook](validator-digest-allow-list.md); do not restate it elsewhere.
+
 ## What a run does
 
 | Job | Holds | Does |
