@@ -30,15 +30,25 @@ Per gate (:meth:`ValidationRouter.start`, then :class:`RoutedGate`):
 5. The caller runs the **local keys** by today's loop; a local ``75`` re-runs on the same entry
    within the same ``retry_unknown`` budget (:meth:`RoutedGate.retry_local`).
 6. :meth:`RoutedGate.finish` **polls** the remote gate runs (non-blocking polls, injected
-   pacing).  Not found within ``find_within``, past the entry's ``timeout`` (cancelled where the
-   backend can, else abandoned), not fetchable, ``unknown``, ``red`` or a trust answer that is
-   advisory: a **post-execution 75** (or a remote red), handled the same way -- the key is
+   pacing).  Not found within ``find_within``, still in GitHub's queue past the entry's
+   ``queue_timeout`` (wall-clock from the dispatch, bh-1ny163), running past its ``timeout``
+   (counted from when the run is first seen started; cancelled where the backend can, else
+   abandoned), not fetchable, ``unknown``, ``red`` or a trust answer that is advisory, or a run
+   the backend refuses as not this request's (``RemoteRunUnobserved``: never cancelled): a
+   **post-execution 75** (or a remote red), handled the same way -- the key is
    routed again with **every** remote excluded and its local run is its result.  It never moves
    to another remote.  Only a pass that the trust seam accepts (:func:`attest_checked`) makes a
    key ``0``, and that result is written to no local ``runs/``, ``verdicts/`` or ``carried/``
    record: the attested store is the seam's (D4 invariant).
 7. :meth:`RoutedGate.close` releases what the gate no longer waits on, so a later
    :meth:`~.route_ledger.RouteLedger.reclaim` pass ingests it into the advisory store.
+
+**A release run left in the queue (bh-1ny163).**  At ``release-exact`` a run still queued past
+``queue_timeout`` is NOT cancelled: it is released ``abandoned`` (reclaim never cancels it) and
+kept in :attr:`RoutedGate.left` as a :class:`LeftRun`, which the caller records.  A later process
+re-observes it by its run id: :meth:`ValidationRouter.adopt` puts the request back in the ledger
+under its own name and :meth:`RoutedGate.observe` polls it once -- complete, its keys go through
+the same trust seam as any gate run; not yet, it is released again and stays left.
 
 **Admission (routing ADR item 8, bh-nzyd59).**  A remote gate placement holds identity locks and
 never a host slot.  Before its first remote dispatch a gate takes, through
@@ -58,7 +68,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -104,6 +114,7 @@ __all__ = [
     "Candidate",
     "Dispatcher",
     "GateKey",
+    "LeftRun",
     "Pacing",
     "RoutedGate",
     "RouterIO",
@@ -228,6 +239,52 @@ class _Remote:
     #: They run locally anyway; their results are recorded by the shadow evaluation, never
     #: passed to ``attest`` and never re-routed.
     evidence: dict[str, int] = field(default_factory=dict)
+    #: When a poll first saw the run started (the ``timeout`` counts from it), bh-1ny163.
+    running_since: float | None = None
+    #: Whether the gate said once that the run waits in the queue.
+    announced: bool = False
+
+
+@dataclass(frozen=True)
+class LeftRun:
+    """A ``release-exact`` gate run the gate stopped waiting on while it was still queued, left
+    running for a later re-observe by its run id (bh-1ny163): the ledger entry as it was, its
+    gate keys and evidence keys with their shard counts, and why it was left.  JSON both ways,
+    so the caller can keep it beside the release."""
+
+    entry: LedgerEntry
+    keys: Mapping[str, int]
+    evidence: Mapping[str, int]
+    reason: str = ""
+
+    @property
+    def run_id(self) -> int | None:
+        return self.entry.ref.run_id
+
+    def to_json(self) -> dict:
+        return {
+            "run_id": self.run_id,
+            "entry": self.entry.to_json(),
+            "keys": dict(self.keys),
+            "evidence": dict(self.evidence),
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping) -> LeftRun:
+        """Raises ``ValueError`` (or ``KeyError`` / ``TypeError``) on a malformed record."""
+        entry = LedgerEntry.from_json(data["entry"])
+        keys, evidence = data["keys"], data.get("evidence") or {}
+        if not isinstance(keys, Mapping) or not isinstance(evidence, Mapping):
+            raise ValueError("malformed left run")
+        if entry.ref.run_id is None or entry.corr is None or data.get("run_id") != entry.ref.run_id:
+            raise ValueError("a left run records its run id and correlation id")
+        return cls(
+            entry=entry,
+            keys={str(k): int(v) for k, v in keys.items()},
+            evidence={str(k): int(v) for k, v in evidence.items()},
+            reason=str(data.get("reason") or ""),
+        )
 
 
 def finish_exact_pending(
@@ -311,6 +368,58 @@ class ValidationRouter:
             raise
         return gate
 
+    def adopt(
+        self, keys: Sequence[GateKey], candidate: Candidate, left: LeftRun
+    ) -> RoutedGate | str:
+        """A gate that waits on ``left``, a run an earlier gate of this candidate dispatched and
+        stopped waiting on (bh-1ny163), instead of dispatching a new one; or why it cannot.
+
+        The run must be a ``main-with-input`` gate request of this candidate at this gate's
+        column, on an entry still enabled here, its keys among ``keys``.  The ledger entry is
+        written back under this process (``open``; its cancel record kept, so reclaim never
+        cancels it) and the backend is told the title the run must show
+        (``expect_dispatched``).  Nothing is dispatched; :meth:`RoutedGate.observe` polls it."""
+        entry = left.entry
+        backend = next(
+            (b for b in self.table.enabled_backends() if b.name == entry.name and b.is_remote),
+            None,
+        )
+        port = self.io.backends.get(entry.name)
+        if (
+            not isinstance(backend, GhActionsRoutingBackend)
+            or backend.dispatch_shape != MAIN_WITH_INPUT
+            or port is None
+        ):
+            return f"{entry.name} is not an enabled main-with-input entry here"
+        if (entry.purpose, entry.boundary) != ("gate", self.boundary):
+            return f"run {left.run_id} is a {entry.purpose} run at {entry.boundary}"
+        if (entry.ref.bead, entry.ref.commit, entry.ref.tree) != (
+            candidate.bead,
+            candidate.commit,
+            candidate.tree,
+        ):
+            return f"run {left.run_id} was dispatched for {entry.ref.bead}, not {candidate.bead}"
+        names = {key.name for key in keys}
+        unknown = sorted(set(left.keys) - names)
+        if unknown or not left.keys:
+            return f"run {left.run_id} carries keys this gate does not run: {unknown}"
+        restored = self.ledger.restore(entry)
+        expect = getattr(port, "expect_dispatched", None)
+        if callable(expect) and entry.corr is not None and entry.ref.run_id is not None:
+            expect(entry.ref.run_id, entry.corr)
+        gate = RoutedGate(self, keys, candidate)
+        gate.evidence_keys.update(left.evidence)
+        gate.remote.append(
+            _Remote(
+                backend,
+                restored,
+                dict(left.keys),
+                self.io.clock(),
+                evidence=dict(left.evidence),
+            )
+        )
+        return gate
+
 
 class RoutedGate:
     """One gate in flight: what runs locally, what runs remotely, and what is already decided."""
@@ -340,6 +449,8 @@ class RoutedGate:
         self.evidence_recorded: dict[str, bool] = {}
         #: The identity locks this gate holds once it places a key remote (module docstring).
         self.identities: contextlib.ExitStack | None = None
+        #: ``release-exact`` gate runs left queued for a later re-observe (bh-1ny163).
+        self.left: list[LeftRun] = []
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -732,11 +843,20 @@ class RoutedGate:
 
     def _poll(self, remote: _Remote) -> dict[str, int | None] | None:
         """One poll of ``remote``: ``None`` while it is running, else each key's result
-        (``None`` = route again with every remote excluded)."""
+        (``None`` = route again with every remote excluded).
+
+        Three wall-clock bounds, none of them a poll count (bh-1ny163): a run not found within
+        ``find_within``; a found run still in the queue past the entry's ``queue_timeout``
+        (from the dispatch); a started run past its ``timeout`` (from when a poll first saw it
+        started).  A run the backend refuses as not this request's is given up at once and
+        never cancelled."""
         port = self.io.backends[remote.backend.name]
-        elapsed = self.io.clock() - remote.started
+        now = self.io.clock()
+        elapsed = now - remote.started
         try:
             status = port.poll(remote.entry.ref)
+        except RemoteRunUnobserved as exc:
+            return self._refuse_foreign(remote, str(exc))
         except (RemoteBackendError, OSError) as exc:
             remote.errors += 1
             if remote.errors < self.io.pacing.max_poll_errors:
@@ -746,16 +866,63 @@ class RoutedGate:
         remote.entry = self.router.ledger.update_ref(remote.entry, status.run)
         if status.completed:
             return self._completed(remote, port)
-        if status.run.run_id is None and elapsed >= self.io.pacing.find_within:
-            return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
+        if status.run.run_id is None:
+            if elapsed >= self.io.pacing.find_within:
+                return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
+        elif status.state == "queued" and remote.running_since is None:
+            return self._queued(remote, status.run, elapsed)
+        elif remote.running_since is None:
+            remote.running_since = now
+        ran = now - (remote.started if remote.running_since is None else remote.running_since)
         timeout = getattr(remote.backend, "timeout_seconds", None)
-        if timeout is not None and elapsed >= timeout:
+        if timeout is not None and ran >= timeout:
             return self._give_up(remote, f"run exceeded its timeout ({timeout}s)", "unknown")
         return None
 
-    def _give_up(self, remote: _Remote, why: str, outcome: str) -> dict[str, int | None]:
-        """A post-execution 75: cancel where possible, keep the ref for a later ingest."""
-        cancel = self._cancel_one(remote)
+    def _queued(self, remote: _Remote, run: RunRef, elapsed: float) -> dict[str, int | None] | None:
+        """A found run still in GitHub's queue: waited on until the entry's ``queue_timeout``
+        (wall-clock since the dispatch), then given up with the elapsed time and the run id.  At
+        ``release-exact`` it is left running for a later re-observe (:class:`LeftRun`)."""
+        budget = getattr(remote.backend, "queue_timeout_seconds", None)
+        if budget is None or elapsed < budget:
+            if not remote.announced:
+                remote.announced = True
+                self.io.echo(
+                    f"  · run {run.run_id} on {remote.backend.name} is queued (not started); "
+                    f"waiting up to {budget}s for it"
+                )
+            return None
+        why = f"run {run.run_id} still queued after {elapsed:.0f}s (queue_timeout {budget}s)"
+        if self.router.boundary != _RELEASE_EXACT:
+            return self._give_up(remote, why, "unknown")
+        why += "; left running: re-observe it by its run id"
+        decided = self._give_up(remote, why, "unknown", cancel="abandoned")
+        self._leave(remote, why)
+        return decided
+
+    def _leave(self, remote: _Remote, why: str) -> None:
+        """Keep ``remote`` in :attr:`left` as its ledger entry now reads: released and
+        ``abandoned``, so a re-observe that dies part-way is never cancelled by reclaim."""
+        entry = replace(remote.entry, state="released", reason=why, cancel="abandoned")
+        self.left.append(LeftRun(entry, dict(remote.keys), dict(remote.evidence), why))
+
+    def _refuse_foreign(self, remote: _Remote, why: str) -> dict[str, int | None]:
+        """The run the dispatch found turned out not to be this request's (it started under
+        another title): never cancelled and never waited on, and the ledger forgets its run id,
+        so a reclaim pass looks the request's own run up by its correlation id (as for a
+        dispatch whose run was never observed)."""
+        ref = remote.entry.ref
+        unpinned = replace(ref, run_id=None, run_attempt=None)
+        remote.entry = self.router.ledger.update_ref(remote.entry, unpinned)
+        return self._give_up(remote, f"run refused: {why}"[:300], "unknown", cancel="none")
+
+    def _give_up(
+        self, remote: _Remote, why: str, outcome: str, *, cancel: CancelState | None = None
+    ) -> dict[str, int | None]:
+        """A post-execution 75: cancel where possible (``cancel`` given: that record instead,
+        no cancel sent), keep the ref for a later ingest."""
+        if cancel is None:
+            cancel = self._cancel_one(remote)
         self.router.ledger.release(remote.entry, why, cancel)
         self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
         names = ", ".join(remote.keys)
@@ -907,6 +1074,25 @@ class RoutedGate:
                 f"  · {name}: remote evidence on {remote.backend.name} recorded "
                 "(shadow evaluation); it runs locally"
             )
+
+    def observe(self) -> dict[str, int | None]:
+        """ONE poll of every adopted run (:meth:`ValidationRouter.adopt`), never a wait: a
+        completed run's keys as :meth:`finish` decides them (``0`` accepted, ``None`` not), and
+        ``None`` for each key of a run not complete yet -- released again, never cancelled, and
+        kept in :attr:`left`.  Nothing runs locally here."""
+        out: dict[str, int | None] = {}
+        for remote in self.remote:
+            decided = self._poll(remote)
+            if decided is not None:
+                out.update(decided)
+                continue
+            why = f"run {remote.entry.ref.run_id} not complete yet; left for a later re-observe"
+            self.router.ledger.release(remote.entry, why, "abandoned")
+            self._leave(remote, why)
+            self.io.warn(f"  ? {', '.join(remote.keys)}: {why}")
+            out.update(dict.fromkeys(remote.keys))
+        self.remote = []
+        return out
 
     # ---- fail-fast and close (step 7) ----------------------------------------------------
 

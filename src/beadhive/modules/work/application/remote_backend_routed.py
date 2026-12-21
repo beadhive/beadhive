@@ -25,6 +25,11 @@ driven by a ``work.validation_routing`` entry instead of the ``work.validation_r
   GitHub accepted whose run is then not found or not verified is ``RemoteRunUnobserved`` (a
   post-execution 75 for the router, never a retry elsewhere).  Polling and
   fetching then accept only that ``workflow_dispatch`` run on the integration branch.
+  A run found while still in GitHub's queue (its title still the workflow's name, bh-1ny163)
+  is returned at once and waited on; each :meth:`poll` then proves its title before the run
+  counts as observed (a run that starts under another title is ``RemoteRunUnobserved``: a
+  foreign run, never waited on).  :meth:`expect_dispatched` arms the same proof for a run a
+  later process re-observes by its id.
   A dispatch whose run was never observed is looked up once more by its correlation id
   (:meth:`find_dispatched`) when the route ledger's reclaim pass reaches it after
   :attr:`dispatch_window_s`; a run not found then is retired from the ledger.
@@ -59,10 +64,12 @@ from ..contracts.remote_backend import (
     RemoteRunUnobserved,
     RemoteVerdict,
     RunRef,
+    RunStatus,
 )
 from ..domain.remote_validation import RemoteRequest
 from . import remote_push
 from .remote_backend_gh import (
+    DISPATCH_RUN_FIELDS,
     DISPATCH_RUN_NAME,
     DISPATCH_WORKFLOW,
     DISPATCH_WORKFLOW_NAME,
@@ -70,6 +77,9 @@ from .remote_backend_gh import (
     GhActionsBackend,
     dispatch_main_with_input,
     find_dispatched_run,
+    is_dispatched_run,
+    is_queued_dispatch,
+    observed_fields,
     run_gh,
 )
 from .remote_push import (
@@ -157,6 +167,9 @@ class RoutedGhActionsBackend(GhActionsBackend):
     _refused: dict[str, dict[str, tuple[str, ...]]] = field(
         default_factory=dict, init=False, repr=False
     )
+    #: Run id -> the title it must show once it starts: a run found still queued, whose title
+    #: is not proven yet (bh-1ny163).  :meth:`poll` proves it, or refuses the run.
+    _unconfirmed: dict[int, str] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         entry = getattr(self.config, "entry", None)
@@ -284,12 +297,52 @@ class RoutedGhActionsBackend(GhActionsBackend):
                 workflow_name=self.workflow_name,
                 lookup=self.lookup,
                 sleep=self.sleep,
+                queued_ok=True,
             )
         except RemoteBackendError as exc:
             if accepted:  # GitHub took the dispatch: a run may exist that we cannot see
                 raise RemoteRunUnobserved(str(exc)) from None
             raise
+        if found.queued:
+            assert found.run.run_id is not None
+            self.expect_dispatched(found.run.run_id, corr)
         return found.run
+
+    def expect_dispatched(self, run_id: int, corr: str) -> None:
+        """Prove run ``run_id``'s title (``bh-validate <corr>``) at each :meth:`poll` until it
+        shows it (bh-1ny163): a run found still queued, or one a later process re-observes."""
+        self._unconfirmed[run_id] = DISPATCH_RUN_NAME.format(corr=corr)
+
+    def poll(self, ref: RunRef) -> RunStatus:
+        """The landed ``poll``, except for a run whose title is not proven yet: while it is still
+        in GitHub's queue under the workflow's name it is ``queued``; once it shows its own
+        title it is proven and polled as any other; any other title, or a run started under the
+        workflow's name, is :class:`RemoteRunUnobserved` (a foreign run, never ours)."""
+        title = self._unconfirmed.get(ref.run_id) if ref.run_id is not None else None
+        if title is None or not self.dispatched:
+            return super().poll(ref)
+        self._check(ref)
+        assert ref.run_id is not None
+        fields = ",".join((*DISPATCH_RUN_FIELDS, "jobs"))
+        view = self._gh_json(
+            ["run", "view", str(ref.run_id), "-R", ref.repository, "--json", fields]
+        )
+        branch = self.integration_branch
+        name = self.workflow_name
+        if is_dispatched_run(
+            view, run_id=ref.run_id, title=title, branch=branch, workflow_name=name
+        ):
+            assert isinstance(view, dict)
+            del self._unconfirmed[ref.run_id]
+            return self._status(ref, view)
+        if is_queued_dispatch(
+            view, run_id=ref.run_id, branch=branch, workflow_name=self.workflow_name
+        ):
+            return RunStatus(state="queued", run=ref)
+        raise RemoteRunUnobserved(
+            f"run {ref.run_id} refused, {observed_fields(view)}; not the {self.workflow_name} "
+            f"workflow_dispatch run {title!r} on {branch}"
+        )
 
     @property
     def dispatch_window_s(self) -> float:
