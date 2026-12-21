@@ -268,11 +268,13 @@ def test_trust_refuses_seed_identity_equal_to_identity():
         "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/feature",
         "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/main-x",
         "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/mainline",
+        # two refs: the source ref must be main and only main (bh-envkyx review note)
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/x@refs/heads/main",
     ],
 )
 def test_trust_refuses_a_seed_identity_off_main(seed_identity):
     message = _refused(ValidationTrustConfig, _trust(pins={"seed_identity": seed_identity}))
-    assert "pins.seed_identity must end @refs/heads/main" in message
+    assert "pins.seed_identity must name exactly one ref, ending @refs/heads/main" in message
     assert "Amendment LC, LC.1" in message
 
 

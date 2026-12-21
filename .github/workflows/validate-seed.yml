@@ -27,8 +27,10 @@
 #   nothing from the tree.  It downloads the build job's manifest BY THE ID that job bound to its
 #   own output, checks its shape and that its tree is this run's commit's (resolved through the
 #   API, not a checkout), and signs it with GitHub's attestation action under this workflow's
-#   identity (`seed_identity`) and the seed predicate type: subject name = the cache key, subject
-#   digest = the content digest, predicate = the manifest.
+#   identity (`seed_identity`) and the seed predicate type: two subjects, both named the cache
+#   key -- the content digest, and the sha256 of the key's own bytes (the KEY subject, by which a
+#   leg finds and verifies the seed BEFORE it restores anything, bh-envkyx) -- and predicate =
+#   the manifest.
 #
 # Cadence: a dispatch on main builds GitHub's main, so a seed reflects the last PUSHED main.  With
 # pushes held until a release, dispatch it after each release push (docs/runbooks/validate-seed.md).
@@ -356,9 +358,15 @@ jobs:
             echo "::error title=no seed::the manifest is not in its canonical form"
             exit 1
           }
+          cache_key="$(jq -r .cache_key "$manifest")"
+          content_digest="$(jq -r .content_digest "$manifest")"
+          key_sha256="$(printf '%s' "$cache_key" | sha256sum | cut -d' ' -f1)"
+          # The two subjects (sha256sum format), both named the key: the content, and the key.
+          printf '%s  %s\n%s  %s\n' "$content_digest" "$cache_key" "$key_sha256" "$cache_key" \
+            >"$RUNNER_TEMP/seed/subjects.txt"
           {
-            echo "cache_key=$(jq -r .cache_key "$manifest")"
-            echo "content_digest=$(jq -r .content_digest "$manifest")"
+            echo "cache_key=$cache_key"
+            echo "content_digest=$content_digest"
             echo "manifest_sha256=$(sha256sum "$manifest" | cut -d' ' -f1)"
           } >>"$GITHUB_OUTPUT"
       - id: attest
@@ -366,8 +374,7 @@ jobs:
         if: ${{ steps.bound.outputs.sign == 'true' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ${{ steps.check.outputs.cache_key }}
-          subject-digest: sha256:${{ steps.check.outputs.content_digest }}
+          subject-checksums: ${{ runner.temp }}/seed/subjects.txt
           predicate-type: https://beadhive.ai/attestation/validation-seed/v1
           predicate-path: ${{ runner.temp }}/seed/out/manifest.json
       - name: keep the bundle beside the manifest for offline verification

@@ -103,6 +103,7 @@ __all__ = [
     "GhRunner",
     "DEFAULT_POLL_POLICY",
     "PollPolicy",
+    "SeedPins",
     "dispatch_inputs",
     "dispatch_main_with_input",
     "find_dispatched_run",
@@ -795,8 +796,49 @@ class DispatchedRun:
     queued: bool = False
 
 
+_SEED_IDENTITY_PREFIX = "https://github.com/"
+_SEED_REF_SUFFIX = "@refs/heads/main"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class SeedPins:
+    """What a dispatch tells the workflow about the leg cache's seed (trust ADR Amendment LC):
+    the trust entry's ``pins.seed_identity`` and its ``pins.trusted_root_sha256``.  Sent only
+    when the entry pins a ``seed_identity`` (:func:`dispatch_inputs`); without it the workflow's
+    legs run exactly as before, cold with cache ``none`` (LC.5)."""
+
+    identity: str
+    trusted_root_sha256: str
+
+    def inputs(self) -> dict[str, str]:
+        """The two ``workflow_dispatch`` inputs; ValueError on a malformed pin."""
+        if not (
+            isinstance(self.identity, str)
+            and self.identity.startswith(_SEED_IDENTITY_PREFIX)
+            and self.identity.count("@refs/heads/") == 1
+            and self.identity.endswith(_SEED_REF_SUFFIX)
+            and not any(c.isspace() for c in self.identity)
+        ):
+            raise ValueError("dispatch seed_identity must be a certificate identity on main")
+        if not (
+            isinstance(self.trusted_root_sha256, str) and _HEX64.fullmatch(self.trusted_root_sha256)
+        ):
+            raise ValueError("dispatch seed_trusted_root_sha256 must be 64 lowercase hex")
+        return {
+            "seed_identity": self.identity,
+            "seed_trusted_root_sha256": self.trusted_root_sha256,
+        }
+
+
 def dispatch_inputs(
-    ref: RunRef, *, corr: str, backend: str, sign: bool, purpose: str = "gate"
+    ref: RunRef,
+    *,
+    corr: str,
+    backend: str,
+    sign: bool,
+    purpose: str = "gate",
+    seed: SeedPins | None = None,
 ) -> dict[str, str]:
     """The ``workflow_dispatch`` inputs for ``ref``'s pushed wrapper; refuses malformed values.
 
@@ -807,6 +849,8 @@ def dispatch_inputs(
     ``shadow`` or ``accept``, trust ADR section 8).  ``purpose`` (one of
     :data:`DISPATCH_PURPOSES`) is sent only for a ``shadow``: the workflow's input defaults to
     ``gate``, so a gate dispatch is unchanged and still runs on a workflow without the input.
+    ``seed`` (:class:`SeedPins`) adds ``seed_identity`` and ``seed_trusted_root_sha256`` only
+    when the trust entry pins a seed: without it the inputs are byte for byte what they were.
     """
     if not isinstance(corr, str) or _CORR.fullmatch(corr) is None:
         raise ValueError(f"dispatch corr must be a lowercase UUID: {corr!r}")
@@ -826,6 +870,8 @@ def dispatch_inputs(
     }
     if purpose != "gate":
         inputs["purpose"] = purpose
+    if seed is not None:
+        inputs.update(seed.inputs())
     return inputs
 
 
@@ -1084,6 +1130,7 @@ def dispatch_main_with_input(
     backend: str,
     sign: bool = False,
     purpose: str = "gate",
+    seed: SeedPins | None = None,
     branch: str = "main",
     gh: GhRunner = run_gh,
     workflow: str = DISPATCH_WORKFLOW,
@@ -1109,7 +1156,9 @@ def dispatch_main_with_input(
     if not isinstance(ref, RunRef) or ref.run_id is not None:
         raise RemoteBackendError("dispatch takes a submitted RunRef whose run is not found yet")
     try:
-        inputs = dispatch_inputs(ref, corr=corr, backend=backend, sign=sign, purpose=purpose)
+        inputs = dispatch_inputs(
+            ref, corr=corr, backend=backend, sign=sign, purpose=purpose, seed=seed
+        )
     except ValueError as exc:
         raise RemoteBackendError(str(exc)) from None
     args = ["workflow", "run", Path(workflow).name, "-R", ref.repository, "--ref", branch]

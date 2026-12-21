@@ -645,14 +645,40 @@ def test_the_signing_job_checks_out_builds_and_runs_nothing_from_the_tree():
 def test_the_signing_job_signs_the_manifest_under_the_seed_predicate_type():
     attest = _signing_step("attest")
     assert attest["with"] == {
-        "subject-name": "${{ steps.check.outputs.cache_key }}",
-        "subject-digest": "sha256:${{ steps.check.outputs.content_digest }}",
+        "subject-checksums": "${{ runner.temp }}/seed/subjects.txt",
         "predicate-type": seed.SEED_PREDICATE_TYPE,
         "predicate-path": "${{ runner.temp }}/seed/out/manifest.json",
     }
     check = _signing_step("check")
     assert "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" in check["run"]  # its own tree
     assert "jq -jcS" in check["run"] and "cmp -s" in check["run"]  # canonical bytes only
+
+
+@reads_seed
+def test_the_seed_signs_the_content_and_the_key_both_named_the_cache_key(tmp_path):
+    """Two subjects, both named the cache key: the content digest, and the sha256 of the key's
+    own bytes -- the KEY subject a leg verifies BEFORE it restores anything (bh-envkyx)."""
+    check = _signing_step("check")["run"]
+    lines = [line for line in check.splitlines() if "subjects.txt" in line or "key_sha256=" in line]
+    assert any("printf '%s' \"$cache_key\" | sha256sum" in line for line in lines), lines
+    script = tmp_path / "subjects.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        'cache_key="bh-validate-rust-leg-3-of-5-linux-x64-toolchain-aaa-lock-bbb"\n'
+        f'content_digest="{"c" * 64}"\n'
+        'RUNNER_TEMP="$1"\n'
+        + "\n".join(
+            line
+            for line in check.splitlines()
+            if line.strip().startswith(("key_sha256=", "printf '%s  %s", '>"$RUNNER_TEMP'))
+        )
+        + "\n"
+    )
+    (tmp_path / "seed").mkdir()
+    subprocess.run(["bash", str(script), str(tmp_path)], check=True)
+    key = "bh-validate-rust-leg-3-of-5-linux-x64-toolchain-aaa-lock-bbb"
+    written = (tmp_path / "seed" / "subjects.txt").read_text()
+    assert written == (f"{'c' * 64}  {key}\n{hashlib.sha256(key.encode()).hexdigest()}  {key}\n")
 
 
 @reads_workflows
