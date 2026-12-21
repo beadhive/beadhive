@@ -1446,6 +1446,26 @@ RELEASE_PUSH_REFUSED = 5
 #: The release-transaction record that arms the pre-push hook for ONE push, of B with its tag.
 #: It holds no verdict and no remote result: the hook re-reads every proof at the push.
 RELEASE_PUSH_RECORD = ("release", "release-push.json")
+#: ``release_push_prepare``'s wait for B's run past the slowest entry's ``queue_timeout`` +
+#: ``timeout`` (bh-8bqi9a): B's push, dispatch lookup, result fetch and attest around the run.
+RELEASE_PUSH_WAIT_MARGIN = 600.0
+#: Its wait when no entry step 2 reads yields that bound (the landed fixed hour).
+RELEASE_PUSH_WAIT_FALLBACK = 3600.0
+
+
+def _release_push_wait(cfg, entry) -> float:
+    """How long ``prepare`` waits, at most, for B's ``release-exact`` run (bh-8bqi9a): the
+    longest a gate run can keep step 2's entries waiting (``queue_timeout`` + ``timeout``,
+    :func:`attested_validation.release_push_wait_seconds`) plus :data:`RELEASE_PUSH_WAIT_MARGIN`,
+    so a run that queued up to its ``queue_timeout`` and then went green is still read by this
+    release; :data:`RELEASE_PUSH_WAIT_FALLBACK` when that bound cannot be read."""
+    from .bootstrap import attested_validation
+
+    try:
+        bound = attested_validation.release_push_wait_seconds(cfg, entry)
+    except Exception:  # noqa: BLE001 -- an unreadable bound keeps the landed fixed wait
+        bound = None
+    return RELEASE_PUSH_WAIT_FALLBACK if bound is None else bound + RELEASE_PUSH_WAIT_MARGIN
 
 
 def _release_push_on(cfg, entry) -> bool:
@@ -1629,7 +1649,7 @@ def release_push_prepare(
     hive: str = "",
     gate: str = "",
     *,
-    timeout: float = 3600.0,
+    timeout: float | None = None,
     poll: float = 2.0,
     monotonic: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -1645,7 +1665,8 @@ def release_push_prepare(
        entry step 2 reads routes and accepts), while B's own ``release-exact`` run (RX.7), fired
        by ``just bump``, is still going -- they need a local proof whatever it returns;
     2. wait for that run, for what is left of ``timeout`` (counted from the start, on the
-       injected clock);
+       injected clock; ``None``: :func:`_release_push_wait`, the entries' ``queue_timeout`` +
+       ``timeout`` plus a margin, bh-8bqi9a);
     3. read B's release profile: a key with no local verdict stands on an accepted
        ``release-exact`` attestation of B, re-verified now; a local red outvotes it;
     4. if a key has no proof (not accepted, red, advisory, expired or unverifiable), run the
@@ -1695,6 +1716,8 @@ def release_push_prepare(
     else:
         early = ()  # nothing ran early: a drifted catalog runs today's way, after the wait
     waited = now()
+    if timeout is None:
+        timeout = _release_push_wait(cfg, entry)
     left = max(0.0, timeout - (waited - started))
     _await_remote_run(main, sha, left, poll, monotonic=monotonic, sleep=sleep)
     _reobserve_before_read(entry, cfg, main, sha)
