@@ -1695,6 +1695,9 @@ TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
 LOCAL_DISPATCH_SHAPE = "in-process"
 #: Default ``timeout`` of a gh-actions entry (routing ADR D3), sized from bh-dv4eo's cold walls.
 GH_ACTIONS_DEFAULT_TIMEOUT = "60m"
+#: Default ``queue_timeout`` of a gh-actions entry (bh-1ny163): sized for GitHub's queue when
+#: parallel dispatches take the account's runners (v0.54.1's release run waited 37 min).
+GH_ACTIONS_DEFAULT_QUEUE_TIMEOUT = "60m"
 GH_ACTIONS_DEFAULT_WORKFLOW = ".github/workflows/validate.yml"
 
 #: ``fnox:<profile>/<key>``; the key is an identifier, as ``FnoxBroker`` requires (routing ADR D9).
@@ -1943,7 +1946,19 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     )
     timeout: int | str = Field(
         GH_ACTIONS_DEFAULT_TIMEOUT,
-        description="Run deadline: an int of seconds or <int>[smh] (default 60m).",
+        description=(
+            "Run deadline: an int of seconds or <int>[smh] (default 60m), counted from when the "
+            "run is first seen started; the time it waits in GitHub's queue is queue_timeout's."
+        ),
+    )
+    queue_timeout: int | str = Field(
+        GH_ACTIONS_DEFAULT_QUEUE_TIMEOUT,
+        description=(
+            "How long a found run may wait in GitHub's queue, not started yet, before the gate "
+            "stops waiting on it: an int of seconds or <int>[smh] (default 60m). Wall-clock, "
+            "independent of the poll pacing; a queued dispatched run still shows the workflow's "
+            "name as its title and is waited on, never refused as a foreign run."
+        ),
     )
     shards: dict[str, int] = Field(
         default_factory=dict,
@@ -2061,14 +2076,14 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
             )
         return v
 
-    @field_validator("timeout", mode="before")
+    @field_validator("timeout", "queue_timeout", mode="before")
     @classmethod
     def _not_boolean(cls, v):
         if isinstance(v, bool):
             raise ValueError("a duration is an int of seconds or <int>[smh], not a boolean")
         return v
 
-    @field_validator("timeout")
+    @field_validator("timeout", "queue_timeout")
     @classmethod
     def _duration(cls, v: int | str) -> int | str:
         routing_duration_seconds(v)
@@ -2142,6 +2157,11 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     @property
     def timeout_seconds(self) -> int:
         return routing_duration_seconds(self.timeout)
+
+    @property
+    def queue_timeout_seconds(self) -> int:
+        """How long a found run may stay queued, not started, before the gate gives up on it."""
+        return routing_duration_seconds(self.queue_timeout)
 
     def shard_count(self, key: str) -> int:
         """Shards for ``key`` on this entry: its ``shards`` entry, else 1 (unsharded)."""
