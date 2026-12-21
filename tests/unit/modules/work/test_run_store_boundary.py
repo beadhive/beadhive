@@ -12,7 +12,10 @@ R2  spell a ``validation/runs`` path in a string constant (placeholder templates
     ``validation/runs/<run-id>/...`` in the private-path migration inventory are documentation,
     and ``validation/runs/.summary`` is the triage summary store that shares the artifact root);
 R3  construct ``FilesystemRunStore`` -- only the composition root (``validation_records``) picks
-    the adapter, so the index adapter (bh-p65vt6) plugs in at one place;
+    the adapter, so the SQLite index adapter (``run_store_index``, bh-p65vt6) plugs in at one
+    place. That adapter wraps the filesystem store and reads manifests itself (read only, never a
+    write: ``test_run_store_index.py`` pins the audit trail) through the public layout helpers,
+    so it passes these rules like any other module;
 R4  use the adapter's raw read/write primitives or private state (anything not in
     ``_PUBLIC_ADAPTER_NAMES``): manifests are read and written through the port.
 

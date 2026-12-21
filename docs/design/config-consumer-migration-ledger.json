@@ -2496,6 +2496,13 @@
         "target": "beadhive.config.load_host"
       },
       {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "direct-facade",
+        "line": 95,
+        "path": "tests/test_validation_run_store_config.py",
+        "target": "beadhive.config.load_host"
+      },
+      {
         "facade_target": "beadhive.config.work_identity",
         "kind": "direct-facade",
         "line": 1245,
@@ -3618,6 +3625,7 @@
       "tests/test_two_store_e2e_int.py",
       "tests/test_validation_bypass.py",
       "tests/test_validation_routing_report.py",
+      "tests/test_validation_run_store_config.py",
       "tests/test_work.py",
       "tests/test_work_container_refresh_int.py",
       "tests/test_work_next.py",

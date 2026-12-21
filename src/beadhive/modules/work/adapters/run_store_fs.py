@@ -1,4 +1,7 @@
-"""Filesystem run-record store: the default (and only) :class:`RunRecordStore` adapter.
+"""Filesystem run-record store: the default :class:`RunRecordStore` adapter.
+
+The opt-in SQLite index adapter (``run_store_index``, bh-p65vt6) wraps this one and only reads
+the layout below; every manifest is still written here.
 
 The layout below one hive's ``<git-private>/validation`` root is the audit trail every bh version
 reads, so this adapter owns it exactly as it was before the port existed (bh-987m0n pins the
