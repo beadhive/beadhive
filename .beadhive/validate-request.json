@@ -1,0 +1,14 @@
+{
+  "bead": "bh-en19rc",
+  "commit": "c2e1c05274711e9212a16277f74f9173603542af",
+  "keys": [
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "620a3d245828cc59f6eef18462058230a69aedb5"
+}
