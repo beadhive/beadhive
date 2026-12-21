@@ -54,7 +54,7 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -198,6 +198,33 @@ def _row_for(run_id: str, manifest: Mapping[str, object] | None, identity) -> _R
 def _is_corrupt(exc: sqlite3.Error) -> bool:
     code = getattr(exc, "sqlite_errorcode", None)
     return isinstance(code, int) and (code & 0xFF) in _CORRUPT_CODES
+
+
+@dataclass(frozen=True, slots=True)
+class DriftSample:
+    """Result of :meth:`SqliteIndexRunStore.sample_drift`: a bounded, read-only comparison."""
+
+    #: Run directories on disk and rows in the index (both full counts, names only).
+    on_disk: int
+    indexed: int
+    #: How many rows had their manifest re-read and compared (at most the requested limit).
+    sampled: int
+    #: Every disagreement found: all unindexed and orphaned names, plus the sampled mismatches.
+    discrepancies: tuple[Discrepancy, ...]
+
+    @property
+    def consistent(self) -> bool:
+        return not self.discrepancies
+
+
+def stride_sample(run_ids: list[str], limit: int) -> list[str]:
+    """Deterministic default sampler: ``limit`` evenly spaced ids from the sorted ``run_ids``."""
+    if limit <= 0:
+        return []
+    if len(run_ids) <= limit:
+        return list(run_ids)
+    step = len(run_ids) / limit
+    return [run_ids[int(i * step)] for i in range(limit)]
 
 
 class SqliteIndexRunStore:
@@ -541,6 +568,53 @@ class SqliteIndexRunStore:
                 found.append(Discrepancy(name, "outdated" if same_fields else "stale"))
         found.extend(Discrepancy(run_id, "orphaned") for run_id in sorted(recorded))
         return found
+
+    def sample_drift(
+        self,
+        *,
+        limit: int,
+        pick: Callable[[list[str], int], Iterable[str]] = stride_sample,
+    ) -> DriftSample | None:
+        """A cheap, read-only drift check; ``None`` when no usable index file exists.
+
+        Unlike :meth:`verify` this never creates, repairs or locks the index: it opens an
+        existing file read only, compares the run directory names (one ``scandir``) with the
+        indexed ids (every unindexed or orphaned name is reported), and re-reads at most
+        ``limit`` manifests, chosen by ``pick(sorted_common_ids, limit)`` (deterministic by
+        default), against their rows. Manifests are only opened for reading.
+        """
+        if not self.index_path.is_file():
+            return None
+        names = self._listing()
+        if names is None:
+            raise OSError(f"cannot list {self.runs_dir}")
+        try:
+            db = sqlite3.connect(
+                f"file:{self.index_path}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000
+            )
+        except sqlite3.Error:
+            return None
+        try:
+            if _meta(db, "schema") != SCHEMA_VERSION:
+                return None
+            recorded = {
+                row[0]: tuple(row)
+                for row in db.execute(f"SELECT {', '.join(_COLUMNS)} FROM runs").fetchall()
+            }
+        except sqlite3.Error:
+            return None
+        finally:
+            db.close()
+        on_disk = set(names)
+        found = [Discrepancy(n, "unindexed") for n in names if n not in recorded]
+        found += [Discrepancy(r, "orphaned") for r in sorted(recorded) if r not in on_disk]
+        common = [n for n in names if n in recorded]
+        chosen = list(pick(common, limit))[: max(limit, 0)]
+        for name in chosen:
+            if (current := self._row(name).values()) != recorded[name]:
+                same = current[: -len(_IDENTITY)] == recorded[name][: -len(_IDENTITY)]
+                found.append(Discrepancy(name, "outdated" if same else "stale"))
+        return DriftSample(len(names), len(recorded), len(chosen), tuple(found))
 
 
 def _where(query: RunQuery | None) -> tuple[str, tuple[str, ...]] | None:

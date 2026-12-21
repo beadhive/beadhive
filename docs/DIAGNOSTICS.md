@@ -56,6 +56,12 @@ even when `warnings` is configured into the skip list.
   `bh-app-*`, `pytest-of-*/pytest-*` untouched for an hour), it names that as the likely cause
   and points at the sweep (bh-x2g6v, bh-nw73c). A key that waits also prints this to the gate's
   output: after 10 seconds, then every 5 minutes while it still waits.
+- **Run-record index** (`--section run_store_index`) — per hive on the `sqlite` run-store
+  adapter, whether `<git-private>/validation/index/runs.sqlite3` still matches the manifests: a
+  directory listing, plus a bounded deterministic sample of manifests compared with their rows.
+  Drift is a warning naming the differing runs and the rebuild command. Silent on the
+  `filesystem` adapter or with no index; read only (never creates the index, never writes a
+  manifest). See [the how-to](runbooks/run-record-index.md).
 - **Warnings** — orgs missing from `config.yaml`, required-org prefix violations, prefix
   collisions, git repos git-workspace isn't tracking, folders with no git repo, unrecognized
   top-level folders, hives missing a local `.beads/`, workspace-lock.toml paths nested deeper

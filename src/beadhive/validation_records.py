@@ -154,6 +154,50 @@ def rebuild_run_index(hive: str | Path) -> int | None:
     return store.rebuild()
 
 
+def run_index_drift(
+    hive: str | Path,
+    *,
+    limit: int = 64,
+    pick=run_store_index.stride_sample,
+    adapter: str | None = None,
+) -> run_store_index.DriftSample | None:
+    """Bounded read-only drift check of the hive's run index (``bh doctor``); ``None`` (nothing
+    to check) when the host uses the filesystem adapter, the private root cannot be resolved, or
+    no index exists. Never creates the index and never writes a manifest."""
+    if (adapter or run_store_adapter()) != "sqlite":
+        return None
+    root = _validation_root(hive)
+    if root is None:
+        return None
+    store = run_store_at(root, adapter="sqlite")
+    assert isinstance(store, run_store_index.SqliteIndexRunStore)
+    return store.sample_drift(limit=limit, pick=pick)
+
+
+#: The command ``bh doctor`` names to rebuild a drifted index (read only over the manifests).
+REBUILD_COMMAND = "uv run python -m beadhive.validation_records rebuild-index {hive}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m beadhive.validation_records rebuild-index <hive-path>``."""
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 2 or args[0] != "rebuild-index":
+        print("usage: python -m beadhive.validation_records rebuild-index <hive-path>")
+        return 2
+    count = rebuild_run_index(args[1])
+    if count is None:
+        print(f"cannot resolve the private root of {args[1]}")
+        return 1
+    print(f"rebuilt the run index: {count} runs indexed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
 def run_store(hive: str | Path, *, create: bool = False) -> RunRecordStore | None:
     """The hive's run-record store, or ``None`` when its private root cannot be resolved."""
     root = _validation_root(hive, create=create)

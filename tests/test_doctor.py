@@ -1380,6 +1380,7 @@ _DOCTOR_SECTIONS = {
     "forward",
     "validation_routing",
     "validation_broker",
+    "run_store_index",
     "warnings",
     "timings",
     "skipped_sections",
