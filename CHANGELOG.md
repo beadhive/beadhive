@@ -13,6 +13,28 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.3 (2026-12-21)
+
+### Fix
+
+- **tests**: exempt uv's cache lock probe in the private-path policy
+- **release**: derive the prepare wait from queue_timeout + timeout
+- **validation**: keep a left run when a re-observe poll or fetch fails
+- **validation**: give a run started under the default title a bounded title grace
+- **frame-bridge**: deliver a demo invalidation on the daemon event alone
+- **isolation**: reap the fence's namespace pid 1 before the front door returns
+- **validation**: skip a uv cache a running uv holds instead of waiting on it
+
+### Refactor
+
+- **config**: turn the config dependency ledger into a one-way ratchet
+
+### Perf
+
+- **release**: carry docs through a bump whose changelog only gained its section
+- **ci**: restore a main-built git in validate-setup instead of building it
+- **rust**: bump sccache pin to 0.22.0 and key manifest-dir env deps per checkout
+
 ## v0.54.2 (2026-12-21)
 
 ### Feat
