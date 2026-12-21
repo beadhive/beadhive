@@ -104,8 +104,11 @@ def _bundle(tmp_path: Path, *, omit: str = "") -> Path:
 class _Fake:
     """`subprocess.run` for a tag at 0.51.0 whose bundle answers as configured."""
 
-    def __init__(self, package: Path, *, flake: str, stamp: str, bd: str = "1.3.4") -> None:
+    def __init__(
+        self, package: Path, *, flake: str, stamp: str, bd: str = "1.3.4", measured: str = ""
+    ) -> None:
         self.package, self.flake, self.stamp, self.bd = package, flake, stamp, bd
+        self.measured = measured  # the release-measurement check's stderr; non-empty fails it
         self.calls: list[tuple[list[str], dict[str, str] | None]] = []
 
     def read(self, root: Path, ref: str, path: str) -> str:
@@ -116,6 +119,10 @@ class _Fake:
         self.calls.append((argv, env if isinstance(env, dict) else None))
         if argv[0] == "git":
             out = SHA
+        elif argv[:2] == ["nix", "eval"]:
+            out = "x86_64-linux"
+        elif argv[0] == "nix" and argv[-1].endswith(".release-measurement"):
+            return subprocess.CompletedProcess(argv, int(bool(self.measured)), "", self.measured)
         elif argv[0] == "nix":
             out = str(self.package)
         elif argv[0].endswith("/bd"):
@@ -158,6 +165,63 @@ def test_verify_bh_builds_and_checks_the_channel_bundle(
     for _, env in ran:
         assert env is not None and env["PATH"] == str(fake.package / "bin")
         assert set(env) == {"PATH", "HOME"}
+
+
+MEASURED = BUNDLED + "  release-measurement = pkgs.runCommand x;\n"
+
+
+@pytest.mark.parametrize("channel", CHANNELS)
+def test_verify_bh_builds_the_release_measurement_check_when_the_tag_defines_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, channel: str
+) -> None:
+    fake = _Fake(_bundle(tmp_path), flake=MEASURED, stamp=channel)
+    _patch(monkeypatch, fake)
+    assert POLICY.verify_bh(tmp_path, "v0.51.0", channel=channel, beads="1.3.4") == "0.51.0"
+    assert fake.calls[-1][0] == [
+        "nix",
+        "build",
+        "--no-link",
+        f"git+file://{tmp_path}?rev={SHA}#checks.x86_64-linux.release-measurement",
+    ]
+
+
+def test_verify_bh_of_a_tag_without_the_check_does_not_build_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _Fake(_bundle(tmp_path), flake=BUNDLED, stamp="latest")
+    _patch(monkeypatch, fake)
+    POLICY.verify_bh(tmp_path, "v0.51.0", channel="latest", beads="1.3.4")
+    assert not [argv for argv, _ in fake.calls if "release-measurement" in argv[-1]]
+
+
+def test_verify_bh_refuses_a_bundle_that_measures_another_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = "beadhive/assets/guides/setup/scripts/preflight.sh"
+    stderr = (
+        "packages.latest: measures a different release than beadhive-0.51.0-py3-none-any.whl\n"
+        f"  {script}: installed bytes differ from the wheel's\n"
+    )
+    _patch(monkeypatch, _Fake(_bundle(tmp_path), flake=MEASURED, stamp="latest", measured=stderr))
+    with pytest.raises(ValueError, match="release-measurement failed") as refused:
+        POLICY.verify_bh(tmp_path, "v0.51.0", channel="latest", beads="1.3.4")
+    assert f"{script}: installed bytes differ" in str(refused.value)
+
+
+@pytest.mark.reads_repo(paths=["flake.nix"])
+def test_the_flake_holds_every_beadhive_output_to_the_wheels_measurement() -> None:
+    """bh-ppkfrd: no shebang patching of the beadhive package, and a check that proves it."""
+    flake = _flake()
+    assert POLICY._RELEASE_MEASUREMENT.search(flake)
+    assert re.search(
+        r"beadhive = prev\.beadhive\.overrideAttrs.*?dontPatchShebangs = true;", flake, re.S
+    )
+    check = re.search(r"release-measurement = let(.*?)\n\s*\);", flake, re.S)
+    assert check, "the release-measurement check is missing"
+    assert "./scripts/release-parity.py" in check.group(1)
+    assert "self.packages.${system}.bh.beadhiveWheel" in check.group(1)
+    for output in ("bh", "bh-native", "stable", "latest"):
+        assert re.search(rf"\n\s*{output} = self\.packages\.\$\{{system\}}\.", check.group(1))
 
 
 def test_verify_bh_refuses_a_bundle_stamped_for_the_other_channel(

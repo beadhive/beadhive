@@ -40,6 +40,8 @@ def test_drop_step_precedes_every_step_that_runs_apt() -> None:
 
 def test_every_apt_get_update_in_the_action_is_after_the_drop() -> None:
     for path in ACTION_DIR.iterdir():
+        if not path.is_file():  # a __pycache__ left by an import of git_prebuilt.py
+            continue
         text = path.read_text()
         if path == DROP or "apt-get update" not in text:
             continue

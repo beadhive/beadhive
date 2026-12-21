@@ -1080,7 +1080,7 @@ refresh-test-durations reports=".bh/validation/runs/*/reports/*.xml":
 # fixture-heavy tests instead of leaving a late queue to one worker. Preserve the
 # complete integration collection, fixed worker bound, fence, and watchdog limit.
 test-integration-land:
-    env ${BH_GRANT_DOLT_SERVERS:+BH_DOLT_SLOTS=$BH_GRANT_DOLT_SERVERS} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+    env ${BH_GRANT_DOLT_SERVERS:+BH_DOLT_SLOTS=$BH_GRANT_DOLT_SERVERS} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout ${BH_TEST_TIMEOUT_SECONDS:-2400} -- \
         ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{integration_workers}}} tests --dist {{test_dist}} -m "integration"
 
 # ADR condition 9 (bh-p07dv): re-run the Dolt/bd trigger-semantics canary. REQUIRED on every Dolt

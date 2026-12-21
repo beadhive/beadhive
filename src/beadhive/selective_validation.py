@@ -1617,6 +1617,10 @@ class ReleaseDispatch:
     refused: str = ""
     #: The validate refs of the requests sent, gate runs first, then shadows.
     sent: tuple[str, ...] = ()
+    #: Gate runs left in GitHub's queue past the entry's ``queue_timeout``, not cancelled, as
+    #: JSON (``validation_router.LeftRun``): a later release re-observes them by run id
+    #: (:func:`reobserve_release`, bh-1ny163).
+    left: tuple[dict, ...] = ()
 
 
 #: The longest gap between two polls of a ``release-exact`` run (bh-34saje).  The default pacing
@@ -1626,20 +1630,10 @@ class ReleaseDispatch:
 RELEASE_POLL_MAX_DELAY = 15.0
 
 
-def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -> ReleaseDispatch:
-    """Dispatch R = ``commit`` as a ``release-exact`` run and wait for it (trust ADR Amendment
-    RX, RX.3 steps 1-2); the caller has checked R is the integration branch's tip.
-
-    Every active key the ``release`` profile selects is routed at ``release-exact`` with R as
-    the candidate and R's release label as the request's bead, whatever local evidence it has:
-    a key the trust seam counts there goes out as a ``gate`` job, a key the entry admits but
-    does not count rides that request as evidence (or, with nothing to ride, gets an advisory
-    ``shadow`` request), so keys not yet accepted still collect evidence.  The remote gate runs
-    are waited on within each entry's ``timeout``; their results go through ``attest`` at
-    ``release-exact`` and only an ``Accepted`` one is written, to the attested store.  No key
-    runs locally here (a remote red or advisory key is merely not accepted), and nothing is
-    written to ``runs/``, ``verdicts/`` or ``carried/``.  Shadows are released for a later
-    reclaim pass to ingest once terminal."""
+def _release_router(entry, cfg, *, commit: str, repo_path: str | None):
+    """R's ``release-exact`` router, as ``(router, repo, label, pending keys)``, or the
+    :class:`ReleaseDispatch` refusal: one build for :func:`dispatch_release` and
+    :func:`reobserve_release`, its polls capped at :data:`RELEASE_POLL_MAX_DELAY`."""
     from . import registry
     from .modules.work.application.validation_router import Pacing
     from .modules.work.domain.landing_boundary import release_label
@@ -1669,6 +1663,29 @@ def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -
         return ReleaseDispatch(refused="no router for this gate (routing refused or off)")
     if router.boundary != "release-exact":
         return ReleaseDispatch(refused=f"the gate's column is {router.boundary}, not release-exact")
+    return router, repo, label, pending
+
+
+def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -> ReleaseDispatch:
+    """Dispatch R = ``commit`` as a ``release-exact`` run and wait for it (trust ADR Amendment
+    RX, RX.3 steps 1-2); the caller has checked R is the integration branch's tip.
+
+    Every active key the ``release`` profile selects is routed at ``release-exact`` with R as
+    the candidate and R's release label as the request's bead, whatever local evidence it has:
+    a key the trust seam counts there goes out as a ``gate`` job, a key the entry admits but
+    does not count rides that request as evidence (or, with nothing to ride, gets an advisory
+    ``shadow`` request), so keys not yet accepted still collect evidence.  The remote gate runs
+    are waited on within each entry's ``timeout``; their results go through ``attest`` at
+    ``release-exact`` and only an ``Accepted`` one is written, to the attested store.  No key
+    runs locally here (a remote red or advisory key is merely not accepted), and nothing is
+    written to ``runs/``, ``verdicts/`` or ``carried/``.  Shadows are released for a later
+    reclaim pass to ingest once terminal.  A gate run still in GitHub's queue past its entry's
+    ``queue_timeout`` is left running and returned in ``left`` (bh-1ny163), for
+    :func:`reobserve_release`."""
+    built = _release_router(entry, cfg, commit=commit, repo_path=repo_path)
+    if isinstance(built, ReleaseDispatch):
+        return built
+    router, repo, label, pending = built
     names = tuple(key.name for key in pending)
     not_here: list[str] = []
 
@@ -1688,7 +1705,55 @@ def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -
     finally:
         gate.close()
     accepted = frozenset(name for name, rc in results.items() if rc == 0 and name not in not_here)
-    return ReleaseDispatch(keys=names, accepted=accepted, sent=sent)
+    left = tuple(run.to_json() for run in gate.left)
+    return ReleaseDispatch(keys=names, accepted=accepted, sent=sent, left=left)
+
+
+def reobserve_release(
+    entry, cfg, *, commit: str, runs: Sequence[Mapping], repo_path: str | None = None
+) -> ReleaseDispatch:
+    """Re-observe R = ``commit``'s ``release-exact`` gate runs an earlier dispatch left in
+    GitHub's queue (``runs``: :attr:`ReleaseDispatch.left` records), by run id, instead of
+    dispatching a new run (bh-1ny163).
+
+    The router is built as :func:`dispatch_release` builds it; each run is adopted
+    (``ValidationRouter.adopt``: its ledger entry back under this process, its title proven at
+    the poll) and polled ONCE.  A completed run's keys go through ``attest`` at
+    ``release-exact`` and only an ``Accepted`` one is written, to the attested store, exactly as
+    for a run this process dispatched.  A run not complete yet, or whose poll or result fetch
+    fails (bh-8bqi9a), is released again (never cancelled) and returned in ``left``; a run that
+    cannot be adopted, is refused as foreign, or that completed, is dropped.  Nothing is
+    dispatched and no key runs locally."""
+    from .modules.work.application.validation_router import Candidate, LeftRun
+
+    built = _release_router(entry, cfg, commit=commit, repo_path=repo_path)
+    if isinstance(built, ReleaseDispatch):
+        return built
+    router, _repo, label, pending = built
+    tree = validation_ledger.tree_of(entry, commit) or ""
+    candidate = Candidate(tree=tree, commit=commit, bead=label, release=commit)
+    gate_keys = [_gate_key(key) for key in pending]
+    accepted: set[str] = set()
+    left: list[dict] = []
+    for record in runs:
+        try:
+            run = LeftRun.from_json(record)
+        except (KeyError, TypeError, ValueError) as exc:
+            typer.echo(f"  ! a recorded release-exact run is unreadable ({type(exc).__name__})")
+            continue
+        adopted = router.adopt(gate_keys, candidate, run)
+        if isinstance(adopted, str):
+            typer.echo(f"  ! run {run.run_id} cannot be re-observed: {adopted}")
+            continue
+        typer.echo(f"  → re-observing run {run.run_id} on {run.entry.name} ({run.entry.ref.ref})")
+        try:
+            results = adopted.observe()
+            left.extend(still.to_json() for still in adopted.left)
+        finally:
+            adopted.close()
+        accepted.update(name for name, rc in results.items() if rc == 0)
+    names = tuple(key.name for key in pending)
+    return ReleaseDispatch(keys=names, accepted=frozenset(accepted), left=tuple(left))
 
 
 def _profile_keys(entry, cfg, keys: Sequence, phase: str | None, main_gate: bool):

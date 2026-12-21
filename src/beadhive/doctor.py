@@ -3713,6 +3713,10 @@ def _bd_schema_skew_warnings(cfg, hives, root: Path) -> list[str]:
         return []
 
     local = dolt_health.local_bd_schema_version()
+    if local.version is None and local.reason_code in dolt_health.PROBE_FAILURE_REASONS:
+        # bd is installed but the isolated scratch probe failed (bh-nzprm1): name it once
+        # rather than going silent, then stop — there is still nothing to compare against.
+        return [f"\u26a0 local bd schema version: {local.detail}"]
     if local.version is None:
         return []  # can't judge what THIS bd supports — nothing to compare (dolt_fix_advisory's
         # own precedent: stay silent rather than warn off an unconfirmed premise)
@@ -3804,6 +3808,8 @@ def _bd_schema_skew_warnings(cfg, hives, root: Path) -> list[str]:
 
         age_days = hive_schema.age_seconds(record) / 86400.0
         if advisory:
+            if local.reason_code == dolt_health.REASON_FALLBACK:
+                advisory += " [this bd's version is a known-version-table fallback, not measured]"
             if stale:
                 advisory += (
                     f" [recorded {age_days:.1f}d ago and this run's re-probe failed — "

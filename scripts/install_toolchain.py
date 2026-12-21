@@ -279,8 +279,8 @@ def _install_git(
             ) from None
     src = work / f"git-{tool['version']}"
     jobs = os.environ.get("TOOLCHAIN_MAKE_JOBS") or str(os.cpu_count() or 2)
-    # git >= 2.55 builds a Rust component by default; NO_RUST keeps the build to gcc + make.
-    flags = [f"prefix={root}", "NO_TCLTK=1", "NO_RUST=YesPlease"]
+    # The manifest's make_flags (NO_RUST among them); they also key the main-built artifact.
+    flags = [f"prefix={root}", *tool["make_flags"]]
     subprocess.run(["make", "-C", str(src), f"-j{jobs}", *flags, "all"], check=True)
     _run(["make", "-C", str(src), *flags, "install"], target=root)
 

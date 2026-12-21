@@ -575,6 +575,16 @@ class RouteLedger:
             self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
 
+    def restore(self, entry: LedgerEntry) -> LedgerEntry:
+        """Write ``entry`` back as this process's ``open`` request (bh-1ny163): a run an earlier
+        gate left, re-observed by its run id.  Its ref, keys, correlation id, column and cancel
+        record are kept (an ``abandoned`` run is never cancelled by reclaim); the owner, state
+        and reason are this process's.  Replaces whatever the ledger holds under its job."""
+        restored = replace(entry, owner=self._owner(), state="open", reason="")
+        with self._locked():
+            self._write(self._path(restored.name, restored.job), restored.to_json())
+        return restored
+
     def close(self, entry: LedgerEntry) -> None:
         with self._locked():
             self._path(entry.name, entry.job).unlink(missing_ok=True)

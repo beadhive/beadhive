@@ -548,6 +548,8 @@ def test_the_scripts_hand_their_arguments_to_the_release_functions(monkeypatch):
     remote = _script("release_attest_remote")
     assert remote.main(["abc", "--hive", "mr", "--no-local"]) == 1
     assert seen[-1] == (("abc", "mr", ""), {"local": False})
+    assert remote.main(["abc", "--run-id", "50691291954"]) == 1  # bh-1ny163
+    assert seen[-1] == (("abc", "", ""), {"local": True, "run_id": 50691291954})
 
 
 @pytest.mark.reads_repo(paths=["justfile"])

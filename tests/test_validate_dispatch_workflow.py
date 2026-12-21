@@ -38,6 +38,8 @@ ACTION = ROOT / ".github" / "actions" / "validate-setup" / "action.yml"
 TOOLING = "${{ github.workflow_sha }}"
 CANDIDATE = "${{ needs.plan.outputs.commit }}"
 SIGNING = {"contents": "read", "id-token": "write", "attestations": "write"}
+#: The jobs that run the setup's full profile also read the main-built git artifact (bh-atzrge).
+READS_GIT_ARTIFACT = {"contents": "read", "actions": "read"}
 PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 
 reads_workflow = pytest.mark.reads_repo(
@@ -85,7 +87,13 @@ def test_only_the_signing_job_can_mint_an_oidc_token_or_write_attestations():
     with_permissions = {
         name: job["permissions"] for name, job in document["jobs"].items() if "permissions" in job
     }
-    assert with_permissions == {"attest": SIGNING}
+    # The full-profile setup jobs add `actions: read` (the main-built git, bh-atzrge): a read,
+    # never a write, so the signer stays the only job that can mint a token or write anything.
+    reads = {name: READS_GIT_ARTIFACT for name in ("shard", "shard-unfenced", "leg")}
+    assert with_permissions == {"attest": SIGNING} | reads
+    for name, grants in with_permissions.items():
+        if name != "attest":
+            assert set(grants.values()) == {"read"}, name
     text = WORKFLOW.read_text(encoding="utf-8")
     for grant in ("id-token: write", "attestations: write"):  # comments aside
         assert len(re.findall(rf"^\s+{grant}$", text, flags=re.MULTILINE)) == 1
@@ -838,6 +846,7 @@ def test_the_collect_profile_skips_node_git_from_source_and_bubblewrap():
     (node,) = [s for s in action["runs"]["steps"] if "setup-node" in str(s.get("uses", ""))]
     assert node["if"] == skipped
     assert _action_step(action, "enable the fence")["if"] == skipped
+    assert _action_step(action, "git, the pinned version")["if"] == skipped  # bh-atzrge
     assert _action_step(action, "uv sync (venv, and an offline")["if"] == skipped
     assert "inputs.profile != 'collect'" in _action_step(action, "rust toolchains")["if"]
     slim = _action_step(action, "the collect profile's venv")
@@ -853,13 +862,14 @@ def test_the_collect_profile_skips_node_git_from_source_and_bubblewrap():
 
 @pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
 @pytest.mark.parametrize(
-    ("profile", "calls"),
+    ("profile", "key", "calls"),
     [
-        ("collect", [["--tool", "uv", "--tool", "just", "--tool", "bd"]]),
-        ("full", [[], ["--tool", "git"]]),
+        ("collect", "stateful", [["--tool", "uv", "--tool", "just", "--tool", "bd"]]),
+        ("full", "stateful", [[]]),  # git is the next step's (bh-atzrge)
+        ("full", "rust", [[], ["--tool", "cargo-deny"]]),
     ],
 )
-def test_the_installer_step_installs_only_what_the_profile_needs(tmp_path, profile, calls):
+def test_the_installer_step_installs_only_what_the_profile_needs(tmp_path, profile, key, calls):
     """The installer step, run as written against a recording stand-in for the installer."""
     step = _action_step(
         yaml.safe_load(ACTION.read_text(encoding="utf-8")), "install the pinned toolchain"
@@ -873,7 +883,7 @@ def test_the_installer_step_installs_only_what_the_profile_needs(tmp_path, profi
     )
     env = {
         "PATH": os.environ["PATH"],
-        "ATTEST_KEY": "stateful",
+        "ATTEST_KEY": key,
         "TOOLING": str(tooling),
         "PROFILE": profile,
     }
