@@ -107,6 +107,11 @@ __all__ = [
     "dispatch_main_with_input",
     "find_dispatched_run",
     "ingest",
+    "is_dispatched_run",
+    "is_queued_dispatch",
+    "is_running_unnamed_dispatch",
+    "is_unnamed_dispatch",
+    "observed_fields",
     "read_dispatched_run",
     "run_gh",
     "wait_for_run",
@@ -785,6 +790,9 @@ class DispatchedRun:
     branch: str
     workflow_sha: str
     found_by: str
+    #: Found while still in GitHub's queue (:func:`is_queued_dispatch`): its title is still the
+    #: workflow's name, so it is not yet proven to be the run of ``corr`` (bh-1ny163).
+    queued: bool = False
 
 
 def dispatch_inputs(
@@ -829,7 +837,7 @@ def _printed_run_id(text: str, repository: str) -> int | None:
     return int(found.group(1)) if found else None
 
 
-def _is_dispatched(run: object, *, title: str, branch: str, workflow_name: str) -> bool:
+def _is_dispatched(run: object, *, title: str | None, branch: str, workflow_name: str) -> bool:
     """Whether gh's ``run`` JSON is the dispatch workflow's run of ``title`` on ``branch``."""
     return (
         isinstance(run, dict)
@@ -842,6 +850,70 @@ def _is_dispatched(run: object, *, title: str, branch: str, workflow_name: str) 
         and run.get("workflowName") == workflow_name
         and run.get("displayTitle") == title
         and is_object_id(run.get("headSha"))
+    )
+
+
+def is_dispatched_run(
+    run: object, *, run_id: int, title: str, branch: str, workflow_name: str
+) -> bool:
+    """Whether gh's ``run`` JSON is run ``run_id`` itself, the dispatch workflow's run of
+    ``title`` on ``branch`` (what :func:`read_dispatched_run` accepts)."""
+    return (
+        _is_dispatched(run, title=title, branch=branch, workflow_name=workflow_name)
+        and isinstance(run, dict)
+        and run["databaseId"] == run_id
+    )
+
+
+#: GitHub run statuses of a run no job of which has started.
+_NOT_STARTED = frozenset(name for name, state in _STATES.items() if state == "queued")
+
+
+def is_queued_dispatch(run: object, *, run_id: int, branch: str, workflow_name: str) -> bool:
+    """Whether gh's ``run`` JSON is run ``run_id`` of the dispatch workflow on ``branch``, still in
+    GitHub's queue (bh-1ny163).
+
+    GitHub evaluates a workflow's ``run-name`` only when the run starts, so until then the run's
+    ``displayTitle`` is the workflow's own name.  Such a run is every field of the dispatched run
+    but the title, with a not-started status: it is waited on, not refused.  A run with any
+    other title (another correlation id: a foreign run) or that has started under the default
+    title is not queued."""
+    return (
+        is_unnamed_dispatch(run, run_id=run_id, branch=branch, workflow_name=workflow_name)
+        and isinstance(run, dict)
+        and run.get("status") in _NOT_STARTED
+    )
+
+
+#: GitHub run statuses of a run that is running: started, not completed.
+_RUNNING = frozenset(name for name, state in _STATES.items() if state == "running")
+
+
+def is_unnamed_dispatch(run: object, *, run_id: int, branch: str, workflow_name: str) -> bool:
+    """Whether gh's ``run`` JSON is run ``run_id`` of the dispatch workflow on ``branch`` showing
+    the workflow's own name as its title (GitHub's default title before ``run-name`` is
+    evaluated), whatever its status: every field of the dispatched run but the title, which is
+    not proven either way (bh-8bqi9a).  A run under any other title is never unnamed."""
+    return (
+        isinstance(run, dict)
+        and run.get("databaseId") == run_id
+        and run.get("displayTitle") == workflow_name
+        and _is_dispatched(
+            {**run, "displayTitle": None}, title=None, branch=branch, workflow_name=workflow_name
+        )
+    )
+
+
+def is_running_unnamed_dispatch(
+    run: object, *, run_id: int, branch: str, workflow_name: str
+) -> bool:
+    """:func:`is_unnamed_dispatch` for a run that has started and not completed: GitHub may still
+    show the default title for a moment after the run starts (bh-8bqi9a), so such a run is given
+    a bounded grace to show its own title before it is refused."""
+    return (
+        is_unnamed_dispatch(run, run_id=run_id, branch=branch, workflow_name=workflow_name)
+        and isinstance(run, dict)
+        and run.get("status") in _RUNNING
     )
 
 
@@ -917,6 +989,11 @@ _OBSERVED_FIELDS = ("displayTitle", "workflowName", "event", "headBranch", "atte
 _OBSERVED_CHARS = 60
 
 
+def observed_fields(view: object) -> str:
+    """``view``'s identifying fields as gh answered them, redacted: what a refusal names."""
+    return _observed(view)
+
+
 def _observed(view: object) -> str:
     """``view``'s identifying fields as gh answered them (head sha short), redacted."""
     if not isinstance(view, dict):
@@ -957,6 +1034,7 @@ def read_dispatched_run(
     workflow_name: str = DISPATCH_WORKFLOW_NAME,
     lookup: DispatchLookup = _ONE_READ,
     sleep: Callable[[float], None] = time.sleep,
+    queued_ok: bool = False,
 ) -> dict:
     """``gh run view <run_id>``, refused unless it is the dispatched run of ``title``.
 
@@ -968,6 +1046,9 @@ def read_dispatched_run(
     with no ``lookup`` it is one read (``_ONE_READ``).
     A not-found answer (HTTP 404: the run id is not visible yet) counts as "not the dispatched
     run yet" and is re-read the same way; any other gh error raises on the first read.
+    With ``queued_ok`` a run still in GitHub's queue (:func:`is_queued_dispatch`: the workflow's
+    name as its title, not started) is returned at once, its title unproven: the caller waits on
+    it and proves the title once it starts (bh-1ny163).  A run of another title is never queued.
     Raises :class:`RemoteBackendError` otherwise, naming the fields gh last answered.
     """
     attempts = max(lookup.attempts, 1)
@@ -976,6 +1057,10 @@ def read_dispatched_run(
     for attempt in range(attempts):
         view = _view_or_not_found(gh, args)
         if _is_dispatched(view, title=title, branch=branch, workflow_name=workflow_name):
+            break
+        if queued_ok and is_queued_dispatch(
+            view, run_id=run_id, branch=branch, workflow_name=workflow_name
+        ):
             break
         if attempt + 1 < attempts:
             sleep(lookup.delay)
@@ -1005,6 +1090,7 @@ def dispatch_main_with_input(
     workflow_name: str = DISPATCH_WORKFLOW_NAME,
     lookup: DispatchLookup = DispatchLookup(),  # noqa: B008 - frozen, immutable default
     sleep: Callable[[float], None] = time.sleep,
+    queued_ok: bool = False,
 ) -> DispatchedRun:
     """Dispatch the phase-2 workflow on ``branch`` for ``ref``'s pushed wrapper; find its run.
 
@@ -1015,6 +1101,8 @@ def dispatch_main_with_input(
     ``lookup.attempts`` times with ``sleep`` (injected) between.  The run found is read back
     (``gh run view``, again up to ``lookup.attempts`` reads, :func:`read_dispatched_run`) and
     must be the dispatch workflow's ``workflow_dispatch`` run on ``branch`` named for ``corr``.
+    With ``queued_ok`` a run still in GitHub's queue is returned at once with ``queued`` set
+    (:func:`read_dispatched_run`).
     Raises :class:`RemoteBackendError` (redacted) when the dispatch is refused, the run is not
     found in time, or the run found is not that run.
     """
@@ -1066,6 +1154,7 @@ def dispatch_main_with_input(
         workflow_name=workflow_name,
         lookup=lookup,
         sleep=sleep,
+        queued_ok=queued_ok,
     )
     return DispatchedRun(
         run=ref.with_run(run_id, view["attempt"]),
@@ -1075,4 +1164,5 @@ def dispatch_main_with_input(
         branch=branch,
         workflow_sha=view["headSha"],
         found_by=found_by,
+        queued=view.get("displayTitle") != title,
     )

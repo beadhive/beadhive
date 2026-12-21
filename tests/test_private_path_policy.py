@@ -387,6 +387,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("host_runtime_stage.py", "write_seal", ".bh-release")
     | _owned("host_runtime_stage.py", "_build", ".inuse")
     | _owned("host_runtime_stage.py", "unused", ".inuse")
+    # uv's own cache lock file inside the uv cache directory (not repo-private state); the
+    # reclaim probe only flocks it non-blocking to see whether a uv process holds the cache.
+    | _owned("validation_uv_reclaim.py", "cache_in_use", ".lock")
     | _owned("hq_git_broker.py", "serve", "bh-authority-policy.json")
     # Beads/Dolt own their repository and embedded-store roots.
     # Dolt owns its soft-delete area and database directories; the scratch config home lives

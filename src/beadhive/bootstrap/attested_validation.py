@@ -343,6 +343,29 @@ def release_push_entries(cfg, entry) -> tuple[str, ...]:
     return accepted
 
 
+def release_push_wait_seconds(cfg, entry) -> int | None:
+    """The longest B's ``release-exact`` gate run can keep one entry step 2 reads
+    (:func:`release_push_entries`) waiting, in seconds (bh-8bqi9a): its ``queue_timeout``
+    (counted from the dispatch) plus its ``timeout`` (counted from the run's start), the largest
+    over those entries.  ``None`` when step 2 reads no entry, the routing section does not
+    validate or none of them carries both bounds.  A config read and nothing else."""
+    entries = release_push_entries(cfg, entry)
+    if not entries:
+        return None
+    try:
+        routing = routing_config.effective_routing(_work(cfg), _work(entry) or None)
+    except ValueError:  # a pydantic ValidationError is a ValueError too
+        return None
+    backends = {backend.name: backend for backend in routing.enabled_backends()}
+    bounds = [
+        queue + run
+        for name in entries
+        if isinstance(queue := getattr(backends.get(name), "queue_timeout_seconds", None), int)
+        and isinstance(run := getattr(backends.get(name), "timeout_seconds", None), int)
+    ]
+    return max(bounds) if bounds else None
+
+
 def release_push_keys(cfg, entry, keys: Iterable[str]) -> frozenset[str] | None:
     """Of ``keys``, those B's ``release-exact`` run may prove for the release push (RX.6): an
     entry step 2 reads (:func:`release_push_entries`) whose routing entry's ``accepts`` admits

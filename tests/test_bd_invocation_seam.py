@@ -94,7 +94,7 @@ def test_source_has_no_unjustified_raw_bd_invocations():
                     if isinstance(call.func, ast.Attribute)
                     else ""
                 )
-                if name not in {"run", "_run", "run_bounded"}:
+                if name not in {"run", "_run", "run_bounded", "bounded"}:
                     continue
                 if not call.args or not isinstance(call.args[0], (ast.List, ast.Tuple)):
                     continue
@@ -108,7 +108,7 @@ def test_source_has_no_unjustified_raw_bd_invocations():
         ("bdhive.py", "__init__"),
         ("bdhive.py", "bd"),
         ("dolt_health.py", "_read_local_bd_version_string"),
-        ("dolt_health.py", "_scratch_probe_local_version"),
+        ("dolt_health.py", "_scratch_probe_in"),
         ("dolt_health.py", "probe_server_schema_version"),
         ("fence_data.py", "_bd"),
         ("fleet.py", "sql"),

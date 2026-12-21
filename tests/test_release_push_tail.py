@@ -141,7 +141,8 @@ def test_prepare_polls_bs_run_every_two_seconds_by_default(monkeypatch):
     seen: list = []
     monkeypatch.setattr(release, "release_push_prepare", lambda *a, **k: seen.append(k) or 4)
     assert _script("release_push_gate").main(["prepare", TAG]) == 4
-    assert seen == [{"timeout": 3600.0, "poll": 2.0}]
+    # no --timeout: prepare derives the wait from the entries' queue_timeout + timeout (bh-8bqi9a)
+    assert seen == [{"timeout": None, "poll": 2.0}]
 
 
 def test_prepare_waits_on_the_injected_two_second_poll(hive, monkeypatch, capsys):

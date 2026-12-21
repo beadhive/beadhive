@@ -171,6 +171,7 @@ WIRED = (
     "CARGO_BUILD_JOBS",
     "SCCACHE_CACHE_SIZE",
     "SCCACHE_BASEDIRS",
+    "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS",
     "CARGO_TARGET_DIR",
     "PATH",
 )
@@ -266,6 +267,11 @@ def test_rust_env_honours_the_grant_and_an_inherited_basedirs(tmp_path: Path) ->
 
     assert granted["CARGO_BUILD_JOBS"] == "3"
     assert granted["SCCACHE_BASEDIRS"] == "/keep/me"
+    assert granted["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] == "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
+    assert granted["SCCACHE_CACHE_SIZE"] == "30G"
+    overridden = _wiring(bin_dir, SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS="X", SCCACHE_CACHE_SIZE="2G")
+    assert overridden["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] == "X"
+    assert overridden["SCCACHE_CACHE_SIZE"] == "2G"
     # The grant comes first: a shell's own CARGO_BUILD_JOBS cannot oversubscribe it.
     assert inherited["CARGO_BUILD_JOBS"] == "3"
     # With no grant (a manual run), an inherited value still applies.

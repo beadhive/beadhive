@@ -26,6 +26,38 @@ fanned out across hives. While `writer_fence` is in the skip list, its per-hive 
 Plain `bh doctor` always refreshes the per-hive bd schema records that `bh hive ready` reads,
 even when `warnings` is configured into the skip list.
 
+### bd schema probe {#bd-schema-probe}
+
+`bh doctor` (schema-skew warnings) and `bh hive ready` (the `bd schema version` row) compare each
+hive's recorded schema version with what this host's bd supports. bd reports that number only by
+creating a store, so bh runs a throwaway `bd init` once per bd binary and caches the result in
+`<cache>/bd-schema-version.json`, keyed by the exact `bd --version` output.
+
+That `bd init` is isolated from the host's bd setup, so it never touches a dolt server:
+
+- **Environment.** bd and dolt run with a constructed environment: only `PATH`, `LANG`, `LC_*`,
+  `TZ`, `USER` and `LOGNAME` come from the caller. Every `BEADS_*`, `BD_*` and `DOLT_*` name is
+  dropped, including `BEADS_DOLT_SHARED_SERVER`, `BEADS_DOLT_SERVER_HOST`/`_PORT`/`_SOCKET` and
+  the server credentials.
+- **Config.** `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`,
+  `XDG_RUNTIME_DIR` and `TMPDIR` point inside the scratch directory, so no global bd config
+  (`~/.beads/...`, `$XDG_CONFIG_HOME/bd/...`) or operator git/dolt config applies. Git reads no
+  system config and does not look above the scratch directory.
+- **Mode.** The argv is `bd init --prefix schemaprobe<hex> --non-interactive` with no server
+  flag. With no flag, env var or config selecting a server, bd uses its embedded engine. bh
+  checks the argv and environment before spawning and refuses to run if a server flag or name is
+  present. If the new store still records `dolt_mode: "server"`, the probe reports a failure and
+  does not query it.
+- **Bound.** One 30 s budget covers `bd init` and the read. bd runs in its own process group,
+  which is reaped on expiry.
+
+A failed or timed-out probe is reported, never hung on: `bh hive ready` shows the row as
+`warn` with `probe failed: <reason>` and keeps running its other checks; `bh doctor` prints one
+`local bd schema version: probe failed: <reason>` warning. Failures are not cached, so the next
+run probes again. `BH_BD_SCHEMA_FALLBACK` (opt-in, see
+[CONFIGURATION](CONFIGURATION.md#bd-schema-probe-fallback)) answers from a table of
+measured versions instead; that value is labelled `fallback` and never cached.
+
 ## What it shows
 
 - **Config** — resolved `config.yaml` path, the workspace root, and which

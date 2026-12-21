@@ -4,7 +4,13 @@
 # and the candidate (`candidate`) side by side: the pinned installer and its pins come from
 # `tooling`, the venv and the rust toolchain files from `candidate`.  Both default to the
 # workspace, which is validate.yml's single checkout.  Cold on purpose: there is no cache step in
-# here, restore or save.  The fence comes up BEFORE the uv sync, which runs in `tooling`'s
+# here, restore or save.  The one thing restored is the validator's own git (bh-atzrge): the
+# exact build a main-only producer (.github/workflows/validate-git.yml) made from the pinned
+# source, downloaded read-only from that producer's run and verified by git_prebuilt.py before
+# any candidate code runs, else built from source as before.  It is tooling built from main's
+# tree, never a cache a candidate job could write (trust ADR, amendment GP).  The job's token
+# needs `actions: read` for it; without it the lookup fails and git builds from source.  The
+# fence comes up BEFORE the uv sync, which runs in `tooling`'s
 # containment (scripts/validate_runner.py fence --share-network, bh-08gx1e): the candidate's
 # build hooks never run on the bare runner.
 #
@@ -64,6 +70,8 @@ runs:
 
     - name: pinned toolchain root (outside $HOME, visible read-only inside the fence)
       shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
       run: |
         # The installer does use sudo when its prefix is not writable, but on the runner
         # /usr/local/bin is writable yet not owned by the runner user, so `install -d` fails to
@@ -73,6 +81,8 @@ runs:
         sudo chown "$(id -u):$(id -g)" /opt/bh-validate
         mkdir -p /opt/bh-validate/bin
         echo /opt/bh-validate/bin >>"$GITHUB_PATH"
+        # git has a root of its own (it compiles its prefix in), ahead of the runner's git.
+        if [ "$PROFILE" != collect ]; then echo /opt/bh-validate/git/bin >>"$GITHUB_PATH"; fi
 
     - name: install the pinned toolchain (scripts/toolchain.toml)
       shell: bash
@@ -90,10 +100,34 @@ runs:
         fi
         # Default tools: uv, just, bd, dolt, osv-scanner, jq, markdownlint-cli2.
         python3 "$installer" --prefix /opt/bh-validate/bin
-        # git 2.55.0 from source always (oracle-corpus parity); cargo-deny for the rust key only.
-        extra=(--tool git)
-        if [ "$ATTEST_KEY" = rust ]; then extra+=(--tool cargo-deny); fi
-        python3 "$installer" --prefix /opt/bh-validate/bin "${extra[@]}"
+        # cargo-deny for the rust key only; git is the next step.
+        if [ "$ATTEST_KEY" = rust ]; then
+          python3 "$installer" --prefix /opt/bh-validate/bin --tool cargo-deny
+        fi
+
+    - name: git, the pinned version (oracle-corpus parity), main-built else from source
+      if: ${{ inputs.profile != 'collect' }}
+      shell: bash
+      env:
+        TOOLING: ${{ inputs.tooling }}
+        BH_GIT_PREBUILT_TOKEN: ${{ github.token }}
+      run: |
+        # The exact [tools.git] build from a run of the main-only producer, verified before any
+        # candidate code runs (git_prebuilt.py's docstring has the checks); on any miss or doubt
+        # the root is removed and git builds from the pinned source tarball, exactly as before.
+        root=/opt/bh-validate/git
+        prebuilt=(python3 -I "$TOOLING/.github/actions/validate-setup/git_prebuilt.py"
+          --manifest "$TOOLING/scripts/toolchain.toml" --root "$root")
+        if "${prebuilt[@]}" restore; then
+          echo "validate-setup: git restored from the main-built artifact"
+        else
+          echo "::notice title=validate-setup::no usable main-built git; building git from source"
+          rm -rf "$root"
+          BH_GIT_PREBUILT_TOKEN='' python3 "$TOOLING/scripts/install_toolchain.py" \
+            --prefix "$root/bin" --tool git
+        fi
+        # Asserted whichever way it came: exactly the pinned version, every library resolved.
+        "${prebuilt[@]}" check
 
     - name: rust toolchains (the rust key only)
       if: ${{ inputs.key == 'rust' && inputs.profile != 'collect' }}

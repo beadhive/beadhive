@@ -23,6 +23,11 @@ refused, not guessed at.
 the bundle on PATH, that its `bh` reports the project version, that `bh --version --json` carries
 the release-channel stamp equal to the channel (ADR Decision 3), and that its `bd` is the version
 the check above accepted. A tag from before the bundles builds `.#bh`, as it always did.
+
+A tree whose flake defines the `release-measurement` check (bh-ppkfrd) also builds it: every
+output that ships beadhive must measure, through `installed_release()`, the digest the pure
+wheel folds to, the one the release catalog records. A Nix install measuring anything else could
+never renew a session under a release_policy grant, so its channel does not move.
 """
 
 from __future__ import annotations
@@ -80,6 +85,8 @@ _CHANNEL_TOOLCHAIN = re.compile(
 #: A channel bundle output, `<name> = channelBundleFor "<stamp>" ...;` (flake.nix, bh-6wfosk.3).
 _CHANNEL_BUNDLE = re.compile(r'^\s*(\w+)\s*=\s*channelBundleFor\s+"([^"]*)"', re.MULTILINE)
 _BD_VERSION_OUTPUT = re.compile(r"\bversion\s+v?(\d+\.\d+\.\d+)\b")
+#: The flake check that holds every Nix install's measured release to the wheel's (bh-ppkfrd).
+_RELEASE_MEASUREMENT = re.compile(r"^\s*release-measurement\s*=", re.MULTILINE)
 
 
 def _nix_code(text: str) -> str:
@@ -398,6 +405,26 @@ def _verify_bundle(package: Path, ref: str, channel: str, expected: str, beads: 
         raise ValueError(f"{ref}: packages.{channel} bd reports {found}, expected {beads}")
 
 
+def _verify_measurement(root: Path, ref: str, commit: str) -> None:
+    """Build the tag's `release-measurement` check for this host's system (bh-ppkfrd)."""
+    system = subprocess.run(
+        ["nix", "eval", "--raw", "--impure", "--expr", "builtins.currentSystem"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    url = f"git+file://{root}?rev={commit}#checks.{system}.release-measurement"
+    built = subprocess.run(
+        ["nix", "build", "--no-link", url], capture_output=True, text=True, check=False
+    )
+    if built.returncode != 0:
+        detail = "\n".join(built.stderr.strip().splitlines()[-20:])
+        raise ValueError(
+            f"{ref}: checks.{system}.release-measurement failed; every Nix install must "
+            f"measure the release the wheel does:\n{detail}"
+        )
+
+
 def verify_bh(root: Path, ref: str, *, channel: str | None = None, beads: str | None = None) -> str:
     """Build what the tagged channel installs and compare it with tagged project metadata.
 
@@ -406,9 +433,8 @@ def verify_bh(root: Path, ref: str, *, channel: str | None = None, beads: str | 
     project = tomllib.loads(_read(root, ref, "pyproject.toml"))
     expected = project["project"]["version"]
     _version(expected, source=f"{ref}: project version")
-    bundled = channel is not None and channel in channel_bundles(
-        _nix_code(_read(root, ref, "flake.nix")), ref
-    )
+    flake = _nix_code(_read(root, ref, "flake.nix")) if channel is not None else ""
+    bundled = channel is not None and channel in channel_bundles(flake, ref)
     commit = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
         capture_output=True,
@@ -433,6 +459,8 @@ def verify_bh(root: Path, ref: str, *, channel: str | None = None, beads: str | 
         if len(paths) != 1:
             raise ValueError(f"{ref}: expected one packages.{channel} output, got {paths!r}")
         _verify_bundle(Path(paths[0]), ref, channel, expected, beads)
+        if _RELEASE_MEASUREMENT.search(flake):
+            _verify_measurement(root, ref, commit)
         return expected
     url = f"git+file://{root}?rev={commit}#bh"
     built = subprocess.run(

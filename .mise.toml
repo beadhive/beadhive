@@ -34,7 +34,11 @@ yq = "4.53.3"
 # (cargo-deny AHEAD of PATH so the pin wins; sccache only when PATH has none), so a bh verify
 # checkout finds them without an activated shell. `just rust-deny` runs the resolved cargo-deny
 # directly, never through `cargo deny`.
-sccache = "0.17.0"                             # shared compiler cache; same pin as beadhive-app
+# >= 0.21.0 is the floor: Rust basedirs shipped in 0.20.0, but the factory's one shared server
+# needs 0.21.0's per-compile SCCACHE_BASEDIRS to honour the per-checkout value rust-env.sh sets
+# (bh-64mw8a spike, E5). 0.22.0 is the measured release. Changing the pin never moves the cache
+# dir (see rust-env.sh); keys differ across versions only where the hash changed.
+sccache = "0.22.0"                             # shared compiler cache
 # Bare `cargo-deny` is not in the mise registry; the aqua backend is. beadhive-app installs
 # 0.20.2 with `cargo install` (its setup-macos recipe); this repo takes the release bh-k0z8wb
 # measured.

@@ -29,7 +29,8 @@ _OID_REPOSITORY_REF = _FULCIO + "14"
 _OID_REPOSITORY_ID = _FULCIO + "15"
 _OID_RUN_INVOCATION = _FULCIO + "21"
 _INSTALL_HINT = (
-    "release verification needs the optional extra: install 'beadhive[release-verify]' "
+    "release verification needs sigstore: the Nix bundle includes it from this release "
+    "(upgrade the bundle); with uv install the optional extra "
     "(uv tool install 'beadhive[release-verify]')"
 )
 
