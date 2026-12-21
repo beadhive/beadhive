@@ -377,8 +377,16 @@ These are properties of the code as it stands. None is hidden by the report.
     The seed workflow (`validate-seed.yml`, bh-17yfzl; [runbook](runbooks/validate-seed.md)) is
     the one workflow that may save: dispatched on `main` after each release push, it builds the
     legs' cache from `main`'s tree and signs a manifest of its content digest under
-    `seed_identity` (trust ADR Amendment LC, LC.1). Until a leg verifies that manifest before it
-    runs (LC.2), a restore stays `restore-unverified`.
+    `seed_identity` (trust ADR Amendment LC, LC.1). When the trust entry pins `seed_identity`
+    and `trusted_root_sha256`, the client sends both with the dispatch and each leg, from the
+    tooling checkout and before anything is restored, verifies the seed of its exact key
+    (`scripts/validate_leg_seed.py`: the pinned root, `seed_identity` on `refs/heads/main`, and
+    that the one cache entry under the key is the one that seed run saved), restores it, and
+    recomputes the content digest straight after the restore (LC.2, bh-envkyx). A match records
+    `restore-verified` with the manifest's sha256, which the `cache` check counts while the entry
+    pins `seed_identity`; anything else wipes the cache paths and runs cold, `none`, never red.
+    `save` and `restore-unverified` stay advisory (LC.3). Without `seed_identity` the legs are
+    as described above, and removing it is the rollback (LC.5).
     Every validator change here rotates the validator digest (see the
     [allow-list runbook](runbooks/validator-digest-allow-list.md)).
 
