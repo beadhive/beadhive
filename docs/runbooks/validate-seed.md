@@ -30,23 +30,24 @@ Do these in order; skip none:
 
 1. A release that ships `validate-seed.yml` (with the key subject) is out, and every reader (every
    host and frame that verifies verdicts or sends dispatches) runs a release that knows the
-   `seed_identity` and `seed_trusted_root_sha256` pins, so none refuses the config as an unknown
-   key.
+   `seed_identity` pin, so none refuses the config as an unknown key (the pins model rejects
+   unknown fields).
 2. The release's validator digest is allow-listed ([below](#the-allow-list-at-the-tag-step)).
 3. A seed exists: dispatch it after the release push ([Refresh](#refresh-after-each-release-push))
    and check both `sign` jobs signed (`seed-lint` / `seed-test` artifacts present).
-4. From xeno-mac, publish the two pins on the `gh-actions` entry (read the entry first, then set
-   what is missing; fleet sets need the SQL route):
+4. From xeno-mac, read the `gh-actions` entry first and confirm that `pins.trusted_root_sha256`
+   is already set (read it; never set it here). Then publish only `pins.seed_identity` (fleet sets
+   need the SQL route):
 
    ```sh
    BH_HQ_ROUTE=sql bh config set --scope fleet work.validation_trust.gh-actions.pins.seed_identity \
      'https://github.com/beadhive/beadhive/.github/workflows/validate-seed.yml@refs/heads/main'
-   BH_HQ_ROUTE=sql bh config set --scope fleet work.validation_trust.gh-actions.pins.seed_trusted_root_sha256 \
-     '<sha256 of gh attestation trusted-root>'
    bh config validate
    ```
 
    `seed_identity` must not equal `pins.identity` and must name exactly `refs/heads/main`.
+   `seed_trusted_root_sha256` is not a config key: it is only the `validate-dispatch.yml` input
+   name, which the client fills from the existing `pins.trusted_root_sha256`.
 
 ### Refresh after each release push
 
@@ -95,8 +96,15 @@ digest depends only on blob ids, so compute it **at the release tag**, never at 
 git fetch origin --tags
 TAG=v<version>
 uv run python -c "from beadhive.modules.work.application.validator_digest import validator_digest; print(validator_digest('$TAG', workflow='.github/workflows/validate-dispatch.yml').digest)"
-git diff "$OLD_TAG" "$TAG" -- .github/workflows/validate-dispatch.yml .github/actions/validate-setup scripts
+OLD_TAG=v<version>   # the release tag whose validator digest is already allow-listed
+uv run python -c "from beadhive.modules.work.domain.validator_digest import validator_paths; print('\n'.join(validator_paths('.github/workflows/validate-dispatch.yml')))" \
+  | xargs git diff "$OLD_TAG" "$TAG" --
 ```
+
+The path list comes from `validator_paths()`, so the review covers the whole set: every
+`src/beadhive/**` file in `VALIDATOR_TOOLING_PATHS` (such as `remote_validation.py` and
+`remote_attestation_writer.py`), `.github/workflows/validate-git.yml`, the workflow itself, the
+setup action and the scripts, not a hand-kept subset.
 
 Hand the operator an **additive** set: read the current list
 (`bh config get work.validation_trust.gh-actions.validator_digests --scope fleet`), then give back
@@ -179,8 +187,9 @@ evicted (or deleted with `gh cache delete <key> --ref refs/heads/main`).
 
 ## The legs' verified restore (LC.2)
 
-`validate-dispatch.yml` takes two optional inputs, `seed_identity` and `seed_trusted_root_sha256`.
-The client sends them only when the trust entry pins both (and the trust section has no
+`validate-dispatch.yml` takes two optional inputs, `seed_identity` and `seed_trusted_root_sha256`
+(filled from `pins.seed_identity` and `pins.trusted_root_sha256`). The client sends them only
+when the trust entry pins both (and the trust section has no
 problem); a dispatch without them is byte for byte what it was. With them, each rust leg, after
 the validator's setup and its exact key (`validate_runner.py cache-key`), runs
 `scripts/validate_leg_seed.py` from the tooling checkout, before the leg runs any candidate
