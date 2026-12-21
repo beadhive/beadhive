@@ -1,0 +1,396 @@
+# The seed workflow (bh-17yfzl, molecule bh-00n4zk): builds the rust key's compile cache from
+# `main`'s own tree, saves it under the legs' exact key, and has a separate job sign a manifest of
+# it.  Trust ADR (docs/design/remote-verdict-trust-adr.md) section 1 condition 9 and Amendment LC,
+# LC.1: "Only a run of the seed workflow, dispatched on refs/heads/main with no candidate input,
+# building the tree it checked out, may produce a seed.  Its build job holds no id-token; a
+# separate signing job that checks out and runs nothing signs a manifest {cache_key,
+# content_digest, tree, toolchain_digest, lock_digest} under seed_identity and the seed predicate
+# type.  [...] The seed workflow is the only workflow that declares cache-mode: write."
+#
+# - Dispatch it on main only, with no input: `gh workflow run validate-seed.yml --ref main`.  It
+#   declares no input, so GitHub refuses one, and every job is guarded by the ref and the event
+#   (`if:` below); the guard job's script (scripts/validate_seed.py guard) refuses any other ref,
+#   any event but workflow_dispatch, any input in the event payload, a commit that is not the
+#   workflow's own and a workflow file that is not this one.  A dispatch on another ref skips
+#   every job.
+# - `build` (one per compiling leaf of the rust key: rust-lint, rust-test) has NO id-token.  It
+#   checks out main's tree twice, as validate-dispatch's leg does (tooling/ at the workflow's
+#   commit, candidate/ at the same commit), so the paths cargo records are the legs' own; finds
+#   the leg that runs the leaf (the legs' own rule), computes that leg's exact cache key
+#   (validate_runner.py cache-key), and, when no entry has that key yet, runs exactly the leg a
+#   candidate's run would (validate_runner.py leg) to fill target/.  A red leg is never seeded.
+#   It then computes the content digest of the cache paths with the validator's own script
+#   (validate_runner.py content-digest, the one a leg recomputes after a restore), saves them
+#   under the key, checks the save created exactly that one entry, and uploads the manifest as
+#   data.  It is the only job that can save (`cache-mode: write`).
+# - `sign` (one per leaf) holds `id-token: write` and checks out nothing, builds nothing and runs
+#   nothing from the tree.  It downloads the build job's manifest BY THE ID that job bound to its
+#   own output, checks its shape and that its tree is this run's commit's (resolved through the
+#   API, not a checkout), and signs it with GitHub's attestation action under this workflow's
+#   identity (`seed_identity`) and the seed predicate type: subject name = the cache key, subject
+#   digest = the content digest, predicate = the manifest.
+#
+# Cadence: a dispatch on main builds GitHub's main, so a seed reflects the last PUSHED main.  With
+# pushes held until a release, dispatch it after each release push (docs/runbooks/validate-seed.md).
+# A re-dispatch with an unchanged key finds the entry and does nothing.  A seed counts for
+# nothing until the leg's verified restore (LC.2) and the operator's `seed_identity` exist;
+# rollback (LC.5) is to stop dispatching it or remove `seed_identity`.
+name: validate-seed
+run-name: bh-validate-seed ${{ github.sha }}
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# No job uses a cache except `build`, the one job that saves (LC.1); nothing else may even read.
+cache-mode: none
+
+concurrency:
+  group: bh-validate-seed
+  cancel-in-progress: false
+
+env:
+  NO_COLOR: "1"
+  BH_TEST_TIMEOUT_SECONDS: "10800"
+  BH_VALIDATION_UV_RECLAIM: "0"
+  # validate-dispatch.yml's lists, verbatim (tests/test_validate_seed.py pins them equal): the
+  # seed runs the rust key's legs exactly as a candidate's run does.
+  FENCE_NOT_APPLICABLE_KEYS: "architecture-contracts docs rust unit"
+  LEG_KEYS: "rust:5"
+  SEED_KEY: rust
+  SEED_REF: refs/heads/main
+
+jobs:
+  guard:
+    # The workflow-level guard: this job runs only for a dispatch on main, and every other job
+    # needs it.  Its script refuses everything else a seed must not be.
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    name: guard (main only, no candidate input)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.guard.outputs.sha }}
+      tree: ${{ steps.guard.outputs.tree }}
+    steps:
+      - name: check out this workflow's own commit (main), the guard script only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/validate_seed.py
+            scripts/validate_runner.py
+          sparse-checkout-cone-mode: false
+      - id: guard
+        name: refuse any ref but main, any event but a dispatch, any input
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" guard \
+            --checkout tooling --github-output "$GITHUB_OUTPUT"
+
+  build:
+    # NO id-token: this job runs main's build (and its dependencies' build scripts).  It is the
+    # one job that may save a cache entry.
+    needs: guard
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    name: build ${{ matrix.leaf }} (no id-token)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    cache-mode: write
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      manifest_id_lint: ${{ steps.bind.outputs.manifest_id_lint }}
+      manifest_id_test: ${{ steps.bind.outputs.manifest_id_test }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leaf: rust-lint
+            slot: lint
+          - leaf: rust-test
+            slot: test
+    steps:
+      - name: check out this workflow's own commit into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: check out the same commit into candidate/ (the legs' layout, so target/ matches)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - id: request
+        name: guard again, and check both checkouts are this run's commit and one tree
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/reports"
+          echo "BH_TEST_REPORT_DIR=$work/reports" >>"$GITHUB_ENV"
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" guard \
+            --checkout tooling --checkout candidate --github-output "$GITHUB_OUTPUT"
+      - uses: ./tooling/.github/actions/validate-setup
+        with:
+          key: rust
+          tooling: tooling
+          candidate: candidate
+      - id: leg
+        name: the leg of validate-dispatch that runs this leaf (the legs' own rule)
+        working-directory: candidate
+        env:
+          LEAF: ${{ matrix.leaf }}
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" leg-of --key "$SEED_KEY" \
+            --legs-spec "$LEG_KEYS" --leaf "$LEAF" --github-output "$GITHUB_OUTPUT"
+      - id: cache-key
+        name: the leg's exact cache key (validate_runner.py cache-key, as the leg computes it)
+        env:
+          LEG: ${{ steps.leg.outputs.leg }}
+          LEGS: ${{ steps.leg.outputs.legs }}
+        run: |
+          set -euo pipefail
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" cache-key \
+            --key "$SEED_KEY" --leg "$LEG" --legs "$LEGS" --checkout candidate \
+            --github-output "$GITHUB_OUTPUT" | tee "$RUNNER_TEMP/bh-validate/key-before.txt"
+          grep -qx 'enabled=true' "$RUNNER_TEMP/bh-validate/key-before.txt" || {
+            echo "::error title=no seed::no Cargo.lock: there is no compile cache to seed"
+            exit 1
+          }
+      - id: before
+        name: is the key already seeded (an entry with this exact key in main's scope)?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.cache-key.outputs.cache_key }}
+        run: |
+          set -euo pipefail
+          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$CACHE_KEY" \
+            -f ref="$SEED_REF" -F per_page=100 >"$RUNNER_TEMP/bh-validate/before.json"
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" cache-entries \
+            --listing "$RUNNER_TEMP/bh-validate/before.json" --key "$CACHE_KEY" --ref "$SEED_REF" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: an entry already holds the key, so nothing is built, saved or signed
+        if: ${{ steps.before.outputs.count != '0' }}
+        env:
+          CACHE_KEY: ${{ steps.cache-key.outputs.cache_key }}
+        run: |
+          echo "::notice title=already seeded::an entry already holds $CACHE_KEY; an entry is immutable, so this run builds, saves and signs nothing for it.  To reseed, delete it (gh cache delete) and dispatch again."
+      - id: run
+        name: run the leg exactly as a candidate's run would (fills candidate/target)
+        if: ${{ steps.before.outputs.count == '0' }}
+        working-directory: candidate
+        env:
+          LEG: ${{ steps.leg.outputs.leg }}
+          LEGS: ${{ steps.leg.outputs.legs }}
+          TREE: ${{ steps.request.outputs.tree }}
+          SHA: ${{ steps.request.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" leg --key "$SEED_KEY" \
+            --leg "$LEG" --legs "$LEGS" --tree "$TREE" --sha "$SHA" --cache-mode none \
+            --out "$RUNNER_TEMP/bh-validate/leg" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: a red or empty leg is never seeded
+        if: ${{ steps.before.outputs.count == '0' }}
+        env:
+          LEAF: ${{ matrix.leaf }}
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" leg-ran \
+            --leg-json "$RUNNER_TEMP/bh-validate/leg/leg.json" --leaf "$LEAF"
+      - name: the build left the key unchanged (the toolchain and Cargo.lock it was taken from)
+        if: ${{ steps.before.outputs.count == '0' }}
+        env:
+          LEG: ${{ steps.leg.outputs.leg }}
+          LEGS: ${{ steps.leg.outputs.legs }}
+        run: |
+          set -euo pipefail
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" cache-key \
+            --key "$SEED_KEY" --leg "$LEG" --legs "$LEGS" --checkout candidate \
+            >"$RUNNER_TEMP/bh-validate/key-after.txt"
+          cmp -s "$RUNNER_TEMP/bh-validate/key-before.txt" "$RUNNER_TEMP/bh-validate/key-after.txt" || {
+            echo "::error title=no seed::the build changed the cache key's inputs"
+            exit 1
+          }
+      - id: digest
+        name: the content digest of the cache paths (the validator's own script)
+        if: ${{ steps.before.outputs.count == '0' }}
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" content-digest \
+            --base "$GITHUB_WORKSPACE" \
+            --path 'candidate/target' \
+            --path '~/.cargo/registry/index' \
+            --path '~/.cargo/registry/cache' \
+            --path '~/.cargo/git/db' \
+            --github-output "$GITHUB_OUTPUT"
+      - name: save the cache paths under the exact key (the only save of any workflow)
+        if: ${{ steps.before.outputs.count == '0' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: ${{ steps.cache-key.outputs.cache_key }}
+          path: |
+            candidate/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+      - name: the save created exactly one entry with the key (a save that did not is no seed)
+        if: ${{ steps.before.outputs.count == '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.cache-key.outputs.cache_key }}
+        run: |
+          set -euo pipefail
+          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$CACHE_KEY" \
+            -f ref="$SEED_REF" -F per_page=100 >"$RUNNER_TEMP/bh-validate/after.json"
+          count="$(python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" cache-entries \
+            --listing "$RUNNER_TEMP/bh-validate/after.json" --key "$CACHE_KEY" --ref "$SEED_REF")"
+          if [ "$count" != "count=1" ]; then
+            echo "::error title=no seed::the save did not leave exactly one entry ($count); delete the key's entries (gh cache delete) and dispatch again"
+            exit 1
+          fi
+      - id: manifest
+        name: the seed manifest (LC.1), canonical JSON
+        if: ${{ steps.before.outputs.count == '0' }}
+        env:
+          CACHE_KEY: ${{ steps.cache-key.outputs.cache_key }}
+          CONTENT_DIGEST: ${{ steps.digest.outputs.content_digest }}
+          TREE: ${{ steps.request.outputs.tree }}
+          TOOLCHAIN_DIGEST: ${{ steps.cache-key.outputs.toolchain_digest }}
+          LOCK_DIGEST: ${{ steps.cache-key.outputs.lock_digest }}
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" manifest \
+            --cache-key "$CACHE_KEY" --content-digest "$CONTENT_DIGEST" --tree "$TREE" \
+            --toolchain-digest "$TOOLCHAIN_DIGEST" --lock-digest "$LOCK_DIGEST" \
+            --out "$RUNNER_TEMP/bh-validate/seed/manifest.json" --github-output "$GITHUB_OUTPUT"
+      - id: upload
+        name: upload the manifest as data for the signing job
+        if: ${{ steps.before.outputs.count == '0' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: seed-manifest-${{ matrix.slot }}
+          path: ${{ runner.temp }}/bh-validate/seed/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+      - id: bind
+        name: bind the manifest's artifact id to this job's own output slot
+        if: ${{ steps.before.outputs.count == '0' }}
+        env:
+          SLOT: ${{ matrix.slot }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: echo "manifest_id_${SLOT}=${ARTIFACT_ID}" >>"$GITHUB_OUTPUT"
+
+  sign:
+    # The ONLY job with id-token.  It checks out nothing, builds nothing and runs nothing from the
+    # tree: the manifest is data, checked with the runner's own jq and gh.  It runs after a
+    # failed build leg too, and signs only what a green leg bound (the bind is a leg's last step).
+    needs: [guard, build]
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !cancelled() && needs.guard.result == 'success' }}
+    name: sign ${{ matrix.slot }} (no checkout, no build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [lint, test]
+    steps:
+      - id: bound
+        name: the manifest id the build job bound (empty when that key was already seeded)
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs[format('manifest_id_{0}', matrix.slot)] }}
+        run: |
+          case "$ARTIFACT_ID" in
+            '') echo "::notice title=nothing to sign::no new seed for this leaf"; echo "sign=false" >>"$GITHUB_OUTPUT" ;;
+            *[!0-9]*) echo "::error title=no seed::the bound artifact id is not a number"; exit 1 ;;
+            *) echo "sign=true" >>"$GITHUB_OUTPUT"; echo "id=$ARTIFACT_ID" >>"$GITHUB_OUTPUT" ;;
+          esac
+      - name: download the manifest BY ID, never by name
+        if: ${{ steps.bound.outputs.sign == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ steps.bound.outputs.id }}
+          path: ${{ runner.temp }}/seed/download
+      - id: check
+        name: check the manifest (shape, canonical form, this run's tree) with jq and gh only
+        if: ${{ steps.bound.outputs.sign == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_CHECK: |
+            def hex($n): type == "string" and test("^[0-9a-f]{" + ($n | tostring) + "}$");
+            . as $m
+            | type == "object"
+            and (keys == ["cache_key", "content_digest", "lock_digest", "toolchain_digest", "tree"])
+            and ($m.content_digest | hex(64))
+            and ($m.toolchain_digest | hex(64))
+            and ($m.lock_digest | hex(64))
+            and ($m.tree | (hex(40) or hex(64)))
+            and ($m.tree == $tree)
+            and ($m.cache_key | type == "string"
+              and test("^bh-validate-[a-z0-9._-]+-leg-[0-9]+-of-[0-9]+-[a-z0-9]+-[a-z0-9]+-toolchain-[0-9a-f]{24}-lock-[0-9a-f]{24}$"))
+            and ($m.cache_key | endswith("-toolchain-" + $m.toolchain_digest[0:24] + "-lock-" + $m.lock_digest[0:24]))
+        run: |
+          set -euo pipefail
+          found="$(find "$RUNNER_TEMP/seed/download" -type f -name manifest.json)"
+          [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ] || {
+            echo "::error title=no seed::the artifact does not hold exactly one manifest.json"
+            exit 1
+          }
+          mkdir -p "$RUNNER_TEMP/seed/out"
+          cp "$found" "$RUNNER_TEMP/seed/out/manifest.json"
+          manifest="$RUNNER_TEMP/seed/out/manifest.json"
+          tree="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)"
+          jq -e --arg tree "$tree" "$MANIFEST_CHECK" "$manifest" >/dev/null || {
+            echo "::error title=no seed::the manifest is not a seed manifest of this run's tree"
+            exit 1
+          }
+          jq -jcS . "$manifest" >"$RUNNER_TEMP/seed/canonical.json"
+          cmp -s "$manifest" "$RUNNER_TEMP/seed/canonical.json" || {
+            echo "::error title=no seed::the manifest is not in its canonical form"
+            exit 1
+          }
+          {
+            echo "cache_key=$(jq -r .cache_key "$manifest")"
+            echo "content_digest=$(jq -r .content_digest "$manifest")"
+            echo "manifest_sha256=$(sha256sum "$manifest" | cut -d' ' -f1)"
+          } >>"$GITHUB_OUTPUT"
+      - id: attest
+        name: sign the manifest (Sigstore keyless, this job's OIDC token; the seed predicate type)
+        if: ${{ steps.bound.outputs.sign == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.check.outputs.cache_key }}
+          subject-digest: sha256:${{ steps.check.outputs.content_digest }}
+          predicate-type: https://beadhive.ai/attestation/validation-seed/v1
+          predicate-path: ${{ runner.temp }}/seed/out/manifest.json
+      - name: keep the bundle beside the manifest for offline verification
+        if: ${{ steps.bound.outputs.sign == 'true' }}
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          CACHE_KEY: ${{ steps.check.outputs.cache_key }}
+          CONTENT_DIGEST: ${{ steps.check.outputs.content_digest }}
+          MANIFEST_SHA256: ${{ steps.check.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE" "$RUNNER_TEMP/seed/out/seed.sigstore.jsonl"
+          {
+            echo "### seed signed"
+            echo "- cache key: \`$CACHE_KEY\`"
+            echo "- content digest: \`$CONTENT_DIGEST\`"
+            echo "- manifest sha256: \`$MANIFEST_SHA256\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: upload the signed seed (manifest and bundle)
+        if: ${{ steps.bound.outputs.sign == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: seed-${{ matrix.slot }}
+          path: ${{ runner.temp }}/seed/out/
+          if-no-files-found: error
+          retention-days: 30
