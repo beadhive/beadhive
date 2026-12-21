@@ -1822,6 +1822,12 @@ a time and swaps it: the `host` binding while it writes a manifest (`PUT` or `DE
 /manifests/{host_id}`), the `frame` binding for admission, renew, eligibility and every other
 call. Each swap is another run of G2 that replaces the entry for that certificate's identity.
 
+An operator host no longer swaps for its operator calls (bh-vu6vpc): set `hq.api.operator_cert`
+and `hq.api.operator_key` to the `operator`-kind certificate and bh presents it on the operator
+routes only (`POST /incarnations` and the rebind, release-policy, manifest-publication and
+release-catalog plan/apply), keeping `client_cert` for every other call. No synthesized
+`BH_CONFIG` is needed.
+
 A frame binding (`kind` frame):
 
 ```json

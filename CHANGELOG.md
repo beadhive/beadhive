@@ -15,6 +15,8 @@ narrative note.
 
 ## v0.54.1 (2026-12-20)
 
+> 0.54.1 was never published; its changes ship in 0.54.2.
+
 ### Fix
 
 - **release**: the bump preflight may stand on the release push proof of B (opt-in host key)

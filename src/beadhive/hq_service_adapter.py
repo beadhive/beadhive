@@ -38,6 +38,8 @@ import functools
 import hashlib
 import json
 import logging
+import os
+import re
 import ssl
 import time
 from collections.abc import Callable, Mapping
@@ -192,6 +194,71 @@ def _release_query(measured: Mapping[str, str] | None) -> str:
     return f"?release_id={_seg(measured['id'])}&release_digest={_seg(measured['digest'])}"
 
 
+#: The routes the Gateway binds to the operator kind (beadhive-gateway
+#: ``internal/gateway/hq_plane.go`` ``hqRoutes``: every ``lifecycle:operator`` route, and
+#: ``lifecycle:provision``, whose ``hqScopeKinds`` kind is the operator). With
+#: ``hq.api.operator_cert`` set, a request to one of these presents the operator's client
+#: certificate; every other request keeps ``hq.api.client_cert`` (bh-vu6vpc).
+OPERATOR_ROUTES: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"/incarnations",
+        r"/authority/rebind/(?:plan|apply)",
+        r"/authority/release-policy/[^/]+/(?:plan|apply)",
+        r"/manifests/[^/]+/publish/(?:plan|apply)",
+        r"/release-catalog/[^/]+/(?:import|revoke)/(?:plan|apply)",
+    )
+)
+
+
+def operator_route(method: str, path: str) -> bool:
+    """Whether ``method path`` (relative to :data:`PREFIX`) is an operator-bound route."""
+    return method == "POST" and any(pattern.fullmatch(path) for pattern in OPERATOR_ROUTES)
+
+
+#: What an operator does about a bare Gateway 403 on an operator route, by whether this host
+#: presented the operator pair. Fixed text: no path or key material.
+OPERATOR_CERT_UNSET_HINT = (
+    "this host presented its own hq.api.client_cert, which the Gateway does not bind as the "
+    "operator: set hq.api.operator_cert and hq.api.operator_key (absolute PEM paths of the "
+    "operator's client certificate and key) in this host's config, so operator calls present it"
+)
+OPERATOR_CERT_SET_HINT = (
+    "this host presented hq.api.operator_cert, which the Gateway does not bind as the operator "
+    "with this route's scope: check that certificate's binding (kind operator, "
+    "lifecycle:operator / lifecycle:provision)"
+)
+
+
+def _operator_client(
+    build: Callable[[str, str], httpx.Client], cert: str, key: str, *, socket: str
+) -> httpx.Client:
+    """The client that presents the operator pair, built on first use only, so a worker-only
+    call never touches the operator key. Every refusal is fixed text naming the setting, never
+    the path or anything read from the file; nothing has been sent when it raises."""
+    if socket:
+        raise HqUnavailable(
+            "hq.api.operator_cert is set, but this host reaches hq-service over "
+            "hq.api.unix_socket, which presents no client certificate: set hq.api.url to the "
+            "Gateway's TLS listener for operator calls"
+        )
+    if not cert or not key:
+        raise HqUnavailable("hq.api operator_cert and operator_key are set together")
+    for name, value in (("operator_cert", cert), ("operator_key", key)):
+        path = Path(value)
+        if not path.is_absolute():
+            raise HqUnavailable(f"hq.api.{name} must be an absolute path")
+        if not path.is_file() or not os.access(path, os.R_OK):
+            raise HqUnavailable(f"hq.api.{name} is not a readable file")
+    try:
+        return build(cert, key)
+    except (ssl.SSLError, OSError, ValueError) as exc:
+        raise HqUnavailable(
+            "hq.api operator_cert/operator_key could not be loaded as a PEM client certificate "
+            f"and its key ({type(exc).__name__})"
+        ) from None
+
+
 def _no_route(method: str) -> HqUnavailable:
     return HqUnavailable(f"no hq-service route for {method}")
 
@@ -209,8 +276,14 @@ class HqServiceAdapter:
         seq_store: Callable[[], Any] | None = None,
         clock: Callable[[], float] | None = None,
         frame: str | None = None,
+        operator_client: Callable[[], httpx.Client] | None = None,
     ) -> None:
         self._client = client
+        #: Zero-arg factory of the client presenting ``hq.api.operator_cert`` (bh-vu6vpc), used
+        #: for :func:`operator_route` requests only; ``None`` (the pair unset) sends them on
+        #: ``client`` like every other request. Built on first use and kept.
+        self._operator_factory = operator_client
+        self._operator_http: httpx.Client | None = None
         #: This host's ``host.frame_id``: the frame :meth:`read_frame_anchor` reads.
         self._frame = frame or ""
         self._verifier = verifier
@@ -257,8 +330,10 @@ class HqServiceAdapter:
             kwargs["content"] = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
             headers["Content-Type"] = "application/json"
         write = method != "GET"
+        operator = operator_route(method, path)
+        client = self._operator() if operator else self._client
         try:
-            response = self._client.request(method, PREFIX + path, **kwargs)
+            response = client.request(method, PREFIX + path, **kwargs)
         except (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ConnectError) as exc:
             if isinstance(exc, httpx.ConnectError) or time.monotonic() < deadline:
                 raise HqUnavailable(f"hq-service unreachable: {exc}") from exc
@@ -279,9 +354,26 @@ class HqServiceAdapter:
             return response.status_code, self._decode(
                 response, commit_write=commit_write, expected_revision=expected_revision
             )
+        except HqGatewayForbidden as exc:
+            _tag_envelope(exc, response)
+            if not operator:
+                raise
+            hint = OPERATOR_CERT_SET_HINT if self._operator_factory else OPERATOR_CERT_UNSET_HINT
+            hinted = HqGatewayForbidden(exc.reason, f"{exc} ({hint})")
+            _tag_envelope(hinted, response)
+            raise hinted from exc
         except HqError as exc:
             _tag_envelope(exc, response)
             raise
+
+    def _operator(self) -> httpx.Client:
+        """The client for an operator-bound request: the operator pair's when it is set, else
+        the host's own (the behaviour before ``hq.api.operator_cert``)."""
+        if self._operator_factory is None:
+            return self._client
+        if self._operator_http is None:
+            self._operator_http = self._operator_factory()
+        return self._operator_http
 
     @staticmethod
     def _raise_envelope(
@@ -1181,9 +1273,16 @@ def adapter_from_config(
     beat_source: BeatSource | None = None,
     signing_key: str | None = None,
     clock: Callable[[], float] | None = None,
+    transport_for: Callable[[str, str], httpx.BaseTransport] | None = None,
 ) -> HqServiceAdapter:
     """Build the adapter from the host's ``hq.api`` section. A missing endpoint is an error,
     not a reason to try another adapter.
+
+    ``client_cert`` / ``client_key`` are this host's identity for every call. The opt-in
+    ``operator_cert`` / ``operator_key`` pair (bh-vu6vpc) is presented on operator-bound routes
+    only (:func:`operator_route`), by a second client built the first time one is called; unset,
+    those calls present ``client_cert`` as before. ``transport_for(cert, key)`` (tests) replaces
+    the TLS transport of the client presenting that pair; ``transport`` replaces both.
 
     Renewal signs a beat with the frame key. Unless injected (tests), the beat source is the
     sender's own builder (:func:`_frame_beat_source`) reading this frame's grant through this
@@ -1211,33 +1310,45 @@ def adapter_from_config(
     if not socket and not url:
         raise HqRouteError("hq.route is api but hq.api.url / hq.api.unix_socket is not set")
     cert, key = str(api.get("client_cert") or ""), str(api.get("client_key") or "")
+    op_cert, op_key = str(api.get("operator_cert") or ""), str(api.get("operator_key") or "")
     ca = str(api.get("ca_cert") or "")
-    if transport is None and socket:
+    if transport is None and transport_for is None and socket:
         transport = httpx.HTTPTransport(uds=socket)
-    kwargs: dict[str, Any] = {
-        "base_url": url or _DEFAULT_AUTHORITY,
-        "follow_redirects": False,
-        "trust_env": False,
-    }
-    if transport is not None:
-        kwargs["transport"] = transport
-    else:
-        # One SSLContext carries both the CA and the client chain: httpx 0.28 drops
-        # ``cert=`` when ``verify`` is a path, so mTLS would present no client cert.
-        ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
-        if cert:
-            ctx.load_cert_chain(cert, key or None)
-        kwargs["verify"] = ctx
+
+    def client(cert: str, key: str) -> httpx.Client:
+        kwargs: dict[str, Any] = {
+            "base_url": url or _DEFAULT_AUTHORITY,
+            "follow_redirects": False,
+            "trust_env": False,
+        }
+        chosen = transport_for(cert, key) if transport_for is not None else transport
+        if chosen is not None:
+            kwargs["transport"] = chosen
+        else:
+            # One SSLContext carries both the CA and the client chain: httpx 0.28 drops
+            # ``cert=`` when ``verify`` is a path, so mTLS would present no client cert.
+            ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+            if cert:
+                ctx.load_cert_chain(cert, key or None)
+            kwargs["verify"] = ctx
+        return httpx.Client(**kwargs)
+
+    operator_client = (
+        functools.partial(_operator_client, client, op_cert, op_key, socket=socket)
+        if op_cert or op_key
+        else None
+    )
     host = host_config.get("host") if isinstance(host_config, Mapping) else None
     frame = str(host.get("frame_id") or "") if isinstance(host, Mapping) else ""
     adapter = HqServiceAdapter(
-        httpx.Client(**kwargs),
+        client(cert, key),
         verifier=verifier,
         beat_source=beat_source,
         signing_key=signing_key if signing_key is not None else _host_signing_key(),
         seq_store=_renew_seq_store,
         clock=clock,
         frame=frame,
+        operator_client=operator_client,
     )
     if beat_source is None:
         adapter._beat_source = functools.partial(_frame_beat_source, port=adapter)

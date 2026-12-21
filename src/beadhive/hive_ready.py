@@ -672,7 +672,16 @@ def _schema_version_check(entry, root: Path) -> Check:
         return Check("bd schema version", False, "na", "no Factory HQ — `bh hq init`")
     local = dolt_health.local_bd_schema_version()
     if local.version is None:
+        if local.reason_code in dolt_health.PROBE_FAILURE_REASONS:
+            # bd exists but the isolated scratch probe failed or timed out (bh-nzprm1): say so
+            # with the reason. Bounded by the probe's own timeout; the other checks still run.
+            return Check("bd schema version", False, "warn", local.detail)
         return Check("bd schema version", False, "na", "bd unavailable — can't judge")
+    fallback = (
+        " [fallback: known-version table, not measured]"
+        if local.reason_code == dolt_health.REASON_FALLBACK
+        else ""
+    )
 
     record = hive_schema.try_load(hq_dir, provider, org, repo)
     if record is None:
@@ -690,7 +699,7 @@ def _schema_version_check(entry, root: Path) -> Check:
             False,
             "warn",
             f"v{record.schema_version} ahead of this bd's v{local.version} "
-            f"(recorded {age_days:.1f}d ago)",
+            f"(recorded {age_days:.1f}d ago){fallback}",
         )
     if hive_schema.is_stale(record):
         return Check(
@@ -704,7 +713,8 @@ def _schema_version_check(entry, root: Path) -> Check:
         "bd schema version",
         False,
         "ok",
-        f"v{record.schema_version} <= this bd's v{local.version} (confirmed {age_days:.1f}d ago)",
+        f"v{record.schema_version} <= this bd's v{local.version} "
+        f"(confirmed {age_days:.1f}d ago){fallback}",
     )
 
 
