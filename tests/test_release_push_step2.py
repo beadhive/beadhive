@@ -266,6 +266,28 @@ def test_a_local_red_refuses_the_release_before_anything_is_pushed(hive, monkeyp
     assert _hook(bumped) == release.RELEASE_PUSH_NOT_TAKEN
 
 
+def test_a_refused_release_push_ends_the_release_lane(hive, monkeypatch, capsys):
+    """bh-7yqvzp: a refused release push is the release failing before the push -- the lane
+    it held since the bump ends, so the frame's waiting dispatches go."""
+    bumped = _bumped(hive)
+    _step(monkeypatch, step2=True)
+    _reuse(monkeypatch, {"unit": _Hit()})
+    _runs(monkeypatch, red=("docs",))
+    ended: list = []
+    monkeypatch.setattr(release, "lane_end", lambda sha, why: ended.append((sha, why)))
+
+    assert _prepare() == release.RELEASE_PUSH_REFUSED
+    assert ended == [(bumped, "the release push was refused (nothing was pushed)")]
+
+
+def test_an_armed_release_push_keeps_the_release_lane_until_the_push(hive, monkeypatch):
+    _bumped(hive)
+    _step(monkeypatch, step2=True)
+    _reuse(monkeypatch, {"unit": _Hit(), "docs": _Hit()})
+    monkeypatch.setattr(release, "lane_end", lambda sha, why: pytest.fail("ended before the push"))
+    assert _prepare() == 0
+
+
 def test_a_local_red_beats_a_remote_green(hive, monkeypatch, capsys):
     bumped = _bumped(hive)
     _record(hive, "unit", rc=1, rev=bumped)  # a real local red at B
@@ -899,6 +921,51 @@ def test_step_2_a_remote_run_that_cannot_start_falls_back_to_step_1(hive, monkey
     assert "B's gate is step 1's" in capsys.readouterr().out
 
 
+def test_a_bump_whose_remote_run_does_not_start_ends_the_release_lane(hive, monkeypatch, capsys):
+    """bh-7yqvzp: the lane is taken before B's run is fired; no run of B started, so it ends."""
+    bumped = _bumped(hive)
+    _step(monkeypatch, step2=True)
+    real = subprocess.Popen
+    taken: list = []
+    ended: list = []
+
+    def popen(argv, *args, **kwargs):
+        if kwargs.get("start_new_session") and argv[0] == "python3":
+            raise OSError("no such interpreter")
+        if kwargs.get("start_new_session"):
+            return type("P", (), {"pid": 999_998, "terminate": lambda self: None})()
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(release, "_lane_take", lambda main, sha, argv: taken.append(sha) or True)
+    monkeypatch.setattr(release, "lane_end", lambda sha, why: ended.append((sha, why)))
+
+    rc = release.bump_tree_gate(
+        "mr", GATE_CMD, remote_argv=["python3", "remote.py"], lane_argv=["python3", "lane.py"]
+    )
+
+    assert rc == 0  # step 1's background gate took B's gate
+    assert taken == [bumped]
+    assert ended == [(bumped, "B's release-exact run did not start")]
+
+
+def test_a_bump_that_fires_bs_run_keeps_the_release_lane(hive, monkeypatch):
+    bumped = _bumped(hive)
+    _step(monkeypatch, step2=True)
+    started: list = []
+    _intercept(monkeypatch, started)
+    taken: list = []
+    monkeypatch.setattr(release, "_lane_take", lambda main, sha, argv: taken.append(argv) or True)
+    monkeypatch.setattr(release, "lane_end", lambda sha, why: pytest.fail("the lane must stay"))
+
+    rc = release.bump_tree_gate(
+        "mr", GATE_CMD, remote_argv=["python3", "remote.py"], lane_argv=["python3", "lane.py"]
+    )
+
+    assert rc == 0 and taken == [["python3", "lane.py"]]
+    assert started == [["python3", "remote.py", bumped, "--no-local", "--hive", "mr"]]
+
+
 # ---- rollback (RX.10) -----------------------------------------------------------------------
 
 
@@ -940,7 +1007,7 @@ def _release_recipe() -> str:
 def test_the_release_recipe_prepares_step_2_just_before_the_push():
     lines = [line.strip() for line in _release_recipe().splitlines()]
     prepare = next(i for i, line in enumerate(lines) if "release_push_gate.py prepare" in line)
-    assert lines[prepare + 1].startswith("./scripts/push-main.sh")
+    assert "./scripts/push-main.sh" in lines[prepare + 1]  # behind the release lane's trap
     assert lines[prepare - 1] == "@just _release-origin {{ remote }}"
     assert lines[prepare].endswith("|| [ $? -ne 5 ]")
 

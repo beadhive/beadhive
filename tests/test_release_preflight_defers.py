@@ -559,3 +559,49 @@ def test_a_fleet_layer_value_does_not_defer_the_preflight(hive, monkeypatch):
     res = _preflight(hive, rev=r)
 
     assert res.exit_code == 1 and res.output == today
+
+
+# ---- the release lane's host keys (bh-7yqvzp) -------------------------------------------------
+
+
+@pytest.mark.parametrize("lane_key", ["lane", "lane_max_hold_seconds"])
+def test_the_release_lane_keys_are_host_partitioned(lane_key):
+    assert config_partition.partition_of(f"release.{lane_key}") == config_partition.HOST
+    assert f"release.{lane_key}" in config_partition.HOST_KEYS
+
+
+def test_the_release_lane_is_on_by_default_and_turned_off_with_scope_host(bh_home):
+    assert config.release_lane_enabled() is True
+    res = config.set_value("release.lane", "false", scope=config.SCOPE_HOST)
+
+    assert res["ok"] is True, res
+    assert "lane: false" in (bh_home / "config.yaml").read_text()
+    assert config.release_lane_enabled() is False  # off: today's behaviour, no lane
+
+
+@pytest.mark.parametrize(
+    ("lane_key", "value"), [("lane", "false"), ("lane_max_hold_seconds", "60")]
+)
+def test_a_fleet_scope_set_of_a_release_lane_key_is_refused(bh_home, lane_key, value):
+    res = config.set_value(f"release.{lane_key}", value, scope=config.SCOPE_FLEET)
+
+    assert res["ok"] is False
+    assert "host-owned" in res["problems"][0]["message"]
+    assert lane_key not in (bh_home / "hq" / "fleet.yaml").read_text()
+
+
+def test_a_fleet_yaml_value_does_not_turn_the_release_lane_off(bh_home):
+    (bh_home / "hq" / "fleet.yaml").write_text(FLEET_YAML + "release:\n  lane: false\n")
+
+    assert config.load()["release"]["lane"] is False  # the merged view carries it ...
+    assert config.release_lane_enabled() is True  # ... the HOST read does not
+
+
+def test_an_unreadable_host_document_keeps_the_release_lane_on(monkeypatch):
+    def broken():
+        raise config.ConfigError("planted: host configuration YAML syntax invalid")
+
+    _host(monkeypatch, broken)
+
+    assert config.release_lane_enabled() is True
+    assert config.release_lane_max_hold_seconds() == 14400

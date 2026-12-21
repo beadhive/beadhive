@@ -1445,9 +1445,10 @@ def _lane_take(main: Path, sha: str, lane_argv: Sequence[str]) -> bool:
         return False
     from . import host
 
+    with contextlib.suppress(Exception):  # the host only labels the lane; it holds nothing
+        lane.host = host.host_id()
     log = _remote_run_path(main, sha, LANE_LOG_SUFFIX)
     try:
-        lane.host = host.host_id()
         if log is None or private_paths.ensure_repo_private_root(main) is None:
             raise OSError("no repo-private release root")
         log.parent.mkdir(parents=True, exist_ok=True)
