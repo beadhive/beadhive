@@ -18,6 +18,7 @@ Everything here is opt-in and every step has a rollback:
 | Roll back | [validation-rollback](runbooks/validation-rollback.md) |
 | Stage 1b: `finish-exact` in `shadow_at`, `accept_at`, rollback | [finish-exact](runbooks/finish-exact.md) |
 | Stage 1c: `release-exact` in `shadow_at`, `accept_at`, rollback | [release-exact](runbooks/release-exact.md) |
+| Refresh the leg cache's signed seed (after each release push) | [validate-seed](runbooks/validate-seed.md) |
 
 The older advisory lane, `work.validation_remote`, keeps working unchanged; see
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions).
@@ -350,6 +351,11 @@ These are properties of the code as it stands. None is hidden by the report.
     scope, the candidate's own code included (bh-jai6x3; the
     [cache-mode probe](runbooks/cache-mode-probe.md) tests that GitHub refuses a direct save).
     A miss runs cold and records `none`; a restore makes the rust run faster and advisory.
+    The seed workflow (`validate-seed.yml`, bh-17yfzl; [runbook](runbooks/validate-seed.md)) is
+    the one workflow that may save: dispatched on `main` after each release push, it builds the
+    legs' cache from `main`'s tree and signs a manifest of its content digest under
+    `seed_identity` (trust ADR Amendment LC, LC.1). Until a leg verifies that manifest before it
+    runs (LC.2), a restore stays `restore-unverified`.
     Every validator change here rotates the validator digest (see the
     [allow-list runbook](runbooks/validator-digest-allow-list.md)).
 
