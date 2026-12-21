@@ -1,0 +1,16 @@
+# The probe's direct save (bh-jai6x3), as a JavaScript action: only an action's process gets the
+# job's cache credential (ACTIONS_RUNTIME_TOKEN, ACTIONS_RESULTS_URL), which is what a candidate's
+# code holds.  It runs cache_write_probe.py with that environment and prints nothing of it.
+# Not product code; used only by probe-workflow.yml (docs/runbooks/cache-mode-probe.md).
+name: bh cache-mode probe (direct save)
+description: Save straight through the cache service with the job's own token; expect a denial.
+inputs:
+  key:
+    description: the cache key the probe tries to create
+    required: true
+  summary:
+    description: where to write the one-line JSON summary
+    required: true
+runs:
+  using: node24
+  main: index.js

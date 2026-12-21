@@ -175,13 +175,14 @@ def test_run_blocks_never_interpolate_contexts_and_use_no_secrets():
     assert not re.search(r"\$\{\{\s*secrets\b", text)
     assert "GITHUB_TOKEN" not in text and "self-hosted" not in text
     # Phase 2 runs cold until a signed seed manifest exists: the only cache is the legs' opt-in
-    # compile cache, which never counts (test_the_legs_compile_cache_is_opt_in_exact_and_advisory).
+    # compile cache, restore only, which never counts
+    # (test_the_legs_compile_cache_is_opt_in_exact_and_advisory).
     cached = [
         name
         for name, step in _steps(_workflow())
         if str(step.get("uses", "")).startswith("actions/cache")
     ]
-    assert cached == ["leg", "leg"]
+    assert cached == ["leg"]
     assert "actions/cache" not in ACTION.read_text(encoding="utf-8")
     for _, step in _steps(_workflow()):
         assert "${{" not in step.get("run", "")  # inputs reach scripts through env: only
@@ -1056,7 +1057,8 @@ def test_the_legs_compile_cache_is_opt_in_exact_and_advisory(tmp_path):
     """Acceptance row 3: the cache is keyed on the lockfile and the toolchain (the validator's
     cache-key), restored by that exact key with no prefix fallback, off unless the operator
     turns it on, and whatever a leg did with it is recorded so the verifier counts only a cold
-    run (``none``)."""
+    run (``none``).  A leg never saves (bh-jai6x3, LC.2): there is no save step, and a clean miss
+    is a cold run."""
     assert _env("LEG_CACHE") == "${{ vars.BH_VALIDATE_LEG_CACHE == 'on' && 'on' || 'off' }}"
     steps = _workflow()["jobs"]["leg"]["steps"]
     by_id = {step.get("id"): step for step in steps if step.get("id")}
@@ -1064,22 +1066,16 @@ def test_the_legs_compile_cache_is_opt_in_exact_and_advisory(tmp_path):
     assert key["if"] == "${{ env.LEG_CACHE == 'on' }}"
     assert 'validate_runner.py" cache-key' in key["run"] and "--checkout candidate" in key["run"]
     caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
-    assert [s["uses"].split("@")[0] for s in caches] == [
-        "actions/cache/restore",
-        "actions/cache/save",
-    ]
-    restore, save = caches
-    for step in caches:
-        assert PINNED.fullmatch(step["uses"].split(" ")[0])
-        assert step["continue-on-error"] is True  # a cache problem is never a red or green key
-        assert step["with"]["key"] == "${{ steps.cache-key.outputs.cache_key }}"
-        assert set(step["with"]) == {"key", "path"}  # no restore-keys: exact keys only
-    assert restore["with"]["path"] == save["with"]["path"]
+    assert [s["uses"].split("@")[0] for s in caches] == ["actions/cache/restore"]
+    (restore,) = caches
+    assert PINNED.fullmatch(restore["uses"].split(" ")[0])
+    assert restore["continue-on-error"] is True  # a cache problem is never a red or green key
+    assert restore["with"]["key"] == "${{ steps.cache-key.outputs.cache_key }}"
+    assert set(restore["with"]) == {"key", "path"}  # no restore-keys: exact keys only
     assert "candidate/target" in restore["with"]["path"].split()
     assert restore["if"] == (
         "${{ env.LEG_CACHE == 'on' && steps.cache-key.outputs.enabled == 'true' }}"
     )
-    assert "steps.cache-mode.outputs.mode == 'save'" in save["if"]
     ids = [step.get("id") for step in steps]
     assert ids.index("restore") < ids.index("cache-mode") < ids.index("run")
     assert by_id["run"]["env"]["CACHE_MODE"] == "${{ steps.cache-mode.outputs.mode }}"
@@ -1095,6 +1091,6 @@ def test_the_legs_compile_cache_is_opt_in_exact_and_advisory(tmp_path):
         return out.read_text().strip()
 
     assert mode("false", "", "") == "mode=none"  # off (the default): a cold run, it counts
-    assert mode("true", "success", "") == "mode=save"  # a miss: built cold, then saved
+    assert mode("true", "success", "") == "mode=none"  # a miss: built cold, never saved
     assert mode("true", "success", "true") == "mode=restore-unverified"
     assert mode("true", "failure", "") == "mode=restore-unverified"  # partway: never none
