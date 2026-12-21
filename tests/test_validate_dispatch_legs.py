@@ -66,10 +66,12 @@ def origin(tmp_path) -> Origin:
 
 @dataclass(frozen=True)
 class Scenario:
-    """Which leaf fails, and which leg's upload never arrives."""
+    """Which leaf fails, which leg's upload never arrives, and whether the candidate's code
+    tries to save a cache entry straight through the service with the job's runtime token."""
 
     failing: str | None = None
     lost_leg: int | None = None
+    direct_save: bool = False
 
 
 def _justfile(failing: str | None) -> str:
@@ -81,7 +83,13 @@ def _justfile(failing: str | None) -> str:
     return "\n".join(lines)
 
 
-def _hook(replay_ref: list[WorkflowReplay], scenario: Scenario):
+def _hook(
+    replay_ref: list[WorkflowReplay],
+    scenario: Scenario,
+    denials: list[tuple[bool, str]] | None = None,
+):
+    denials = [] if denials is None else denials
+
     def candidate(job, leg, env, store, outputs):
         assert job == "leg", job  # the only candidate step of a rust-only run
         replay = replay_ref[0]
@@ -99,6 +107,10 @@ def _hook(replay_ref: list[WorkflowReplay], scenario: Scenario):
         assert done.returncode == 0, done.stderr
         if leg["leg"] == scenario.lost_leg:  # the leg's upload never arrives
             (Path(env["RUNNER_TEMP"]) / "bh-validate" / "leg" / "leg.json").unlink()
+        if scenario.direct_save:  # the candidate plants an entry other runs would restore
+            created, message = replay.direct_cache_save(job, leg["label"], f"planted-{leg['leg']}")
+            assert env["ACTIONS_CACHE_MODE"] == "read"
+            denials.append((created, message))
         return {}
 
     return candidate
@@ -110,6 +122,7 @@ def _replay(
     scenario: Scenario,
     variables: dict | None = None,
     caches: dict[str, str] | None = None,
+    denials: list[tuple[bool, str]] | None = None,
 ) -> tuple[dict, WorkflowReplay]:
     inputs = {
         "sha": origin.candidate,
@@ -125,7 +138,7 @@ def _replay(
         origin,
         tmp_path / "run",
         inputs=inputs,
-        key_hook=_hook(ref, scenario),
+        key_hook=_hook(ref, scenario, denials),
         variables=variables,
     )
     ref.append(replay)
@@ -207,21 +220,48 @@ def test_a_lost_leg_is_an_error_never_a_pass(tmp_path, origin):
 
 
 def test_the_opt_in_cache_is_restored_by_exact_key_and_makes_the_run_advisory(tmp_path, origin):
-    """With the repository variable on, a first run misses and saves (``save``), a second run
-    of the same tree hits (``restore-unverified``); either way the verdict is the same and the
-    attestation records the cache, which the verifier refuses."""
+    """With the repository variable on, a first run misses, builds cold and saves nothing
+    (``none``: the legs are read-only, bh-jai6x3); once a trusted writer has put entries under
+    the same exact keys, a run of the same tree hits (``restore-unverified``).  Either way the
+    verdict is the same, and the attestation records the cache, which the verifier refuses."""
     attestation, replay = _replay(tmp_path, origin, Scenario(), {"BH_VALIDATE_LEG_CACHE": "on"})
     assert attestation["outcome"] == "pass"
-    assert attestation["cache"]["shards"][0]["mode"] == "save"
-    keys = sorted(replay.caches)
+    assert attestation["cache"]["shards"][0]["mode"] == "none"  # a miss is a cold run
+    assert replay.caches == {} and replay.cache_denials == []  # no leg even tries to save
+    keys = sorted(replay.cache_requests)
     assert len(keys) == 5 and all(key.startswith("bh-validate-rust-leg-") for key in keys)
+    seeded = dict.fromkeys(keys, "a trusted writer (LC.1)")
     warm, _ = _replay(
-        tmp_path / "warm", origin, Scenario(), {"BH_VALIDATE_LEG_CACHE": "on"}, replay.caches
+        tmp_path / "warm", origin, Scenario(), {"BH_VALIDATE_LEG_CACHE": "on"}, seeded
     )
     assert warm["outcome"] == "pass"  # the same verdict, warm or cold
     assert warm["cache"]["shards"][0]["mode"] == "restore-unverified"
     off, _ = _replay(tmp_path / "off", origin, Scenario(), {"BH_VALIDATE_LEG_CACHE": "yes"})
     assert off["cache"]["shards"][0]["mode"] == "none"  # only `on` turns it on
+
+
+def test_a_candidates_direct_save_with_the_jobs_token_is_refused(tmp_path, origin):
+    """The candidate's own code saves straight through the cache service with the leg's runtime
+    token, no action in the way (``bh-qpxui`` E10 row 2).  The workflow's ``cache-mode: read``
+    scopes that token, so every save is refused with GitHub's documented denial, no entry is
+    created, and the verdict is untouched (bh-jai6x3; LC.2).  The refusal itself is GitHub's
+    documented behaviour as the replay models it; docs/runbooks/cache-mode-probe.md tests it."""
+    denials: list[tuple[bool, str]] = []
+    attestation, replay = _replay(
+        tmp_path,
+        origin,
+        Scenario(direct_save=True),
+        {"BH_VALIDATE_LEG_CACHE": "on"},
+        denials=denials,
+    )
+    assert attestation["outcome"] == "pass"
+    assert len(denials) == 5
+    assert all(
+        not created and message.startswith("cache write denied:") for created, message in denials
+    )
+    assert replay.caches == {}
+    assert sorted(key for _, key in replay.cache_denials) == [f"planted-{i}" for i in range(1, 6)]
+    assert {replay.cache_mode(job) for job in replay.jobs} == {"read"}
 
 
 # ---- the client's trust seam: a cold run is accepted, a cached one is not --------------------
@@ -315,9 +355,14 @@ def test_a_cold_leg_run_is_accepted_under_the_existing_checks(tmp_path, origin):
 
 
 def test_a_cached_leg_run_is_never_accepted(tmp_path, origin):
-    """A cache restore never decides a verdict: the same green run with the cache on fails
-    only the ``cache`` check and is not accepted."""
-    attestation, replay = _replay(tmp_path, origin, Scenario(), {"BH_VALIDATE_LEG_CACHE": "on"})
+    """A cache restore never decides a verdict: the same green run with the cache on, its legs
+    restoring entries a writer put under their exact keys, fails only the ``cache`` check and
+    is not accepted."""
+    on = {"BH_VALIDATE_LEG_CACHE": "on"}
+    _, cold = _replay(tmp_path / "cold", origin, Scenario(), on)
+    seeded = dict.fromkeys(cold.cache_requests, "a trusted writer (LC.1)")
+    attestation, replay = _replay(tmp_path, origin, Scenario(), on, seeded)
+    assert attestation["cache"]["shards"][0]["mode"] == "restore-unverified"
     report = _evaluate(tmp_path, origin, attestation, replay)
     assert report is not None
     assert [check.name for check in report.failed] == ["cache"]

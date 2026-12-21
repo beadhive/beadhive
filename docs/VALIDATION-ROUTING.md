@@ -330,9 +330,12 @@ These are properties of the code as it stands. None is hidden by the report.
     Its key is exact (the toolchain and `Cargo.lock` digests, the leg, the runner), with no
     prefix fallback. Every dispatch runs on the default branch and shares its cache scope, so a
     key cannot keep one candidate's entries from another. A leg that restored records
-    `restore-unverified` and one that saved records `save`, and the `cache` check counts only
-    `none`. Turning the cache on makes rust runs faster and advisory. Every validator change
-    here rotates the validator digest (see the
+    `restore-unverified`, and the `cache` check counts only `none`. A leg never saves: the
+    workflow declares `cache-mode: read`, so no job's token can write the default branch's cache
+    scope, the candidate's own code included (bh-jai6x3; the
+    [cache-mode probe](runbooks/cache-mode-probe.md) tests that GitHub refuses a direct save).
+    A miss runs cold and records `none`; a restore makes the rust run faster and advisory.
+    Every validator change here rotates the validator digest (see the
     [allow-list runbook](runbooks/validator-digest-allow-list.md)).
 
 ## What is not available

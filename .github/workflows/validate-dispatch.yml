@@ -25,7 +25,9 @@
 #
 # Dispatch inputs reach scripts through env:, never through ${{ }} inside run:.  Every action is
 # pinned by commit sha.  No cache step of any kind, except the legs' opt-in compile cache below,
-# which is off unless the operator sets the repository variable BH_VALIDATE_LEG_CACHE to `on`.
+# which is off unless the operator sets the repository variable BH_VALIDATE_LEG_CACHE to `on`,
+# and which only ever restores: the workflow declares `cache-mode: read` (below), so no job of a
+# run -- every one that runs candidate code included -- holds a cache token that can save.
 #
 # The fence proof is the VALIDATOR's, never the candidate's (bh-08gx1e; trust ADR section 7,
 # amendment F1).  The runner from tooling/ runs every command of a key from the candidate's tree
@@ -92,9 +94,13 @@
 # toolchain digest and the Cargo.lock digest; `validate_runner.py cache-key`) and the restore
 # has no prefix fallback.  GitHub's cache scope is the ref and every dispatch runs on the default
 # branch, so a key cannot keep one candidate's entries from another: a leg that restored records
-# cache `restore-unverified` and one that saved records `save`, and the verifier counts only
-# `none` (trust ADR section 1, condition 9).  With the cache on a run is faster and advisory;
-# a cache restore never decides a verdict, and a cold run is the verdict that counts.
+# cache `restore-unverified`, and the verifier counts only `none` (trust ADR section 1, condition
+# 9).  A leg never saves (Amendment LC, LC.2; bh-jai6x3): a miss runs cold and records `none`,
+# and the workflow-level `cache-mode: read` makes that a property of the job's token, not of a
+# client setting -- a save the candidate's code makes with ACTIONS_RUNTIME_TOKEN directly is
+# refused by GitHub (`cache write denied:`) and creates no entry.  Only a trusted seed workflow
+# may declare `cache-mode: write` (LC.1).  With the cache on, a restored run is faster and
+# advisory; a cache restore never decides a verdict, and a cold run is the verdict that counts.
 name: validate-dispatch
 run-name: bh-validate ${{ inputs.corr }}
 
@@ -137,6 +143,14 @@ on:
 permissions:
   contents: read
 
+# Every job's cache token is read-only (bh-jai6x3; trust ADR Amendment LC, LC.2; bh-64mw8a E13):
+# a workflow_dispatch run defaults to `write`, and every candidate this workflow tests would
+# otherwise be able to save into the default branch's cache scope, which every later run reads.
+# GitHub enforces the mode with a scoped token (the runner exposes it as ACTIONS_CACHE_MODE), so
+# it binds the candidate's own code too, not only actions that honour it.  No job overrides it;
+# tests/test_validate_dispatch_cache_mode.py pins that.
+cache-mode: read
+
 concurrency:
   # A newer dispatch for the same bead, entry and purpose supersedes the older run (bh-dv4eo
   # Recommendation 2).  The purpose and the entry name are in the group so that a gate run and an
@@ -161,7 +175,7 @@ env:
   # FENCE_NOT_APPLICABLE_KEYS.
   LEG_KEYS: "rust:5"
   # The legs' opt-in compile cache (above): `on` only when the operator sets the repository
-  # variable BH_VALIDATE_LEG_CACHE to `on`; a run with it on is advisory for the leg-split keys.
+  # variable BH_VALIDATE_LEG_CACHE to `on`; a leg that restored from it is advisory.
   LEG_CACHE: ${{ vars.BH_VALIDATE_LEG_CACHE == 'on' && 'on' || 'off' }}
 
 jobs:
@@ -1027,7 +1041,8 @@ jobs:
     # and uploads its leg document and log as data under `leg-<key>-leg-<i>-of-<n>`.  It writes
     # no verdict and declares no outputs: the legs-verdict job folds the legs, running no
     # candidate code.  The opt-in compile cache (LEG_CACHE) is restored by its exact key only,
-    # before the leg runs, and what the leg did with it goes into its document.
+    # before the leg runs, and what the leg did with it goes into its document.  It is never
+    # saved: the job's token is read-only (the workflow's cache-mode: read).
     needs: plan
     if: ${{ needs.plan.outputs.has_legs == 'true' }}
     name: ${{ matrix.label }}
@@ -1097,18 +1112,19 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
       - id: cache-mode
-        name: what this leg did with the cache (none unless the opt-in cache is on)
+        name: what this leg did with the cache (none unless the opt-in cache restored an entry)
         env:
           ENABLED: ${{ env.LEG_CACHE == 'on' && steps.cache-key.outputs.enabled == 'true' }}
           OUTCOME: ${{ steps.restore.outcome }}
           HIT: ${{ steps.restore.outputs.cache-hit }}
         run: |
-          # A miss saves after the leg (save); a hit, or a restore that failed partway, is
-          # restore-unverified.  Either is advisory; only none counts (condition 9).
+          # A leg never saves (cache-mode: read; LC.2): a clean miss restored nothing, so the
+          # leg runs cold (none).  A hit, or a restore that failed partway, is
+          # restore-unverified, which is advisory; only none counts (condition 9).
           if [ "$ENABLED" != true ]; then
             mode=none
           elif [ "$OUTCOME" = success ] && [ "$HIT" != true ]; then
-            mode=save
+            mode=none  # a clean miss: nothing restored, nothing saved
           else
             mode=restore-unverified
           fi
@@ -1175,17 +1191,6 @@ jobs:
         if: ${{ (!cancelled() && steps.request.outcome == 'success') && steps.upload6c.outcome == 'failure' }}
         run: |
           echo "::warning title=infra::artifact upload failed after 3 attempts; the outcome is unknown (error), not a test failure"
-      - name: save the compile cache (opt-in, a miss only; the leg already recorded save)
-        if: ${{ !cancelled() && steps.cache-mode.outputs.mode == 'save' && steps.run.outputs.rc == '0' }}
-        continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          key: ${{ steps.cache-key.outputs.cache_key }}
-          path: |
-            candidate/target
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
       - name: the job fails when the leg failed
         if: ${{ !cancelled() }}
         env:
