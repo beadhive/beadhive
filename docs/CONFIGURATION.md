@@ -1781,6 +1781,8 @@ sqlite --scope host` (the default scope). `--scope fleet` is refused, and only t
 document is read, so a fleet document or a per-hive override never switches a frame's store. The
 installed `bh` must include this change before the key is set: an older `bh` refuses the unknown
 key when it loads the host config. Rollback: `bh config unset work.validation_run_store`.
+Design: [run-record store port](design/run-record-store-port.md); operator steps (opt in, rebuild,
+roll back): [run-record index how-to](runbooks/run-record-index.md).
 
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 

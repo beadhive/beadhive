@@ -4005,6 +4005,7 @@ SECTION_NAMES: tuple[str, ...] = (
     "forward",
     "validation_routing",
     "validation_broker",
+    "run_store_index",
     "warnings",
 )
 
@@ -4206,6 +4207,7 @@ def _collect(
         "forward": lambda: _data_forward(cfg),
         "validation_routing": lambda: _data_validation_routing(cfg),
         "validation_broker": lambda: _data_validation_broker(),
+        "run_store_index": lambda: _data_run_store_index(cfg),
     }
     data: dict = {}
     for name in run:
@@ -4513,6 +4515,69 @@ def _render_validation_broker(data: dict) -> None:
     validation_broker_engine.render_queue_report(data)
 
 
+#: Manifests re-read per hive by the ``run_store_index`` section (bounded, so doctor stays cheap).
+RUN_INDEX_SAMPLE = 64
+#: Discrepancies named per hive before the rest are only counted.
+RUN_INDEX_SHOWN = 5
+
+
+def _data_run_store_index(cfg, *, limit: int = RUN_INDEX_SAMPLE, pick=None) -> list[dict]:
+    """Per hive with a run index: whether it still matches the manifests (bh-yogi05).
+
+    Read-only and bounded: one directory listing and one index read per hive, plus at most
+    ``limit`` manifests re-read (``pick`` injects the sampler; the default is deterministic).
+    Silent for a host on the ``filesystem`` adapter and for a hive with no index, and it never
+    creates the index or writes a manifest. A drifted index is a warning: lookups verify and
+    repair themselves, so drift costs time, not correctness.
+    """
+    import shlex
+
+    from . import validation_records
+
+    kwargs = {} if pick is None else {"pick": pick}
+    found = []
+    for entry in registry.hives(cfg):
+        try:
+            hive = registry.hive_dir(entry)
+            if not hive.is_dir():
+                continue
+            sample = validation_records.run_index_drift(hive, limit=limit, **kwargs)
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+        if sample is None:
+            continue
+        found.append(
+            {
+                "hive": registry.hive_key(entry),
+                "ok": sample.consistent,
+                "on_disk": sample.on_disk,
+                "indexed": sample.indexed,
+                "sampled": sample.sampled,
+                "drift": [{"run_id": d.run_id, "problem": d.problem} for d in sample.discrepancies],
+                "rebuild": validation_records.REBUILD_COMMAND.format(hive=shlex.quote(str(hive))),
+            }
+        )
+    return found
+
+
+def _render_run_store_index(items: list[dict]) -> None:
+    if not items:
+        return
+    typer.echo("\n# Run-record index")
+    for item in items:
+        counts = f"{item['indexed']} indexed / {item['on_disk']} on disk, sampled {item['sampled']}"
+        if item["ok"]:
+            typer.echo(f"  ✓ {item['hive']}: matches the manifests ({counts})")
+            continue
+        drift = item["drift"]
+        typer.echo(f"  ⚠ {item['hive']}: index drift, {len(drift)} run(s) differ ({counts})")
+        for d in drift[:RUN_INDEX_SHOWN]:
+            typer.echo(f"      {d['run_id']}: {d['problem']}")
+        if len(drift) > RUN_INDEX_SHOWN:
+            typer.echo(f"      ... and {len(drift) - RUN_INDEX_SHOWN} more")
+        typer.echo(f"      rebuild: {item['rebuild']}")
+
+
 def doctor_payload(
     *, full_seats: bool = False, sections: list[str] | None = None, full: bool = False
 ) -> dict:
@@ -4677,6 +4742,7 @@ def doctor(
         ("forward", lambda d: _render_forward(d or [])),
         ("validation_routing", lambda d: _render_validation_routing(d)),
         ("validation_broker", lambda d: _render_validation_broker(d)),
+        ("run_store_index", lambda d: _render_run_store_index(d or [])),
         ("warnings", lambda d: _render_warnings(d)),
     )
     for name, render in renders:
