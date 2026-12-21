@@ -391,6 +391,15 @@ workflow with `rehearsal=false` for the tag: a fresh run rebuilds everything and
 jobs after it never run. `github-release` refreshes the assets of an existing release with
 `--clobber`; `attest` signs the release manifest again over the same pure wheel.
 
+## After the push: refresh the leg cache's seed (bh-17yfzl)
+
+Once `just release` has pushed the bump commit and its tag, dispatch the seed workflow on `main`
+(`gh workflow run validate-seed.yml --ref main`, never with an input): the bump changed
+`Cargo.lock`, so the rust legs' cache key changed with it, and a seed built from the pushed `main`
+matches every candidate until the next bump. See the
+[seed runbook](runbooks/validate-seed.md); a seed counts for nothing until the operator publishes
+`seed_identity` and the legs verify it (trust ADR Amendment LC).
+
 ## Promoting `stable` (bh-j7geev)
 
 Release-channels ADR ([release-channels-adr.md](design/release-channels-adr.md)), Decision 1.
