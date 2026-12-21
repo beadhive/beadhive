@@ -51,6 +51,9 @@ _SUBJECT = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _HIVE_ID = re.compile(r"[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+\Z")
 _DEMO_STATUSES = frozenset({"open", "in_progress", "blocked"})
 _INTERNAL_WORK_ITEM_TYPES = frozenset({"event", "gate"})
+#: The hive operator snapshot revision (``operator_contract``): what a bead-state or heartbeat
+#: event carries, and what the Frame Bridge contract's ``snapshot-invalidated`` event names.
+_SNAPSHOT_REVISION = re.compile(r"sha256:[0-9a-f]{64}\Z")
 SOURCE_MODE_ENV = "BEADHIVE_FRAME_BRIDGE_SOURCE_MODE"
 NETWORK_PROFILE_ENV = "BEADHIVE_FRAME_BRIDGE_NETWORK_PROFILE"
 
@@ -668,8 +671,18 @@ class LoopbackDemoRuntime:
                         payload = json.loads(line.removeprefix("data: "))
                         if not isinstance(payload, dict) or event_id is None:
                             raise RuntimeError("operator event is incompatible")
-                        current = await self.snapshot()
-                        revision = current.get("revision")
+                        # A bead-state or heartbeat event names the snapshot revision it
+                        # invalidates to, so delivery waits on the daemon's event alone
+                        # (bh-cyqm0d). A second snapshot read per event used to sit on this
+                        # path; a starved bridge timed out its connect, and the error ended the
+                        # caller's stream with no event. Only an event without a snapshot
+                        # revision (runtime activity) still reads the snapshot.
+                        revision = payload.get("revision")
+                        if not isinstance(revision, str) or not _SNAPSHOT_REVISION.fullmatch(
+                            revision
+                        ):
+                            current = await self.snapshot()
+                            revision = current.get("revision")
                         yield {
                             "cursor": _remote_cursor(
                                 {
