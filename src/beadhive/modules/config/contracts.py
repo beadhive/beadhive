@@ -3380,6 +3380,20 @@ class HqApiConfig(_Section):
     ca_cert: str = Field(
         "", description="Absolute path of the CA bundle that verifies the Gateway (PEM)."
     )
+    operator_cert: str = Field(
+        "",
+        description=(
+            "Absolute path of the HQ operator's mTLS client certificate (PEM), bound as the "
+            "Gateway `operator` kind. Opt-in: when set, only operator-scoped calls present it "
+            "(`POST /incarnations` and the plan/apply of rebind, release-policy, manifest "
+            "publication and release-catalog import/revoke); every other call keeps "
+            "`client_cert`. Unset, operator calls present `client_cert` as before. Needs `url` "
+            "(a `unix_socket` presents no client certificate)."
+        ),
+    )
+    operator_key: str = Field(
+        "", description="Absolute path of the private key for `operator_cert` (PEM)."
+    )
     operator_public_key: str = Field(
         "",
         description=(
@@ -3405,12 +3419,22 @@ class HqApiConfig(_Section):
     def _absolute_paths(self):
         if self.operator_public_key and not self.operator_public_key.startswith("ssh-ed25519 "):
             raise ValueError("hq.api operator_public_key must be an Ed25519 public key")
-        for name in ("unix_socket", "client_cert", "client_key", "ca_cert", "floor_path"):
+        for name in (
+            "unix_socket",
+            "client_cert",
+            "client_key",
+            "ca_cert",
+            "operator_cert",
+            "operator_key",
+            "floor_path",
+        ):
             value = getattr(self, name)
             if value and not Path(value).is_absolute():
                 raise ValueError(f"hq.api {name} must be an absolute path")
         if bool(self.client_cert) != bool(self.client_key):
             raise ValueError("hq.api client_cert and client_key are set together")
+        if bool(self.operator_cert) != bool(self.operator_key):
+            raise ValueError("hq.api operator_cert and operator_key are set together")
         return self
 
 
