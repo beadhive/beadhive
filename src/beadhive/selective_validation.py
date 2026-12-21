@@ -1720,9 +1720,10 @@ def reobserve_release(
     (``ValidationRouter.adopt``: its ledger entry back under this process, its title proven at
     the poll) and polled ONCE.  A completed run's keys go through ``attest`` at
     ``release-exact`` and only an ``Accepted`` one is written, to the attested store, exactly as
-    for a run this process dispatched.  A run not complete yet is released again (never
-    cancelled) and returned in ``left``; a run that cannot be adopted, or that completed, is
-    dropped.  Nothing is dispatched and no key runs locally."""
+    for a run this process dispatched.  A run not complete yet, or whose poll or result fetch
+    fails (bh-8bqi9a), is released again (never cancelled) and returned in ``left``; a run that
+    cannot be adopted, is refused as foreign, or that completed, is dropped.  Nothing is
+    dispatched and no key runs locally."""
     from .modules.work.application.validation_router import Candidate, LeftRun
 
     built = _release_router(entry, cfg, commit=commit, repo_path=repo_path)
