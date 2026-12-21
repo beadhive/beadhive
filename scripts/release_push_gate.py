@@ -31,7 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     verbs = parser.add_subparsers(dest="verb", required=True)
     prepare = verbs.add_parser("prepare")
     prepare.add_argument("tag")
-    prepare.add_argument("--timeout", type=float, default=3600.0)
+    # Unset: the step-2 entries' queue_timeout + timeout plus a margin (bh-8bqi9a).
+    prepare.add_argument("--timeout", type=float, default=None)
     prepare.add_argument("--poll", type=float, default=2.0)
     hook = verbs.add_parser("hook")
     hook.add_argument("sha")

@@ -552,15 +552,17 @@ whenever at least one key must execute. This repository's command is
 took 33 to 38 s as a command and 40 to 46 s inside `bh`, including checkout setup (measured for
 bh-c23lc). A green verdict is reused for the same tree, so a `submit` right after a green `check`
 paid about 5 s. It checks that checked-in generated evidence is current (the config
-dependency ledger, structural metrics, module evidence counts, native impact owners, operation
-catalog, transport inventory, daemon OpenAPI and gateway contract) and runs the config evidence
-tests themselves. On a red result it names the artifact and the fix. A red precheck blocks the
-boundary. Unset, nothing extra runs.
+dependency ledger's ceilings, structural metrics, module evidence counts, native impact owners,
+operation catalog, transport inventory, daemon OpenAPI and gateway contract) and runs the config
+evidence tests themselves. On a red result it names the artifact and the fix. A red precheck
+blocks the boundary. Unset, nothing extra runs.
 
 The tests are part of it because currency is not enough. Besides the generated files, they pin
-literal values that no generator writes: the config patch point count, the line numbers of some
-patches, and the ceiling on production config importers. A correctly regenerated tree can still
-fail them.
+literal values that no generator writes, such as the baseline ceiling on production config
+importers and the structural-metrics invariants. A correctly regenerated tree can still fail them.
+The config dependency ledger itself is a one-way ratchet (bh-j926ql): it commits per-file ceilings,
+not line numbers or counts, so it goes red only when a file gains a legacy config importer or
+patch point, never on a line shift.
 
 #### Where to set it
 
