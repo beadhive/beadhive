@@ -19,7 +19,8 @@ def test_config_module_evidence_matches_checked_ledgers():
     dependencies = _read("config-consumer-migration-ledger.json")
     metrics = _read("config-module-structural-metrics.json")
 
-    # bh-q1xyzo: the current counts are derived from the ledger lists, never committed here.
+    # bh-q1xyzo: the current counts are measured live against the ledger's ceiling lists
+    # (bh-j926ql), never committed here.
     assert "production_config_importers_after" not in evidence["fan_in"]
     assert "production_config_schema_importers_after" not in evidence["fan_in"]
     assert "exact_ast_files_after" not in evidence["static_test_blast_radius"]
@@ -28,7 +29,7 @@ def test_config_module_evidence_matches_checked_ledgers():
         "production_config_schema_importers",
         "test_config_importers",
     ):
-        assert isinstance(dependencies["current"][source], list)
+        assert isinstance(dependencies["ceilings"][source], list)
     assert metrics["before"]["revision"] == evidence["baseline_revision"]
     assert metrics["after"]["cyclomatic_max"] <= metrics["before"]["cyclomatic_max"]
     assert metrics["after"]["cyclomatic_mean"] == round(

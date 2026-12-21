@@ -26,7 +26,7 @@ def _documents(*, committed_count=False, revision="base"):
     if committed_count:
         evidence["static_test_blast_radius"]["exact_ast_files_after"] = 158
     ledger = {
-        "current": {
+        "ceilings": {
             "production_config_importers": ["src/beadhive/a.py"],
             "production_config_schema_importers": [],
             "test_config_importers": ["tests/test_a.py"],
@@ -45,8 +45,9 @@ def test_module_evidence_drift_names_the_exact_field_and_value() -> None:
 
     assert errors == [
         "docs/design/config-module-evidence.json: delete static_test_blast_radius."
-        "exact_ast_files_after; the current count is len(current.test_config_importers) in "
-        "docs/design/config-consumer-migration-ledger.json, derived at check time",
+        "exact_ast_files_after; the current count is measured live against "
+        "ceilings.test_config_importers in docs/design/config-consumer-migration-ledger.json "
+        "at check time",
         "docs/design/config-module-structural-metrics.json: before.revision must equal "
         "docs/design/config-module-evidence.json baseline_revision",
     ]
@@ -58,7 +59,7 @@ def test_module_evidence_fails_closed_on_a_ledger_without_its_lists() -> None:
     errors = MODULE.module_evidence_errors(evidence, {}, metrics)
 
     assert errors == [
-        f"docs/design/config-consumer-migration-ledger.json: current.{source} must be a list"
+        f"docs/design/config-consumer-migration-ledger.json: ceilings.{source} must be a list"
         for source in (
             "production_config_importers",
             "production_config_schema_importers",
