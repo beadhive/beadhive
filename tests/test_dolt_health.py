@@ -706,6 +706,7 @@ def test_local_bd_schema_version_caches_by_bd_version_string(tmp_path, monkeypat
         raise AssertionError(f"unexpected command: {cmd}")
 
     monkeypatch.setattr(dolt_health, "run", fake_run)
+    monkeypatch.setattr(dolt_health, "bounded", lambda cmd, **kw: fake_run(cmd, **kw))
     first = dolt_health.local_bd_schema_version()
     second = dolt_health.local_bd_schema_version()
 
@@ -732,6 +733,7 @@ def test_local_bd_schema_version_reprobes_after_a_bd_upgrade(tmp_path, monkeypat
         raise AssertionError(cmd)
 
     monkeypatch.setattr(dolt_health, "run", fake_run)
+    monkeypatch.setattr(dolt_health, "bounded", lambda cmd, **kw: fake_run(cmd, **kw))
     before = dolt_health.local_bd_schema_version()
     state["version"] = "bd version 2.0.0"
     state["n"] = 59

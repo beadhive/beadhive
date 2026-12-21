@@ -2362,3 +2362,95 @@ def test_narrow_release_profile_cannot_seal_broader_push_proof(hive):
     assert prepush.check_push_main(hive["sha"], hive_id="mr", gate_cmd=GATE_CMD)[0] is False
     assert _await(hive).exit_code == 0
     assert _preflight(hive).exit_code == 0
+
+
+def _ls_fake(*rows):
+    return lambda main, remote, pattern: (0, list(rows))
+
+
+def test_a_remote_ref_at_a_blob_cannot_carry_the_bump_and_is_measured(hive, monkeypatch):
+    """origin's refs/bh/epoch is a blob: it cannot contain a commit, so it must not make the
+    measurement unmeasurable forever."""
+    repo = hive["repo"]
+    bumped = _bump(hive)
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input="epoch\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    tree = _git("rev-parse", f"{bumped}^{{tree}}", cwd=repo).strip()
+    monkeypatch.setattr(
+        release,
+        "_ls_remote",
+        _ls_fake(f"{blob} refs/bh/epoch", f"{tree} refs/bh/tree"),
+    )
+
+    rc, containing, why = release._remote_refs_containing(repo, "origin", bumped)
+
+    assert (rc, containing, why) == (0, [], "")
+
+
+def test_an_annotated_tag_peeling_to_a_blob_is_measured(hive, monkeypatch):
+    repo = hive["repo"]
+    bumped = _bump(hive)
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input="payload\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    monkeypatch.setattr(
+        release,
+        "_ls_remote",
+        _ls_fake(f"{'cd' * 20} refs/tags/blobtag", f"{blob} refs/tags/blobtag^{{}}"),
+    )
+
+    assert release._remote_refs_containing(repo, "origin", bumped) == (0, [], "")
+
+
+def test_a_missing_object_still_refuses_beside_a_blob_ref(hive, monkeypatch):
+    repo = hive["repo"]
+    bumped = _bump(hive)
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input="epoch\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    monkeypatch.setattr(
+        release,
+        "_ls_remote",
+        _ls_fake(f"{blob} refs/bh/epoch", f"{'ab' * 20} refs/heads/other"),
+    )
+
+    rc, _, why = release._remote_refs_containing(repo, "origin", bumped)
+
+    assert rc == release.UNMEASURABLE
+    assert "does not hold" in why
+
+
+def test_a_commit_ref_containing_the_bump_beside_a_blob_still_counts(hive, monkeypatch):
+    repo = hive["repo"]
+    bumped = _bump(hive)
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input="epoch\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    monkeypatch.setattr(
+        release,
+        "_ls_remote",
+        _ls_fake(f"{blob} refs/bh/epoch", f"{bumped} refs/heads/main"),
+    )
+
+    assert release._remote_refs_containing(repo, "origin", bumped) == (
+        0,
+        ["refs/heads/main"],
+        "",
+    )

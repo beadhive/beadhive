@@ -3505,6 +3505,18 @@
           "title": "Initial Revision",
           "type": "string"
         },
+        "operator_cert": {
+          "default": "",
+          "description": "Absolute path of the HQ operator's mTLS client certificate (PEM), bound as the Gateway `operator` kind. Opt-in: when set, only operator-scoped calls present it (`POST /incarnations` and the plan/apply of rebind, release-policy, manifest publication and release-catalog import/revoke); every other call keeps `client_cert`. Unset, operator calls present `client_cert` as before. Needs `url` (a `unix_socket` presents no client certificate).",
+          "title": "Operator Cert",
+          "type": "string"
+        },
+        "operator_key": {
+          "default": "",
+          "description": "Absolute path of the private key for `operator_cert` (PEM).",
+          "title": "Operator Key",
+          "type": "string"
+        },
         "operator_public_key": {
           "default": "",
           "description": "OpenSSH Ed25519 public key of the HQ operator. Authority, config and eligibility responses are verified against it (`signed` authority mode); unset, they are refused in that mode.",

@@ -1561,10 +1561,11 @@ def test_render_mcp_both_healthy(monkeypatch, capsys):
     assert "plugin declares server: yes" in out
 
 
-def test_plugin_declares_server_reads_mcp_json(tmp_path):
+def test_plugin_declares_server_reads_mcp_json(tmp_path, monkeypatch):
     """_plugin_declares_server returns True when .mcp.json declares mcpServers.bh."""
     import json as _json
 
+    monkeypatch.delenv("BH_PLUGIN_DIR", raising=False)  # exercise the marketplace-root path
     manifest = tmp_path / ".claude-plugin" / "marketplace.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(_json.dumps({"plugins": [{"name": "bh", "source": "./bh"}]}))
@@ -1584,10 +1585,11 @@ def test_plugin_declares_server_reads_mcp_json(tmp_path):
     assert result is True
 
 
-def test_plugin_declares_server_false_when_absent(tmp_path):
+def test_plugin_declares_server_false_when_absent(tmp_path, monkeypatch):
     """_plugin_declares_server returns False when no .mcp.json exists at the root."""
     import beadhive.config as cfg_mod
 
+    monkeypatch.delenv("BH_PLUGIN_DIR", raising=False)
     original = cfg_mod._marketplace_root
     cfg_mod._marketplace_root = lambda cfg, plugin: tmp_path
     try:

@@ -114,7 +114,7 @@ edges = [
   { importer_path = "src/beadhive/doctor.py", imported_module = "beadhive.host_provision", symbols = ["beadhive.host_provision"] },
   { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
   { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.fleet", symbols = ["beadhive.fleet"] },
-  { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.run", symbols = ["beadhive.run.ps_argv", "beadhive.run.run"] },
+  { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.run", symbols = ["beadhive.run.ChildTimeout", "beadhive.run.bounded", "beadhive.run.ps_argv", "beadhive.run.run"] },
   { importer_path = "src/beadhive/engine.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
   { importer_path = "src/beadhive/fleet.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
   { importer_path = "src/beadhive/ghpr.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
