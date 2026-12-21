@@ -122,9 +122,10 @@ def _evidence_tests(root: Path) -> Outcome:
 
 
 #: The current config fan-in counts, keyed by where the evidence document once committed them.
-#: Each is ``len()`` of a dependency-ledger list, derived by its reader and never committed: a
+#: Each is measured live by ``scripts/config_dependency_ledger.py --check`` and never committed: a
 #: committed copy is one shared line that every importer-removing change rewrites, so two
-#: sibling changes conflicted textually, or merged into a stale number (bh-q1xyzo).
+#: sibling changes conflicted textually, or merged into a stale number (bh-q1xyzo). The ledger
+#: commits only the ceiling list each count must stay within (bh-j926ql).
 DERIVED_COUNTS = (
     (("fan_in", "production_config_importers_after"), "production_config_importers"),
     (("fan_in", "production_config_schema_importers_after"), "production_config_schema_importers"),
@@ -136,19 +137,19 @@ def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[
     """The invariants ``test_config_module_evidence_matches_checked_ledgers`` asserts, phrased
     as the exact edit that restores them.
 
-    The evidence document commits no current count: each one is derived from the checked
-    dependency ledger's list, so a stale or hand-merged number cannot exist.
+    The evidence document commits no current count: each one is measured live against the
+    checked dependency ledger's ceiling list, so a stale or hand-merged number cannot exist.
     """
-    current = ledger.get("current") or {}
+    ceilings = ledger.get("ceilings") or {}
     errors = []
     for (section, field), source in DERIVED_COUNTS:
         if field in (evidence.get(section) or {}):
             errors.append(
-                f"{EVIDENCE}: delete {section}.{field}; the current count is "
-                f"len(current.{source}) in {LEDGER}, derived at check time"
+                f"{EVIDENCE}: delete {section}.{field}; the current count is measured live "
+                f"against ceilings.{source} in {LEDGER} at check time"
             )
-        if not isinstance(current.get(source), list):
-            errors.append(f"{LEDGER}: current.{source} must be a list")
+        if not isinstance(ceilings.get(source), list):
+            errors.append(f"{LEDGER}: ceilings.{source} must be a list")
     baseline = evidence.get("baseline_revision")
     if (metrics.get("before") or {}).get("revision") != baseline:
         errors.append(f"{METRICS}: before.revision must equal {EVIDENCE} baseline_revision")
@@ -196,7 +197,9 @@ CHECKS: tuple[Check, ...] = (
     Check(
         "config dependency ledger",
         str(LEDGER),
-        "uv run python scripts/config_dependency_ledger.py",
+        "uv run python scripts/config_dependency_ledger.py (tightens, never raises). A new "
+        "importer or patch point instead reads config through beadhive.config_consumer_ports "
+        "or a CapabilitySettings fixture, or raises its ceiling with --admit as a reviewed change",
         _command("scripts/config_dependency_ledger.py", "--check"),
     ),
     Check(
@@ -208,12 +211,13 @@ CHECKS: tuple[Check, ...] = (
     Check(
         "config module evidence",
         str(EVIDENCE),
-        f"regenerate {LEDGER}; {EVIDENCE} commits no current count (derived from its lists)",
+        f"delete the named field: {EVIDENCE} commits no current count (measured live against "
+        f"the ceilings in {LEDGER})",
         _module_evidence,
     ),
     Check(
         "config evidence assertions",
-        "literals pinned by the config evidence tests (counts, line numbers, fan-in ceiling)",
+        "literals pinned by the config evidence tests (fan-in ceiling, metric invariants)",
         "any generator named above first. If this is still red, edit the pinned literal the "
         "failing assertion names, as a reviewed change. Do not raise the production config "
         "importer ceiling to fit: use beadhive.config_consumer_ports instead of importing "
