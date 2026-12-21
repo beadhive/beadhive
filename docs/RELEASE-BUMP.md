@@ -132,6 +132,37 @@ verdicts are the same. Each read still re-verifies every proof. The hook's re-re
 it is the guard that B is still proven at the push. `prepare`, the hook and B's run each print
 how long their read took.
 
+### A run that queues on GitHub, and re-observing it by run id (bh-1ny163)
+
+GitHub can hold a `release-exact` run in its queue for a long time when other validation runs hold
+the account's runners. v0.54.1's run waited 37 minutes before its first job started. A queued run
+still shows the workflow's name (`validate-dispatch`) as its title. The watcher used to refuse it
+after 40 reads as "unobserved", and the release then ran the heavy keys locally.
+
+Now the watcher pins a queued run and waits on it. It still polls at most 15 s apart, but the
+wait is bounded by wall-clock time, not a read count: the routing entry's `queue_timeout` (default
+`60m`, see [CONFIGURATION.md](CONFIGURATION.md)). The run's `timeout` counts from when it starts.
+When the run starts under its own `bh-validate <corr>` title, its keys are ingested as before. A
+run that starts under another correlation id is refused as foreign, as before.
+
+If the run is still queued after `queue_timeout`, the watcher gives up and names the run id and
+the elapsed time. The run is not cancelled. It is recorded beside R's run log, as
+`<hive>/.bh/release/release-exact/release-<12 hex>.left.json`. The record holds the run id,
+its route-ledger entry and its keys, and no verdict. A later step picks the run up by its id
+instead of dispatching a new run:
+
+| Later step | What it does with a recorded run |
+|---|---|
+| `just release` (`prepare`, step 2) | After waiting for B's background run, and before the proof read, it re-observes B's recorded runs once each. A run that has completed is checked and ingested like a run it dispatched: its title is proven, its verdicts are fetched, and each key goes through the trust seam at `release-exact`. Only those still without a proof fall back to a local run. |
+| `just remote-attest` / `scripts/release_attest_remote.py <rev>` | While R has recorded runs, the remote half re-observes them instead of dispatching a new run. Add `--run-id <id>` to re-observe only that run. This is refused when R records no such run. Add `--no-local` to skip the local half. |
+
+A run that is still not complete stays recorded for the next re-observe. A run that completed, or
+that can no longer be adopted (its routing entry gone, its keys out of the release profile), is
+dropped from the record. Re-observing reads one poll per run and never waits.
+
+The record is per R, so a new bump commit starts clean. Not done here: running heavy local
+fallback keys one at a time on a release. They still run side by side, as before.
+
 ## Step 2 without R's proof: `just bump` then `just release` (bh-er64ua)
 
 Under step 2, `just release` already proves every release key of B, the exact tree it publishes,
