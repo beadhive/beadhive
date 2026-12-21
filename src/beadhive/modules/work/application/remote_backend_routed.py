@@ -78,6 +78,7 @@ from .remote_backend_gh import (
     DISPATCH_WORKFLOW_NAME,
     DispatchLookup,
     GhActionsBackend,
+    SeedPins,
     dispatch_main_with_input,
     find_dispatched_run,
     is_dispatched_run,
@@ -276,11 +277,20 @@ class RoutedGhActionsBackend(GhActionsBackend):
 
     # -- phase 2 ---------------------------------------------------------------------------
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
+    def dispatch(
+        self,
+        ref: RunRef,
+        *,
+        corr: str,
+        sign: bool,
+        purpose: str = "gate",
+        seed: SeedPins | None = None,
+    ) -> RunRef:
         """Dispatch the phase-2 workflow for ``ref``'s pushed W; return ``ref`` with its run.
 
         ``purpose`` is the request's (``gate`` or ``shadow``): it keys the run's concurrency
-        group, so a shadow never cancels a gate run of the same bead, nor the reverse."""
+        group, so a shadow never cancels a gate run of the same bead, nor the reverse.
+        ``seed`` is the trust entry's seed pins, when it has them (``dispatch_inputs``)."""
         if not self.dispatched:
             raise RemoteBackendError(f"{self.name} is not a main-with-input entry")
         accepted: list[bool] = []
@@ -298,6 +308,7 @@ class RoutedGhActionsBackend(GhActionsBackend):
                 backend=self.name,
                 sign=sign,
                 purpose=purpose,
+                seed=seed,
                 branch=self.integration_branch,
                 gh=gh,
                 workflow=self.workflow_file,

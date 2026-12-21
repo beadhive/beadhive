@@ -1038,7 +1038,7 @@ def _document_checks(
             _shards(document),
             _junit(document, junit),
             _fence(document, rule, key),
-            _cache(document),
+            _cache(document, rule),
             _runner(document),
         ]
     except (KeyError, TypeError, AttributeError):  # a document the schema did not vouch for
@@ -1164,14 +1164,44 @@ def _fence(document: Mapping, rule: ValidationTrustConfig, key: str) -> TrustChe
     return _no("fence", f"the run was {state}: an unfenced remote run is advisory, always")
 
 
-def _cache(document: Mapping) -> TrustCheck:
+#: The shard cache modes that count (condition 9; trust ADR Amendment LC, LC.3).  ``save`` and
+#: ``restore-unverified`` stay advisory, under every authority mode.
+COUNTING_CACHE_MODES = ("none", "restore-verified")
+
+
+def _cache(document: Mapping, rule: ValidationTrustConfig) -> TrustCheck:
+    """Condition 9 with Amendment LC (LC.3): every shard ``none``, or ``restore-verified``
+    with at least one recorded seed manifest digest, and the latter only while the entry pins a
+    ``seed_identity``.
+
+    The manifest digests are recorded by the validator's own leg step
+    (``scripts/validate_leg_seed.py``), which verified each seed's signature under the pinned
+    trusted root and ``seed_identity`` and recomputed the restored content's digest BEFORE the
+    leg ran candidate code; the validator digest is allow-listed and the attestation is signed,
+    so the record is the validator's, not the candidate's.  Removing ``seed_identity`` (LC.5)
+    stops every ``restore-verified`` record counting, at ingest and at every re-verification."""
     cache = document["cache"]
     if cache["signer"] != "none":
         return _no("cache", f"the signing job's cache mode is {cache['signer']!r}, not none")
     modes = {shard["mode"] for shard in cache["shards"]}
-    if modes - {"none"}:
-        # restore-verified needs a signed seed manifest; none exists yet (condition 9).
-        return _no("cache", f"a shard's cache mode is {sorted(modes - {'none'})}: only none counts")
+    advisory = sorted(modes - set(COUNTING_CACHE_MODES))
+    if advisory:
+        return _no(
+            "cache",
+            f"a shard's cache mode is {advisory}: only none and restore-verified count (LC.3)",
+        )
+    if "restore-verified" in modes:
+        if not rule.pins.seed_identity:
+            return _no(
+                "cache",
+                "a shard restored a seed but no seed_identity is pinned: only none counts (LC.5)",
+            )
+        if any(
+            shard["mode"] == "restore-verified" and not shard["manifests"]
+            for shard in cache["shards"]
+        ):
+            return _no("cache", "a restore-verified shard records no seed manifest digest")
+        return _ok("cache", "none, or a restore verified against a signed seed manifest")
     return _ok("cache")
 
 

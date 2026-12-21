@@ -2440,10 +2440,14 @@ class GhActionsTrustPins(_Section):
                 f"{field} must be an exact certificate identity "
                 "https://github.com/<owner>/<repo>/<workflow path>@refs/heads/<branch>"
             )
-        if v and info.field_name == "seed_identity" and not v.endswith("@refs/heads/main"):
+        if (
+            v
+            and info.field_name == "seed_identity"
+            and (not v.endswith("@refs/heads/main") or v.count("@refs/heads/") != 1)
+        ):
             raise ValueError(
-                f"{field} must end @refs/heads/main: only a run of the seed workflow dispatched "
-                "on main may produce a seed (trust ADR Amendment LC, LC.1)"
+                f"{field} must name exactly one ref, ending @refs/heads/main: only a run of the "
+                "seed workflow dispatched on main may produce a seed (trust ADR Amendment LC, LC.1)"
             )
         return v
 

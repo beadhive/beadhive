@@ -38,7 +38,10 @@ wrapper W):
     default ``just attest-<key>``), ``--fence-proof <file>`` (the validator's proof, see
     :func:`fence_from_proof`), ``--not-applicable-keys <list>`` (the validator's keys run
     unfenced), ``--key-log <file>`` (a log naming ``running UNFENCED`` or
-    ``hermetic: DISABLED`` forces ``unfenced``), ``--cache-mode`` and the runner identity from
+    ``hermetic: DISABLED`` forces ``unfenced``), ``--cache-mode``, ``--cache-entries <file>``
+    (``validate_runner.py legs-combine``'s ``cache.json``: its ``entries`` are the shard's when
+    its ``mode`` is ``--cache-mode``; a ``restore-verified`` key's verified seed entries, trust
+    ADR Amendment LC) and the runner identity from
     the ``RUNNER_*`` / ``ImageOS`` / ``ImageVersion`` environment.  The v1 file is written
     unchanged either way, so a v1 reader keeps working; ship the v2 file in the ``junit-``
     artifact (the backend ignores the extra file) until the signing job reads it.
@@ -69,7 +72,7 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from ..modules.work.domain import advisory_verdict, remote_attestation
@@ -203,13 +206,15 @@ def build_verdict_v2(
     fence: dict,
     runner: dict,
     cache_mode: str = "none",
+    cache_entries: Sequence[Mapping] = (),
     junit_paths: Sequence[str | Path] = (),
     result_protocol: dict | None = None,
 ) -> dict:
     """The ``remote-verdict-v2`` of the v1 ``verdict`` :func:`build_verdict` made, validated.
 
     v1 less ``backend`` (``producer`` replaces it), with ``cmd`` / ``cmd_hash``, the fence proof,
-    the runner, the cache state (``entries`` empty: this job restores no cache entry) and one
+    the runner, the cache state (``cache_entries``: the legs' verified seed entries of a
+    ``restore-verified`` key, else empty) and one
     sha256 per JUnit report named in the verdict's ``junit``.  Raises
     ``remote_attestation.RemoteVerdictV2Error`` (a ``ValueError``) when it would not parse.
     """
@@ -224,7 +229,7 @@ def build_verdict_v2(
             "cmd_hash": remote_attestation.command_hash(cmd),
             "fence": fence,
             "runner": runner,
-            "cache": {"mode": cache_mode, "entries": []},
+            "cache": {"mode": cache_mode, "entries": [dict(e) for e in cache_entries]},
             "junit_sha256": {
                 name: hashlib.sha256(by_name[name].read_bytes()).hexdigest() for name in named
             },
@@ -275,6 +280,22 @@ def _cmd_verdict(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cache_entries(path: str | None, mode: str) -> list:
+    """The ``entries`` of legs-combine's ``cache.json`` when its ``mode`` is ``mode``; none
+    otherwise (a missing or unreadable file, another mode)."""
+    if not path or not Path(path).is_file():
+        return []
+    try:
+        cache = json.loads(Path(path).read_text(encoding="utf-8"))
+    except ValueError:
+        sys.stderr.write("warning: the cache file is not JSON; no cache entries\n")
+        return []
+    if not isinstance(cache, dict) or cache.get("mode") != mode:
+        return []
+    entries = cache.get("entries")
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
 def _read_optional(path: str | None) -> str:
     return Path(path).read_text(encoding="utf-8", errors="replace") if path else ""
 
@@ -306,6 +327,7 @@ def _write_verdict_v2(
         ),
         runner=runner_from_env(),
         cache_mode=args.cache_mode,
+        cache_entries=_cache_entries(args.cache_entries, args.cache_mode),
         junit_paths=reports if verdict.get("junit") else (),
     )
     (out / f"verdict-v2-{shard.label}.json").write_text(
@@ -414,6 +436,7 @@ def _parser() -> argparse.ArgumentParser:
         help="the validator's keys run unfenced (comma or space separated): not-applicable",
     )
     v.add_argument("--cache-mode", default="none", choices=remote_attestation.CACHE_MODES)
+    v.add_argument("--cache-entries", help="legs-combine's cache.json: the key's cache entries")
     v.set_defaults(run=_cmd_verdict)
 
     c = sub.add_parser("collect", help="write a sharded key's collect document")

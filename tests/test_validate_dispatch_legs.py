@@ -21,6 +21,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -123,6 +124,7 @@ def _replay(
     variables: dict | None = None,
     caches: dict[str, str] | None = None,
     denials: list[tuple[bool, str]] | None = None,
+    seed: dict | None = None,
 ) -> tuple[dict, WorkflowReplay]:
     inputs = {
         "sha": origin.candidate,
@@ -132,6 +134,11 @@ def _replay(
         "backend": BACKEND,
         "sign": False,
     }
+    if seed is not None:  # the client's seed pins (trust ADR Amendment LC; bh-envkyx)
+        inputs |= {
+            "seed_identity": SEED_IDENTITY,
+            "seed_trusted_root_sha256": hashlib.sha256(SEED_ROOT).hexdigest(),
+        }
     ref: list[WorkflowReplay] = []
     replay = WorkflowReplay(
         ROOT / WORKFLOW_PATH,
@@ -142,6 +149,8 @@ def _replay(
         variables=variables,
     )
     ref.append(replay)
+    if seed is not None:
+        _install_fake_gh(replay, tmp_path, **seed)
     replay.caches.update(caches or {})  # what earlier runs saved in the default branch's scope
     plan = replay.run_job("plan")
     assert plan.result == "success", plan.annotations
@@ -264,6 +273,179 @@ def test_a_candidates_direct_save_with_the_jobs_token_is_refused(tmp_path, origi
     assert {replay.cache_mode(job) for job in replay.jobs} == {"read"}
 
 
+# ---- the seeded leg cache (bh-envkyx; Amendment LC, LC.2) -------------------------------------
+
+SEED_IDENTITY = (
+    "https://github.com/example/example/.github/workflows/validate-seed.yml@refs/heads/main"
+)
+SEED_ROOT = b"planted trusted root\n"
+#: The seeds' Rekor time, and their entries' creation 20 minutes before it.
+SEED_SIGNED = "2026-12-20T10:00:00Z"
+SEED_CREATED = "2026-12-20T09:40:00Z"
+#: The compiling leaves' legs (rust-lint, rust-test): the ones the seed workflow seeds.
+SEEDED_LEGS = (2, 3)
+
+_FAKE_GH = """#!{python}
+# A fake gh for the replay: the planted trusted root, a seed attestation of every seeded key
+# (whose manifest is what the seed workflow would sign for the leg's own checkout), and the
+# default branch's cache listing.  No network.
+import hashlib, importlib.util, json, os, sys
+from pathlib import Path
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, {scripts!r} + "/" + name + ".py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+runner = load("validate_runner")
+config = json.loads(Path({config!r}).read_text())
+argv = sys.argv[1:]
+if argv[:2] == ["attestation", "trusted-root"]:
+    sys.stdout.buffer.write(bytes.fromhex(config["root"]))
+    sys.exit(0)
+workspace, home = Path(os.environ["GITHUB_WORKSPACE"]), Path(os.environ["HOME"])
+if argv[:2] == ["attestation", "verify"]:
+    key = Path(argv[2]).read_text()
+    if key not in config["seeded"]:
+        sys.stderr.write("Error: no attestations found\\n")
+        sys.exit(1)
+    checkout = workspace / "candidate"
+    toolchain, lock = runner.compile_cache_digests(
+        checkout, rustc_version=runner._rustc_version(checkout)
+    )
+    content = config["content"] or runner.content_digest(
+        list(runner.COMPILE_CACHE_PATHS), base=workspace, home=home
+    ).digest
+    manifest = dict(cache_key=key, content_digest=content, tree="3" * 40,
+                    toolchain_digest=toolchain, lock_digest=lock)
+    subjects = [dict(name=key, digest=dict(sha256=content)),
+                dict(name=key, digest=dict(sha256=hashlib.sha256(key.encode()).hexdigest()))]
+    certificate = dict(subjectAlternativeName=config["identity"],
+                       issuer="https://token.actions.githubusercontent.com",
+                       sourceRepositoryRef="refs/heads/main", buildTrigger="workflow_dispatch",
+                       runnerEnvironment="github-hosted")
+    result = dict(verificationResult=dict(
+        signature=dict(certificate=certificate),
+        verifiedTimestamps=[dict(type="Tlog", timestamp=config["signed"])],
+        statement=dict(subject=subjects, predicateType=config["predicate"], predicate=manifest)))
+    print(json.dumps([result]))
+    sys.exit(0)
+if argv[:1] == ["api"]:
+    key = next(a[4:] for a in argv if a.startswith("key="))
+    entries = [dict(key=key, ref="refs/heads/main", created_at=config["created"])]
+    entries = entries if key in config["seeded"] else []
+    print(json.dumps(dict(total_count=len(entries), actions_caches=entries)))
+    sys.exit(0)
+sys.exit(2)
+"""
+
+
+def _install_fake_gh(
+    replay: WorkflowReplay, tmp_path: Path, *, seeded: list[str], content: str = ""
+) -> None:
+    """Put the fake ``gh`` on the replay's PATH (its python3 shim's directory)."""
+    config = tmp_path / "fake-gh.json"
+    config.write_text(
+        json.dumps(
+            {
+                "root": SEED_ROOT.hex(),
+                "seeded": seeded,
+                "content": content,
+                "identity": SEED_IDENTITY,
+                "signed": SEED_SIGNED,
+                "created": SEED_CREATED,
+                "predicate": "https://beadhive.ai/attestation/validation-seed/v1",
+            }
+        )
+    )
+    gh = replay.root / "bin" / "gh"
+    gh.write_text(
+        _FAKE_GH.format(python=sys.executable, scripts=str(ROOT / "scripts"), config=str(config))
+    )
+    gh.chmod(0o755)
+
+
+def _leg_keys(tmp_path: Path, origin: Origin) -> list[str]:
+    """Each leg's exact key, as a run asks for them (the opt-in cache's cold run)."""
+    _, cold = _replay(tmp_path / "keys", origin, Scenario(), {"BH_VALIDATE_LEG_CACHE": "on"})
+    keys = sorted(cold.cache_requests)
+    assert len(keys) == 5
+    return keys
+
+
+def _seeded(keys: list[str]) -> list[str]:
+    return [key for key in keys if any(f"-leg-{leg}-of-5-" in key for leg in SEEDED_LEGS)]
+
+
+def test_a_seeded_run_restores_only_verified_seeds_and_records_their_manifests(tmp_path, origin):
+    """Acceptance row 1, end to end: with the client's seed pins, the seeded legs verify their
+    seed before the restore, restore it and record ``restore-verified`` with its manifest's
+    sha256; the other legs find no seed and run cold (``none``).  The key's one attestation is
+    ``restore-verified`` with both manifests, and the verdict is unchanged."""
+    keys = _leg_keys(tmp_path, origin)
+    seeded = _seeded(keys)
+    assert len(seeded) == 2
+    attestation, replay = _replay(
+        tmp_path / "run",
+        origin,
+        Scenario(),
+        caches=dict.fromkeys(seeded, "validate-seed (LC.1)"),
+        seed={"seeded": seeded},
+    )
+    assert attestation["outcome"] == "pass"
+    (shard,) = attestation["cache"]["shards"]
+    assert shard["mode"] == "restore-verified" and len(shard["manifests"]) == 2
+    assert sorted(replay.cache_requests) == sorted(seeded)  # nothing else is even downloaded
+    modes = {}
+    for number, run in enumerate(replay.legs["leg"], start=1):
+        document = json.loads((run.temp / "bh-validate/leg/leg.json").read_text())
+        modes[number] = document["cache_mode"]
+        if document["cache_mode"] == "restore-verified":
+            (entry,) = document["cache_entries"]
+            assert entry["exact"] is True and entry["key"] in seeded
+            assert entry["manifest_sha256"] in shard["manifests"]
+    assert modes == {1: "none", 2: "restore-verified", 3: "restore-verified", 4: "none", 5: "none"}
+    assert replay.caches == dict.fromkeys(seeded, "validate-seed (LC.1)")  # never saved
+
+
+def test_a_seed_whose_content_does_not_match_runs_cold_and_still_counts(tmp_path, origin):
+    """Acceptance row 2, end to end: the restored content is not what the seed signed, so the
+    legs wipe it and run cold: ``none``, the same green verdict, never red."""
+    seeded = _seeded(_leg_keys(tmp_path, origin))
+    attestation, _ = _replay(
+        tmp_path / "run",
+        origin,
+        Scenario(),
+        caches=dict.fromkeys(seeded, "a planted entry"),
+        seed={"seeded": seeded, "content": "f" * 64},
+    )
+    assert attestation["outcome"] == "pass"
+    assert attestation["cache"]["shards"] == [{"index": 1, "mode": "none", "manifests": []}]
+
+
+def test_a_seeded_dispatch_with_no_entry_runs_cold(tmp_path, origin):
+    """Store miss: signed seeds but no entry in the cache scope -- nothing restored, ``none``."""
+    seeded = _seeded(_leg_keys(tmp_path, origin))
+    attestation, replay = _replay(tmp_path / "run", origin, Scenario(), seed={"seeded": []})
+    assert attestation["outcome"] == "pass"
+    assert attestation["cache"]["shards"][0]["mode"] == "none"
+    assert replay.cache_requests == [] and seeded  # no restore was even attempted
+
+
+def test_without_seed_pins_the_legs_are_todays(tmp_path, origin):
+    """No seed_identity (the default, LC.5): no seed step runs, whatever is in the cache."""
+    seeded = _seeded(_leg_keys(tmp_path, origin))
+    attestation, replay = _replay(
+        tmp_path / "run", origin, Scenario(), caches=dict.fromkeys(seeded, "validate-seed")
+    )
+    assert attestation["cache"]["shards"] == [{"index": 1, "mode": "none", "manifests": []}]
+    assert replay.cache_requests == []
+    for run in replay.legs["leg"]:
+        assert "seed" not in run.steps or not run.steps["seed"].get("outputs")
+
+
 # ---- the client's trust seam: a cold run is accepted, a cached one is not --------------------
 
 
@@ -281,7 +463,14 @@ class _Material:
             return None
 
 
-def _evaluate(tmp_path: Path, origin: Origin, attestation: dict, replay: WorkflowReplay):
+def _evaluate(
+    tmp_path: Path,
+    origin: Origin,
+    attestation: dict,
+    replay: WorkflowReplay,
+    *,
+    seed_identity: str = "",
+):
     ref = RunRef(
         backend=BACKEND,
         repository="example/example",
@@ -323,6 +512,7 @@ def _evaluate(tmp_path: Path, origin: Origin, attestation: dict, replay: Workflo
             "identity": f"https://github.com/example/example/{WORKFLOW_PATH}@refs/heads/main",
             "source_ref": "refs/heads/main",
             "trusted_root_sha256": hashlib.sha256(root).hexdigest(),
+            "seed_identity": seed_identity,
         },
     )
     entry = BackendEntry(BACKEND, "gh-actions", "main-with-input")
@@ -367,3 +557,26 @@ def test_a_cached_leg_run_is_never_accepted(tmp_path, origin):
     assert report is not None
     assert [check.name for check in report.failed] == ["cache"]
     assert not isinstance(report.decision, Accepted)
+
+
+def test_a_seeded_run_is_accepted_and_stops_counting_without_seed_identity(tmp_path, origin):
+    """Acceptance rows 1 and 6 through the real trust seam: the ``restore-verified`` run is
+    accepted under every existing check while the entry pins a seed_identity, and is refused
+    by the ``cache`` check alone once the pin is removed (LC.5)."""
+    seeded = _seeded(_leg_keys(tmp_path, origin))
+    attestation, replay = _replay(
+        tmp_path / "run",
+        origin,
+        Scenario(),
+        caches=dict.fromkeys(seeded, "validate-seed (LC.1)"),
+        seed={"seeded": seeded},
+    )
+    assert attestation["cache"]["shards"][0]["mode"] == "restore-verified"
+    report = _evaluate(tmp_path, origin, attestation, replay, seed_identity=SEED_IDENTITY)
+    assert report is not None
+    assert [check.name for check in report.failed] == [], [c.detail for c in report.failed]
+    assert isinstance(report.decision, Accepted)
+    (tmp_path / "rolled-back").mkdir()
+    rolled_back = _evaluate(tmp_path / "rolled-back", origin, attestation, replay)
+    assert [check.name for check in rolled_back.failed] == ["cache"]
+    assert not isinstance(rolled_back.decision, Accepted)
