@@ -359,6 +359,60 @@ def test_a_row_recording_another_version_is_never_returned(root) -> None:
     assert index.verify() == []
 
 
+#: Above SQLite's signed 64-bit integer range (some filesystems report such an inode / device).
+_HIGH = 1 << 63
+
+
+def test_an_identity_int_beyond_64_bits_signed_is_indexed_exactly(root, monkeypatch) -> None:
+    """A large inode/device: the write succeeds, the index answers it, and verify agrees."""
+    real = run_store_index._identity_of
+
+    def high(st: os.stat_result):
+        identity = real(st)
+        return type(identity)(
+            _HIGH + identity.device,
+            (1 << 64) - 1 - identity.inode,
+            identity.mtime_ns,
+            identity.ctime_ns,
+            identity.size,
+        )
+
+    monkeypatch.setattr(run_store_index, "_identity_of", high)
+    fs = FilesystemRunStore(root)
+    index = _index(root)
+    index.write_manifest(_manifest("run-a"))
+    index.write_manifest(_manifest("run-b", lifecycle="running", finished_at=None))
+    asked: list = []
+    scan, latest = index.inner.runs, index.inner.latest_run
+    monkeypatch.setattr(index.inner, "runs", lambda query=None: asked.append(query) or scan(query))
+    monkeypatch.setattr(index.inner, "latest_run", lambda q: asked.append(q) or latest(q))
+
+    _same(fs, index)
+    assert [run["run_id"] for run in index.runs(RunQuery(tree="tree"))] == ["run-a", "run-b"]
+    assert asked == []  # every lookup was answered by the index, not the scan
+    with _db(index) as db:
+        inodes = [int(inode) for (inode,) in db.execute("SELECT inode FROM runs")]
+    assert inodes and all(inode >= _HIGH for inode in inodes)
+    assert index.verify() == []
+
+
+def test_a_value_sqlite_cannot_bind_drops_the_row_and_the_scan_answers(root, monkeypatch) -> None:
+    """Defence in depth: an OverflowError from sqlite3 never fails a write or a lookup."""
+
+    def unbindable(identity):
+        return (None,) * 5 if identity is None else (1 << 64,) * 5
+
+    monkeypatch.setattr(run_store_index, "_identity_text", unbindable)
+    fs = FilesystemRunStore(root)
+    index = _index(root)
+
+    index.write_manifest(_manifest("run-a"))
+
+    assert fs.read_run("run-a")["run_id"] == "run-a"
+    _same(fs, index)
+    assert not index.index_path.exists() or _row_count(index) == 0
+
+
 def test_runs_written_by_an_older_bh_without_the_index_are_seen(root) -> None:
     """Whole-store freshness: a run directory the index never saw changes the listing."""
     fs = FilesystemRunStore(root)

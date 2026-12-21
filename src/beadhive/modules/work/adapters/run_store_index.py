@@ -65,8 +65,10 @@ from .run_store_fs import MANIFEST_NAME, control_runs_dir
 
 INDEX_DIRNAME = "index"
 INDEX_NAME = "runs.sqlite3"
-#: Bumped whenever the table layout changes; an index of another version is rebuilt.
-SCHEMA_VERSION = "1"
+#: Bumped whenever the table layout changes; an index of another version is rebuilt. Version 2
+#: stores the manifest identity as decimal TEXT (version 1's INTEGER columns overflowed on an
+#: identity int of 2**63 or more, such as a large inode on some filesystems).
+SCHEMA_VERSION = "2"
 #: How long one SQLite statement waits on another process's write lock before failing over.
 BUSY_TIMEOUT_MS = 5000
 #: Lifecycles after which a run's lookup fields never change again.
@@ -88,7 +90,9 @@ _SCHEMA = (
     " state TEXT NOT NULL,"
     " settled INTEGER NOT NULL,"
     + "".join(f" {field} TEXT," for field in QUERY_FIELDS)
-    + " device INTEGER, inode INTEGER, mtime_ns INTEGER, ctime_ns INTEGER, size INTEGER)",
+    # The identity is decimal TEXT, not INTEGER: SQLite integers are signed 64-bit, and an
+    # ``st_dev`` / ``st_ino`` may not fit. The same ``str`` mapping is stored and compared.
+    + " device TEXT, inode TEXT, mtime_ns TEXT, ctime_ns TEXT, size TEXT)",
     "CREATE INDEX IF NOT EXISTS runs_by_key ON runs (command_hash, tree)",
     "CREATE INDEX IF NOT EXISTS runs_by_lifecycle ON runs (lifecycle)",
     "CREATE INDEX IF NOT EXISTS runs_by_bead ON runs (bead)",
@@ -128,8 +132,7 @@ class _Row:
     identity: ManifestIdentity | None
 
     def values(self) -> tuple:
-        i = self.identity
-        recorded = (i.device, i.inode, i.mtime_ns, i.ctime_ns, i.size) if i else (None,) * 5
+        recorded = _identity_text(self.identity)
         return (self.run_id, self.state, int(self.settled), *self.fields, *recorded)
 
 
@@ -149,11 +152,22 @@ def _identity_of(st: os.stat_result) -> ManifestIdentity:
     return ManifestIdentity(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
+def _identity_text(identity: ManifestIdentity | None) -> tuple[str | None, ...]:
+    """The identity as the index stores it: exact decimal text, whatever the ints' size."""
+    if identity is None:
+        return (None,) * len(_IDENTITY)
+    return tuple(str(getattr(identity, field)) for field in _IDENTITY)
+
+
 def _identity_from(values: Iterable[object]) -> ManifestIdentity | None:
+    """The identity a row recorded; ``None`` (never equal to a file's) when absent or garbled."""
     device, inode, mtime_ns, ctime_ns, size = values
     if device is None:
         return None
-    return ManifestIdentity(int(device), int(inode), int(mtime_ns), int(ctime_ns), int(size))
+    try:
+        return ManifestIdentity(int(device), int(inode), int(mtime_ns), int(ctime_ns), int(size))
+    except (TypeError, ValueError):  # a hand-edited row: it reads as stale and is repaired
+        return None
 
 
 def _storable(value: object) -> bool:
@@ -264,7 +278,9 @@ class SqliteIndexRunStore:
         except sqlite3.Error as exc:
             if _is_corrupt(exc):
                 self._reset(blocking=False)
-        except (OSError, IndexUnusable):
+        except (OSError, OverflowError, IndexUnusable):
+            # OverflowError: a value sqlite3 cannot bind. The manifest has landed; the row is
+            # dropped and the next lookup's verification (or the scan) answers for it.
             pass
 
     # ---- lookups -----------------------------------------------------------------------------
@@ -294,7 +310,7 @@ class SqliteIndexRunStore:
             except IndexUnusable:
                 if repaired or not self._reset(blocking=False):
                     return None
-            except OSError:
+            except (OSError, OverflowError):  # OverflowError: a value sqlite3 cannot bind
                 return None
         return None
 

@@ -391,6 +391,11 @@ def prune_artifacts(hive: str | Path) -> int:
     return removed
 
 
+# Settled-row trust (bh-p65vt6): finish_run and abandon_run are the last writes that may change a
+# run's lookup fields (bead, phase, branch, tree, command_hash, lifecycle). The SQLite run index
+# (modules/work/adapters/run_store_index.py) trusts a completed/abandoned row for selection, so
+# any later rewrite of a settled manifest must only attach metadata (summary, priority, memory,
+# artifacts), never change those fields.
 def finish_run(
     hive: str | Path,
     run_id: str,
@@ -491,6 +496,7 @@ def read_protocol(path: Path | None) -> dict | None:
 
 
 def abandon_run(hive: str | Path, run_id: str, *, reason: str = "owner_dead") -> dict | None:
+    # Settles the run like finish_run: see the settled-row trust note above finish_run.
     current = read_run(hive, run_id)
     if current is None or current.get("lifecycle") != "running":
         return None
