@@ -1332,7 +1332,13 @@ def _release_keys_needing_local(entry, cfg, sha: str, accepted) -> list[str]:
     return sorted(need)
 
 
-def bump_tree_gate(hive: str = "", gate: str = "", *, remote_argv: list[str] | None = None) -> int:
+def bump_tree_gate(
+    hive: str = "",
+    gate: str = "",
+    *,
+    remote_argv: list[str] | None = None,
+    lane_argv: list[str] | None = None,
+) -> int:
     """`just bump`'s gate of the bump tree B (trust ADR Amendment RX, RX.5 and RX.7), through
     ``scripts/release_bump_gate.py``; B is the tip ``cz bump`` just wrote.
 
@@ -1354,6 +1360,11 @@ def bump_tree_gate(hive: str = "", gate: str = "", *, remote_argv: list[str] | N
       the run, then runs locally, before the push, only the release keys it does not prove
       (:func:`release_push_prepare`).  0 once the run is started; if it cannot start, step 1's
       accepted path above runs instead.
+
+    Before B's ``release-exact`` run is fired, this frame's release lane is taken for B
+    (bh-7yqvzp, :func:`_lane_take`; ``lane_argv`` starts its keeper, ``release.lane`` on): the
+    frame's other remote dispatches wait until the release push ends.  If no run of B starts,
+    the lane is ended at once.
 
     Anything that cannot be started falls back to :data:`BUMP_GATE_NOT_TAKEN` (today's
     foreground gate), which is always safe."""
@@ -1379,6 +1390,7 @@ def bump_tree_gate(hive: str = "", gate: str = "", *, remote_argv: list[str] | N
         )
         return BUMP_GATE_NOT_TAKEN
     remote = [*remote_argv, sha, "--no-local", "--hive", entry["prefix"]] if remote_argv else None
+    lane = remote is not None and lane_argv is not None and _lane_take(main, sha, lane_argv)
     if remote is not None and selective_validation.release_push_accepted(cfg, entry):
         if _fire_remote(entry, main, sha, remote, step2=True):
             typer.echo(
@@ -1398,9 +1410,92 @@ def bump_tree_gate(hive: str = "", gate: str = "", *, remote_argv: list[str] | N
             taken = True
         except typer.Exit:
             typer.echo("· release-exact: B's background gate did not start; running it here")
-    if remote is not None:
-        _fire_remote(entry, main, sha, remote)
+    fired = remote is not None and _fire_remote(entry, main, sha, remote)
+    if lane and not fired:
+        lane_end(sha, why="B's release-exact run did not start")
     return 0 if taken else BUMP_GATE_NOT_TAKEN
+
+
+# ---- the release lane (bh-7yqvzp) ---------------------------------------------------------
+#
+# From `just bump`'s dispatch of B's release-exact run until the release push ends, this frame's
+# other remote dispatches wait (selective_validation's admission, the routing executor's
+# `admit_release`).  The lane's owner is a small keeper process (scripts/release_lane.py keep),
+# so the lane outlives `just bump` and is stale -- cleared, with a message -- once the keeper is
+# gone.  The push ends it (the `just release` recipe's trap), as do a refused release push,
+# `bh release recover --apply` and `scripts/release_lane.py end` (abandon).
+
+#: The keeper's log, beside B's release-exact run log.
+LANE_LOG_SUFFIX = ".lane.log"
+
+
+def _lane_take(main: Path, sha: str, lane_argv: Sequence[str]) -> bool:
+    """Take this frame's release lane for B (``sha``): start its keeper (``lane_argv`` plus
+    ``keep`` and B) detached, and write the lane with the keeper as its owner.  ``False`` with
+    nothing taken when ``release.lane`` is off, or the keeper cannot be started (B's run is
+    then fired as before: the lane only ever orders other dispatches behind it)."""
+    from . import selective_validation
+
+    try:
+        lane = selective_validation.release_lane()
+    except Exception as exc:  # noqa: BLE001 -- the lane is an optimisation, never a gate
+        typer.echo(f"· release lane: not taken ({type(exc).__name__})")
+        return False
+    if lane is None:
+        return False
+    from . import host
+
+    log = _remote_run_path(main, sha, LANE_LOG_SUFFIX)
+    try:
+        lane.host = host.host_id()
+        if log is None or private_paths.ensure_repo_private_root(main) is None:
+            raise OSError("no repo-private release root")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "wb") as fh, open(os.devnull, "rb") as devnull:
+            proc = subprocess.Popen(
+                [*(str(part) for part in lane_argv), "keep", sha],
+                cwd=str(main),
+                stdin=devnull,
+                stdout=fh,
+                stderr=fh,
+                start_new_session=True,
+            )
+        lane.acquire(sha, owner=proc.pid)
+    except OSError as exc:
+        typer.echo(f"· release lane: not taken ({type(exc).__name__})")
+        return False
+    typer.echo(
+        f"→ release lane held for B {sha[:12]} (keeper pid {proc.pid}): this frame's other "
+        "remote validation dispatches wait until the release push ends\n"
+        f"  log: {log}\n"
+        "  abandon it with `scripts/release_lane.py end` (or `bh release recover --apply`)"
+    )
+    return True
+
+
+def lane_end(sha: str | None, *, why: str) -> bool:
+    """End this frame's release lane when it is B's (``sha``; ``None``: whichever release holds
+    it): the keeper exits on its next poll and the waiting dispatches go, in order.  Read
+    whatever ``release.lane`` says now, so a lane taken while it was on is still ended.  Never
+    raises; ``True`` when a lane was ended."""
+    from . import selective_validation
+
+    try:
+        lane = selective_validation.release_lane(enabled_only=False)
+        return lane is not None and lane.release(sha, why=why) is not None
+    except Exception as exc:  # noqa: BLE001 -- ending the lane never fails the release
+        typer.echo(f"· release lane: could not be ended ({type(exc).__name__})", err=True)
+        return False
+
+
+def lane_keep(sha: str) -> str:
+    """The keeper (``scripts/release_lane.py keep``): own the lane for B until it is ended, or
+    for at most ``release.lane_max_hold_seconds``.  Returns why it stopped."""
+    from . import selective_validation
+
+    lane = selective_validation.release_lane(enabled_only=False)
+    assert lane is not None
+    return lane.keep(sha, max_hold_s=float(config.release_lane_max_hold_seconds()))
 
 
 def _remote_run_path(main: Path, sha: str, suffix: str) -> Path | None:
@@ -1842,6 +1937,7 @@ def release_push_prepare(
             f"{config.BINARY_ALIAS} release recover",
             err=True,
         )
+        lane_end(sha, why="the release push was refused (nothing was pushed)")
         return RELEASE_PUSH_REFUSED
     from . import host
 
@@ -2891,6 +2987,8 @@ def recover(
 
     apply_code, apply_detail = _apply_recovery(main, branch, tag, bump_sha, remote, plan)
     typer.echo(apply_detail, err=apply_code != 0)
+    if apply_code == 0:
+        lane_end(bump_sha, why="the release was abandoned (bh release recover --apply)")
     raise typer.Exit(apply_code)
 
 

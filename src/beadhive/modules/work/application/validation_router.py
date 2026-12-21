@@ -60,6 +60,14 @@ local run waits for.  A key that then runs locally (a local placement of a mixed
 remote one that falls back) takes only its host slot: the admission port answers its identity
 as already held.  A gate that places nothing remote takes nothing here (today's admission).
 
+**The release lane (bh-7yqvzp).**  Before its first remote dispatch (a gate request or a
+shadow), and before it takes any identity lock, a gate passes ``RouterIO.admit_release`` its
+own release commit (``Candidate.release``; ``None`` for every gate but a release run).  While a
+release is in flight on this frame that call waits (in arrival order, the wait said on the
+console) and returns when the lane clears; the release's own runs go at once.  A gate waiting
+there is neither rerouted to a local entry nor dropped: its routing stands and it dispatches
+once admitted.  The default admits at once (no lane).
+
 Nothing here reads config, the environment, git or a clock of its own.
 """
 
@@ -224,6 +232,10 @@ class RouterIO:
     hold_identity: Callable[[str, str], contextlib.AbstractContextManager[object]] = (
         lambda _tree, _cmd_hash: contextlib.nullcontext()
     )
+    #: ``admit_release(release)``: the release lane's admission (module docstring) -- returns
+    #: once this frame's remote dispatches may go; ``release`` is the gate's own release commit
+    #: (``None``: not a release run).  Default: admitted at once.
+    admit_release: Callable[[str | None], object] = lambda _release: None
 
 
 @dataclass
@@ -453,6 +465,8 @@ class RoutedGate:
         self.left: list[LeftRun] = []
         #: Inside :meth:`observe`: a poll or fetch that fails keeps the run left (bh-8bqi9a).
         self.observing = False
+        #: Whether the release lane has admitted this gate's remote dispatches (bh-7yqvzp).
+        self.lane_admitted = False
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -557,6 +571,7 @@ class RoutedGate:
                 entries[decision.backend.name] = decision.backend
             pending = []
             if by_backend:
+                self._admit_release()
                 self._hold_identities()
             for backend_name, names in by_backend.items():
                 failed, ran = self._dispatch_gate(
@@ -569,6 +584,14 @@ class RoutedGate:
                     else:
                         self.attempts[name] += 1
                 pending.extend(failed)
+
+    def _admit_release(self) -> None:
+        """Wait, once per gate and before any identity lock or remote dispatch, for this
+        frame's release lane (module docstring): a release run's own gate goes at once."""
+        if self.lane_admitted:
+            return
+        self.io.admit_release(self.candidate.release)
+        self.lane_admitted = True
 
     def _hold_identities(self) -> None:
         """Take every key's identity lock, once, in ``cmd_hash`` order (module docstring).
@@ -770,6 +793,7 @@ class RoutedGate:
                     f"  · advisory shadow on {backend_name}: one for this tree is already in flight"
                 )
                 continue
+            self._admit_release()
             try:
                 entry, why = self._submit(target, names, "shadow")
             except RemoteRunUnobserved as exc:

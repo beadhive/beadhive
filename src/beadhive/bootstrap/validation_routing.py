@@ -341,6 +341,7 @@ def gate_router(
     hold_identity: Callable[[str, str], AbstractContextManager[object]] | None = None,
     recipe_shardability: Callable[[Collection[str]], frozenset[str]] | None = None,
     release_commit: str | None = None,
+    admit_release: Callable[[str | None], object] | None = None,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
@@ -354,7 +355,9 @@ def gate_router(
     (routing ADR item 8), passed by ``selective_validation`` since this module imports no root
     code.  ``recipe_shardability(keys)`` answers which of the keys the enabled entries shard the
     candidate's recipes can shard (:func:`recipe_shardability`); without it no sharded key is
-    shardable, so a ``shards`` entry above 1 is refused (fail closed)."""
+    shardable, so a ``shards`` entry above 1 is refused (fail closed).
+    ``admit_release(release)`` is this frame's release-lane admission (bh-7yqvzp), passed by
+    ``selective_validation``; ``None`` admits every dispatch at once."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -392,6 +395,7 @@ def gate_router(
         pacing=pacing or Pacing(),
         record_report=AttestedStore(hive.validation_root).write_report,
         **({"hold_identity": hold_identity} if hold_identity is not None else {}),
+        **({"admit_release": admit_release} if admit_release is not None else {}),
     )
     boundary = landing_boundary(
         phase,

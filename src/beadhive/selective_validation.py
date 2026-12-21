@@ -1421,6 +1421,7 @@ def _gate_router(
             warn=lambda line: typer.echo(line, err=True),
             host_work=_host_work(),
             hold_identity=lambda tree, cmd_hash: remote_placement(hive, tree, cmd_hash),
+            admit_release=_release_lane_admission(),
             **({"candidate": candidate} if candidate is not None else {}),
             **({"release_commit": release_commit} if release_commit is not None else {}),
             **({"pacing": pacing} if pacing is not None else {}),
@@ -1441,6 +1442,56 @@ def _gate_router(
             typer.echo(f"    {problem}", err=True)
         return 2
     return found
+
+
+def release_lane(*, echo: Callable[[str], None] | None = None, enabled_only: bool = True):
+    """This frame's release lane (bh-7yqvzp), or ``None`` when ``release.lane`` is off on this
+    host (``enabled_only``; ending a lane taken while it was on passes ``False``)."""
+    from . import config_release
+    from .modules.work.application.release_lane import ReleaseLane
+
+    if enabled_only and not config_release.release_lane_enabled():
+        return None
+    return ReleaseLane(root=config_release.release_lane_root(), echo=echo or typer.echo)
+
+
+def _release_lane_admission() -> Callable[[str | None], object] | None:
+    """The router's release-lane admission for this gate (bh-7yqvzp), or ``None`` when the lane
+    is off (every dispatch goes at once, as before).
+
+    While it waits, a gate running under a lifecycle host permit (``bh work check``) gives the
+    permit back and takes one again after, so a wait for the release never holds a host slot.
+    A wait is recorded for the run manifests this gate then starts
+    (:func:`validation_records.note_release_lane_wait`)."""
+    import contextlib
+
+    try:
+        lane = release_lane_for()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable lane never blocks a dispatch
+        typer.echo(f"  · release lane unreadable ({type(exc).__name__}); not waiting", err=True)
+        return None
+    if lane is None:
+        return None
+    from .validation_admission_port import held_host_permit
+
+    def waiting():
+        permit = held_host_permit()
+        if permit is None or not permit.holding or permit.owner != threading.get_ident():
+            return contextlib.nullcontext()
+        return permit.released()
+
+    def admit(release: str | None):
+        wait = lane.admit(release, while_waiting=waiting)
+        if wait is not None:
+            validation_records.note_release_lane_wait(wait.to_json())
+        return wait
+
+    return admit
+
+
+#: The release-lane builder the gate composition uses (tests replace it with a lane under a
+#: temporary directory, on an injected clock and sleep).
+release_lane_for: Callable[[], object] = release_lane
 
 
 def _gate_key(key):
@@ -2000,7 +2051,12 @@ def _run(
             pending.append((name, False))
 
     def dispatch(pending: list[tuple[str, bool]]) -> int:
-        """Route, precheck and run the pending keys (the gate's routing snapshot)."""
+        """Route, precheck and run the pending keys (the gate's routing snapshot); a wait for
+        the release lane is stamped on the run manifests it begins (bh-7yqvzp)."""
+        with validation_records.release_lane_scope():
+            return _dispatch(pending)
+
+    def _dispatch(pending: list[tuple[str, bool]]) -> int:
         router = (
             _gate_router(
                 entry,
