@@ -1,0 +1,18 @@
+{
+  "bead": "bh-i95eql",
+  "commit": "3320c8b9839967969045b9956507bdaddd7d164b",
+  "keys": [
+    {
+      "key": "stateful",
+      "shards": 6
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "319ddd176b76c6ee6854414a0dfb2ca3d54e2719"
+}
