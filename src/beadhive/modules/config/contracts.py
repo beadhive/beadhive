@@ -2423,8 +2423,10 @@ class GhActionsTrustPins(_Section):
     seed_identity: str = Field(
         "",
         description=(
-            "The cache-seeding workflow's certificate identity; never equal to identity. Empty: "
-            "only cache mode none qualifies."
+            "The seed workflow's certificate identity (trust ADR Amendment LC, LC.1), e.g. "
+            "https://github.com/<owner>/<repo>/.github/workflows/validate-seed.yml@refs/heads/"
+            "main: the signer of the leg cache's seed manifests. Never equal to identity, and "
+            "always on refs/heads/main. Empty: only cache mode none qualifies (LC.5 rollback)."
         ),
     )
 
@@ -2437,6 +2439,11 @@ class GhActionsTrustPins(_Section):
             raise ValueError(
                 f"{field} must be an exact certificate identity "
                 "https://github.com/<owner>/<repo>/<workflow path>@refs/heads/<branch>"
+            )
+        if v and info.field_name == "seed_identity" and not v.endswith("@refs/heads/main"):
+            raise ValueError(
+                f"{field} must end @refs/heads/main: only a run of the seed workflow dispatched "
+                "on main may produce a seed (trust ADR Amendment LC, LC.1)"
             )
         return v
 
