@@ -112,7 +112,24 @@ names) lives in ``beadhive.bootstrap.remote_validation`` and is never redefined 
     does not separate trust domains: a restored entry is always recorded
     ``restore-unverified`` (a miss that saves, ``save``), and the verifier counts only
     ``none`` (trust ADR section 1, condition 9).  A cache therefore only ever makes a run
-    faster and advisory; it never decides a verdict.
+    faster and advisory; it never decides a verdict.  Also appends the two full digests the key
+    abbreviates, ``toolchain_digest=`` and ``lock_digest=`` (64 hex each, empty when disabled):
+    the seed manifest's fields (trust ADR Amendment LC, LC.1; ``scripts/validate_seed.py``).
+
+``content-digest --path P [--path P ...] [--base DIR] [--github-output FILE]``
+    The deterministic content digest of the compile cache's paths (bh-17yfzl; trust ADR
+    Amendment LC, LC.1 and LC.2): what the seed workflow signs and what a leg recomputes after
+    an exact-key restore, with THIS script either way, so the two cannot disagree on the rule.
+    Each ``P`` is a path as the cache step names it (``candidate/target``, ``~/.cargo/...``):
+    ``~`` is the home directory, a relative path is under ``--base`` (default the working
+    directory).  The digest is the sha256 of a header line, then per path in the given order
+    ``root`` + the path + ``absent`` or ``dir``, then every entry under it sorted by its
+    relative path's bytes: a directory, a regular file (its executable bit, size, mtime in whole
+    seconds and the sha256 of its bytes) or a symlink (the sha256 of its link text).  Fields are
+    NUL-separated, so no file name can forge a line.  The mtime is content: cargo's freshness
+    reads it, so a restored file with the seed's bytes and another mtime is another cache.  A
+    root that is a symlink or not a directory, any other file type and a path holding a newline
+    are refused (exit 2).  Appends ``content_digest=``, ``files=`` and ``bytes=``.
 """
 
 from __future__ import annotations
@@ -125,6 +142,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -132,6 +150,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 PYTEST_LINE_MARKER = "scripts/pytest_with_report.py"
 #: ``just <recipe>`` (a bare recipe call) is expanded; any other line is a command.
@@ -1011,6 +1030,33 @@ def _rustc_version(checkout: Path) -> str:
 
 
 TOOLCHAIN_FILES = ("rust-toolchain.toml", "rust-toolchain", "rustfmt-nightly.toml")
+#: The compile cache's paths, in order: the legs' exact-key restore (validate-dispatch.yml) and
+#: the seed's save (validate-seed.yml) name exactly these, and ``content-digest`` digests them.
+#: actions/cache derives an entry's version from this list, so a seed saved under another list
+#: is never found by a leg's restore.  tests/test_validate_seed.py pins both workflows to it.
+COMPILE_CACHE_PATHS = (
+    "candidate/target",
+    "~/.cargo/registry/index",
+    "~/.cargo/registry/cache",
+    "~/.cargo/git/db",
+)
+
+
+def compile_cache_digests(checkout: Path, *, rustc_version: str) -> tuple[str, str] | None:
+    """``(toolchain_digest, lock_digest)``, 64 hex each, or None without a ``Cargo.lock``.
+
+    The toolchain digest covers ``rustc -vV`` and the toolchain files; the lock digest is the
+    sha256 of ``Cargo.lock``.  The cache key carries their first 24 hex digits; the seed manifest
+    carries them whole (trust ADR Amendment LC, LC.1)."""
+    lock = checkout / "Cargo.lock"
+    if not lock.is_file() or lock.is_symlink():
+        return None
+    parts = [f"rustc\0{rustc_version}"]
+    for name in TOOLCHAIN_FILES:
+        path = checkout / name
+        if path.is_file() and not path.is_symlink():
+            parts.append(f"{name}\0{_sha256_hex(path.read_bytes())}")
+    return _sha256_hex("\n".join(parts).encode()), _sha256_hex(lock.read_bytes())
 
 
 def compile_cache_key(
@@ -1024,33 +1070,135 @@ def compile_cache_key(
     arch: str,
 ) -> str | None:
     """The exact cache key of one leg's compile cache, or None without a ``Cargo.lock``."""
-    lock = checkout / "Cargo.lock"
-    if not lock.is_file() or lock.is_symlink():
+    digests = compile_cache_digests(checkout, rustc_version=rustc_version)
+    if digests is None:
         return None
-    parts = [f"rustc\0{rustc_version}"]
-    for name in TOOLCHAIN_FILES:
-        path = checkout / name
-        if path.is_file() and not path.is_symlink():
-            parts.append(f"{name}\0{_sha256_hex(path.read_bytes())}")
-    toolchain = _sha256_hex("\n".join(parts).encode())
+    toolchain, lock = digests
     return (
         f"bh-validate-{leg_label(key, leg, legs)}-{os_name}-{arch}"
-        f"-toolchain-{toolchain[:24]}-lock-{_sha256_hex(lock.read_bytes())[:24]}"
+        f"-toolchain-{toolchain[:24]}-lock-{lock[:24]}"
     ).lower()
 
 
 def cmd_cache_key(args: argparse.Namespace) -> int:
     checkout = Path(args.checkout)
+    rustc_version = _rustc_version(checkout)
     cache_key = compile_cache_key(
         checkout,
         key=args.key,
         leg=args.leg,
         legs=args.legs,
-        rustc_version=_rustc_version(checkout),
+        rustc_version=rustc_version,
         os_name=os.environ.get("RUNNER_OS", "unknown"),
         arch=os.environ.get("RUNNER_ARCH", "unknown"),
     )
-    _emit(args.github_output, cache_key=cache_key or "", enabled=str(cache_key is not None).lower())
+    digests = compile_cache_digests(checkout, rustc_version=rustc_version) or ("", "")
+    _emit(
+        args.github_output,
+        cache_key=cache_key or "",
+        enabled=str(cache_key is not None).lower(),
+        toolchain_digest=digests[0],
+        lock_digest=digests[1],
+    )
+    return 0
+
+
+CONTENT_DIGEST_HEADER = b"bh-validate-content-v1\n"
+_READ_CHUNK = 1 << 20
+
+
+class ContentDigest(NamedTuple):
+    """The content digest, and the regular files it covers and their bytes (for the log)."""
+
+    digest: str
+    files: int
+    size: int
+
+
+def _content_root(path: str, base: Path, home: Path) -> Path:
+    if path == "~" or path.startswith("~/"):
+        return home / path[2:]
+    candidate = Path(path)
+    return candidate if candidate.is_absolute() else base / candidate
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(_READ_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _content_lines(root: Path) -> tuple[list[tuple[bytes, bytes]], int, int]:
+    """Every entry under ``root`` as ``(relative path bytes, line)``; never follows a symlink."""
+    lines: list[tuple[bytes, bytes]] = []
+    files = size = 0
+    pending = [(root, b"")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                rel = prefix + os.fsencode(entry.name)
+                if b"\n" in rel:
+                    raise RunnerError(f"content-digest: a path holds a newline: {rel!r}")
+                st = entry.stat(follow_symlinks=False)
+                mode = st.st_mode
+                if stat.S_ISLNK(mode):
+                    target = os.fsencode(os.readlink(entry.path))
+                    lines.append((rel, b"l\0" + rel + b"\0" + _sha256_hex(target).encode()))
+                elif stat.S_ISDIR(mode):
+                    lines.append((rel, b"d\0" + rel))
+                    pending.append((Path(entry.path), rel + b"/"))
+                elif stat.S_ISREG(mode):
+                    fields = [
+                        b"x" if mode & stat.S_IXUSR else b"-",
+                        str(st.st_size).encode(),
+                        str(st.st_mtime_ns // 1_000_000_000).encode(),
+                        _file_sha256(Path(entry.path)).encode(),
+                    ]
+                    lines.append((rel, b"\0".join([b"f", rel, *fields])))
+                    files += 1
+                    size += st.st_size
+                else:
+                    raise RunnerError(f"content-digest: not a file, directory or symlink: {rel!r}")
+    lines.sort(key=lambda item: item[0])
+    return lines, files, size
+
+
+def content_digest(paths: Sequence[str], *, base: Path, home: Path) -> ContentDigest:
+    """The content digest of ``paths`` (``content-digest`` above); RunnerError when refused."""
+    if not paths:
+        raise RunnerError("content-digest: at least one --path is required")
+    if len(set(paths)) != len(paths):
+        raise RunnerError("content-digest: a --path is named twice")
+    digest = hashlib.sha256(CONTENT_DIGEST_HEADER)
+    files = size = 0
+    for path in paths:
+        if not path or "\n" in path or "\0" in path:
+            raise RunnerError(f"content-digest: not a usable path: {path!r}")
+        root = _content_root(path, base, home)
+        label = path.encode()
+        if root.is_symlink():
+            raise RunnerError(f"content-digest: {path} is a symlink; a root must be a directory")
+        if not root.exists():
+            digest.update(b"root\0" + label + b"\0absent\n")
+            continue
+        if not root.is_dir():
+            raise RunnerError(f"content-digest: {path} is not a directory")
+        digest.update(b"root\0" + label + b"\0dir\n")
+        lines, root_files, root_size = _content_lines(root)
+        for _, line in lines:
+            digest.update(line + b"\n")
+        files += root_files
+        size += root_size
+    return ContentDigest(digest.hexdigest(), files, size)
+
+
+def cmd_content_digest(args: argparse.Namespace) -> int:
+    base = Path(args.base) if args.base else Path.cwd()
+    result = content_digest(args.path, base=base, home=Path.home())
+    _emit(args.github_output, content_digest=result.digest, files=result.files, bytes=result.size)
     return 0
 
 
@@ -1164,6 +1312,12 @@ def _parser() -> argparse.ArgumentParser:
     ck.add_argument("--github-output")
     ck.set_defaults(run=cmd_cache_key)
 
+    cd = sub.add_parser("content-digest", help="the compile cache paths' content digest")
+    cd.add_argument("--path", action="append", required=True, help="a cache path, in order")
+    cd.add_argument("--base", help="the directory relative paths are under (default: cwd)")
+    cd.add_argument("--github-output")
+    cd.set_defaults(run=cmd_content_digest)
+
     fen = sub.add_parser("fence", help="run a command in the validator's own fence")
     fen.add_argument("--checkout", required=True, help="the checkout under test")
     fen.add_argument("--proof", help="record the fence proof here (outside the fence)")
@@ -1184,6 +1338,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write("validate_runner: fence needs -- and a command\n")
             return 2
         args.command = command
+    elif args.subcommand == "content-digest":
+        pass
     elif args.subcommand in ("disjoint", "partition"):
         if args.count < 1:
             sys.stderr.write("validate_runner: a positive --count is required\n")
