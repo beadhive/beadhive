@@ -46,12 +46,18 @@ def test_build_has_no_oidc_or_publish_capability() -> None:
 
 
 def test_no_release_job_restores_a_setup_uv_cache() -> None:
-    """uv does not re-hash cached archives, so no release job may restore a shared uv cache."""
+    """uv does not re-hash cached archives, so no release job may restore a shared uv cache.
+
+    An absent enable-cache is not off: setup-uv defaults it to auto, which is on for hosted runners.
+    """
     for name, job in _workflow()["jobs"].items():
         for step in job.get("steps", []):
             if _uses(step, "astral-sh/setup-uv"):
-                enabled = (step.get("with") or {}).get("enable-cache", False)
-                assert enabled is False, f"{name}: setup-uv enable-cache must stay off"
+                inputs = step.get("with") or {}
+                assert inputs.get("enable-cache") is False, (
+                    f"{name}: setup-uv enable-cache must be explicitly false (absent == auto == on)"
+                )
+                assert inputs.get("cache-python") is not True, f"{name}: cache-python is on"
 
 
 def test_build_checks_and_transfers_exactly_one_wheel_and_sdist() -> None:

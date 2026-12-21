@@ -215,6 +215,9 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          # Explicit off (bh-uhczkw): enable-cache defaults to auto, which is on for hosted runners.
+          enable-cache: false
 
       - name: Release version
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
@@ -439,6 +442,9 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          # Explicit off (bh-uhczkw): enable-cache defaults to auto, which is on for hosted runners.
+          enable-cache: false
 
       - name: Release version
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
