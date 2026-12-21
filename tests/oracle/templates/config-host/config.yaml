@@ -1,0 +1,7 @@
+# Fixture host config for the M3 oracle corpus. Every value here is planted.
+schema_version: 1
+providers: [github]
+work:
+  max_commits: 4
+  review_gate: human   # planted
+  validate_cmd: 'true'

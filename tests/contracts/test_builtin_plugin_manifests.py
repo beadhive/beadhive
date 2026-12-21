@@ -231,11 +231,6 @@ def _mutated(mutate) -> dict[str, dict[str, object]]:
             lambda m: m["orca"]["security"]["executables"][0].update(name="not-orca"),
             "executable differs from the catalog",
         ),
-        (
-            "an impact manifest with a config fragment of someone else",
-            lambda m: m["pants"]["configuration"].update(schema_artifact="urn:x:y"),
-            "neither null nor its URN",
-        ),
     ],
 )
 def test_negative_control_each_inventory_rule_fires(label, mutate, expected):

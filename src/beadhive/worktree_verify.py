@@ -34,14 +34,15 @@ from . import (
     registry,
     test_report,
     triage_store,
-    validation_admission,
     validation_bypass,
+    validation_launcher,
     validation_ledger,
     validation_memory,
     validation_records,
     worktree_init_adapters,
 )
 from .config_consumer_ports import work_settings as config
+from .validation_admission_port import admission, hold_identities
 
 VERIFY_LEAF_PREFIX = "verify-"
 VERIFY_MARKER = ".bh-verify.json"  # legacy in-checkout marker; read-only since bh-odqgy
@@ -120,13 +121,6 @@ def _verify_dir_is_orphan(*args, **kwargs):
     return _call_facade("_verify_dir_is_orphan", *args, **kwargs)
 
 
-def _reclaim_pants_cache(checkout: Path) -> None:
-    """Reclaim an ephemeral verify checkout's Pants root (see ``reclaim_pants_cache``)."""
-    from beadhive.validation_run_root import reclaim_pants_cache
-
-    reclaim_pants_cache(checkout)
-
-
 def _verify_dir_candidates(*args, **kwargs):
     return _call_facade("_verify_dir_candidates", *args, **kwargs)
 
@@ -191,6 +185,9 @@ class SharedCheckout:
 
     path: Path
     env: Mapping[str, str] = field(default_factory=dict)
+    #: This key's broker admission facts (``wait_seconds``, ``command_wait_seconds``,
+    #: ``load_at_admission``), recorded in its run record in place of a host slot's.
+    admission: Mapping[str, object] | None = None
 
 
 def impl__rules(cfg, entry):
@@ -571,7 +568,6 @@ def impl_sweep_verify_dirs(entry, grace=_VERIFY_GRACE_SECONDS, ttl=_VERIFY_TTL_S
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(d)], check=False)
         if d.exists():  # not (or no longer) a registered worktree — plain filesystem leftover
             shutil.rmtree(d, ignore_errors=True)
-        _reclaim_pants_cache(d)
         _remove_verify_marker(d, marker_root=marker_root)
         run_id = marker.get("run_id") if isinstance(marker, dict) else None
         if isinstance(run_id, str):
@@ -628,6 +624,7 @@ def impl__reuse_verdict_hit(
     branch=None,
     worktree=None,
     record_decision=True,
+    target_ref=None,
 ) -> bool:
     """True (after echoing the reused-verdict notice and counting telemetry) iff a fresh GREEN
     ledger verdict exists for (entry, TREE of `sha`, cmd) — `clean_checkout`'s `reuse=True`
@@ -747,7 +744,6 @@ def impl_shared_verify_checkout(entry, branch: str, label: str):
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False)
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
-        _reclaim_pants_cache(tmp)
         _remove_verify_marker(tmp, marker_root=_verify_marker_root(main))
 
 
@@ -807,6 +803,7 @@ def _impl_clean_checkout_unadmitted(
     phase="validation",
     permit=None,
     shared: SharedCheckout | None = None,
+    target_ref=None,
 ) -> int:
     """Validate `branch` from a throwaway detached worktree, so the result never depends on
     dirty local state. Each invocation gets its OWN verify-<leaf>-<rand6> dir (bh-nikb): two
@@ -857,8 +854,9 @@ def _impl_clean_checkout_unadmitted(
             typer.echo(f"✗ {exc}", err=True)
             return 2
     sha = _branch_sha(entry, branch)
+    on_target = {"target_ref": target_ref} if target_ref else {}
     if reuse and _reuse_verdict_hit(
-        entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch
+        entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch, **on_target
     ):
         return 0
     tmp, rc = (shared.path, 0) if shared else _prepare_verify_worktree(main, entry, branch, cmd)
@@ -875,7 +873,7 @@ def _impl_clean_checkout_unadmitted(
             command_hash=validation_ledger.cmd_hash(cmd),
             command=cmd,
             owner_start=_pid_start(os.getpid()),
-            admission=_permit_record(permit),
+            admission=_permit_record(permit) or _shared_admission(shared),
         )
         if failed is not None:
             validation_records.finish_run(
@@ -909,7 +907,6 @@ def _impl_clean_checkout_unadmitted(
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False)
         if tmp.exists():  # git refused (locked / half-registered): never strand the checkout
             shutil.rmtree(tmp, ignore_errors=True)
-        _reclaim_pants_cache(tmp)
         _remove_verify_marker(tmp, marker_root=_verify_marker_root(main))
 
     run_record = None
@@ -925,7 +922,7 @@ def _impl_clean_checkout_unadmitted(
         # Outside the checkout: the measurement must never dirty the tree being validated.
         memory_scratch = Path(tempfile.mkdtemp(prefix="bh-validation-memory-"))
         memory_report: Path | None = memory_scratch / "memory.json"
-        validation_argv, priority_policy, memory_policy = validation_admission.guarded_command(
+        validation_argv, priority_policy, memory_policy = validation_launcher.guarded_command(
             cfg, command_argv, report_path=memory_report
         )
         run_record = validation_records.begin_run(
@@ -940,7 +937,7 @@ def _impl_clean_checkout_unadmitted(
             command=cmd,
             owner_start=_pid_start(os.getpid()),
             artifact_root_config=artifact_root_config,
-            admission=_permit_record(permit),
+            admission=_permit_record(permit) or _shared_admission(shared),
             priority=priority_policy,
             memory=memory_policy,
         )
@@ -1119,6 +1116,8 @@ def _impl_clean_checkout_unadmitted(
             )
             if finished is not None:
                 _echo_execution_outcome(finished)
+                if line := validation_records.admission_line(finished):
+                    typer.echo(line)
         validation_ledger.record(  # best-effort compatibility index + execution use
             entry,
             validated_sha,
@@ -1177,6 +1176,7 @@ def impl_clean_checkout(
     observed_active_run_id=None,
     permit=None,
     shared: SharedCheckout | None = None,
+    target_ref=None,
 ) -> int:
     """Canonical clean-checkout gate, bounded by host-wide validation admission.
 
@@ -1187,6 +1187,10 @@ def impl_clean_checkout(
     ``shared`` (bh-qhrl6) runs the command in a side-by-side gate's shared checkout. Its broker
     grant is the admission, so no host slot is taken; identity locking, reuse and coalescing are
     unchanged.
+
+    ``target_ref`` (trust ADR section 6) is the ref the validated tree lands on or belongs to,
+    passed explicitly by the caller and carried to the exact-tree reuse lookup; it is never
+    derived from a main flag.
     """
     if cfg is None:
         try:
@@ -1208,6 +1212,7 @@ def impl_clean_checkout(
             observed_active_run_id=observed_active_run_id,
             permit=permit,
             **({"shared": shared} if shared else {}),
+            **({"target_ref": target_ref} if target_ref else {}),
         )
 
 
@@ -1215,7 +1220,7 @@ def _host_slot(cfg, entry, phase, shared):
     """Today's host slot, or the broker grant a shared checkout's key already holds."""
     if shared:
         return contextlib.nullcontext(None)
-    return validation_admission.host_slot(cfg, entry, phase=phase)
+    return admission().host_slot(cfg, entry, phase=phase)
 
 
 def _impl_clean_checkout_scoped(
@@ -1230,8 +1235,10 @@ def _impl_clean_checkout_scoped(
     observed_active_run_id,
     permit,
     shared: SharedCheckout | None = None,
+    target_ref=None,
 ) -> int:
     on_shared = {"shared": shared} if shared else {}
+    on_target = {"target_ref": target_ref} if target_ref else {}
     sha = _branch_sha(entry, branch)
     tree = validation_ledger.tree_of(entry, sha)
     bypass_requested = validation_bypass.enabled(cfg, entry) and (
@@ -1264,8 +1271,10 @@ def _impl_clean_checkout_scoped(
         command_hash = validation_ledger.cmd_hash(cmd)
         # The caller already owns host admission for the enclosing validation lifecycle. Keep
         # exact-key serialization, but do not request a second permit and deadlock parallel
-        # checks whose outer lifecycles consume every available host slot.
-        with validation_admission.identity_lock(main, tree, command_hash):
+        # checks whose outer lifecycles consume every available host slot (bh-cesc7). Nor wait
+        # for the identity under that permit (bh-3rag90.4): the gate normally holds it already;
+        # otherwise it is taken without waiting, or the permit is given back for the wait.
+        with hold_identities(main, tree, [command_hash], permit=permit):
             return _impl_clean_checkout_unadmitted(
                 entry,
                 branch,
@@ -1276,6 +1285,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 permit=permit,
                 **on_shared,
+                **on_target,
             )
     if not reuse:
         with _host_slot(cfg, entry, phase, shared) as permit:
@@ -1289,6 +1299,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 permit=permit,
                 **on_shared,
+                **on_target,
             )
 
     main = registry.hive_dir(entry)
@@ -1298,7 +1309,7 @@ def _impl_clean_checkout_scoped(
     prior_was_running = bool(prior and prior.get("lifecycle") == "running")
     # Lock ordering is intentionally identity -> host. Same-key followers wait without taking
     # scarce compute capacity, then re-read authoritative state after the leader finishes.
-    with validation_admission.identity_lock(main, tree, command_hash):
+    with admission().identity_lock(main, tree, command_hash):
         latest = validation_records.latest_run(main, tree=tree, command_hash=command_hash)
         observed = (
             validation_records.read_run(main, observed_active_run_id)
@@ -1340,6 +1351,7 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 branch=branch,
                 record_decision=False,
+                **on_target,
             )
         ):
             joined_terminal = False
@@ -1372,7 +1384,9 @@ def _impl_clean_checkout_scoped(
             )
             _echo_coalesced_outcome(cohort, rc)
             return rc
-        if _reuse_verdict_hit(entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch):
+        if _reuse_verdict_hit(
+            entry, sha, cmd, cfg=cfg, bead=bead, phase=phase, branch=branch, **on_target
+        ):
             return 0
         with _host_slot(cfg, entry, phase, shared) as permit:
             return _impl_clean_checkout_unadmitted(
@@ -1385,7 +1399,13 @@ def _impl_clean_checkout_scoped(
                 phase=phase,
                 permit=permit,
                 **on_shared,
+                **on_target,
             )
+
+
+def _shared_admission(shared) -> dict | None:
+    admission = getattr(shared, "admission", None)
+    return dict(admission) if admission else None
 
 
 def _permit_record(permit) -> dict | None:
@@ -1395,6 +1415,9 @@ def _permit_record(permit) -> dict | None:
         "slot": permit.slot,
         "queue_seconds": permit.queue_seconds,
         "memory": getattr(permit, "memory", None),
+        "wait_seconds": getattr(permit, "wait_seconds", None),
+        "command_wait_seconds": getattr(permit, "wait_seconds", None),
+        "load_at_admission": getattr(permit, "load", None),
     }
 
 

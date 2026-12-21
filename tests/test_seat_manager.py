@@ -71,6 +71,12 @@ class Published:
         return self.ok
 
 
+@pytest.fixture(autouse=True)
+def _cwd_off_the_checkout(tmp_cwd):
+    """Managers, their watchdogs and the manager processes these tests start inherit the cwd:
+    keep it the test's ``tmp_path``, never the checkout (bh-xma5bg)."""
+
+
 def _request(tmp_path: Path, **kw) -> seat_manager.SeatRequest:
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
@@ -476,6 +482,31 @@ def test_the_command_passes_the_schedule_inputs_through(tmp_path):
     assert flags["--workspace"] == str(tmp_path) and flags["--role"] == "developer"
     assert public.decision_from_document(json.loads(flags["--decision"])) == decision
     assert "--publish" not in flags  # the bead sink is the default
+
+
+def test_the_command_hive_dir_survives_the_managers_own_parser(tmp_path):
+    """command() and the manager's parser must agree on every flag spelling (spike bh-7uaoi F4).
+
+    Parses the emitted argv back through the manager's own parser, with no store and no process:
+    a flag the parser renamed or dropped makes argparse exit, and one it ignored loses the dir.
+    """
+    hive = tmp_path / "hive"
+    argv = public.command(
+        BEAD,
+        "developer",
+        workspace=tmp_path,
+        instructions=tmp_path / "i.md",
+        session_id="provider-1",
+        hive_dir=hive,
+        python="/py",
+    )
+    assert "--hive-dir" in argv
+    # allow_abbrev lets a longer renamed flag (--hive-directory) still accept --hive-dir, so
+    # also pin the exact spelling the parser registers.
+    assert "--hive-dir" in {o for a in public._parser()._actions for o in a.option_strings}
+    args = public._parser().parse_args(argv[3:])
+    assert args.hive_dir == str(hive)
+    assert args.bead == BEAD and args.workspace == str(tmp_path)
 
 
 def test_a_blocked_decision_survives_the_process_boundary():

@@ -24,7 +24,6 @@ members = [
     "beadhive-hq-storage",
     "beadhive-hq-storage-dolt",
     "beadhive-package-template",
-    "beadhive-pants",
     "beadhive-plugin-sdk",
     "beadhive-plugins",
     "beadhive-tracker-github",
@@ -154,7 +153,7 @@ wheels = [
 
 [[package]]
 name = "beadhive"
-version = "0.46.1"
+version = "0.54.1"
 source = { editable = "." }
 dependencies = [
     { name = "attrs" },
@@ -187,9 +186,6 @@ otel = [
     { name = "opentelemetry-exporter-otlp" },
     { name = "opentelemetry-sdk" },
     { name = "structlog" },
-]
-pants = [
-    { name = "beadhive-pants" },
 ]
 release-verify = [
     { name = "sigstore" },
@@ -236,9 +232,6 @@ hq-storage = [
     { name = "beadhive-hq-storage" },
     { name = "beadhive-hq-storage-dolt" },
 ]
-pants = [
-    { name = "beadhive-pants" },
-]
 plugins = [
     { name = "beadhive-plugin-sdk" },
     { name = "beadhive-plugins" },
@@ -253,7 +246,6 @@ worktrees = [
 [package.metadata]
 requires-dist = [
     { name = "attrs", specifier = ">=23" },
-    { name = "beadhive-pants", marker = "extra == 'pants'", editable = "packages/beadhive-pants" },
     { name = "cryptography", specifier = ">=45" },
     { name = "fastmcp", specifier = ">=3.4,<4" },
     { name = "githubkit", marker = "extra == 'github'", specifier = ">=0.16.1,<1" },
@@ -280,7 +272,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.12,<0.30" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
-provides-extras = ["mcp", "otel", "release-verify", "pants", "github", "xtdb"]
+provides-extras = ["mcp", "otel", "release-verify", "github", "xtdb"]
 
 [package.metadata.requires-dev]
 backfill = [
@@ -316,7 +308,6 @@ hq-storage = [
     { name = "beadhive-hq-storage", editable = "packages/beadhive-hq-storage" },
     { name = "beadhive-hq-storage-dolt", editable = "packages/beadhive-hq-storage-dolt" },
 ]
-pants = [{ name = "beadhive-pants", editable = "packages/beadhive-pants" }]
 plugins = [
     { name = "beadhive-plugin-sdk", editable = "packages/beadhive-plugin-sdk" },
     { name = "beadhive-plugins", editable = "packages/beadhive-plugins" },
@@ -426,21 +417,6 @@ requires-dist = [{ name = "beadhive-hq-storage", editable = "packages/beadhive-h
 name = "beadhive-package-template"
 version = "0.0.0"
 source = { editable = "packages/_template" }
-
-[[package]]
-name = "beadhive-pants"
-version = "0.17.1"
-source = { editable = "packages/beadhive-pants" }
-dependencies = [
-    { name = "beadhive" },
-    { name = "typer" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "beadhive", editable = "." },
-    { name = "typer", specifier = ">=0.12,<0.30" },
-]
 
 [[package]]
 name = "beadhive-plugin-sdk"

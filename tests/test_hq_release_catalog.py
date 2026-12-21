@@ -49,16 +49,22 @@ NOW = 1_800_000_000.0
 
 
 def _wheel(version=VERSION, *, extra=b"", name="beadhive") -> bytes:
+    """The same bytes for the same arguments: members carry a fixed mtime. ``writestr(str, ...)``
+    stamps the wall clock, so two calls a second apart gave two wheels with two sha256 values,
+    and a tick that straddled a second boundary refused its release (bh-mser1m)."""
     buffer = io.BytesIO()
+    members = {
+        "beadhive/__init__.py": b"VERSION = 1\n" + extra,
+        "beadhive/tool.py": b"print('tool')\n",
+        "beadhive/__pycache__/tool.cpython-312.pyc": b"ignored",
+        "beadhive_core/other.py": b"not measured\n",
+        f"{name}-{version}.dist-info/METADATA": (
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+        ).encode(),
+    }
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("beadhive/__init__.py", b"VERSION = 1\n" + extra)
-        archive.writestr("beadhive/tool.py", b"print('tool')\n")
-        archive.writestr("beadhive/__pycache__/tool.cpython-312.pyc", b"ignored")
-        archive.writestr("beadhive_core/other.py", b"not measured\n")
-        archive.writestr(
-            f"{name}-{version}.dist-info/METADATA",
-            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
-        )
+        for member, data in members.items():
+            archive.writestr(zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0)), data)
     return buffer.getvalue()
 
 

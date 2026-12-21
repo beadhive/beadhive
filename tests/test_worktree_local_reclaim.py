@@ -25,7 +25,10 @@ from typer.testing import CliRunner
 
 from beadhive import cli, cli_entrypoint, cli_root, hq_sql_config
 from beadhive import worktree_local_reclaim as lr
+from harness.git_quiet import QUIET_GIT_CONFIG
 from harness.tree_templates import worker_templates
+
+pytestmark = pytest.mark.reads_host(kinds=["proc", "other"])
 
 GIB = 1024**3
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +48,7 @@ def git_env(monkeypatch, tmp_path):
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text(
         "[user]\n\tname = T\n\temail = t@example.invalid\n"
-        "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n"
+        "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n" + QUIET_GIT_CONFIG
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")

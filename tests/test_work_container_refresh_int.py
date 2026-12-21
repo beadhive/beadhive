@@ -12,10 +12,17 @@ import pytest
 
 from beadhive import config, plan, work, work_logic, worktree
 from harness.beads import bd, resolve_gates, skip_if_no_bd
-from harness.hive import make_hive
+from harness.hive import server_hives
 from harness.world import git
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
+
+
+@pytest.fixture
+def server_hive(world, tmp_path_factory, tmp_path):
+    """A server-mode hive builder (bh-9u3pu8): bead CRUD over the hive's own ``bd serve``."""
+    with server_hives(world, tmp_path_factory, tmp_path) as build:
+        yield build
 
 
 def _create(hive, title, *, type_="task", parent="", labels="") -> str:
@@ -81,8 +88,8 @@ def _assert_refreshed(hive, epic) -> None:
     work_logic.guard_container_refresh(entry, branch, "main", action="merge")
 
 
-def test_claim_group_of_hash_id_children_refreshes_container(world):
-    hive = make_hive(world)
+def test_claim_group_of_hash_id_children_refreshes_container(world, server_hive):
+    hive = server_hive()
     epic = _kicked_off_epic(hive)
     first = _create(hive, "a", parent=epic, labels="batch:g")
     second = _create(hive, "b", parent=epic, labels="batch:g")
@@ -93,8 +100,8 @@ def test_claim_group_of_hash_id_children_refreshes_container(world):
     _assert_refreshed(hive, epic)
 
 
-def test_assign_hash_id_child_refreshes_container(world):
-    hive = make_hive(world)
+def test_assign_hash_id_child_refreshes_container(world, server_hive):
+    hive = server_hive()
     epic = _kicked_off_epic(hive)
     child = _create(hive, "a", parent=epic)
     _advance_main(hive)
@@ -104,8 +111,8 @@ def test_assign_hash_id_child_refreshes_container(world):
     _assert_refreshed(hive, epic)
 
 
-def test_claim_hash_id_child_refreshes_container(world):
-    hive = make_hive(world)
+def test_claim_hash_id_child_refreshes_container(world, server_hive):
+    hive = server_hive()
     epic = _kicked_off_epic(hive)
     child = _create(hive, "a", parent=epic)
     _advance_main(hive)

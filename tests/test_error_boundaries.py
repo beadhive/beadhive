@@ -344,7 +344,7 @@ def test_mcp_unhandled_exception_observed_and_mapped_to_toolerror(monkeypatch):
     assert (1, {"bh.mcp.tool": "plan_check", "bh.mcp.outcome": "error"}) in adds
 
 
-def test_mcp_already_mapped_toolerror_passes_through_unobserved(monkeypatch):
+def test_mcp_already_mapped_toolerror_passes_through_unobserved(tmp_cwd, monkeypatch):
     pytest.importorskip("fastmcp")
     from fastmcp.exceptions import ToolError
 

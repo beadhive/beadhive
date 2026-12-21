@@ -10,10 +10,15 @@ import contextlib
 from pathlib import Path
 
 from . import post_fix_check, validation_bypass, work_backup
+from .validation_admission_port import hold_host_slot
 
 
 def impl_check(api, bead, hive):
-    """Resolve the target, then hold admission across its entire validation lifecycle."""
+    """Resolve the target, then hold admission across its entire validation lifecycle.
+
+    The permit is a :class:`~beadhive.validation_admission_port.HostPermit`: the gate takes its
+    keys' identities without waiting under it, or gives it back while it waits for them
+    (identity before host slot, bh-3rag90.4)."""
     from .hq_authority_expiry import warn_if_expiring
 
     warn_if_expiring()
@@ -21,11 +26,13 @@ def impl_check(api, bead, hive):
     entry, _main, _target, _branch = api.worktree.locate(cfg, hive, bead)
     if validation_bypass.enabled(cfg, entry):
         return _impl_check_unadmitted(api, bead, hive, permit=None)
-    with api.validation_admission.host_slot(cfg, entry, phase="check") as permit:
+    with hold_host_slot(cfg, entry, phase="check") as permit:
         return _impl_check_unadmitted(api, bead, hive, permit=permit)
 
 
 def _impl_check_unadmitted(api, bead, hive, *, permit=None):
+    from . import worktree_verify
+
     api.otel.set_bead(bead)
     cfg = api.config.load()
     entry, main, target, _branch = api.worktree.locate(cfg, hive, bead)
@@ -101,6 +108,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
             phase="check",
             legacy_cmd=cmd,
             repo_path=str(target),
+            target_ref=f"wt/batch/{grp}" if grp else _branch,
             runner=CheckoutKeyRunner(
                 api.worktree,
                 entry,
@@ -110,6 +118,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
                 bead=bead,
                 phase="check",
                 permit=permit,
+                target_ref=f"wt/batch/{grp}" if grp else _branch,
             ),
         )
         if rc:
@@ -133,15 +142,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
         command=cmd,
         owner_start=api.worktree._pid_start(api.os.getpid()),
         artifact_root_config=artifact_root_config,
-        admission=(
-            {
-                "slot": permit.slot,
-                "queue_seconds": permit.queue_seconds,
-                "memory": getattr(permit, "memory", None),
-            }
-            if permit is not None
-            else None
-        ),
+        admission=worktree_verify._permit_record(permit),
     )
     try:
         api.worktree.run_init(cfg, entry, target, verify_only=True)
@@ -211,7 +212,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
             )
         missing = api.missing_binary(res)
         if run_record is not None:
-            api.validation_records.finish_run(
+            finished = api.validation_records.finish_run(
                 main,
                 run_record["run_id"],
                 exit_code=rc,
@@ -221,6 +222,8 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
                 ),
                 protocol=api.validation_records.read_protocol(protocol_path),
             )
+            if finished is not None and (line := api.validation_records.admission_line(finished)):
+                api.typer.echo(line)
             if rc != 0 or not clean_sha:
                 api.validation_records.record_use(
                     main,
@@ -348,7 +351,15 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
         if bead:
             api.typer.echo("✗ pass either <id> or --group, not both", err=True)
             raise api.typer.Exit(1)
-        api.work_group.submit_group(cfg, hive, group, as_)
+
+        # The advisory remote lane (bh-8uqmq8): one run for the shared batch commit, recorded
+        # for every member, once the one gate is open. Off by default; never refuses.
+        def after_gate(entry, main, members, branch, actor):
+            api.work_show.start_advisory_lane(
+                cfg, entry, main, members[0], branch, actor, members=members
+            )
+
+        api.work_group.submit_group(cfg, hive, group, as_, after_gate=after_gate)
         return
     if not bead:
         api.typer.echo("✗ pass a bead <id> (or --group <ids> for a batch)", err=True)
@@ -392,10 +403,15 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
     # The gate + local review state above are submit's acceptance boundary. Reap before the
     # best-effort remote state push so a remote warning cannot retain already-accepted backups.
     _reap_accepted_safety_refs(api, entry, branch, labels=("refine",), boundary="submit")
-    api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry)
+    # `hive.sync.single_pusher` (bh-kptl2v): submit requests an IMMEDIATE flush from the pusher
+    # instead of pushing; off, it pushes exactly as before.
+    api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry, immediate=True)
     api.otel.count_bead_transition("review_pending", {"bh.review.gate": gate})
     verb = "reused open" if reuse else "opened"
     api.typer.echo(f"✓ submitted {bead} @ {sha} — {verb} {gate} review gate (worktree left intact)")
+    # The advisory remote lane (bh-8uqmq8): only after the local keys passed and the gate opened,
+    # without waiting for the run. Off by default; a failure is a warning, never a refusal.
+    api.work_show.start_advisory_lane(cfg, entry, main, bead, branch, actor)
 
 
 def pair_before_state(api, cfg, entry, main, beads, sha, worktree, verb):
@@ -499,7 +515,9 @@ def impl__guard_submit_ready(api, entry, target, branch, bead, cfg, data=None):
         if not policy["valid"]:
             api.typer.echo(
                 "✗ epic history topology is not fully attributable to reviewed direct-child "
-                "integrations:\n  " + "\n  ".join(policy["errors"]),
+                "integrations:\n  "
+                + "\n  ".join(policy["errors"])
+                + api.work_logic.spine_refresh_hint(bead, policy["errors"]),
                 err=True,
             )
             raise api.typer.Exit(1)
@@ -620,6 +638,11 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
     selective = getattr(api, "selective_validation", None)
     if selective is not None and selective.configured(cfg, entry):
         base = api.worktree.measuring_base(cfg, entry, bead, fork_of=branch)
+        from .validation_key_runner import CheckoutKeyRunner
+
+        # The same group-capable runner check and finish hand the evaluator (bh-dub6mf): under
+        # engine local the pending keys run side by side within the broker's CPU / Dolt budget,
+        # so submit pays its longest key, not their sum. Calling it is the old per-key lambda.
         rc = selective.run(
             entry,
             cfg,
@@ -628,8 +651,16 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             phase="submit",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, branch)),
-            runner=lambda key_cmd: api.worktree.clean_checkout(
-                entry, branch, key_cmd, reuse=True, bead=bead, phase="submit"
+            target_ref=branch,
+            runner=CheckoutKeyRunner(
+                api.worktree,
+                entry,
+                branch,
+                cfg=cfg,
+                reuse=True,
+                bead=bead,
+                phase="submit",
+                target_ref=branch,
             ),
         )
     else:
@@ -641,6 +672,7 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             bead=bead,
             phase="submit",
             observed_active_run_id=observed_active_run_id,
+            target_ref=branch,
         )
     api.otel.record_validation_duration(
         api.time.perf_counter() - v_start,

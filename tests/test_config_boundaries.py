@@ -40,6 +40,7 @@ def test_facade_uses_named_path_and_store_modules(monkeypatch, tmp_path):
     assert calls == [config]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_config_services_do_not_close_a_static_cycle_through_core_modules():
     forbidden = {"config", "deps", "guard", "host", "identity", "log"}
     for module in CONFIG_SERVICES:

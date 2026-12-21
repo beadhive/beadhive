@@ -183,14 +183,14 @@ def test_active_completion_before_checkout_snapshot_stays_coalesced(tmp_path, mo
     )
     monkeypatch.setattr(worktree_verify, "_reuse_verdict_hit", lambda *a, **k: True)
     monkeypatch.setattr(
-        worktree_verify.validation_admission,
-        "identity_lock",
-        lambda *a, **k: contextlib.nullcontext(),
-    )
-    monkeypatch.setattr(
-        worktree_verify.validation_admission,
-        "host_slot",
-        lambda *a, **k: pytest.fail("a completed observed blocker must not consume a new slot"),
+        worktree_verify,
+        "admission",
+        lambda: SimpleNamespace(
+            identity_lock=lambda *a, **k: contextlib.nullcontext(),
+            host_slot=lambda *a, **k: pytest.fail(
+                "a completed observed blocker must not consume a new slot"
+            ),
+        ),
     )
     monkeypatch.setattr(
         worktree_verify,

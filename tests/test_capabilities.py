@@ -467,7 +467,10 @@ def test_place_is_the_self_placement_check_never_a_bead_write(monkeypatch):
         (["update", "bh-1", "--claim"], "claim"),
         (["claim", "bh-1"], "claim"),
         (["dolt", "push"], "publish"),
-        (["dolt", "sync"], "publish"),
+        (["dolt", "--remote", "origin", "push"], "publish"),
+        (["sync"], "publish"),
+        (["federation", "sync"], "publish"),
+        (["sql", "CALL DOLT_PUSH('origin')"], "publish"),
     ],
 )
 def test_each_passthrough_write_names_one_capability(args, capability):

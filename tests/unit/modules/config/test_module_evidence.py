@@ -3,6 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["docs/design/**"])
+
 ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -15,18 +19,16 @@ def test_config_module_evidence_matches_checked_ledgers():
     dependencies = _read("config-consumer-migration-ledger.json")
     metrics = _read("config-module-structural-metrics.json")
 
-    assert (
-        evidence["fan_in"]["production_config_importers_after"]
-        == dependencies["current"]["production_config_importer_count"]
-    )
-    assert (
-        evidence["fan_in"]["production_config_schema_importers_after"]
-        == dependencies["current"]["production_config_schema_importer_count"]
-    )
-    assert (
-        evidence["static_test_blast_radius"]["exact_ast_files_after"]
-        == dependencies["current"]["test_config_importer_count"]
-    )
+    # bh-q1xyzo: the current counts are derived from the ledger lists, never committed here.
+    assert "production_config_importers_after" not in evidence["fan_in"]
+    assert "production_config_schema_importers_after" not in evidence["fan_in"]
+    assert "exact_ast_files_after" not in evidence["static_test_blast_radius"]
+    for source in (
+        "production_config_importers",
+        "production_config_schema_importers",
+        "test_config_importers",
+    ):
+        assert isinstance(dependencies["current"][source], list)
     assert metrics["before"]["revision"] == evidence["baseline_revision"]
     assert metrics["after"]["cyclomatic_max"] <= metrics["before"]["cyclomatic_max"]
     assert metrics["after"]["cyclomatic_mean"] == round(

@@ -15,7 +15,7 @@ the remote head and the exact commit that introduced it.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol, TypeVar
 
@@ -115,14 +115,17 @@ def _scalar(rows: list[dict]) -> Any:
 class DoltHiveFence:
     """``HiveFence`` (plus ``CapabilityHost``) over a :class:`FenceStatementEngine`.
 
-    ``guards`` is the ``bh_*`` trigger set a complete install carries (root passes
-    ``fence_schema.trigger_names()``: 42 guard + 2 monotonic triggers)."""
+    ``guards`` is the ``bh_*`` trigger set every complete install carries (root passes
+    ``fence_schema.trigger_names()``: 42 guard + 2 monotonic triggers). ``table_guards`` maps a
+    table that only some schemas have to its triggers: they are expected only where the store
+    has that table (root passes bd 1.4's schema v74 tables, ``bh-h4a82k.6``)."""
 
     def __init__(
         self,
         engine: FenceStatementEngine,
         *,
         guards: Sequence[str],
+        table_guards: Mapping[str, Sequence[str]] | None = None,
         remote: str = "origin",
         branch: str = "main",
         deadline: DeadlinePredicate | None = None,
@@ -131,6 +134,10 @@ class DoltHiveFence:
             raise InvalidRequest("a fence needs the expected guard-trigger names")
         self._engine = engine
         self._guards = tuple(guards)
+        self._table_guards = {
+            check_key(table, "guarded table"): tuple(names)
+            for table, names in (table_guards or {}).items()
+        }
         self._remote = check_key(remote, "remote")
         self._branch = check_key(branch, "branch")
         self._deadline = deadline
@@ -271,9 +278,24 @@ class DoltHiveFence:
             "WHERE trigger_schema = DATABASE()"
         )
         present = {str(_scalar([row])) for row in rows}
-        missing = tuple(name for name in self._guards if name not in present)
+        expected = self._guards + self._schema_guards()
+        missing = tuple(name for name in expected if name not in present)
         return GuardReport(
-            expected=len(self._guards), present=len(self._guards) - len(missing), missing=missing
+            expected=len(expected), present=len(expected) - len(missing), missing=missing
+        )
+
+    def _schema_guards(self) -> tuple[str, ...]:
+        """The ``table_guards`` triggers of the tables this store has, in declaration order."""
+        if not self._table_guards:
+            return ()
+        names = ", ".join(quote(table) for table in self._table_guards)
+        rows = self._query(
+            "SELECT table_name AS t FROM information_schema.tables "
+            f"WHERE table_schema = DATABASE() AND table_name IN ({names})"
+        )
+        have = {str(_scalar([row])) for row in rows}
+        return tuple(
+            name for table, guards in self._table_guards.items() if table in have for name in guards
         )
 
     def commit_bump(self, bump: BumpRequest) -> BumpOutcome:

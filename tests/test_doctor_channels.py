@@ -23,8 +23,11 @@ from test_work import (  # noqa: F401 — fixtures resolved by name
     hive,
 )
 
-# The build verifier is incidental to these tests; keep the real Pants run out of doctor_payload.
-pytestmark = pytest.mark.usefixtures("fake_build_verifier")
+# The build verifier is incidental to these tests; keep the verifier out of doctor_payload.
+pytestmark = [
+    pytest.mark.usefixtures("fake_build_verifier"),
+    pytest.mark.reads_host(kinds=["proc", "git-global"]),
+]
 
 DAY = 86400
 
@@ -239,7 +242,7 @@ def test_doctor_still_exits_zero_with_a_channel_finding(hive, fakebd, capsys, br
         _release(hive.main, "v1.1.0", ago_days=300)
         _channel(hive.main, "latest")
 
-    doctor.doctor()  # returns None / raises nothing → `bh doctor` exits 0
+    doctor.doctor(full=True)  # returns None / raises nothing → `bh doctor` exits 0
     out = capsys.readouterr().out
     assert "# Warnings (" in out
     assert "release channel" in out
@@ -252,5 +255,5 @@ def test_the_finding_reaches_the_rendered_warnings_section(hive, fakebd):  # noq
     _git("commit", "-q", "--allow-empty", "-m", "chore: moved by hand", cwd=hive.main)
     _channel(hive.main, "stable")
 
-    payload = doctor._collect(config.load())
+    payload = doctor._collect(config.load(), full=True)
     assert any("release channel 'stable'" in w for w in payload["warnings"])

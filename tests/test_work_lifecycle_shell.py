@@ -136,7 +136,7 @@ def served(hive, fakebd, monkeypatch):
         if path == "/v0/beads/context":
             context = {
                 "api_version": "v0",
-                "bd_version": "1.3.0",
+                "bd_version": "1.3.4",
                 "schema_version": 1,
                 "backend": "dolt",
                 "dolt_mode": "server",
@@ -223,9 +223,11 @@ def test_bh_work_claim_output_is_route_independent(hive, fakebd, served, monkeyp
     assert api.exit_code == compat.exit_code == 0, (api.output, compat.output)
     assert api.stdout.replace("mr-8", "mr-X") == compat.stdout.replace("mr-9", "mr-X")
     assert "✓ claimed mr-8 as dev/a" in api.stdout and "## Requirements / goals" in api.stdout
-    # The guard and both claim re-verifications read over HTTP; the one remaining bd read on the
-    # api route is the worktree capability's own integration-base lookup.
-    assert len(_bd_reads(fakebd, "mr-9")) - len(_bd_reads(fakebd, "mr-8")) == 3
+    # The guard and both claim re-verifications read over HTTP, and so — the session bound to
+    # bd's read port (bh-6jtufc) — do the worktree capability's own bead reads: the api route
+    # spawns no `bd show` at all, where the bd route spawns one per read.
+    assert _bd_reads(fakebd, "mr-8") == []
+    assert len(_bd_reads(fakebd, "mr-9")) == 5
     lease = ["update", "mr-8", "--claim"]
     assert ("dev/a", lease) in fakebd.calls  # the lease itself always takes its bd route
 

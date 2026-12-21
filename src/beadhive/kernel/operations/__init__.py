@@ -94,7 +94,7 @@ dep auth|name:string:o,check:boolean:o
 dep install|name:string:r,version:string:o,yes:boolean:o
 dep list|kind:string:o,missing:boolean:o
 dep show|name:string:r
-doctor|as_json:boolean:o,verbose:boolean:o,seats:boolean:o
+doctor|as_json:boolean:o,verbose:boolean:o,seats:boolean:o,section:array:o,full:boolean:o
 dolt down|
 dolt logs|
 dolt provision|
@@ -117,6 +117,7 @@ hive contrib-profile show|hive:string:r,as_json:boolean:o
 hive disable|feature:string:r,hive_id:string:o
 hive enable|feature:string:r,hive_id:string:o
 hive fence|action:string:r,hive_id:string:r,others_published:boolean:o,branch:string:o,as_json:boolean:o
+hive flush|hive_id:string:o,wait:boolean:o,timeout:integer:o
 hive forward|action:string:r,hive_id:string:r,account:string:o,password_stdin:boolean:o,as_json:boolean:o
 hive frames|action:string:r,hive_id:string:r,frame:string:o,bead:string:o,take:string:o,as_json:boolean:o
 hive hook install|hive_id:string:o
@@ -330,6 +331,7 @@ work promote|bead:string:r,as_:string:o,hive:string:o
 work readiness|molecule:string:r,hive:string:o,as_json:boolean:o
 work ready|hive:string:o
 work refine|bead:string:r,plan:string:o,autosquash:boolean:o,since:string:o,dry_run:boolean:o,hive:string:o
+work refresh|epic:string:r,as_:string:o,hive:string:o
 work reject|bead:string:r,reason:string:r,as_:string:o,hive:string:o
 work reroute|bead:string:r,to:string:o,super_:string:o,as_:string:o,hive:string:o
 work resume|bead:string:r,as_:string:o,hive:string:o

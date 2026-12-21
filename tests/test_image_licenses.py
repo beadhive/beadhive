@@ -17,6 +17,10 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "image-licenses.sh"
 
 

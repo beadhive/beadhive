@@ -154,6 +154,7 @@ def test_status_not_initialized_exits(world, capsys):
     assert "not initialized" in capsys.readouterr().err
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_status_json_present_is_versioned_stable_and_schema_valid(world, monkeypatch, capsys):
     hq_dir, _remote = _init_repo_with_remote(world)
     _stub_engine(monkeypatch, _StubEngine(fed_status=_fed()))
@@ -207,6 +208,7 @@ def test_status_json_revision_changes_with_observed_state(world, monkeypatch):
     assert ahead["remote"]["git"]["state"] == "ahead"
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_status_json_absence_is_authoritative_and_non_mutating(world):
     hq_dir = config.hq_dir()
 
@@ -228,6 +230,7 @@ def test_status_json_absence_is_authoritative_and_non_mutating(world):
     assert not hq_dir.exists()
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_status_json_unavailable_is_retain_only(world, monkeypatch):
     _init_repo_with_remote(world)
     monkeypatch.setattr(

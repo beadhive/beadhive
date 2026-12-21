@@ -201,6 +201,9 @@ def test_socket_cleanup_refuses_non_socket(tmp_path: Path, monkeypatch: pytest.M
         frame_bridge_factory._remove_stale_socket(socket_path)
 
 
+@pytest.mark.reads_repo(
+    paths=["deploy/systemd/beadhive-frame-bridge@factory.service", "pyproject.toml"]
+)
 def test_factory_systemd_profile_keeps_socket_private_and_has_no_tcp_listener() -> None:
     unit = (
         Path(__file__).parents[1] / "deploy/systemd/beadhive-frame-bridge@factory.service"
@@ -284,6 +287,7 @@ def test_factory_enrollment_changes_registration_digest_and_uses_configured_daem
         frame_bridge_factory.create_application(paths=paths)
 
 
+@pytest.mark.reads_repo(paths=["deploy/systemd/beadhive-host.service"])
 def test_host_system_unit_uses_the_same_home_and_installed_daemon() -> None:
     unit = (Path(__file__).parents[1] / "deploy/systemd/beadhive-host.service").read_text()
     assert "User=bees" in unit

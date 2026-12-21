@@ -40,7 +40,10 @@ Adding a verb therefore publishes the next minor release:
    its `release.json` and `conformance.json`, and appending it to `index.json` as `latest`. It
    then regenerates everything derived from the catalog: the transport projection inventory, the
    package contract bundle, the contract compatibility report, and the closeout digests.
-3. Commit the new release directory and the regenerated artifacts with the verb, then run
+3. Regenerate the Typer tree dump the Rust tree diff reads,
+   `uv run python scripts/render_typer_tree.py` (`crates/beadhive/tests/fixtures/typer-tree.json`).
+   It is not derived from the catalog, so `just wire-publish` does not write it.
+4. Commit the new release directory and the regenerated artifacts with the verb, then run
    `bh work check`.
 
 `just wire-publish` is idempotent on a branch. A release the branch has already cut is absent

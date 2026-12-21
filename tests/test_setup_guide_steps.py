@@ -34,6 +34,8 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 jsonschema = pytest.importorskip("jsonschema")
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -269,7 +271,8 @@ def test_020_presents_the_fork_by_consequence_not_mechanism() -> None:
     whether the four tools bh drives come with it.
     """
     choice = next(i for i in _step(20)["interactions"] if i["kind"] == "choice")
-    assert len(choice["choices"]) == 2
+    assert len(choice["choices"]) == 3
+    assert choice["choices"][0].startswith("Native"), "the supported default is offered first"
     joined = " ".join(choice["choices"])
     for tool in ("bd", "dolt", "gh", "git-workspace"):
         assert tool in joined, f"the fork's consequence is stated in terms of {tool}"
@@ -386,6 +389,25 @@ def test_030_uses_force_and_verifies_the_version_string() -> None:
     assert "pip install --upgrade" in prompt
     assert step["verify"]["type"] == "script"
     assert step["verify"]["script"] == "scripts/verify-bh-version.sh"
+
+
+def test_030_installs_the_stable_channel_bundle_not_the_toolchain_only_default() -> None:
+    """The managed route installs `stable#stable` (bh plus the toolchain), never `#default`."""
+    prompt = _prompt(_step(30))
+    assert "nix profile add github:beadhive/beadhive/stable#stable" in prompt
+    command_lines = [ln for ln in re.findall(r"nix profile \S+ \S+", prompt)]
+    assert command_lines, "030 must carry the managed install command"
+    assert not any("#default" in ln for ln in command_lines)
+
+
+def test_030_offers_the_native_default_install() -> None:
+    """The supported default (release Rust bh) is a route the Guide installs."""
+    prompt = _prompt(_step(30))
+    assert "brew install beadhive/tap/beadhive" in prompt
+    assert "beadhive-installer.sh" in prompt
+    assert "gh attestation verify" in prompt
+    assert "cargo binstall" in prompt
+    assert prompt.index("native") < prompt.index("managed")
 
 
 def test_030_verify_script_never_reads_an_installer_exit_code() -> None:

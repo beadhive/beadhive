@@ -8,11 +8,11 @@ reports the owner dead, never by timing.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 
 from beadhive.validation_reservations import grant_environ
 from beadhive.validation_run_root import (
@@ -24,10 +24,19 @@ from beadhive.validation_run_root import (
     sweep_run_directories,
 )
 from beadhive_validation_broker import ROOT_POOL_PREFIX, Capacity, Grant, Owner
+from harness.data_read_guard import reads_repo_fixture
+from harness.isolation_probe import FENCE_FILES, install_fence, without_git_redirects
 
-REPO = Path(__file__).resolve().parent.parent
-FENCE = REPO / "scripts" / "hermetic.sh"
 DEAD = Owner(pid=999_999, start_token="dead")
+
+
+def _nested_bwrap_env(run_env: dict[str, str]) -> dict[str, str]:
+    """A nested fence's env: scrubbed of git redirects and of the outer run's adapter selection
+    (BH_HERMETIC / BH_ISOLATION), with the bwrap adapter pinned by name."""
+    env = without_git_redirects(os.environ)
+    for name in ("BH_HERMETIC", "BH_ISOLATION"):
+        env.pop(name, None)
+    return {**env, **run_env, "BH_ISOLATION": "bwrap"}
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -50,14 +59,14 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@reads_repo_fixture(paths=list(FENCE_FILES))
 @pytest.fixture
 def source(tmp_path) -> Path:
     """A bead worktree outside every root, with two commits (the run validates the first)."""
     repo = tmp_path / "elsewhere" / "bead"
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "scripts").mkdir()
-    shutil.copy2(FENCE, repo / "scripts" / "hermetic.sh")
+    install_fence(repo)  # the hermetic.sh shim and the isolation port it runs
     (repo / "file.txt").write_text("exact\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "first")
@@ -193,7 +202,9 @@ def test_a_checkout_that_is_not_the_exact_tree_is_refused_and_cleaned(source, ro
     assert _worktrees(source).count("worktree ") == 1, "only the source itself is registered"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@pytest.mark.skipif(
+    not isolation.bwrap_usable(), reason="no usable bubblewrap here (absent or namespaces denied)"
+)
 def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, root):
     """The real fence, run from a materialised checkout with the run's env: its TMPDIR scratch
     and working directory are both inside the chosen root, and both are gone afterwards."""
@@ -206,7 +217,10 @@ def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, ro
                 "-c",
                 'touch "$TMPDIR/probe" && printf "%s\\n%s\\n" "$TMPDIR" "$(pwd -P)"',
             ],
-            env={**os.environ, **run.env()},
+            # This test is ABOUT the fence, so it asks the port for the bwrap adapter by name
+            # (nested through the port) whatever adapter the outer run selected; with bwrap
+            # unusable it skips above rather than degrading to an unfenced run.
+            env=_nested_bwrap_env(run.env()),
             capture_output=True,
             text=True,
             timeout=120,
@@ -222,8 +236,8 @@ def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, ro
 
 
 def test_a_rooted_grants_environ_keeps_the_root_and_the_run_overlay(source, root):
-    """The key environment (bh-9oc32's allow-list) carries the root grant through, and the run
-    directory's TMPDIR / report zone overlay survives the same allow-list."""
+    """The key environment (bh-9oc32's grant environment) carries the root grant through, replaces
+    a stale one, and keeps the run directory's TMPDIR / report zone overlay."""
     grant = Grant(
         "lease-1",
         "k",
@@ -238,17 +252,3 @@ def test_a_rooted_grants_environ_keeps_the_root_and_the_run_overlay(source, root
         assert env["TMPDIR"] == str(run.tmp)
         assert env["BH_TEST_REPORT_DIR"] == str(run.reports)
         assert all(_inside(Path(env[name]), root) for name in ("TMPDIR", "BH_TEST_REPORT_DIR"))
-
-
-def test_a_materialised_run_directory_reclaims_its_pants_root_at_teardown(
-    source, root, monkeypatch
-):
-    from beadhive import validation_run_root as run_root
-
-    seen: list[Path] = []
-    monkeypatch.setattr(run_root, "reclaim_pants_cache", seen.append)
-
-    with run_directory(root, source=source, commit="HEAD~1", job_id="j") as run:
-        checkout = run.checkout
-
-    assert seen == [checkout]

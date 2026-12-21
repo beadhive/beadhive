@@ -10,13 +10,28 @@ module never imports
 
 from __future__ import annotations
 
+import functools
 import json
+import tempfile
+from dataclasses import replace
+from pathlib import Path
 
 import typer
 
-from . import bd, selective_validation, work_group, work_logic, worktree
+from . import (
+    bd,
+    registry,
+    selective_validation,
+    validation_ledger,
+    validation_records,
+    work_group,
+    work_logic,
+    worktree,
+)
 from .config_consumer_ports import work_settings as config
+from .modules.work.application import advisory_lane
 from .work_logic import flag_rows
+from .work_next import INFRA_TYPES
 
 # ---- core payload (command + resource share the same producer) ---------------
 
@@ -120,6 +135,204 @@ def _render_gates(bead, main):
         typer.echo(f"  {glyph} {r['kind']} gate {r['id']}: {r['reason']}")
 
 
+def advisory_warnings(entry, rev: str) -> list[str]:
+    """Warning lines for non-green advisory remote runs of ``rev``'s exact tree.
+
+    Advisory records never satisfy or refuse a gate (bh-euyxw3), so this only ever informs: any
+    failure to read them is an empty list, never an error.  Only the exact tree counts, so a red
+    run of an earlier revision never warns about the current one.  The per-key listings of
+    ``bh work show`` and finish are :func:`advisory_show_lines` / :func:`advisory_finish_lines`.
+    """
+    try:
+        tree = validation_ledger.tree_of(entry, rev) if rev else ""
+        if not tree:
+            return []
+        records = validation_records.advisory_records(registry.hive_dir(entry), tree=tree)
+        return validation_records.advisory_warning_lines(records)
+    except Exception:  # noqa: BLE001 — advisory evidence is informational, never a failure
+        return []
+
+
+# ---- the advisory remote lane at submit, show and finish (bh-8uqmq8) ----------------------
+#
+# The composition of ``modules.work.application.advisory_lane``: the effective
+# ``work.validation_remote`` section, the hive's git-private run records and advisory store, and
+# the backend (built only when the lane is on).  Every function here is advisory: it prints, and
+# never raises to the verb that called it.
+
+
+def advisory_lane_config(cfg, entry):
+    """The effective ``work.validation_remote`` (hive fields over global ones); raises
+    ``ValueError`` when the merged section is invalid."""
+    return advisory_lane.resolve_config(
+        config.work_value(cfg, {}, "validation_remote", {}),
+        config.work_value({}, entry, "validation_remote", {}),
+    )
+
+
+def _lane_backend(lane, main, workdir: Path):
+    return lambda: advisory_lane.backend_for(lane, repo=Path(main), workdir=workdir)
+
+
+def start_advisory_lane(
+    cfg, entry, main, bead: str, branch: str, actor: str, *, members: tuple[str, ...] = ()
+) -> None:
+    """Submit's kick-off: push the advisory request for ``branch``'s commit and record the run.
+
+    Disabled (the default): returns at once, no backend built, no remote call.  Enabled: one
+    push of a validate ref (under ``ref_base``), no waiting.  Every failure is a warning line.
+    ``members`` (a batch submit): the one run is recorded for each of them as well."""
+    try:
+        lane = advisory_lane_config(cfg, entry)
+        if not lane.enabled:
+            return
+        integration = config.integration_branch(cfg, entry)
+        commit = worktree._branch_sha(entry, branch)
+        hive = registry.hive_dir(entry)
+        runs_dir = validation_records.advisory_runs_dir(hive, create=True)
+        tree = validation_ledger.tree_of(entry, commit) if commit else ""
+        workdir = (runs_dir or Path(hive)) / "downloads"
+        result = advisory_lane.kick_off(
+            lane,
+            bead=bead,
+            commit=commit,
+            tree=tree,
+            requester=actor,
+            runs_dir=runs_dir,
+            backend=_lane_backend(lane, main, workdir),
+            also_record=members,
+            integration_branch=integration,
+        )
+        if result.run is not None:  # the push worked: the one moment the remote is known reachable
+            pruned = advisory_lane.prune_if_due(
+                lane,
+                runs_dir=runs_dir,
+                backend=_lane_backend(lane, main, workdir),
+                integration_branch=integration,
+            )
+            result = replace(
+                result,
+                lines=(*result.lines, *pruned.lines),
+                warnings=(*result.warnings, *pruned.warnings),
+            )
+    except Exception as exc:  # noqa: BLE001 — the lane never fails a submit
+        typer.echo(f"⚠ advisory lane not started: {advisory_lane.failure_text(exc)}", err=True)
+        return
+    for line in result.lines:
+        typer.echo(line)
+    for line in result.warnings:
+        typer.echo(line, err=True)
+
+
+def _refreshed_run(lane, entry, main, bead: str):
+    """The bead's recorded run, polled once (and its verdicts stored) while the lane is on."""
+    hive = registry.hive_dir(entry)
+    runs_dir = validation_records.advisory_runs_dir(hive)
+    run = advisory_lane.load_run(runs_dir, bead)
+    if run is None or run.ingested or lane is None or not lane.enabled:
+        return run
+    with tempfile.TemporaryDirectory(prefix="bh-advisory-") as scratch:
+        return advisory_lane.refresh(
+            run,
+            backend=_lane_backend(lane, main, Path(scratch)),
+            store=functools.partial(
+                validation_records.ingest_advisory, hive, backend_name=run.ref.backend
+            ),
+            runs_dir=runs_dir,
+            name=bead,
+        )
+
+
+def _lane_or_none(cfg, entry):
+    try:
+        return advisory_lane_config(cfg, entry)
+    except ValueError:
+        return None
+
+
+def _bead_lines(lane, entry, main, bead: str, *, subject: str = ""):
+    """``(run, lines)`` for one bead: its recorded run (refreshed) and a line per key."""
+    run = _refreshed_run(lane, entry, main, bead)
+    if run is None:
+        return None, []
+    records = validation_records.advisory_records(registry.hive_dir(entry), tree=run.ref.tree)
+    lines = [("⚠ " if run.note else "· ") + advisory_lane.run_line(run)]
+    lines += [
+        advisory_lane.key_line(state, subject=subject)
+        for state in advisory_lane.key_states(records, run)
+    ]
+    return run, lines
+
+
+def advisory_show_lines(cfg, entry, main, bead: str, rev: str) -> list[str]:
+    """``bh work show``: every advisory key result for the bead, with the run URL.
+
+    With a run recorded by the bead's submit: that run (polled once while the lane is on), one
+    line per configured key -- pass, red, pending or missing.  Without one: the stored results
+    for ``rev``'s exact tree, one line per key (red ones are warnings).  Never raises."""
+    try:
+        tree = validation_ledger.tree_of(entry, rev) if rev else ""
+        run, lines = _bead_lines(_lane_or_none(cfg, entry), entry, main, bead)
+        if run is not None:
+            if tree and tree != run.ref.tree:
+                lines.append(
+                    f"  (results are for the submitted commit {run.ref.commit[:12]}; the branch "
+                    "has moved since)"
+                )
+            return lines
+        if not tree:
+            return []
+        records = validation_records.advisory_records(registry.hive_dir(entry), tree=tree)
+        return [
+            advisory_lane.key_line(state) for state in advisory_lane.key_states(records, tree=tree)
+        ]
+    except Exception as exc:  # noqa: BLE001 — advisory evidence is informational, never a failure
+        return [f"⚠ advisory results unavailable: {advisory_lane.failure_text(exc)}"]
+
+
+def advisory_finish_lines(cfg, entry, main, epic: str, rev: str) -> list[str]:
+    """Finish's preflight: the advisory state of every molecule bead and of the container tip.
+
+    Each bead with a recorded run: polled once while the lane is on, one line per key (red and
+    missing ones are warnings naming the key and the run URL).  While the lane is on, a bead or
+    a bead with no result at all is one MISSING warning; a container tip never sent to the lane (the
+    normal case: nothing pushes it) is one info line, not a warning.  Never raises; finish
+    proceeds whatever this prints."""
+    try:
+        lane = _lane_or_none(cfg, entry)
+        enabled = lane is not None and lane.enabled
+        hive = registry.hive_dir(entry)
+        lines: list[str] = []
+        children = bd.children(epic, main, ["--all"]) or []
+        for child in children:
+            if str(child.get("issue_type") or "") in ("epic", *INFRA_TYPES):
+                continue  # sub-epics and infra beads (gate, event) are never submitted
+            bead = str(child.get("id") or "")
+            if not bead:
+                continue
+            _run, mine = _bead_lines(lane, entry, main, bead, subject=bead)
+            if not mine:
+                records = validation_records.advisory_records(hive, bead=bead)
+                mine = [
+                    advisory_lane.key_line(state, subject=bead)
+                    for state in advisory_lane.key_states(records)
+                ]
+            if not mine and enabled:
+                mine = [advisory_lane.missing_line(bead, "no advisory run recorded for this bead")]
+            lines += mine
+        tree = validation_ledger.tree_of(entry, rev) if rev else ""
+        if tree:
+            records = validation_records.advisory_records(hive, tree=tree)
+            tip = advisory_lane.key_states(records, tree=tree)
+            subject = f"container tip {tree[:12]}"
+            lines += [advisory_lane.key_line(state, subject=subject) for state in tip]
+            if not tip and enabled:
+                lines.append(advisory_lane.not_sent_line(subject))
+        return lines
+    except Exception as exc:  # noqa: BLE001 — advisory evidence is informational, never a failure
+        return [f"⚠ advisory results unavailable: {advisory_lane.failure_text(exc)}"]
+
+
 def _render_history_policy(policy: dict | None) -> None:
     if not policy:
         return
@@ -185,9 +398,12 @@ def show(
     json_out: bool = _JSONOUT,
     hive: str = _HIVE,
 ):
+    # The advisory remote lane (bh-8uqmq8): show polls the bead's recorded run once and reads
+    # the advisory records stored locally; it never mutates the branch, bd or a gate.
     """Render a bead branch's local history (base..branch) from several perspectives — plus a
     gates section listing every gate touching the bead — so an agent can judge how noisy it is
-    before submit/merge. Read-only; never mutates; always exits 0."""
+    before submit/merge. With the advisory lane on, also lists each key's remote result and run
+    URL. Read-only; always exits 0."""
     cfg = config.load()
     entry, main, _target, branch = worktree.locate(cfg, hive, bead)
     if json_out:
@@ -221,6 +437,8 @@ def show(
             )
             _render_view(v, rows, base, limit, entry, branch)
     _render_gates(bead, main)  # gates exist independent of local history — render either way
+    for line in advisory_show_lines(cfg, entry, main, bead, branch):
+        typer.echo(line)
 
 
 def _legacy_review(
@@ -338,10 +556,13 @@ def _legacy_review(
                 phase="review",
                 legacy_cmd=cmd,
                 repo_path=str(worktree.clone_for_branch(entry, branch)),
-                runner=CheckoutKeyRunner(worktree, entry, branch, reuse=not fresh),
+                target_ref=branch,
+                runner=CheckoutKeyRunner(
+                    worktree, entry, branch, reuse=not fresh, target_ref=branch
+                ),
             )
         else:
-            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh)
+            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh, target_ref=branch)
         if getattr(rc, "bypassed", False):
             typer.echo("— validate BYPASSED")
         else:

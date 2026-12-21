@@ -107,8 +107,11 @@ def test_local_mode_measures_against_local_main_and_never_fetches(tmp_path, monk
     monkeypatch.setattr(worktree, "shared_integration_active", lambda cfg, entry: False)
     _bare_origin(tmp_path, repo)
     _no_fetch(monkeypatch)
-    for kwargs in ({}, {"fetch": True}, {"strict": True}, {"fork_of": "main"}):
+    for kwargs in ({}, {"fetch": True}, {"strict": True}):
         assert worktree.measuring_base(cfg, entry, "mr-1", **kwargs) == "main"
+    # fork_of narrows to the fork point in local mode too (bh-fectxl): here, main itself.
+    fork = worktree.measuring_base(cfg, entry, "mr-1", fork_of="main")
+    assert fork == _gitout("rev-parse", "main", cwd=repo)
     assert worktree.preview(cfg, "mr", bead="mr-1")["start_point"] == "main"
 
 

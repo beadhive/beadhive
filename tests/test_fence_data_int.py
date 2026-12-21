@@ -389,7 +389,9 @@ def test_embedded_bd_store_is_switched_on_by_its_data_alone(tmp_path, monkeypatc
         node_a = fd.FenceNode(fd.DoltCliEngine(a.dolt_dir, env=a.env))
         report = node_a.install("a", epoch)
         expect(
-            report.guard.total == 44, "44 bh_* triggers on a real bd store", report.guard.describe()
+            report.guard.total == fs.trigger_count(report.guard.tables) and report.guard.complete,
+            "every bh_* trigger the store's schema calls for on a real bd store",
+            report.guard.describe(),
         )
         node_a.provision_ident("a")
         a.push().check()
@@ -405,7 +407,7 @@ def test_embedded_bd_store_is_switched_on_by_its_data_alone(tmp_path, monkeypatc
 
         c.pull().check()
         node_c = fd.FenceNode(fd.DoltCliEngine(c.dolt_dir, env=c.env))
-        assert node_c.guard_report().count == 44
+        assert node_c.guard_report().count == report.guard.expected_count
         node_c.provision_ident("c")
         refused = c.sql(
             "insert into issues (id, title, description, design, acceptance_criteria, notes) "
@@ -428,8 +430,8 @@ def test_server_mode_install_goes_through_bd_sql_and_bd_dolt_commit(tmp_path):
         node = fd.FenceNode(fd.BdServerEngine(s.hive, env=s.env))
         report = node.install("s", epoch)
         expect(
-            report.guard.total == 44,
-            "44 bh_* triggers through bd's server",
+            report.guard.total == fs.trigger_count(report.guard.tables) and report.guard.complete,
+            "every bh_* trigger the store's schema calls for, through bd's server",
             report.guard.describe(),
         )
         assert report.seeded and report.committed
@@ -439,3 +441,172 @@ def test_server_mode_install_goes_through_bd_sql_and_bd_dolt_commit(tmp_path):
         marks = node.query("select count(*) n from bh_write_mark where tbl = 'issues'")
         expect(int(marks[0]["n"]) >= 1, "bd's server-mode write is stamped")
         assert node.engine.commit("bh: commit the marks")  # bh-vje85 E7: marks ride a commit
+
+
+class _PerStatement(fd.BdServerEngine):
+    """The pre-``bh-94yupe`` server path: one ``bd sql`` per statement (the reference install)."""
+
+    def execute(self, statements):
+        for statement in statements:
+            super().execute([statement])
+
+
+class _Counted(fd.BdServerEngine):
+    """The product server path, counting its ``bd`` processes."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls: list[tuple[str, ...]] = []
+
+    def _bd(self, *args: str) -> subprocess.CompletedProcess:
+        self.calls.append(args)
+        return super()._bd(*args)
+
+
+def _fence_state(node: fd.FenceNode) -> dict:
+    """Everything an install writes, read back: trigger and procedure bodies, the seed rows and
+    the ignore row."""
+    return {
+        "triggers": node.query(
+            "SELECT trigger_name, event_manipulation, event_object_table, action_timing, "
+            "action_statement FROM information_schema.triggers "
+            "WHERE trigger_schema = database() ORDER BY trigger_name"
+        ),
+        "routines": node.query(
+            "SELECT routine_name, routine_definition FROM information_schema.routines "
+            "WHERE routine_schema = database() ORDER BY routine_name"
+        ),
+        "writer": node.query("SELECT * FROM bh_writer"),
+        "live": node.query("SELECT * FROM bh_epoch_live"),
+        "marks": node.query("SELECT * FROM bh_write_mark ORDER BY id"),
+        "ignore": node.query(
+            f"SELECT * FROM dolt_ignore WHERE pattern = {fs.quote(fs.IGNORE_PATTERN)}"
+        ),
+    }
+
+
+@pytest.mark.dolt_server
+def test_server_mode_batched_install_equals_the_per_statement_install(tmp_path):
+    """bh-94yupe pins bd's ``;`` batch semantics (``bh-jdidwg`` §9) on the installed bd:
+
+    * a batched install (one ``bd sql``) leaves exactly what the per-statement install leaves,
+      trigger and procedure bodies byte for byte;
+    * a ``;`` inside a quoted literal stays in the literal;
+    * a failing statement mid-batch exits non-zero, yet the statements after it still run — so
+      ``execute`` raises naming the batch, and writers verify (install: the guard report).
+
+    A bd that changes any of these fails ``just fence-canary`` instead of corrupting an install."""
+    with Cluster(tmp_path / "cluster", [("s", BD_SERVER)]) as cluster:
+        s = cluster["s"]
+        epoch = cluster.hq.place("s").epoch
+        reference = fd.FenceNode(_PerStatement(s.hive, env=s.env))
+        first = reference.install("s", epoch, revision="r-canary")
+        assert first.seeded and first.guard.complete
+        per_statement = _fence_state(reference)
+        present = reference.present_tables()  # read before the counted engine: no extra call
+        expect(
+            len(per_statement["triggers"]) == fs.trigger_count(present),
+            "the schema's full trigger set per statement",
+        )
+        assert reference.uninstall("bh: canary rollback")
+        assert reference.guard_report().total == 0
+
+        engine = _Counted(s.hive, env=s.env)
+        node = fd.FenceNode(engine)
+        engine.execute(fs.install_statements(("s", epoch, "r-canary"), present))
+        expect(
+            len(engine.calls) == 1,
+            "a whole fence install is one bd sql call",
+            f"{len(engine.calls)} calls",
+        )
+        assert engine.commit(fs.INSTALL_COMMIT_MESSAGE)
+        assert node.require_writer_ready().complete
+        batched = _fence_state(node)
+        for key, rows in per_statement.items():
+            expect(
+                batched[key] == rows,
+                f"a ';'-batched install equals the per-statement install ({key})",
+                f"per-statement {rows!r}\nbatched {batched[key]!r}",
+            )
+
+        engine.execute(
+            [
+                "CREATE TABLE zz_batch (id INT PRIMARY KEY, v VARCHAR(16))",
+                "INSERT INTO zz_batch VALUES (1, 'a;b')",
+            ]
+        )
+        expect(
+            node.query("SELECT v FROM zz_batch WHERE id = 1") == [{"v": "a;b"}],
+            "a ';' inside a quoted literal stays in the literal",
+        )
+        with pytest.raises(fd.SqlFailed, match="batch of 3 statements") as failed:
+            engine.execute(
+                [
+                    "INSERT INTO zz_batch VALUES (2, 'x')",
+                    "INSERT INTO zz_missing VALUES (1)",
+                    "INSERT INTO zz_batch VALUES (3, 'y')",
+                ]
+            )
+        expect("zz_missing" in str(failed.value), "the failure names bd's error", str(failed.value))
+        ids = [int(r["id"]) for r in node.query("SELECT id FROM zz_batch ORDER BY id")]
+        expect(
+            ids == [1, 2, 3],
+            "bd runs past a failing statement in a ';' batch (writers must verify)",
+            f"rows {ids}",
+        )
+
+
+@pytest.mark.dolt_server
+def test_server_mode_held_session_equals_bd_sql_and_keeps_commit_and_push_on_bd(
+    tmp_path, monkeypatch
+):
+    """bh-a0ijl6 on the installed bd: with ``BH_FENCE_HELD_SESSION=1`` a fence install, its
+    reads and a session batch go over one held PyMySQL session (no ``bd sql``), the install
+    reads back exactly what the ``bd sql`` install leaves, a failing statement stops the batch,
+    and only ``bd dolt commit`` stays a bd process."""
+    with Cluster(tmp_path / "cluster", [("s", BD_SERVER)]) as cluster:
+        s = cluster["s"]
+        epoch = cluster.hq.place("s").epoch
+        reference = fd.FenceNode(_Counted(s.hive, env=s.env))
+        assert reference.install("s", epoch, revision="r-held").guard.complete
+        via_bd = _fence_state(reference)
+        present = reference.present_tables()
+        assert reference.uninstall("bh: held rollback")
+
+        monkeypatch.setenv(fd.HELD_SESSION_ENV, "1")
+        fd.reset_held_sessions()
+        try:
+            engine = _Counted(s.hive, env=s.env)
+            node = fd.FenceNode(engine)
+            session = engine.held_session()
+            expect(session is not None, "bd's endpoint is proven for a bd-server frame")
+            engine.execute(fs.install_statements(("s", epoch, "r-held"), present))
+            assert engine.commit(fs.INSTALL_COMMIT_MESSAGE)
+            assert node.require_writer_ready().complete
+            held = _fence_state(node)
+            for key, rows in via_bd.items():
+                expect(
+                    held[key] == rows,
+                    f"the held install reads back what the bd sql install leaves ({key})",
+                    f"bd sql {rows!r}\nheld {held[key]!r}",
+                )
+            engine.execute_session(["SET @bh_x = 7", "CREATE TABLE zz_held AS SELECT @bh_x AS v"])
+            assert node.query("SELECT v FROM zz_held") == [{"v": 7}]
+            with pytest.raises(fd.SqlFailed, match=r"statement 2 of 3 .*not run"):
+                engine.execute(
+                    [
+                        "INSERT INTO zz_held VALUES (8)",
+                        "INSERT INTO zz_missing VALUES (1)",
+                        "INSERT INTO zz_held VALUES (9)",
+                    ]
+                )
+            values = [int(r["v"]) for r in node.query("SELECT v FROM zz_held ORDER BY v")]
+            expect(values == [7, 8], "a held batch stops at its failing statement", f"{values}")
+            expect(
+                [c[:2] for c in engine.calls] == [("dolt", "commit")],
+                "only bd dolt commit stays a bd process",
+                f"{engine.calls}",
+            )
+            expect(session.connects == 2, "one held connection plus the session batch's own")
+        finally:
+            fd.reset_held_sessions()

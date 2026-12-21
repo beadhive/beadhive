@@ -56,6 +56,68 @@ def test_guarded_table_set_is_pinned_to_the_bh_sieai_set():
         assert f"on `{unguarded}`" not in script
 
 
+V74 = ("epoch_minted_addresses", "id_tombstones", "issue_versions", "store_epoch")
+
+
+def test_the_four_v74_versioned_tables_are_guarded_where_present():
+    """bh-h4a82k.6: bd 1.4's schema v74 versioned tables are GUARDED (only the writer writes
+    them), installed only where the store has them; every list stays disjoint."""
+    assert fs.GUARDED_IF_PRESENT == V74
+    lists = (fs.GUARDED_TABLES, fs.GUARDED_IF_PRESENT, fs.UNGUARDED_BD_TABLES)
+    flat = [t for group in lists for t in group]
+    assert len(flat) == len(set(flat)), "a table classified twice"
+    assert fs.guarded_tables() == fs.GUARDED_TABLES
+    assert fs.guarded_tables(V74) == (*fs.GUARDED_TABLES, *V74)
+    # The store's whole table list may be passed: only the v74 tables it has are added.
+    assert fs.guarded_tables(["issues", "id_tombstones", "wisp_id_tombstones", "metadata"]) == (
+        *fs.GUARDED_TABLES,
+        "id_tombstones",
+    )
+    assert fs.table_guard_names()["store_epoch"] == (
+        "bh_guard_store_epoch_ins",
+        "bh_guard_store_epoch_upd",
+        "bh_guard_store_epoch_del",
+    )
+
+
+def test_trigger_count_is_derived_from_the_store_schema():
+    """44 on a v66 store, 44 + 3 per v74 table on a v74 one; no second constant."""
+    assert fs.trigger_count() == fs.TRIGGER_COUNT == 44
+    assert fs.trigger_count(V74) == 44 + 3 * len(V74) == 56
+    assert fs.trigger_names(V74)[: -len(fs.MONOTONIC_TRIGGERS)][:42] == fs.guard_trigger_names()
+    assert fs.trigger_names(V74)[-2:] == list(fs.MONOTONIC_TRIGGERS)
+    assert len(set(fs.trigger_names(V74))) == 56
+    v74 = fs.render_script(fs.install_statements(SEED, V74))
+    assert len(re.findall(r"^create trigger ", v74, re.M | re.I)) == 56
+    for table in V74:
+        assert f"on `{table}`" in v74.lower()
+
+
+def test_a_v66_install_is_unchanged_by_the_v74_tables():
+    """No v74 table present: the install, its trigger set and its count are the v66 ones."""
+    assert fs.install_statements(SEED, ()) == fs.install_statements(SEED)
+    assert fs.install_statements(SEED, ["issues", "metadata"]) == fs.install_statements(SEED)
+    script = fs.render_script(fs.install_statements(SEED)).lower()
+    for table in V74:
+        assert table not in script
+    assert set(fs.trigger_names()) == set(wg.trigger_names()) | set(fs.MONOTONIC_TRIGGERS)
+
+
+def test_the_present_tables_query_names_exactly_the_v74_tables():
+    query = fs.PRESENT_TABLES_QUERY.lower()
+    assert "information_schema.tables" in query and "table_schema = database()" in query
+    assert re.findall(r"'(\w+)'", query) == list(V74)
+    rows = [{"TABLE_NAME": "id_tombstones"}, {"table_name": "store_epoch"}, {}]
+    assert fs.present_tables(rows) == {"id_tombstones", "store_epoch"}
+
+
+def test_rollback_drops_every_trigger_any_schema_carries():
+    dropped = [
+        s.split()[-1] for s in fs.rollback_statements() if s.startswith("DROP TRIGGER IF EXISTS")
+    ]
+    assert dropped == fs.trigger_names(V74)
+
+
 def test_install_runs_in_the_composed_order():
     """bh-jbb6r: fence tables (+ seed), then the guard, then the monotonic triggers LAST."""
     statements = fs.install_statements(SEED)

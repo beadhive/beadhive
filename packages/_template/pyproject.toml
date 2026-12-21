@@ -1,6 +1,6 @@
 # Template for an in-repo package (bh-3fcl0.1). To start a package: copy this directory to
 # packages/<name>/, rename the distribution and import package, then run `uv lock`. The root
-# workspace glob, Pants source roots, `just pkg`, and the shared `packages` attest key pick it
+# workspace glob, `just pkg`, and the shared `packages` attest key pick it
 # up with no further shared-file edits.
 [project]
 name = "beadhive-package-template"

@@ -182,6 +182,7 @@ def signature_violations(params: Sequence[str]) -> list[str]:
 # --------------------------------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_publish_export_cannot_reach_any_aggregate_module():
     """THE guard: no static import path of any depth from the publish entry point to the
     cross-hive stores."""
@@ -193,6 +194,7 @@ def test_publish_export_cannot_reach_any_aggregate_module():
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/publish_export.py"])
 def test_publish_export_makes_no_direct_routing_reference():
     source = (PKG_DIR / "publish_export.py").read_text()
     assert direct_reference_violations(source) == []
@@ -326,6 +328,7 @@ def test_public_snapshot_envelope_is_pure():
 # --------------------------------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 @pytest.mark.parametrize(
     "entry,target",
     [
@@ -412,6 +415,7 @@ def real_source() -> str:
     return (PKG_DIR / "publish_export.py").read_text()
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/publish_export.py"])
 def test_import_closure_guard_fires_on_a_deferred_import_injected_into_the_real_module(
     real_source, tmp_path
 ):
@@ -425,6 +429,7 @@ def test_import_closure_guard_fires_on_a_deferred_import_injected_into_the_real_
     assert violations == {"hub": ("publish_export", "hub")}
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/publish_export.py"])
 @pytest.mark.parametrize(
     "statement,expected",
     [
@@ -445,6 +450,7 @@ def test_import_closure_guard_fires_on_every_module_level_widening_spelling(
     assert expected in violations
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/publish_export.py"])
 @pytest.mark.parametrize(
     "statement",
     [
@@ -460,6 +466,7 @@ def test_direct_reference_guard_fires_on_injected_fanout_and_dynamic_imports(
     assert direct_reference_violations(widened) != []
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/publish_export.py"])
 def test_direct_reference_guard_fires_on_an_injected_route_import(real_source):
     assert direct_reference_violations(f"from . import route\n{real_source}") != []
 

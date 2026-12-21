@@ -7,6 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from harness.data_read_guard import reads_repo_fixture
+
+pytestmark = pytest.mark.reads_repo(paths=["git:*"])
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/capability_closeout.py"
 
@@ -24,6 +28,7 @@ def _module():
 
 
 @pytest.fixture(scope="module")
+@reads_repo_fixture(paths=["docs/design/capability-module-dependency-map.json", "git:*"])
 def proof() -> dict:
     """One real build of the proof from the frozen measured revision, shared by the tests."""
     return _module().build_proof()
@@ -109,3 +114,34 @@ def test_capability_closeout_proves_every_acceptance_boundary(proof: dict) -> No
     assert ledger["removed_cycle_audit_records"] == 6
     assert ledger["architecture_check_errors"] == []
     assert data["repository_execution"]["after"]["passed"] == 7645
+
+
+def test_historical_aggregate_snapshot_is_verified_before_it_becomes_per_edge(
+    tmp_path: Path,
+) -> None:
+    """bh-q1xyzo: the measured ledger's committed digest and counts still gate the replay."""
+    module = _module()
+    source = tmp_path / "src" / "beadhive"
+    source.mkdir(parents=True)
+    (source / "first.py").write_text("from beadhive import second\n", encoding="utf-8")
+    (source / "second.py").write_text("from beadhive import first\n", encoding="utf-8")
+    ledger = tmp_path / "ledger.toml"
+    aggregate = (
+        "format_version = 1\n\n[cycle_snapshot]\n"
+        'sha256 = "{sha}"\ncomponents = 1\nmodules = 2\nedges = 2\nsymbols = {symbols}\n'
+    )
+    digest = module._cycle_digest(
+        module._cyclic_edges(*module.collect_imports(tmp_path / "src")[:2])[1]
+    )
+
+    ledger.write_text(aggregate.format(sha=digest, symbols=2), encoding="utf-8")
+    assert module._per_edge_ledger(tmp_path / "src", ledger) == []
+    assert "sha256" not in ledger.read_text(encoding="utf-8")
+    assert module.check(tmp_path / "src", ledger).errors == (
+        "unowned import cycle: beadhive.first -> beadhive.second",
+    )
+
+    ledger.write_text(aggregate.format(sha=digest, symbols=3), encoding="utf-8")
+    assert module._per_edge_ledger(tmp_path / "src", ledger) == [
+        "historical cycle snapshot symbols changed: expected 3, got 2"
+    ]

@@ -30,6 +30,16 @@ from beadhive import host_runtime_stage as stage_mod
 from beadhive.host_runtime_stage import CatalogAnswer, Seams, StageRefused, stage
 from beadhive.hq_release_catalog import measure_wheel
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        ".python-version",
+        "crates/beadhive/src/payload.rs",
+        "crates/beadhive/src/runtime/check.rs",
+        "docs/schemas/host-runtime/release-seal-v1.schema.json",
+        "src/beadhive/host_runtime_stage.py",
+    ]
+)
+
 _REPO = Path(__file__).resolve().parents[1]
 _SEAL_SCHEMA = json.loads(
     (_REPO / "docs/schemas/host-runtime/release-seal-v1.schema.json").read_text(encoding="utf-8")
@@ -424,6 +434,15 @@ def test_uv_builds_the_venv_and_installs_with_bytecode(tmp_path: Path) -> None:
         "beadhive[otel] @ file:///w.whl",
     ]
     assert all(kwargs["env"]["UV_COMPILE_BYTECODE"] == "1" for _, kwargs in calls)
+
+
+def test_uv_is_the_shim_resolved_bh_uv_else_path_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BH_UV", "/scratch/tools/uv/0.12.1/t/uv")
+    assert stage_mod.UvInstaller().uv == "/scratch/tools/uv/0.12.1/t/uv"
+    monkeypatch.setenv("BH_UV", "")
+    assert stage_mod.UvInstaller().uv == "uv"
+    monkeypatch.delenv("BH_UV")
+    assert stage_mod.UvInstaller().uv == "uv"
 
 
 def test_a_failed_uv_step_refuses(tmp_path: Path) -> None:

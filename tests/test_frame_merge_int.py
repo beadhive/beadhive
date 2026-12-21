@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections import Counter
 
 import pytest
 
 from beadhive import fence_data, frame_merge
 from beadhive import write_policy_publish as publish
-from harness.writer_fencing import BD_EMBEDDED, Cluster
+from harness.writer_fencing import BD_EMBEDDED, BD_SERVER, DOLT_CLI, Cluster
 
 pytestmark = [
     pytest.mark.integration,
@@ -230,3 +231,129 @@ def test_a_double_claim_found_by_the_merge_is_commented_once_and_counted_once(
         frame_merge.merge_hive(ctx, now=clock, path=state)  # re-run: nothing new
         assert len(notes()) == 1
         assert double_claims.counts(window, now=clock) == {cluster.prefix: 1}
+
+
+class _CountedServer(fence_data.BdServerEngine):
+    """The product server engine, counting its ``bd`` processes (a fetcher copy shares the
+    list)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls: list[tuple[str, ...]] = []
+
+    def _bd(self, *args: str):
+        self.calls.append(args)
+        return super()._bd(*args)
+
+
+def _server_writer_pass(root, monkeypatch, *, held: bool) -> dict:
+    """One ``merge_hive`` pass plus the operator's resolve on a ``bd-server`` writer ``w``
+    (bd's own ``dolt sql-server``) with ``BH_FENCE_HELD_SESSION`` on or off: replica ``b``
+    lands, ``c`` (the same two beads) is held, ``d`` lands after it, then the operator takes
+    ``c``'s claim and main's priority. Returns everything the writer ends with, bead ids
+    replaced by their role, plus the bd processes the writer's engine ran (by subcommand).
+
+    An embedded frame ``f`` founds the fixture; the replicas are Dolt CLI clones writing raw
+    SQL (an embedded bd clone cannot pull what a server-mode bd wrote on top of another
+    embedded init)."""
+    kinds = [("f", BD_EMBEDDED), ("w", BD_SERVER), *((n, DOLT_CLI) for n in "bcd")]
+    with Cluster(root, kinds) as cluster:
+        w, b, c, d = (cluster[n] for n in "wbcd")
+        x, y = _create(w, "claimed twice"), _create(w, "reprioritised twice")
+        role = {x: "X", y: "Y"}
+        monkeypatch.delenv(fence_data.HELD_SESSION_ENV, raising=False)
+        fence_data.reset_held_sessions()
+        setup = fence_data.FenceNode(fence_data.BdServerEngine(w.hive, env=w.env))
+        setup.install("w", cluster.hq.place("w").epoch)
+        setup.provision_ident("w")
+        w.push().check()
+        for frame, statements in (
+            (b, [f"UPDATE issues SET assignee = 'b' WHERE id = '{x}'"]),
+            (c, [f"UPDATE issues SET assignee = 'c' WHERE id = '{x}'"]),
+            (d, [f"INSERT INTO labels (issue_id, label) VALUES ('{y}', 'from-d')"]),
+        ):
+            node = _replica(frame)
+            if frame is not d:
+                priority = 1 if frame is b else 3
+                statements.append(f"UPDATE issues SET priority = {priority} WHERE id = '{y}'")
+            node.engine.execute(statements)
+            assert node.engine.commit(f"replica {frame.name}")
+            _publish(frame, node)
+
+        if held:
+            monkeypatch.setenv(fence_data.HELD_SESSION_ENV, "1")
+        fence_data.reset_held_sessions()
+        try:
+            engine = _CountedServer(w.hive, env=w.env)
+            writer = fence_data.FenceNode(engine)
+            assert (engine.held_session() is not None) is held
+            ctx = frame_merge.WriterContext(cluster.prefix, writer, "w")
+            state, clock, comments = root / "frame-merge.json", Clock(), []
+            ledger = root / "double-claims.json"
+            outcomes = frame_merge.merge_hive(
+                ctx,
+                frames=["b", "c", "d"],
+                now=clock,
+                path=state,
+                comment=lambda bead, text: comments.append(role[bead]),
+                ledger=ledger,
+            )
+            done = [
+                frame_merge.resolve(ctx, "c", x, "frame", now=clock, path=state),
+                frame_merge.resolve(ctx, "c", y, "main", now=clock, path=state),
+            ]
+            result = {
+                "outcomes": [
+                    (o.frame, o.status, sorted(role[s] for s in o.subjects), bool(o.error))
+                    for o in outcomes + done
+                ],
+                "claims": [
+                    (role[k.bead], k.holders, k.frame) for o in outcomes for k in o.double_claims
+                ],
+                "comments": comments,
+                "issues": {role[i]: _issue(writer, i) for i in (x, y)},
+                "labels": writer.query(f"SELECT label FROM labels WHERE issue_id = '{y}'"),
+                "log": [
+                    r["message"].split(" from ")[0]
+                    for r in writer.query("SELECT message FROM dolt_log LIMIT 4")
+                ],
+                "status": writer.query("SELECT * FROM dolt_status"),
+                "writer": writer.query("SELECT frame FROM bh_writer"),  # revision: per install
+                "guard": writer.guard_report().complete,
+            }
+            measured = {
+                # by subcommand only, never statement text
+                "bd": dict(
+                    Counter(" ".join(a[:1] if a[0] == "sql" else a[:2]) for a in engine.calls)
+                ),
+                "connects": engine.held_session().connects if held else 0,
+            }
+            return {"result": result, "measured": measured}
+        finally:
+            fence_data.reset_held_sessions()
+
+
+@pytest.mark.dolt_server
+def test_a_server_mode_writer_merges_frame_refs_alike_over_the_held_session(tmp_path, monkeypatch):
+    """bh-a0ijl6: on a ``bd-server`` writer, ``merge_hive``'s session batch (``SET
+    @@autocommit = 0``, ``dolt_force_transaction_commit``, ``DOLT_MERGE``, ``DOLT_COMMIT``) and
+    its fetches, reads and resets run over the held session with ``BH_FENCE_HELD_SESSION`` on,
+    and the writer ends exactly as with the switch off (``bd sql``). With it on, the only bd
+    processes left are ``bd dolt commit``."""
+    via_bd = _server_writer_pass(tmp_path / "off", monkeypatch, held=False)
+    via_held = _server_writer_pass(tmp_path / "on", monkeypatch, held=True)
+    off, on = via_bd["result"], via_held["result"]
+    assert off["outcomes"] == [
+        ("b", frame_merge.Status.MERGED, [], False),
+        ("c", frame_merge.Status.CONFLICT, ["X", "Y"], False),
+        ("d", frame_merge.Status.MERGED, [], False),
+        ("c", frame_merge.Status.CONFLICT, ["X", "Y"], False),
+        ("c", frame_merge.Status.MERGED, [], False),
+    ], off["outcomes"]
+    assert off["issues"]["X"]["assignee"] == "c" and off["issues"]["Y"]["priority"] == 1
+    for key, value in off.items():
+        assert on[key] == value, f"{key}: bd sql {value!r}\nheld {on[key]!r}"
+    assert via_bd["measured"]["bd"].get("sql", 0) > 0, via_bd["measured"]
+    assert set(via_held["measured"]["bd"]) <= {"dolt commit"}, via_held["measured"]
+    # the held connection plus one of its own per merge session batch (b, d, c's resolve)
+    assert via_held["measured"]["connects"] == 4, via_held["measured"]

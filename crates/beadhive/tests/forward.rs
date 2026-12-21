@@ -111,10 +111,12 @@ fn a_first_run_keeps_stdout_for_the_payload() {
 #[test]
 fn version_output_passes_the_preflight_parse() {
     // bh-preflight.sh: `bh --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1` is the
-    // payload version. The shim must not print anything of its own ahead of it.
+    // payload version. The shim must not print anything of its own ahead of it. Under
+    // `BH_NATIVE=0` the payload answers; otherwise the shim does, with the same version
+    // (bh-ormz3p; `tests/native_version.rs`).
     let fx = installed("version");
     fx.set_module("bh", "#!/bin/sh\necho 'bh 0.43.0'\n");
-    let out = fx.run("bh", &["--version"], &[], "");
+    let out = fx.run("bh", &["--version"], &[("BH_NATIVE", "0")], "");
     assert_eq!(stdout(&out), "bh 0.43.0\n");
 }
 

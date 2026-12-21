@@ -23,6 +23,8 @@ from beadhive import guard, work, work_local_lock, work_merge, worktree
 from test_work import _commit, _land_two_bead_molecule, _take_to_approved, _wt_of, fakebd, hive
 from test_work_shared_land import Race, _is_ancestor, _sha, _share
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 __all__ = ["fakebd", "hive"]
 
 
@@ -49,7 +51,7 @@ def _published(monkeypatch):
     """Record the frame-ref publishes; each notes whether the remote already had the land."""
     seen = []
 
-    def push(cfg, main, actor, message, entry=None):
+    def push(cfg, main, actor, message, entry=None, **_kw):
         if not message.startswith("submit"):  # submit publishes under every mode
             seen.append(message)
 
@@ -374,7 +376,7 @@ def test_a_non_writer_merge_publishes_only_after_the_push_landed(hive, fakebd, m
     monkeypatch.setattr(
         work,
         "_push_state",
-        lambda cfg, main, actor, message, entry=None: order.append(
+        lambda cfg, main, actor, message, entry=None, **_kw: order.append(
             (
                 "publish",
                 message,

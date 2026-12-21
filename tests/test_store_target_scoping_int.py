@@ -2,7 +2,8 @@
 
 Measured against bd 1.3.0: ``bd -C <checkout>`` re-discovers the checkout's own store and ignores
 ``BEADS_DIR``, so a public route scoped to the code checkout would silently read and write the
-INTERNAL store. Real `bd` (embedded), real Git, no network: one bead in each store, then the
+INTERNAL store. Real `bd` (server mode: each store a copy of a run-wide template, bh-9u3pu8),
+real Git, no network: one bead in each store, then the
 public routes must see only the public bead and the internal routes only the internal one.
 
 Marked `integration`; self-skips without `bd` on PATH.
@@ -11,30 +12,38 @@ Marked `integration`; self-skips without `bd` on PATH.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 from beadhive import store_target
-from harness.beads import create, embedded_env, init_embedded, skip_if_no_bd
-from harness.world import git
+from harness.beads import create, own_store_env, skip_if_no_bd
+from harness.server_store import Stores, store_template, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
 
 @pytest.fixture
-def two_stores(tmp_path, monkeypatch):
-    for key in set(os.environ) - set(embedded_env()):
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
+
+@pytest.fixture
+def two_stores(tmp_path, tmp_path_factory, server_stores: Stores, monkeypatch):
+    for key in set(os.environ) - set(own_store_env()):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("BEADS_DIR", raising=False)
     root = tmp_path / "ws"
     checkout = root / "github" / "acme" / "widget"
-    checkout.mkdir(parents=True)
-    git("init", "-q", "-b", "main", cwd=checkout)
+    checkout.parent.mkdir(parents=True)
+    server_stores.copy_to(store_template(tmp_path_factory, "wid", git_repo=True), checkout)
     monkeypatch.setenv("GIT_WORKSPACE", str(root))
     public_root = tmp_path / "stores" / "widget-public"
-    public_root.mkdir(parents=True)
-    init_embedded(checkout, "wid")
-    init_embedded(public_root, "widpub")
+    public_root.parent.mkdir(parents=True)
+    server_stores.copy_to(store_template(tmp_path_factory, "widpub"), public_root)
     entry = {
         "provider": "github",
         "org": "acme",

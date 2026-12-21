@@ -84,6 +84,7 @@ def test_state_dimensions_are_intake_dimensions_plus_the_entries_state_keeps() -
     assert state.STATE_DIMENSIONS["dispatch"] == state.DISPATCH_CAUSES
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/state.py"])
 def test_state_does_not_reach_into_the_modules_internal_layers() -> None:
     source = state.__file__
     text = open(source, encoding="utf-8").read()  # noqa: SIM115 - one tiny read

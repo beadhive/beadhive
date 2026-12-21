@@ -14,17 +14,20 @@ DDL, statement for statement:
     reads the count as a write count: ``fence_audit`` counts marks NOT at the live epoch.
 
 * **The write guard** (``bh-sieai``): the ``bh_guard_check()`` procedure plus 42 ``BEFORE``
-  triggers on the 14 versioned bd tables in :data:`GUARDED_TABLES`. Each trigger inlines the
-  mark insert and ``CALL`` is its LAST statement; the node identity is read from the
-  ``dolt_ignore``'d ``bh_local_ident`` inside the procedure only.
+  triggers on the 14 versioned bd tables in :data:`GUARDED_TABLES`, and 3 more on each table of
+  :data:`GUARDED_IF_PRESENT` the store has (bd 1.4's schema v74 adds four, ``bh-h4a82k.6``).
+  Each trigger inlines the mark insert and ``CALL`` is its LAST statement; the node identity is
+  read from the ``dolt_ignore``'d ``bh_local_ident`` inside the procedure only.
 * **Monotonic ``BEFORE UPDATE`` triggers** on ``bh_writer`` and ``bh_epoch_live``.
 
-That is :data:`TRIGGER_COUNT` = 44 ``bh_*`` triggers. Every statement here is pinned by the F3
-trigger-semantics canary (``tests/test_fence_trigger_canary_int.py``): Dolt 2.3.5 skips
-statements after a ``CALL`` in a trigger, drops procedure DML inside an explicit transaction,
-fails open on ``@user`` variables in an ``IF``, and breaks a scalar subquery in ``VALUES`` — so
-fence reads go through DECLAREd locals (``SELECT … INTO``), never ``@`` variables or subqueries
-(``bh-vje85`` E3).
+That is :func:`trigger_count` ``bh_*`` triggers for the tables a store has: :data:`TRIGGER_COUNT`
+= 44 on a schema v66 store (bd 1.3), 56 on a v74 one (bd 1.4). The schema-dependent sets are
+derived from the store's own tables (:data:`PRESENT_TABLES_QUERY`), never a second constant.
+Every statement here is pinned by the F3 trigger-semantics canary
+(``tests/test_fence_trigger_canary_int.py``): Dolt 2.3.5 skips statements after a ``CALL`` in a
+trigger, drops procedure DML inside an explicit transaction, fails open on ``@user`` variables in
+an ``IF``, and breaks a scalar subquery in ``VALUES`` — so fence reads go through DECLAREd locals
+(``SELECT … INTO``), never ``@`` variables or subqueries (``bh-vje85`` E3).
 
 **Dolt 2.7** (``bh-rvznw``, ``docs/spikes/bh-rvznw-write-guard-dolt-2.7.md``) runs statements
 after a ``CALL``, keeps procedure DML in transactions and runs every row's trigger body, so the
@@ -47,13 +50,14 @@ Pure: strings and names only. Running them is :mod:`beadhive.fence_data`'s job.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 __all__ = [
     "ADOPT_SENTINEL_PREFIX",
     "CUTOVER_SENTINEL_PREFIX",
     "EVENTS",
     "FENCE_TABLES",
+    "GUARDED_IF_PRESENT",
     "GUARDED_TABLES",
     "GUARD_PROCEDURE",
     "GUARD_REFUSAL",
@@ -62,21 +66,26 @@ __all__ = [
     "LOCAL_IDENT_TABLE",
     "MONOTONIC_REFUSAL",
     "MONOTONIC_TRIGGERS",
+    "PRESENT_TABLES_QUERY",
     "ROLES",
     "TRIGGER_COUNT",
     "UNGUARDED_BD_TABLES",
     "fence_table_statements",
     "guard_statements",
     "guard_trigger_names",
+    "guarded_tables",
     "ident_statements",
     "cutover_sentinel_statements",
     "drop_ident_statements",
     "install_statements",
     "monotonic_statements",
+    "present_tables",
     "quote",
     "render_script",
     "rollback_statements",
     "seed_statements",
+    "table_guard_names",
+    "trigger_count",
     "trigger_names",
 ]
 
@@ -100,6 +109,20 @@ GUARDED_TABLES: tuple[str, ...] = (
     "routes",
     "interactions",
     "provenance_events",
+)
+
+#: Versioned tables bd 1.4 adds (schema v74, migrations 0067-0074), guarded exactly like
+#: :data:`GUARDED_TABLES` (only the writer writes them, ``bh-h4a82k.6``) but only on a store that
+#: HAS them: a v66 store (bd 1.3) gets no trigger, and its install, trigger set and count are
+#: unchanged. With bd's versioned history on, ``issue_versions`` takes a row per create, update,
+#: close and delete and ``store_epoch`` its singleton; ``id_tombstones`` takes the ids a retention
+#: sweep retires and ``epoch_minted_addresses`` the addresses minted per epoch. The v74
+#: ``wisp_id_tombstones`` is ``dolt_ignore``'d by bd's own ``wisp_%`` pattern.
+GUARDED_IF_PRESENT: tuple[str, ...] = (
+    "epoch_minted_addresses",
+    "id_tombstones",
+    "issue_versions",
+    "store_epoch",
 )
 
 #: Versioned bd tables deliberately left unguarded (``bh-sieai`` E6):
@@ -152,13 +175,45 @@ def guard_trigger_names(tables: Iterable[str] = GUARDED_TABLES) -> list[str]:
     return [f"bh_guard_{_ident(t)}_{ev[:3]}" for t in tables for ev in EVENTS]
 
 
-def trigger_names() -> list[str]:
-    """All :data:`TRIGGER_COUNT` ``bh_*`` triggers a complete install carries."""
-    return [*guard_trigger_names(), *MONOTONIC_TRIGGERS]
+def guarded_tables(present: Iterable[str] = ()) -> tuple[str, ...]:
+    """The tables a store with tables ``present`` guards: every :data:`GUARDED_TABLES` table,
+    then each :data:`GUARDED_IF_PRESENT` table that is in ``present`` (other names are ignored,
+    so the store's whole table list may be passed)."""
+    have = set(present)
+    return (*GUARDED_TABLES, *(t for t in GUARDED_IF_PRESENT if t in have))
 
 
-#: 42 guard triggers + 2 monotonic fence triggers. A node short of them refuses to act as writer.
-TRIGGER_COUNT = len(trigger_names())
+def trigger_names(present: Iterable[str] = ()) -> list[str]:
+    """Every ``bh_*`` trigger a complete install carries on a store with tables ``present``
+    (the default, none of :data:`GUARDED_IF_PRESENT`, is a schema v66 store)."""
+    return [*guard_trigger_names(guarded_tables(present)), *MONOTONIC_TRIGGERS]
+
+
+def trigger_count(present: Iterable[str] = ()) -> int:
+    """How many ``bh_*`` triggers a complete install carries on a store with tables ``present``.
+    A node short of them refuses to act as writer (condition 9)."""
+    return len(trigger_names(present))
+
+
+def table_guard_names() -> dict[str, tuple[str, ...]]:
+    """Each :data:`GUARDED_IF_PRESENT` table's guard triggers: expected only where it exists."""
+    return {t: tuple(guard_trigger_names((t,))) for t in GUARDED_IF_PRESENT}
+
+
+#: The count on a schema v66 store (bd 1.3): 42 guard triggers + 2 monotonic fence triggers.
+#: Derived, like every other count: a v74 store's is ``trigger_count(present_tables(rows))``.
+TRIGGER_COUNT = trigger_count()
+
+#: Which :data:`GUARDED_IF_PRESENT` tables this database has (one ``table_name`` per row).
+PRESENT_TABLES_QUERY = (
+    "SELECT table_name FROM information_schema.tables WHERE table_schema = database() "
+    "AND table_name IN (" + ", ".join(f"'{_ident(t)}'" for t in GUARDED_IF_PRESENT) + ")"
+)
+
+
+def present_tables(rows: Iterable[Mapping[str, object]]) -> frozenset[str]:
+    """The table names in :data:`PRESENT_TABLES_QUERY`'s rows (whatever the column's case)."""
+    return frozenset(str(next(iter(row.values()))) for row in rows if row)
 
 
 # ---- statements ------------------------------------------------------------------------------
@@ -247,14 +302,19 @@ def monotonic_statements() -> list[str]:
     return out
 
 
-def install_statements(seed: tuple[str, int, str] | None = None) -> list[str]:
+def install_statements(
+    seed: tuple[str, int, str] | None = None, present: Iterable[str] = ()
+) -> list[str]:
     """The whole install in the composed order (``bh-jbb6r``): fence tables, the seed rows when
-    ``seed = (writer, epoch, revision)`` is given (first install only), the guard, then the
-    monotonic triggers last."""
+    ``seed = (writer, epoch, revision)`` is given (first install only), the guard on
+    :func:`guarded_tables` of the store's tables ``present``, then the monotonic triggers last.
+
+    ``present`` must come from a read of the store (:data:`PRESENT_TABLES_QUERY`): a trigger on
+    a table the store lacks fails the install, and one left out leaves that table unfenced."""
     out = fence_table_statements()
     if seed is not None:
         out += seed_statements(*seed)
-    return out + guard_statements() + monotonic_statements()
+    return out + guard_statements(guarded_tables(present)) + monotonic_statements()
 
 
 def ident_statements(frame: str, role: str = "replica") -> list[str]:
@@ -281,12 +341,13 @@ def cutover_sentinel_statements(epoch: int) -> list[str]:
 
 
 def rollback_statements() -> list[str]:
-    """Rollback R3 (``bh-32379`` §3): drop all :data:`TRIGGER_COUNT` ``bh_*`` triggers and the
-    guard procedure, then the fence tables, FK child before its parent.
+    """Rollback R3 (``bh-32379`` §3): drop every ``bh_*`` trigger any schema carries (those on
+    :data:`GUARDED_IF_PRESENT` too: ``DROP TRIGGER IF EXISTS`` needs no table) and the guard
+    procedure, then the fence tables, FK child before its parent.
 
     The ``dolt_ignore`` row ``bh_local_%`` is deliberately KEPT: dropping it would let a later
     ``commit -A`` on a replica stage that replica's leftover identity table."""
-    out = [f"DROP TRIGGER IF EXISTS {name}" for name in trigger_names()]
+    out = [f"DROP TRIGGER IF EXISTS {name}" for name in trigger_names(GUARDED_IF_PRESENT)]
     out.append(f"DROP PROCEDURE IF EXISTS {GUARD_PROCEDURE}")
     out += [f"DROP TABLE IF EXISTS {table}" for table in reversed(FENCE_TABLES)]
     return out

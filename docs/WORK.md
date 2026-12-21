@@ -13,7 +13,9 @@ already exist — `bd` (Beads), [`bh worktree`](WORKTREES.md), and per-agent ide
 
 Validation can be split into graph-derived keys instead of rerunning the whole gate at every
 boundary. See [Graph-derived attest keys](ATTEST-KEYS.md) for the key catalog, safety rules,
-backend contract, rollback, and the docs-only timing example.
+backend contract, rollback, and the docs-only timing example. Opt-in remote placement and trust
+(`work.validation_routing`, `work.validation_trust`) are in
+[Validation routing](VALIDATION-ROUTING.md).
 
 ## Lifecycle
 
@@ -242,7 +244,10 @@ of several, with a mutation test showing the guard is load-bearing (below).
 - `bd update --claim` is an **atomic, actor-idempotent claim** from bd 1.3.0 (a conditional
   write on the row: exactly one of two racing claimers succeeds, the loser exits non-zero). A
   non-zero exit is therefore a clean lost race — a decline, never surfaced as an error. A bd
-  older than 1.3.0 is refused by name (`bd_floor.require_atomic_claim`). What stays optimistic is
+  older than 1.3.4, the supported floor, is refused by name (`bd_floor.require_atomic_claim`),
+  and so is a tagged 1.3.x bd on a store already migrated to schema v74, which only bd 1.4.0 or
+  newer can open (the store decides, not the channel; a v66 store keeps working with 1.3.x).
+  What stays optimistic is
   WHICH bead a driver picks off `bd ready`: the pick-then-claim loop moves to the next candidate
   on a lost race. The re-verify step (`work_next.claim_won`) after every claim attempt is the
   idempotence check on top — it re-reads the bead and requires BOTH that the assignee is us AND
@@ -310,6 +315,17 @@ work:
     admission_floor: "10%"        # wait until MemAvailable >= this; 0/none disables
     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits indefinitely
     admission_poll_seconds: 5
+  validation_disk:                # refuse to start when a filesystem a run writes is short of space
+    enabled: true
+    floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR
+    floors: {}                    # per-target override: worktree|uv_cache|bh_home|tmpdir
+    paths: {}                     # per-target path to measure instead of the default
+  validation_uv_reclaim:          # reclaim uv-cache workspace builds when its disk runs low
+    enabled: true
+    trigger_free: "30G"           # run at admission below this free space on the uv cache disk
+    timeout_seconds: 600          # uv cache lock wait
+    extra_packages: []
+    quiesce_locks: []             # lane lock files that must be free for the clean
   validation_broker:              # opt-in validation broker engine (bh-qrixp); slots = today
     engine: slots                 # slots | local; BH_VALIDATION_BROKER_ENGINE overrides it
     budget:                       # local only: the most it grants at once
@@ -338,11 +354,11 @@ work:
     merge-main: "just check-all" #   ad-hoc bead → main: the full gate (plain merge→mol stays fast)
   validate_subset: ""            # OPTIONAL, absent by default. Re-run only NAMED tests; one
                                  # required {tests} placeholder, e.g.
-                                 #   "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+                                 #   "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
                                  # DEVELOPER LOOP ONLY — see "Converging on failures" below.
   always_run: ""                 # OPTIONAL, absent by default. Runs before any recorded verdict
                                  # is honored — the small set a TREE hash cannot vouch for, e.g.
-                                 #   "./scripts/hermetic.sh uv run pytest -m always_run"
+                                 #   "./scripts/isolate --profile gate -- uv run pytest -m always_run"
                                  # See "The always-run set" below.
   review_gate: "human"           # gate at submit: human | timer | gh:run | gh:pr
   runtime: local                 # which scheduler wakes a role binary: claude | local | temporal
@@ -405,6 +421,30 @@ the retryable exit 75. Every run manifest records `memory`: the applied bounds a
 cgroup v2 memory controller, the bounds are skipped and the manifest's `memory.note` says why; the
 floor still applies wherever `/proc/meminfo` exists.
 
+`work.validation_disk` is host-owned (bh-0mif2a). A full disk turns a green gate into a mid-run
+ENOSPC, so admission (`host_slot`) checks free space on every filesystem a run writes: the
+worktree root, the uv cache (`UV_CACHE_DIR`, else uv's platform cache; workspace-package wheels
+are built there), `BH_HOME`, and `TMPDIR`. Each must have at least `floor` free (default `10G`;
+bytes, K/M/G/T or a percentage of the filesystem). `floors` overrides the floor per target and
+`paths` relocates the measured path (keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`). Below a
+floor the run is refused before it starts or queues, exit 2, naming the target, path and free
+space and pointing at the uv workspace builds as the usual reclaimable item; nothing is deleted.
+`BH_VALIDATION_DISK_FLOOR` overrides the floor for one invocation (`0` skips the check), and
+`enabled: false` turns it off. The record is on the permit as `disk`.
+
+`work.validation_uv_reclaim` is host-owned (bh-kybeap). Every worktree builds its own
+workspace-package wheels into the uv cache, and `uv cache prune` misses them. Before the disk
+floor is applied, admission checks the uv cache filesystem; below `trigger_free` (default `30G`)
+it runs `uv cache clean <names>` for the workspace packages only (names derived from the
+`[tool.uv.workspace]` members and the root project, never a list), keeping third-party wheels and
+build backends; live `.venv` directories keep their hard-linked copies. uv's own cache lock is
+awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's `disk` record as
+`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it. Chosen over building with caching disabled,
+which would also refetch every third-party wheel. The clean runs only on a quiet host
+(bh-55z75u.3): it takes every host validation slot and every `quiesce_locks` file exclusively for
+the clean, and on Linux needs no other `uv`/`uvx` process of the user running; otherwise it is
+deferred with one log line. It never runs on CI (`CI` or `GITHUB_ACTIONS` set).
+
 `work.validation_broker` is opt-in (bh-qrixp, the [validation broker
 ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,
 unchanged. A hive may select its own engine and budget; the host caps the budget (see
@@ -426,18 +466,32 @@ clean checkout: a `bh-run-*` directory in the granted execution root, or today's
 without roots. The checkout is set up once, under the first grant, by the gate's per-tree setup job:
 the verify init rules, then each `work.validation_broker.setup` command (by default `uv sync
 --all-packages --inexact`, so no key's own sync changes the shared `.venv` under another key). Each
-key then runs through the same clean-checkout boundary, starting from the clean grant environment
-(`BH_GRANT_CPUS` and friends, never part of its command) plus, for parity with the slots path, the
-parent's `BH_*`, `GIT_*` and ssh-agent variables (never a stale `BH_GRANT_*` or
-`BH_VALIDATION_LEASE`), and records its own run and ledger verdict under the same `cmd_hash` as a
-sequential run. The **failure policy** is that the group finishes: a red key does not cancel its
-siblings, every key gets a verdict, and the gate's aggregate (and with it the boundary's rollback or
-bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
+key then runs through the same clean-checkout boundary, starting from the parent's environment
+filtered by the isolation port's `gate` allow-list (`pass_env` and `pass_env_prefixes`, minus
+`unset_env`, read from `scripts/isolation-profiles.toml` in the checkout under test; `bh-07a74z`),
+plus its grant (`BH_GRANT_CPUS` and friends, never part of its command; never a stale `BH_GRANT_*`
+or `BH_VALIDATION_LEASE`, and never `BH_VALIDATION_BROKER_ENGINE`), and records its own run and
+ledger verdict under the same `cmd_hash` as a sequential run. That filtered environment covers
+every unfenced step of the key (its recipe shell, `cargo`, `ruff`) and the setup job's
+`work.validation_broker.setup` commands; the verify init rules that open the setup job still run
+with the parent's whole environment. The isolation port applies the same allow-list to the fenced
+command, on both engines. A slots-path key's unfenced steps still inherit the whole parent
+environment. Without a readable `gate` profile (the file is missing, unreadable or lacks the
+profile) the shared checkout fails before the setup job starts, its verify init rules included,
+and the gate's keys run on the sequential slots path, with a warning. The operator rejected the
+`bh-6lzzdj` amendment that would have let a key's unfenced steps see the whole parent environment
+on the local engine (2026-12-13; `docs/design/validation-broker-adr.md`, Downstream amendments). The
+**failure policy** is that the group finishes: a red key does not cancel its siblings, every key
+gets a verdict, and the gate's aggregate (and with it the boundary's rollback or bounce rule)
+applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
 `work.validate.fail_fast: "on"`, a quoted string like `precheck`; see `docs/ATTEST-KEYS.md`,
 full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
 further keys from starting (running keys finish). A key the engine cannot run (it can never fit
 the budget, the engine errors, or setup fails) runs afterwards on today's sequential slots path,
-with a warning. The gate reports each key's wall time and the group wall. `just check-all-native`
+with a warning. The gate reports each key's wall time, the group wall and the sum of key walls.
+Every lifecycle gate runs its keys this way: `check`, `submit` (bh-dub6mf; it used to run them one
+after another, paying their sum), `review --run`, `merge`, `finish`, post-land and the push hook.
+`just check-all-native`
 does the same with its `attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local
 engine (a clean-checkout validation exports it when config selects `local`). Under `engine: slots`
 nothing of this runs.
@@ -449,7 +503,7 @@ key run is placed on exactly one root, tried in the listed order; it is admitted
 expected disk footprint fits `min(max_bytes, measured free space)` less what that root has
 already granted, and on a `tmpfs` root the same bytes also count against memory. A gate's keys
 share the root of its first admitted key. The run's clean checkout (materialised there with
-`git worktree add` when the bead worktree lives elsewhere) and the hermetic fence's `TMPDIR`
+`git worktree add` when the bead worktree lives elsewhere) and the isolation fence's `TMPDIR`
 scratch both live in one `bh-run-*` directory under that root, removed when the run ends; a
 killed client's directory is reclaimed by the next run on that root. A missing root, or a `disk`
 root that is actually RAM-backed, makes the local engine fall back to slots with a warning.
@@ -539,7 +593,7 @@ reported (`BH_TEST_REPORT_DIR`, see [WORKTREES.md](WORKTREES.md)):
 
 ```yaml
 work:
-  validate_subset: "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+  validate_subset: "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
 ```
 
 - One required placeholder, `{tests}`. A value without it is refused by `bh config set`, and —
@@ -592,7 +646,7 @@ means identical bytes and a different commit graph, and no amount of provisionin
 
 ```yaml
 work:
-  always_run: "./scripts/hermetic.sh uv run pytest -m always_run"
+  always_run: "./scripts/isolate --profile gate -- uv run pytest -m always_run"
 ```
 
 - **A hit becomes "skip the expensive command", not "skip everything".** The declared set runs
@@ -1170,16 +1224,28 @@ upstream into the container by hand: the lifecycle writes and validates the cano
 bubble. A hand-made refresh is rejected by the next lifecycle operation that touches the
 container, including child dispatch, a single-child merge, or a batch merge.
 
-If the lifecycle refresh conflicts, it warns, aborts the merge, and leaves the container stale;
-dispatch continues from the stale base. Resolve the conflict in a reviewed child that absorbs the
-integration base, regenerating generated files with their scripts rather than hand-editing them.
-That child's absorb merge is not a refresh. Before `bh work finish`, the container still needs one
-clean lifecycle refresh, which the next `assign` / `claim` of a child performs; otherwise finish
-refuses with "first-parent spine leaves the review range". That refresh writes a bubble only if the
-integration base has moved past the tip the absorb child merged; if the container already contains
-the base tip, the refresh is a no-op (no bubble) and finish still refuses. When no open child is
-left, or the base has not moved, land further work through a new child once the base has moved;
-that child's `assign` / `claim` performs the refresh.
+To refresh the container without dispatching a child, run the same lifecycle refresh directly:
+
+```bash
+bh work refresh <epic> --as disp/<name>
+```
+
+It takes the same guards as `start` (an open, `kickoff=approved` epic and a dispatcher seat),
+refuses a container that already carries a hand-made refresh, and writes the same canonical
+`chore(merge): refresh wt/bead/epic/<epic> from <upstream>` bubble. A container already current
+through its own refresh history is a no-op.
+
+If the lifecycle refresh conflicts, `assign` / `claim` warn, abort the merge, and leave the
+container stale; dispatch continues from the stale base. `bh work refresh` instead refuses
+(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths. Either
+way, resolve the conflict in a reviewed child that absorbs the integration base, regenerating
+generated files with their scripts rather than hand-editing them. That child's absorb merge is not
+a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
+with "first-parent spine leaves the review range" and name the next step. Run
+`bh work refresh <epic>` once the child has landed. If the base has moved past the tip the child
+absorbed, it merges as usual. If the container already contains the base tip through that child's
+merge, it records the canonical refresh bubble directly: first parent the current container tip,
+second parent the base tip, and the container's own tree, so it adds no content.
 
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:
@@ -1355,6 +1421,27 @@ PR-governed end to end:
 
 `gh` is required only when the pr mode is actually used (never at import); with
 `landing: local` (the default) behavior is byte-identical to before this mode existed.
+
+## Closing past an open blocker — `bh work merge` / `finish`
+
+The merge itself never depends on bd's dependency graph: the code lands, then the bead is
+closed. bd refuses to close a bead that still has an open `blocks` dependency (`cannot close
+blocked issue ... (use --force)`). `bh` used to answer that refusal with `--force`, closing
+the bead silently past its blocker. It no longer does. A `blocks` edge still open when the
+close is attempted means the bead is **merged but kept open**: the output names every open
+blocker, a note is written on the bead, and the command exits 0 (the code is on the
+integration branch; re-run the same merge/finish verb once the blocker closes and the
+idempotent reconcile path closes it). Only open `blocks` edges count (`parent-child`, closed
+blockers and resolved gates do not). The unblocked `--force` retry stays for the other
+refusals (e.g. a pinned bead).
+
+| Open `blocks` blocker | Verb | Result |
+|---|---|---|
+| no (none or all closed) | `merge <bead>` / `--group` / `land` | merged, bead closed (unchanged) |
+| yes | `merge <bead>` into the container | merged, bead **kept open**, note + output name the blocker, exit 0 |
+| yes | `merge --group` (member with blocker) | batch merged, that member kept open and named; other members closed |
+| no | `finish` / `merge --molecule` | epic closed, origin reports and swarm bead closed, seat torn down (unchanged) |
+| yes | `finish` / `merge --molecule` | container landed, epic **kept open**, blocker named, origin reports, swarm bead, seat and container branch left in place; re-run `finish` after the blocker closes (reconcile path) |
 
 ## Conflict handling in `bh work merge`
 

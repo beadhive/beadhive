@@ -1,5 +1,9 @@
 # Test process and hang policy
 
+> **Pants retired.** Measurements below that deselect `not pants_profile` were taken when Pants
+> existed; the marker is retired (see the [Retire Pants ADR](design/retire-pants-adr.md)), no test
+> carries it, and the native lanes still pass the deselection harmlessly.
+
 The test harness uses `spawn` for ordinary multiprocessing on macOS and Linux. Python 3.13
 warns when a multithreaded process calls `fork`, and pytest-xdist workers contain threads; a fork
 from one can inherit locks whose owning threads no longer exist and deadlock nondeterministically.
@@ -67,9 +71,25 @@ The parallel `just test` and `just test-integration-land` recipes run under
 2. prints each pytest process's active test with parameter values removed, then asks only pytest
    processes that registered the private diagnostics contract for all-thread stacks through
    `SIGUSR1` (helpers such as multiprocessing's `resource_tracker` are never signaled);
-3. terminates the complete process group, checking group liveness independently of the command
-   leader and escalating surviving descendants to a kill after the grace period; and
-4. exits 124, never zero.
+3. stops the run's whole process tree (bh-k02fo2): `SIGTERM` to the command's process group and to
+   every live descendant, then `SIGKILL` to whatever survives the grace period. On Linux the
+   watchdog is a child subreaper, so a daemon a test started in its own session (`setsid`) or that
+   lost its parent (`bd serve`, `dolt sql-server`, `bh-git-broker.py`, `scripts/isolate` and its
+   `bwrap` children) is still a descendant;
+4. then sweeps the run's scratch roots: any process of this user whose working directory,
+   executable, a path argument or `TMPDIR` lies under the watchdog's own run directory, a
+   `--scratch-root`, or a `bh-hermetic-*` fence scratch that a tree member had as `TMPDIR` is
+   stopped the same way (Linux; it reads `/proc`); and
+5. exits 124, never zero.
+
+`SIGTERM`, `SIGINT` or `SIGHUP` to the watchdog itself stops the tree and sweeps the same way, then
+exits `128 + signal`. Every signal goes to one pid (on Linux through a pidfd after the pid's start
+time is re-checked) or to the command's process group: never to a name pattern, never to the
+watchdog's own ancestors, and never to a process outside the tree that no scratch root places.
+
+A worker-scoped daemon a fixture owns (the conformance `ApiBdHive`, the signed-HQ Git broker) is
+also registered with `tests/harness/worker_exit.py`, which stops it at worker exit — on an
+uncaught failure and on `SIGTERM`/`SIGHUP`, not only at a teardown the dying worker never reaches.
 
 Pytest controllers and xdist workers register `SIGUSR1` with `faulthandler` to private per-process
 files, so the stack request is actionable on macOS and Linux even when xdist captures worker
@@ -108,6 +128,68 @@ deselected from every gate lane (`tests/harness/perf_marker.py`); run them on a 
 Watch item: `tests/test_hq_authority_backend.py::test_real_foreign_holder_takeover_requires_authenticated_incumbent_evidence`
 failed once under 3-way concurrency during bh-p4bbw. Host contention is unconfirmed; if it recurs,
 diagnose contention before reaching for retries or longer sleeps.
+
+## Tests that read the checkout as data (bh-063kta)
+
+A test whose outcome depends on the content of checkout files or git state declares it with
+`@pytest.mark.reads_repo(paths=[...])` (globs relative to the repository root, `git:HEAD` or
+`git:index` for git state, `**` for a whole-tree scanner). Host reads are disclosed with
+`@pytest.mark.reads_host(kinds=[...])`, which never selects anything. A shared fixture declares
+its reads with `@reads_repo_fixture(paths=[...])` from `tests/harness/data_read_guard.py`, and
+every test that uses it gets the marker. A module that reads the checkout at import time uses a
+module `pytestmark`. The design and the false-positive classes are in
+[the S2 spike](spikes/bh-i6gua.8-repo-host-data-readers.md).
+
+Two checks cover the declarations. Both fail: the static backstop in the structural gate, and
+the data-read guard, which `just stateful-native` (the recipe behind the `stateful` key, so
+`check`, `submit` and every other run of that lane) runs in `enforce` mode (bh-i9pldi):
+
+- **The data-read guard** (`tests/harness/data_read_guard.py`, registered by the root conftest).
+  `BH_DATA_READ_GUARD=off` (the default) installs nothing. `report` installs one audit hook per
+  worker, never fails, and writes a merged JSON report (schema
+  `bh.data-read-guard.report/v1`) to `$BH_DATA_READ_GUARD_REPORT`, or to
+  `$BH_TEST_REPORT_DIR/data-read-guard.json` when only that is set, plus a terminal summary.
+  `enforce` fails an unmarked reader or an out-of-glob read at teardown, and an unmarked
+  import-time read at collection. Only `stateful-native` defaults to `enforce` (an explicit
+  `BH_DATA_READ_GUARD` in the caller's env wins); every other lane keeps `off`. A `git`, `just`, `bh`,
+  `python -m beadhive` or repo-script child started in the checkout counts as a read; the
+  exempt git calls are `--global`/`--system`, `config --file` outside the checkout,
+  `--version`, `check-ref-format` and `git workspace`. A child's own reads are invisible
+  in-process, so the rule is fail-closed: git counts as `git:<subcommand>` (any `git:` glob
+  covers it), while a `bh` or `python -m beadhive` child, any repo script (its own location
+  makes the checkout its target, whatever its cwd) and a `just` that runs a recipe or
+  evaluates the justfile (`--dry-run` included) count as `**`. Only a `just` introspection
+  flag (`--list`, `--summary`, `--dump`, `--show`, `--variables`, `--groups`) counts as
+  `justfile`. A test that starts such a child declares `paths=["**"]`, or stops spawning.
+- **The static backstop** (`scripts/check_data_read_anchors.py`, in
+  `architecture-structural-check`). A test module that anchors on the repository root and
+  declares no `reads_repo` marker fails with the anchor's line. The modules that predate the
+  guard are listed under `[pending]` in `tests/data_read_anchor_allowlist.toml`; declaring a
+  marker in one makes its entry stale, and a stale entry fails, so the list only shrinks.
+
+**Fixing an enforce failure.** The message names the test, the file read and the declared globs.
+Either the read is genuine and the test declares it, or the read is a leak and the test stops
+doing it:
+
+- *Unmarked reader or out-of-glob read that the test really needs*: add or widen
+  `@pytest.mark.reads_repo(paths=[...])` with the narrowest honest glob (a module `pytestmark`
+  for import-time reads), or `reads_repo_fixture` on the shared fixture. A spawned repo script,
+  `bh`, `python -m beadhive` or recipe-running `just` needs `paths=["**"]`.
+- *A read the test does not need* (cwd still the checkout, a bare `git` with no `-C`, a helper
+  that anchors on the repo root): pin the cwd to `tmp_path`, pass `-C`/`cwd=`, or inject the
+  data, so the read disappears. Do not declare a leak to silence it.
+- Never declare `reads_host` to cover a checkout read; it is disclosure only.
+- Reproduce one failure with `BH_DATA_READ_GUARD=enforce uv run pytest <test>`; use `report`
+  (below) to list every read of the whole lane.
+
+To produce a report for the stateful lane, run its pytest command inside the fence with the
+report path in a directory the fence binds writable:
+
+```sh
+mkdir -p /path/to/reports
+BH_TEST_REPORT_DIR=/path/to/reports BH_DATA_READ_GUARD=report \
+  BH_DATA_READ_GUARD_REPORT=/path/to/reports/data-read-guard.json just stateful-native
+```
 
 ## Staged hq-service session test (bh-zephr)
 
@@ -813,8 +895,8 @@ on this branch. The four sets are byte-identical before and after.
   (HQ catalog publish) so an hq-storage-only change still selects them. They are:
   `test_fence_composed_int` (7), `test_fence_data_int` (12), `test_fence_orphan_int` (11),
   `test_writer_adopt_int` (3) and one `tests/contracts/test_hq_storage_composition.py` test.
-- The union of the three lanes is the whole tree except the one `pants_profile` test, which
-  `pants-artifact-check` runs. No test leaves every lane.
+- The union of the three lanes is the whole tree. The Pants-engine test that once sat outside it
+  is gone with Pants (bh-4aol6w, bh-58c0wv).
 - `check-native` (`just check`) runs `root-composition-native` but not the integration lane, so
   since bh-s6yhj it no longer runs these 34 Dolt integration tests; `check-all-native` does.
 
@@ -1186,3 +1268,32 @@ test is `test_two_store_bootstrap_int.py::test_managed_bootstrap_selects_private
   not depend on a store's history, and moving pure-protocol cases onto the fakes. The second
   continues bh-utvyj.
 - bh-aps2a: retire integration tests that duplicate coverage elsewhere.
+
+## Real-`bh` spawn cap for the oracle family (bh-19uiwt)
+
+The replay oracle (`tests/test_oracle_*.py`) spawns a real `bh` for every recorded case it
+replays, through `harness.oracle_cases.subprocess_runner`. A drift check replays with several
+threads per test. In the full stateful lane the family has no entries in
+`tests/harness/test_durations.json`, so it sorts to the tail, where the workers reach it together.
+Under host load those spawns hit the runner's 180 s hang guard, and an xdist worker crashed in the
+family (epic bh-l0iwi8).
+
+**The cap.** `subprocess_runner` holds one of `BH_ORACLE_SPAWN_SLOTS` permits (default 4) for the
+life of each spawn (`tests/harness/oracle_spawn_slots.py`). The permits are `flock`-ed files under
+the run's TMPDIR, as for the Dolt slots above: they bound every invocation (`-n 0`, any `--dist`,
+one file run by hand), and the kernel releases a permit when its holder dies. The xdist schedule
+is unchanged, so `stateful-native` keeps worksteal packing.
+
+**Hang guard only.** The runner's `timeout` starts once the permit is held, so queueing is never
+charged to it. The cap is not a retry, a rerun or a longer timeout: a child that never exits
+still fails at the guard (`test_a_child_that_never_exits_still_fails_at_the_hang_guard`).
+
+**Fails closed.** A bad `BH_ORACLE_SPAWN_SLOTS` or a permit directory that cannot be made refuses
+the spawn instead of running it unbounded. `BH_ORACLE_SPAWN_SLOTS=0` is the explicit unbounded
+arm, for measuring the cap against no cap.
+
+**New spawn sites.** `test_every_spawn_site_in_the_oracle_family_is_classified` lists every
+process spawn in the family. A new one fails it until it is classified; a new real-`bh` spawn
+goes through `subprocess_runner` instead.
+
+Measurements (before and after, under load) are in the bead notes of bh-19uiwt.

@@ -248,8 +248,8 @@ The two beads split the work along a clean line:
 ### Configuration (every default off and every knob configurable)
 
 All knobs are environment variables read by the recipe shell or the driver. They never enter a
-key's command text, so they never reach `cmd_hash`. They pass through `key_environ`'s existing
-`BH_*` passthrough.
+key's command text, so they never reach `cmd_hash`. The isolation port's `gate` allow-list passes
+`BH_*`, both to a key's unfenced steps (`key_environ`, local engine) and into the fence.
 
 | Knob | Default | Meaning |
 |---|---|---|

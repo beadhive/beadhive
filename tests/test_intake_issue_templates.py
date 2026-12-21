@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+pytestmark = pytest.mark.reads_repo(paths=[".github/ISSUE_TEMPLATE/**", "docs/INTAKE-TEMPLATES.md"])
+
 ROOT = Path(__file__).resolve().parents[1]
 FORMS = ROOT / ".github" / "ISSUE_TEMPLATE"
 DOC = ROOT / "docs" / "INTAKE-TEMPLATES.md"

@@ -147,6 +147,7 @@ def test_unchanged_state_validator_accepts_long_authority(days):
     guard.validate_state(state)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_no_hardcoded_86400_authority_cap():
     src = Path(__file__).resolve().parents[1] / "src" / "beadhive"
     for name in ("hq_control_plane.py", "hq_fleet_config.py", "hq_authority_cli.py"):

@@ -14,11 +14,15 @@ authoritative in the manifest, so migration refuses a legacy marker whose host, 
 start token disagrees with its referenced running manifest.
 
 Host admission and exact-identity coalescing extend these same records rather than creating a
-second scheduler store. A run's `admission` object contains only its zero-based `slot` and
-`queue_seconds`. A follower writes an ordinary use with `reused: true` and `coalesced: true`,
-pointing at the blocker run whose manifest already carries host/PID/start-token ownership and its
-green, red, none, or abandoned outcome. CLI messages use that run ID and owner when a submit joins
-an in-flight execution.
+second scheduler store. A run's `admission` object contains its zero-based `slot`,
+`queue_seconds`, the total `wait_seconds` (queue plus memory-floor wait),
+`command_wait_seconds` (time before the command could start; on the host-slot path it equals
+`wait_seconds`), and the 1- and 5-minute `load_at_admission` / `load_at_completion`
+(`{load1, load5}`); older records without the new fields fall back to `queue_seconds` for the
+wait and show no load. A follower writes an ordinary use with `reused: true` and
+`coalesced: true`, pointing at the blocker run whose manifest already carries host/PID/start-token
+ownership and its green, red, none, or abandoned outcome. CLI messages use that run ID and owner
+when a submit joins an in-flight execution.
 
 The matching low-cardinality telemetry is:
 

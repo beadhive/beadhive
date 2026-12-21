@@ -1,0 +1,89 @@
+{
+  "cases": {
+    "key": {
+      "digest": "63273ba5d173866b7f5902165571ed5472bd015a31461f2e61ae33f9e24ddddf",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "88a772083eb9a5c72b8834d7712a968663b35528bd36f21ab7cefcbd9fa379dc",
+        "effects": "config-bytes",
+        "template": "config-host",
+        "tools": "bd: bd version 1.4.0 (98652e20e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.49.8",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.46.0"
+    },
+    "missing-key": {
+      "digest": "ca515740b7932a2bd8a7204b233d7a46828eb261bc3c04bbbfcb4bfc4328cf7c",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
+      },
+      "error_kind": "refusal",
+      "fixture": {
+        "cwd": "world",
+        "digest": "88a772083eb9a5c72b8834d7712a968663b35528bd36f21ab7cefcbd9fa379dc",
+        "effects": "config-bytes",
+        "template": "config-host",
+        "tools": "bd: bd version 1.4.0 (98652e20e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.49.8",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.46.0"
+    },
+    "scope-host": {
+      "digest": "1b72d3d2e5e762afca961a291e2a7cd9765d13eea87daed7d79dc36914d5e5d0",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "88a772083eb9a5c72b8834d7712a968663b35528bd36f21ab7cefcbd9fa379dc",
+        "effects": "config-bytes",
+        "template": "config-host",
+        "tools": "bd: bd version 1.4.0 (98652e20e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.49.8",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.46.0"
+    },
+    "whole-section": {
+      "digest": "6edec396efc8861bd170cec08a98c604e8b64fce20c18de9b7ba8d30606788e5",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "88a772083eb9a5c72b8834d7712a968663b35528bd36f21ab7cefcbd9fa379dc",
+        "effects": "config-bytes",
+        "template": "config-host",
+        "tools": "bd: bd version 1.4.0 (98652e20e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.49.8",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.46.0"
+    }
+  },
+  "format_version": 1
+}

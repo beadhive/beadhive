@@ -1,5 +1,11 @@
 # Proposal: in-repo packages, build-system plugins, and a structured `scripts/`
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 > Status: **proposal, filed** (2026-09-23). Molecules: `bh-3fcl0` (framework and Pants plugin),
 > `bh-i6gua` (spike: unify validation selection; closure machinery frozen meanwhile),
 > `bh-pb29e` (beadhive-devtools), and `bh-mwj8n` (Turborepo impact backend). Bazel is not filed.

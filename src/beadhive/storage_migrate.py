@@ -157,7 +157,7 @@ from pathlib import Path
 import typer
 
 from . import bd as bd_mod
-from . import config, dolt_health, engine, registry, store_locator
+from . import bd_version, config, dolt_health, engine, registry, store_locator
 from .bd import err_line
 from .hq import BackupPlan, BackupTarget  # the shared shape (bh-areg.1's precedent), not redrawn
 from .run import run
@@ -203,6 +203,31 @@ def _is_port_busy_unattributable(res) -> bool:
     outside bd's own bookkeeping, measured directly on a real fleet host."""
     text = (res.stdout or "") + (res.stderr or "")
     return _PORT_BUSY_UNATTRIBUTABLE_MARKER in text
+
+
+#: First bd minor line whose ``bd init --reinit-local`` this module's mechanism cannot drive
+#: (bh-h4a82k.7, rehearsal bh-wu4iq3). A 1.4 mechanism is a later bead; until it lands the verb
+#: refuses by name rather than breaking partway through a store.
+UNSUPPORTED_BD_FROM = (1, 4, 0)
+
+
+def unsupported_bd_refusal() -> str | None:
+    """The named refusal when the local ``bd`` is a tagged release >= 1.4.0, else ``None``.
+
+    Judged from ``bd --version`` alone, before anything touches a store. An unparseable or
+    between-tags build is "cannot judge" (``bd_version.tagged_release`` returns ``None``) and is
+    allowed through, the same posture as :mod:`beadhive.bd_floor`."""
+    line = dolt_health._local_bd_version_string()
+    release = bd_version.tagged_release(line)
+    if release is None or release < UNSUPPORTED_BD_FROM:
+        return None
+    found = ".".join(str(n) for n in release)
+    return (
+        f"bh hive migrate-storage does not support bd {found}: its embedded -> shared-server "
+        "mechanism (bd init --reinit-local) is broken on bd 1.4.x, and the 1.4 mechanism is not "
+        "built yet. Nothing was changed. Run this verb with a released bd 1.3.x, or leave the "
+        "hive on its current storage mode until the 1.4 migration lands."
+    )
 
 
 @dataclass
@@ -911,6 +936,12 @@ def migrate_hive(
     hive_dir = registry.hive_dir(entry)
     result = HiveMigrationResult(hive_id=hive_id, hive_dir=hive_dir)
 
+    refusal = unsupported_bd_refusal()
+    if refusal:
+        result.status = "blocked"
+        result.detail = refusal
+        return result
+
     if not (hive_dir / ".beads").is_dir():
         result.status = "skipped"
         result.detail = "no local .beads/ checkout — nothing to migrate"
@@ -1328,6 +1359,12 @@ def migrate(
     from .identity import resolve_actor
 
     cfg = config.load()
+
+    # bh-h4a82k.7: refuse by name on bd >= 1.4.0 before any other work, dry-run included.
+    refusal = unsupported_bd_refusal()
+    if refusal:
+        typer.echo(f"✗ {refusal}", err=True)
+        raise typer.Exit(1)
 
     # Pre-flight, BEFORE the --confirm gate and before any per-hive work, and enforced on
     # --dry-run too: a preview that renders a colliding plan without flagging it is the defect

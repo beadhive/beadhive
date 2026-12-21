@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from . import validation_bypass, work_backup, work_local_lock, work_shared_land
+from .modules.work.application import finish_exact as work_finish_exact
 
 
 def impl__delete_branch(api, main, branch):
@@ -266,7 +267,7 @@ def impl__open_molecule_pr(
             rc = validation_bypass.BYPASSED_EXIT
         else:
             rc = api.worktree.clean_checkout(
-                entry, mol_branch, command, cfg=cfg, reuse=True, phase="molecule"
+                entry, mol_branch, command, cfg=cfg, reuse=True, phase="molecule", target_ref=base
             )
         if not getattr(rc, "bypassed", False):
             api.otel.count_validation(rc == 0, {"bh.work.phase": "molecule"})
@@ -276,7 +277,9 @@ def impl__open_molecule_pr(
     api._open_landing_pr(cfg, entry, main, epic, epic_data, mol_branch, base)
 
 
-def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override=None):
+def impl__validate_molecule_checkout(
+    api, entry, mol_branch, cfg, mode, override=None, target_ref=None
+):
     """Validate the ASSEMBLED molecule from a clean checkout before landing — the land must not
     depend on dirty local state, and a red molecule never reaches the integration line. `loose`
     trusts the per-bead submits and skips even this. Raises on a red result.
@@ -327,6 +330,7 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
             cfg=cfg,
             reuse=False,
             phase="molecule",
+            target_ref=target_ref,
         )
     elif api.selective_validation.configured(cfg, entry):
         base = api.config.integration_branch(cfg, entry)
@@ -340,8 +344,15 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
             phase="molecule",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, mol_branch)),
+            target_ref=target_ref,
             runner=CheckoutKeyRunner(
-                api.worktree, entry, mol_branch, cfg=cfg, reuse=True, phase="molecule"
+                api.worktree,
+                entry,
+                mol_branch,
+                cfg=cfg,
+                reuse=True,
+                phase="molecule",
+                target_ref=target_ref,
             ),
         )
     else:
@@ -352,6 +363,7 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
             cfg=cfg,
             reuse=True,
             phase="molecule",
+            target_ref=target_ref,
         )
     api.otel.record_validation_duration(
         api.time.perf_counter() - v_start,
@@ -421,8 +433,15 @@ def _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch):
                 phase="postland",
                 legacy_cmd=command,
                 repo_path=str(api.worktree.clone_for_branch(entry, base)),
+                target_ref=base,
                 runner=CheckoutKeyRunner(
-                    api.worktree, entry, base, cfg=cfg, reuse=True, phase="postland"
+                    api.worktree,
+                    entry,
+                    base,
+                    cfg=cfg,
+                    reuse=True,
+                    phase="postland",
+                    target_ref=base,
                 ),
             )
         else:
@@ -433,6 +452,7 @@ def _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch):
                 cfg=cfg,
                 reuse=True,
                 phase="postland",
+                target_ref=base,
             )
         if not getattr(vrc, "bypassed", False):
             api.otel.count_validation(vrc == 0, {"bh.work.phase": "postland"})
@@ -503,7 +523,9 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
         main, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}, cfg=cfg, entry=entry
     ):
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
-        closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
+        closed, kept = api.work_logic.close_merged_outcome(
+            epic, main, "molecule landed", data=epic_data
+        )
         if closed:
             _milestone_merged(
                 api,
@@ -516,10 +538,14 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
                 hive,
                 molecule=epic,
             )
-        api._close_molecule_origin_reports(origin_reports, epic, main)
-        api._close_swarm_bead(epic, main)
-        api._teardown_coordinator_seat(cfg, hive, epic)
-        api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+        if not kept:
+            api._close_molecule_origin_reports(origin_reports, epic, main)
+            api._close_swarm_bead(epic, main)
+            api._teardown_coordinator_seat(cfg, hive, epic)
+            api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+    if kept:
+        api.typer.echo(api.work_logic.kept_open_line(epic, kept))
+        return
     if not closed:
         assignee = str(epic_data.get("assignee") or "").strip()
         api.typer.echo(
@@ -538,19 +564,21 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
 
 def _durable_push(api, cfg, main, message):
     """`finish` is a durable verb (hive.sync, bh-midl0; partitioning ADR condition 18): it
-    publishes the epic's close synchronously once the molecule has landed, whatever
-    ``hive.sync`` says — never ahead of the commits it describes. Best-effort like submit's
-    push: a failure warns and never unwinds the completed land."""
-    api._push_state(cfg, main, "", message)
+    publishes the epic's close synchronously once the molecule has landed — never ahead of the
+    commits it describes. Best-effort like submit's push: a failure warns and never unwinds the
+    completed land. With `hive.sync.single_pusher` on (bh-kptl2v) it commits and requests an
+    IMMEDIATE flush from the pusher instead, and returns without the 7-10 min push."""
+    api._push_state(cfg, main, "", message, immediate=True)
 
 
 def _publish_nonwriter_merge(api, cfg, entry, main, bead):
     """A non-writer frame's merge (open + shared, bh-vx6qni.5; write audit NEW-2) closed the bead
     and recorded its linkage on this frame's own replica only. Publish them to the frame ref now,
     after the land's push is confirmed (condition 18: never ahead of the commits they describe),
-    as submit and finish do, so the writer's frame-ref merge does not see main landed with the
-    bead still open. Best-effort like ``_push_state``; a writer frame or any other mode publishes
-    exactly as before (nothing)."""
+    so the writer's frame-ref merge does not see main landed with the bead still open.
+    Best-effort like ``_push_state``; a writer frame or any other mode publishes exactly as before
+    (nothing). With ``hive.sync.single_pusher`` on (bh-kptl2v) it hands off WITHOUT an immediate
+    flush, unlike submit and finish: the loop's timer or ``max_pending`` carries it."""
     if work_local_lock.applies(cfg, entry):
         api._push_state(cfg, main, "", f"merge {bead}", entry=entry)
 
@@ -661,6 +689,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
             "✗ epic history topology is not fully attributable to reviewed direct-child "
             "integrations:\n  "
             + "\n  ".join(policy["errors"])
+            + api.work_logic.spine_refresh_hint(epic, policy["errors"])
             + "\n  Repair the container integration graph; do not refine away reviewed "
             "merge bubbles.",
             err=True,
@@ -680,6 +709,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
         f"{policy['configured_max_commits']})"
     )
     api._guard_signed_history(entry, mol_branch, base, cfg)
+    _warn_advisory(api, cfg, entry, main, epic, mol_branch)
     mode = api.config.validation_mode(cfg, entry)
     override = None
     if override_reason:
@@ -707,72 +737,200 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
         return
     slot_attrs = {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}
 
+    def merge_identity():
+        """The land's merge identity: today's `merge_no_ff` and the exact-tree finish's scratch
+        build of M (trust ADR Amendment S1B step 2) take the same one, so the two cannot drift."""
+        prof = api.config.work_identity(cfg, entry)
+        agent = prof["mode"] == "agent"
+        return {
+            "name": prof["name"] or "" if agent else "",
+            "email": prof["email"] or "" if agent else "",
+            "signing_key": prof["signing_key"] or "" if agent else "",
+            "sign": prof["sign"] if agent else False,
+        }
+
+    def bounce_conflict(mrc, out):
+        """Today's conflict path: nothing landed; bounce the epic with the conflicting paths."""
+        api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "conflict"})
+        where, bounced = api.work_logic.record_merge_conflict_outcome(
+            entry, mol_branch, base, main, [epic], "molecule land"
+        )
+        api.typer.echo(
+            f"✗ molecule merge failed — aborted, nothing landed; "
+            f"{api.work_logic.bounce_text([epic], bounced)} "
+            f"(conflict in: {where}) — resolve in the {mol_branch} "
+            f"seat, then re-run `{api.config.BINARY_ALIAS} work finish {epic}`:\n{out}",
+            err=True,
+        )
+        raise api.typer.Exit(mrc)
+
     def merge_container():
         """Merge the assembled container onto `base` as ONE `--no-ff` bubble. A conflict aborts
         (nothing landed), bounces the epic with the conflicting paths and raises."""
-        prof = api.config.work_identity(cfg, entry)
-        agent = prof["mode"] == "agent"
         try:
             mrc, out = api.worktree.merge_no_ff(
                 entry,
                 mol_branch,
                 base,
-                name=prof["name"] or "" if agent else "",
-                email=prof["email"] or "" if agent else "",
-                signing_key=prof["signing_key"] or "" if agent else "",
-                sign=prof["sign"] if agent else False,
+                **merge_identity(),
                 message=f"chore(merge): molecule {epic}",
             )
         except api.worktree.MergePreconditionError as exc:
             api.typer.echo(f"✗ workspace precondition failed — nothing landed: {exc}", err=True)
             raise api.typer.Exit(1) from None
         if mrc != 0:
-            api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "conflict"})
-            where, bounced = api.work_logic.record_merge_conflict_outcome(
-                entry, mol_branch, base, main, [epic], "molecule land"
-            )
-            api.typer.echo(
-                f"✗ molecule merge failed — aborted, nothing landed; "
-                f"{api.work_logic.bounce_text([epic], bounced)} "
-                f"(conflict in: {where}) — resolve in the {mol_branch} "
-                f"seat, then re-run `{api.config.BINARY_ALIAS} work finish {epic}`:\n{out}",
-                err=True,
-            )
-            raise api.typer.Exit(mrc)
+            bounce_conflict(mrc, out)
 
+    # The exact-tree finish (trust ADR Amendment S1B; `work_finish_exact`): `None` unless
+    # `finish-exact` is configured and every condition holds -- then this finish is today's.
+    exact = work_finish_exact.prepare(
+        api,
+        cfg,
+        entry,
+        main,
+        epic=epic,
+        mol_branch=mol_branch,
+        base=base,
+        integration=integration,
+        shared=shared,
+        override=override,
+        mode=mode,
+        identity=merge_identity,
+    )
+    if isinstance(exact, work_finish_exact.Conflict):
+        with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
+            bounce_conflict(exact.returncode, exact.output)
+    try:
+        _land_molecule(
+            api,
+            cfg,
+            entry,
+            main,
+            epic,
+            epic_data,
+            hive,
+            mol_branch,
+            base,
+            integration,
+            mode,
+            override,
+            shared,
+            slot_attrs,
+            origin_reports,
+            merge_container,
+            exact,
+        )
+    finally:
+        if isinstance(exact, work_finish_exact.Built) and exact.variant == "accept":
+            work_finish_exact.drop_ref(api, main, exact)  # its run has ended
+
+
+def _land_molecule(
+    api,
+    cfg,
+    entry,
+    main,
+    epic,
+    epic_data,
+    hive,
+    mol_branch,
+    base,
+    integration,
+    mode,
+    override,
+    shared,
+    slot_attrs,
+    origin_reports,
+    merge_container,
+    exact,
+):
+    """The land half of :func:`impl__merge_molecule`: with ``exact`` ``None`` it is today's land,
+    unchanged.  An accept-variant ``exact`` validates T_M first and, under the slot, lands M by
+    compare-and-swap with no ``postland`` stale arm, or falls back to today's land; a shadow
+    ``exact`` dispatches M without waiting and records S5 after today's land."""
+    validated = False
+    if exact is not None and exact.variant == "accept":
+        from .validation_key_runner import CheckoutKeyRunner
+
+        validated = work_finish_exact.validate(
+            api,
+            cfg,
+            entry,
+            exact,
+            base=base,
+            mol_branch=mol_branch,
+            runner=CheckoutKeyRunner(
+                api.worktree,
+                entry,
+                exact.ref,
+                cfg=cfg,
+                reuse=True,
+                phase="molecule",
+                target_ref=base,
+            ),
+        )
+    elif exact is not None:
+        work_finish_exact.dispatch_shadow(api, cfg, entry, exact, base=base, mol_branch=mol_branch)
     started = api.time.perf_counter()
     with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
-        if override is not None:
-            api._validate_molecule_checkout(entry, mol_branch, cfg, mode, override)
+        if validated and work_finish_exact.land(
+            api, cfg, entry, main, exact, base=base, mol_branch=mol_branch
+        ):
+            pre = exact.parent  # the exact-tree path: no postland stale arm (1b.3 step 9)
         else:
-            api._validate_molecule_checkout(entry, mol_branch, cfg, mode)
-        if shared:
-            pre = _land_shared_molecule(
-                api, cfg, entry, main, epic, mol_branch, base, mode, slot_attrs, merge_container
-            )
-        else:
-            pre = api.worktree._ref_sha(main, base)
-            stale = api.worktree.base_of(entry, mol_branch, base) != pre
-            merge_container()
-            api._postland_revalidate_molecule(
-                cfg, entry, main, base, pre, mode, stale, epic, mol_branch, slot_attrs
-            )
+            if override is not None:
+                api._validate_molecule_checkout(
+                    entry, mol_branch, cfg, mode, override, target_ref=base
+                )
+            else:
+                api._validate_molecule_checkout(entry, mol_branch, cfg, mode, target_ref=base)
+            if shared:
+                pre = _land_shared_molecule(
+                    api,
+                    cfg,
+                    entry,
+                    main,
+                    epic,
+                    mol_branch,
+                    base,
+                    mode,
+                    slot_attrs,
+                    merge_container,
+                )
+            else:
+                pre = api.worktree._ref_sha(main, base)
+                stale = api.worktree.base_of(entry, mol_branch, base) != pre
+                merge_container()
+                if exact is not None and exact.variant == "shadow":
+                    work_finish_exact.record_reproduction(
+                        api, entry, main, exact, base=base, pre=pre
+                    )
+                api._postland_revalidate_molecule(
+                    cfg, entry, main, base, pre, mode, stale, epic, mol_branch, slot_attrs
+                )
         api._record_merge_commit(epic, main, base)
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "no_ff"})
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
-        closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
+        closed, kept = api.work_logic.close_merged_outcome(
+            epic, main, "molecule landed", data=epic_data
+        )
         if closed:
             _milestone_merged(api, cfg, entry, main, base, integration, [epic], hive, molecule=epic)
-        api._close_molecule_origin_reports(origin_reports, epic, main)
-        api._close_swarm_bead(epic, main)
-        api._teardown_coordinator_seat(cfg, hive, epic)
-        api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+        if not kept:
+            api._close_molecule_origin_reports(origin_reports, epic, main)
+            api._close_swarm_bead(epic, main)
+            api._teardown_coordinator_seat(cfg, hive, epic)
+            api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
     api.otel.record_merge_duration(api.time.perf_counter() - started, {"bh.merge.kind": "molecule"})
     try:
         api._emit_cycle(epic_data, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)})
     except Exception:
         pass
     api.otel.count_bead_transition("molecule_landed")
+    if kept:
+        api.typer.echo(f"landed molecule {epic} ({mol_branch} --no-ff → {base})")
+        api.typer.echo(api.work_logic.kept_open_line(epic, kept))
+        return
     if not closed:
         assignee = str(epic_data.get("assignee") or "").strip()
         api.typer.echo(
@@ -786,6 +944,14 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     _post_merge_backfill(api, cfg, entry, main, base, integration, [epic], pre)
     api.typer.echo(f"✓ landed molecule {epic} ({mol_branch} --no-ff → {base}); closed {epic}")
     _durable_push(api, cfg, main, f"finish {epic}")
+
+
+def _warn_advisory(api, cfg, entry, main, epic, branch):
+    """Finish preflight: print the advisory state of the molecule's beads and container tip;
+    red or missing results are warnings (key + run URL) on stderr. Never refuses (bh-euyxw3,
+    bh-8uqmq8): finish runs its own molecule profile whatever the remote lane says."""
+    for line in api.work_show.advisory_finish_lines(cfg, entry, main, epic, branch):
+        api.typer.echo(line, err=line.startswith("⚠"))
 
 
 def impl_finish(api, epic, hive, override_validation="", override_actor=""):
@@ -844,7 +1010,11 @@ def impl_land(api, bead, hive):
     ref = api._pr_ref(pr)
     api._resolve_land_pr_merge_gates(bead, main, ref)
     reason = "molecule landed" if api._is_epic(data) else "merged"
-    if not api.work_logic.close_merged(bead, main, reason, data=data):
+    closed, kept = api.work_logic.close_merged_outcome(bead, main, reason, data=data)
+    if kept:
+        api.typer.echo(api.work_logic.kept_open_line(bead, kept))
+        return
+    if not closed:
         api.typer.echo(
             f"✗ PR merged but failed to close {bead} — run "
             f"`{api.config.BINARY_ALIAS} worktree mark-landed {bead}`",
@@ -1214,7 +1384,7 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
             )
             raise api.typer.Exit(1)
         _pair_container_or_exit(api, cfg, entry, main, bead, base)
-        closed = api.work_logic.close_merged(bead, main, "merged", data=fresh)
+        closed, kept = api.work_logic.close_merged_outcome(bead, main, "merged", data=fresh)
         api._clear_review_label(bead, fresh, main)
         if closed:
             _milestone_merged(
@@ -1222,6 +1392,9 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
             )
     if rm:
         api.worktree.reclaim_merged(hive, bead)
+    if kept:
+        api.typer.echo(api.work_logic.kept_open_line(bead, kept))
+        return
     if not closed:
         assignee = str(bead_data.get("assignee") or "").strip()
         api.typer.echo(
@@ -1277,7 +1450,10 @@ def _union_key_validator(api, cfg, entry):
             phase="union",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
-            runner=CheckoutKeyRunner(api.worktree, entry, base, cfg=cfg, reuse=True, phase="union"),
+            target_ref=base,
+            runner=CheckoutKeyRunner(
+                api.worktree, entry, base, cfg=cfg, reuse=True, phase="union", target_ref=base
+            ),
         )
 
     return validate
@@ -1386,6 +1562,7 @@ def _postland_bead_rc(
             reuse=False,
             bead=bead,
             phase="merge",
+            target_ref=base,
         )
     elif api.selective_validation.configured(cfg, entry):
         from .validation_key_runner import CheckoutKeyRunner
@@ -1399,8 +1576,16 @@ def _postland_bead_rc(
             main_gate=on_main,
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
+            target_ref=base,
             runner=CheckoutKeyRunner(
-                api.worktree, entry, base, cfg=cfg, reuse=True, bead=bead, phase="merge"
+                api.worktree,
+                entry,
+                base,
+                cfg=cfg,
+                reuse=True,
+                bead=bead,
+                phase="merge",
+                target_ref=base,
             ),
         )
     else:
@@ -1412,6 +1597,7 @@ def _postland_bead_rc(
             reuse=True,
             bead=bead,
             phase="merge",
+            target_ref=base,
         )
     if not getattr(vrc, "bypassed", False):
         api.otel.count_validation(vrc == 0, {"bh.work.phase": "merge"})
@@ -1704,7 +1890,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": how})
         _pair_container_or_exit(api, cfg, entry, main, bead, base)
         try:
-            closed = api.work_logic.close_merged(bead, main, "merged", data=bead_data)
+            closed, kept = api.work_logic.close_merged_outcome(bead, main, "merged", data=bead_data)
             api._clear_review_label(bead, bead_data, main)
         except Exception:
             assignee = str(bead_data.get("assignee") or "").strip()
@@ -1743,7 +1929,10 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         note = " (landed via union conflict resolution)"
     if rm:
         api.worktree.reclaim_merged(hive, bead)
-    if not closed:
+    if kept:
+        api.typer.echo(f"merged {bead} ({branch} --no-ff → {base}){note}")
+        api.typer.echo(api.work_logic.kept_open_line(bead, kept))
+    elif not closed:
         assignee = str(bead_data.get("assignee") or "").strip()
         api.typer.echo(
             f"✗ merged {bead} ({branch} --no-ff → {base}){note} but FAILED to close it"
@@ -1759,7 +1948,8 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             err=True,
         )
         raise api.typer.Exit(postland_rc)
-    api.typer.echo(f"✓ merged {bead} ({branch} --no-ff → {base}){note} and closed it")
+    if not kept:
+        api.typer.echo(f"✓ merged {bead} ({branch} --no-ff → {base}){note} and closed it")
 
 
 def _milestone_merged(api, cfg, entry, main, base, integration, beads, hive, *, molecule=""):

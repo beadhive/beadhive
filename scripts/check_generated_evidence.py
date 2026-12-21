@@ -13,6 +13,7 @@ still run in their lanes. On drift it names the generator to re-run, so the fix 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -21,6 +22,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,11 +91,17 @@ def pytest_failure_detail(output: str) -> str:
 
 
 def _evidence_tests(root: Path) -> Outcome:
-    """Run :data:`EVIDENCE_TESTS` in the hermetic fence, like every other test run here."""
+    """Run :data:`EVIDENCE_TESTS` in the fence (``scripts/isolate --profile gate``), like every
+    other test run here."""
     result = subprocess.run(
         [
-            "bash",
-            "scripts/hermetic.sh",
+            sys.executable,
+            "-I",
+            "-S",
+            "scripts/isolate",
+            "--profile",
+            "gate",
+            "--",
             sys.executable,
             "-m",
             "pytest",
@@ -113,31 +121,34 @@ def _evidence_tests(root: Path) -> Outcome:
     return Outcome(result.returncode == 0, pytest_failure_detail(result.stdout + result.stderr))
 
 
+#: The current config fan-in counts, keyed by where the evidence document once committed them.
+#: Each is ``len()`` of a dependency-ledger list, derived by its reader and never committed: a
+#: committed copy is one shared line that every importer-removing change rewrites, so two
+#: sibling changes conflicted textually, or merged into a stale number (bh-q1xyzo).
+DERIVED_COUNTS = (
+    (("fan_in", "production_config_importers_after"), "production_config_importers"),
+    (("fan_in", "production_config_schema_importers_after"), "production_config_schema_importers"),
+    (("static_test_blast_radius", "exact_ast_files_after"), "test_config_importers"),
+)
+
+
 def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[str]:
-    """The checked-in count invariants ``test_config_module_evidence_matches_checked_ledgers``
-    asserts, phrased as the exact field edit that restores them."""
+    """The invariants ``test_config_module_evidence_matches_checked_ledgers`` asserts, phrased
+    as the exact edit that restores them.
+
+    The evidence document commits no current count: each one is derived from the checked
+    dependency ledger's list, so a stale or hand-merged number cannot exist.
+    """
     current = ledger.get("current") or {}
-    pairs = (
-        (
-            ("fan_in", "production_config_importers_after"),
-            current.get("production_config_importer_count"),
-        ),
-        (
-            ("fan_in", "production_config_schema_importers_after"),
-            current.get("production_config_schema_importer_count"),
-        ),
-        (
-            ("static_test_blast_radius", "exact_ast_files_after"),
-            current.get("test_config_importer_count"),
-        ),
-    )
     errors = []
-    for (section, field), expected in pairs:
-        actual = (evidence.get(section) or {}).get(field)
-        if actual != expected:
+    for (section, field), source in DERIVED_COUNTS:
+        if field in (evidence.get(section) or {}):
             errors.append(
-                f"{EVIDENCE}: {section}.{field} is {actual!r}; the checked ledger says {expected!r}"
+                f"{EVIDENCE}: delete {section}.{field}; the current count is "
+                f"len(current.{source}) in {LEDGER}, derived at check time"
             )
+        if not isinstance(current.get(source), list):
+            errors.append(f"{LEDGER}: current.{source} must be a list")
     baseline = evidence.get("baseline_revision")
     if (metrics.get("before") or {}).get("revision") != baseline:
         errors.append(f"{METRICS}: before.revision must equal {EVIDENCE} baseline_revision")
@@ -156,6 +167,31 @@ def _module_evidence(root: Path) -> Outcome:
     return Outcome(not errors, "\n".join(errors))
 
 
+@cache
+def _root_composition():
+    """The ``scripts/root_composition_tests.py`` module, loaded once by path."""
+    path = Path(__file__).with_name("root_composition_tests.py")
+    spec = importlib.util.spec_from_file_location("_root_composition_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _package_tests_registered(root: Path) -> Outcome:
+    """``root_composition_tests.py --validate-only``, in process: pure and no pytest.
+
+    A leaf that adds a root test importing a workspace package without a ``PACKAGE_TESTS``
+    registry line (``beadhive.adapters.impact_paths``) otherwise fails only in the stateful
+    ``root-composition`` lane, after its own check was green (bh-8e0thu).
+    """
+    try:
+        _root_composition().validate(root)
+    except SystemExit as exc:
+        return Outcome(False, str(exc.code))
+    return Outcome(True)
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config dependency ledger",
@@ -172,7 +208,7 @@ CHECKS: tuple[Check, ...] = (
     Check(
         "config module evidence",
         str(EVIDENCE),
-        f"regenerate {LEDGER} first, then copy its current counts into {EVIDENCE} by hand",
+        f"regenerate {LEDGER}; {EVIDENCE} commits no current count (derived from its lists)",
         _module_evidence,
     ),
     Check(
@@ -185,9 +221,16 @@ CHECKS: tuple[Check, ...] = (
         _evidence_tests,
     ),
     Check(
+        "attest catalog snapshot",
+        "docs/design/attest-catalog-snapshot-v1.json",
+        "uv run python scripts/generate_attest_catalog_snapshot.py --write",
+        _command("scripts/generate_attest_catalog_snapshot.py", "--check"),
+    ),
+    Check(
         "native impact map",
-        "work.attest.keys selectors (fleet config)",
-        "add an owning paths selector for every listed path (bh config, scope fleet), then "
+        "work.attest.keys selectors (committed attest catalog snapshot)",
+        "add an owning paths selector for every listed path (bh config, scope fleet), regenerate "
+        "the snapshot with scripts/generate_attest_catalog_snapshot.py --write, then "
         "uv run python scripts/check_native_impact_map.py",
         _command("scripts/check_native_impact_map.py"),
     ),
@@ -220,6 +263,19 @@ CHECKS: tuple[Check, ...] = (
         "checked gateway contract",
         "uv run python -m beadhive.gateway_contract --write",
         _command("-m", "beadhive.gateway_contract", "--check"),
+    ),
+    Check(
+        "root composition registry",
+        "src/beadhive/adapters/impact_paths.py PACKAGE_TESTS",
+        "add the test to PACKAGE_TESTS for each workspace package it imports, then "
+        "uv run python scripts/root_composition_tests.py --validate-only",
+        _package_tests_registered,
+    ),
+    Check(
+        "Typer tree dump",
+        "crates/beadhive/tests/fixtures/typer-tree.json",
+        "uv run python scripts/render_typer_tree.py",
+        _command("scripts/render_typer_tree.py", "--check"),
     ),
 )
 

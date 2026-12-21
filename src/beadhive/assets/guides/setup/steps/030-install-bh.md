@@ -11,9 +11,19 @@ step:
       Run the command for the route recorded at 020. Offer it and wait for
       approval before running it.
 
-      managed:
-        nix profile install github:beadhive/beadhive/<TAG>#default
-        uv tool install --force 'beadhive[otel]'
+      native — the supported default, the release Rust bh. Offer the
+      first the machine can run (Homebrew if `brew` is present, else the
+      attested installer script):
+        brew install beadhive/tap/beadhive
+        gh release download v<VERSION> --repo beadhive/beadhive -p beadhive-installer.sh
+        gh attestation verify beadhive-installer.sh --repo beadhive/beadhive --source-ref refs/tags/v<VERSION>
+        sh beadhive-installer.sh
+        cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
+
+      managed — the Nix flake, one command that installs bh AND the pinned
+      toolchain. Install the stable channel bundle, never the toolchain-only
+      `#default` (it carries no bh):
+        nix profile add github:beadhive/beadhive/stable#stable
 
       pypi — pick the FIRST installer preflight found on this machine, in
       this order (uv, then pipx, then pip, then Homebrew):
@@ -22,17 +32,19 @@ step:
         pip install --upgrade 'beadhive[otel]'
         brew install beadhive/tap/beadhive
 
-      <TAG> is the pinned release tag from INSTALL.md's `methods:` entry.
-      Read it from there rather than from memory: it is a TAG and not a
-      branch ref on purpose, because `#default` on the default branch can
-      resolve a toolchain the release does not ship.
+      <VERSION> is the release to install (for example 0.51.0); take it
+      from `gh release list --repo beadhive/beadhive`, not from memory.
+      `stable` is a release channel branch, not a version, so the managed
+      line carries none. Use `latest#latest` instead only if the user asks
+      to follow every release.
 
-      --force / --upgrade is load-bearing, not decoration. Without it an
-      already-installed bh makes the installer a no-op that still exits 0.
+      --force / --upgrade is load-bearing on the pypi route, not
+      decoration. Without it an already-installed bh makes the installer a
+      no-op that still exits 0.
 
       If the managed command fails with `nix: command not found`, that is
       the expected fall-through and not an error to escalate: go back to
-      020's PyPI branch and install from there.
+      020 and take the native route (or PyPI) from there.
   verify:
     type: script
     script: scripts/verify-bh-version.sh
@@ -59,17 +71,22 @@ step:
   tags: [install, mutates]
 ---
 
-One command on the PyPI route, two on the managed route. Both are offered before they run —
-this is the first step that changes the machine.
+This step installs `bh` by the route recorded at 020: **native** (the supported default, the
+release Rust `bh`), **managed** (the second supported path, the Nix flake bundle `stable#stable`)
+or **pypi** (the best-effort fallback).
+
+The managed route installs the channel bundle, not the toolchain-only `#default`: `#default` has no
+`bh` in it, and the bundle brings `bh` and the pinned toolchain in one command, stamped with its
+release channel (`bh --version --json`). Both are offered before they run — this is the first step
+that changes the machine.
 
 ## `--force` is load-bearing
 
 `uv tool install` without `--force` on a machine that already has `bh` prints
 `Installed 2 executables: bh, bh-mcp`, exits `0`, and leaves the old binary in place. Measured
 on macOS with 0.7.1 installed: the unforced command reported success and `bh --version` still
-said `0.7.1` (`INSTALL.md:120-126`). On the managed route that produces the worst version of
-the failure — a fresh, correctly pinned nix toolchain wrapped around a stale `bh`, with nothing
-in the output saying so.
+said `0.7.1` (`INSTALL.md:120-126`). A stale `bh` earlier on `PATH` produces the same failure on every
+route.
 
 So `--force` on `uv` and `pipx`, `--upgrade` on `pip`. It is a step, not a suggestion.
 
@@ -80,7 +97,9 @@ things that must agree:
 
 - what `bh --version` prints, from the `bh` that is actually first on `PATH`; and
 - what the package manager says it installed (`uv tool list`, `pipx list --short`,
-  `pip show beadhive`, or `brew list --versions`).
+  `pip show beadhive`, or `brew list --versions`). The installer script and cargo binstall
+  leave no package-manager record, so on those native routes this is INCONCLUSIVE (exit 2):
+  compare `bh --version` with the release you asked for by hand.
 
 A no-op install, or a stale binary shadowing the new one, makes those disagree — and that
 disagreement is the only reliable signal here, because the exit code has already been measured
@@ -122,6 +141,5 @@ export PATH="$HOME/.local/bin:$PATH"
 ## `nix: command not found` is a fall-through, not a failure
 
 If the managed command fails that way, nix was never installed (step 020 offers it and waits;
-this Guide never installs it). The correct response is to return to 020's PyPI branch and
-install from there — "cannot install nix" is precisely who the PyPI route is for. Do not
-escalate it as an install error.
+this Guide never installs it). The correct response is to return to 020 and take the native route,
+or PyPI if the user prefers. Do not escalate it as an install error.

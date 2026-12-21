@@ -1010,6 +1010,15 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
         "max_units": {"type": "integer"},
         "yes": {"type": "boolean"},
     },
+    # bh-d6vmbm (flags from the epic bh-eetg8k design, approved at kickoff; pending operator
+    # confirmation at the review gate): `bh doctor --section NAME` (repeatable) and `--full`
+    # append two optional inputs to the existing verb. Callers that omit them keep the request
+    # and the exit codes, but the DEFAULT RESPONSE SHAPE changes: `warnings` and `writer_fence`
+    # come back empty and a new `skipped_sections` key names what was not checked.
+    "doctor": {
+        "section": {"type": "array", "items": {}},
+        "full": {"type": "boolean"},
+    },
     "worktree.status": {
         "local_safe": {"type": "boolean"},
         "root": {"type": "array", "items": {}},

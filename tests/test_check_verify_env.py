@@ -17,6 +17,8 @@ import pytest
 
 from beadhive import config, work, worktree
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 
 def _ok(*_a, **_k):
     return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")

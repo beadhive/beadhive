@@ -6,6 +6,8 @@ host. The one slots grant waits on the engine's own admission event, bounded by 
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from beadhive.modules.config.application.partition import HOST, partition_of
@@ -42,6 +44,18 @@ def _hermetic_env(monkeypatch):
     monkeypatch.setenv("BH_VALIDATION_MEMORY_FLOOR", "0")
 
 
+# The CPU count the host-ceiling assertions below are written against. A runner with 4 CPUs would
+# otherwise cap a hive's `budget.cpu = 12 / 16` and fail on a fact about the machine, not the code.
+HOST_CPUS = 16
+
+
+@pytest.fixture(autouse=True)
+def _host_has_four_cpus(monkeypatch) -> None:
+    """Simulate a small (4-CPU) host: nothing here may depend on the real ``os.cpu_count``;
+    every ceiling below comes from the ``cpu_count`` the test injects."""
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+
+
 @pytest.fixture
 def meminfo(tmp_path):
     path = tmp_path / "meminfo"
@@ -54,7 +68,8 @@ def _select(cfg, tmp_path, meminfo, environ=None, warnings=None, **extra):
         cfg,
         root=tmp_path / "slots",
         environ=environ or {},
-        probe=MeminfoAvailability(meminfo, cpu_count=lambda: 16),
+        probe=MeminfoAvailability(meminfo, cpu_count=lambda: HOST_CPUS),
+        cpu_count=lambda: HOST_CPUS,
         clock=ManualClock(),
         owner_alive=lambda _owner: True,
         warn=(warnings if warnings is not None else []).append,
@@ -308,7 +323,8 @@ def test_local_engine_is_none_under_slots_and_the_probed_engine_under_local(memi
 
     warnings: list[str] = []
     ports = {
-        "probe": MeminfoAvailability(meminfo, cpu_count=lambda: 16),
+        "probe": MeminfoAvailability(meminfo, cpu_count=lambda: HOST_CPUS),
+        "cpu_count": lambda: HOST_CPUS,
         "clock": ManualClock(),
         "owner_alive": lambda _owner: True,
         "warn": warnings.append,
@@ -332,6 +348,7 @@ def test_hive_engine_and_budget_apply_only_to_that_hive(tmp_path, meminfo) -> No
 
     ports = {
         "probe": MeminfoAvailability(meminfo, cpu_count=lambda: 32),
+        "cpu_count": lambda: HOST_CPUS,
         "clock": ManualClock(),
         "owner_alive": lambda _owner: True,
         "environ": {},
@@ -382,7 +399,7 @@ def test_the_host_budget_caps_what_a_hive_asks_for(tmp_path, meminfo) -> None:
         budget={"cpu": 64, "memory": "100%", "pools": {"dolt-servers": 99}},
         floor={"memory": "0"},
     )
-    resolved = resolve_broker(cfg, greedy)
+    resolved = resolve_broker(cfg, greedy, cpu_count=lambda: HOST_CPUS)
     assert resolved.settings.budget.cpu == 16
     assert resolved.settings.budget.pools == {"dolt-servers": 10}
     assert resolved.settings.floor.memory == "1G", "the floor is host-owned"
@@ -399,7 +416,9 @@ def test_the_host_budget_caps_what_a_hive_asks_for(tmp_path, meminfo) -> None:
         owner_alive=lambda _owner: True,
     )
     assert built._budget == Capacity(16.0, 32 * GIB, {"dolt-servers": 10}), "memory capped at 50%"
-    smaller = resolve_broker(cfg, _hive(budget={"cpu": 4, "pools": {"dolt-servers": 3}}))
+    smaller = resolve_broker(
+        cfg, _hive(budget={"cpu": 4, "pools": {"dolt-servers": 3}}), cpu_count=lambda: HOST_CPUS
+    )
     assert smaller.settings.budget.cpu == 4 and smaller.settings.budget.pools == {"dolt-servers": 3}
     assert smaller.sources["budget.cpu"] == "hive"
 
@@ -407,7 +426,7 @@ def test_the_host_budget_caps_what_a_hive_asks_for(tmp_path, meminfo) -> None:
 def test_an_uncapped_host_lets_the_hive_pick_its_budget() -> None:
     from beadhive.validation_broker_engine import resolve_broker
 
-    resolved = resolve_broker({}, _hive(budget={"cpu": 16}))
+    resolved = resolve_broker({}, _hive(budget={"cpu": 16}), cpu_count=lambda: HOST_CPUS)
     assert resolved.settings.budget.cpu == 16 and resolved.memory_ceiling is None
     assert resolved.sources["budget.cpu"] == "hive"
     assert resolved.sources["budget.memory"] == "default"
@@ -417,7 +436,9 @@ def test_describe_broker_reports_each_source() -> None:
     from beadhive.validation_broker_engine import describe_broker
 
     cfg = {"work": {"validation_broker": {"floor": {"cpu": 1}, "budget": {"cpu": 8}}}}
-    report = describe_broker(cfg, _hive(engine="local", budget={"cpu": 99}), {})
+    report = describe_broker(
+        cfg, _hive(engine="local", budget={"cpu": 99}), {}, cpu_count=lambda: HOST_CPUS
+    )
     assert report["engine"] == "local"
     assert report["sources"]["engine"] == "hive"
     assert report["sources"]["budget.cpu"] == "host cap"
@@ -440,6 +461,30 @@ def test_a_hive_cpu_is_capped_at_the_host_cpu_count_without_a_host_budget() -> N
 def test_a_pool_the_host_does_not_define_is_ignored() -> None:
     from beadhive.validation_broker_engine import resolve_broker
 
-    resolved = resolve_broker({}, _hive(budget={"pools": {"gpus": 4, "dolt-servers": 3}}))
+    resolved = resolve_broker(
+        {}, _hive(budget={"pools": {"gpus": 4, "dolt-servers": 3}}), cpu_count=lambda: HOST_CPUS
+    )
     assert resolved.settings.budget.pools == {"dolt-servers": 3}
     assert resolved.sources["budget.pools"] == "host cap"
+
+
+def test_the_injected_cpu_count_reaches_the_budget_end_to_end(tmp_path, meminfo) -> None:
+    """Pins the injection: on a (simulated) 4-CPU host a hive asking for 12 CPUs gets 12 through
+    ``select_engine``/``local_engine`` because the injected count, not ``os.cpu_count``, is the
+    ceiling; and a smaller injected count does lower it."""
+    from beadhive.validation_broker_engine import local_engine
+
+    assert os.cpu_count() == 4
+    hive = _hive(engine="local", budget={"cpu": 12})
+    ports = {
+        "probe": MeminfoAvailability(meminfo, cpu_count=lambda: 32),
+        "clock": ManualClock(),
+        "owner_alive": lambda _owner: True,
+        "environ": {},
+    }
+    wide = local_engine({}, hive, cpu_count=lambda: 16, **ports)
+    assert wide is not None and wide.status().budget.cpu == 12.0
+    narrow = local_engine({}, hive, cpu_count=lambda: 8, **ports)
+    assert narrow is not None and narrow.status().budget.cpu == 8.0
+    selected = _select({}, tmp_path, meminfo, entry=hive, environ={})
+    assert type(selected).__name__ == "FailoverBroker"

@@ -29,6 +29,8 @@ from test_work import (
     hive,
 )
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 # the shared fixtures (and the autouse host identity), re-exported for pytest
 __all__ = ["_minted_host_identity", "fakebd", "fakegh", "hive"]
 

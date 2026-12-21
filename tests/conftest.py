@@ -9,6 +9,7 @@ is importing its root conftest, so plugin hooks and xdist workers observe the sa
 from __future__ import annotations
 
 import os
+import uuid
 from importlib.util import find_spec
 
 import pytest
@@ -19,10 +20,23 @@ _plugins = [
     "harness.schedule_telemetry",
     "harness.worksteal_pack",
     "harness.collection_prefilter",
+    # bh-063kta: inert unless BH_DATA_READ_GUARD=report|enforce (no audit hook when off).
+    "harness.data_read_guard",
 ]
-if find_spec("stateful_fixtures") is not None:  # pants: no-infer-dep
+if find_spec("stateful_fixtures") is not None:
     _plugins.append("stateful_fixtures")
 pytest_plugins = tuple(_plugins)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """``BH_TEST_BD`` (the bd test lane, bh-2jtgy2): make that binary the ``bd`` on PATH for this
+    process and everything it spawns; unset, nothing changes. An unusable value stops the run."""
+    from harness import bd_binary
+
+    try:
+        bd_binary.activate()
+    except bd_binary.BdTestBinaryUnusable as exc:
+        raise pytest.UsageError(str(exc)) from None
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +75,8 @@ def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
 
     from beadhive import fleet_reader_guard, process_versions
 
-    scratch = tmp_path_factory.mktemp("process-versions")
+    # Unnumbered unique name: a numbered mktemp scans the whole per-worker basetemp (bh-hqjpo3).
+    scratch = tmp_path_factory.mktemp(f"process-versions-{uuid.uuid4().hex[:12]}", numbered=False)
     monkeypatch.setattr(process_versions, "_systemd_dir", lambda: scratch / "systemd")
     monkeypatch.setattr(process_versions, "_launchd_dir", lambda: scratch / "LaunchAgents")
     monkeypatch.setattr(process_versions, "_system_dir", lambda: scratch / "system")
@@ -80,6 +95,64 @@ def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     the retry sets the env itself and injects a fake sleeper."""
     monkeypatch.setenv("BH_CONFORMANCE_RETRIES", "0")
     monkeypatch.setenv("BH_CONFORMANCE_RETRY_DELAY", "0")
+
+
+@pytest.fixture(autouse=True)
+def _uv_reclaim_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test, and no child a test starts, runs a real ``uv cache clean`` from admission
+    (bh-55z75u.3): a clean racing the suite's own uv users breaks them. Tests of the reclaim
+    remove this and inject a runner, a scratch cache and a scratch slot root."""
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
+
+
+_CWD_BEFORE = pytest.StashKey[str]()
+
+
+def check_cwd_unchanged(before: str) -> str | None:
+    """Restore the process cwd to ``before`` and return a message when a test had changed it
+    (bh-df0ni0.4). Restoring first keeps one leak from cascading into every later test."""
+    try:
+        after = os.getcwd()
+    except FileNotFoundError:
+        after = "<deleted directory>"
+    if after == before:
+        return None
+    os.chdir(before)
+    return f"test leaked a changed cwd: {before} -> {after} (use monkeypatch.chdir)"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item):
+    """Record the cwd before any fixture runs, so a leak is judged after every fixture (a
+    ``monkeypatch.chdir`` included) has torn down, whatever the fixture ordering."""
+    item.stash[_CWD_BEFORE] = os.getcwd()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem):
+    """Fail the test that leaves the process cwd changed, so a leak cannot surface later as an
+    unrelated cwd-relative failure in the same xdist worker."""
+    try:
+        return (yield)
+    finally:
+        before = item.stash.get(_CWD_BEFORE, None)
+        leak = check_cwd_unchanged(before) if before else None
+        if leak:
+            pytest.fail(leak, pytrace=False)
+
+
+@pytest.fixture
+def tmp_cwd(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Make the test's ``tmp_path`` the process cwd (bh-xma5bg) and return it.
+
+    pytest starts in the checkout, so anything that inherits the cwd works on the operator's
+    real clone: product ``git`` run without ``cwd=``/``-C``, and every child started without a
+    cwd (``bh``, ``python -m beadhive``, the validation and seat watchdogs). ``World`` and
+    ``test_work``'s ``hive`` pin their own temp tree; a module whose tests start such children
+    from a bare ``tmp_path`` requests this (usually through a module autouse fixture)."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
 
 
 @pytest.fixture(scope="session")

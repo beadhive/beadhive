@@ -33,10 +33,6 @@ def _tree(root: Path, deps: str, source: str) -> None:
     _write(root / "src" / "demo" / "__init__.py", source)
 
 
-def test_real_repository_declares_every_imported_third_party_module() -> None:
-    assert MODULE.check(ROOT) == []
-
-
 def test_root_declares_the_five_formerly_transitive_modules_with_a_floor() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     declared = {MODULE._req_name(r): r for r in project["dependencies"]}

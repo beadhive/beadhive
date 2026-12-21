@@ -158,8 +158,17 @@ def test_run_admission_and_coalesced_use_stay_in_existing_records(tmp_path, monk
         tree="tree",
         command_hash="hash",
         admission={"slot": 1, "queue_seconds": 2.5, "ignored": "not persisted"},
+        load_provider=lambda: (1.0, 0.5, 0.25),
     )
-    assert run["admission"] == {"slot": 1, "queue_seconds": 2.5, "memory": None}
+    assert run["admission"] == {
+        "slot": 1,
+        "queue_seconds": 2.5,
+        "memory": None,
+        "wait_seconds": 2.5,
+        "command_wait_seconds": None,
+        "load_at_admission": {"load1": 1.0, "load5": 0.5},
+        "load_at_completion": None,
+    }
     validation_records.finish_run(repo, run["run_id"], exit_code=0)
     use = validation_records.record_use(
         repo,
@@ -474,3 +483,44 @@ def test_command_durations_are_medians_of_real_completed_runs_only(tmp_path, mon
 
     assert durations == {"cheap": 4.0, "slow": 700.0}
     assert validation_records.command_durations(repo, set()) == {}
+
+
+def test_run_record_carries_admission_wait_and_planted_load(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "host_id", lambda: "host")
+    repo = _repo(tmp_path)
+    run = validation_records.begin_run(
+        repo,
+        bead="bh-x",
+        phase="submit",
+        branch="b",
+        worktree=repo,
+        sha="s",
+        tree="t",
+        command_hash="h",
+        admission={"slot": 1, "queue_seconds": 4.0, "wait_seconds": 5.5},
+        load_provider=lambda: (3.0, 2.0, 1.0),
+    )
+    done = validation_records.finish_run(
+        repo, run["run_id"], exit_code=0, load_provider=lambda: (7.0, 4.0, 2.0)
+    )
+    view = validation_records.admission_view(validation_records.read_run(repo, done["run_id"]))
+    assert view["wait_seconds"] == 5.5
+    assert view["load_at_admission"] == {"load1": 3.0, "load5": 2.0}
+    assert view["load_at_completion"] == {"load1": 7.0, "load5": 4.0}
+    assert "admission wait 5.500s" in validation_records.admission_line(done)
+
+
+def test_old_run_records_without_the_new_fields_still_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "host_id", lambda: "host")
+    repo = _repo(tmp_path)
+    run = _begin(repo)
+    old = {**run, "admission": {"slot": 0, "queue_seconds": 2.0, "memory": None}}
+    validation_records._atomic_json(
+        repo / ".git/bh/validation/runs" / run["run_id"] / "manifest.json", old
+    )
+    view = validation_records.admission_view(validation_records.read_run(repo, run["run_id"]))
+    assert view["wait_seconds"] == 2.0 and view["load_at_admission"] is None
+    assert validation_records.admission_view({"run_id": "x"})["wait_seconds"] is None
+    assert validation_records.admission_line({"run_id": "x"}) is None
+    assert validation_records.finish_run(repo, run["run_id"], exit_code=0) is not None
+    assert validation_records.load_snapshot(lambda: (_ for _ in ()).throw(OSError())) is None

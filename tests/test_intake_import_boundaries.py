@@ -24,7 +24,10 @@ if str(_REPO_ROOT) not in sys.path:
 
 from scripts import check_import_boundaries as boundaries  # noqa: E402
 
-_EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+pytestmark = pytest.mark.reads_repo(
+    paths=["src/beadhive/modules/intake/**", "src/beadhive/modules/tracker/**"]
+)
+
 _INTAKE = Path("beadhive/modules/intake")
 _TRACKER = Path("beadhive/modules/tracker")
 _DOMAIN = _INTAKE / "domain/rules.py"
@@ -44,8 +47,7 @@ _PORT_LAYERS = [
 def _ledger(root: Path) -> Path:
     path = root / "ledger.toml"
     path.write_text(
-        "format_version = 1\n\n[cycle_snapshot]\n"
-        f'sha256 = "{_EMPTY_SHA256}"\ncomponents = 0\nmodules = 0\nedges = 0\nsymbols = 0\n',
+        "format_version = 1\n\n[cycle_snapshot]\nedges = []\n",
         encoding="utf-8",
     )
     return path

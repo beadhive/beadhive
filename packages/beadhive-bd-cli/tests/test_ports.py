@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import beadhive_core as core
+from bd_api_v0_client.models import AddCommentRequest, IssuePatchBody, UpdateIssueRequest
 from beadhive_bd_cli import (
     CliGateOperations,
     CliIssues,
@@ -27,7 +28,6 @@ from beadhive_bd_cli import (
     CliStateReads,
     names_bead,
 )
-from beads_v1_3.models import AddCommentRequest, IssuePatchBody, UpdateIssueRequest
 
 BEAD = "mr-7"
 MAIN = Path("/hive/main")

@@ -14,6 +14,10 @@ from typer.testing import CliRunner
 from beadhive import herdr_views
 from beadhive.cli import app
 
+pytestmark = pytest.mark.reads_repo(
+    paths=["docs/schemas/herdr-presentation-v1.schema.json", "src/beadhive/herdr_views.py"]
+)
+
 HIVE = "github/acme/widgets"
 _DEFAULT = object()
 SCHEMA = json.loads(

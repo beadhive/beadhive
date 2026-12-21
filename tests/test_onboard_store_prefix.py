@@ -93,7 +93,7 @@ def test_an_absent_target_says_the_store_could_not_be_consulted(tmp_path, monkey
 # ---- precedence: where adoption sits among the other prefix sources ---------
 
 
-def test_an_explicit_prefix_flag_still_wins_over_the_store(tmp_path, monkeypatch):
+def test_an_explicit_prefix_flag_still_wins_over_the_store(tmp_cwd, tmp_path, monkeypatch):
     """`--prefix` is the documented override, and the note tells operators to reach for it."""
     _store(monkeypatch, "nvhack")
     ctx = _ctx(tmp_path, prefix="chosen")

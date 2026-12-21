@@ -32,9 +32,11 @@ from beadhive_validation_broker import (
     JobHandle,
     LeaseLost,
     LocalEngine,
+    Outcome,
     Owner,
     PriorityClass,
     Reservation,
+    Usage,
 )
 from beadhive_validation_broker.contract import ManualClock
 
@@ -135,7 +137,7 @@ class FakeWorkspace:
         finally:
             self.teardowns += 1
 
-    def execute(self, key, grant):
+    def execute(self, key, grant, admission=None):
         with self.lock:
             self.executed.append(key.name)
             self.grants[key.name] = grant
@@ -345,13 +347,17 @@ def test_wall_times_come_from_the_clock_port() -> None:
         return 0
 
     result, _, _ = _run(
-        GatedBroker(capacity=1), [_key("a"), _key("b")], FakeWorkspace(script), clock=clock
+        GatedBroker(capacity=1),
+        [_key("a"), _key("b")],
+        FakeWorkspace(script),
+        clock=clock,
+        load=lambda: None,
     )
     assert {o.name: o.wall_s for o in result.outcomes.values()} == walls
     assert result.wall_s == 35.0
     lines = list(summary_lines(result))
     assert "group wall 35.000s" in lines[0] and "sum of key walls 35.000s" in lines[0]
-    assert lines[1].strip() == "a: 30.000s" and lines[2].strip() == "b: 5.000s"
+    assert lines[1].strip().startswith("a: 30.000s") and lines[2].strip().startswith("b: 5.000s")
 
 
 def test_keys_see_the_callers_context() -> None:
@@ -400,12 +406,46 @@ def test_the_in_memory_fake_broker_runs_a_group_too() -> None:
         ("check", PriorityClass.CHECK_SUBMIT),
         ("review", PriorityClass.CHECK_SUBMIT),
         ("merge", PriorityClass.MERGE_LAND),
-        ("push-main", PriorityClass.MERGE_LAND),
+        ("push-main", PriorityClass.CRITICAL_PATH),
+        ("release", PriorityClass.CRITICAL_PATH),
+        ("attest", PriorityClass.CRITICAL_PATH),
+        ("bump", PriorityClass.CRITICAL_PATH),
         (None, PriorityClass.MERGE_LAND),
     ],
 )
 def test_group_priority(phase, priority) -> None:
     assert group_priority(phase) is priority
+
+
+def test_release_env_lifts_a_gate_to_the_release_class() -> None:
+    assert group_priority("check-all-native", {}) is PriorityClass.MERGE_LAND
+    assert group_priority("check-all-native", {"BH_VALIDATION_RELEASE": "1"}) is (
+        PriorityClass.CRITICAL_PATH
+    )
+    assert group_priority("check", {"BH_VALIDATION_RELEASE": "no"}) is PriorityClass.CHECK_SUBMIT
+
+
+def test_a_release_gate_is_served_next_ahead_of_queued_heavy_holders() -> None:
+    """bh-2kptjs: with N heavy holders queued, the release request is admitted first."""
+    from beadhive_validation_broker.contract import granted, job
+
+    broker = InMemoryBroker(Capacity(8.0, 8 << 30, {}), ManualClock(100.0))
+    running = broker.submit(job("running", cpu_min=8))
+    queued = [
+        broker.submit(job(f"heavy{i}", cpu_min=8, priority=group_priority("merge")))
+        for i in range(3)
+    ]
+    release = broker.submit(
+        job(
+            "release",
+            cpu_min=8,
+            priority=group_priority("check-all-native", {"BH_VALIDATION_RELEASE": "1"}),
+        )
+    )
+    broker.report(running, Outcome(0), Usage(wall_s=1.0, cpu_s=1.0, peak_memory_bytes=1))
+
+    assert granted(broker, release) is not None
+    assert all(granted(broker, handle) is None for handle in queued)
 
 
 def test_keys_are_submitted_longest_expected_first_by_default() -> None:
@@ -508,3 +548,35 @@ def test_integration_is_granted_its_dolt_servers() -> None:
     workspace = FakeWorkspace()
     _run(engine, keys, workspace)
     assert workspace.grants["integration"].env()["BH_GRANT_DOLT_SERVERS"] == "16"
+
+
+def test_admission_wait_and_load_are_recorded_per_key_and_summarised() -> None:
+    clock = ManualClock()
+    loads = iter(({"load1": 1.5, "load5": 1.0}, {"load1": 2.5, "load5": 1.2}) * 4)
+    admissions: dict[str, dict] = {}
+
+    class Recording(FakeWorkspace):
+        def execute(self, key, grant, admission=None):
+            admissions[key.name] = dict(admission)
+            return super().execute(key, grant, admission)
+
+    def script(key, grant):
+        clock.advance(10.0)
+        return 0
+
+    result, _, _ = _run(
+        GatedBroker(capacity=1),
+        [_key("a"), _key("b")],
+        Recording(script),
+        clock=clock,
+        load=lambda: next(loads),
+    )
+    waits = sorted(o.admission_wait_s for o in result.outcomes.values())
+    assert waits == [0.0, 10.0]  # the second key queued behind the first for its wall
+    assert result.first_admission_s == 0.0
+    assert {a["command_wait_seconds"] for a in admissions.values()} == {0.0, 10.0}
+    assert all(a["load_at_admission"] for a in admissions.values())
+    assert all(o.load_at_completion for o in result.outcomes.values())
+    lines = list(summary_lines(result))
+    assert "first admission after 0.000s" in lines[0]
+    assert any("admission wait 10.000s" in line and "load 1m/5m" in line for line in lines[1:])

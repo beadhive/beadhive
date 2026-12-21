@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from jsonschema import Draft202012Validator
 from ruamel.yaml import YAML
 
@@ -20,6 +21,15 @@ from beadhive.modules.config.application.schema_artifacts import (
     CONFIG_SCHEMA_ARTIFACT_VERSION,
     generate_config_json_schema,
     generate_config_json_schema_bytes,
+)
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/wire/v*/plugin-manifest-v1.schema.json",
+        "docs/schemas/wire/v*/release.json",
+        "src/beadhive/schemas/contracts/v*/artifacts/config-v1.schema.json",
+        "src/beadhive/templates/config.example.yaml",
+    ]
 )
 
 ROOT = Path(__file__).parents[4]

@@ -65,6 +65,18 @@ from pathlib import Path
 import pytest
 import yaml
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "CHANGELOG.md",
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "INSTALL.md",
+        "README.md",
+        "SECURITY.md",
+        "docs/**",
+    ]
+)
+
 REPO = Path(__file__).resolve().parents[1]
 README = REPO / "README.md"
 INSTALL_MD = REPO / "INSTALL.md"
@@ -285,7 +297,7 @@ def test_readme_still_publishes_the_anchors_out_of_repo_consumers_deep_link(anch
         ("Questions / feedback", "questions--feedback"),
         ("First run — rung 1", "first-run--rung-1"),
         ("PyPI route (fallback, not recommended)", "pypi-route-fallback-not-recommended"),
-        ("Managed path (recommended)", "managed-path-recommended"),
+        ("Second path: the Nix flake (managed)", "second-path-the-nix-flake-managed"),
         ("**Bold** and _em_", "bold-and-em"),
         ("See [the docs](docs/OVERVIEW.md)", "see-the-docs"),
         # `_` is stripped as MARKUP, never as a character: github-slugger keeps U+005F, and

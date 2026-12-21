@@ -443,6 +443,70 @@ def verified_anchor_role(hq_dir, anchor):
     return GitControlPlane(hq_dir, authority_anchor=anchor)._policy()["client"]["role"]
 
 
+def _release_cas_refusal(expected, running):
+    """The ``--expected-release`` refusal: both values, and which release it is compared to.
+
+    The CAS compares against the release the frame runs (its latest verified heartbeat's
+    measured digest, the ``release`` a plan prints), never the registration's (bh-4y946b)."""
+    return (
+        f"expected release mismatch: --expected-release {expected or '(empty)'} but the frame "
+        f"runs {running or '(no verified heartbeat)'} (the latest verified heartbeat's "
+        "release, printed as `release` by plan/check)"
+    )
+
+
+def _session_release(session) -> str:
+    """The release digest a session-row frame's evidence row measured, as the plan prints it
+    for ``--expected-release``; empty when there is no session or no current measurement."""
+    if session is None:
+        return ""
+    observation = session.observation
+    if not observation.evidence_epoch_matches or not observation.measured_at:
+        return ""
+    return str((observation.evidence_release or {}).get("digest") or "")
+
+
+def _session_summary(session) -> dict:
+    """The session-row liveness an emergency plan/check shows (stamps and ages, no secrets)."""
+    observation = session.observation
+    return {
+        "status": observation.status,
+        "fresh": observation.fresh,
+        "renewed_at": observation.renewed_at,
+        "age_seconds": observation.age_seconds,
+        "session_ttl_s": observation.session_ttl_s,
+        "evidence_status": observation.evidence_status,
+        "evidence_measured_at": observation.measured_at,
+        "evidence_age_seconds": observation.evidence_age_seconds,
+        "evidence_ttl_s": observation.evidence_ttl_s,
+        "evidence_release": dict(observation.evidence_release or {}),
+    }
+
+
+def _require_admit_release(registered, running, desired):
+    """Ordinary admit judges the release the frame runs (bh-qe7a5u).
+
+    *running* is the verified heartbeat's measured release and must be exactly the grant's
+    ``desired.release``, as before. The registration's release is what the frame ran when it
+    registered and is never refreshed, so it is informational: it may lag the running release
+    after an in-place upgrade, never lead it or be missing
+    (:func:`~beadhive.hq_authority_guard.registration_release_current`). Each refusal names
+    both values."""
+    from .frame_emergency import describe_release
+
+    if running != desired["release"]:
+        raise ControlPlaneError(
+            f"admit release mismatch: the frame runs {describe_release(running)} but its grant "
+            f"names {describe_release(desired['release'])}"
+        )
+    if not guard.registration_release_current(registered, running):
+        raise ControlPlaneError(
+            "admit release mismatch: the registration names "
+            f"{describe_release(registered)}, which is not the running release "
+            f"{describe_release(running)} or an earlier release it was upgraded from"
+        )
+
+
 class GitControlPlane:
     def __init__(self, hq_dir, *, authority_anchor=None, clock=time.time, policy_digest=""):
         self.hq_dir, self.clock = Path(hq_dir), clock
@@ -1443,6 +1507,7 @@ class GitControlPlane:
             "state": current,
             "cordoned": record["cordoned"],
             "release": release,
+            "registration_release": ((r["registration"] or {}).get("release") or {}).get("digest"),
             "toplevel": lease.get("toplevel") if lease else None,
             "image": lease.get("image") if lease else None,
             "capabilities": (r["registration"] or {}).get("capabilities"),
@@ -1458,12 +1523,10 @@ class GitControlPlane:
             return result
         if action != "apply" or not confirm or authority_mode.key_required(operator_key):
             raise ControlPlaneError("apply requires explicit --confirm and separate operator key")
-        if (
-            expected != sha
-            or expected_host_id != a["holder_identity"]
-            or expected_release != release
-        ):
+        if expected != sha or expected_host_id != a["holder_identity"]:
             raise ControlPlaneError("expected authoritative revision/host/release mismatch")
+        if expected_release != release:
+            raise ControlPlaneError(_release_cas_refusal(expected_release, release))
         updates = []
         remote = self._remote(policy)
         if verb in {"emergency-admit", "emergency-revoke"}:
@@ -1541,11 +1604,7 @@ class GitControlPlane:
                 or now >= state["expires_at"]
             ):
                 raise ControlPlaneError("admit requires fresh trusted observation")
-            if (
-                lease["release"] != desired["release"]
-                or registration.get("release") != desired["release"]
-            ):
-                raise ControlPlaneError("admit release mismatch")
+            _require_admit_release(registration.get("release"), lease["release"], desired)
             if registration.get("capabilities") != desired["caps"]:
                 raise ControlPlaneError("admit capability mismatch")
             conformance = lease["conformance"]
@@ -2429,7 +2488,27 @@ class SqlControlPlane:
                 streak += 1
             from . import frame_emergency
 
-            release = latest.release.digest if latest else ""
+            session = None
+            if (
+                verb == "emergency-admit"
+                and slot != "retired"
+                and latest is None
+                and self.session_liveness_reader is True
+            ):
+                # A data-switched frame is live by its server-stamped session row and has no
+                # accepted receipts (bh-r70zoy); emergency admission judges that row instead.
+                try:
+                    session = operator.session_evidence(
+                        frame,
+                        authority["holder_identity"],
+                        expected_revision=head,
+                        deadline=budget,
+                    )
+                except ValueError as exc:
+                    if isinstance(exc, ControlPlaneError):
+                        raise
+                    raise ControlPlaneError(f"emergency admission: {exc}") from None
+            release = latest.release.digest if latest else _session_release(session)
             result = {
                 "frame_id": frame,
                 "host_id": authority["holder_identity"],
@@ -2440,10 +2519,17 @@ class SqlControlPlane:
                 "state": record["state"],
                 "cordoned": record["cordoned"],
                 "release": release,
+                "registration_release": (
+                    registration.release.digest
+                    if registration is not None and registration.release is not None
+                    else None
+                ),
                 "toplevel": latest.toplevel if latest else None,
                 "image": latest.image if latest else None,
                 "capabilities": (registration.capabilities.model_dump() if registration else None),
-                "attestor_evidence_kind": "ed25519-runtime-signature",
+                "attestor_evidence_kind": (
+                    "hq-server-session-row" if session is not None else "ed25519-runtime-signature"
+                ),
                 "consecutive_verified_beats": streak,
                 "conformance": (latest.conformance.model_dump() if latest else None),
                 "emergency": frame_emergency.status(record, self.clock()),
@@ -2451,16 +2537,17 @@ class SqlControlPlane:
                 if slot == "candidate" and entry["active"]
                 else None,
             }
+            if session is not None:
+                result["liveness_carrier"] = "session"
+                result["session"] = _session_summary(session)
             if action in {"plan", "check"}:
                 return result
             if action != "apply" or not confirm or authority_mode.key_required(operator_key):
                 raise ControlPlaneError("apply requires explicit --confirm and operator key")
-            if (
-                expected != head
-                or expected_host_id != authority["holder_identity"]
-                or expected_release != release
-            ):
+            if expected != head or expected_host_id != authority["holder_identity"]:
                 raise ControlPlaneError("original authority/holder/release CAS mismatch")
+            if expected_release != release:
+                raise ControlPlaneError(_release_cas_refusal(expected_release, release))
             state = json.loads(json.dumps(original))
             target = state["frames"][frame]
             record = target[slot] if slot != "retired" else None
@@ -2485,17 +2572,25 @@ class SqlControlPlane:
                     requirements(policy["requires"], record["desired"]["caps"])
                     if policy["config_revision"] != authority["config_revision"]:
                         raise ControlPlaneError("emergency hive config revision mismatch")
-                    frame_emergency.authorize(
-                        record,
-                        prefix=emergency_prefix,
-                        reason=emergency_reason,
-                        duration=emergency_duration,
-                        revision=head,
-                        now=now,
-                        registration=registration,
-                        beat=latest,
-                        execution_digest=execution_digest,
-                    )
+                    try:
+                        frame_emergency.authorize(
+                            record,
+                            prefix=emergency_prefix,
+                            reason=emergency_reason,
+                            duration=emergency_duration,
+                            revision=head,
+                            now=now,
+                            registration=registration,
+                            beat=latest,
+                            execution_digest=execution_digest,
+                            session=session,
+                        )
+                    except ValueError as exc:
+                        # Fixed text naming the refused field (never key material), not the
+                        # generic outage below.
+                        if isinstance(exc, ControlPlaneError):
+                            raise
+                        raise ControlPlaneError(str(exc)) from None
                     if slot == "candidate":
                         target["active"], target["candidate"] = record, None
                 else:
@@ -2518,8 +2613,6 @@ class SqlControlPlane:
                         and now >= authority["candidate_expires_at"]
                     )
                     or now - receipts[0][2] >= latest.leaseDurationSeconds
-                    or latest.release.model_dump() != record["desired"]["release"]
-                    or registration.release.model_dump() != record["desired"]["release"]
                     or registration.capabilities.model_dump() != record["desired"]["caps"]
                     or latest.conformance.status != "conformant"
                     or latest.conformance.profile != record["desired"]["profile"]
@@ -2527,6 +2620,11 @@ class SqlControlPlane:
                     or any(check.status == "fail" for check in latest.conformance.checks)
                 ):
                     raise ControlPlaneError("admit requires current complete trusted evidence")
+                _require_admit_release(
+                    registration.release.model_dump() if registration.release else None,
+                    latest.release.model_dump(),
+                    record["desired"],
+                )
                 if reviewing_emergency:
                     record["emergency"].update(review_required=False, revoked_at=now)
                 if not reviewing_emergency and target["active"] and not supersede:
@@ -3554,6 +3652,10 @@ API_UNROUTED = frozenset(
         "watch_state",
     }
 )
+
+#: The frame-lifecycle verbs of the operator's emergency break-glass. hq-service exposes no
+#: route for either, so an api host refuses them naming the SQL-route opt-in (bh-4y946b).
+EMERGENCY_VERBS = frozenset({"emergency-admit", "emergency-revoke"})
 
 #: Seconds a committed config snapshot read through the port stays valid when the service
 #: names no validity (the SQL store's default ``hq.sql.cache_ttl``).
@@ -4583,6 +4685,22 @@ class ApiControlPlane:
             return hq_api_operator.release_policy(self, frame, action, **kwargs)
         except hq_api_operator.ApiOperatorError as exc:
             raise ControlPlaneError(str(exc)) from None
+
+    def lifecycle(self, verb, *_args, **_kwargs):
+        """Frame lifecycle verbs have no hq-service route yet (``lifecycle`` stays in
+        :data:`API_UNROUTED`). Emergency admission/revocation is the operator's break-glass, so
+        its refusal names the explicit way out rather than the generic unrouted error: the
+        protected SQL route, opted into for this one invocation (bh-4y946b). Nothing is
+        written and SQL is never tried implicitly."""
+        if verb in EMERGENCY_VERBS:
+            raise HqPlaneUnavailable(
+                f"lifecycle: {verb}: hq-service has no emergency-admission route, so an "
+                "hq.route api host cannot write it; opt in to the protected SQL route for "
+                f"this one command: BH_HQ_ROUTE=sql {config.BINARY_ALIAS} host {verb} ... "
+                "--operator-settings <file> (or $BH_HQ_OPERATOR_SETTINGS) naming the "
+                "hq.sql.authority_writer binding"
+            )
+        raise _no_api_route("lifecycle")
 
     def __getattr__(self, name):
         if name in API_UNROUTED:

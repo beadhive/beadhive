@@ -56,6 +56,23 @@ def release_conflict_estimator(cfg, entry) -> str:
     return str(release_value(cfg, entry, "conflict_estimator", "file-overlap"))
 
 
+def release_preflight_defers_to_push(host=None) -> bool:
+    """``release.preflight_defers_to_push`` (bh-er64ua; default false): may THIS host's bump
+    preflight pass without a release proof of R when the release push will prove B (step 2 of
+    trust ADR Amendment RX, RX.6)?
+
+    HOST layer only: read from ``host`` (default: the validated host document,
+    ``config.load_host()``), never from ``config.load()``'s merged view.  So neither a fleet
+    document (``fleet.yaml`` or the SQL route's) nor a per-hive ``release`` override can turn it
+    on for a frame.  Only ``True`` itself turns it on; an unreadable host document reads off."""
+    try:
+        host = host if host is not None else _config.load_host()
+    except Exception:  # noqa: BLE001 -- an unreadable host layer never opts a frame in
+        return False
+    section = host.get("release") if isinstance(host, dict) else None
+    return isinstance(section, dict) and section.get("preflight_defers_to_push") is True
+
+
 # ---- release channel staleness (bh-7daa6.6) ---------------------------------
 # How long `stable` may trail `latest` before `bh doctor` says so. Per-hive-overridable like the
 # rest of `release.*`, because the right number is a function of the hive's own release cadence.
@@ -218,6 +235,7 @@ __all__ = [
     "release_conflict_estimator",
     "release_channel_stale_days",
     "release_channel_stale_releases",
+    "release_preflight_defers_to_push",
     "claude_cfg",
     "claude_value",
     "claude_source",

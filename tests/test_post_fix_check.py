@@ -15,6 +15,8 @@ from beadhive import post_fix_check, validation_ledger, validation_records, work
 from harness.validation_state import pointer as verdict_pointer
 from test_converge import _calls, _check, _full_runner, _git, _hive, _junit, _name, _subset
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 _BEAD, _BRANCH = "mr-1", "b"
 
 

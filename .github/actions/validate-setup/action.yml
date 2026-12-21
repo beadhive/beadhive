@@ -1,0 +1,187 @@
+# Toolchain, venv and fence for one validate job (bh-d0q7vs). Used by the shard and collect jobs
+# of .github/workflows/validate.yml, after they check out the candidate C, and of
+# .github/workflows/validate-dispatch.yml (bh-rvl3a7), which checks out the validator (`tooling`)
+# and the candidate (`candidate`) side by side: the pinned installer and its pins come from
+# `tooling`, the venv and the rust toolchain files from `candidate`.  Both default to the
+# workspace, which is validate.yml's single checkout.  Cold on purpose: there is no cache step in
+# here, restore or save.  The fence comes up BEFORE the uv sync, which runs in `tooling`'s
+# containment (scripts/validate_runner.py fence --share-network, bh-08gx1e): the candidate's
+# build hooks never run on the bare runner.
+#
+# `profile: collect` is validate-dispatch.yml's collect job (bh-kw7p2o).  That job only expands a
+# key's recipe and collects its tests (pytest --collect-only), and it already runs candidate code
+# on the bare runner (the recipe's dry run, `uv run` and the collection itself), so a fence would
+# prove nothing there and no fence proof is written.  It installs uv, just and bd only (bd: the
+# integration recipe's first line checks it is on PATH): no Node (only markdownlint, the docs key,
+# needs it), no git from source (no git runs while tests are collected; the stock git serves the
+# collection's `shutil.which` probes), no bubblewrap, no AppArmor sysctl and no warm cache (the
+# --offline package legs never run in a collection).  BH_ISOLATION=none makes the candidate's own
+# scripts/isolate run the collection unfenced whatever the runner image ships, so a stray bwrap
+# under the AppArmor userns restriction cannot fail it.  The collected ids are compared with
+# what the fenced shards ran by the partition job, so a selection that differs fails the run.
+name: validate-setup
+description: Install the pinned toolchain, sync the venv and enable the bubblewrap fence.
+inputs:
+  key:
+    description: the attest key the job runs (the rust key also needs cargo-deny and rustup)
+    required: true
+  tooling:
+    description: the validator's checkout (scripts/install_toolchain.py and scripts/toolchain.toml)
+    required: false
+    default: "."
+  candidate:
+    description: the candidate's checkout (its uv.lock and rust toolchain files)
+    required: false
+    default: "."
+  profile:
+    description: full (every tool, the fence, the warm cache) or collect (a collect job, above)
+    required: false
+    default: full
+runs:
+  using: composite
+  steps:
+    - name: drop the Microsoft apt source (before any apt step, bh-5res9t)
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/drop-microsoft-apt-source.sh"
+
+    - name: check the profile (full or collect, nothing else)
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        case "$PROFILE" in
+          full | collect) ;;
+          *)
+            echo "::error title=validate-setup::unknown profile '$PROFILE' (full or collect)"
+            exit 1
+            ;;
+        esac
+
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      if: ${{ inputs.profile != 'collect' }}
+      with:
+        node-version: "22" # markdownlint-cli2 (the docs key) needs Node >= 22
+
+    - name: pinned toolchain root (outside $HOME, visible read-only inside the fence)
+      shell: bash
+      run: |
+        # The installer does use sudo when its prefix is not writable, but on the runner
+        # /usr/local/bin is writable yet not owned by the runner user, so `install -d` fails to
+        # chmod it; a prefix the runner user owns avoids that.  Outside $HOME because
+        # the fence (scripts/isolate) replaces $HOME inside it.
+        sudo mkdir -p /opt/bh-validate
+        sudo chown "$(id -u):$(id -g)" /opt/bh-validate
+        mkdir -p /opt/bh-validate/bin
+        echo /opt/bh-validate/bin >>"$GITHUB_PATH"
+
+    - name: install the pinned toolchain (scripts/toolchain.toml)
+      shell: bash
+      env:
+        ATTEST_KEY: ${{ inputs.key }}
+        TOOLING: ${{ inputs.tooling }}
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        export PATH="/opt/bh-validate/bin:$PATH"
+        installer="$TOOLING/scripts/install_toolchain.py"
+        if [ "$PROFILE" = collect ]; then
+          # A collection needs the recipe runner, the venv's uv and bd on PATH; nothing else.
+          python3 "$installer" --prefix /opt/bh-validate/bin --tool uv --tool just --tool bd
+          exit 0
+        fi
+        # Default tools: uv, just, bd, dolt, osv-scanner, jq, markdownlint-cli2.
+        python3 "$installer" --prefix /opt/bh-validate/bin
+        # git 2.55.0 from source always (oracle-corpus parity); cargo-deny for the rust key only.
+        extra=(--tool git)
+        if [ "$ATTEST_KEY" = rust ]; then extra+=(--tool cargo-deny); fi
+        python3 "$installer" --prefix /opt/bh-validate/bin "${extra[@]}"
+
+    - name: rust toolchains (the rust key only)
+      if: ${{ inputs.key == 'rust' && inputs.profile != 'collect' }}
+      shell: bash
+      working-directory: ${{ inputs.candidate }}
+      run: |
+        date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+        rustup toolchain install "nightly-$date" --profile minimal --component rustfmt
+        rustup toolchain install || rustup show
+
+    - name: enable the fence (bubblewrap + the AppArmor userns sysctl, bh-q442v)
+      # Before the uv sync: the candidate's build hooks run in the validator's containment,
+      # which needs bwrap (bh-08gx1e).
+      if: ${{ inputs.profile != 'collect' }}
+      shell: bash
+      run: |
+        # Runner-network flakes (apt-get update exit 100) are transient: retry a bounded number
+        # of times with backoff, logging each retry, then fail loudly (bh-6l46wa.4).
+        retry() {
+          local attempts=4 attempt=1 delay=2
+          until "$@"; do
+            rc=$?
+            if [ "$attempt" -ge "$attempts" ]; then
+              echo "validate-setup: '$*' failed after $attempts attempts (exit $rc)" >&2
+              return "$rc"
+            fi
+            echo "validate-setup: '$*' failed (exit $rc), retry $attempt/$((attempts - 1)) in ${delay}s" >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+            delay=$((delay * 2))
+          done
+        }
+        if ! command -v bwrap >/dev/null 2>&1; then
+          # The Microsoft apt source was already dropped by the first step of this action.
+          retry sudo apt-get update -qq >/dev/null
+          retry sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >/dev/null
+        fi
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent true; then
+          echo "FENCE_STATE=fenced"
+        else
+          # Informational only: the validator's containment and fence need bwrap and refuse
+          # without it (exit 125), so no candidate code runs unfenced on a fenced key's runner.
+          echo "FENCE_STATE=unfenced (bwrap cannot build a fence; the validator's fence will refuse)"
+        fi
+        echo "BH_GRANT_CPUS=$(nproc)" >>"$GITHUB_ENV"
+
+    - name: uv sync (venv, and an offline cache for the --offline package legs)
+      if: ${{ inputs.profile != 'collect' }}
+      shell: bash
+      working-directory: ${{ inputs.candidate }}
+      env:
+        TOOLING: ${{ inputs.tooling }}
+      run: |
+        # ONE uv cache for the job (bh-q442v E5b): the fence would otherwise pick the empty
+        # managed cache on the same device as .venv, and the fenced --offline syncs would miss.
+        export UV_CACHE_DIR="$HOME/.cache/uv"
+        mkdir -p "$UV_CACHE_DIR" # the containment binds it writable only when it exists
+        echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
+        # Never reclaim this cache from admission on a runner (bh-55z75u.3; also set by the workflow).
+        echo "BH_VALIDATION_UV_RECLAIM=0" >>"$GITHUB_ENV"
+        # A sync builds the candidate's own packages, and their build hooks are candidate code: it
+        # runs in the validator's containment (bh-08gx1e), never on the bare runner, where it could
+        # rewrite the validator or the fence proof.  The validator's fence with the host network
+        # kept for the downloads: read-only host, tmpfs HOME, no sudo (no_new_privs), its own PID
+        # namespace, the container sockets hidden.  bwrap is required; there is no fallback.
+        contain=(python3 -I "$GITHUB_WORKSPACE/$TOOLING/scripts/validate_runner.py" fence
+          --share-network --checkout "$PWD" --)
+        "${contain[@]}" uv sync --locked
+        # The warm venv only fills the cache; it lives in the containment's scratch TMPDIR.
+        "${contain[@]}" sh -c \
+          'UV_PROJECT_ENVIRONMENT="$TMPDIR/warm-venv" exec uv sync --locked --all-packages --all-groups -q'
+        "${contain[@]}" uv sync --locked --inexact --no-default-groups \
+          --package beadhive-package-template -q
+
+    - name: the collect profile's venv (no fence, no warm cache; above)
+      if: ${{ inputs.profile == 'collect' }}
+      shell: bash
+      working-directory: ${{ inputs.candidate }}
+      run: |
+        export UV_CACHE_DIR="$HOME/.cache/uv"
+        mkdir -p "$UV_CACHE_DIR"
+        {
+          echo "UV_CACHE_DIR=$UV_CACHE_DIR"
+          echo "BH_VALIDATION_UV_RECLAIM=0" # never reclaim from admission on a runner
+          echo "BH_GRANT_CPUS=$(nproc)"     # the same -n the full profile's lines carry
+          echo "BH_ISOLATION=none"          # the candidate's scripts/isolate: no fence (above)
+        } >>"$GITHUB_ENV"
+        # The job runs candidate code unfenced from here on anyway (the profile's header).
+        uv sync --locked
+        uv sync --locked --inexact --no-default-groups --package beadhive-package-template -q

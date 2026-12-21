@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -15,13 +16,13 @@ from pathlib import Path
 from typing import Any
 
 # Bare sibling import for `python scripts/capability_closeout.py` (scripts/ on sys.path, not
-# repo root); Pants can't infer it since the module lives under the `scripts.` namespace.
-# The real edge is declared explicitly in scripts/BUILD.
+# repo root).
 from check_import_boundaries import (
-    _cycle_digest,  # pants: no-infer-dep
-    _cyclic_edges,  # pants: no-infer-dep
-    check,  # pants: no-infer-dep
-    collect_imports,  # pants: no-infer-dep
+    _cycle_digest,
+    _cyclic_edges,
+    check,
+    collect_imports,
+    render_cycle_snapshot,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -499,6 +500,43 @@ def _baseline_metrics(module: str, baseline_map: dict[str, Any]) -> dict[str, An
     return {**structural, "execution_and_coverage": BASELINE_EXECUTION[module]}
 
 
+_AGGREGATE_SNAPSHOT = re.compile(r"^\[cycle_snapshot\]\n(?:\w+ = [^\n]*\n)*", re.MULTILINE)
+
+
+def _per_edge_ledger(source_root: Path, ledger_path: Path) -> list[str]:
+    """Rewrite a pre-bh-q1xyzo ledger's aggregate ``[cycle_snapshot]`` as per-edge records.
+
+    The measured ledger committed a digest and counts over every cyclic edge; today's checker
+    reads one exact line per edge instead. The historical aggregate is verified against the
+    historical tree exactly as the checker of that era did, and only then replaced by the
+    per-edge lines of that same tree, so the replay keeps its ratchet. Returns the mismatches.
+    """
+    text = ledger_path.read_text(encoding="utf-8")
+    snapshot = tomllib.loads(text).get("cycle_snapshot", {})
+    if "sha256" not in snapshot:
+        return []
+    modules, edges, _dynamic = collect_imports(source_root)
+    components, cyclic = _cyclic_edges(modules, edges)
+    actual = {
+        "sha256": _cycle_digest(cyclic),
+        "components": len(components),
+        "modules": sum(len(component) for component in components),
+        "edges": len(cyclic),
+        "symbols": sum(len(edge.symbols) for edge in cyclic),
+    }
+    errors = [
+        f"historical cycle snapshot {name} changed: expected {snapshot.get(name)}, got {value}"
+        for name, value in actual.items()
+        if snapshot.get(name) != value
+    ]
+    rendered = render_cycle_snapshot(source_root, ledger_path)
+    text, replaced = _AGGREGATE_SNAPSHOT.subn(lambda _match: rendered, text, count=1)
+    if replaced != 1:
+        return [*errors, "historical ledger has no aggregate [cycle_snapshot] block to replace"]
+    ledger_path.write_text(text, encoding="utf-8")
+    return errors
+
+
 def build_proof() -> dict[str, Any]:
     try:
         return _build_proof()
@@ -528,9 +566,10 @@ def _build_proof() -> dict[str, Any]:
         ledger_path = root / LEDGER_PATH
         ledger_path.parent.mkdir(parents=True, exist_ok=True)
         ledger_path.write_text(ledger_source, encoding="utf-8")
+        historical = _per_edge_ledger(root / "src", ledger_path)
         checked = check(root / "src", ledger_path)
-    if checked.errors:
-        raise RuntimeError("; ".join(checked.errors))
+    if historical or checked.errors:
+        raise RuntimeError("; ".join([*historical, *checked.errors]))
     closures = _closure_rows()
     modules = {}
     for module in MODULES:

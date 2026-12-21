@@ -1,0 +1,7 @@
+# fx-bbb  Fixture task B
+
+## Requirements / goals
+Task B waits for A.
+
+## Validate with
+true

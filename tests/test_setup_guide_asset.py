@@ -27,6 +27,14 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/assets/guides/setup/**",
+        "tests/schemas/agentguides-0.1/guide.schema.json",
+        "tests/schemas/agentguides-0.1/skill-guide-extension.schema.json",
+    ]
+)
+
 jsonschema = pytest.importorskip("jsonschema")
 
 _REPO = Path(__file__).resolve().parents[1]

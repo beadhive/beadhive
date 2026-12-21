@@ -282,8 +282,9 @@ class BeatEvidence:
 
 def no_in_daemon_beat() -> Finding:
     """A frame's beat leg until the daemon sends beats itself (``bh-nnh6f9``): the beat units
-    keep no record of HQ's verdict, so there is no evidence and the gate holds. Frames cannot
-    switch in sub-epic B anyway (``bh-host-launch switch`` refuses on a frame)."""
+    keep no record of HQ's verdict, so there is no evidence and the gate holds. A frame switches
+    only by hand (``bh-host-launch switch --rollout``; without ``--rollout`` it refuses on a
+    frame), so the operator confirms or rolls back the held switch."""
     return Finding(INCONCLUSIVE, "no in-daemon beat yet (bh-nnh6f9): the gate holds on a frame")
 
 

@@ -45,6 +45,7 @@ class HostInitCommandRunner:
             cwd,
             worktree_root=config.worktrees_root(self.cfg),
             ephemeral=config.worktrees_ephemeral(self.cfg),
+            disk_policy=cache_locality.disk_policy_for(self.cfg),
         )
         run_kwargs: dict[str, Any] = {"cwd": str(cwd), "check": False}
         notes: list[str] = []

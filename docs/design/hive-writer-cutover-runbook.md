@@ -13,17 +13,20 @@ and §3 (R1–R5), cases T1–T6.
 
 A cut-over hive carries its own writer fence in its Dolt data: `bh_writer`, `bh_epoch_live`,
 `bh_write_mark` and 44 `bh_*` triggers (42 guard triggers on the 14 versioned bd tables, plus 2
-monotonic triggers). From then on the hive's data is the switch ("data is the switch",
+monotonic triggers). A bd 1.4 store (schema v74) has four more versioned tables, guarded the same
+way, so it carries 56 (`fence_schema.GUARDED_IF_PRESENT`, `bh-h4a82k.6`); every count below is
+the one for the store's schema. From then on the hive's data is the switch ("data is the switch",
 condition 12). No `host.yaml` or fleet-config key turns it on, and nothing cuts a hive over
 automatically. During coexistence (Φ2) the legacy carriers, the HQ placement and
 `refs/bh/epoch`, stay in lockstep with `bh_writer` on every adopt.
 
-The verb has three actions:
+The verb has these actions (orphans and orphan-merge are in §4a):
 
 | Command | Effect |
 |---|---|
 | `bh hive fence cutover <hive> --others-published` | Runs C1–C6 on this host, which must be the current holder. Idempotent. On a replica of a hive that is already cut over, it provisions only the replica's identity, and the flag is not needed. |
 | `bh hive fence status <hive> [--json]` | Read-only. Prints `{hive, E, cutover commit, ref sha, fence_audit, trigger count}`. Exits 1 on any finding. |
+| `bh hive fence repair <hive> [--json]` | On the writer of a hive that is already cut over: re-runs the idempotent fence install so this node carries every trigger its schema calls for (after bd 1.4 migrates a cut-over store, 44 -> 56). One local commit; never resets, seeds or pushes. Refuses, changing nothing, on any other host and on a hive that is not cut over (`bh-h4a82k.10`). |
 | `bh hive fence rollback <hive>` | Runs R1–R5 on the current `bh_writer` holder. On a replica of a hive that is already rolled back, runs only R5. |
 
 `bh doctor` reads the same status for every hive that is cut over on the host. It adds a
@@ -94,17 +97,17 @@ On the holder:
 ```sh
 bh hive fence status <hive>                         # expect: not cut over
 bh hive fence cutover <hive> --others-published
-bh hive fence status <hive>                         # expect: clean, 44 triggers
+bh hive fence status <hive>                         # expect: clean, 44 of 44 triggers (v74: 56)
 ```
 
 | Step | What the verb does | Refuses when |
 |---|---|---|
 | C1 | Reads `refs/bh/epoch` and HQ placement, and checks that this node has nothing unpublished. | You did not attest `--others-published`. The ref or placement is missing. The two carriers disagree (`placement_ahead` included). This host is not their holder. This node has unpublished work. |
 | C2 | Seeds `E = max(ref, placement)` with no bump, so in-flight claim tokens stay valid. | — |
-| C3 | Resets this node to the remote head, then makes one commit. The commit holds the tables, the ignore row `bh_local_%`, `bh_writer`/`bh_epoch_live` at `E`, the `adopt-E` and `cutover-E` sentinels and the guard (44 triggers). The commit message carries a `bh-cutover:` line with `hive`, `epoch`, `holder` and the `ref` sha. | The seed would not name this host at `E`. |
+| C3 | Resets this node to the remote head, then makes one commit. The commit holds the tables, the ignore row `bh_local_%`, `bh_writer`/`bh_epoch_live` at `E`, the `adopt-E` and `cutover-E` sentinels and the guard (44 triggers; 56 on v74). The commit message carries a `bh-cutover:` line with `hive`, `epoch`, `holder` and the `ref` sha. | The seed would not name this host at `E`. |
 | C4 | Provisions this host's `bh_local_ident` after the commit and before the push. The identity is never staged or pushed. | The ignore row is not on `HEAD`. |
 | C5 | Reserves `refs/bh/epoch` (`seq + 1`, a CAS on the sha that C1 read), pushes without force, and verifies the reservation. A non-fast-forward push resets the node and redoes C3, up to 3 rounds. | The ref moved since C1, or every round lost the push race. |
-| C6 | Verifies that `fence_audit` is clean, that all 44 triggers are present, and that the holder's guard passes `CALL bh_guard_check()`. Then it prints the record. | Any check fails. This is the `CutoverFailed` case: the cutover is published but not verified. |
+| C6 | Verifies that `fence_audit` is clean, that every trigger the store's schema calls for is present, and that the holder's guard passes `CALL bh_guard_check()`. Then it prints the record. | Any check fails. This is the `CutoverFailed` case: the cutover is published but not verified. |
 
 On every refusal before C5's push, the verb resets the holder to the remote head and drops its
 identity, so nothing is published. Re-running a completed cutover is safe. It provisions a
@@ -137,7 +140,11 @@ without one as `identity unprovisioned`.
 - `epoch_regressed` — `bh_writer` is below an epoch that its own history reached.
 - `placement_ahead` — adopt incomplete. Re-run `bh host lease adopt <hive>` on the placed host.
 - `late_write` — a commit written before an adopt entered `main` after it (`bh-uhx2r` E2).
-- `guard: N of 44` — this node is short of triggers. Re-run the cutover while the hive is quiet.
+- `guard: N of 44` (`N of 56` on v74) — this node is short of triggers. On the writer, run
+  `bh hive fence repair <hive>` while the hive is quiet. A replica picks the triggers up on its
+  next pull. A cut-over store bd 1.4 migrated shows `44 of 56` until its guard is re-installed
+  this way; never re-run the cutover for it, which resets the node to the remote head (see the
+  migration runbook in [UPGRADING.md](../UPGRADING.md)).
 - `unmerged orphan frame/<id>/orphan-<epoch>-<n>` — a superseded frame diverted its unpublished
   commits there. Merge it on the writer (§4a).
 
@@ -167,20 +174,19 @@ bh hive fence orphans <hive>                       # read-only; doctor lists the
 bh hive fence orphan-merge <hive> --branch frame/<id>/orphan-<epoch>-<n>
 ```
 
-`orphan-merge` refuses, with nothing written, unless this host is the local `bh_writer` with all
-44 triggers, the remote writer is not ahead, the branch is an orphan on the remote and the merge
-raises no conflict. It never resolves a conflict, on `bh_*` or anywhere else, and it never runs
-a plain `vc merge`. In one SQL session it merges `--no-ff`, re-stamps the orphan's marks to the
+`orphan-merge` refuses, with nothing written, unless this host is the local `bh_writer` with all its
+schema's triggers, the remote writer is not ahead, the branch is an orphan on the remote and the
+merge raises no conflict. It never resolves a conflict, on `bh_*` or anywhere else, and it never
+runs a plain `vc merge`. In one SQL session it merges `--no-ff`, re-stamps the orphan's marks to the
 live epoch, clears the foreign-key violation rows and commits `bh: merge frame/…`. That is the
-subject `fence_audit`'s history check sanctions. Every statement after the merge is guarded in
-SQL on the merge being open, because bd's batch does not stop at a failing statement. It then
-publishes through the managed push. A merge that does not land as that exact merge commit is
-aborted, and local `main` is hard-reset to its pre-merge head (in server mode after the
-forwarder sessions are killed), so nothing the failed batch committed can be pushed. Run it
-while the hive is quiet: a write that lands on the writer during a failed merge is discarded
-with it. If the merge
-conflicts, reconcile the beads by hand on the writer (re-apply the orphan's edits as ordinary
-writes), then delete the orphan branch.
+subject `fence_audit`'s history check sanctions. Every statement after the merge is guarded in SQL
+on the merge being open, because bd's batch does not stop at a failing statement. It then publishes
+through the managed push. A merge that does not land as that exact merge commit is aborted, and
+local `main` is hard-reset to its pre-merge head (in server mode after the forwarder sessions are
+killed), so nothing the failed batch committed can be pushed. Run it while the hive is quiet: a
+write that lands on the writer during a failed merge is discarded with it. If the merge conflicts,
+reconcile the beads by hand on the writer (re-apply the orphan's edits as ordinary writes), then
+delete the orphan branch.
 
 ## 5. Rollback (R1–R5)
 
@@ -188,7 +194,7 @@ writes), then delete the orphan branch.
 |---|---|
 | R1 | **You** stop new adopts for the hive: pause dispatch and do not run `bh host lease adopt`. Then run `bh hive fence rollback <hive>` on the current `bh_writer` holder. The verb refuses on any other host. |
 | R2 | The verb reads `floor = max(dolt_history_bh_writer, bh_writer, refs/bh/epoch, placement)` before it drops anything. It refuses a **below-floor** state, where the ref or placement does not name this host at the floor. Run a coexistence adopt (`bh host lease adopt <hive>`), then re-run the rollback. |
-| R3 | One commit drops the 44 triggers, `bh_guard_check()`, `bh_write_mark`, `bh_epoch_live` and `bh_writer`. It **keeps** the `dolt_ignore` row. |
+| R3 | One commit drops every `bh_*` trigger, `bh_guard_check()`, `bh_write_mark`, `bh_epoch_live` and `bh_writer`. It **keeps** the `dolt_ignore` row. |
 | R4 | The commit is published on the managed path: the ref is reserved (its epoch never moves back), then a fast-forward push, then verify. The verb never uses `--force`, `reset-data` or a ref rewind. |
 | R5 | The holder drops its `bh_local_ident`. **On every other replica**, run `bh hive fence rollback <hive>` after it pulls. That drops its identity. |
 

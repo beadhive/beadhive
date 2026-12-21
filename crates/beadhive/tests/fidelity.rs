@@ -774,9 +774,15 @@ fn session_start_hive_context_emits_the_payloads_json_unchanged() {
 fn session_start_preflight_reads_the_payload_version_through_the_shim() {
     let rig = Rig::new("hookpre");
     let input = "{\"session_id\":\"s1\"}";
-    // A current bh: silent, sentinel verdict=ok. An old one: a JSON advisory.
+    // A current bh: silent, sentinel verdict=ok. An old one: a JSON advisory. `BH_NATIVE=0`
+    // forces the payload: the shim answers `bh --version` itself otherwise (bh-ormz3p;
+    // `tests/native_version.rs`), and this test is about forwarding the payload's answer.
     for (version, advisory) in [("bh 0.43.0", false), ("bh 0.2.0", true)] {
-        let probe = [("PROBE", "hook-bh"), ("PROBE_VERSION", version)];
+        let probe = [
+            ("PROBE", "hook-bh"),
+            ("PROBE_VERSION", version),
+            ("BH_NATIVE", "0"),
+        ];
         let (direct, direct_sentinel) = hook(&rig, Mode::Direct, "bh-preflight.sh", input, &probe);
         assert_eq!(direct.stdout.is_empty(), !advisory, "{}", direct.out());
         assert!(

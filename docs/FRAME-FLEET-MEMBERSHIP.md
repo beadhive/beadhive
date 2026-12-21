@@ -204,7 +204,7 @@ bh host admit plan frame-builder-01
 bh host admit apply frame-builder-01 \
   --expected-revision <authority-revision> \
   --expected-host-id <host-incarnation> \
-  --expected-release <release-id> \
+  --expected-release <running-release-digest> \
   --operator-key <approved-operator-key> --confirm
 bh host admit check frame-builder-01
 ```
@@ -227,6 +227,31 @@ Apply a reviewed plan with that verb's `apply` action, `--expected-revision`,
 and `--confirm`; use `check` to read back protected state. `drain apply` also
 requires `--deadline`. `frame-retire` is frame lifecycle retirement; `bh host
 retire` is the separate host-local decommission workflow.
+
+`--expected-release` is the digest of the release the frame runs: the `release` a plan or
+check prints, read from its latest verified heartbeat. The registration's release
+(`registration_release` in the same output) is what the frame ran when it registered and is
+never refreshed, so it is shown for information only; a mismatch refusal prints both the
+expected and the running value (`bh-4y946b`). `bh host emergency-admit` likewise binds the
+running release to the grant's and keeps every identity check (frame, host, instance,
+beadyard, signing key, epoch). hq-service has no emergency-admission route yet, so on an
+`hq.route: api` host `emergency-admit` and `emergency-revoke` refuse and name the explicit
+opt-in: run that one command as `BH_HQ_ROUTE=sql bh host emergency-admit ...
+--operator-settings <file>` against the protected SQL authority writer.
+
+**Session-row frames** (`bh-r70zoy`). A data-switched SQL frame (`bh-owqdg`) is live by its
+server-stamped session row and has no signed heartbeat receipts. On the SQL authority writer,
+`emergency-admit` then judges that row: the plan prints `liveness_carrier: session`, the
+session's stamps and ages, and as `release` the release its evidence row measured. Each
+identity field a receipt binds has a session-row equivalent: frame, holder, instance, signing
+key and epoch come from the committed registry route that owns the session table, read at the
+grant's own authority head (which stands in for the receipt's audience); the session and
+evidence rows must name the grant's epoch; the beadyard comes from the signed registration;
+the config revision must be one the committed hive policies at that head bind. The session
+row must be fresh by the HQ server's clock and committed TTL (on this carrier freshness is
+checked, not waived), and the evidence row measured and current. A stale or foreign session,
+another epoch, another config revision, an unmeasured release or a downgrade is refused, and
+the refusal names the field. Conformance stays waived, and the 1800 s lifetime cap holds.
 
 **Writer placements stay on the incarnation** (`bh-7e01c`). A hive's writer placement (its HQ
 host lease) names a `host_id`, so a frame that joins with a new incarnation, for example on a

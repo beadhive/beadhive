@@ -2,17 +2,29 @@
 
 The M4 regression cannot be proved by a fake: it is specifically a disagreement between two bd
 query paths over a mixed persistent/ephemeral graph.  These tests build that graph in a disposable
-embedded hive and exercise the bh payload producer against the installed bd binary.
+server-mode hive (a copy of a run-wide template, bh-9u3pu8) and exercise the bh payload producer
+against the installed bd binary.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 
 from beadhive import work
-from harness.beads import bd, init_embedded, skip_if_no_bd
+from harness.beads import bd, skip_if_no_bd
+from harness.server_store import Stores, store_template, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
+
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
 
 
 def _create(hive, title, *, ephemeral=False, parent="") -> str:
@@ -33,14 +45,22 @@ def _molecule(hive, title, *, ephemeral=False) -> str:
     return (res.stdout or "").strip().splitlines()[-1]
 
 
-def _hive(tmp_path, prefix):
-    init_embedded(tmp_path, prefix)
-    return tmp_path
+@pytest.fixture
+def make_hive(tmp_path_factory, server_stores: Stores, monkeypatch):
+    """A fresh server-mode store with ``prefix``. The product's ``bd`` calls inherit the test's
+    environment, so its sandbox port is pinned to the store's own server."""
+
+    def make(prefix: str) -> Path:
+        store = server_stores.copy(store_template(tmp_path_factory, prefix), "hive")
+        store.pin_ambient_port(monkeypatch)
+        return store.path
+
+    return make
 
 
-def test_m4_open_persistent_gate_blocks_ephemeral_release_step(tmp_path):
+def test_m4_open_persistent_gate_blocks_ephemeral_release_step(make_hive):
     """Exact M4 topology: release wisp, three satisfied predecessors, persistent human gate."""
-    hive = _hive(tmp_path, "m4ready")
+    hive = make_hive("m4ready")
     molecule = _molecule(hive, "release run", ephemeral=True)
     attest = _create(hive, "attest", ephemeral=True, parent=molecule)
     bump = _create(hive, "bump", ephemeral=True, parent=molecule)
@@ -80,9 +100,9 @@ def test_m4_open_persistent_gate_blocks_ephemeral_release_step(tmp_path):
     assert release_row["blocked_by"][0]["id"] in (gate.stdout or "")
 
 
-def test_satisfied_persistent_molecule_step_remains_ready(tmp_path):
+def test_satisfied_persistent_molecule_step_remains_ready(make_hive):
     """Ordinary all-persistent molecules retain the ready answer users already expect."""
-    hive = _hive(tmp_path, "persistready")
+    hive = make_hive("persistready")
     molecule = _molecule(hive, "persistent run")
     predecessor = _create(hive, "done first", parent=molecule)
     step = _create(hive, "ready next", parent=molecule)

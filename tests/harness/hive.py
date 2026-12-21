@@ -1,33 +1,52 @@
-"""Hive builder: a real main clone under $GIT_WORKSPACE with embedded bd + a filesystem
+"""Hive builder: a real main clone under $GIT_WORKSPACE with bd + a filesystem
 git remote and a filesystem dolt remote, registered in the ws config.
 
 Identity + signing are written **repo-local** so ws-driven git ops (which scrub
 GIT_CONFIG_GLOBAL) still see them; the supervised modality inherits this human identity.
+
+The store is embedded by default. A hive built with ``stores=`` (bh-9u3pu8) is a SERVER-MODE
+hive instead: its ``.beads`` is a copy of a sealed run-wide template
+(:func:`server_beads_template`), it runs its own ``dolt sql-server`` and its own disposable
+``bd serve`` at the place the product resolves a registered hive's service
+(``$BH_HOME/run/beads-serve/<hive>``, the World's sandbox), and the hive selects
+``work.beads.route: api``, so the migrated cohorts' bead CRUD takes the Beads API route and
+fails closed rather than silently falling back to ``bd``. ``stores`` (a
+:class:`harness.server_store.Stores`) stops the service and the server by pid at teardown.
+
+The service is LAZY: it starts on the product's first resolution of THIS hive's Beads session
+(:func:`_serve_on_first_session`), so a test whose verbs never take the API route never pays
+for it, and a hive whose ``work`` block selects ``work.beads.route: cli`` (a deliberate
+CLI-route case) never starts one at all. A test that needs no Beads store whatsoever (pure git,
+e.g. ``bh work show`` / ``refine``) passes ``beads_store=False``: no ``.beads``, so any ``bd``
+call it makes fails loudly instead of being paid for silently.
 """
 
 from __future__ import annotations
 
-import fcntl
+import contextlib
 import hashlib
-import os
 import shutil
-import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from beadhive import config
+from beadhive import beads_routing, config, host_beads, registry
 
 from . import beads
+from .server_store import ServerStore, Stores, server_template
+from .server_store import stores as held_stores
 from .world import World, git
 
-#: Scratch hives are embedded-Dolt with no Beads service, so they opt into the bd CLI route
-#: explicitly (``work.beads.route``, bh-m36pc); the default ``api`` route would fail closed.
+#: Embedded scratch hives have no Beads service, so they opt into the bd CLI route explicitly
+#: (``work.beads.route``, bh-m36pc); the default ``api`` route would fail closed. A server-mode
+#: hive (``stores=``) runs its own service and takes the default ``api`` route instead.
 _DEFAULT_WORK = {
     "validate_cmd": "true",
     "review_gate": "human",
     "integration_branch": "main",
     "beads": {"route": "api+cli-fallback"},
 }
+_SERVER_BEADS = {"route": "api"}
 
 
 @dataclass
@@ -46,28 +65,21 @@ def _enable_batch_writes(beads_dir: Path) -> None:
         stream.write('\ndolt.auto-commit: "batch"\n')
 
 
-def empty_beads_template(shared_root: Path, prefix: str = "mr") -> Path:
-    """Publish one immutable empty embedded-bd store for all AGF cases in this pytest run.
+def server_beads_template(
+    tmp_path_factory, prefix: str = "mr", *, batch_writes: bool = False
+) -> Path:
+    """The ``.beads`` of one sealed, empty server-mode store with ``prefix`` for the whole run
+    (``bd init --server`` once, :func:`harness.server_store.server_template`). Pass it to
+    :func:`make_hive` as ``beads_template`` together with ``stores``; never write into it."""
+    from .server_store import init_server
 
-    Xdist workers share ``shared_root``. A file lock serializes the one real ``bd init`` and an
-    atomic rename publishes only a complete template. Every test deep-copies the result, so no
-    command ever opens the template database itself.
-    """
-    shared_root.mkdir(parents=True, exist_ok=True)
-    template = shared_root / f"empty-beads-{prefix}"
-    lock_path = shared_root / f"empty-beads-{prefix}.lock"
-    with lock_path.open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        if not template.is_dir():
-            staging = shared_root / f".empty-beads-{prefix}-{os.getpid()}-{uuid.uuid4().hex}"
-            staging.mkdir()
-            git("init", "-q", "-b", "main", cwd=staging)
-            beads.init_embedded(staging, prefix)
-            _enable_batch_writes(staging / ".beads")
-            os.replace(staging / ".beads", template)
-            shutil.rmtree(staging)
-        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-    return template
+    def build(root: Path) -> None:
+        init_server(root, prefix)
+        if batch_writes:
+            _enable_batch_writes(root / ".beads")
+
+    name = f"hive-beads-{prefix}" + ("-batch" if batch_writes else "")
+    return server_template(tmp_path_factory, name, build) / ".beads"
 
 
 def template_digest(template: Path) -> str:
@@ -80,9 +92,9 @@ def template_digest(template: Path) -> str:
 
 
 def _clone_beads_template(template: Path, destination: Path) -> None:
-    # The metadata project id is the database's embedded identity and must move with its cloned
-    # storage. Each destination is a private deep copy and never connects to a shared server.
-    shutil.copytree(template, destination)
+    # The metadata project id is the database's identity and must move with its cloned storage.
+    # Each destination is a private deep copy and runs its own server, never a shared one.
+    shutil.copytree(template, destination, symlinks=True)
 
 
 def _configure_human_identity(main: Path, world: World) -> None:
@@ -108,6 +120,44 @@ def _configure_human_identity(main: Path, world: World) -> None:
         )
 
 
+def _serve(world: World, stores: Stores, entry: dict) -> None:
+    """Own the server-mode hive's store, start its own server and pin the World's ambient
+    ``BEADS_DOLT_SERVER_PORT`` to it (product ``bd`` calls inherit it; the World's shared-server
+    port would be refused). Its ``bd serve`` is lazy (:func:`_serve_on_first_session`), and is
+    never wired for a hive on the CLI route."""
+    main = Path(registry.hive_dir(entry))
+    store = stores.adopt(main)
+    store.pin_ambient_port(world._monkeypatch)  # ``bd dolt start``: the store's own server
+    if beads_routing.route(entry) != beads_routing.ROUTE_CLI:
+        _serve_on_first_session(world, store, registry.hive_key(entry))
+
+
+def _serve_on_first_session(world: World, store: ServerStore, hive: str) -> None:
+    """Start ``store``'s ``bd serve``, where the product resolves hive ``hive``'s service, the
+    first time product code resolves that hive's Beads session.
+
+    Both product seams that open a hive session (``beads_routing``'s session resolution and
+    ``work_review.open_session``) call :func:`beadhive.host_beads.resolve_session` by module
+    attribute, so wrapping it (for this World only, through its monkeypatch) is the one place a
+    first use is seen. The wrapper never changes what the product resolves: it only makes sure
+    the service is running, then delegates. Another hive's resolution passes straight through,
+    and once the service runs the wrapper does nothing but delegate."""
+    resolve = host_beads.resolve_session
+
+    def resolve_session(main, *args, **kwargs):
+        if not store.serving:
+            spec = None
+            with contextlib.suppress(host_beads.HiveNotServable, KeyError, TypeError):
+                spec = host_beads.spec_for_dir(
+                    main, cfg=kwargs.get("cfg"), entry=kwargs.get("entry")
+                )
+            if spec is not None and spec.workspace == hive:
+                store.serve(spec=spec)
+        return resolve(main, *args, **kwargs)
+
+    world._monkeypatch.setattr(host_beads, "resolve_session", resolve_session)
+
+
 def make_hive(
     world: World,
     *,
@@ -119,11 +169,22 @@ def make_hive(
     with_remotes=False,
     batch_bd_writes=False,
     beads_template: Path | None = None,
+    stores: Stores | None = None,
+    beads_store: bool = True,
 ) -> Hive:
     """Build a hive. `with_remotes=True` also wires a bare git remote + a file:// dolt remote
     and publishes to them — needed ONLY by the remote-sandbox modality. The matrix modalities
     work entirely in linked worktrees, so they skip remotes (avoids a per-hive `bd dolt`
-    round-trip through the shared dolt sql-server, which is what stalled the suite)."""
+    round-trip through the shared dolt sql-server, which is what stalled the suite).
+
+    ``stores`` makes it a server-mode hive (see the module docstring); ``beads_template`` must
+    then be a :func:`server_beads_template` (:func:`server_hives` passes one for ``prefix``).
+    ``beads_store=False`` builds no Beads store at all (a pure-git test; see the module docstring).
+    """
+    if stores is not None and beads_template is None:
+        raise ValueError("a server-mode hive needs beads_template=server_beads_template(...)")
+    if not beads_store and (stores is not None or beads_template is not None or with_remotes):
+        raise ValueError("beads_store=False builds no store: no stores, template or remotes")
     main = world.ws_root / "github" / org / repo
     main.mkdir(parents=True)
     git("init", "-q", "-b", "main", cwd=main)
@@ -138,11 +199,13 @@ def make_hive(
     git("add", "-A", cwd=main)
     git("commit", "-qm", "chore: init", cwd=main)
 
-    if beads_template is None:
+    if not beads_store:
+        pass  # a pure-git hive: no ``.beads``, so a ``bd`` call against it fails loudly
+    elif beads_template is None:
         beads.init_embedded(main, prefix)
     else:
         _clone_beads_template(beads_template, main / ".beads")
-    if batch_bd_writes and beads_template is None:
+    if batch_bd_writes and beads_store and beads_template is None:
         # Every matrix case owns one isolated database and drives it sequentially. Deferring
         # Dolt commits avoids paying a durable commit for every intermediate fixture mutation;
         # the complete working set remains visible to each following real-bd process.
@@ -159,18 +222,34 @@ def make_hive(
         beads.add_file_remote(main, dolt_remote)
         beads.push(main)
 
+    defaults = {**_DEFAULT_WORK, "beads": _SERVER_BEADS} if stores is not None else _DEFAULT_WORK
     entry = {
         "provider": "github",
         "org": org,
         "repo": repo,
         "prefix": prefix,
         "kind": "personal",
-        "work": {**_DEFAULT_WORK, **(work or {})},
+        "work": {**defaults, **(work or {})},
     }
     cfg = config.load()
     cfg.setdefault("managed_repos", []).append(entry)
     config.save(cfg)
+    if stores is not None:
+        _serve(world, stores, entry)
 
     if chdir:
         world.chdir(main)
     return Hive(world, org, repo, prefix, main, git_remote, dolt_remote)
+
+
+@contextlib.contextmanager
+def server_hives(world: World, tmp_path_factory, root: Path) -> Iterator[Callable[..., Hive]]:
+    """``build(**make_hive_kwargs)`` -> a server-mode hive (``stores=``, bh-9u3pu8) on a copy of
+    :func:`server_beads_template` for its prefix; every one is stopped by pid on exit."""
+    with held_stores(root) as held:
+
+        def build(**kwargs) -> Hive:
+            template = server_beads_template(tmp_path_factory, kwargs.get("prefix", "mr"))
+            return make_hive(world, beads_template=template, stores=held, **kwargs)
+
+        yield build

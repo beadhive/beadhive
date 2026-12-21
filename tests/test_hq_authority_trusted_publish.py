@@ -44,22 +44,12 @@ def _signed_baseline(monkeypatch):
     hq_authority_enforce.reset_cache()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def _prepared_hqs(tmp_path_factory):
     """Override of the backend module's builder: the guard is installed by a trusted operator
-    (the grant that provisions the frame is still signed with the key)."""
-    prepared = {}
-
-    def get(prefixes, stale):
-        if prefixes not in prepared:
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setenv(MODE_ENV, "trusted")
-                prepared[prefixes] = git_hq._PreparedHq(
-                    tmp_path_factory.mktemp("trusted-hq"), prefixes, stale
-                )
-        return prepared[prefixes]
-
-    return get
+    (the grant that provisions the frame is still signed with the key). One per worker, shared
+    with the modules that import this fixture."""
+    return git_hq.prepared_hqs(tmp_path_factory, "trusted", {MODE_ENV: "trusted"})
 
 
 # ---- the gate and the marker ------------------------------------------------------------------

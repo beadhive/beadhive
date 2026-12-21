@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from bd_api_v0_client.types import UNSET
 from beadhive_core import FilingOutcome, MoleculeFilingFailed
-from beads_v1_3.types import UNSET
 
 from .transport import BdTransport
 

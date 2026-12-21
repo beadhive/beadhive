@@ -8,6 +8,10 @@ post-provision head, review and only then apply; the pre-provision plan is never
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["docs/design/frame-release-upgrade-runbook.md"])
+
 RUNBOOK = Path(__file__).resolve().parents[1] / "docs/design/frame-release-upgrade-runbook.md"
 
 

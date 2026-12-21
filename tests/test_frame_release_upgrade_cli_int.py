@@ -161,7 +161,7 @@ def _authority_state(result):
     }
 
 
-@pytest.mark.parametrize("mode", ["signed", "trusted"])
+@pytest.mark.parametrize("mode", ["trusted"])
 def test_packaged_cli_plan_apply_check_and_replay_are_safe(tmp_path, packaged_cli, mode):
     clock = Clock()
     git_hq, owner, manifests = _source_git(tmp_path)

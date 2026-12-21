@@ -20,6 +20,8 @@ from structlog.testing import capture_logs
 
 from beadhive import config, config_schema, doctor, log
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 # ---- schema introspection (config_schema.literal_choices / field_default) ----
 
 

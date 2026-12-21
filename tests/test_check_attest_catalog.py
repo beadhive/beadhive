@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["**"])
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_attest_catalog.py"
@@ -15,17 +20,61 @@ def test_catalog_partitions_check_all() -> None:
     assert MODULE.main() == 0
 
 
-def test_pants_profiles_fail_closed_on_missing_steps() -> None:
+def test_pants_recipes_are_retired_and_cannot_return() -> None:
     source = (ROOT / "justfile").read_text()
     assert MODULE.check(source) == []
-    for recipe, step in (
-        ("check-pants", "test-changed"),
-        ("check-all-pants", "pants-attest"),
-        ("check-all-pants", "pants-artifact-check"),
-    ):
-        declaration = next(line for line in source.splitlines() if line.startswith(f"{recipe}:"))
-        changed = source.replace(declaration, declaration.replace(f" {step}", ""), 1)
+    for recipe in ("check-pants", "pants-attest", "_pants"):
+        changed = source + f"\n{recipe}:\n    true\n"
         assert any(recipe in error for error in MODULE.check(changed))
+        quiet = source + f"\n@{recipe}:\n    true\n"
+        assert any(recipe in error for error in MODULE.check(quiet)), f"quiet @{recipe}"
+
+
+def test_quiet_recipes_are_seen_by_the_recipe_scanner() -> None:
+    source = "@pants-x:\n    true\n_hidden dep:\n    true\nplain:\n    true\n"
+    assert MODULE.recipe_names(source) == ["pants-x", "_hidden", "plain"]
+    imported = (ROOT / "justfile").read_text() + "\nimport 'other.just'\n"
+    assert any("import/mod" in error for error in MODULE.check(imported))
+
+
+def test_no_justfile_in_the_repo_calls_a_removed_pants_recipe() -> None:
+    removed = (
+        "_pants",
+        "check-pants",
+        "check-all-pants",
+        "architecture-pants-check",
+        "pants-attest",
+        "pants-artifact-check",
+        "pants-ci-benchmark-check",
+        "pants-shadow-check",
+        "pants-test-leaf",
+        "pants-test-changed",
+        "pants-test-dependents",
+        "stateful-pants",
+        "test-changed",
+    )
+    root_recipes = set(MODULE.recipe_names((ROOT / "justfile").read_text()))
+    assert not root_recipes & set(removed)
+    justfiles = sorted(ROOT.glob("packages/*/justfile")) + [ROOT / "justfile"]
+    assert len(justfiles) > 10
+    for path in justfiles:
+        text = path.read_text()
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            for recipe in removed:
+                assert not re.search(rf"(?<![\w-]){re.escape(recipe)}(?![\w-])", line), (
+                    f"{path.relative_to(ROOT)} calls removed recipe {recipe}: {line.strip()}"
+                )
+    for path in ROOT.glob("packages/*/justfile"):
+        assert "_pants" not in path.read_text(), path
+
+
+def test_package_justfile_test_recipes_run_native_pytest_on_their_own_tests() -> None:
+    for path in sorted(ROOT.glob("packages/*/justfile")):
+        text = path.read_text()
+        assert "uv run pytest" in text, path
+        assert '"/tests"' in text, path
 
 
 def test_check_all_native_cannot_be_hand_listed_or_lose_discovery() -> None:
@@ -77,16 +126,6 @@ def test_leaf_partition_requires_each_leaf_owned_once_and_the_union_complete() -
     assert MODULE.check(shared)
 
 
-def test_pants_only_steps_cannot_join_a_key() -> None:
-    source = (ROOT / "justfile").read_text()
-    changed = source.replace(
-        "attest-docs:\n    just lint-md\n",
-        "attest-docs:\n    just lint-md\n    just pants-attest\n",
-        1,
-    )
-    assert any("Pants-only step" in error for error in MODULE.check(changed))
-
-
 def test_a_new_attest_recipe_without_its_catalog_pieces_is_named() -> None:
     source = (ROOT / "justfile").read_text() + "\nattest-newkey:\n    just lint-md\n"
     errors = MODULE.check(source)
@@ -104,43 +143,27 @@ def test_recipe_body_is_checked_when_recipe_has_dependencies() -> None:
 
 def test_aliases_select_one_explicit_profile() -> None:
     source = (ROOT / "justfile").read_text()
-    changed = source.replace("check: check-native", "check: check-pants check-native", 1)
+    changed = source.replace("check: check-native", "check: check-native lint", 1)
     assert any("check must alias" in error for error in MODULE.check(changed))
 
 
 def test_alias_and_push_hook_profiles_cannot_drift() -> None:
     source = (ROOT / "justfile").read_text()
-    changed = source.replace("check-all: check-all-native", "check-all: check-all-pants", 1)
-    assert any("same profile" in error for error in MODULE.check(changed))
+    changed = source.replace("check-all: check-all-native", "check-all: check-native", 1)
+    assert any("check-all must alias" in error for error in MODULE.check(changed))
+    # Aliases are pinned to their -native twins (the single remaining profile).
+    assert MODULE._dependencies(source, "check") == ["check-native"]
+    assert MODULE._dependencies(source, "check-all") == ["check-all-native"]
     hook = (ROOT / "scripts" / "main-push-gate.sh").read_text()
     changed_hook = hook.replace(
-        'gate_cmd="just check-all-native"', 'gate_cmd="just check-all-pants"'
+        'gate_cmd="just check-all-native"', 'gate_cmd="just check-all-other"'
     )
     assert any("push hook" in error for error in MODULE.check(source, changed_hook))
-
-
-def test_pants_artifact_proof_cannot_disappear_from_its_recipe() -> None:
-    source = (ROOT / "justfile").read_text()
-    changed = source.replace(
-        "tests/test_beadhive_pants_artifacts.py::test_bh_pex_contains_and_resolves_the_backend",
-        "tests/test_beadhive_pants_artifacts.py::test_bh_pex_declares_the_plugin_in_its_build_closure",
-        1,
-    )
-    assert any("recursive PEX proof" in error for error in MODULE.check(changed))
 
 
 def test_architecture_key_owns_the_bootstrap_safe_gate_recipe() -> None:
     assert "architecture-structural-check" in MODULE.KEY_RECIPES["architecture-contracts"][1]
     assert "architecture-check" not in MODULE.KEY_RECIPES["architecture-contracts"][1]
-
-
-def test_catalog_names_match_pants_tag_slugs() -> None:
-    build_text = "\n".join(path.read_text() for path in ROOT.rglob("BUILD"))
-    # `rust` is native-only: Pants has no Rust support and owns crates/ only as an inert files
-    # target (no attest tag; rust-front-end-python-payload-adr A4), so it has no Pants slug.
-    native_only = {"rust"}
-    for key in MODULE.KEY_RECIPES.keys() - native_only:
-        assert f"attest:{key}" in build_text
 
 
 def test_no_selectorless_key_and_bd_probe_is_scoped_to_integration() -> None:
@@ -156,19 +179,6 @@ def test_no_selectorless_key_and_bd_probe_is_scoped_to_integration() -> None:
         for key, (_, leaves) in MODULE.KEY_RECIPES.items()
         if key != "integration"
     )
-
-
-def test_root_prose_and_exact_doc_reader_input_have_narrow_owners() -> None:
-    root_build = (ROOT / "BUILD").read_text()
-    tests_build = (ROOT / "tests" / "BUILD").read_text()
-
-    assert 'name="root-build-system"' in root_build
-    assert 'name="root-config"' in root_build
-    assert 'name="root-prose"' in root_build
-    assert 'name="root-guide-doc"' in root_build
-    assert 'tags=["category:docs", "attest:docs"]' in root_build
-    assert '"dependencies": ["//docs:docs-root", "//:root-guide-doc"]' in tests_build
-    assert "//:root-config" not in tests_build
 
 
 def test_justfile_recipes_and_docs_table_must_match_key_recipes() -> None:

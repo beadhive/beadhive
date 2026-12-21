@@ -52,3 +52,20 @@ def test_authenticated_daemon_to_installed_frame_bridge_real_process_path(tmp_pa
             "secret redaction",
         ],
     }
+
+
+def test_setup_budget_derives_from_shared_test_timeout() -> None:
+    from tests.harness import frame_bridge_live as live
+
+    assert live.setup_budget_seconds({"BH_TEST_TIMEOUT_SECONDS": "2400"}) == 2400.0
+    assert live.setup_budget_seconds({}) == live.DEFAULT_TEST_BUDGET_SECONDS
+    assert live.setup_budget_seconds({"BH_TEST_TIMEOUT_SECONDS": "junk"}) == 900.0
+    assert live.setup_budget_seconds({"BH_TEST_TIMEOUT_SECONDS": "0"}) == 900.0
+
+
+def test_setup_step_timeout_reports_budget_diagnostic(tmp_path: Path) -> None:
+    from tests.harness import frame_bridge_live as live
+
+    env = {"BH_TEST_TIMEOUT_SECONDS": "0.05", "PATH": "/usr/bin:/bin"}
+    with pytest.raises(RuntimeError, match="shared test budget of 0.05s"):
+        live._run("sleep", "5", cwd=tmp_path, env=env)

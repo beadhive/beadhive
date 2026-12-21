@@ -94,6 +94,10 @@ def test_internal_default_derives_from_bh_home_not_tilde(tmp_path, monkeypatch):
     monkeypatch.delenv("WS_HOME", raising=False)
     legacy = tmp_path / "opt" / "orca" / "workspace"  # ~/workspace under this same non-~ HOME
     monkeypatch.setattr(identity, "_legacy_root", lambda: legacy)
+    # Pin HOME to a sibling of tmp_path so the assertion holds on hosts (CI runners) whose
+    # real HOME is a parent of the pytest tmp dir.
+    fake_home = tmp_path.parent / f"{tmp_path.name}-home"
+    monkeypatch.setenv("HOME", str(fake_home))
     assert not str(non_tilde_home).startswith(str(Path.home()))
 
     assert identity.workspace_root() == str((non_tilde_home / "ws").resolve())

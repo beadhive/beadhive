@@ -54,11 +54,19 @@ from beadhive import (
 )
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 from beadhive.run import run as real_run
+from harness.git_quiet import QUIET_GIT_SETTINGS, quiet_git_env
 from harness.processes import process_context
 from harness.tree_templates import TreeTemplates, copy_tree, tree_digest, worker_templates
 from harness.validation_state import age as age_verdict
 
-_CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
+# Stripped of GIT_*, then given back the quiet-maintenance settings: the template repos are built
+# and copied under this env, so no detached `gc --auto` may hold maintenance.lock (bh-i2olnd).
+_CLEAN_ENV = {
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+    **quiet_git_env(),
+}
 _CP = namedtuple("CP", "returncode stdout stderr")
 
 
@@ -247,6 +255,18 @@ class FakeBd:
                 return _CP(1, "", f"cannot close {bead_id}: simulated permanent failure")
             bead = self.beads.setdefault(bead_id, {"id": bead_id})
             forced = "--force" in args
+            open_blockers = [
+                d["id"]
+                for d in bead.get("dependencies") or []
+                if d.get("dependency_type") == "blocks" and d.get("status") != "closed"
+            ]
+            if open_blockers and not forced:  # mirrors bd: refuses unless --force (bh-4scqlp)
+                return _CP(
+                    1,
+                    "",
+                    f"cannot close blocked issue {bead_id} is blocked by "
+                    f"{', '.join(open_blockers)} (use --force)",
+                )
             if bead_id in self.close_actor_guard and not forced:
                 assignee = bead.get("assignee") or ""
                 if assignee and actor != assignee:
@@ -435,8 +455,8 @@ class _NoFindingsBuildVerifier:
 def fake_build_verifier(monkeypatch):
     """Inject a fake ``BuildVerifierProvider`` at the doctor's build-verify seam (bh-um0rg).
 
-    ``doctor._data_build_verify`` keys on ``Path.cwd()``: from the repository root it finds
-    ``pants.toml`` and runs the real Pants verifier (~13 s per ``doctor_payload``), which is
+    ``doctor._data_build_verify`` keys on ``Path.cwd()``; a real verifier (once ~13 s per
+    ``doctor_payload``) is
     incidental to every doctor test that is not about build verification. Plugin discovery stays
     real; only the provider the discovered owner resolves to is replaced, through the existing
     ``providers=`` parameter of ``collect_build_verify_diagnostics``.
@@ -445,7 +465,7 @@ def fake_build_verifier(monkeypatch):
     from beadhive.bootstrap import build_verify
 
     fake = build_verify.BuildVerifierProvider(
-        "pants", lambda _selectors: _NoFindingsBuildVerifier()
+        "turbo", lambda _selectors: _NoFindingsBuildVerifier()
     )
     real = doctor.collect_build_verify_diagnostics
 
@@ -497,6 +517,9 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # The process cwd is the temp tree, not the checkout (bh-xma5bg): submit's validation
+    # watchdog and any git the product runs without a cwd start here, not in the real clone.
+    monkeypatch.chdir(tmp_path)
     return SimpleNamespace(
         main=main,
         wts=tmp_path / "wts",
@@ -506,6 +529,11 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
         templates=templates,
         monkeypatch=monkeypatch,
     )
+
+
+def test_the_hive_fixture_runs_in_its_temp_tree(hive):
+    """bh-xma5bg: submit's validation watchdog and no-cwd product git start here."""
+    assert Path.cwd().resolve() == hive.root.resolve()
 
 
 @pytest.fixture
@@ -1683,6 +1711,29 @@ def test_submit_clean_local_gate_no_push(hive, fakebd):
     assert fakebd.did("gate", "create", "--blocks", "mr-4")
     assert not _remote_has(hive, "wt/bead/issue/mr-4")  # local gate → no push
     assert fakebd.did("dolt", "push")  # bh-dw3e.6: submit pushes bead STATE regardless of gate
+
+
+def test_submit_with_the_single_pusher_requests_a_flush_and_never_pushes(hive, fakebd):
+    """bh-kptl2v: with ``hive.sync.single_pusher`` on, submit commits the bead state locally,
+    marks the store unpushed and requests an IMMEDIATE flush from the host daemon's pusher; it
+    never runs ``bd dolt push`` itself."""
+    from beadhive import hive_sync_state, state_unpublished
+
+    text = hive.cfg_path.read_text().replace(
+        "prefix: mr, kind: personal}",
+        "prefix: mr, kind: personal, hive: {sync: {single_pusher: true}}}",
+    )
+    hive.cfg_path.write_text(text)
+    config_store.clear_load_cache()
+    fakebd.seed("mr-4", title="t")
+    work.claim(bead="mr-4", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-4"), "feat: the change")
+    work.submit(bead="mr-4", hive="myrepo")
+    assert fakebd.states["mr-4"]["review"] == "pending"
+    assert not fakebd.did("dolt", "push")
+    assert fakebd.did("dolt", "commit")
+    assert hive_sync_state.recorded("mr").flush_requested_at is not None
+    assert len(state_unpublished.read_pending()) == 1
 
 
 def test_submit_reaps_only_the_exact_branch_refine_backups(hive, fakebd):
@@ -3065,6 +3116,138 @@ def test_merge_reports_failure_and_exits_nonzero_when_close_cannot_succeed(hive,
     assert fakebd.beads["mr-12"]["status"] != "closed"
 
 
+# ---- bh-4scqlp: never close past an open `blocks` dependency ----------------------------
+
+
+def _blocks(blocker, status="open"):
+    return {"id": blocker, "dependency_type": "blocks", "status": status}
+
+
+def _force_closes(fakebd, bead):
+    return [a for _actor, a in fakebd.calls if a[:2] == ["close", bead] and "--force" in a]
+
+
+def test_merge_keeps_bead_open_when_a_blocker_is_open(hive, fakebd, capsys):
+    """Row: open blocker x merge -> merged, bead KEPT OPEN, blocker named, no --force, exit 0."""
+    fakebd.seed("mr-40", title="t")
+    _take_to_approved(hive, fakebd, "mr-40")
+    fakebd.beads["mr-40"]["dependencies"] = [_blocks("mr-blk")]
+
+    work.merge(bead="mr-40", hive="myrepo", rm=False, molecule=False)  # exit 0: no raise
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert "and closed it" not in out
+    assert fakebd.beads["mr-40"]["status"] != "closed"
+    assert not _force_closes(fakebd, "mr-40")
+    # the code did land
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip() == "chore(merge): bead mr-40"
+    )
+    assert any(a[:2] == ["note", "mr-40"] and "mr-blk" in a[2] for _x, a in fakebd.calls)
+
+
+def test_merge_closes_when_every_blocker_is_closed(hive, fakebd):
+    """Row: closed blocker x merge -> closes as today (parent-child edges never count)."""
+    fakebd.seed("mr-41", title="t")
+    _take_to_approved(hive, fakebd, "mr-41")
+    fakebd.beads["mr-41"]["dependencies"] = [
+        _blocks("mr-done", status="closed"),
+        {"id": "mr-par", "dependency_type": "parent-child", "status": "open"},
+    ]
+
+    work.merge(bead="mr-41", hive="myrepo", rm=False, molecule=False)
+
+    assert fakebd.beads["mr-41"]["status"] == "closed"
+
+
+def test_merge_into_container_keeps_open_with_open_blocker(hive, fakebd, capsys):
+    """Row: open blocker x merge into the molecule container -> kept open, blocker named."""
+    _mol_branch(hive, "mr-1")
+    fakebd.seed("mr-1", title="epic")
+    cases = (("mr-1.1", [_blocks("mr-blk")]), ("mr-1.2", [_blocks("mr-ok", "closed")]))
+    for bid, blockers in cases:
+        fakebd.seed(bid, title="t", parent="mr-1", dependencies=blockers)
+        work.claim(bead=bid, as_="", hive="myrepo")
+        _commit(_wt_of(hive, bid), f"feat: {bid}")
+        work.submit(bead=bid, hive="myrepo")
+        fakebd.approve(bid)
+        work.merge(bead=bid, hive="myrepo", rm=False, molecule=False)
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert fakebd.beads["mr-1.1"]["status"] != "closed"
+    assert fakebd.beads["mr-1.2"]["status"] == "closed"
+    assert not _force_closes(fakebd, "mr-1.1")
+
+
+def test_reconcile_closes_a_kept_open_bead_once_the_blocker_closes(hive, fakebd, capsys):
+    """Re-running merge over the already-merged branch is the documented way out."""
+    fakebd.seed("mr-42", title="t")
+    _take_to_approved(hive, fakebd, "mr-42")
+    fakebd.beads["mr-42"]["dependencies"] = [_blocks("mr-blk")]
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)
+    assert fakebd.beads["mr-42"]["status"] != "closed"
+
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)  # still blocked
+    assert fakebd.beads["mr-42"]["status"] != "closed"
+    assert "mr-blk" in "".join(capsys.readouterr())
+
+    fakebd.beads["mr-42"]["dependencies"][0]["status"] = "closed"
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)
+    assert fakebd.beads["mr-42"]["status"] == "closed"
+
+
+def test_finish_keeps_epic_open_with_open_blocker(hive, fakebd, capsys):
+    """Row: open blocker x molecule finish -> container lands, epic kept open, blocker named,
+    swarm bead untouched; a re-run after the blocker closes reconciles and closes it."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.seed("mr-swarm", title="Swarm: mr-1", issue_type="molecule")
+    fakebd.swarms = [{"id": "mr-swarm", "epic_id": "mr-1", "status": "active"}]
+    fakebd.beads["mr-1"]["dependencies"] = [_blocks("mr-blk")]
+
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)  # exit 0
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert fakebd.beads["mr-1"]["status"] != "closed"
+    assert fakebd.beads["mr-swarm"].get("status") != "closed"
+    assert not _force_closes(fakebd, "mr-1")
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip()
+        == "chore(merge): molecule mr-1"
+    )
+
+    fakebd.beads["mr-1"]["dependencies"][0]["status"] = "closed"
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)  # reconcile
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert fakebd.beads["mr-swarm"]["status"] == "closed"
+
+
+def test_finish_closes_epic_when_blocker_is_closed(hive, fakebd):
+    """Row: closed blocker x molecule finish -> closes as today."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1"]["dependencies"] = [_blocks("mr-done", "closed")]
+
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)
+
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+
+
+def test_merge_group_keeps_only_the_blocked_member_open(hive, fakebd, capsys):
+    """Row: open blocker x batch merge -> that member kept open and named, the rest closed."""
+    _submit_and_approve_batch(hive, fakebd)
+    fakebd.beads["mr-1.2"]["dependencies"] = [_blocks("mr-blk")]
+
+    work.merge(bead="", group="mr-1.1,mr-1.2", hive="myrepo")  # exit 0
+
+    out = "".join(capsys.readouterr())
+    assert "mr-blk" in out and "KEPT OPEN" in out
+    assert fakebd.beads["mr-1.1"]["status"] == "closed"
+    assert fakebd.beads["mr-1.2"]["status"] != "closed"
+    assert not _force_closes(fakebd, "mr-1.2")
+
+
 # ---- review-label hygiene (bh-mgo3): clear stale review:pending on merge + backfill -------
 
 
@@ -4263,6 +4446,12 @@ def _restored_two_bead_molecule(hive, fakebd, epic="mr-1"):
         fakebd,
         [(("two-bead", epic), lambda h, f: _land_two_bead_molecule(h, f, epic))],
     )
+
+
+def test_the_template_fixture_git_env_disables_auto_maintenance(hive):
+    """Both the stripped env and the built template repo see maintenance off (bh-i2olnd)."""
+    for key, value in QUIET_GIT_SETTINGS.items():
+        assert _cfg_get(hive.main, key) == value
 
 
 def test_tree_template_restores_a_byte_identical_tree_with_working_git_paths(tmp_path):
@@ -6320,6 +6509,8 @@ def _early_main_landing(
     wt = _wt_of(hive, members[0]) if kind == "bead" else _batch_wt(hive, "early")
     superseded = _supersede_tip(hive, wt, linkage)
     message = subject or f"chore(merge): {name}"
+    if reverse_parents:  # main must move on, or the reversed merge fast-forwards (no merge commit)
+        _commit(hive.main, "chore: main moves on", fname="main-moves.txt")
     prior = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
     if reverse_parents:  # the work as first parent, the prior main as second
         _git("checkout", "-q", "-B", "scratch-reversed", branch, cwd=hive.main)
@@ -6442,15 +6633,33 @@ def _break_leaf_proof(hive, fakebd, members, bubble, mutation):
         fakebd.beads[member].update(status="in_progress", close_reason="")
     elif mutation == "nonancestor":
         _git("checkout", "-q", "-b", "scratch-nonancestor", f"{bubble}^", cwd=hive.main)
-        _git(
-            "merge",
-            "--no-ff",
-            f"{bubble}^2",
-            "-m",
-            f"chore(merge): bead {members[0]}",
-            cwd=hive.main,
+        # Same parents, tree and subject as the bubble: only a pinned, different date keeps the
+        # SHA from colliding with the bubble when both land in the same wall-clock second.
+        when = "2001-02-03T04:05:06+0000"
+        real_run(
+            [
+                "git",
+                "merge",
+                "--no-ff",
+                f"{bubble}^2",
+                "-m",
+                f"chore(merge): bead {members[0]}",
+            ],
+            cwd=str(hive.main),
+            check=True,
+            capture=True,
+            env={**_CLEAN_ENV, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
         )
         orphan = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
+        assert orphan != bubble
+        ancestry = real_run(
+            ["git", "merge-base", "--is-ancestor", orphan, "main"],
+            cwd=str(hive.main),
+            check=False,
+            capture=True,
+            env=_CLEAN_ENV,
+        )
+        assert ancestry.returncode == 1, "orphan must not be an ancestor of main"
         _git("checkout", "-q", "main", cwd=hive.main)
         fakebd.beads[member]["metadata"] = {"git.commits": json.dumps([orphan])}
 
@@ -6511,23 +6720,48 @@ def test_leaf_landed_on_main_proof_refuses_other_beads_bubble(hive, fakebd, caps
     assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
 
 
-@pytest.mark.parametrize(
-    ("kind", "linkage"),
-    [
-        ("bead", "recorded"),
-        ("batch", "recorded"),
-        ("bead", "bubble-only"),
-        ("batch", "stale-only"),
-    ],
-)
-def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind, linkage):
-    """Canonical subject + two parents + linked metadata, but the work is the first parent."""
-    epic = f"mr-neg-reversed-{kind}-{linkage}"
-    _early_main_landing(hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage)
+@pytest.mark.parametrize("kind", ["bead", "batch"])
+def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind):
+    """Canonical subject + two parents + linked metadata, but the work is the first parent.
+
+    Main advances first, so the reversed merge is a real two-parent commit (bead tip first), and
+    the linked commits reachable from the first parent are refused outright.
+    """
+    epic = f"mr-neg-reversed-{kind}-recorded"
+    members, bubble = _early_main_landing(
+        hive, fakebd, epic, kind, reverse_parents=True, linkage="recorded"
+    )
+    parents = _git("rev-list", "--parents", "-n", "1", bubble, cwd=hive.main).stdout.split()[1:]
+    assert len(parents) == 2  # a real merge, not a fast-forward
+    ahead = _git("rev-list", "--count", f"{parents[0]}..{parents[1]}", cwd=hive.main)
+    assert int(ahead.stdout) > 0  # main moved on: the second parent adds something
     work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
     policy = _epic_policy(capsys, epic)
     assert not policy["valid"]
-    assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+    expected = f"{MISSING_INTEGRATION}: {', '.join(members)}"
+    assert expected in policy["errors"], policy["errors"]
+
+
+@pytest.mark.parametrize(("kind", "linkage"), [("bead", "bubble-only"), ("batch", "stale-only")])
+def test_landed_on_main_proof_accepts_reversed_bubble_only_residual(
+    hive, fakebd, capsys, kind, linkage
+):
+    """Pins the documented bubble-only fallback residual as CURRENT behaviour, not a goal.
+
+    With no carried linked commit, the proof falls back to the bubble's position (see the
+    ``_bubble_carries_child_commits`` docstring in ``work_logic.py``): a reversed merge whose
+    second parent introduces something and which sits on base's first-parent chain is accepted.
+    A later change to that must update this test deliberately.
+    """
+    epic = f"mr-residual-reversed-{kind}-{linkage}"
+    members, bubble = _early_main_landing(
+        hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage
+    )
+    assert len(_git("rev-list", "--parents", "-n", "1", bubble, cwd=hive.main).stdout.split()) == 3
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert policy["valid"], policy["errors"]
+    assert policy["integrated_children"] == policy["direct_children"] == len(members) + 2
 
 
 @pytest.mark.parametrize("kind", ["bead", "batch"])
@@ -9606,3 +9840,64 @@ def test_keys_model_merge_main_profile_wins_onto_main(hive, fakebd, tmp_path, ca
     out = capsys.readouterr().out
     assert "alpha: not required by merge" in out
     assert "beta: " in out and "beta: not required" not in out
+
+
+# ---- advisory remote-run records (bh-euyxw3) ------------------------------------------------
+
+_ADVISORY_RUN_URL = "https://github.com/example/example/actions/runs/1"
+
+
+def _red_advisory(hive, rev, key="stateful"):
+    """Store a RED advisory remote-run record (bh-euyxw3) for ``rev``'s tree."""
+    tree = _git("rev-parse", f"{rev}^{{tree}}", cwd=hive.main).stdout.strip()
+    report = hive.root / f"advisory-{key}.xml"
+    report.write_text(
+        '<testsuite><testcase name="a"><failure message="boom"/></testcase></testsuite>'
+    )
+    verdict = {
+        "schema": 1,
+        "tree": tree,
+        "sha": _git("rev-parse", rev, cwd=hive.main).stdout.strip(),
+        "key": key,
+        "backend": "gh-actions",
+        "run_url": _ADVISORY_RUN_URL,
+        "wall_seconds": 1.0,
+        "outcome": "fail",
+        "exit_code": 1,
+    }
+    validation_records.ingest_advisory(hive.main, verdict, [report])
+
+
+def test_show_warns_about_a_red_advisory_record_and_still_exits_zero(hive, fakebd, capsys):
+    """bh-euyxw3: a red remote run is one warning line naming the key and run URL, no refusal."""
+    fakebd.seed("mr-1", title="t")
+    work.claim(bead="mr-1", as_="", hive="myrepo")
+    _commit(_wt_of(hive, "mr-1"), "feat: the change")
+    _red_advisory(hive, "wt/bead/issue/mr-1")
+    capsys.readouterr()
+
+    work.show(bead="mr-1", view=["log"], json_out=False, hive="myrepo")
+
+    out = capsys.readouterr().out
+    [line] = [row for row in out.splitlines() if "advisory" in row]
+    assert line.startswith("⚠ advisory stateful: FAIL")
+    assert _ADVISORY_RUN_URL in line
+
+
+def test_finish_preflight_warns_about_a_red_advisory_record_and_still_lands(hive, fakebd, capsys):
+    """bh-euyxw3: advisory remote runs are a preflight warning line, never a finish refusal."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1"]["issue_type"] = "epic"
+    _red_advisory(hive, "wt/bead/epic/mr-1", key="unit")
+    capsys.readouterr()
+
+    work.finish(epic="mr-1", hive="myrepo")
+
+    err = capsys.readouterr().err
+    [line] = [row for row in err.splitlines() if "advisory" in row]
+    assert line.startswith("⚠ advisory unit: FAIL") and _ADVISORY_RUN_URL in line
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip()
+        == "chore(merge): molecule mr-1"
+    )

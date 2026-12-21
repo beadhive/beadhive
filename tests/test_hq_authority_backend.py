@@ -31,12 +31,22 @@ from beadhive.hq_control_plane import (
     install_guard,
     registration_ref,
 )
+from harness import worker_exit
+from harness.shared_build import once_per_worker
+from harness.short_socket_dir import short_socket_dir
 
 # The stale-takeover HQ runs its operator plane on one timeline that lags the real clock by this
 # much, from provisioning onward. The pre-receive hook reads the real clock, so a receipt with a
 # lease shorter than the lag is already aged when it is accepted, while every first_seen, grant
 # and authority issued_at the plane stamps still comes from the same (lagged) timeline.
 STALE_TIMELINE_LAG_S = 31
+# A prepared HQ's hive policy and authority grant are valid this long from its build.
+PREPARED_VALIDITY_S = 3600
+#: First element of a prepared HQ's ``once_per_worker`` key: (PREPARED_HQ, kind, prefixes, stale).
+PREPARED_HQ = "prepared-hq"
+
+# frame_process spawns hq_frame_sandbox.__file__ (a script inside the checkout): a whole-tree read.
+pytestmark = pytest.mark.reads_repo(paths=["**"])
 
 
 def frame_process(b, code, *args):
@@ -116,12 +126,14 @@ class _PreparedHq:
 
     Generating keys, installing the guard, binding brokers, granting an authority and signing the
     registration evidence dominate the cost of each test, and none of it depends on the test.
-    The prepared tree is built once per module and parameterisation, then copied back over a fixed
-    live root before every test (paths embedded in git config, anchors and the broker stay valid).
+    The prepared tree is built once per worker and parameterisation (:func:`prepared_hqs`), then
+    copied back over a fixed live root before every test (paths embedded in git config, anchors
+    and the broker stay valid).
     """
 
     def __init__(self, root: Path, prefixes: tuple[str, ...], stale: bool):
         self.root = root
+        self.built_at = time.time()
         lag = STALE_TIMELINE_LAG_S if stale else 0
         self.clock = (lambda: time.time() - lag) if lag else time.time
         self.live = root / "live"
@@ -157,15 +169,15 @@ class _PreparedHq:
                 prefix: {
                     "config_revision": "config-one",
                     "config_head": "",
-                    "valid_until": time.time() + 3600,
+                    "valid_until": time.time() + PREPARED_VALIDITY_S,
                     "requires": {"isolation": "kvm"},
                     "evict_after_s": 1 if stale else 900,
                 }
                 for prefix in prefixes
             },
         )
-        broker_dir = tmp_path / "broker"
-        broker_dir.mkdir()
+        # AF_UNIX paths cap at 107 bytes; tmp_path can be far longer (bh-qdeecs).
+        broker_dir = short_socket_dir()
         broker_dir.chmod(0o755)
         endpoint = broker_dir / "git.sock"
         broker = self.start_broker(remote, endpoint, self.root / "build-broker.log")
@@ -206,12 +218,16 @@ class _PreparedHq:
         finally:
             broker.terminate()
             broker.wait(timeout=5)
+            worker_exit.discard(broker)
         endpoint.unlink(missing_ok=True)
         subprocess.run(["cp", "-a", str(self.live), str(self.snap)], check=True)
         return values
 
     @staticmethod
     def start_broker(remote, endpoint, log_path):
+        """Start the HQ's Git broker on ``endpoint``. It is stopped at worker exit too
+        (:func:`harness.worker_exit.stop_process_at_exit`), so a worker that never reaches its
+        fixture's teardown cannot leak it; an owner that stops it calls ``worker_exit.discard``."""
         with log_path.open("w") as log:
             process = subprocess.Popen(
                 [
@@ -224,10 +240,15 @@ class _PreparedHq:
                 stdout=log,
                 stderr=log,
             )
+        worker_exit.stop_process_at_exit(process)
         for _ in range(100):
             if endpoint.exists() or process.poll() is not None:
                 break
             time.sleep(0.01)
+        if not endpoint.exists():
+            process.terminate()  # a broker that never bound must not outlive the failed start
+            process.wait(timeout=5)
+            worker_exit.discard(process)
         assert endpoint.exists(), "Git broker failed to start"
         return process
 
@@ -272,7 +293,7 @@ class _PreparedHq:
             1,
             "fleet-one",
             "config-one",
-            time.time() + 3600,
+            time.time() + PREPARED_VALIDITY_S,
         )
         plane = GitControlPlane(op_repo, authority_anchor=values["op_anchor"], clock=self.clock)
         desired = {"declared": True, "release": release, "caps": caps, "profile": "fleet-profile"}
@@ -288,17 +309,34 @@ class _PreparedHq:
         subprocess.run(["cp", "-a", str(self.snap), str(self.live)], check=True)
 
 
-@pytest.fixture(scope="module")
-def _prepared_hqs(tmp_path_factory):
-    prepared: dict[tuple[str, ...], _PreparedHq] = {}
+def _still_valid(prepared: _PreparedHq) -> bool:
+    """Reuse a prepared HQ until half its grants' validity is gone, so a long serial session never
+    restores an expired one (a lane's worker session is far shorter)."""
+    return time.time() - prepared.built_at < PREPARED_VALIDITY_S / 2
+
+
+def prepared_hqs(tmp_path_factory, kind: str, build_env: dict[str, str] | None = None):
+    """The ``_prepared_hqs`` getter: ``get(prefixes, stale)`` is this worker's prepared HQ of
+    ``kind`` for those prefixes, built (with ``build_env`` set) on first use from ANY module that
+    shares it (harness.shared_build.once_per_worker), so a worker moving between those modules
+    never rebuilds it. Tests receive it restored from its snapshot (``backend``)."""
 
     def get(prefixes, stale):
-        if prefixes not in prepared:
-            root = tmp_path_factory.mktemp(f"hq{len(prepared)}")
-            prepared[prefixes] = _PreparedHq(root, prefixes, stale)
-        return prepared[prefixes]
+        def build():
+            with pytest.MonkeyPatch.context() as patch:
+                for name, value in (build_env or {}).items():
+                    patch.setenv(name, value)
+                return _PreparedHq(tmp_path_factory.mktemp(f"{kind}-hq"), prefixes, stale)
+
+        key = (PREPARED_HQ, kind, prefixes, stale)
+        return once_per_worker(key, build, reusable=_still_valid)
 
     return get
+
+
+@pytest.fixture(scope="session")
+def _prepared_hqs(tmp_path_factory):
+    return prepared_hqs(tmp_path_factory, "signed")
 
 
 @pytest.fixture
@@ -315,6 +353,10 @@ def backend(_prepared_hqs, monkeypatch, request):
         if process.poll() is None:
             process.terminate()
         process.wait(timeout=5)
+        worker_exit.discard(process)
+        # Only this fixture's own terminated broker has its socket removed, so a leaked live broker
+        # still trips the product guard instead of being masked.
+        values["endpoint"].unlink(missing_ok=True)
 
     request.addfinalizer(cleanup)
     prepared.patch_host(monkeypatch, values)
@@ -2755,3 +2797,25 @@ print(plane.publish_hive_lease(sys.argv[3],lease,expected=sys.argv[4],operation=
         assert git(b["remote"], "rev-parse", f"refs/bh/lease/{prefix}") == result.stdout.strip()
         current = b["plane"].read_hive_lease(prefix, holder_identity="host-two")
         assert current.host_id == "host-two" and current.epoch == 2
+
+
+def test_broker_starts_when_the_base_tmp_dir_exceeds_the_unix_socket_limit(tmp_path):
+    """bh-qdeecs: a runner's long pytest base dir must not push the broker socket past 107 bytes."""
+    long_root = tmp_path.joinpath(*["long-base-directory-segment"] * 5, "prepared")
+    long_root.mkdir(parents=True)
+    assert len(bytes(long_root / "live" / "broker" / "git.sock")) > 110
+
+    prepared = _PreparedHq(long_root, ("bh",), stale=False)
+
+    endpoint = prepared.values["endpoint"]
+    assert len(bytes(endpoint)) < 108
+    assert not str(endpoint).startswith(str(long_root))
+    process = prepared.start_broker(
+        prepared.values["remote"], endpoint, prepared.root / "long-broker.log"
+    )
+    try:
+        assert endpoint.exists()
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+        worker_exit.discard(process)

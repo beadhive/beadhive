@@ -21,6 +21,10 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["docker-bake.hcl", "docker/toolchain-metadata.json"])
+
 ROOT = Path(__file__).resolve().parents[1]
 BAKE = (ROOT / "docker-bake.hcl").read_text()
 

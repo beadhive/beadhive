@@ -27,7 +27,11 @@ import pytest
 
 from beadhive import run as run_mod
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="PDEATHSIG/killpg are Linux")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="PDEATHSIG/killpg are Linux"),
+    pytest.mark.reads_host(kinds=["proc"]),
+    pytest.mark.reads_repo(paths=["src/beadhive/**"]),
+]
 
 
 def _alive(pid: int) -> bool:

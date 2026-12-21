@@ -5,6 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
 JUSTFILE = ROOT / "justfile"
 AUTO_WORKER_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
@@ -61,6 +63,7 @@ def _unbounded_parallel_pytest_lines(text: str | None = None) -> list[str]:
     ]
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_every_parallel_pytest_recipe_uses_the_shared_xdist_ceiling() -> None:
     """Every discovered parallel recipe has the shared ceiling or a measured fixed bound."""
     text = JUSTFILE.read_text()
@@ -113,6 +116,7 @@ def test_grant_wrapper_is_transparent_to_the_worker_bound_policy() -> None:
     assert _unbounded_parallel_pytest_lines(unbounded) == [unbounded]
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_live_integration_recipe_redistributes_unstarted_tests_with_fixed_worker_bound() -> None:
     text = JUSTFILE.read_text()
 
@@ -124,6 +128,7 @@ def test_live_integration_recipe_redistributes_unstarted_tests_with_fixed_worker
     )
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_stateful_recipe_uses_its_measured_fixed_worker_bound() -> None:
     text = JUSTFILE.read_text()
 
@@ -139,6 +144,7 @@ def test_stateful_recipe_uses_its_measured_fixed_worker_bound() -> None:
     )
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_just_exports_default_and_override_xdist_ceiling() -> None:
     command = ["just", "--justfile", str(JUSTFILE), "--evaluate", AUTO_WORKER_ENV]
     default_env = os.environ.copy()
@@ -160,6 +166,7 @@ def test_just_exports_default_and_override_xdist_ceiling() -> None:
     assert override.stdout.strip() == "3"
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_just_rejects_an_invalid_xdist_ceiling() -> None:
     result = subprocess.run(
         ["just", "--justfile", str(JUSTFILE), "--evaluate", AUTO_WORKER_ENV],
@@ -174,6 +181,7 @@ def test_just_rejects_an_invalid_xdist_ceiling() -> None:
     assert f"{AUTO_WORKER_ENV} must be a positive integer" in result.stderr
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_marker_coverage_and_serial_debugging_contracts_remain() -> None:
     text = JUSTFILE.read_text()
 

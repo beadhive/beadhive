@@ -80,7 +80,9 @@ cross-repo aggregate view, and the precondition for the Git-mode rung 4 path. `b
 not rebuild the aggregate; run `bh sync` for the per-host hub view. Central Dolt config is a
 separate fleet-configuration mode and does not require this Git remote for config reads.
 
-**Costs.** A private repo, and a push discipline — `bh hq push` is not automatic.
+**Costs.** A private repo, and a push discipline — `bh hq push` is not automatic unless the host
+daemon's opt-in `hq.sync.enabled` timer publishes HQ's Beads state for you (the git half stays
+manual).
 
 **Related.** `bh backup usage` for what the three backup roots are consuming;
 `bh hq restore --list` for what a pre-push snapshot can get you back.
@@ -100,7 +102,7 @@ all. `bh` drives four other tools — `bd`, `dolt`, `gh` and `git-workspace` —
 rung where they are installed and **version-pinned together** by `flake.lock`, rather than
 being whatever the machine happened to have.
 
-Starting from nothing, this is [INSTALL.md's managed path](../INSTALL.md#managed-path-recommended)
+Starting from nothing, this is [INSTALL.md's managed path](../INSTALL.md#second-path-the-nix-flake-managed)
 — it carries the nix installer (needs root: a system daemon, and an APFS volume on macOS) and
 the pinned flake reference. One source for that, not two.
 

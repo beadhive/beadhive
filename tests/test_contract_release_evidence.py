@@ -20,6 +20,10 @@ from beadhive.contract_release_evidence import (
     main,
 )
 
+pytestmark = pytest.mark.reads_repo(
+    paths=["docs/**", "src/beadhive/schemas/contracts/v*/inventory.json", "git:*"]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 

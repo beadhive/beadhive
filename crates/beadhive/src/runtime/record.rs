@@ -126,6 +126,10 @@ pub struct SwitchRecord {
 }
 
 /// What reading `switch.json` found.
+// `Record` outgrew the other variants when the crate turned on serde_json's `preserve_order`
+// (bh-j2yucg): `SwitchRecord::unknown` is an IndexMap now, not a BTreeMap. A record is read a
+// handful of times per invocation, so the size costs nothing worth a `Box` at every match.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordRead {
     /// No `switch.json`: no switch is in flight.

@@ -242,6 +242,7 @@ def test_bh_plugin_keeps_exactly_its_optional_integrations():
     assert "gh" not in result.output.split("Commands")[-1]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/setup.py"])
 def test_setup_check_is_still_gated_on_presence_alone():
     """`bh setup check` is UNCHANGED by this bead: stage 1 only, no auth probe folded in. The
     in-image manifest path is contractually zero-subprocess (`test_setup_manifest.py`) and every

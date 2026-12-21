@@ -20,6 +20,7 @@ from beadhive import validation_broker_engine, validation_recipes
 from beadhive.validation_broker_engine import ENGINE_ENV
 from beadhive_validation_broker import Capacity, InMemoryBroker
 from beadhive_validation_broker.contract import ManualClock
+from harness.gate_profile import write_gate_profile
 
 ROOT = Path(__file__).resolve().parents[1]
 GENEROUS = 10.0
@@ -42,7 +43,11 @@ class _Just:
         return self.rcs.get(recipe, 0)
 
 
-def _run(tmp_path, just, engine, *, setup=None, fail_fast=False, cfg=None, recipes=RECIPES):
+def _run(
+    tmp_path, just, engine, *, setup=None, fail_fast=False, cfg=None, recipes=RECIPES, profile=True
+):
+    if profile:
+        write_gate_profile(tmp_path)  # the key environment's allow-list (bh-07a74z)
     ran_setup: list[str] = []
     rc = validation_recipes.run_recipes(
         recipes,
@@ -74,6 +79,47 @@ def test_engine_local_runs_the_recipes_side_by_side_with_their_grants(tmp_path, 
     out = capsys.readouterr().out
     assert "3 attest recipe(s) side by side" in out
     assert "side-by-side group (local engine): 3 key(s), group wall" in out
+
+
+def test_engine_local_builds_every_recipe_environment_from_the_gate_profile(
+    tmp_path, monkeypatch
+) -> None:
+    """bh-07a74z: the recipe shell (unfenced) and the setup job get the checkout's gate
+    allow-list, not the parent's whole environment. Planted dummy names only."""
+    monkeypatch.setenv("ENVFIX_PLANTED_DUMMY_SECRET", "dummy-not-a-secret")
+    monkeypatch.setenv("BH_ENVFIX_PLANTED_ALLOWED", "dummy")
+    setup_envs: list[dict] = []
+    just = _Just()
+
+    rc, _ = _run(
+        tmp_path,
+        just,
+        InMemoryBroker(BIG, ManualClock()),
+        setup=lambda _c, _cwd, env: setup_envs.append(dict(env)) or 0,
+    )
+
+    assert rc == 0 and len(setup_envs) == 1
+    for env in [*setup_envs, *(call[2] for call in just.calls)]:
+        assert "ENVFIX_PLANTED_DUMMY_SECRET" not in env
+        assert env["BH_ENVFIX_PLANTED_ALLOWED"] == "dummy"
+
+
+def test_without_a_gate_profile_every_recipe_runs_one_by_one(tmp_path, capsys) -> None:
+    """Fail closed: no setup job and no recipe runs side by side without the allow-list."""
+    ran_setup: list[str] = []
+    just = _Just()
+
+    rc, _ = _run(
+        tmp_path,
+        just,
+        InMemoryBroker(BIG, ManualClock()),
+        setup=lambda command, *_a: ran_setup.append(command) or 0,
+        profile=False,
+    )
+
+    assert rc == 0 and ran_setup == []
+    assert [(call[0], call[2]) for call in just.calls] == [(recipe, None) for recipe in RECIPES]
+    assert "isolation-profiles.toml" in capsys.readouterr().err
 
 
 def test_engine_local_finishes_the_group_and_exits_with_the_first_failure(tmp_path) -> None:

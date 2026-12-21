@@ -480,6 +480,7 @@ def test_framelease_adapter_rejects_unsigned_changes(fleet, field, value):
         hb.verify_framelease_envelope(repo, envelope, repo / "allowed_signers")
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/frame/v1alpha1/**"])
 def test_canonical_frame_schema_pin_and_authoritative_fixture():
     import hashlib
     from pathlib import Path

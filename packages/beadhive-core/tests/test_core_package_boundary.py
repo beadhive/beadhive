@@ -15,7 +15,6 @@ SOURCE = Path(__file__).resolve().parents[1] / "src" / "beadhive_core"
 # Root application, legacy argv helpers, process/network primitives, storage and build tooling.
 FORBIDDEN = {
     "beadhive",
-    "beadhive_pants",
     "bd",
     "dolt",
     "pants",

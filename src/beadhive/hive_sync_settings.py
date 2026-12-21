@@ -6,8 +6,9 @@ own ``managed_repos[].hive.sync``). This module merges the two key by key into o
 :class:`SyncSettings` and answers the three questions the rest of bh asks:
 
 * :func:`for_entry` — what does the host daemon's sync loop do for this hive?
-* :func:`durable` — does this verb push synchronously? ``submit`` and ``finish`` always do
-  (partitioning ADR condition 18), whatever the configuration says.
+* :func:`durable` — is this verb durable? ``submit`` and ``finish`` always are (partitioning
+  ADR condition 18), whatever the configuration says: they push synchronously, or, with
+  ``single_pusher`` on, request an immediate flush.
 * :func:`bd_env` — ``auto_commit`` mapped onto bd's ``dolt.auto-commit``: bh's bd calls in a hive
   set to ``batch`` run with ``BD_DOLT_AUTO_COMMIT=batch`` (bd's own environment key for that
   config value), so no tracked ``.beads/config.yaml`` is rewritten.
@@ -36,6 +37,8 @@ BD_AUTO_COMMIT_ENV = "BD_DOLT_AUTO_COMMIT"
 #: (central remote push cost and aggregator staleness) reports a measured cadence.
 DEFAULT_AUTO_COMMIT = "on"
 DEFAULT_PUSH_INTERVAL = "5m"
+#: ``auto_push.interval`` when it is unset and ``single_pusher`` is on (DECISION bh-8v5mxc).
+DEFAULT_PUSHER_INTERVAL = "10m"
 DEFAULT_MAX_PENDING = 50
 DEFAULT_RETRY_BACKOFF = "30s..10m"
 DEFAULT_PULL_INTERVAL = "15m"
@@ -55,6 +58,9 @@ class SyncSettings:
     pull_enabled: bool = False
     pull_interval_s: float = 900.0
     durable_verbs: tuple[str, ...] = SYNC_REQUIRED_DURABLE_VERBS
+    #: The loop is this hive's ONE pusher on this host (bh-kptl2v): verbs request a flush
+    #: instead of pushing. Implies ``push_enabled``.
+    single_pusher: bool = False
 
     @property
     def active(self) -> bool:
@@ -79,6 +85,7 @@ class SyncSettings:
             },
             "auto_pull": {"enabled": self.pull_enabled, "interval_s": self.pull_interval_s},
             "durable_verbs": list(self.durable_verbs),
+            "single_pusher": self.single_pusher,
             "cadence_evidence": f"provisional until {CADENCE_EVIDENCE} reports",
         }
 
@@ -144,12 +151,12 @@ def resolve(fleet: Mapping | None, own: Mapping | None = None) -> SyncSettings:
         max_pending = max(1, int(_pick(fleet_push, own_push, "max_pending", DEFAULT_MAX_PENDING)))
     except (TypeError, ValueError):
         max_pending = DEFAULT_MAX_PENDING
+    single_pusher = _bool(_pick(fleet, own, "single_pusher", False))
+    interval = DEFAULT_PUSHER_INTERVAL if single_pusher else DEFAULT_PUSH_INTERVAL
     return SyncSettings(
         auto_commit=_auto_commit(_pick(fleet, own, "auto_commit", DEFAULT_AUTO_COMMIT)),
-        push_enabled=_bool(_pick(fleet_push, own_push, "enabled", False)),
-        push_interval_s=_seconds(
-            _pick(fleet_push, own_push, "interval", DEFAULT_PUSH_INTERVAL), DEFAULT_PUSH_INTERVAL
-        ),
+        push_enabled=single_pusher or _bool(_pick(fleet_push, own_push, "enabled", False)),
+        push_interval_s=_seconds(_pick(fleet_push, own_push, "interval", interval), interval),
         max_pending=max_pending,
         backoff_first_s=first,
         backoff_cap_s=cap,
@@ -158,6 +165,22 @@ def resolve(fleet: Mapping | None, own: Mapping | None = None) -> SyncSettings:
             _pick(fleet_pull, own_pull, "interval", DEFAULT_PULL_INTERVAL), DEFAULT_PULL_INTERVAL
         ),
         durable_verbs=_durable(_pick(fleet, own, "durable_verbs", None)),
+        single_pusher=single_pusher,
+    )
+
+
+def for_hq(cfg: Mapping | None) -> SyncSettings:
+    """The effective publish settings of HQ's own store (``hq.sync``, bh-8fdm2h): push only,
+    on the timer, the hive defaults for everything else, no pull."""
+    section = _section(_section(cfg, "hq"), "sync")
+    first, cap = _backoff(section.get("retry_backoff") or DEFAULT_RETRY_BACKOFF)
+    return SyncSettings(
+        push_enabled=_bool(section.get("enabled", False)),
+        push_interval_s=_seconds(
+            section.get("interval") or DEFAULT_PUSHER_INTERVAL, DEFAULT_PUSHER_INTERVAL
+        ),
+        backoff_first_s=first,
+        backoff_cap_s=cap,
     )
 
 
@@ -169,7 +192,8 @@ def for_entry(entry: Mapping | None, cfg: Mapping | None) -> SyncSettings:
 
 
 def durable(verb: str, settings: SyncSettings) -> bool:
-    """Whether `verb` pushes synchronously. ``submit`` and ``finish`` always do."""
+    """Whether `verb` is durable: it pushes synchronously, or (``single_pusher`` on) requests an
+    immediate flush. ``submit`` and ``finish`` always are."""
     return verb in SYNC_REQUIRED_DURABLE_VERBS or verb in settings.durable_verbs
 
 

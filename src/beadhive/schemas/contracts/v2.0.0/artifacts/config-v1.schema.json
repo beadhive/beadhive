@@ -114,7 +114,7 @@
       "properties": {
         "backend": {
           "default": "native-full",
-          "description": "Impact resolver backend. native-full (default) invalidates every key on every change — today's all-or-nothing gate, byte for byte. Any other name must be a backend bound on this host; an unavailable one degrades to native-full.",
+          "description": "Impact resolver backend. native-full (default) invalidates every key on every change — today's all-or-nothing gate, byte for byte. Any other name must be a backend bound on this host; an unavailable one degrades to native-full. `pants` was REMOVED: it degrades to native-full with a notice; use native-full.",
           "title": "Backend",
           "type": "string"
         },
@@ -213,7 +213,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Opaque {backend: selector} map (e.g. a build-graph tag) read only by that impact backend. A key with no selector for the active backend is invalidated by any change — give none to a key that reads git metadata.",
+          "description": "Opaque {backend: selector} map (e.g. a build-graph tag) read only by that impact backend. A key with no selector for the active backend is invalidated by any change — give none to a key that reads git metadata. A `pants` selector is ignored: the Pants backend was removed (bh-l9c12c).",
           "title": "Selectors",
           "type": "object"
         }
@@ -1987,6 +1987,22 @@
       "title": "DispatchConfig",
       "type": "object"
     },
+    "DoctorConfig": {
+      "additionalProperties": false,
+      "description": "`bh doctor` section selection (bh-eetg8k).",
+      "properties": {
+        "skip_sections": {
+          "description": "Doctor sections a plain `bh doctor` does not run (default: none). Each is reported as \"skipped (... use --full)\" in text and JSON. `bh doctor --full` runs all, `--section NAME` runs only NAME.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Sections",
+          "type": "array"
+        }
+      },
+      "title": "DoctorConfig",
+      "type": "object"
+    },
     "DoltConfig": {
       "additionalProperties": false,
       "description": "Optional Dolt SQL server backend (bh's own docker-compose-managed one — `dolt.py` /\ndocs/DOLT.md — NOT bd's shared `dolt sql-server`, which is a different subsystem).\n\nDeliberately still ONE field after `bh-areg.3` (store-engine liveness reporting): bd\nalready owns its own server's mode/endpoint declaration (`shared-server: true` /\n`BEADS_DOLT_SHARED_SERVER=1`, `BEADS_DOLT_SERVER_HOST`/`_PORT`, and the persisted\n`dolt_mode` in `.beads/metadata.json`) — a bh-side mirror here would be a second place to\ndeclare the same fact, with no mechanism keeping the two in sync. See\ndocs/design/dolt-store-engine-liveness-adr.md for the detection-over-configuration\nreasoning; `dolt_health.py` reads bd's own signals directly instead of adding keys here.",
@@ -2332,6 +2348,233 @@
       "title": "GenaiConfig",
       "type": "object"
     },
+    "GhActionsRoutingBackend": {
+      "additionalProperties": false,
+      "description": "A ``gh-actions`` routing entry: GitHub-hosted runners (routing ADR D3).",
+      "properties": {
+        "accepts": {
+          "$ref": "#/$defs/RoutingAccepts",
+          "description": "Which keys this entry may take."
+        },
+        "dispatch": {
+          "default": "candidate-ref",
+          "description": "candidate-ref (the default, phase 1): push the wrapper to ref_prefix and run the workflow from the candidate's tree; advisory at every column. main-with-input (phase 2): dispatch the workflow on the integration branch with the candidate's sha as an input. Passed to the trust seam; only main-with-input can ever count.",
+          "enum": [
+            "candidate-ref",
+            "main-with-input"
+          ],
+          "title": "Dispatch",
+          "type": "string"
+        },
+        "dispatch_lookup_attempts": {
+          "default": 40,
+          "description": "Reads the post-dispatch run lookup makes (run-name fallback and run view) before it fails closed, 1 to 200; with dispatch_lookup_delay_seconds a window of attempts x delay (default 40 x 3 s).",
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Dispatch Lookup Attempts",
+          "type": "integer"
+        },
+        "dispatch_lookup_delay_seconds": {
+          "default": 3.0,
+          "description": "Seconds slept between the post-dispatch run lookup's reads, 0 to 60.",
+          "maximum": 60.0,
+          "minimum": 0.0,
+          "title": "Dispatch Lookup Delay Seconds",
+          "type": "number"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Skip this entry without deleting it.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "gh_timeout_seconds": {
+          "default": 120,
+          "description": "Seconds each gh call of the entry (run list, run view, ...) may take.",
+          "minimum": 1,
+          "title": "Gh Timeout Seconds",
+          "type": "integer"
+        },
+        "git_timeout_seconds": {
+          "default": 60,
+          "description": "Seconds each git call of the entry (rev-parse, ls-remote, ...) may take.",
+          "minimum": 1,
+          "title": "Git Timeout Seconds",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "default": 17,
+          "description": "Most jobs of this entry running at once, 1 to 20 (GitHub Free's account-wide limit); enabled entries on one owner may sum to at most 20.",
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "name": {
+          "description": "Instance name, unique in the list: [A-Za-z0-9][A-Za-z0-9._-]{0,127}. Trust config (work.validation_trust.<name>) and verdict provenance are keyed by it.",
+          "title": "Name",
+          "type": "string"
+        },
+        "prune_after_days": {
+          "default": 7,
+          "description": "Days a validate ref is kept before the entry's automatic prune deletes it; also how long the route ledger keeps a request whose run never finishes.",
+          "minimum": 1,
+          "title": "Prune After Days",
+          "type": "integer"
+        },
+        "prune_interval_hours": {
+          "default": 24,
+          "description": "Hours between the entry's automatic prune of expired validate refs (at a routed gate); one prune per host per interval, kept by a stamp file. Only refs under the entry's ref_prefix are ever deleted; a failure is a warning.",
+          "minimum": 1,
+          "title": "Prune Interval Hours",
+          "type": "integer"
+        },
+        "push_timeout_seconds": {
+          "default": 300,
+          "description": "Seconds a git push or fetch of the entry may take.",
+          "minimum": 1,
+          "title": "Push Timeout Seconds",
+          "type": "integer"
+        },
+        "ref_base": {
+          "default": "refs/heads/bh/validate/",
+          "description": "The namespace this entry's validate refs are pushed, force-updated and pruned under (default refs/heads/bh/validate/; unset with a ref_prefix under the legacy refs/heads/validate/, it is that legacy base); the same hard limits as work.validation_remote.ref_base. A candidate-ref entry's workflow push trigger must match it.",
+          "title": "Ref Base",
+          "type": "string"
+        },
+        "ref_prefix": {
+          "default": "refs/heads/bh/validate/",
+          "description": "Ref prefix the validate refs are pushed under: defaults to the entry's ref_base; an explicit value must be ref_base or a sub-prefix of it ending in '/' (workflow_dispatch takes branches only, bh-dv4eo E6).",
+          "title": "Ref Prefix",
+          "type": "string"
+        },
+        "repository": {
+          "description": "owner/name of the repository whose workflow runs the keys (required).",
+          "title": "Repository",
+          "type": "string"
+        },
+        "runner_labels": {
+          "description": "Optional. Not sent on the wire; checked against the workflow's pinned runs-on (today ubuntu-24.04), so a floating label is reported.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Runner Labels",
+          "type": "array"
+        },
+        "shards": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Shards per key on this entry, 1 to 32; a key not listed runs unsharded.",
+          "title": "Shards",
+          "type": "object"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "60m",
+          "description": "Run deadline: an int of seconds or <int>[smh] (default 60m).",
+          "title": "Timeout"
+        },
+        "token_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "fnox:<profile>/<KEY> naming the credential (resolved per call through fnox; never a literal secret). Absent uses gh's own auth, the landed behaviour.",
+          "title": "Token Ref"
+        },
+        "type": {
+          "const": "gh-actions",
+          "description": "gh-actions: GitHub-hosted runners.",
+          "title": "Type",
+          "type": "string"
+        },
+        "workflow": {
+          "default": ".github/workflows/validate.yml",
+          "description": "Repository-relative path of the workflow.",
+          "title": "Workflow",
+          "type": "string"
+        },
+        "workflow_name": {
+          "default": "validate",
+          "description": "The workflow's `name:`, used to correlate its runs.",
+          "title": "Workflow Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "repository"
+      ],
+      "title": "GhActionsRoutingBackend",
+      "type": "object"
+    },
+    "GhActionsTrustPins": {
+      "additionalProperties": false,
+      "description": "`pins` of a gh-actions trust entry (trust ADR sections 5 and 8). Every pin is compared\nexactly by the verifier; an unset pin fails verification, it never defaults to a pass.",
+      "properties": {
+        "identity": {
+          "default": "",
+          "description": "The exact certificate identity: https://github.com/<repo>/<workflow path>@refs/heads/main. Compared whole, never by prefix.",
+          "title": "Identity",
+          "type": "string"
+        },
+        "repository_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The numeric GitHub repository id (sourceRepositoryIdentifier).",
+          "title": "Repository Id"
+        },
+        "seed_identity": {
+          "default": "",
+          "description": "The cache-seeding workflow's certificate identity; never equal to identity. Empty: only cache mode none qualifies.",
+          "title": "Seed Identity",
+          "type": "string"
+        },
+        "source_ref": {
+          "default": "",
+          "description": "The pinned source ref (sourceRepositoryRef), e.g. refs/heads/main.",
+          "title": "Source Ref",
+          "type": "string"
+        },
+        "trigger": {
+          "const": "workflow_dispatch",
+          "default": "workflow_dispatch",
+          "description": "The pinned buildTrigger: workflow_dispatch only.",
+          "title": "Trigger",
+          "type": "string"
+        },
+        "trusted_root_sha256": {
+          "default": "",
+          "description": "sha256 of the pinned Sigstore trusted_root.jsonl (64 lowercase hex).",
+          "title": "Trusted Root Sha256",
+          "type": "string"
+        }
+      },
+      "title": "GhActionsTrustPins",
+      "type": "object"
+    },
     "GitWorkspaceConfig": {
       "additionalProperties": false,
       "description": "git-workspace repo-group config and workspace-root ownership policy.\n\nThere is no ``enabled`` flag: git-workspace is a required dependency. ``mode`` and\n``root`` instead decide whether bh owns the clone root or consumes an operator-owned\nworkspace. Root resolution itself remains centralized in :mod:`beadhive.identity`.",
@@ -2633,13 +2876,13 @@
         },
         "interval": {
           "default": "5m",
-          "description": "Timer between pushes while anything is pending (`30s`/`5m`/`2h` or ISO-8601). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
+          "description": "Timer between pushes while anything is pending (`30s`/`5m`/`2h` or ISO-8601). Default `5m`; left unset on a hive with `hive.sync.single_pusher` on, it is `10m` (DECISION bh-8v5mxc). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
           "title": "Interval",
           "type": "string"
         },
         "max_pending": {
           "default": 50,
-          "description": "Push early once this many local commits are pending.",
+          "description": "Push early once this many local commits are pending (a burst does not wait for the timer).",
           "minimum": 1,
           "title": "Max Pending",
           "type": "integer"
@@ -2737,13 +2980,58 @@
           "$ref": "#/$defs/HiveSyncAutoPush",
           "description": "The host daemon's periodic push."
         },
+        "behind_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long a store's remote may lag its local head before `bh doctor` and `bh hive ready` warn `N commits unpushed, last push D days ago` (bh-ilm1ey). Unset: `1d`. `off` turns the warning off. Age is the store's flush-pending marker, else its last recorded push in `<bh home>/logs/state-push.log`.",
+          "title": "Behind After"
+        },
+        "behind_commits": {
+          "default": 20,
+          "description": "Unpushed commits at which `bh doctor` and `bh hive ready` warn whatever the age (bh-ilm1ey). Default 20.",
+          "minimum": 1,
+          "title": "Behind Commits",
+          "type": "integer"
+        },
+        "behind_fetch": {
+          "default": false,
+          "description": "Let `bh doctor` and `bh hive ready` pay a network fetch (`bd federation status`) to count a store's unpushed commits (bh-ilm1ey). Default off: without it only stores with a pending marker or a failed push are reported, and the commit count is unknown.",
+          "title": "Behind Fetch",
+          "type": "boolean"
+        },
         "durable_verbs": {
-          "description": "Verbs that push synchronously (`submit`, `finish`, `close`). `submit` and `finish` are required (condition 18); other verbs may pass `--await-sync`.",
+          "description": "Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are required and request an immediate flush. Contract (bh-8v5mxc): a durable verb returns once its state is committed locally, its work backup is pushed (condition 18 ordering) and a flush is requested; it is published when the pusher's next push lands, which `--await-sync` waits for. The pusher is `single_pusher`, opt-in; while it is off these verbs push as before. Other verbs may pass `--await-sync`.",
           "items": {
             "type": "string"
           },
           "title": "Durable Verbs",
           "type": "array"
+        },
+        "single_pusher": {
+          "default": false,
+          "description": "Make the host daemon's hive.sync loop the ONE pusher of this hive's store on this host (bh-kptl2v, opt-in; the daemon must be running, and restarted if no hive had hive.sync on when it started). Lifecycle verbs (`submit`, `assign`, `finish`, `close`, `bh hive sync`, the non-writer merge publish) commit locally, push the work backup as before and return without pushing; `submit`, `finish`, `bh hive sync` and a durable or `--await-sync` `close` request an immediate flush. `bh report` keeps its inline push, as does a checkout that is not a registered hive. The loop pushes on `auto_push.interval` (`10m` when unset), early after `auto_push.max_pending` commits, and at once for a flush. Explicit flushes wait for the push: `bh hive flush --wait`, `bh hive sync --push`, `just push` / `just release`, host retire and `bh host lease release`. Off: verbs push as before.",
+          "title": "Single Pusher",
+          "type": "boolean"
+        },
+        "unpublished_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long bead state may stay unpublished before every verb prints a one-line stderr banner `state unpublished since <time> (<last error>)` (`bh doctor` and `bh hive ready` always show it). Unset: two `auto_push.interval`s. `off` turns the banner off. The state is read from `<bh home>/logs/state-push.log` and clears after the next successful push (bh-aagebe).",
+          "title": "Unpublished After"
         }
       },
       "title": "HiveSyncConfig",
@@ -2809,6 +3097,19 @@
           "default": null,
           "description": "This hive's `durable_verbs` (must keep `submit` and `finish`).",
           "title": "Durable Verbs"
+        },
+        "single_pusher": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `single_pusher` (the hive.sync loop as its one pusher).",
+          "title": "Single Pusher"
         }
       },
       "title": "HiveSyncOverride",
@@ -3382,6 +3683,10 @@
           "description": "HOST-only. What a host not marked `hq.service_host` gets when something opens HQ SQL: `warn` writes one stderr line per process and call site, naming the opener and caller, and changes no exit code or output; `refuse` raises before connecting; `off` is silent. Unset (default, 0.40.0): an `hq.route: api` host warns and an `hq.route: sql` host is untouched and silent; a later release makes `warn` plus refuse the default. The guard never selects a route and never falls back. `BH_HQ_SQL_GUARD` overrides it for one process.",
           "title": "Sql Guard"
         },
+        "sync": {
+          "$ref": "#/$defs/HqSyncConfig",
+          "description": "The host daemon's timed publish of HQ's Beads state (bh-8fdm2h)."
+        },
         "tenure": {
           "anyOf": [
             {
@@ -3716,6 +4021,32 @@
         }
       },
       "title": "HqSqlConnection",
+      "type": "object"
+    },
+    "HqSyncConfig": {
+      "additionalProperties": false,
+      "description": "``hq.sync`` (bh-8fdm2h): the host daemon publishes HQ's Beads state on a timer, like\n``hive.sync.auto_push`` does for a hive. Effective on the host that holds HQ's store (the\nfactory); a host with no local HQ store does nothing.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Run HQ's Beads publish from the host daemon: the loop pushes HQ's store every `interval` while anything is pending, under the per-store push lock, backing off within `retry_backoff` after a failure and leaving the flush-pending marker (`bh doctor`, `bh hive ready`) until a push lands. Off by default; the daemon must be running, and restarted if nothing had hive.sync or hq.sync on when it started. `bh hq push` stays as the explicit flush.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "interval": {
+          "default": "10m",
+          "description": "Timer between HQ publishes while anything is pending (`30s`/`10m`/`2h` or ISO-8601; must be positive).",
+          "title": "Interval",
+          "type": "string"
+        },
+        "retry_backoff": {
+          "default": "30s..10m",
+          "description": "Exponential backoff `<first>..<cap>` after a failed HQ publish.",
+          "title": "Retry Backoff",
+          "type": "string"
+        }
+      },
+      "title": "HqSyncConfig",
       "type": "object"
     },
     "IdentityConfig": {
@@ -4274,6 +4605,53 @@
       "title": "LocalOnlyMarker",
       "type": "object"
     },
+    "LocalRoutingBackend": {
+      "additionalProperties": false,
+      "description": "A ``local`` routing entry: this host's validation broker, whatever engine it selected.",
+      "properties": {
+        "accepts": {
+          "$ref": "#/$defs/RoutingAccepts",
+          "description": "Which keys this entry may take."
+        },
+        "enabled": {
+          "default": true,
+          "description": "Skip this entry without deleting it.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "max_queued": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At capacity while the engine's queued count is at least this; absent means never at capacity (it queues, as today).",
+          "title": "Max Queued"
+        },
+        "name": {
+          "description": "Instance name, unique in the list: [A-Za-z0-9][A-Za-z0-9._-]{0,127}. Trust config (work.validation_trust.<name>) and verdict provenance are keyed by it.",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "local",
+          "description": "local: this host's broker (routing ADR D2).",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "LocalRoutingBackend",
+      "type": "object"
+    },
     "LogConfig": {
       "additionalProperties": false,
       "description": "Diagnostics logging (structlog dual-mode pipeline).",
@@ -4508,7 +4886,6 @@
                     "hitch",
                     "observaloop",
                     "orca",
-                    "pants",
                     "repowise",
                     "tracker-github"
                   ]
@@ -5076,13 +5453,13 @@
       "properties": {
         "channel_stale_days": {
           "default": 14,
-          "description": "Days the oldest unpromoted release may sit before `bh doctor` reports `stable` as stale; 0 disables. Default sits just above the widest gap between two consecutive beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a quiet period. Reporting only — doctor never gates.",
+          "description": "Days the oldest unpromoted release may sit before `bh doctor --section warnings` reports `stable` as stale; 0 disables. Default sits just above the widest gap between two consecutive beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a quiet period. Reporting only — doctor never gates.",
           "title": "Channel Stale Days",
           "type": "integer"
         },
         "channel_stale_releases": {
           "default": 0,
-          "description": "Releases `stable` may trail `latest` by before `bh doctor` reports it as stale. Default 0 (off): at beadhive's cadence three releases can land in 0.1 days, so a count threshold fires on every ordinary patch burst. Set >0 for a slow-cadence hive.",
+          "description": "Releases `stable` may trail `latest` by before `bh doctor --section warnings` reports it as stale. Default 0 (off): at beadhive's cadence three releases can land in 0.1 days, so a count threshold fires on every ordinary patch burst. Set >0 for a slow-cadence hive.",
           "title": "Channel Stale Releases",
           "type": "integer"
         },
@@ -5104,6 +5481,12 @@
           "title": "Fix Churn Budget",
           "type": "integer"
         },
+        "preflight_defers_to_push": {
+          "default": false,
+          "description": "HOST-scoped (bh-er64ua). When true, `bh release preflight` (inside `just bump`) does not require a release proof of R, the integration branch's tip, for a hive whose config accepts release-exact AND turns on step 2 (`release_push`, trust ADR Amendment RX, RX.6): B's own release-exact run and `just release`'s step-2 read prove every release key of B before anything is pushed. Only release keys of R WITHOUT proof are deferred: a local current verdict at R that is not green, a disabled catalog key, an unresolved tree, a catalog drift or a failing always-run check at R still refuses. False (the default): R's proof is required, as before. Read from the HOST config document only; a fleet document (fleet.yaml or SQL) and a per-hive `release` override do not set it.",
+          "title": "Preflight Defers To Push",
+          "type": "boolean"
+        },
         "strategy": {
           "default": "stable-versioning",
           "description": "Named release strategy the scorer registry resolves (release_order.py); only stable-versioning ships today.",
@@ -5112,6 +5495,104 @@
         }
       },
       "title": "ReleaseConfig",
+      "type": "object"
+    },
+    "RemoteValidationConfig": {
+      "additionalProperties": false,
+      "description": "`work.validation_remote` — the opt-in ADVISORY remote validation lane (bh-ggzzgt).\n\nOff by default. When on, a submit also asks the remote backend to run ``keys`` on the\nsubmitted tree; the results are stored as advisory records only and never satisfy a gate.\nThe wire contract is ``beadhive.modules.work.domain.remote_validation`` (request, verdict,\nartifact names), the backend port ``beadhive.modules.work.contracts.remote_backend`` and the\nrunner CLI ``beadhive.bootstrap.remote_validation``. (``work.validation`` is the\nmerge-boundary mode string, so this section is its sibling, like ``validation_broker``.)",
+      "properties": {
+        "backend": {
+          "const": "gh-actions",
+          "default": "gh-actions",
+          "description": "The remote backend: gh-actions (GitHub-hosted runners).",
+          "title": "Backend",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Opt in to advisory remote validation. Off (the default) runs nothing remotely. Results are advisory: they never satisfy, carry or refuse a gate.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "gh_timeout_seconds": {
+          "default": 120,
+          "description": "Seconds each gh call of the lane (run list, run view, run download) may take before it is abandoned. A timeout is a warning; the run stays pending for the next poll.",
+          "minimum": 1,
+          "title": "Gh Timeout Seconds",
+          "type": "integer"
+        },
+        "git_timeout_seconds": {
+          "default": 60,
+          "description": "Seconds each git call of the lane (rev-parse, ls-remote, ...) may take before it is abandoned. A timeout is a warning; the run stays pending for the next poll.",
+          "minimum": 1,
+          "title": "Git Timeout Seconds",
+          "type": "integer"
+        },
+        "keys": {
+          "description": "Attest keys to run remotely, in order. An enabled section without any starts no run (submit warns).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "max_parallel": {
+          "default": 17,
+          "description": "Most remote jobs running at once (the workflow's strategy.max-parallel), 1 to 20 (GitHub Free's concurrent-job limit, shared by every run on the account). Default 17: the full fan-out of bh-dv4eo Recommendation item 7, leaving 3 slots free.",
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "prune_after_days": {
+          "default": 7,
+          "description": "Days a validate ref is kept before it is pruned.",
+          "minimum": 1,
+          "title": "Prune After Days",
+          "type": "integer"
+        },
+        "prune_interval_hours": {
+          "default": 24,
+          "description": "Hours between the lane's automatic prune of expired validate refs (after a successful submit push); one prune per host per interval, kept by a stamp file. Only refs under the validate prefix are ever deleted; a failure is a warning.",
+          "minimum": 1,
+          "title": "Prune Interval Hours",
+          "type": "integer"
+        },
+        "push_timeout_seconds": {
+          "default": 300,
+          "description": "Seconds a git push or fetch of the lane may take before it is abandoned (a transfer needs longer than a local git call). A timeout is a warning.",
+          "minimum": 1,
+          "title": "Push Timeout Seconds",
+          "type": "integer"
+        },
+        "ref_base": {
+          "default": "refs/heads/bh/validate/",
+          "description": "The namespace every validate ref is pushed, force-updated and pruned under (default refs/heads/bh/validate/; unset with a ref_prefix under the legacy refs/heads/validate/, it is that legacy base). Must start with refs/heads/, end with '/', name at least one segment, be a valid ref name, and never equal, contain or sit under refs/heads/main, refs/heads/wt/ or the hive's integration branch (checked on the merged config). Changing it means editing the push trigger of the repository's validate.yml to match (bh doctor flags a mismatch).",
+          "title": "Ref Base",
+          "type": "string"
+        },
+        "ref_prefix": {
+          "default": "refs/heads/bh/validate/",
+          "description": "Ref prefix the validate refs are pushed under: defaults to the effective ref_base; an explicit value must be ref_base or a sub-prefix of it ending in '/' (checked on the merged config, so a hive may narrow a fleet ref_base). Anything outside ref_base is refused.",
+          "title": "Ref Prefix",
+          "type": "string"
+        },
+        "repository": {
+          "default": "",
+          "description": "owner/name of the repository whose workflow runs the keys and that receives the validate refs. An enabled section without it starts no run (submit warns).",
+          "title": "Repository",
+          "type": "string"
+        },
+        "shards": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Shards per key, 1 to 32; a key not listed runs unsharded (1). An entry for a key not in the effective `keys` makes the section unusable (no run starts; submit warns).",
+          "title": "Shards",
+          "type": "object"
+        }
+      },
+      "title": "RemoteValidationConfig",
       "type": "object"
     },
     "RepowiseConfig": {
@@ -5126,6 +5607,54 @@
         }
       },
       "title": "RepowiseConfig",
+      "type": "object"
+    },
+    "RoutingAccepts": {
+      "additionalProperties": false,
+      "description": "`accepts` of one routing entry (routing ADR D5): which keys the entry may take.\n\nv1 has no ``host_brake`` filter: it needs a sensor-backed brake reading (bh-6a76l.3), and is\nrefused until then rather than silently matching nothing.",
+      "properties": {
+        "keys": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Allow-list of attest key names this entry may take. Absent means every key; an empty list is refused (it can never match). Names must exist in the hive's key catalog.",
+          "title": "Keys"
+        },
+        "max_expected_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Match only keys whose expected wall here (the median of the command's newest 20 local runs, else work.attest.keys[].resources.expected_s) is at most this many seconds. Absent matches every duration.",
+          "title": "Max Expected S"
+        },
+        "unknown_duration": {
+          "default": "skip",
+          "description": "With max_expected_s set, how a key with no expected wall is treated: skip (the default; it falls through to the next entry) or match.",
+          "enum": [
+            "match",
+            "skip"
+          ],
+          "title": "Unknown Duration",
+          "type": "string"
+        }
+      },
+      "title": "RoutingAccepts",
       "type": "object"
     },
     "RoutingConfig": {
@@ -5740,7 +6269,7 @@
           "type": "string"
         },
         "path": {
-          "description": "Absolute directory (~ expands) the local engine may place key runs on. Each run's clean checkout and hermetic fence TMPDIR scratch both live under it.",
+          "description": "Absolute directory (~ expands) the local engine may place key runs on. Each run's clean checkout and isolation fence TMPDIR scratch both live under it.",
           "title": "Path",
           "type": "string"
         }
@@ -5751,6 +6280,42 @@
         "max_bytes"
       ],
       "title": "ValidationBrokerRootConfig",
+      "type": "object"
+    },
+    "ValidationDiskConfig": {
+      "additionalProperties": false,
+      "description": "Free-disk admission floor for validation runs (bh-0mif2a).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Refuse to start a run when a filesystem it writes is below its floor.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "floor": {
+          "default": "10G",
+          "description": "Minimum free space on each filesystem a run writes (worktree root, uv cache, BH_HOME, TMPDIR): bytes, K/M/G/T, or a percentage of that filesystem; 0 or none disables. Below it the run is refused, exit 2. BH_VALIDATION_DISK_FLOOR overrides it per invocation.",
+          "title": "Floor",
+          "type": "string"
+        },
+        "floors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-target floor overriding `floor`; keys: worktree, uv_cache, bh_home, tmpdir.",
+          "title": "Floors",
+          "type": "object"
+        },
+        "paths": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-target path overriding where that filesystem is measured; same keys as `floors`.",
+          "title": "Paths",
+          "type": "object"
+        }
+      },
+      "title": "ValidationDiskConfig",
       "type": "object"
     },
     "ValidationMemoryConfig": {
@@ -5845,13 +6410,232 @@
       "title": "ValidationPriorityConfig",
       "type": "object"
     },
+    "ValidationRoutingConfig": {
+      "additionalProperties": false,
+      "description": "`work.validation_routing` — priority-ordered placement of attest keys (routing ADR D1, D3).\n\nOff by default; off is byte-identical to today (no router call, no ledger, no shadow).\nLayered per hive over global with the landed rule: a mapping merges field by field and a\nlist replaces the lower layer's list whole, so ``backends`` comes whole, in its own order,\nfrom the most specific layer that sets it. A host may only set ``enabled: false`` and\n``fnox_config``. The routing schema has no trust field: whether a verdict counts is\n``work.validation_trust``'s, read through the trust seam (routing ADR D10).",
+      "properties": {
+        "advisory_shadow": {
+          "default": true,
+          "description": "Send an advisory copy of a gate key to the first remote entry the trust seam stopped; the gate never waits on it.",
+          "title": "Advisory Shadow",
+          "type": "boolean"
+        },
+        "backends": {
+          "description": "Named backend entries in priority order; the first eligible, healthy entry with capacity takes a key. v1 types: local and gh-actions. A trailing local entry is the catch-all every gated key needs.",
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "gh-actions": "#/$defs/GhActionsRoutingBackend",
+                "local": "#/$defs/LocalRoutingBackend"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LocalRoutingBackend"
+              },
+              {
+                "$ref": "#/$defs/GhActionsRoutingBackend"
+              }
+            ]
+          },
+          "title": "Backends",
+          "type": "array"
+        },
+        "cooldown_s": {
+          "default": 600,
+          "description": "Seconds a remote entry stays unhealthy after the breaker trips.",
+          "exclusiveMinimum": 0,
+          "title": "Cooldown S",
+          "type": "number"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Opt in to routing attest keys across the backends below. Off (the default) is today's behaviour byte for byte. A host may only turn it off.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "fnox_config": {
+          "default": "",
+          "description": "Absolute path of this host's fnox config, which resolves every token_ref. Host-local (set it in host.yaml).",
+          "title": "Fnox Config",
+          "type": "string"
+        },
+        "health_ttl_s": {
+          "default": 60,
+          "description": "Seconds a backend health probe is cached.",
+          "exclusiveMinimum": 0,
+          "title": "Health Ttl S",
+          "type": "number"
+        },
+        "retry_unknown": {
+          "default": 1,
+          "description": "Retries per key per gate of a pre-execution exit 75 (routing ADR D7).",
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Retry Unknown",
+          "type": "integer"
+        },
+        "unhealthy_after": {
+          "default": 3,
+          "description": "Consecutive exit-75 results from one remote entry before cooldown.",
+          "minimum": 1,
+          "title": "Unhealthy After",
+          "type": "integer"
+        }
+      },
+      "title": "ValidationRoutingConfig",
+      "type": "object"
+    },
+    "ValidationTrustConfig": {
+      "additionalProperties": false,
+      "description": "One `work.validation_trust.<entry-name>` entry (trust ADR section 8; routing ADR D3).\n\nKeyed by a routing entry's NAME; global layer only (a per-hive or host-layer value is\nrefused, never dropped). Every field left out takes its off value, and ``mode: off`` is\ntoday's behaviour byte for byte. Only remote types take a trust entry: ``local`` is refused\n(a local entry counts at every column with no trust entry). v1 implements ``gh-actions``;\n``gitea-act`` is deferred with its backend.",
+      "properties": {
+        "accept_at": {
+          "description": "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, release-exact]; finish-exact and release-exact require submit; any other column is refused.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Accept At",
+          "type": "array"
+        },
+        "accept_keys": {
+          "description": "Attest keys whose verdicts may count; empty (the default) counts none.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Accept Keys",
+          "type": "array"
+        },
+        "fence_exempt_keys": {
+          "description": "Keys with no fenced leg that may report fence state not-applicable.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Fence Exempt Keys",
+          "type": "array"
+        },
+        "fence_mechanisms": {
+          "description": "Fence mechanisms that count as fenced (e.g. sysctl, apparmor).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Fence Mechanisms",
+          "type": "array"
+        },
+        "max_age": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO-8601 duration; absent uses the global verdict TTL. It may only shorten that TTL.",
+          "title": "Max Age"
+        },
+        "mode": {
+          "default": "off",
+          "description": "off (the default; today's behaviour), shadow (verify and record, never count) or accept (may satisfy the accept_at columns).",
+          "enum": [
+            "off",
+            "shadow",
+            "accept"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "pins": {
+          "$ref": "#/$defs/GhActionsTrustPins",
+          "description": "The verifier's identity pins for this entry (trust ADR section 5)."
+        },
+        "release_push": {
+          "default": false,
+          "description": "Step 2 of trust ADR Amendment RX (RX.6), its own switch: the release push (`just release`'s atomic push of the bump commit with its tag) may accept a re-verified release-exact attestation of that commit for an accepted key instead of running it locally. Needs mode accept with release-exact in accept_at, and every entry accepting release-exact must set it. False (the default) or removed is the rollback: the push gate is local.",
+          "title": "Release Push",
+          "type": "boolean"
+        },
+        "shadow_at": {
+          "description": "Columns at which verdicts are verified and recorded but never count, under mode shadow or accept: a subset of [submit, merge, finish-exact, release-exact], disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the default) changes nothing.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Shadow At",
+          "type": "array"
+        },
+        "type": {
+          "const": "gh-actions",
+          "description": "Must equal the routed entry's type; a hive routing this name with another type is refused. local is refused; v1 implements gh-actions.",
+          "title": "Type",
+          "type": "string"
+        },
+        "validator_digests": {
+          "description": "Allow-listed validator digests (64 lowercase hex); empty refuses accept mode.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Validator Digests",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ValidationTrustConfig",
+      "type": "object"
+    },
+    "ValidationUvReclaimConfig": {
+      "additionalProperties": false,
+      "description": "Reclaim per-tree workspace-package builds from the uv cache (bh-kybeap).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Run `uv cache clean <workspace packages>` when the uv cache disk runs low.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "extra_packages": {
+          "description": "Package names cleaned in addition to those derived from the uv workspace.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Extra Packages",
+          "type": "array"
+        },
+        "quiesce_locks": {
+          "description": "Lane lock files that must all be free, like the host validation slots, before a reclaim; each is held exclusively for the clean and a held one defers it. BH_VALIDATION_UV_RECLAIM_LOCKS adds more per invocation (os.pathsep-separated).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Quiesce Locks",
+          "type": "array"
+        },
+        "timeout_seconds": {
+          "default": 600,
+          "description": "Longest to wait on uv's cache lock (uv waits politely; never --force).",
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "trigger_free": {
+          "default": "30G",
+          "description": "Reclaim at admission when the uv cache filesystem has less free space than this (bytes, K/M/G/T or a percentage); 0 or none never reclaims. BH_VALIDATION_UV_RECLAIM=0 disables it per invocation.",
+          "title": "Trigger Free",
+          "type": "string"
+        }
+      },
+      "title": "ValidationUvReclaimConfig",
+      "type": "object"
+    },
     "WorkConfig": {
       "additionalProperties": false,
       "description": "Integration-plane driver (`bh work`) settings — drives a bead assigned -> merged.",
       "properties": {
         "always_run": {
           "default": "",
-          "description": "OPTIONAL command run before any recorded validation verdict is honored — the small set a TREE hash cannot vouch for, because it reads git METADATA rather than file content (`git describe`, commit counts, tag-derived versions). E.g. `./scripts/hermetic.sh uv run pytest -m always_run`. Spawned opaquely in the hive's own clone; bh never learns what it selects. Absent (the default) is fully supported: a hit is honored whole, exactly as before. A non-zero exit REFUSES the hit and seals the ledger for the rest of the process, so that failure can never become an attestation (attested-green ADR, git-metadata asterisk; bh-ehmd8). It is paid on every HIT, so keep it seconds, not minutes.",
+          "description": "OPTIONAL command run before any recorded validation verdict is honored — the small set a TREE hash cannot vouch for, because it reads git METADATA rather than file content (`git describe`, commit counts, tag-derived versions). E.g. `./scripts/isolate --profile gate -- uv run pytest -m always_run`. Spawned opaquely in the hive's own clone; bh never learns what it selects. Absent (the default) is fully supported: a hit is honored whole, exactly as before. A non-zero exit REFUSES the hit and seals the ledger for the rest of the process, so that failure can never become an attestation (attested-green ADR, git-metadata asterisk; bh-ehmd8). It is paid on every HIT, so keep it seconds, not minutes.",
           "title": "Always Run",
           "type": "string"
         },
@@ -6010,7 +6794,7 @@
         },
         "validate_subset": {
           "default": "",
-          "description": "OPTIONAL template for re-running only NAMED tests, with one required {tests} placeholder — e.g. `./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}`. Absent (the default) is fully supported: no converge loop, every phase runs whole. DEVELOPER-LOOP ONLY — never consulted on a run that writes an attestation, because re-running only the failures until they pass is how a flaky suite gets laundered into green (attested-green ADR, settled decision 1). See converge.py.",
+          "description": "OPTIONAL template for re-running only NAMED tests, with one required {tests} placeholder — e.g. `./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}`. Absent (the default) is fully supported: no converge loop, every phase runs whole. DEVELOPER-LOOP ONLY — never consulted on a run that writes an attestation, because re-running only the failures until they pass is how a flaky suite gets laundered into green (attested-green ADR, settled decision 1). See converge.py.",
           "title": "Validate Subset",
           "type": "string"
         },
@@ -6041,6 +6825,10 @@
           "title": "Validation Bypass",
           "type": "boolean"
         },
+        "validation_disk": {
+          "$ref": "#/$defs/ValidationDiskConfig",
+          "description": "Host free-disk floor for validation runs: refuse to start (exit 2) when the worktree root, uv cache, BH_HOME or TMPDIR filesystem is below it."
+        },
         "validation_memory": {
           "$ref": "#/$defs/ValidationMemoryConfig",
           "description": "Host memory policy for validation children: MemoryHigh/MemoryMax in the user systemd scope and a MemAvailable admission floor."
@@ -6059,12 +6847,32 @@
           "title": "Validation Protocol",
           "type": "string"
         },
+        "validation_remote": {
+          "$ref": "#/$defs/RemoteValidationConfig",
+          "description": "Opt-in ADVISORY remote validation (GitHub Actions): which keys run remotely on a submitted tree, and how. Off by default; results never satisfy a gate."
+        },
+        "validation_routing": {
+          "$ref": "#/$defs/ValidationRoutingConfig",
+          "description": "Opt-in priority-ordered placement of attest keys across named backends (local, gh-actions), routing ADR. Off by default: today's behaviour byte for byte. Has no trust field; see validation_trust."
+        },
         "validation_slots": {
           "default": 1,
           "description": "Host-wide concurrent validation capacity. One is the safe default; zero disables admission. BH_VALIDATION_SLOTS temporarily overrides this host-local value.",
           "minimum": 0,
           "title": "Validation Slots",
           "type": "integer"
+        },
+        "validation_trust": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ValidationTrustConfig"
+          },
+          "description": "Per routing-entry NAME: whether that entry's remote verdicts may count, and under which pins (remote-verdict trust ADR section 8). Global layer only: a per-hive or host value is refused. Every entry defaults to mode off.",
+          "title": "Validation Trust",
+          "type": "object"
+        },
+        "validation_uv_reclaim": {
+          "$ref": "#/$defs/ValidationUvReclaimConfig",
+          "description": "Host reclaim of per-tree workspace-package builds from the uv cache when its filesystem runs low (names derived from the uv workspace members)."
         }
       },
       "title": "WorkConfig",
@@ -6321,6 +7129,9 @@
       "description": "Non-identity label dimensions (orthogonal axes).",
       "title": "Dimensions",
       "type": "object"
+    },
+    "doctor": {
+      "$ref": "#/$defs/DoctorConfig"
     },
     "dolt": {
       "$ref": "#/$defs/DoltConfig"

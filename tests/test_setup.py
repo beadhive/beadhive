@@ -32,8 +32,11 @@ runner = CliRunner()
 
 @pytest.fixture()
 def ws_home(tmp_path, monkeypatch):
-    """Redirect ~/.beadhive to tmp_path so no real home-dir state is read/written."""
+    """Redirect ~/.beadhive to tmp_path so no real home-dir state is read/written, and run from
+    tmp_path: `setup check` probes the hive at the process cwd (`dolt_server_advisory`), which
+    must be a temp tree, never the checkout (bh-7ztjdv)."""
     monkeypatch.setenv("BH_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
     return tmp_path
 
 

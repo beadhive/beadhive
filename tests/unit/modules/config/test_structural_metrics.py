@@ -4,6 +4,16 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/design/config-module-structural-metrics.json",
+        "src/beadhive/modules/config/**",
+        "git:*",
+    ]
+)
+
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = ROOT / "scripts/config_module_metrics.py"
 

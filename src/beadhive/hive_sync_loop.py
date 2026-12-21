@@ -12,13 +12,25 @@ Trust-profiles ADR section 5. Today bead state moves only inside verbs; with
   :meth:`Engine.push_state`, whose managed preflight still checks ``bh_writer`` exactly as a
   manual push does; a replica under the ``open`` write policy publishes only its frame-private
   ``refs/dolt/frame/<id>`` (the same ``push_state`` diverts it); any other non-writer pushes
-  nothing and records a ``skipped`` outcome saying so.
+  nothing and records a ``skipped`` outcome saying so. HQ's own store (``hq.sync``) is routed
+  the same way for its ``kind=hq`` entry: only the holder of HQ's writer authority pushes its
+  ``main`` (:func:`live_hq_route`); there is no frame-ref divert for HQ.
 * **Pull** on ``auto_pull.interval``. A non-writer runs ``bd dolt pull``. The writer under the
   ``open`` write policy instead runs the frame-ref merge slice
   (:func:`beadhive.frame_merge.after_pull`): every published frame ref is merged into ``main``
   without ``--strategy``, ``metadata.clone_id`` stays the writer's, a conflicting ref is held
   and recorded (an id collision never takes a side), and one ref never blocks the others, the
   pushes or any verb (the ``bh-xwy5x`` decision's conditions 2 and 3 live in that module).
+
+* **The single pusher** (``hive.sync.single_pusher``, bh-kptl2v, opt-in). For a hive with it on
+  the loop is the ONE pusher of its store on this host: the verbs only commit (some also request
+  a flush, :mod:`beadhive.state_pusher`), so the timer (``auto_push.interval``, ``10m`` when
+  unset), ``auto_push.max_pending`` and flush requests are the only things that push. Every push
+  still goes through :meth:`Engine.push_state`, under the per-store lock. An answered flush that
+  found nothing pending clears the store's unpushed marker too (:func:`live_settled`); a flush of
+  a hive this host does not push (not the writer) is answered by recording the skip anew, so an
+  explicit flush fails at once instead of waiting out its timeout. The loop serves its hives one
+  at a time: one hive's push delays every other hive's.
 
 Every attempt records a typed :class:`~beadhive.hive_sync_state.SyncOutcome`; ``bh doctor``
 reads them. The loop is pure orchestration over injected collaborators (clock, route, pending
@@ -96,6 +108,9 @@ class SyncLoop:
     clock: Callable[[], float] = time.time
     state_path: Path | None = None
     count_every_s: float = COUNT_EVERY_S
+    #: Called with the hive and the time when a push attempt found nothing pending (the remote
+    #: already has every local commit): the store's unpushed marker can go.
+    settled: Callable[[SyncHive, float], Any] | None = None
     _clocks: dict[str, _Clocks] = field(default_factory=dict)
 
     # ---- one pass -----------------------------------------------------------------------
@@ -145,8 +160,15 @@ class SyncLoop:
         record = hive_sync_state.recorded(hive.hive, path=self.state_path)
         if route.kind == NONE:
             prior = record.push
-            if prior is not None and prior.status == Status.SKIPPED and prior.error == route.reason:
+            if (
+                prior is not None
+                and prior.status == Status.SKIPPED
+                and prior.error == route.reason
+                and not record.flush_pending
+            ):
                 return None  # already recorded; do not rewrite the record every tick
+            # Recorded anew for a flush request (bh-kptl2v): the skip started after the request,
+            # so a waiting explicit flush learns at once that nothing here pushes this hive.
             return self._record(
                 SyncOutcome(hive.hive, PUSH, Status.SKIPPED, now, now, error=route.reason)
             )
@@ -177,6 +199,11 @@ class SyncLoop:
             # Nothing to push: the remote already holds every local commit. A flush request is
             # answered here (the waiter's commits are on the target).
             clocks.next_push_at = now + settings.push_interval_s
+            if self.settled is not None:
+                try:
+                    self.settled(hive, now)
+                except Exception:  # noqa: BLE001 - a stale marker only over-reports pending
+                    pass
             return self._record(
                 SyncOutcome(
                     hive.hive,
@@ -379,9 +406,28 @@ def _active_entries(cfg: Mapping) -> list[tuple[Mapping, hive_sync_settings.Sync
 
 
 def configured(cfg: Mapping | None = None) -> bool:
-    """Whether any registered hive has ``hive.sync`` auto-push or auto-pull on in *cfg* (the
-    merged config; loaded when ``None``), whether or not it has a checkout here."""
-    return bool(_active_entries(_settings_port().load() if cfg is None else cfg))
+    """Whether any registered hive has ``hive.sync`` auto-push or auto-pull on, or HQ has
+    ``hq.sync`` on, in *cfg* (the merged config; loaded when ``None``), whether or not it has
+    a checkout here."""
+    cfg = _settings_port().load() if cfg is None else cfg
+    return bool(_active_entries(cfg)) or hive_sync_settings.for_hq(cfg).push_enabled
+
+
+#: The sync-record key of HQ's own store (HQ's bead prefix).
+HQ = "hq"
+
+
+def live_hq(cfg: Mapping) -> SyncHive | None:
+    """HQ's own store as a loop member (bh-8fdm2h) when ``hq.sync.enabled`` is on and this host
+    holds a local HQ Beads store; ``None`` otherwise. Cheap: it runs every tick."""
+    settings = hive_sync_settings.for_hq(cfg)
+    if not settings.push_enabled:
+        return None
+    try:
+        hq_dir = Path(_settings_port().hq_dir())
+    except Exception:  # noqa: BLE001 - no resolvable HQ here: nothing to publish
+        return None
+    return SyncHive(HQ, hq_dir, settings) if (hq_dir / ".beads").is_dir() else None
 
 
 def live_hives(cfg: Mapping | None = None) -> list[SyncHive]:
@@ -402,9 +448,23 @@ def live_hives(cfg: Mapping | None = None) -> list[SyncHive]:
     return found
 
 
+def live_members(cfg: Mapping | None = None) -> list[SyncHive]:
+    """What the loop serves: :func:`live_hives` plus HQ's own store when ``hq.sync`` is on."""
+    if cfg is None:
+        cfg = _settings_port().load()
+    found = live_hives(cfg)
+    hq = live_hq(cfg)
+    return found + [hq] if hq is not None else found
+
+
 def live_route(hive: SyncHive) -> Route:
-    """Who pushes what for `hive` on this host, decided as the guard decides it."""
+    """Who pushes what for `hive` on this host, decided as the guard decides it. HQ's store is
+    published straight to ``main`` only by the holder of HQ's writer authority
+    (:func:`live_hq_route`)."""
     from . import write_policy
+
+    if hive.hive == HQ:
+        return live_hq_route(hive)
 
     where = write_policy.off_primary(hive_dir=hive.hive_dir)
     policy = write_policy.for_dir(hive.hive_dir)
@@ -423,6 +483,41 @@ def live_route(hive: SyncHive) -> Route:
     )
 
 
+def live_hq_route(hive: SyncHive, cfg: Mapping | None = None) -> Route:
+    """HQ's route (bh-glo8e3.3): ``main`` only on the holder of HQ's writer authority, decided
+    by the guard's own fence check (:func:`beadhive.write_policy.off_primary`: the in-data
+    ``bh_writer`` once HQ is cut over, else the host lease the epoch fence is bound to) for
+    HQ's registered ``kind=hq`` entry, since HQ's checkout does not resolve to it by directory.
+    Any other host gets :data:`NONE` with a reason naming the holder, so the loop records a
+    skip as it does for a non-writer hive: no push, no unpushed marker, no retries. Authority
+    that cannot be read fails closed (:data:`NONE`). Never the ``open`` frame-ref divert: a
+    non-holder publishes nothing of HQ's. The push itself stays :meth:`Engine.push_state`, the
+    same fenced path ``bh hive sync remotes --push`` takes."""
+    from . import registry, write_policy
+
+    try:
+        cfg = _settings_port().load() if cfg is None else cfg
+        entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
+        if not entry or not entry.get("prefix"):
+            return Route(
+                NONE,
+                reason="cannot decide who writes HQ: no kind=hq entry is registered on this "
+                "host; HQ's main is not pushed",
+            )
+        where = write_policy.off_primary(cfg=cfg, hive_dir=hive.hive_dir, entry=entry)
+    except Exception as exc:  # noqa: BLE001 - unreadable authority never pushes HQ's main
+        return Route(NONE, reason=f"cannot decide who writes HQ: {exc}; HQ's main is not pushed")
+    if where is None:
+        return Route(MAIN, MAIN)
+    fence = "in-data bh_writer" if where.cut_over else "host lease"
+    holder = f"{where.writer} holds HQ's {fence}" if where.writer else f"no host holds HQ's {fence}"
+    return Route(
+        NONE,
+        reason=f"not HQ's writer ({holder}; this host is {where.this_frame or '?'}); only the "
+        "holder of HQ's writer authority pushes HQ's main",
+    )
+
+
 def _engine():
     from . import engine
 
@@ -431,10 +526,14 @@ def _engine():
 
 def live_pending(hive: SyncHive, route: Route) -> int | None:
     """Local commits not yet on the route's target, plus one for an uncommitted working set
-    (``auto_commit: batch``). ``None`` when it cannot be counted (no tracking ref yet)."""
+    (``auto_commit: batch``). ``None`` when it cannot be counted (no tracking ref yet).
+
+    With ``BH_FENCE_HELD_SESSION`` on, the read goes over the hive's held fence session (the
+    daemon keeps it across ticks, bh-a0ijl6) instead of a ``bd sql`` process, wherever that
+    session applies (server mode, endpoint proven, not forwarded)."""
     import json
 
-    from . import write_policy
+    from . import fence_data, write_policy
 
     remotes = ["origin"]
     if route.kind == FRAME and route.frame:
@@ -445,11 +544,17 @@ def live_pending(hive: SyncHive, route: Route) -> int | None:
             f"SELECT (SELECT COUNT(*) FROM dolt_log('remotes/{remote}/main..main')) AS ahead, "
             "(SELECT COUNT(*) FROM dolt_status) AS dirty"
         )
-        result = engine.invoke(["sql", "--json", query], cwd=hive.hive_dir, capture=True)
-        if getattr(result, "returncode", 1) != 0:
-            continue
         try:
-            rows = json.loads(getattr(result, "stdout", "") or "[]")
+            rows = fence_data.held_query(hive.hive_dir, query)
+        except fence_data.SqlFailed:
+            continue  # as a failing `bd sql`: no tracking ref for this remote yet
+        if rows is None:
+            result = engine.invoke(["sql", "--json", query], cwd=hive.hive_dir, capture=True)
+            if getattr(result, "returncode", 1) != 0:
+                continue
+        try:
+            if rows is None:
+                rows = json.loads(getattr(result, "stdout", "") or "[]")
             row = rows[0] if isinstance(rows, list) and rows else {}
             return int(row.get("ahead") or 0) + (1 if int(row.get("dirty") or 0) else 0)
         except (ValueError, TypeError, AttributeError):
@@ -460,7 +565,31 @@ def live_pending(hive: SyncHive, route: Route) -> int | None:
 def live_push(hive: SyncHive, route: Route) -> Any:
     """:meth:`Engine.push_state`: the writer's managed push of ``main``, or (under ``open``,
     off the writer) the publish of ``refs/dolt/frame/<id>`` it diverts to."""
+    if hive.hive == HQ:
+        if route is not None and route.kind != MAIN:
+            raise RuntimeError(f"HQ's main is not pushed from this host: {route.reason}")
+        return live_hq_push(hive)
     return _engine().push_state(hive.hive_dir, message="bh: hive.sync auto-push")
+
+
+def live_hq_push(hive: SyncHive) -> Any:
+    """HQ's timed publish (bh-8fdm2h): mark the store unpushed, then the same
+    :meth:`Engine.push_state` ``bh hq push`` uses, so the per-store push lock serializes the two
+    and a success settles the marker (``bh doctor`` reads it as ``flush pending`` until then)."""
+    from . import state_push
+
+    try:
+        state_push.note_unpushed(hive.hive_dir, hive=HQ)
+    except (OSError, RuntimeError, ValueError):
+        pass  # the marker is advisory: it never stops the publish
+    return _engine().push_state(hive.hive_dir, message="bh: hq.sync auto-push")
+
+
+def live_settled(hive: SyncHive, at: float) -> None:
+    """Nothing is pending for ``hive``'s store: clear its unpushed marker (bh-kptl2v)."""
+    from . import state_push
+
+    state_push.settle_unpushed(state_push.store_key(hive.hive_dir), at)
 
 
 def live_pull(hive: SyncHive) -> Any:
@@ -480,16 +609,17 @@ def build_loop(
     ``None`` otherwise (no thread at all). *cfg* is the config the daemon already loaded, so
     deciding costs no second load; without it the config is loaded here. Each round of the loop
     then reads the hives afresh."""
-    if not live_hives(cfg):
+    if not live_members(cfg):
         return None
     return SyncLoop(
-        hives=live_hives,
+        hives=live_members,
         route=live_route,
         pending=live_pending,
         push=live_push,
         pull=live_pull,
         merge_frames=live_merge_frames,
         clock=clock,
+        settled=live_settled,
     )
 
 

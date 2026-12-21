@@ -262,6 +262,7 @@ def test_config_schema_and_discovery_publish_precious_contract() -> None:
         BeadhiveConfig(work={"precious_min_bytes": -1})
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_schema_defaults_and_shipped_template_are_deterministic() -> None:
     first = BeadhiveConfig()
     first.work.precious_globs.append("mutated")

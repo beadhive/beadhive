@@ -13,6 +13,10 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=["docs/schemas/report-channel.example.json", "docs/schemas/report-channel.schema.json"]
+)
+
 jsonschema = pytest.importorskip("jsonschema")
 
 _DOCS = Path(__file__).resolve().parents[1] / "docs" / "schemas"

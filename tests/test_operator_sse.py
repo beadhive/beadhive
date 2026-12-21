@@ -822,6 +822,7 @@ def test_emitted_frame_matches_checked_ui_wire_schema_exactly(tmp_path: Path) ->
     assert event["payload"]["kind"] == "invalidate"
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_pinned_ui_conformance_frame_is_reproduced_byte_for_byte(
     tmp_path: Path,
 ) -> None:

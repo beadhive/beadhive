@@ -129,13 +129,46 @@ def _load_config():
         return None
 
 
-def _local_caps() -> dict | None:
-    """This frame's committed capabilities from the local manifest, or ``None`` when unreadable."""
-    try:
-        manifest = hosts.load(config.hq_dir(), host.host_id())
-        return manifest.capabilities.model_dump() if manifest.capabilities else None
-    except Exception:
-        return None
+#: Where :func:`_frame_caps` looks for this frame's capabilities, in order.
+CAPS_SOURCES = ("control-plane manifest", "local manifest")
+
+
+def _caps_of(manifest) -> dict | None:
+    return manifest.capabilities.model_dump() if manifest.capabilities else None
+
+
+def _control_plane_manifest():
+    """This frame's committed manifest through the HQ control plane the frame already uses for
+    eligibility (hq-service on ``hq.route=api``, SQL on the SQL plane, the HQ clone on git)."""
+    from .hq_control_plane import control_plane
+
+    return control_plane(config.hq_dir()).load_host_manifest(host.host_id())
+
+
+def _local_manifest():
+    """This frame's manifest from the local HQ dir (git-era layout)."""
+    return hosts.load(config.hq_dir(), host.host_id())
+
+
+def _frame_caps() -> tuple[dict | None, str | None]:
+    """This frame's committed capabilities and, when none could be read, the reason.
+
+    Tries the control-plane manifest first, then the local manifest (bh-w8an3p: on
+    ``hq.route=api`` the local HQ dir holds no manifest for this incarnation). The reason
+    names each source and a fixed cause -- the exception class or ``no capabilities`` --
+    never an error message, path or credential.
+    """
+    causes = []
+    for source, load in zip(CAPS_SOURCES, (_control_plane_manifest, _local_manifest), strict=True):
+        try:
+            caps = _caps_of(load())
+        except Exception as exc:
+            causes.append(f"{source}: {type(exc).__name__}")
+            continue
+        if caps is not None:
+            return caps, None
+        causes.append(f"{source}: no capabilities")
+    return None, "frame capabilities unreadable (" + "; ".join(causes) + ")"
 
 
 def _excluded_here(entry: dict, caps: dict | None) -> bool:
@@ -200,7 +233,7 @@ def measure_conformance(cfg=_UNSET, caps=_UNSET, host_id=_UNSET) -> list[dict]:
     """The slow host-local conformance checks (:data:`heartbeat_conformance.CACHED_CHECK_IDS`).
 
     Reads no authority, so the conformance job can run it on its own timer. Hives whose
-    ``frame_policy`` excludes this frame (by ``caps``, default the local manifest), and
+    ``frame_policy`` excludes this frame (by ``caps``, default :func:`_frame_caps`), and
     local-only hives owned by another host (by ``host_id``, default this host's), are skipped
     and named in the ``hives-ready`` evidence rather than required ready. A hive that is both
     is named once, under local-only.
@@ -208,8 +241,9 @@ def measure_conformance(cfg=_UNSET, caps=_UNSET, host_id=_UNSET) -> list[dict]:
     config_check = _check("host-config-partition", config_valid)
     if cfg is _UNSET:
         cfg = _load_config()
+    caps_gap = None
     if caps is _UNSET:
-        caps = _local_caps()
+        caps, caps_gap = _frame_caps()
     if host_id is _UNSET:
         host_id = host.host_id_or_none()
     hives = registry.hives(cfg) if cfg is not None else []
@@ -227,6 +261,14 @@ def measure_conformance(cfg=_UNSET, caps=_UNSET, host_id=_UNSET) -> list[dict]:
                 ("local-only on another host", [str(e.get("prefix", "?")) for e in local_only]),
             ]
         )
+    policed = [e for e in required if isinstance(e.get("frame_policy"), dict)]
+    if caps_gap and policed:
+        # Fail closed: unknown caps exclude nothing, so every policed hive stays required.
+        # Say why, so an operator is not left guessing why frame_policy was not applied.
+        for entry in policed:
+            _log_failure(entry, "frame_caps", "unreadable")
+        note = f"{caps_gap}: frame_policy not applied"
+        ready["evidence"] = f"{ready['evidence']}; {note}"[:EVIDENCE_CAP]
     return [config_check, ready]
 
 

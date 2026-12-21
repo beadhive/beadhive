@@ -93,8 +93,9 @@ pytestmark = [
 
 DB = "fx"  # the fixture cluster's prefix == bd's server database
 PW = "fixture-only-forwarder"
-#: The fixed seeds the gate runs; the soak widens them with BH_M10_SEEDS.
-FIXED_SEEDS = (0, 1, 2)
+#: The fixed seed the gate runs (24 executes every event kind and the divert path); the soak
+#: widens it with BH_M10_SEEDS.
+FIXED_SEEDS = (24,)
 SEEDS = tuple(int(s) for s in os.environ.get("BH_M10_SEEDS", "").split(",") if s) or FIXED_SEEDS
 
 
@@ -164,7 +165,8 @@ def product_world(root: Path, frames, *, holder: str):
             host_id=holder,
             others_published=True,
         )
-        assert out.audit.ok and out.guard.count == fs.TRIGGER_COUNT, out
+        assert out.audit.ok and out.guard.complete, out
+        assert out.guard.count == fs.trigger_count(out.guard.tables), out
         for name, frame in cluster.frames.items():
             if name == holder:
                 continue

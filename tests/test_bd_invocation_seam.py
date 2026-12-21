@@ -4,6 +4,8 @@ import ast
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from beadhive import bd, engine
 
 
@@ -35,7 +37,7 @@ def test_invoke_owns_hive_actor_capture_env_and_default_timeout(monkeypatch):
                 "capture": True,
                 "timeout": engine.STATE_TIMEOUT,
                 "cwd": "/hive",
-                "env": {"X": "1"},
+                "env": {"X": "1", "BD_DOLT_AUTO_PUSH": "false"},
             },
         )
     ]
@@ -76,6 +78,7 @@ def test_invoke_promotes_exit_zero_failure_report(monkeypatch):
     assert "Error: bd exited 0 but reported failure" in result.stderr
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_source_has_no_unjustified_raw_bd_invocations():
     root = Path(__file__).parents[1] / "src" / "beadhive"
     found: list[tuple[str, str]] = []

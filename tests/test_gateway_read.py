@@ -558,6 +558,12 @@ def test_pinned_failure_policy_covers_generated_and_live_startup_modes() -> None
     )
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/catalog/demo-tour-overview.json",
+        "src/beadhive/catalog/demo-tour-overview.manifest.json",
+    ]
+)
 def test_generated_source_rejects_digest_valid_mixed_lane_provenance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -612,6 +618,12 @@ def test_generated_source_rejects_digest_valid_mixed_lane_provenance(
         )
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/catalog/gateway-read-v1-development.json",
+        "src/beadhive/catalog/gateway-read-v1-development.manifest.json",
+    ]
+)
 def test_packaged_catalog_refuses_tampered_artifact_or_manifest_before_use() -> None:
     artifact, manifest = _catalog_bytes()
 
@@ -625,6 +637,12 @@ def test_packaged_catalog_refuses_tampered_artifact_or_manifest_before_use() -> 
         )
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/catalog/gateway-read-v1-development.json",
+        "src/beadhive/catalog/gateway-read-v1-development.manifest.json",
+    ]
+)
 def test_release_selection_is_read_from_the_digest_pinned_manifest() -> None:
     artifact, packaged_manifest = _catalog_bytes()
     selected_manifest, selected_digest = _manifest_select(packaged_manifest, "small")
@@ -1493,6 +1511,12 @@ def test_canonical_directory_cursor_is_bound_to_exact_factory_selector() -> None
     assert wrong_factory.status_code == 404
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/catalog/gateway-read-v1-development.json",
+        "src/beadhive/catalog/gateway-read-v1-development.manifest.json",
+    ]
+)
 def test_directory_advertises_events_only_when_the_selected_hive_has_replayable_events() -> None:
     artifact, packaged_manifest = _catalog_bytes()
 
@@ -1511,6 +1535,12 @@ def test_directory_advertises_events_only_when_the_selected_hive_has_replayable_
     assert asyncio.run(capabilities_for("dense")) == ["snapshot"]
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/catalog/gateway-read-v1-development.json",
+        "src/beadhive/catalog/gateway-read-v1-development.manifest.json",
+    ]
+)
 @pytest.mark.parametrize(
     ("route_prefix", "has_legacy_instance"),
     [

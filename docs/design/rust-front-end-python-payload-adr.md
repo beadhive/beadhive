@@ -1,5 +1,11 @@
 # Rust front end ADR — a native `bh` over an exact-version Python payload, the catalog as the contract
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 **Status:** **ACCEPTED, with amendments A1–A14** (verdict: GO with conditions). The acceptance
 is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
 is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
@@ -1184,3 +1190,23 @@ decisions they change carry an "amended, A*n*" note in place.
   - M4: every subsystem in Decision 8's tier lists that is still flat gets a modularize bead
     filed before its port bead.
   - The inventory bead is filed in the multi-writer molecule of 2026-12-05.
+
+### A15 — native `config set`/`unset` delegates instead of a `yamlpatch` fallback (Proposed)
+
+- **Status:** **Proposed.** Acceptance is the operator's; this section is not accepted until the
+  operator says so. The decided text above, including the `yamlpatch` fallback named in
+  [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then), the
+  dependency table and [A8](#a8--the-operators-four-dependency-answers), is left verbatim and
+  stands until then.
+- **Date and source:** 2026-12-14, bead `bh-jsufr2`.
+- **What would change:** how the native `bh config set` and `bh config unset` (host-level) handle
+  an edit the YAML editor cannot reproduce.
+  - The native config editor is `yaml-edit`, pinned to the exact version `=0.3.6`.
+  - Every edit the native editor cannot reproduce **byte-identically** to the Python
+    implementation is **delegated to Python** under
+    [Decision 4](#decision-4--recognise-or-delegate-bh_native0), not retried through a second
+    editor.
+  - `yamlpatch` is **not used**: it is not a fallback and not a dependency.
+- **Effect on the decided text:** where the decided text says `yamlpatch` is the fallback, this
+  amendment, once accepted, replaces that fallback with delegation to Python. Nothing else in
+  the decisions changes.

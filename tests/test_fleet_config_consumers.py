@@ -777,6 +777,7 @@ def test_host_rm_commits_selected_roster_without_hq_checkout(selected_sql, tmp_p
     assert not hq_dir.exists()
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_hq_status_reports_config_revision_separately_from_absent_beads(selected_sql, monkeypatch):
     schema = json.loads(
         (Path(__file__).parents[1] / "docs/schemas/hq-status-v1.schema.json").read_text()
@@ -803,6 +804,7 @@ def test_hq_status_reports_config_revision_separately_from_absent_beads(selected
     }
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_hq_status_keeps_present_beads_channel_usable(selected_sql, monkeypatch):
     schema = json.loads(
         (Path(__file__).parents[1] / "docs/schemas/hq-status-v1.schema.json").read_text()

@@ -1743,8 +1743,8 @@ _BD_WRITE_SUBCOMMANDS = {"comments": frozenset({"add"})}
 _BD_WRITE_FLAGS = {"ready": frozenset({"--claim"}), "duplicates": frozenset({"--auto-merge"})}
 
 # The boolean LOCAL flags of the verbs above whose subcommand slot is classified (`bd comments
-# --help`, `bd dep --help` on bd 1.3.0): they may precede the subcommand without
-# shifting it. Any other flag there fails closed (see :func:`is_bd_write`).
+# --help`, `bd dep --help` on bd 1.3.0, unchanged on 1.3.4): they may precede the subcommand
+# without shifting it. Any other flag there fails closed (see :func:`is_bd_write`).
 _BD_LOCAL_BOOL_FLAGS = {
     "comments": frozenset({"--local-time"}),
     "dep": frozenset({"--no-cycle-check"}),
@@ -1752,8 +1752,9 @@ _BD_LOCAL_BOOL_FLAGS = {
 
 
 # bd's Cobra PERSISTENT (global) flags, exactly as `bd --help` lists them under "Flags:" for the
-# bd floor this repo requires (1.3.0, :mod:`beadhive.bd_floor`). A persistent flag is valid before,
-# between or after subcommands, and a value-taking one CONSUMES the next token — so a classifier
+# bd floor this repo requires (1.3.4, :mod:`beadhive.bd_floor`; read on 1.3.0, identical on
+# 1.3.4). A persistent flag is valid before, between or after subcommands, and a value-taking
+# one CONSUMES the next token — so a classifier
 # that does not know one reads its value as the verb: `bd --mem-profile show update <id>` is an
 # `update` (the profile goes to a file named `show`), not a `show` (bh-phghi). Keep these in step
 # with `bd --help` when the floor moves; a flag bd adds later is unknown here, and an unknown
@@ -1934,7 +1935,6 @@ def is_intake_create(args) -> bool:
 # `remote add`/`remove` stay gated: they repoint where a later push LANDS, which is
 # configuration, not sync, and `bh hq init` already owns remote wiring.
 _STORE_READ_SUBVERBS = frozenset({"pull", "fetch", "status"})
-_STORE_PUBLISH_SUBVERBS = frozenset({"push", "sync"})
 
 
 def is_store_sync(args) -> bool:
@@ -1948,14 +1948,51 @@ def is_store_sync(args) -> bool:
     return sub == "remote" and len(positionals) > 2 and positionals[2] == "list"
 
 
+#: A SQL ``DOLT_PUSH(...)`` call, in any case and spacing (``call dolt_push ('origin')``).
+_DOLT_PUSH_CALL = re.compile(r"dolt_push\s*\(", re.IGNORECASE)
+#: The bd verbs that have a store-pushing shape, for the fail-closed unparsed case.
+_PUBLISH_VERBS = ("dolt", "federation", "sql", "sync")
+
+
+def store_publish_form(args) -> str:
+    """The store-pushing form ``args`` spells (``dolt push``, ``federation sync``, ``sync``,
+    ``sql DOLT_PUSH``), or ``""`` when it cannot push this store to a remote.
+
+    The ONE matcher for "this bd invocation can publish the store": the passthrough's push lock
+    (``bd._run_one``, bh-x1g80e.3) and the guard's publish refusals and ``publish`` capability
+    (bh-s2vdum) both ask it. Four shapes push: ``dolt`` with ``push`` anywhere among its
+    positionals (cobra accepts the push flags first: ``dolt --remote origin push``),
+    ``federation sync`` (it pushes to each peer remote), top-level ``sync`` (pull, conflict
+    check, then push to the configured Dolt remote; ``backup sync`` is not it), and ``sql`` with
+    a ``DOLT_PUSH(`` call in the query. There is no ``dolt sync``. bd's global flags and their
+    values are skipped (``dolt --actor x push`` is ``dolt push``), and an empty token is skipped
+    as cobra skips it (``dolt '' push``). It fails closed: when an unknown flag leads, so the
+    verb is unparsed and its value may lead the stream, it classifies from the first ``dolt`` /
+    ``federation`` / ``sql`` / ``sync`` word (``--unknown v dolt push`` matches). A read does
+    not match: ``dolt pull``, ``dolt status``, ``list``, and ``comments add`` whose text names a
+    push."""
+    command = strip_bd_global_flags(args)
+    words = [t for t in command if t and not t.startswith("-")]
+    if bd_verb(args) == UNPARSED_VERB:
+        starts = [i for i, word in enumerate(words) if word in _PUBLISH_VERBS]
+        words = words[starts[0] :] if starts else []
+    verb, rest = (words[0], words[1:]) if words else ("", [])
+    if verb == "dolt" and "push" in rest:
+        return "dolt push"
+    if verb == "federation" and "sync" in rest:
+        return "federation sync"
+    if verb == "sync":
+        return "sync"
+    # every token, flags included: a query may open with a `--` SQL comment
+    if verb == "sql" and any(_DOLT_PUSH_CALL.search(token) for token in command):
+        return "sql DOLT_PUSH"
+    return ""
+
+
 def is_store_publish(args) -> bool:
-    """True for a direct ``bd dolt`` operation that can upload state."""
-    positionals = _positionals(args)
-    return (
-        len(positionals) > 1
-        and positionals[0] == "dolt"
-        and positionals[1] in _STORE_PUBLISH_SUBVERBS
-    )
+    """True for a direct bd operation that can push this store to a remote — see
+    :func:`store_publish_form` for the shapes."""
+    return bool(store_publish_form(args))
 
 
 _BREAK_GLASS_AUDIT = (
@@ -2013,7 +2050,7 @@ def cut_over_break_glass_refusal(form: str, hive_dir, *, cfg=None, entry=None) -
 def bd_capability(args) -> str:
     """The one capability a passthrough bd write asks for (trust-profiles ADR section 1).
 
-    ``publish`` for moving the store outward (``dolt push|sync``); ``claim`` for a claim
+    ``publish`` for moving the store outward (:func:`is_store_publish`); ``claim`` for a claim
     (``update --claim``, ``claim``); ``author`` for every other write — create, update,
     comments, dep, label, close and anything bd adds later."""
     from . import capabilities
@@ -2126,7 +2163,7 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
         if break_glass:
             return _forwarded_store_refusal(forwarded, break_glass)
         if is_store_publish(args):
-            return _forwarded_store_refusal(forwarded, f"dolt {_positionals(args)[1]}")
+            return _forwarded_store_refusal(forwarded, store_publish_form(args))
         # The primary decides the write, but THIS frame's eligibility for the capability still
         # applies, as it does on every other path (bh-sfp9o.6).
         return forward_refusal(forwarded) or forwarder_eligibility_refusal(
@@ -2160,8 +2197,9 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
             except frame_eligibility.EligibilityError as exc:
                 return str(exc)
             return ""
-        # `dolt push|sync` are LIFTED here (bh-9c9hh, ADR §2): the in-data fence refuses a stale
-        # publish, so the passthrough is safe. They stay writes: only the writer frame passes.
+        # Store publishes (`dolt push`, `sync`, ...) are LIFTED here (bh-9c9hh, ADR §2): the
+        # in-data fence refuses a stale publish, so the passthrough is safe. They stay writes:
+        # only the writer frame passes.
         # A parentless create is fenced here too (bh-phghi): the data's own guard trigger
         # refuses a non-writer replica's write, so the intake tier never applies to a cut-over
         # hive — this refusal is the legible one, before bd runs.
@@ -2217,9 +2255,10 @@ def _open_policy_at(cwd, cfg) -> bool:
 
 
 def _publish_refusal(prefix: str, args) -> str:
-    """Direct ``bh bd dolt push|sync`` refusal while a multi-host fence is active."""
+    """Direct ``bh bd`` store-publish refusal (:func:`store_publish_form`) while a multi-host
+    fence is active."""
     return (
-        f"✗ {prefix}: direct `bh bd dolt {_positionals(args)[1]}` is refused while the "
+        f"✗ {prefix}: direct `bh bd {store_publish_form(args)}` is refused while the "
         "multi-host epoch fence is active, even on the primary. Current bd disables its "
         "transport Git hooks, so this passthrough would bypass the managed remote-CAS "
         "reservation. Publish through `bh hive sync remotes --push` instead. A raw `bd dolt "

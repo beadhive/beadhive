@@ -28,9 +28,8 @@ resolved lazily by name; ``src/beadhive`` never imports a workspace package stat
 from __future__ import annotations
 
 import importlib
-import re
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -59,8 +58,6 @@ INTAKE_CAPABILITIES = frozenset(
 #: Rows per request. ``list_issues`` accepts up to 1000; one page covers a whole queue.
 _PAGE = 500
 
-_UTC = re.compile(r"\+00:00$")
-
 
 def hive_session(main: Path, entry: Any) -> Any:
     """An unopened session for the report store's ``INTAKE_CAPABILITIES`` — see
@@ -79,7 +76,11 @@ def _client() -> Any:
 
 
 def _models() -> Any:
-    return importlib.import_module("beads_v1_3.models")
+    return importlib.import_module("bd_api_v0_client.models")
+
+
+def _core() -> Any:
+    return importlib.import_module("beadhive_core")
 
 
 def _failures() -> tuple[type[BaseException], ...]:
@@ -88,25 +89,8 @@ def _failures() -> tuple[type[BaseException], ...]:
     return (RuntimeError, OSError, ValueError, httpx.HTTPError)
 
 
-def _spelled_as_bd(value: Any) -> Any:
-    """``value`` with its ``..._at`` timestamps spelled as ``bd`` prints them (``Z``, not
-    ``+00:00``), so a row from either route renders identically. A ``metadata`` document is
-    DATA, never touched: it is stored and compared whole, and a string inside it that looks like
-    a timestamp is the document's own."""
-    if isinstance(value, dict):
-        return {
-            key: (
-                item
-                if key == "metadata"
-                else _UTC.sub("Z", item)
-                if key.endswith("_at") and isinstance(item, str)
-                else _spelled_as_bd(item)
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_spelled_as_bd(item) for item in value]
-    return value
+#: Timestamps respelled as ``bd`` prints them; shared with the route-aware shell reads.
+_spelled_as_bd = beads_routing.spelled_as_bd
 
 
 class SessionReportApi:
@@ -226,6 +210,40 @@ class SessionReportApi:
         models = _models()
         request = models.RemoveDependencyRequest(actor=actor, issue_id=source, depends_on_id=target)
         self._call("dependency remove", self._session.remove_dependency, request)
+
+    # -- writes through the operation matrix (bh-tue9d1) ------------------------------------
+    #
+    # These go through ``default_table().call_api`` — the session method is the one the matrix
+    # names for the row — and are offered only when the row is servable on this session
+    # (:meth:`serves`), so a store that finds it is not keeps the CLI route for that one write.
+
+    def serves(self, operation: str) -> bool:
+        """Whether the matrix row ``operation`` is servable over this session (decided before
+        anything is sent; a capability the service does not advertise is not)."""
+        client = _client()
+        capabilities = getattr(getattr(self._session, "context", None), "capabilities", None)
+        if not isinstance(capabilities, (list, tuple, set, frozenset)):
+            return False
+        try:
+            _core().default_table().select_api(operation, capabilities)
+        except (client.CapabilityMissing, client.CliCompatibilityRequired):
+            return False
+        return True
+
+    def remove_labels(self, bead: str, labels: Sequence[str], *, actor: str) -> None:
+        """``plan.labels.update``: drop ``labels`` from ``bead`` in one guarded patch."""
+        models = _models()
+        request = models.UpdateIssueRequest(
+            actor=actor, patch=models.IssuePatchBody(remove_labels=list(labels))
+        )
+        self._matrix("label update", "plan.labels.update", bead, request)
+
+    def _matrix(self, name: str, operation: str, *args: Any) -> Any:
+        return self._call(
+            name,
+            lambda *a: _core().default_table().call_api(self._session, operation, *a),
+            *args,
+        )
 
     def set_document(
         self, bead: str, key: str, document: Any, *, current: Any, present: bool, actor: str

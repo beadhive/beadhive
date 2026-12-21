@@ -19,8 +19,11 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 from scripts.check_attest_catalog import fast_gate_leaves, native_gate_leaves
+
+pytestmark = pytest.mark.reads_repo(paths=["**"])
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts" / "main-push-gate.sh"

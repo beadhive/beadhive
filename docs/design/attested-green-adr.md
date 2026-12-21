@@ -1,5 +1,11 @@
 # Attested Green ADR — key the validation verdict on tree, not commit
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 > Status: **decided** (operator, 2026-08-15; epic bh-ku9n9). Re-keys the validation ledger
 > bh-dfx0 shipped from `(commit sha, validate-cmd hash)` to `(tree hash, validate-cmd hash)`,
 > and widens who may read it to include landing boundaries **on exact tree match only**. This
@@ -187,6 +193,28 @@ skip its own run — is **not** decided here and is filed separately as backlog.
 *Why:* a shared attestation turns a host-local cache into a trust claim across hosts, which
 needs a real signing story rather than the local, host-scoped MAC this design uses. That is a
 deliberately separate decision, not an oversight.
+
+**Addendum, 2026-12-13 (bh-buazy; status: accepted 2026-12-13 by the operator, GO via bh-9isos,
+stage 1 scope).** That
+separate decision is recorded in the
+[Remote verdict trust ADR](remote-verdict-trust-adr.md). The text above stays as written. Until
+the implementation lands (molecule bh-6l46wa), every
+remote verdict remains advisory. In short, it proposes:
+
+- **A trust root per backend type.** `gh-actions` verdicts are signed with Sigstore keyless
+  signing and verified offline with exact pins (spike bh-qpxui). `gitea-act` verdicts go through
+  an operator signing service. Cross-host `hyperqueue` and `k8s-kueue` workers have no trust
+  root yet, and `local` keeps same-host trust.
+- **Opt-in acceptance at `submit`, and at `merge` into an epic container, only.** The boundary
+  is set by the operation's target, not its phase string: every validation whose tree is on, or
+  lands on, the integration branch (a bead's or a batch's merge onto `main`, a top-level
+  `bh work finish`, `push-main`, `release`) runs locally, and so do union and `postland`. The
+  one exception is the audited validation bypass, which lands on a recorded human decision and
+  consults no verdict. In a hive that lands by PR or runs `work.validation: loose`, no remote
+  verdict counts; whether such a hive's config is also refused is an open operator decision.
+- **Unfenced remote runs are always advisory.**
+- **The host-scoped MAC described here and in the trust model is not a prerequisite.** It was
+  never implemented, and for anything cross-host the per-type signatures supersede it.
 
 ## Trust model — stated plainly
 

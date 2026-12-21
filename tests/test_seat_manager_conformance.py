@@ -35,6 +35,7 @@ from beadhive.runtime.conformance import (
 )
 from beadhive.runtime.conformance.bdhive import scrubbed_env
 from beadhive.runtime.conformance.checks import CHECKS
+from harness.integration_templates import shared_bd_hive
 
 needs_bd = pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
 HANG_GUARD = 60.0
@@ -91,6 +92,7 @@ class _PassThrough:
         self._procs.append(
             subprocess.Popen(
                 argv,
+                cwd=self.env.workspace.parent,  # never the checkout (bh-xma5bg)
                 env=self._child_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -124,6 +126,7 @@ class _PassThrough:
             proc.wait(timeout=HANG_GUARD)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 class TestManagedRuntimeConformance(RuntimeConformanceSuite):
     """Hermetic: the JSON FileHive (the result reaches it through observe's publish)."""
 
@@ -134,9 +137,10 @@ class TestManagedRuntimeConformance(RuntimeConformanceSuite):
         return _PassThrough(env)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def bd_hive(tmp_path_factory):
-    hive = BdHive(tmp_path_factory.mktemp("managed-bdhive"))
+    """This worker's scratch bd store, shared with test_runtime_conformance."""
+    hive = shared_bd_hive(tmp_path_factory)
     yield hive
     hive.close()
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from beadhive import (
@@ -131,7 +132,8 @@ def test_run_refuses_naming_gc_and_builds_no_driver(monkeypatch, tmp_path):
     assert "owned by gc" in result.output
 
 
-def test_work_next_refuses_under_loop_gc(monkeypatch):
+def test_work_next_refuses_under_loop_gc(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # no --hive: the hive at the cwd, a temp tree (bh-7ztjdv)
     monkeypatch.setattr(dispatch_loop_owner, "hive_delegated", lambda cfg, entry: True)
     monkeypatch.setattr(guard, "guard_primary", lambda *a, **k: None)
     result = runner.invoke(app, ["work", "next", "--as", "dev/x"])
@@ -188,6 +190,7 @@ def test_delegated_hive_pass_takes_no_lease_and_spawns_nothing(tmp_path):
 # ---- lifecycle verbs are not loop-owning ---------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_lifecycle_verbs_do_not_consult_the_stand_down_predicate():
     """Only the loop-owning modules read the predicate; claim/submit/review/merge/gate-resolve
     code never does, so they work unchanged under `loop: gc`."""

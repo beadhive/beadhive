@@ -23,6 +23,8 @@ from test_work import (
     work,
 )
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 __all__ = ["_minted_host_identity", "fakebd", "hive"]
 
 

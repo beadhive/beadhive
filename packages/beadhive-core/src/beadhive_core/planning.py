@@ -31,20 +31,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from beadhive_beads_client import (
-    BeadsSession,
-    IncompatibleService,
-    IndeterminateWrite,
-    ServiceProblem,
-    SessionTimeout,
-)
-from beads_v1_3.models import (
+from bd_api_v0_client.models import (
     ApplyBatchRequest,
     ApplyCreateItem,
     ApplyDepAddItem,
     ApplyItem,
     ApplyItemKind,
     Ref,
+)
+from beadhive_beads_client import (
+    BeadsSession,
+    IncompatibleService,
+    IndeterminateWrite,
+    ServiceProblem,
+    SessionTimeout,
 )
 
 from .routing import ApiRoute, RoutingObserver, default_table

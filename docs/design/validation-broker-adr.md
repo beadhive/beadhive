@@ -1,5 +1,11 @@
 # Validation broker ADR — a bh-native broker by default; pueue and HyperQueue as optional adapters
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 **Status:** accepted as the initial direction (operator, 2026-10-13; decision bead `bh-5mdar.6`)
 · **Date:** 2026-09-30 · **Decision bead:** `bh-5mdar.6` · **Supersedes:** nothing ·
 **Amends:** nothing
@@ -506,6 +512,8 @@ default knob; none is expected to reopen the native-versus-framework choice.
 
 Not applied. After the operator confirms the verdict, `/bh:replan` amends each molecule; the
 `blocks` edges from `bh-5mdar.6` are released by the lifecycle when this bead closes.
+An entry that carries its own **Status** line has been decided and is no longer a proposal
+(`bh-6lzzdj` below: rejected).
 
 ### `bh-fmuqq` — broker core (builds the native broker)
 
@@ -573,6 +581,45 @@ the admission seam is its own bead, `bh-upbfl`, which blocks `bh-fmuqq.4`.
 | `bh-o8769.1` cgroup v2 adapter | **Keep, amend** | `systemd-run --user --scope` under a validation slice with CPU/memory/IO weights and caps from the grant; `nice`/`ionice` fallback; reuse `bh-69j3d`'s config surface and emergency override; the scope is also the preferred `report(usage)` source. Sequence with `bh-alzfb.3`. |
 | `bh-o8769.2` doctor support matrix | **Keep, amend** | Report enforcement mechanism, signal availability and platform verification per host. |
 | `bh-alzfb.3` / `bh-69j3d` | **Keep as is** | Operator split of 2026-09-29 stands: `bh-69j3d` is the pre-broker stopgap, `bh-alzfb.3` the broker-scoped policy after `bh-fmuqq.2`. |
+
+### `bh-6lzzdj` — the key environment on the local engine
+
+**Status: Rejected (operator, 2026-12-13).** The requirement under
+[Shared checkout and environment](#shared-checkout-and-environment) stands as written: "the key
+starts from a clean, allow-listed environment". Restored by `bh-07a74z`: on the local engine
+`key_environ` applies the `gate` profile's allow-list, read from the same file, to every unfenced
+step of a key and to the setup job's `work.validation_broker.setup` commands, and the port keeps
+applying it to the fenced command. The verify init rules that open the setup job still run with
+the parent's whole environment. The rest of this entry records the proposal as it stood after
+`bh-6lzzdj`.
+
+`bh-6lzzdj` moved the environment allow-list out of the key runner (`grant_environ`,
+`key_environ`) and into the isolation port: the `gate` profile in
+`scripts/isolation-profiles.toml` (`pass_env` and `pass_env_prefixes`, minus `unset_env`) is
+applied to every fenced command, on the slots engine and the local engine alike. The proposed
+amendment narrows the requirement to: the key's **fenced command** starts from the isolation
+port's allow-listed environment.
+
+What the narrowing exposes. On the **local** engine, a key's unfenced steps (its recipe shell and
+every command the recipe runs outside `scripts/hermetic.sh`) now see the parent's environment plus
+the grant, as slots-path keys already did. A variable the parent holds outside the allow-list, a
+credential included, therefore reaches:
+
+- the `rust` key's `cargo` builds and tests (`rust-lint`, `rust-test`, `rust-deny`), including
+  every crate's `build.rs`;
+- `ruff` (`unit`, `packages`, `root-composition`);
+- the per-tree setup job (`work.validation_broker.setup`, by default
+  `uv sync --all-packages --inexact`);
+- `packages/beadhive-beads-client/regenerate.py`;
+- `scripts/root_composition_tests.py` (the `stateful` and `root-composition` argument builders);
+- `release-smoke-check`.
+
+The fenced command gets only the `gate` profile's allow-list on both engines; on the slots engine,
+where the fence used to receive the whole environment, that is a tightening.
+
+Alternative, if the operator rejects the narrowing: `key_environ` scrubs again for the unfenced
+steps (a key-runner allow-list no wider than the `gate` profile's, so the two cannot drift), and
+the port's allow-list keeps governing the fenced command.
 
 ## Watch upstream
 
@@ -652,12 +699,23 @@ Running a gate side by side (`bh-qhrl6`), as built:
   fallback is the slots engine's port (concurrent waits on host slots). A key the local engine
   refuses, a lost lease, a failed setup or an engine error sends the keys not yet started to
   today's sequential path, loudly; started keys keep their grants.
-- **Key environment.** A key starts from `grant_environ` (the clean allow-list plus the grant)
-  and, for parity with the slots path whose keys inherit the whole environment, also receives
-  the parent's `BH_*`, `GIT_*`, `SSH_AUTH_SOCK` and `SSH_AGENT_PID` (so `BH_DOLT_SLOTS`,
-  `BH_TEST_TIMEOUT_SECONDS`, `BH_HQ_*`, `GIT_WORKSPACE` and the agent reach it). `BH_GRANT_*`
-  and `BH_VALIDATION_LEASE` come only from the grant; every other variable stays behind the
-  allow-list.
+- **Key environment** (as built by `bh-07a74z`, after the operator rejected `bh-6lzzdj`'s
+  amendment on 2026-12-13). On the local engine every step of a key that runs outside the fence
+  (its recipe shell, `cargo`, `ruff`) and each `work.validation_broker.setup` command of the setup
+  job (by default `uv sync --all-packages --inexact`) gets `key_environ`: the parent's
+  environment filtered by the isolation port's `gate` profile (`pass_env` and
+  `pass_env_prefixes`, minus `unset_env`: `BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`,
+  locale, `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables, without uv's publish credentials,
+  bh's own credentials or `BH_VALIDATION_FAIL_FAST`); then the grant, so `BH_GRANT_*` and
+  `BH_VALIDATION_LEASE` come only from the grant; `BH_VALIDATION_BROKER_ENGINE` never reaches a
+  key; then the run directory's `TMPDIR`, `OTEL_SDK_DISABLED=true` and `NO_COLOR=1`. The key
+  runner reads that profile from the checkout's own `scripts/isolation-profiles.toml`, the file
+  and profile the port reads, and keeps no list of its own. When the file is missing, unreadable
+  or lacks the profile, the shared checkout fails before the setup job starts, its verify init
+  rules included, and the gate's keys go to the sequential slots path, loudly. The verify init
+  rules that open the setup job do not get `key_environ`: they run with the parent's whole
+  environment. The port applies the same allow-list to every fenced command on both engines
+  (`bh-6lzzdj`). A slots-path key's unfenced steps still inherit the parent's whole environment.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.
@@ -665,3 +723,83 @@ Running a gate side by side (`bh-qhrl6`), as built:
 **Current figures, by reference only:** the full gate is 1,448 s on `2c256557`, with stateful at
 526 s and integration at 447 s, run sequentially. The ADR's own 2026-09-30 measurements are not
 restated.
+
+## Addendum 2026-12-13 — CI runners as remote placement targets, and warm state (Accepted)
+
+**Status:** Accepted 2026-12-13 by the operator (bead `bh-c93ba`, epic `bh-wjscr`; GO via the
+decision bead `bh-9isos`, stage 1 scope). Appended, not edited in: no text, figure or decision above
+changes.
+Coordinated with `bh-5mdar.6`, which is still open. Detail is in
+[validation-routing-adr.md](validation-routing-adr.md).
+
+**The row this answers.** [Rejected options](#rejected-options), last row: "CI runners" screened
+out in the design record for "loss of warm state" (the proposal's candidates table: "fresh
+checkout per job loses warm state"). That screen was made for a **runner under the single-host
+broker**: something that would execute the factory's own key runs on this host. For that role
+it stands unchanged. It was never measured for the role adoption trigger 1 names, **more than
+one host**: a remote placement target that runs a key elsewhere and returns a verdict. Spike
+`bh-dv4eo` measured that role on free GitHub-hosted runners (4 vCPU, 16 GB; runs 49051847187
+cold, 49052137471 warm, 49052605844 and 49053194430 sharded).
+
+**What "warm state" costs, measured** (`bh-dv4eo` E1, E2, E5):
+
+| Item | Cold | Warm (caches restored) |
+|---|---|---|
+| Job overhead (job span − key wall), median over 11 key jobs | ~125 s [86–163] | ~41 s [32–56] |
+| of which setup (toolchain, bubblewrap, git 2.55.0 build) | 111 s [71–132]; the git build alone 50–85 s | 19 s [8–29] |
+| Full-history checkout | 5 s [4–8] | 6 s [5–9] |
+| Key test wall | unchanged by warmth, except `rust` 50 s → 22 s (warm `target/`) | |
+
+So the loss is a **fixed per-job setup cost of about 85–110 s**, not slower tests. Four caches
+(tools 155 MB, git 64 MB, uv 74 MB, Rust 900 MB; 1.19 GB of the 10 GB repository cap) remove
+most of it.
+
+**What sharding buys back on the two long keys** (local = median since 2026-12-11 on the
+factory, the window whose suite matches what the runner collected; remote = the slowest shard's
+whole job):
+
+| Key | Local | Remote unsharded | Remote sharded, warm job | Remote sharded, cold job (estimated) |
+|---|---|---|---|---|
+| `integration` (651 tests) | 993 s (n 3; 940 s, n 4, filtered by test count) | 2221–2275 s | × 8: 401 s | × 8: ~490–510 s |
+| `stateful` (19,996 tests) | 461 s | 668–831 s | × 4: 373 s; × 8: 263 s | × 4: ~460 s; × 8: ~350 s |
+
+Every other key is at or below its local median plus the job overhead. End to end, a full
+fan-out of 17 jobs (`stateful` × 4, `integration` × 8, `root-composition`, `demos`, one packed
+small-keys job (estimated) and 2 collect jobs; `max-parallel` 17 of the account's 20) is
+**~7–7.5 min warm** and **~8.5–9 min cold**, against **~35 min (2110 s) for the same keys summed
+in sequence locally**. The fast profile (7 small keys) is ~2 min warm and ~3.5 min cold against
+311 s summed. Local side by side (`bh-qhrl6`) was not measured at today's suite size and is not
+compared here.
+
+**Answer.** For remote placement the warm-state objection is **not a reason to exclude CI
+runners**: its measured cost is per-job setup, cut by caches to ~32–56 s, and for the two long
+keys it is outweighed by sharding. The conclusion is drawn on the **cold** column: it holds
+there (sharded and cold, `integration` × 8 is ~490–510 s against 993 s and `stateful` × 8
+~350 s against 461 s; `stateful` × 4 cold only ties), and the warm column is an
+upside that depends on limits 1 and 4. Four limits remain, and they bound where it holds:
+
+1. **Warm exists only in phase 2.** A run restores caches only from its own ref or the default
+   branch. Every candidate is a fresh `refs/heads/validate/<bead>-<short-sha>`, so until a
+   trusted run of `main` seeds the caches (phase 2), every run is cold and must save nothing,
+   or ~8 candidates fill the 10 GB cap (`bh-dv4eo` E5, item 5). Plan with the cold column.
+2. **Some warm state is not cacheable today.** The collection prefilter's index is keyed to the
+   factory's interpreter and falls back to full collection on the runner (~50 s per shard,
+   `bh-dv4eo` E3, E8). testmon data or a coverage map would be the same kind of state (E9).
+3. **CPU variance sets the tail.** The same shard varies 1.5–1.7× across runner CPU models
+   (`bh-dv4eo` Verdict condition 2).
+4. **The phase-2 shape is not proven end to end** (`bh-dv4eo` Verdict condition 3). The one
+   run that dispatched on a branch with the candidate as a `sha` input, 49054534587, failed
+   before any key ran: only its checkout by sha is verified (E6). Phase 2 is both where warm
+   caches exist (limit 1) and the only `gh-actions` shape the trust ADR (`bh-buazy`) would ever
+   let count, and that ADR also lets a counting run use no cache until a signed seed manifest
+   exists. So any counting remote run is cold until both are shown.
+
+**What this addendum does not change.** The native broker stays the single-host scheduler, and
+CI runners stay out of that role. A CI runner enters only as a routed **remote backend**
+(function in, verdict out; `RemoteBackend` behind the router of the routing ADR), not as a
+`BrokerPort` adapter: it has no lease owner, no host brake and no nested grants, so the
+[bar for an adapter](#the-bar-for-a-hyperqueue-adapter) and the conformance kit do not apply in
+that form; the landed `tests/harness/remote_backend_conformance.py` is its kit. Its verdicts are
+**advisory** (operator fast-path choice, 2026-12-13): until `bh-buazy` and `bh-9isos` let a
+backend type count, a remote run adds work and relieves no local memory. Whether they count is
+not answered here.

@@ -2095,6 +2095,9 @@ def _run_sync_remotes(
         push=do_push,
         remote=remote or "",
         force=force,
+        # An explicit --push is an explicit flush (bh-kptl2v): a hive whose hive.sync loop is its
+        # single pusher waits for that push; the default pull-then-push only requests one.
+        pusher=sync_remote.PUSHER_AWAIT if push else sync_remote.PUSHER_REQUEST,
     )
     if do_pull and not dry_run:
         _backfill_after_sync(plan)
@@ -2219,6 +2222,34 @@ def sync_peers_cmd(
 
 
 hive_app.add_typer(sync_app, name="sync", rich_help_panel=HIVE_PANEL)
+
+
+@hive_app.command(
+    "flush",
+    help="ask the hive.sync single pusher (hive.sync.single_pusher) to push this hive's bead "
+    "state now; --wait blocks until that push lands and exits 1 when it fails or times out. "
+    "With the key off the hive's verbs push inline and there is nothing to flush.",
+)
+def hive_flush(
+    hive_id: str = typer.Argument("", help="hive to flush (default: the hive owning cwd)"),
+    wait: bool = typer.Option(
+        False, "--wait", help="block until the pusher's push of it lands (or fails)"
+    ),
+    timeout: int = typer.Option(
+        1800, "--timeout", min=1, help="seconds --wait waits before exiting 1"
+    ),
+):
+    from . import state_pusher
+
+    try:
+        cfg = config.load()
+    except FileNotFoundError:
+        # No bh config: no hive can have hive.sync.single_pusher on, so nothing waits for a
+        # pusher (`just push` / `just release` call this before git connects).
+        cfg = {}
+    code = state_pusher.flush_cmd(cfg, hive_id, wait=wait, timeout_s=float(timeout))
+    if code:
+        raise typer.Exit(code)
 
 
 def _run_hive_remote(
@@ -3030,13 +3061,13 @@ def hive_check_push_fence(
 # Decision 3); hidden from `bh --help`, `bh hive --help` and the CLI reference, and removed (E1)
 # once every hive is cut over. Operator-invoked on the current holder; nothing auto-cuts-over.
 
-_FENCE_ACTIONS = ("cutover", "status", "rollback", "orphans", "orphan-merge")
+_FENCE_ACTIONS = ("cutover", "status", "repair", "rollback", "orphans", "orphan-merge")
 
 
 @hive_app.command("fence", hidden=True)
 def hive_fence(
     action: str = typer.Argument(
-        ..., metavar="ACTION", help="cutover | status | rollback | orphans | orphan-merge"
+        ..., metavar="ACTION", help="cutover | status | repair | rollback | orphans | orphan-merge"
     ),
     hive_id: str = typer.Argument(..., metavar="HIVE_ID", help="the hive to act on"),
     others_published: bool = typer.Option(
@@ -3057,6 +3088,10 @@ def hive_fence(
     (C1-C6).
 
     status: read-only — epoch, cutover commit, refs/bh/epoch, fence_audit, trigger count.
+
+    repair: on the writer of a cut-over hive, re-run the idempotent fence install so the node
+    carries every trigger its schema calls for (a store bd 1.4 migrated: 44 -> 56). Never
+    resets, seeds or pushes; refuses a replica and a hive that is not cut over.
 
     rollback: roll HIVE_ID back to the legacy fence (R1-R5); on a replica of a rolled-back
     hive, drop its identity (R5).
@@ -3086,6 +3121,8 @@ def hive_fence(
         )
     elif action == "status":
         hive_fence_cli.impl_status(prefix, hive_dir, as_json=as_json)
+    elif action == "repair":
+        hive_fence_cli.impl_repair(prefix, hive_dir, as_json=as_json)
     elif action == "orphans":
         hive_fence_cli.impl_orphans(prefix, hive_dir, as_json=as_json)
     elif action == "orphan-merge":
@@ -4295,6 +4332,15 @@ def _failure_detail(exc: BaseException) -> str:
     return detail
 
 
+def _host_layer_or_empty():
+    """This host's own document (host.yaml) for the routing off switch; ``{}`` when unreadable
+    (a host.yaml problem is reported by the load above, not here)."""
+    try:
+        return config.load_host() or {}
+    except Exception:  # noqa: BLE001 - no readable host layer: no host off switch
+        return {}
+
+
 def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
@@ -4307,7 +4353,12 @@ def _run_config_validate(fix: bool) -> None:
             raise typer.Exit(1)
         return
 
-    problems = cv.validate_config(cfg) + cv.plugin_settings_problems(cfg)
+    problems = (
+        cv.validate_config(cfg)
+        + cv.plugin_settings_problems(cfg)
+        + cv.validation_routing_problems(cfg, host=_host_layer_or_empty())
+        + cv.validation_routing_shard_problems(cfg, host=_host_layer_or_empty())
+    )
     if rejection is not None:
         problems.append(config._problem("error", rejection))
     if not problems:
@@ -4735,6 +4786,13 @@ def harness_install(
 # ---- top-level --------------------------------------------------------------
 
 
+_DOCTOR_SECTION_OPT = typer.Option(
+    [],
+    "--section",
+    help="run only this doctor section (repeatable); overrides doctor.skip_sections",
+)
+
+
 @app.command(
     "doctor",
     rich_help_panel=ADMIN_PANEL,
@@ -4755,15 +4813,29 @@ def doctor_cmd(
             "default report only checks that hitch itself is usable and says so (bh-gqfrm)"
         ),
     ),
+    section: list[str] = _DOCTOR_SECTION_OPT,
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="run every section, including those in doctor.skip_sections (default: none)",
+    ),
 ):
     """`--json` (bh-0olv9.2) emits `doctor.doctor_payload` — the same section-keyed object the
     text render is built from, and the same one the `beadhive://doctor` MCP resource serves.
     `--verbose` prints the per-section wall-clock timings under the text report; the JSON
     payload always carries them regardless of this flag. `--seats` opts into the full 7-seat
-    hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so."""
+    hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so.
+    Sections listed in `doctor.skip_sections` (default: none) are skipped and reported as
+    skipped; `--full` runs everything, `--section NAME` only NAME."""
     from . import doctor
 
-    doctor.doctor(as_json=as_json, verbose=verbose, seats=seats)
+    try:
+        doctor.doctor(
+            as_json=as_json, verbose=verbose, seats=seats, sections=list(section) or None, full=full
+        )
+    except doctor.UnknownSectionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
 
 
 @alerts_app.command("show", help="render active agent-steering alerts.")

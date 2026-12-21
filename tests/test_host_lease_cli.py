@@ -21,6 +21,7 @@ network remote, and (via the autouse `_sandbox_bh_home` fixture) never the opera
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -28,6 +29,7 @@ from typer.testing import CliRunner
 
 from beadhive import config, host, host_fence, host_lease, registry
 from beadhive.cli import app
+from harness.git_quiet import QUIET_GIT_SETTINGS, quiet_git_env
 from harness.tree_templates import worker_templates
 
 runner = CliRunner()
@@ -40,7 +42,20 @@ T0 = 1_800_000_000.0
 
 
 def _git(args, cwd):
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)
+    # Quiet settings: the template repos are copied per test and must not race `gc --auto`
+    # holding maintenance.lock (bh-i2olnd).
+    env = {**os.environ, **quiet_git_env()}
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False, env=env
+    )
+
+
+def test_the_template_git_env_disables_auto_maintenance(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    for key, value in QUIET_GIT_SETTINGS.items():
+        assert _git(["config", "--get", key], repo).stdout.strip() == value
 
 
 @pytest.fixture

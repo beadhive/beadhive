@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import json
 import sys
 import tomllib
 from collections import defaultdict
@@ -43,6 +44,8 @@ class CheckResult:
     imports: int
     cyclic_components: int
     cyclic_edges: int
+    cyclic_modules: int = 0
+    cyclic_symbols: int = 0
 
 
 _REQUIRED_EXCEPTION_FIELDS = {
@@ -390,6 +393,107 @@ def _cycle_digest(edges: tuple[ImportEdge, ...]) -> str:
     return hashlib.sha256((("\n".join(rows) + "\n") if rows else "").encode()).hexdigest()
 
 
+_MEMBER_FIELDS = ("importer_path", "imported_module", "symbols")
+
+
+def _member_line(importer_path: str, imported_module: str, symbols: tuple[str, ...]) -> str:
+    """The canonical one-line ``[cycle_snapshot]`` record for one cyclic import edge."""
+    # A JSON string literal is a valid TOML basic string, so every value is escaped.
+    rendered = ", ".join(json.dumps(symbol) for symbol in symbols)
+    return (
+        f"{{ importer_path = {json.dumps(importer_path)}, "
+        f"imported_module = {json.dumps(imported_module)}, symbols = [{rendered}] }}"
+    )
+
+
+def _cycle_member_keys(
+    ledger: dict[str, Any], errors: list[str]
+) -> set[tuple[str, str, tuple[str, ...]]]:
+    """The exact per-edge ``[cycle_snapshot] edges`` records, failing closed on any defect.
+
+    Every import edge on a cycle is recorded exactly once: an active ``[[cycle_exception]]``
+    (the reviewed feedback edges, which carry ownership metadata) or one line here (the other
+    edges of the same cycles). The aggregate digest and counts are derived at check time and
+    never committed, so a cycle cut deletes only its own edges' lines.
+    """
+    snapshot = ledger.get("cycle_snapshot")
+    if not isinstance(snapshot, dict):
+        errors.append("ledger [cycle_snapshot] table is missing; it must hold an edges list")
+        return set()
+    stray = sorted(set(snapshot) - {"edges"})
+    if stray:
+        errors.append(
+            f"ledger [cycle_snapshot] carries {', '.join(stray)}; the cycle aggregate is derived "
+            "at check time from the per-edge records, so delete these keys"
+        )
+    records = snapshot.get("edges")
+    if not isinstance(records, list):
+        errors.append("ledger [cycle_snapshot] edges must be a list of exact edge records")
+        return set()
+    keys: set[tuple[str, str, tuple[str, ...]]] = set()
+    previous: tuple[str, str] | None = None
+    for index, record in enumerate(records):
+        where = f"ledger [cycle_snapshot] edges[{index}]"
+        if not isinstance(record, dict) or set(record) != set(_MEMBER_FIELDS):
+            errors.append(f"{where}: must have exactly the keys {', '.join(_MEMBER_FIELDS)}")
+            continue
+        importer_path, imported_module, symbols = (record[field] for field in _MEMBER_FIELDS)
+        if (
+            not isinstance(importer_path, str)
+            or not importer_path.strip()
+            or not isinstance(imported_module, str)
+            or not imported_module.strip()
+            or not isinstance(symbols, list)
+            or not symbols
+            or any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols)
+        ):
+            errors.append(
+                f"{where}: importer_path and imported_module must be non-empty strings and "
+                "symbols a non-empty string list"
+            )
+            continue
+        if _has_wildcard(record):
+            errors.append(f"{where}: wildcards are forbidden")
+            continue
+        key = (importer_path, imported_module, tuple(sorted(symbols)))
+        if key in keys:
+            errors.append(f"{where}: duplicate edge {_member_line(*key)}")
+        keys.add(key)
+        order = (importer_path, imported_module)
+        if previous is not None and order < previous:
+            errors.append(
+                f"{where}: out of order; keep edges sorted by importer_path, imported_module"
+            )
+        previous = order
+    return keys
+
+
+def render_cycle_snapshot(source_root: Path, ledger_path: Path) -> str:
+    """The ``[cycle_snapshot]`` table for the live tree: every cyclic edge not owned by an
+    active ``[[cycle_exception]]``. Reviewers still see each added line in the ledger diff."""
+    modules, edges, _nonliteral = collect_imports(source_root)
+    ledger = tomllib.loads(ledger_path.read_text(encoding="utf-8"))
+    exceptions = {
+        (
+            str(item.get("importer_path", "")),
+            str(item.get("imported_module", "")),
+            tuple(sorted(item.get("symbols", []))),
+        )
+        for item in ledger.get("cycle_exception", [])
+        if item.get("status") == "active"
+    }
+    _components, cyclic = _cyclic_edges(modules, edges)
+    rows = sorted(
+        (edge.importer_path, edge.imported_module, edge.symbols)
+        for edge in cyclic
+        if (edge.importer_path, edge.imported_module, edge.symbols) not in exceptions
+    )
+    lines = ["[cycle_snapshot]", "edges = ["]
+    lines.extend(f"  {_member_line(*row)}," for row in rows)
+    lines.append("]")
+    return "\n".join(lines) + "\n"
+
+
 def _has_wildcard(value: Any) -> bool:
     if isinstance(value, str):
         return any(character in value for character in "*?[")
@@ -643,33 +747,33 @@ def check(
         errors.append(f"stale boundary exception (exact violating edge not found): {key}")
 
     components, current_cyclic_edges = _cyclic_edges(modules, edges)
-    cycle_snapshot = ledger.get("cycle_snapshot", {})
-    expected_digest = cycle_snapshot.get("sha256")
-    actual_digest = _cycle_digest(current_cyclic_edges)
-    if expected_digest != actual_digest:
+    member_keys = _cycle_member_keys(ledger, errors)
+    for key in sorted(member_keys & {exception[1:] for exception in exception_keys}):
         errors.append(
-            "cycle snapshot changed: "
-            f"expected {expected_digest}, got {actual_digest}; "
-            "update only with reviewed exact edges"
+            "cycle_snapshot edge duplicates an active cycle_exception; delete it: "
+            f"{_member_line(*key)}"
         )
-    expected_counts = {
-        "components": len(components),
-        "modules": sum(len(component) for component in components),
-        "edges": len(current_cyclic_edges),
-        "symbols": sum(len(edge.symbols) for edge in current_cyclic_edges),
-    }
-    for name, actual in expected_counts.items():
-        if cycle_snapshot.get(name) != actual:
-            errors.append(
-                f"cycle snapshot {name} changed: expected {cycle_snapshot.get(name)}, got {actual}"
-            )
-
     current_keys = {
         (edge.importer, edge.importer_path, edge.imported_module, edge.symbols)
         for edge in current_cyclic_edges
     }
+    for edge in current_cyclic_edges:
+        key = (edge.importer, edge.importer_path, edge.imported_module, edge.symbols)
+        if key in exception_keys or key[1:] in member_keys:
+            continue
+        errors.append(
+            "unrecorded import-cycle edge (new, or its symbols changed): "
+            f"{edge.importer} -> {edge.imported_module}; remove the import, or add exactly "
+            f"{_member_line(edge.importer_path, edge.imported_module, edge.symbols)} to "
+            "[cycle_snapshot] edges as a reviewed change"
+        )
     for key in sorted(exception_keys - current_keys):
         errors.append(f"stale cycle exception (edge or symbols changed): {key}")
+    for key in sorted(member_keys - {current[1:] for current in current_keys}):
+        errors.append(
+            "stale cycle_snapshot edge (no longer an import-cycle edge, or its symbols "
+            f"changed); delete it: {_member_line(*key)}"
+        )
     effective_edges = tuple(
         edge
         for edge in edges
@@ -686,6 +790,8 @@ def check(
         len(edges),
         len(components),
         len(current_cyclic_edges),
+        sum(len(component) for component in components),
+        sum(len(edge.symbols) for edge in current_cyclic_edges),
     )
 
 
@@ -702,7 +808,22 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("docs/design/root-module-ownership.toml"),
     )
+    parser.add_argument(
+        "--print-cycle-snapshot",
+        action="store_true",
+        help=(
+            "print the [cycle_snapshot] table for the live tree (every cyclic edge without an "
+            "active cycle_exception) instead of checking; review each added line"
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.print_cycle_snapshot:
+        try:
+            print(render_cycle_snapshot(args.source_root, args.ledger), end="")
+        except (OSError, SyntaxError, tomllib.TOMLDecodeError) as exc:
+            print(f"import-boundary-check: ERROR: {exc}", file=sys.stderr)
+            return 2
+        return 0
     try:
         result = check(args.source_root, args.ledger, args.root_ownership)
     except (OSError, SyntaxError) as exc:
@@ -716,7 +837,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "import-boundary-check: OK "
         f"({result.files} files, {result.imports} import edges, "
-        f"{result.cyclic_components} owned legacy cycles/{result.cyclic_edges} edges)"
+        f"{result.cyclic_components} owned legacy cycles/{result.cyclic_edges} edges; "
+        f"derived cycle snapshot: {result.cyclic_modules} modules, "
+        f"{result.cyclic_symbols} symbols)"
     )
     return 0
 

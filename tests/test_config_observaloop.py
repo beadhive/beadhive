@@ -11,6 +11,8 @@ Covers:
 
 from __future__ import annotations
 
+import pytest
+
 from beadhive import config
 
 # ---- observaloop_enabled ----------------------------------------------------
@@ -186,12 +188,14 @@ def _load_preset():
     return YAML(typ="safe").load(path.read_text())
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/cli-metrics-preset.yaml"])
 def test_metrics_preset_asset_parses():
     preset = _load_preset()
     assert isinstance(preset, dict)
     assert set(preset) == {"processors", "metrics_pipeline_processors"}
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/cli-metrics-preset.yaml"])
 def test_metrics_preset_has_three_processors():
     procs = _load_preset()["processors"]
     assert set(procs) == {
@@ -201,11 +205,13 @@ def test_metrics_preset_has_three_processors():
     }
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/cli-metrics-preset.yaml"])
 def test_metrics_preset_strip_instance_deletes_service_instance_id():
     attrs = _load_preset()["processors"]["resource/strip_instance"]["attributes"]
     assert {"key": "service.instance.id", "action": "delete"} in attrs
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/cli-metrics-preset.yaml"])
 def test_metrics_preset_promote_bh_attrs_ottl_statements():
     """transform/promote_bh_attrs is OTTL, context=datapoint, with four guarded set() copies."""
     transform = _load_preset()["processors"]["transform/promote_bh_attrs"]
@@ -220,11 +226,13 @@ def test_metrics_preset_promote_bh_attrs_ottl_statements():
         assert expected in statements
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/cli-metrics-preset.yaml"])
 def test_metrics_preset_has_deltatocumulative():
     procs = _load_preset()["processors"]
     assert "deltatocumulative" in procs
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/cli-metrics-preset.yaml"])
 def test_metrics_preset_pipeline_order():
     """metrics pipeline runs strip → promote → accumulate after resource/profile, before batch."""
     order = _load_preset()["metrics_pipeline_processors"]

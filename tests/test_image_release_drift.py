@@ -19,6 +19,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(
+    paths=["scripts/image-release-drift.sh", "scripts/release-pin.sh"]
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "image-release-drift.sh"
 RELEASE_PIN = REPO_ROOT / "scripts" / "release-pin.sh"

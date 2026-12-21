@@ -35,7 +35,7 @@ from pathlib import Path
 
 import typer
 
-from . import bd, config, engine, fleet, registry, sync_policy
+from . import bd, config, engine, fleet, registry, state_pusher, sync_policy
 from .run import run
 from .safety import Category, DoltRefInfo, scan
 
@@ -313,9 +313,21 @@ class SyncPlan:
     pulled: list[str] = field(default_factory=list)
     # hive id -> the Dolt remote name a pull-only hive's pull leg read from ("" = bd default).
     pull_sources: dict[str, str] = field(default_factory=dict)
+    # bh-kptl2v: hives whose dolt leg was handed to the hive.sync single pusher (a flush was
+    # requested, not waited for). A `--push` flush that landed counts in ``dolt_pushed``.
+    flush_requested: list[str] = field(default_factory=list)
 
 
 PLAN_SCHEMA = 1
+
+#: How the dolt leg treats a hive with ``hive.sync.single_pusher`` on (bh-kptl2v). ``request``
+#: (`bh hive sync`): commit, request an immediate flush from the pusher (answered at its next
+#: poll) and go on without waiting. ``await`` (`bh hive sync
+#: --push`, host retire): request one and wait for the push; a failure is offending. A hive with
+#: the key off, or a leg with ``--remote`` / ``--force`` / an HQ-declared remote (which the
+#: pusher does not carry), pushes inline as before.
+PUSHER_REQUEST = "request"
+PUSHER_AWAIT = "await"
 
 
 def plan_payload(plan: SyncPlan) -> dict:
@@ -458,6 +470,32 @@ def _push_dolt_state(
     return ok, ("" if ok else _dolt_stderr(result))
 
 
+def _pusher_leg(
+    cfg, plan: SyncPlan, hive_id: str, clone_path: Path, mode: str, *, inline: bool
+) -> str:
+    """The dolt leg through the hive.sync single pusher (bh-kptl2v). ``""`` when the hive pushes
+    inline (key off, or ``inline``); else ``"requested"``, ``"flushed"`` or ``"failed"`` once the
+    leg is reported."""
+    if inline or not state_pusher.enabled(cfg, clone_path):
+        return ""
+
+    def echo(message: str, err: bool = False) -> None:
+        typer.echo(f"    {message}", err=err)
+
+    if mode != PUSHER_AWAIT:
+        state_pusher.hand_off(
+            cfg, clone_path, "", f"sync-remote {clone_path}", immediate=True, echo=echo
+        )
+        plan.flush_requested.append(hive_id)
+        return "requested"
+    flushed = state_pusher.flush(cfg, clone_path, wait=True)
+    echo(flushed.line(), err=not flushed.ok)
+    if not flushed.ok:
+        return "failed"
+    plan.dolt_pushed.append(hive_id)
+    return "flushed"
+
+
 def _auto_merge_notices(result) -> list[str]:
     """Lines from a ``bd dolt pull`` result that report an auto-merge (measured wording:
     ``Notice: auto-merged issue [...]; updated_at settled last-write-wins (the older side's
@@ -556,9 +594,15 @@ def sync_remote(
     push: bool = True,
     remote: str = "",
     force: bool = False,
+    pusher: str = PUSHER_REQUEST,
+    flushed: frozenset[str] = frozenset(),
 ) -> SyncPlan:
     """Guarded fleet-wide sync: assess every registered hive, then (outside ``--dry-run``) push
     what's safe to push.
+
+    A hive with ``hive.sync.single_pusher`` on hands its dolt leg to the pusher (``pusher``, see
+    :data:`PUSHER_REQUEST`); ``flushed`` names hives (by prefix) the caller has already flushed
+    (host retire, before releasing their leases), whose leg pushes inline if anything is left.
 
     Every hive is assessed with ``assess_hive`` (read-only). A ``DIRTY`` or ``BLOCKED`` hive is
     refused — never pushed — and lands in ``plan.offending``. Every other hive that isn't
@@ -625,6 +669,8 @@ def sync_remote(
             _apply_hq_remote(record, hq_remotes[hive_id])
         record.policy = policy.label
         record.policy_reasons = list(policy.reasons)
+
+    prefixes = {hive_id: str((entry or {}).get("prefix") or "") for hive_id, _, entry in targets}
 
     def _label(hive_id: str) -> str:
         hq = hq_remotes.get(hive_id)
@@ -798,6 +844,9 @@ def sync_remote(
                     "    would attempt: bd dolt push — refs/dolt/data diverged from "
                     "origin; may be rejected as non-fast-forward (pull first)"
                 )
+            elif record.dolt_status in _DOLT_PUSHABLE and state_pusher.enabled(cfg, clone_path):
+                verb = "flush and wait for" if pusher == PUSHER_AWAIT else "request a flush of"
+                typer.echo(f"    would {verb} dolt via the hive.sync pusher: {_label(hive_id)}")
             elif record.dolt_status in _DOLT_PUSHABLE:
                 typer.echo(f"    would push dolt: {_label(hive_id)}")
             continue
@@ -817,6 +866,18 @@ def sync_remote(
         if record.dolt_status in _DOLT_PUSHABLE and _creds_missing(hive_id):
             failed_here = True
             typer.echo(f"    ✗ credentials: {_creds_missing(hive_id)}", err=True)
+        elif record.dolt_status in _DOLT_PUSHABLE and (
+            handed := _pusher_leg(
+                cfg,
+                plan,
+                hive_id,
+                clone_path,
+                pusher,
+                inline=prefixes.get(hive_id) in flushed
+                or bool(_remote_for(hive_id) or force or _env(hive_id)),
+            )
+        ):
+            failed_here = failed_here or handed == "failed"
         elif record.dolt_status in _DOLT_PUSHABLE:
             ok, reason = _push_dolt_state(
                 cfg, clone_path, remote=_remote_for(hive_id), force=force, extra_env=_env(hive_id)

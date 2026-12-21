@@ -45,7 +45,7 @@ def test_memory_report_store_conforms_and_satisfies_the_port() -> None:
 
 
 def test_case_ids_are_unique_and_stable() -> None:
-    assert len(_CASES) == len(REPORT_STORE_CASES) == 39
+    assert len(_CASES) == len(REPORT_STORE_CASES) == 40
     assert all(case_id.startswith("store.") for case_id in _CASES)
 
 
@@ -64,6 +64,11 @@ class _ClearsOnEmpty(MemoryReportStore):
         row = self._row(bead)
         kept = tuple(label for label in row.view.labels if not label.startswith(f"{dimension}:"))
         row.view = dataclasses.replace(row.view, labels=kept)
+
+
+class _ClearStateIsANoOp(MemoryReportStore):
+    def clear_state(self, bead, dimension, *, reason, actor):
+        return None
 
 
 class _QueueIncludesClosed(MemoryReportStore):
@@ -429,6 +434,7 @@ class _WorkDropsPriority(MemoryReportStore):
 _BROKEN = [
     (_AppendsState, "store.set-state-replaces-its-dimension"),
     (_ClearsOnEmpty, "store.set-state-replaces-but-never-clears"),
+    (_ClearStateIsANoOp, "store.clear-state-drops-only-its-dimension"),
     (_QueueIncludesClosed, "store.queue-key-is-open-labeled"),
     (_ClosedFindableNoMore, "store.closed-stays-readable-and-findable"),
     (_ClosedVanishes, "store.closed-stays-readable-and-findable"),

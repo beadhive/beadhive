@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import hashlib
 import io
@@ -12,8 +13,9 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 
 import typer
@@ -39,6 +41,13 @@ FAIL_FAST_ENV = "BH_VALIDATION_FAIL_FAST"
 #: ``work.validate.fail_fast``: the config twin of the env opt-in (the env var wins when set).
 #: A STRING entry in the free-form ``work.validate`` map, like ``precheck``: not a phase command.
 FAIL_FAST_KEY = "fail_fast"
+#: The start of every ``attested_green`` ``sources`` line for a key with NO proof at all: no
+#: local verdict (current or carried) and, on the release preflight's read, no accepted
+#: ``release-exact`` attestation of R.  A local current red never starts with it
+#: (:data:`SOURCE_NOT_GREEN`), and :func:`source_without_proof` tells the two apart.
+SOURCE_NO_PROOF = "no local verdict"
+#: The ``sources`` line for a key whose local current verdict is a measured red.
+SOURCE_NOT_GREEN = "local current verdict is not green"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -221,7 +230,15 @@ def configured(cfg, entry) -> bool:
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def attested_green(entry, cfg, rev: str, phase: str) -> bool:
+def attested_green(
+    entry,
+    cfg,
+    rev: str,
+    phase: str,
+    *,
+    release_commit: str | None = None,
+    sources: dict[str, tuple[bool, str]] | None = None,
+) -> bool:
     """Does the ledger prove the project's configured phase profile green for this tree?
 
     Requires the keys model, a resolved tree, a catalog with no disabled keys, qualifying
@@ -229,9 +246,23 @@ def attested_green(entry, cfg, rev: str, phase: str) -> bool:
     catalog drift check and passing always-run checks. Unset or doubtful profiles require
     every catalog key. Missing or red evidence outside a valid profile does not satisfy that
     key and does not block this boundary. Every exception fails closed.
+
+    ``release_commit`` (trust ADR Amendment RX, RX.3 step 3) is the release preflight's R, and
+    only the preflight passes it, having confirmed R is the integration branch's tip and the
+    commit ``rev`` resolves to.  A key with NO local verdict (neither current nor carried) is
+    then satisfied by an accepted attested record at ``release-exact`` for R, re-verified now:
+    the bundle offline, the pins and allow-lists from ``cfg`` (read by the caller now), the
+    TTL, and ``counts`` at ``release-exact`` (``accept_keys`` included).  A local current red
+    still outvotes any remote green, and the catalog drift and always-run checks stay local.
+    ``None`` -- every other caller -- is today's predicate exactly.
+
+    ``sources``, when given, receives each required key's ``(satisfied, source)`` line (RX.3
+    step 4: which proof the bump rests on).
     """
     try:
-        return _attested_green(entry, cfg, rev, phase)
+        return _attested_green(
+            entry, cfg, rev, phase, release_commit=release_commit, sources=sources
+        )
     except Exception as exc:  # fail closed: an unreadable predicate input is never a pass
         typer.echo(
             f"attested_green({phase}) failed closed: {type(exc).__name__}: {exc}"[:300], err=True
@@ -239,7 +270,15 @@ def attested_green(entry, cfg, rev: str, phase: str) -> bool:
         return False
 
 
-def _attested_green(entry, cfg, rev: str, phase: str) -> bool:
+def _attested_green(
+    entry,
+    cfg,
+    rev: str,
+    phase: str,
+    *,
+    release_commit: str | None = None,
+    sources: dict[str, tuple[bool, str]] | None = None,
+) -> bool:
     if not rev or not phase:
         return False
     if config.gate_model(cfg, entry) != "keys":
@@ -255,14 +294,99 @@ def _attested_green(entry, cfg, rev: str, phase: str) -> bool:
     if set(verdicts) != {key.name for key in keys}:
         return False
     states = validation_ledger.KeyVerdictState
-    for verdict in verdicts.values():
+    remote = _ReleaseExactRead(entry, cfg, phase, release_commit, tree)
+    green = True
+    for name in sorted(verdicts):
+        verdict = verdicts[name]
         if verdict.state == states.CURRENT and not validation_ledger.is_qualifying_green(
             verdict.record or {}
         ):
-            return False  # current-red (or malformed): a real result no carry can outvote
-        if verdict.state not in (states.CURRENT, states.CARRIED):
+            green = False  # current-red (or malformed): a real result no carry can outvote
+            _source(sources, name, False, SOURCE_NOT_GREEN)
+        elif verdict.state == states.CURRENT:
+            _source(sources, name, True, "local current verdict")
+        elif verdict.state == states.CARRIED:
+            _source(sources, name, True, "local carried verdict")
+        elif release_commit is not None and (found := remote.lookup(name, verdict)):
+            _source(sources, name, True, found)
+        else:
+            green = False
+            _source(sources, name, False, remote.missing(name))
+        if not green and sources is None:
             return False
+    if not green:
+        return False
     return catalog_ok(entry, cfg, tree) and validation_ledger.always_run_ok(entry, cfg)
+
+
+def _source(sources, name: str, ok: bool, line: str) -> None:
+    if sources is not None:
+        sources[name] = (ok, line)
+
+
+def source_without_proof(line: str) -> bool:
+    """Is this ``attested_green`` ``sources`` line a key with no proof at all (no local
+    verdict, no accepted ``release-exact`` attestation), rather than a measured red?"""
+    return line.startswith(SOURCE_NO_PROOF)
+
+
+class _ReleaseExactRead:
+    """The ``release-exact`` source of :func:`attested_green` (Amendment RX, RX.3 step 3): the
+    boundary read filter for the release preflight's R, built once and only when a key has no
+    local verdict.  Without ``release_commit`` nothing is ever built or read."""
+
+    def __init__(self, entry, cfg, phase: str, release_commit: str | None, tree: str) -> None:
+        self.entry, self.cfg, self.phase = entry, cfg, phase
+        self.release_commit = release_commit
+        self.tree = tree
+        self._filter = None
+        self._built = False
+
+    def _reuse(self):
+        if not self._built:
+            self._built = True
+            self._filter = _attested_reuse(
+                self.entry,
+                self.cfg,
+                self.phase,
+                config.integration_branch(self.cfg, self.entry),
+                release_commit=self.release_commit,
+            )
+        return self._filter
+
+    def lookup(self, name: str, verdict) -> str:
+        """The source line of an accepted, re-verified ``release-exact`` record, or ``""``."""
+        if self.release_commit is None:
+            return ""
+        reuse = self._reuse()
+        if reuse is None or reuse.boundary != "release-exact":
+            return ""
+        try:
+            hit = reuse.lookup(name, verdict.command_hash, self.tree)
+        except Exception as exc:  # noqa: BLE001 -- fail closed: the key needs local evidence
+            typer.echo(f"  · {name}: release-exact lookup failed closed: {type(exc).__name__}")
+            return ""
+        if hit is None:
+            return ""
+        binding = hit.binding
+        run = binding.run_id if binding is not None else None
+        url = (
+            f" https://github.com/{binding.repository}/actions/runs/{run}"
+            if binding is not None and run is not None and hit.entry.type == "gh-actions"
+            else ""
+        )
+        return f"release-exact attestation ({hit.entry.name} run {run}{url})"
+
+    def missing(self, name: str) -> str:
+        if self.release_commit is None:
+            return SOURCE_NO_PROOF
+        reuse = self._reuse()
+        if reuse is None or reuse.boundary != "release-exact":
+            return f"{SOURCE_NO_PROOF}, and no trust entry accepts release-exact now"
+        return (
+            f"{SOURCE_NO_PROOF}, and no release-exact attestation for this commit re-verifies "
+            "now (TTL, pins, validator digests or accept_keys)"
+        )
 
 
 def catalog_payload(entry, cfg) -> list[dict]:
@@ -298,6 +422,58 @@ def _archive_checkout(entry, rev: str, target: Path) -> None:
         tar.extractall(target, filter="data")
 
 
+def _run_bounded(
+    argv: list[str],
+    *,
+    cwd: Path | str | None = None,
+    input: str | None = None,
+    timeout: float,
+) -> subprocess.CompletedProcess:
+    """``subprocess.run(argv, input=..., capture_output=True, text=True, timeout=timeout)``
+    without the stdlib's sleep-polling reap.  With no ``input`` the child's stdin is
+    ``/dev/null``.
+
+    A timed ``subprocess.run`` reaps its child in a busy loop of real ``time.sleep`` calls (1 ms,
+    doubling to 50 ms) whenever the child has closed its pipes but is not reaped yet -- a race a
+    slow or loaded host loses (bh-qe5hk5.8: the release push's wait path reached a real
+    ``time.sleep(0.001)`` on a GitHub runner).  Here a helper thread drains the pipes and reaps
+    with a blocking ``communicate()``, and the caller bounds it with ``Thread.join(timeout)``: a
+    timed lock wait that reads no Python clock.  The bound stays a real-time one, as it must be
+    for a real child.  On timeout the child is killed and reaped and
+    :class:`subprocess.TimeoutExpired` is raised, as ``subprocess.run`` does."""
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    outcome: dict[str, object] = {}
+
+    def pump() -> None:
+        try:
+            outcome["output"] = proc.communicate(input)
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
+            outcome["error"] = exc
+
+    reaper = threading.Thread(target=pump, name="bh-bounded-run", daemon=True)
+    try:
+        reaper.start()
+        reaper.join(timeout)
+    except BaseException:  # as subprocess.run: an interrupted wait never leaves the child running
+        proc.kill()
+        raise
+    if reaper.is_alive():
+        proc.kill()
+        proc.wait()  # blocking reap of the killed child: no sleep loop
+        raise subprocess.TimeoutExpired(argv, timeout)
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    stdout, stderr = outcome["output"]  # type: ignore[misc]
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def catalog_drift(entry, cfg, rev: str, checkout: Path | str | None = None) -> str | None:
     """Why the live HQ catalog cannot be trusted at ``rev``, or ``None`` when it matches.
 
@@ -324,13 +500,10 @@ def catalog_drift(entry, cfg, rev: str, checkout: Path | str | None = None) -> s
             if cwd is None:
                 cwd = Path(scratch)
                 _archive_checkout(entry, rev, cwd)
-            result = subprocess.run(
+            result = _run_bounded(
                 shlex.split(command),
                 cwd=cwd,
                 input=json.dumps(payload),
-                capture_output=True,
-                text=True,
-                check=False,
                 timeout=attest.drift_check_timeout_seconds,
             )
     except subprocess.TimeoutExpired:
@@ -549,11 +722,13 @@ def semantic_selection(attest, repo: str, base_rev: str, head_rev: str, keys: Se
 
 
 def _git_out(repo: str, *args: str) -> str | None:
-    """stdout of ``git -C repo args`` or ``None`` on any failure (doubt, never a guess)."""
+    """stdout of ``git -C repo args`` or ``None`` on any failure (doubt, never a guess).
+
+    Bounded by :func:`_run_bounded`, not a timed ``subprocess.run``: the release push runs this
+    on the thread that then waits for B's remote run on the injected clock, and a timed
+    ``subprocess.run`` reaped late reaches the stdlib's real ``time.sleep`` (bh-48qlu1)."""
     try:
-        proc = subprocess.run(
-            ["git", "-C", repo, *args], capture_output=True, text=True, check=False, timeout=60
-        )
+        proc = _run_bounded(["git", "-C", repo, *args], timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.returncode == 0 else None
@@ -676,6 +851,7 @@ def high_water_carry(
     head_rev: str,
     receipt,
     keys: Sequence,
+    scope: Sequence = (),
 ) -> tuple[str, ...]:
     """Carry each of ``keys`` from its root run, returning the names now carried at the head.
 
@@ -687,6 +863,12 @@ def high_water_carry(
     receipt lists it unaffected.  :func:`validation_ledger.carry_key_verdict` then re-reads the
     root's current green run as the source and keeps its ``source_tree``, ``source_run_id`` and
     ``at``, so no age or TTL is refreshed.
+
+    ``scope`` is the key set the base-to-head ``receipt`` was resolved over.  Each root span is
+    resolved over that same set (plus ``keys``), so a path is unowned in a root span exactly when
+    it would be unowned in the base span.  Resolving over ``keys`` alone read every path owned
+    only by another key (a docs page, owned by the docs key) as unowned and voided every root of
+    a docs-only change (bh-fectxl).
 
     Every doubt costs a run, never proof: a lookup error drops the key's candidates, a resolver
     error, fallback, unowned path, global input or tree mismatch drops the root, and a key left
@@ -710,19 +892,15 @@ def high_water_carry(
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             candidates[key.name] = ()
 
-    # One resolve per distinct root, asked about every key that lists it.
-    wanted: dict[str, list] = {}
-    for key in keys:
-        for root in candidates[key.name]:
-            wanted.setdefault(root.tree, [])
-            if key not in wanted[root.tree]:
-                wanted[root.tree].append(key)
+    # One resolve per distinct root, over the same key scope as the base receipt.
+    span_keys = tuple(scope)
+    span_keys += tuple(key for key in keys if key not in span_keys)
     receipts: dict[str, object] = {}
 
     def root_receipt(root):
         if root.tree not in receipts:
             try:
-                answer = resolver.resolve(repo, root.rev, head_rev, wanted[root.tree])
+                answer = resolver.resolve(repo, root.rev, head_rev, span_keys)
             except Exception as exc:  # noqa: BLE001 - a root that cannot be resolved is skipped
                 typer.echo(
                     f"  · high-water root {root.tree[:12]} skipped: {type(exc).__name__}: {exc}"[
@@ -778,6 +956,13 @@ def run(
     phase: str | None = None,
     main_gate: bool = False,
     legacy_cmd: str | None = None,
+    target_ref: str | None = None,
+    bead: str | None = None,
+    candidate=None,
+    outcomes: dict | None = None,
+    release_commit: str | None = None,
+    routed: bool = True,
+    only_keys: Collection[str] | None = None,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
@@ -791,6 +976,43 @@ def run(
     the phase's legacy command (``legacy_cmd``, else ``validate_cmd(phase)``) runs instead of
     any key and no key proof is recorded; otherwise only the phase profile's keys are
     evaluated and every other active key is reported ``not required by <phase>``.
+
+    ``target_ref`` (trust ADR section 6) is the ref the validated tree lands on or belongs to,
+    passed explicitly by the caller and never derived from ``main_gate``.  It keys the boundary
+    read filter at the exact-tree reuse seam: a stored remote attestation is consulted only for
+    a key with no local verdict, only at the column ``landing_boundary(phase, target_ref, ...)``
+    gives, and only when a trust entry accepts there
+    (``bootstrap.attested_validation.reuse_filter``).
+    With no accepting trust entry nothing new is read and the run is today's byte for byte.
+
+    Behind ``work.validation_routing.enabled`` (routing ADR item 5, bh-71xzhx) the pending
+    keys are placed by the routing executor (:func:`_gate_router`): remote gate keys are
+    dispatched first, advisory shadows are sent and never waited on, the local keys run by
+    today's loop (a local exit 75 retries on its entry within ``retry_unknown``), and a remote
+    key that does not end green-and-accepted runs locally.  ``bead`` names a remote request
+    (default: the runner's ``bead``).  Routing off (the default) reads nothing new: today's
+    run, byte for byte.
+
+    ``candidate`` (trust ADR Amendment S1B) is a top-level finish's ``FinishCandidate`` (M, P, C):
+    it makes the gate's column ``finish-exact`` (``landing_boundary`` row 1a), is threaded to the
+    boundary read filter and the routing executor, and is dropped -- the gate then runs as
+    today's local finish -- while the route ledger already holds a ``finish-exact`` request for
+    the same epic, or when ``head_rev`` is not M or the request is not named for the epic.
+    ``None`` (every other caller) changes nothing.
+
+    ``outcomes``, when given, receives every evaluated key's result (``0`` green, a non-zero
+    exit, ``None`` not run) once the gate has run its keys: the exact-tree finish re-verifies
+    them at use (:func:`reverify_finish`).  It changes nothing about the run.
+
+    ``release_commit`` (trust ADR Amendment RX) is a release gate's R: with phase ``release``
+    onto the integration branch it makes the column ``release-exact`` (row 1c), so a key with no
+    local verdict may be reused from an accepted, re-verified ``release-exact`` attestation of R.
+    It is dropped (today's ``finish`` gate) unless ``head_rev`` is R and the request is named for
+    R's release label.  ``routed=False`` places every pending key locally, whatever
+    ``work.validation_routing`` says: ``just remote-attest``'s local half, whose remote
+    half has already been dispatched.  ``only_keys`` narrows the phase's keys to those named
+    (the release push's local-only keys, run while B's remote run is still going, RX.6); every
+    other key is reported and neither run nor reused.  The defaults change nothing.
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
@@ -810,7 +1032,663 @@ def run(
             phase=phase,
             main_gate=main_gate,
             legacy_cmd=legacy_cmd,
+            target_ref=target_ref,
+            bead=bead,
+            candidate=candidate,
+            outcomes_out=outcomes,
+            release_commit=release_commit,
+            routed=routed,
+            only_keys=only_keys,
         )
+
+
+def hive_trust_settings(cfg, entry, *, create: bool = False):
+    """The hive settings the trust seam's edge reads (``HiveTrustSettings``): the integration
+    branch, the effective ``work.landing`` / ``work.validation``, the verdict TTL (the shorter
+    of the global and the hive's ``work.ledger_ttl``), the repository, its validation root
+    (created when ``create``) and the ``bh`` home.  ``shared_land`` (trust ADR Amendment S1B,
+    F5, and R5 of Amendment RX) is resolved only when some trust entry lists ``finish-exact`` or
+    ``release-exact``; otherwise it stays ``None`` and nothing more is read."""
+    import datetime as dt
+
+    from . import registry
+    from .bootstrap.attested_validation import HiveTrustSettings, may_accept_at, may_shadow_at
+    from .config_consumer_ports import work_settings
+
+    hive = registry.hive_dir(entry)
+    work = cfg.get("work") if isinstance(cfg, Mapping) else None
+    global_ttl = config.duration_seconds(
+        str(
+            (work if isinstance(work, Mapping) else {}).get("ledger_ttl", config.DEFAULT_LEDGER_TTL)
+        )
+    )
+    return HiveTrustSettings(
+        integration_branch=config.integration_branch(cfg, entry),
+        landing=config.work_landing(cfg, entry),
+        validation=config.validation_mode(cfg, entry),
+        ttl=dt.timedelta(seconds=min(config.ledger_ttl(cfg, entry), global_ttl)),
+        repo=hive,
+        validation_root=validation_records._validation_root(hive, create=create),
+        home=work_settings.home(),
+        shared_land=(
+            _shared_land(cfg, entry)
+            if any(
+                may_accept_at(cfg, column) or may_shadow_at(cfg, column)
+                for column in ("finish-exact", "release-exact")
+            )
+            else None
+        ),
+    )
+
+
+def _shared_land(cfg, entry) -> bool | None:
+    """Whether a land onto this hive's integration branch is a shared land (``work_merge``'s
+    rule: not ``pr`` and shared integration active); ``None`` when it cannot be resolved."""
+    try:
+        from . import worktree
+
+        if config.work_landing(cfg, entry) == "pr":
+            return False
+        return bool(worktree.shared_integration_active(cfg, entry))
+    except Exception:  # noqa: BLE001 -- unresolved: F5/R5 refuse the exact columns
+        return None
+
+
+def _attested_reuse(
+    entry,
+    cfg,
+    phase: str | None,
+    target_ref: str | None,
+    candidate=None,
+    *,
+    release_commit: str | None = None,
+):
+    """The boundary read filter for this gate, or ``None`` (fails closed to ``None``).
+
+    The cheap ``may_accept_at`` pre-check runs first: with no trust entry accepting at any
+    column, nothing else -- not even the integration branch -- is read.  ``release_commit`` is
+    a release gate's R (Amendment RX): the filter is then at ``release-exact`` for R."""
+    try:
+        from .bootstrap import attested_validation
+
+        if not attested_validation.may_accept_at(cfg, None):
+            return None
+        return attested_validation.reuse_filter(
+            cfg,
+            entry,
+            phase=phase,
+            target_ref=target_ref,
+            integration_branch=config.integration_branch(cfg, entry),
+            settings=lambda: hive_trust_settings(cfg, entry),
+            **({"finish": candidate} if candidate is not None else {}),
+            **({"release_commit": release_commit} if release_commit is not None else {}),
+        )
+    except Exception as exc:  # an unreadable trust input never makes a remote verdict count
+        typer.echo(f"  · attested reuse unavailable: {type(exc).__name__}: {exc}"[:300], err=True)
+        return None
+
+
+def finish_in_flight(entry, cfg, epic: str) -> str:
+    """Why a finish of ``epic`` may build no candidate now (Amendment S1B, 1b.3 step 3), or
+    ``""``: while the route ledger holds a ``finish-exact`` request for the epic under the
+    suppression rule's scope, a second finish runs today's local finish.  Routing off reads
+    nothing and answers ``""``; a ledger that cannot be read fails closed (a reason)."""
+    if not _routing_requested(cfg, entry):
+        return ""
+    try:
+        from .bootstrap import validation_routing as routing
+
+        if routing.finish_in_flight(
+            cfg,
+            entry,
+            epic,
+            lambda: hive_trust_settings(cfg, entry),
+            host_work=_host_work(),
+        ):
+            return f"a finish-exact request for {epic} is already in the route ledger"
+    except Exception as exc:  # noqa: BLE001 -- unreadable: no candidate, today's local run
+        return f"{type(exc).__name__}: {exc}"[:300]
+    return ""
+
+
+def _unless_in_flight(entry, cfg, candidate):
+    """A second finish of the same epic builds no candidate (Amendment S1B, 1b.3 step 3): while
+    the route ledger holds a ``finish-exact`` request for the epic under the suppression rule's
+    scope, the candidate is dropped and today's local finish runs.  ``None`` stays ``None``
+    and reads nothing; a ledger that cannot be read fails closed (no candidate)."""
+    if candidate is None:
+        return candidate
+    why = finish_in_flight(entry, cfg, candidate.epic)
+    if why:
+        typer.echo(
+            f"  · finish candidate dropped: {why}; running today's local finish"[:300], err=True
+        )
+        return None
+    return candidate
+
+
+def _unless_head_is_m(repo: str, head_rev: str, name: str, candidate):
+    """The finish candidate only for a gate whose head IS M and whose request is named for the
+    epic (Amendment S1B, F1); otherwise ``None`` -- before anything reads the column -- so no
+    filter, router or ledger entry of this gate claims M's identity or ``finish-exact``."""
+    if candidate is None:
+        return None
+    commit = (_git_out(repo, "rev-parse", "--verify", f"{head_rev}^{{commit}}") or "").strip()
+    if commit != candidate.merge:
+        typer.echo("  · finish candidate: the gate's head is not M; no candidate", err=True)
+        return None
+    if name != candidate.epic:
+        typer.echo(
+            "  · finish candidate: the gate's request is not named for the epic; no candidate",
+            err=True,
+        )
+        return None
+    return candidate
+
+
+def _unless_head_is_r(repo: str, head_rev: str, name: str, release_commit: str):
+    """The release commit only for a gate whose head IS R and whose request is named for R's
+    release label (Amendment RX, R1); otherwise ``None`` -- before anything reads the column --
+    so no filter, router or ledger entry of this gate claims R or ``release-exact``."""
+    from .modules.work.domain.landing_boundary import release_label
+
+    commit = (_git_out(repo, "rev-parse", "--verify", f"{head_rev}^{{commit}}") or "").strip()
+    if commit != release_commit:
+        typer.echo("  · release commit: the gate's head is not R; no release-exact", err=True)
+        return None
+    try:
+        label = release_label(release_commit)
+    except ValueError:
+        typer.echo("  · release commit: R is not an object id; no release-exact", err=True)
+        return None
+    if name != label:
+        typer.echo(
+            "  · release commit: the gate's request is not named for R's release label; "
+            "no release-exact",
+            err=True,
+        )
+        return None
+    return release_commit
+
+
+def reverify_finish(
+    entry,
+    cfg,
+    *,
+    head_rev: str,
+    tree: str,
+    target_ref: str,
+    candidate,
+    outcomes: Mapping[str, int | None],
+) -> list[str]:
+    """Re-verify a validated finish candidate at use (Amendment S1B, 1b.3 step 7); ``[]`` when
+    every green key still stands, else one problem per key that does not.
+
+    ``cfg`` is the configuration read NOW (the pins, allow-lists and trust modes re-read), and
+    ``outcomes`` the run's key results on M (:func:`run`'s ``outcomes``).  For each key that
+    ended ``0``: a local exact-tree verdict for M's tree (current and qualifying, or carried)
+    stands; a key with no local verdict stands only on a stored ``finish-exact`` attestation
+    that the boundary read filter re-verifies now, against this candidate (F1, F2, the TTL and
+    the pins as configured now).  No green key at all is a problem: nothing would back the land.
+    Reads only; fails closed."""
+    if not any(rc == 0 for rc in outcomes.values()):
+        return ["no key of the run on M ended green"]
+    try:
+        keys = {key.name: key for key in attest_keys(config.attest_config(cfg, entry))}
+    except Exception as exc:  # noqa: BLE001 -- unreadable catalog: nothing re-verifies
+        return [f"the attest catalog cannot be read: {type(exc).__name__}"]
+    attested = None
+    reuse_built = False
+    problems: list[str] = []
+    for name, rc in sorted(outcomes.items()):
+        if rc != 0:
+            continue
+        key = keys.get(name)
+        if key is None or key.is_disabled():
+            problems.append(f"{name}: no longer an active key of the catalog")
+            continue
+        try:
+            verdict = validation_ledger.key_verdict(entry, head_rev, key, cfg=cfg)
+        except (KeyError, OSError, ValueError) as exc:
+            problems.append(f"{name}: its verdict cannot be read ({type(exc).__name__})")
+            continue
+        if verdict.tree != tree:
+            problems.append(f"{name}: {head_rev} is not M's tree")
+            continue
+        if verdict.state == validation_ledger.KeyVerdictState.CARRIED or (
+            verdict.state == validation_ledger.KeyVerdictState.CURRENT
+            and validation_ledger.is_qualifying_green(verdict.record or {})
+        ):
+            continue
+        if verdict.state != validation_ledger.KeyVerdictState.ABSENT:
+            problems.append(f"{name}: its local verdict for M's tree is not green")
+            continue
+        if not reuse_built:
+            attested = _attested_reuse(entry, cfg, "molecule", target_ref, candidate)
+            reuse_built = True
+        if attested is None or attested.boundary != "finish-exact":
+            problems.append(f"{name}: no trust entry accepts finish-exact now")
+            continue
+        try:
+            hit = attested.lookup(name, verdict.command_hash, tree)
+        except Exception as exc:  # noqa: BLE001 -- fail closed
+            problems.append(f"{name}: re-verification failed closed ({type(exc).__name__})")
+            continue
+        if hit is None:
+            problems.append(f"{name}: its finish-exact attestation does not re-verify now")
+    return problems
+
+
+def _reuse_attested(attested, key, verdict, outcomes: dict) -> bool:
+    """Count a re-verified remote attestation for ``key`` at this gate's column (no local
+    verdict exists).  Writes nothing to the local ledger (routing ADR D4 invariant)."""
+    if key.is_disabled():
+        return False
+    try:
+        hit = attested.lookup(key.name, verdict.command_hash, verdict.tree)
+    except Exception as exc:  # fail closed: the key runs locally
+        typer.echo(
+            f"  · {key.name}: attested lookup failed closed: {type(exc).__name__}"[:300], err=True
+        )
+        return False
+    if hit is None:
+        return False
+    run = hit.binding.run_id if hit.binding is not None else None
+    typer.echo(
+        f"  ✓ {key.name}: remote attestation reused ({hit.entry.name} run {run}, "
+        f"verified at {attested.boundary})"
+    )
+    outcomes[key.name] = 0
+    return True
+
+
+def _routing_requested(cfg, entry) -> bool:
+    """Cheap pre-check: does the global or the hive layer set ``work.validation_routing.enabled``
+    to true?  When neither does, routing is off and nothing else is read or imported (routing
+    ADR D1: off is today's run byte for byte)."""
+    for document in (cfg, entry):
+        work = document.get("work") if isinstance(document, Mapping) else None
+        section = work.get("validation_routing") if isinstance(work, Mapping) else None
+        if isinstance(section, Mapping) and section.get("enabled") is True:
+            return True
+    return False
+
+
+#: The host layer to use when host.yaml exists but cannot be read: routing off (the one value a
+#: host may set), since an unreadable file might be the one switching it off.
+_HOST_ROUTING_OFF = {"validation_routing": {"enabled": False}}
+
+
+def _host_work() -> Mapping | None:
+    """This host's own ``work`` layer (host.yaml), read only when routing is requested: its
+    ``validation_routing.enabled: false`` turns routing off whatever a hive sets (routing ADR
+    D1).  ``None`` when there is no host.yaml; routing OFF when one exists but cannot be read
+    (or does not validate): an unreadable host layer never lets a hive turn routing on."""
+    try:
+        from .config_consumer_ports import work_settings
+
+        host = work_settings.load_host()
+    except FileNotFoundError:
+        return None  # no host layer: no host override
+    except Exception as exc:  # noqa: BLE001 -- an unreadable host layer fails safe: routing off
+        typer.echo(
+            f"  · validation routing off: this host's config cannot be read ({type(exc).__name__})",
+            err=True,
+        )
+        return _HOST_ROUTING_OFF
+    work = host.get("work") if isinstance(host, Mapping) else None
+    return work if isinstance(work, Mapping) else None
+
+
+def _route_durations(entry, cfg, keys: Sequence):
+    """The router's expected-wall sources (routing ADR D5): the hive's measured medians by
+    ``cmd_hash`` and each key's declared ``resources.expected_s``; never the seed table."""
+    from .modules.work.application.validation_routing import Durations
+
+    names_by_hash: dict[str, list[str]] = {}
+    for key in keys:
+        names_by_hash.setdefault(validation_ledger.cmd_hash(key.cmd), []).append(key.name)
+    try:
+        from . import registry
+
+        history = validation_records.command_durations(registry.hive_dir(entry), names_by_hash)
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        history = {}
+    declared = {
+        key.name: key.resources.expected_s
+        for key in config.attest_config(cfg, entry).keys
+        if key.resources is not None and key.resources.expected_s is not None
+    }
+    return Durations(history=dict(history), declared=declared)
+
+
+def _gate_router(
+    entry,
+    cfg,
+    *,
+    keys: Sequence,
+    pending: Sequence,
+    phase,
+    target_ref,
+    candidate=None,
+    repo: str | None = None,
+    head_rev: str | None = None,
+    release_commit: str | None = None,
+    pacing=None,
+):
+    """The routing executor for this gate (routing ADR item 5), ``None`` when routing is off,
+    or ``2`` when an enabled routing configuration is refused (printed; no key runs).
+
+    ``repo`` and ``head_rev`` name the candidate whose recipes decide which sharded keys can be
+    sharded (bh-ep351k); without them no key is shardable.  ``pacing`` paces the remote polls
+    (``None``: the router's default :class:`Pacing`)."""
+    if not _routing_requested(cfg, entry):
+        return None
+    # Only now, with routing requested, is the routed path imported (bh-6l46wa.6): this module
+    # names no broker or backend package, and routing off imports nothing new.
+    from .bootstrap import validation_routing as routing
+
+    if routing.nested_request():
+        return None  # a nested request is served from its parent's grant, never routed (D2)
+    if config.gate_model(cfg, entry) != "keys":
+        typer.echo(
+            "  · work.validation_routing applies to work.gate.model: keys only; running unrouted",
+            err=True,
+        )
+        return None
+    from . import registry
+    from .validation_admission_port import remote_placement
+
+    hive = registry.hive_dir(entry)
+
+    def store_advisory(verdict, junit_paths, backend_name):
+        return validation_records.ingest_advisory(
+            hive, verdict, junit_paths, backend_name=backend_name
+        )
+
+    try:
+        found = routing.gate_router(
+            cfg,
+            entry,
+            phase=phase or "validation",
+            target_ref=target_ref,
+            settings=lambda: hive_trust_settings(cfg, entry, create=True),
+            keys=[_gate_key(key) for key in pending],
+            catalog={key.name: key.cmd for key in keys},
+            store_advisory=store_advisory,
+            durations=_route_durations(entry, cfg, pending),
+            echo=typer.echo,
+            warn=lambda line: typer.echo(line, err=True),
+            host_work=_host_work(),
+            hold_identity=lambda tree, cmd_hash: remote_placement(hive, tree, cmd_hash),
+            **({"candidate": candidate} if candidate is not None else {}),
+            **({"release_commit": release_commit} if release_commit is not None else {}),
+            **({"pacing": pacing} if pacing is not None else {}),
+            recipe_shardability=(
+                routing.recipe_shardability(repo, head_rev) if repo and head_rev else None
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
+        typer.echo(
+            f"  ! validation routing unavailable ({type(exc).__name__}: {exc}"[:300]
+            + "); running every key locally",
+            err=True,
+        )
+        return None
+    if isinstance(found, routing.RoutingRefused):
+        typer.echo("✗ validation routing refused before any key ran:", err=True)
+        for problem in found.problems:
+            typer.echo(f"    {problem}", err=True)
+        return 2
+    return found
+
+
+def _gate_key(key):
+    from .modules.work.application.validation_router import GateKey
+
+    return GateKey(
+        name=key.name,
+        cmd_hash=validation_ledger.cmd_hash(key.cmd),
+        required=key.policy == "required",
+    )
+
+
+def _start_gate(
+    router,
+    entry,
+    repo: str,
+    head_rev: str,
+    bead,
+    runner,
+    keys: Sequence,
+    candidate=None,
+    release_commit: str | None = None,
+):
+    """Route and dispatch the gate's pending keys (remote first, then shadows).
+    ``release_commit`` is a release gate's R (Amendment RX): the request then carries R."""
+    from .bootstrap import validation_routing as routing
+    from .modules.work.application.validation_router import Candidate
+
+    name = bead or (getattr(runner, "kwargs", None) or {}).get("bead") or ""
+    commit = (_git_out(repo, "rev-parse", "--verify", f"{head_rev}^{{commit}}") or "").strip()
+    tree = validation_ledger.tree_of(entry, head_rev)
+    if not name or not commit or not tree:
+        routing.unnamed_bead_health(
+            router, "this gate has no bead, commit or tree to name a remote request"
+        )
+    if candidate is not None and commit != candidate.merge:
+        # The gate's head is not M: nothing here may claim M's identity (F1 would refuse it).
+        typer.echo("  · finish candidate: the gate's head is not M; no candidate sent", err=True)
+        candidate = None
+    release = release_commit if release_commit is not None and commit == release_commit else None
+    candidate = Candidate(
+        tree=tree or "", commit=commit, bead=str(name), finish=candidate, release=release
+    )
+    return router.start([_gate_key(key) for key in keys], candidate)
+
+
+def dispatch_finish_shadow(
+    entry, cfg, *, head_rev: str, target_ref: str, candidate, repo_path: str | None = None
+) -> str:
+    """Send a finish candidate M as a ``shadow`` request and return without waiting (trust ADR
+    Amendment S1B, 1b.3 "In ``shadow``"); the one-line outcome, for the finish to print.
+
+    The ``molecule`` profile's keys are routed at ``finish-exact`` with the candidate: under
+    ``shadow_at`` no remote entry counts there, so each key's advisory shadow is the M request
+    (ledger purpose ``shadow``, boundary ``finish-exact``, M, P and C recorded).  No key runs
+    here, nothing is waited on, and anything a remote entry took as a gate job is cancelled:
+    the local finish stays today's.  Routing off sends nothing."""
+    from . import registry
+
+    repo = repo_path or str(registry.hive_dir(entry))
+    candidate = _unless_head_is_m(repo, head_rev, candidate.epic, candidate)
+    candidate = _unless_in_flight(entry, cfg, candidate)
+    if candidate is None:
+        return "no shadow of M sent (no candidate)"
+    if not _routing_requested(cfg, entry):
+        return "no shadow of M sent (validation routing is off)"
+    keys = attest_keys(config.attest_config(cfg, entry))
+    pending = [key for key in required_keys(entry, cfg, "molecule") if not key.is_disabled()]
+    if not pending:
+        return "no shadow of M sent (the molecule profile selects no active key)"
+    router = _gate_router(
+        entry,
+        cfg,
+        keys=keys,
+        pending=pending,
+        phase="molecule",
+        target_ref=target_ref,
+        candidate=candidate,
+        repo=repo,
+        head_rev=head_rev,
+    )
+    if router is None or isinstance(router, int):
+        return "no shadow of M sent (no router for this gate)"
+    gate = _start_gate(router, entry, repo, head_rev, candidate.epic, None, pending, candidate)
+    try:
+        sent = [
+            entry.ref.ref
+            for entry in gate.shadows
+            if getattr(entry, "boundary", None) == ("finish-exact")
+        ]
+    finally:
+        gate.close()  # releases the shadows (ingested once terminal); cancels any gate run
+    if not sent:
+        return "no shadow of M sent (no remote entry took it)"
+    return f"shadow of M sent ({', '.join(sent)}); not waiting"
+
+
+def release_exact_configured(cfg, entry) -> bool:
+    """May ``just remote-attest`` (:func:`beadhive.release.attest_remote`) dispatch for this
+    hive (trust ADR Amendment RX, RX.3 step 1)?  Validation routing is requested and a routed
+    ``gh-actions`` entry with ``dispatch: main-with-input`` lists ``release-exact`` in its
+    ``shadow_at`` or ``accept_at`` under a live mode.  A config read only; anything unreadable
+    is ``False`` (nothing is dispatched).  Not configured -- the default -- reads nothing past
+    the routing switch."""
+    if not _routing_requested(cfg, entry):
+        return False
+    try:
+        from .bootstrap import attested_validation
+
+        return bool(attested_validation.release_exact_entries(cfg, entry, accept=False))
+    except Exception:  # noqa: BLE001 -- unreadable config: nothing is dispatched
+        return False
+
+
+def release_exact_accepted(cfg, entry) -> bool:
+    """Does the config ACCEPT ``release-exact`` for this hive (trust ADR Amendment RX, RX.5)?
+
+    ``release-exact`` is in the ``accept_at`` of a routed ``gh-actions`` entry with ``dispatch:
+    main-with-input`` and ``mode: accept``, and the hive meets R5: it lands locally, its
+    effective ``work.validation`` is ``relaxed`` and its land is known not to be shared.  That is
+    a config read and nothing else: no attestation, route ledger entry or ``release-exact``
+    verdict is read, and ``landing_boundary`` is never asked with a candidate.  It keys the
+    preflight's candidate, the bump-parent check's relaxation and the bump tree's background
+    gate; anything unreadable is ``False`` (today's behaviour)."""
+    if not _routing_requested(cfg, entry):
+        return False
+    try:
+        from .bootstrap import attested_validation
+
+        if not attested_validation.release_exact_entries(cfg, entry, accept=True):
+            return False
+        settings = hive_trust_settings(cfg, entry)
+    except Exception:  # noqa: BLE001 -- unreadable config: today's behaviour
+        return False
+    return (
+        settings.landing == "local"
+        and settings.validation == "relaxed"
+        and settings.shared_land is False
+    )
+
+
+def release_push_accepted(cfg, entry) -> bool:
+    """Is step 2 of trust ADR Amendment RX (RX.6) on for this hive: may the release push read
+    ``release-exact`` attestations of the bump commit B?
+
+    Its own switch, ``work.validation_trust.<entry>.release_push``, distinct from step 1's: it
+    holds only when every routed entry accepting ``release-exact`` sets it
+    (:func:`attested_validation.release_push_entries`) **and** step 1 holds
+    (:func:`release_exact_accepted`, R5 included).  A config read and nothing else; with the
+    switch set nowhere (the default) nothing past the routing switch and the raw trust section
+    is read, and anything unreadable is ``False``: the release push gate stays local."""
+    if not _routing_requested(cfg, entry):
+        return False
+    try:
+        from .bootstrap import attested_validation
+
+        if not attested_validation.release_push_entries(cfg, entry):
+            return False
+    except Exception:  # noqa: BLE001 -- unreadable config: the push gate stays local
+        return False
+    return release_exact_accepted(cfg, entry)
+
+
+@dataclasses.dataclass(frozen=True)
+class ReleaseDispatch:
+    """What ``just remote-attest``'s remote half did (trust ADR Amendment RX, RX.3).
+
+    ``accepted`` are the keys accepted at ``release-exact`` for R (each written to the attested
+    store only); ``keys`` every release key the dispatch covered; ``refused`` why nothing was
+    dispatched (``""`` when the gate ran); ``sent`` the requests that went out."""
+
+    keys: tuple[str, ...] = ()
+    accepted: frozenset[str] = frozenset()
+    refused: str = ""
+    #: The validate refs of the requests sent, gate runs first, then shadows.
+    sent: tuple[str, ...] = ()
+
+
+#: The longest gap between two polls of a ``release-exact`` run (bh-34saje).  The default pacing
+#: grows to 60 s, so B's run was noticed up to a minute after GitHub finished it, and the release
+#: push waits on that.  One release run every release: the extra ~25 polls of a ~10 min run are
+#: cheap.  Only the pacing changes; every deadline and the accept read are the default ones.
+RELEASE_POLL_MAX_DELAY = 15.0
+
+
+def dispatch_release(entry, cfg, *, commit: str, repo_path: str | None = None) -> ReleaseDispatch:
+    """Dispatch R = ``commit`` as a ``release-exact`` run and wait for it (trust ADR Amendment
+    RX, RX.3 steps 1-2); the caller has checked R is the integration branch's tip.
+
+    Every active key the ``release`` profile selects is routed at ``release-exact`` with R as
+    the candidate and R's release label as the request's bead, whatever local evidence it has:
+    a key the trust seam counts there goes out as a ``gate`` job, a key the entry admits but
+    does not count rides that request as evidence (or, with nothing to ride, gets an advisory
+    ``shadow`` request), so keys not yet accepted still collect evidence.  The remote gate runs
+    are waited on within each entry's ``timeout``; their results go through ``attest`` at
+    ``release-exact`` and only an ``Accepted`` one is written, to the attested store.  No key
+    runs locally here (a remote red or advisory key is merely not accepted), and nothing is
+    written to ``runs/``, ``verdicts/`` or ``carried/``.  Shadows are released for a later
+    reclaim pass to ingest once terminal."""
+    from . import registry
+    from .modules.work.application.validation_router import Pacing
+    from .modules.work.domain.landing_boundary import release_label
+
+    repo = repo_path or str(registry.hive_dir(entry))
+    try:
+        label = release_label(commit)
+    except ValueError:
+        return ReleaseDispatch(refused="R is not a 40/64-hex commit id")
+    keys = attest_keys(config.attest_config(cfg, entry))
+    pending = [key for key in required_keys(entry, cfg, "release") if not key.is_disabled()]
+    if not pending:
+        return ReleaseDispatch(refused="the release profile selects no active key")
+    router = _gate_router(
+        entry,
+        cfg,
+        keys=keys,
+        pending=pending,
+        phase="release",
+        target_ref=config.integration_branch(cfg, entry),
+        repo=repo,
+        head_rev=commit,
+        release_commit=commit,
+        pacing=Pacing(max_delay=RELEASE_POLL_MAX_DELAY),
+    )
+    if router is None or isinstance(router, int):
+        return ReleaseDispatch(refused="no router for this gate (routing refused or off)")
+    if router.boundary != "release-exact":
+        return ReleaseDispatch(refused=f"the gate's column is {router.boundary}, not release-exact")
+    names = tuple(key.name for key in pending)
+    not_here: list[str] = []
+
+    def run_local(name: str) -> int:
+        not_here.append(name)
+        typer.echo(f"  · {name}: not accepted remotely; it needs local evidence")
+        return 1
+
+    gate = _start_gate(router, entry, repo, commit, label, None, pending, None, commit)
+    try:
+        sent = (
+            *(remote.entry.ref.ref for remote in gate.remote),
+            *(shadow.ref.ref for shadow in gate.shadows),
+        )
+        results = dict(gate.results)
+        results.update(gate.finish(run_local))
+    finally:
+        gate.close()
+    accepted = frozenset(name for name, rc in results.items() if rc == 0 and name not in not_here)
+    return ReleaseDispatch(keys=names, accepted=accepted, sent=sent)
 
 
 def _profile_keys(entry, cfg, keys: Sequence, phase: str | None, main_gate: bool):
@@ -850,7 +1728,30 @@ def _run(
     phase: str | None,
     main_gate: bool,
     legacy_cmd: str | None,
+    target_ref: str | None = None,
+    bead: str | None = None,
+    candidate=None,
+    outcomes_out: dict | None = None,
+    release_commit: str | None = None,
+    routed: bool = True,
+    only_keys: Collection[str] | None = None,
 ) -> int:
+    if release_commit is not None:
+        from . import registry
+
+        name = bead or (getattr(runner, "kwargs", None) or {}).get("bead") or ""
+        release_commit = _unless_head_is_r(
+            repo_path or str(registry.hive_dir(entry)), head_rev, str(name), release_commit
+        )
+    release = {"release_commit": release_commit} if release_commit is not None else {}
+    if candidate is not None:
+        from . import registry
+
+        name = bead or (getattr(runner, "kwargs", None) or {}).get("bead") or ""
+        candidate = _unless_head_is_m(
+            repo_path or str(registry.hive_dir(entry)), head_rev, str(name), candidate
+        )
+    candidate = _unless_in_flight(entry, cfg, candidate)
     attest = config.attest_config(cfg, entry)
     keys = attest_keys(attest)
     if not keys:
@@ -883,6 +1784,11 @@ def _run(
             active_keys = required
         else:
             typer.echo(f"  · {phase} profile names no active key — running every active key")
+    if only_keys is not None:
+        for key in active_keys:
+            if key.name not in only_keys:
+                typer.echo(f"  · {key.name}: not run here (its proof is read separately)")
+        active_keys = tuple(key for key in active_keys if key.name in only_keys)
     from . import registry
 
     repo = repo_path or str(registry.hive_dir(entry))
@@ -964,9 +1870,7 @@ def _run(
     outcomes: dict[str, int | None] = {}
     validation_started = time.perf_counter()
 
-    def run_key(key) -> tuple[int, float]:
-        started = time.perf_counter()
-        return runner(key.cmd), time.perf_counter() - started
+    attested = _attested_reuse(entry, cfg, phase, target_ref, candidate, **release)
 
     def reuse_exact_tree(key) -> bool:
         """Reuse only an already-qualifying verdict for this exact tree and command."""
@@ -981,6 +1885,8 @@ def _run(
             typer.echo(f"  ✓ {key.name}: exact-tree verdict reused")
             outcomes[key.name] = 0
             return True
+        if attested is not None and verdict.state == validation_ledger.KeyVerdictState.ABSENT:
+            return _reuse_attested(attested, key, verdict, outcomes)
         return False
 
     # (name, ran-for-want-of-a-source-verdict) for every key that must execute.
@@ -1011,6 +1917,7 @@ def _run(
             head_rev=head_rev,
             receipt=receipt,
             keys=[by_name[name] for name in uncarried],
+            scope=active_keys,
         ):
             outcomes[name] = 0
 
@@ -1027,28 +1934,145 @@ def _run(
         if not reuse_exact_tree(by_name[name]):
             pending.append((name, False))
 
-    fail_fast = fail_fast_enabled(cfg, entry)
-    stopped_after = ""
-    precheck_red = False
-    precheck = precheck_cmd(cfg, entry) if pending else ""
-    if precheck:
-        started = time.perf_counter()
-        rc = runner(precheck)
-        elapsed = time.perf_counter() - started
-        if rc == 0:
-            typer.echo(f"  ✓ precheck: ran green ({elapsed:.3f}s)")
-        else:
-            precheck_red = True
-            typer.echo(f"  ✗ precheck: ran red (exit {rc}) ({elapsed:.3f}s)")
-            typer.echo(
-                f"    `{precheck}` found this tree cannot pass: re-run the generator it names "
-                "above, commit the result, and validate again."
+    def dispatch(pending: list[tuple[str, bool]]) -> int:
+        """Route, precheck and run the pending keys (the gate's routing snapshot)."""
+        router = (
+            _gate_router(
+                entry,
+                cfg,
+                keys=keys,
+                pending=[by_name[name] for name, _ in pending],
+                phase=phase,
+                target_ref=target_ref,
+                candidate=candidate,
+                repo=repo,
+                head_rev=head_rev,
+                **release,
             )
-            if fail_fast:
-                stopped_after = "precheck"
+            if pending and routed
+            else None
+        )
+        if isinstance(router, int):
+            return router  # routing refused before any key ran (exit 2)
 
-    unaffected_run = dict(pending)
-    names = [name for name, _ in pending]
+        fail_fast = fail_fast_enabled(cfg, entry)
+        stopped_after = ""
+        precheck_red = False
+        precheck = precheck_cmd(cfg, entry) if pending else ""
+        if precheck:
+            started = time.perf_counter()
+            rc = runner(precheck)
+            elapsed = time.perf_counter() - started
+            if rc == 0:
+                typer.echo(f"  ✓ precheck: ran green ({elapsed:.3f}s)")
+            else:
+                precheck_red = True
+                typer.echo(f"  ✗ precheck: ran red (exit {rc}) ({elapsed:.3f}s)")
+                typer.echo(
+                    f"    `{precheck}` found this tree cannot pass: re-run the generator it names "
+                    "above, commit the result, and validate again."
+                )
+                if fail_fast:
+                    stopped_after = "precheck"
+
+        unaffected_run = dict(pending)
+        names = [name for name, _ in pending]
+        gate = None
+        if router is not None and not stopped_after:
+            try:
+                gate = _start_gate(
+                    router,
+                    entry,
+                    repo,
+                    head_rev,
+                    bead,
+                    runner,
+                    [by_name[n] for n in names],
+                    candidate,
+                    release_commit,
+                )
+            except Exception as exc:  # noqa: BLE001 -- a local run is always the safe placement
+                typer.echo(
+                    f"  ! validation routing failed ({type(exc).__name__}: {exc}"[:300]
+                    + "); running every key locally",
+                    err=True,
+                )
+            if gate is not None:
+                outcomes.update(gate.results)
+                names = [name for name in names if name in set(gate.local)]
+        try:
+            return _run_keys(
+                entry,
+                cfg,
+                runner,
+                by_name=by_name,
+                names=names,
+                active_keys=active_keys,
+                outcomes=outcomes,
+                unaffected_run=unaffected_run,
+                fail_fast=fail_fast,
+                stopped_after=stopped_after,
+                precheck_red=precheck_red,
+                validation_started=validation_started,
+                gate=gate,
+            )
+        finally:
+            if outcomes_out is not None:
+                outcomes_out.update(outcomes)
+            if gate is not None:
+                gate.close()
+
+    from .validation_admission_port import held_host_permit, hold_identities
+
+    if not pending or held_host_permit() is None:
+        return dispatch(pending)
+    # Identity before host slot (bh-3rag90.4): this gate runs under a lifecycle permit (`bh work
+    # check`), so it takes every identity it may run, precheck included, before it dispatches
+    # anything, without waiting under the permit (the port gives it back for a wait).  After a
+    # wait another gate of this tree has just finished: re-observe, so its verdict is reused
+    # instead of routing and running from the snapshot taken before the wait.
+    precheck = precheck_cmd(cfg, entry)
+    hashes = [validation_ledger.cmd_hash(by_name[name].cmd) for name, _ in pending]
+    if precheck:
+        hashes.append(validation_ledger.cmd_hash(precheck))
+    tree = validation_ledger.tree_of(entry, head_rev)
+    with hold_identities(registry.hive_dir(entry), tree, hashes) as waited:
+        if waited:
+            typer.echo(
+                "  · waited for another gate's run of this tree; re-observing before dispatch"
+            )
+            pending = [(name, why) for name, why in pending if not reuse_exact_tree(by_name[name])]
+        return dispatch(pending)
+
+
+def _run_keys(
+    entry,
+    cfg,
+    runner: Runner,
+    *,
+    by_name,
+    names: list[str],
+    active_keys,
+    outcomes: dict,
+    unaffected_run: dict,
+    fail_fast: bool,
+    stopped_after: str,
+    precheck_red: bool,
+    validation_started: float,
+    gate=None,
+) -> int:
+    """Run the local keys (today's loop), then the routed gate's remote results, then the
+    policy aggregate.  ``gate`` is ``None`` unless routing is enabled."""
+
+    def run_key(key) -> tuple[int, float]:
+        started = time.perf_counter()
+        return runner(key.cmd), time.perf_counter() - started
+
+    def retried(name: str, rc: int) -> int:
+        if gate is None or rc != 75:
+            return rc
+        return gate.retry_local(name, rc, lambda: run_key(by_name[name])[0])
+
     costs = historical_costs(entry, [by_name[n] for n in names])
     ordered = cheapest_first(names, costs)
     engine = None if stopped_after or not ordered else _side_by_side_engine(runner, cfg, entry)
@@ -1065,6 +2089,12 @@ def _run(
         )
         for outcome in group.outcomes.values():
             outcomes[outcome.name] = outcome.rc
+            if outcome.rc == 75 and gate is not None:
+                outcomes[outcome.name] = retried(outcome.name, outcome.rc)
+                if outcomes[outcome.name] != 75:
+                    _echo_key(
+                        outcome.name, outcomes[outcome.name], 0.0, unaffected_run[outcome.name]
+                    )
             if outcome.rc is None:
                 typer.echo(
                     f"  · {outcome.name}: not run — fail-fast after {group.stopped_after} "
@@ -1079,10 +2109,29 @@ def _run(
             outcomes[name] = None
             continue
         rc, elapsed = run_key(key)
+        rc = retried(name, rc)
         outcomes[name] = rc
         _echo_key(name, rc, elapsed, unaffected_run[name])
         if fail_fast and _blocks(key, rc):
             stopped_after = name
+
+    if gate is not None:
+
+        def run_local(name: str) -> int:
+            nonlocal stopped_after
+            rc, elapsed = run_key(by_name[name])
+            rc = retried(name, rc)
+            _echo_key(name, rc, elapsed, unaffected_run[name])
+            if fail_fast and _blocks(by_name[name], rc):
+                stopped_after = name
+            return rc
+
+        for name, rc in gate.finish(run_local, stopped=lambda: bool(stopped_after)).items():
+            outcomes[name] = rc
+            if rc is None:
+                typer.echo(
+                    f"  · {name}: not run — fail-fast after {stopped_after} ({FAIL_FAST_ENV})"
+                )
 
     blocked = precheck_red
     for key in active_keys:
@@ -1104,17 +2153,28 @@ __all__ = [
     "FAIL_FAST_ENV",
     "FULL_GATE_PHASES",
     "PRECHECK_PHASE",
+    "SOURCE_NOT_GREEN",
+    "SOURCE_NO_PROOF",
     "UNRESOLVED_IMPACT_EXIT",
     "attested_green",
     "cheapest_first",
     "configured",
+    "dispatch_finish_shadow",
+    "dispatch_release",
     "error_unresolved_impact",
     "fail_fast_enabled",
+    "finish_in_flight",
     "high_water_carry",
     "historical_costs",
+    "hive_trust_settings",
     "precheck_cmd",
     "run",
     "record_full_gate_keys",
+    "release_exact_accepted",
+    "release_exact_configured",
+    "release_push_accepted",
     "required_keys",
+    "reverify_finish",
+    "source_without_proof",
     "warn_impact_fallback",
 ]

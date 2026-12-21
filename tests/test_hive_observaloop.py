@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import types
 
+import pytest
+
 from beadhive import bd, config, hive
 
 # ---- fake adapter -----------------------------------------------------------
@@ -89,6 +91,7 @@ _OTEL_ON = {"otel": {"enabled": True}}
 # ---- dashboard asset --------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/bh-dashboard.json"])
 def test_dashboard_asset_valid_json_and_references_real_ws_names():
     raw = config.observaloop_dashboard_asset().read_text()
     model = json.loads(raw)  # must parse — a real Grafana dashboard model
@@ -112,6 +115,7 @@ def test_dashboard_asset_valid_json_and_references_real_ws_names():
     assert 'name =~ \\"bh.cli.*\\"' in raw or "bh.cli.*" in raw
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/bh-dashboard.json"])
 def test_dashboard_asset_references_agf_lifecycle_and_worktree_metrics():
     """AGF-lifecycle + worktree-events rows reference real shipped metric/attribute names.
 
@@ -151,6 +155,7 @@ def test_dashboard_asset_references_agf_lifecycle_and_worktree_metrics():
     assert "invoke_agent" in raw
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/observaloop/bh-dashboard.json"])
 def test_dashboard_asset_has_commit_flow_row_and_window_var(monkeypatch):
     """hqfy.4: the Commit Flow row + $flow_window var reference the real shipped flow-metric
     names (PromQL-normalised), and the counter panels window via increase(...[$flow_window])."""

@@ -41,8 +41,11 @@ from test_work import (  # noqa: F401 — fixtures resolved by name
     hive,
 )
 
-# The build verifier is incidental to these tests; keep the real Pants run out of doctor_payload.
-pytestmark = pytest.mark.usefixtures("fake_build_verifier")
+# The build verifier is incidental to these tests; keep the verifier out of doctor_payload.
+pytestmark = [
+    pytest.mark.usefixtures("fake_build_verifier"),
+    pytest.mark.reads_host(kinds=["proc", "git-global"]),
+]
 
 
 def _mol_branch(main, epic):
@@ -180,7 +183,19 @@ def test_doctor_resolves_many_safety_refs_with_one_bead_snapshot(hive, fakebd): 
     warnings = doctor._orphan_safety_ref_warnings(config.load())
 
     bead_queries = [args for _actor, args in fakebd.calls if args[:1] in (["list"], ["show"])]
-    assert bead_queries == [["list", "--all", "--include-infra", "--limit", "0", "--json"]]
+    assert bead_queries == [
+        [
+            "list",
+            "--id",
+            "mr-gone,mr-live",
+            "--all",
+            "--include-infra",
+            "--limit",
+            "0",
+            "--brief",
+            "--json",
+        ]
+    ]
     assert len(warnings) == 3
     assert all("mr-gone" in warning for warning in warnings)
 
@@ -1341,6 +1356,8 @@ _DOCTOR_SECTIONS = {
     "beads_role",
     "beads_routing",
     "unpublished",
+    "state_unpublished",
+    "remote_behind",
     "stores",
     "store_engine",
     "dispatch",
@@ -1361,8 +1378,11 @@ _DOCTOR_SECTIONS = {
     "link_coverage",
     "writer_fence",
     "forward",
+    "validation_routing",
+    "validation_broker",
     "warnings",
     "timings",
+    "skipped_sections",
 }
 
 
@@ -2386,7 +2406,7 @@ def test_layout_flags_an_unrecognized_entry():
 
 def test_layout_known_fixed_entries_are_not_flagged():
     home = config.home()
-    dirs = ("hq-backups", "backups", "retros", "payload")
+    dirs = ("hq-backups", "backups", "retros", "payload", "native")
     for name in doctor._KNOWN_HOME_ENTRIES:
         (home / name).mkdir() if name in dirs else (home / name).touch()
     d = doctor._data_layout({})
@@ -2755,8 +2775,9 @@ def test_doctor_names_a_required_dep_that_is_not_on_path(monkeypatch):
     or a silent 127 turns a loud failure into a quiet wrong answer."""
     import shutil as _shutil
 
-    real_which = _shutil.which
-    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else real_which(b))
+    # Every dep resolves except the planted one: the real host's inventory (a runner without
+    # git-workspace, say) must not add warnings the test did not plant.
+    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else f"/usr/bin/{b}")
 
     warns = doctor._missing_required_dep_warnings()
 
@@ -2776,8 +2797,9 @@ def test_doctor_distinguishes_a_path_problem_from_a_missing_install(monkeypatch,
     (profile_bin / "bd").write_text("#!/bin/sh\n")
     monkeypatch.setattr(doctor.Path, "home", staticmethod(lambda: tmp_path))
 
-    real_which = _shutil.which
-    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else real_which(b))
+    # Every dep resolves except the planted one: the real host's inventory (a runner without
+    # git-workspace, say) must not add warnings the test did not plant.
+    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else f"/usr/bin/{b}")
 
     (warn,) = doctor._missing_required_dep_warnings()
 

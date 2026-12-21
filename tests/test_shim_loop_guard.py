@@ -21,6 +21,7 @@ from beadhive import bootstrap
 GUARD = "BH_SHIM_EXEC_PID"
 
 
+@pytest.mark.reads_repo(paths=["crates/beadhive/src/guard.rs"])
 def test_the_guard_name_is_the_shims() -> None:
     lib = Path(__file__).resolve().parents[1] / "crates" / "beadhive" / "src" / "guard.rs"
     assert bootstrap.SHIM_LOOP_GUARD == GUARD

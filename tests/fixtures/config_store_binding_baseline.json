@@ -1431,13 +1431,13 @@
             "dispatch": {
               "auto_budget": 8,
               "envelope_grace": 3.0,
+              "loop": "bh",
               "max_action_retries": 2,
               "max_beads_per_session": 8,
               "max_concurrency": 2,
               "max_depth": 2,
               "max_run_seconds": 1800.0,
               "mode": "fanout",
-              "loop": "bh",
               "poll_interval": 5.0,
               "review_mode": "self",
               "reviewer_cross_seat": "hard",
@@ -1502,13 +1502,13 @@
             ],
             "precious_min_bytes": 1048576,
             "push_remote": "origin",
-            "state_push": "sync",
             "review_gate": "gh:pr",
             "routing": {
               "policy": "loose",
               "tiers": []
             },
             "runtime": "local",
+            "state_push": "sync",
             "validate_cmd": "just check",
             "validate_overrides": {},
             "validate_subset": "",
@@ -1543,6 +1543,12 @@
               ]
             },
             "validation_bypass": false,
+            "validation_disk": {
+              "enabled": true,
+              "floor": "10G",
+              "floors": {},
+              "paths": {}
+            },
             "validation_memory": {
               "admission_floor": "10%",
               "admission_poll_seconds": 5.0,
@@ -1559,7 +1565,40 @@
               "nice": 10
             },
             "validation_protocol": "none",
-            "validation_slots": 1
+            "validation_remote": {
+              "backend": "gh-actions",
+              "enabled": false,
+              "gh_timeout_seconds": 120,
+              "git_timeout_seconds": 60,
+              "keys": [],
+              "max_parallel": 17,
+              "prune_after_days": 7,
+              "prune_interval_hours": 24,
+              "push_timeout_seconds": 300,
+              "ref_base": "refs/heads/bh/validate/",
+              "ref_prefix": "refs/heads/bh/validate/",
+              "repository": "",
+              "shards": {}
+            },
+            "validation_routing": {
+              "advisory_shadow": true,
+              "backends": [],
+              "cooldown_s": 600.0,
+              "enabled": false,
+              "fnox_config": "",
+              "health_ttl_s": 60.0,
+              "retry_unknown": 1,
+              "unhealthy_after": 3
+            },
+            "validation_slots": 1,
+            "validation_trust": {},
+            "validation_uv_reclaim": {
+              "enabled": true,
+              "extra_packages": [],
+              "quiesce_locks": [],
+              "timeout_seconds": 600,
+              "trigger_free": "30G"
+            }
           },
           "worktree_init": []
         }

@@ -28,6 +28,8 @@ from beadhive import bd as bd_mod
 from beadhive import fence_data_port, gitref, guard, host, host_lease, registry, work_reads
 from beadhive.writer_adopt import WriterRow
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 PREFIX = "tt"
 THIS = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
@@ -388,7 +390,9 @@ def test_a_global_flag_value_cannot_hide_a_break_glass_form(args):
         (["dolt", "", "push"], True, True),
         (["", "dolt", "push"], True, True),
         (["dolt", "", "pull"], False, False),  # a store sync, as `dolt pull` is
-        (["dolt", " ", "push"], False, True),  # cobra does not skip whitespace: no `push` runs
+        # cobra does not skip whitespace, so no `push` runs, but the one publish matcher
+        # (shared with the passthrough's push lock, bh-s2vdum) fails closed on it
+        (["dolt", " ", "push"], True, True),
     ],
 )
 def test_an_empty_token_cannot_hide_a_store_publish(args, publish, write):

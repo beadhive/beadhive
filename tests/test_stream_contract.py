@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["docs/design/beadhive-stream-v1-contract.md"])
+
 _CONTRACT = (
     Path(__file__).resolve().parents[1] / "docs" / "design" / "beadhive-stream-v1-contract.md"
 )

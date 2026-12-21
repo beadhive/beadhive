@@ -112,6 +112,7 @@ def test_provider_continuation_binds_once_and_never_aliases_outer(tmp_path: Path
         ).bind_provider_continuation("outer-other")
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/run-journal-v1.schema.json"])
 def test_concurrent_appenders_leave_complete_schema_valid_lines(tmp_path: Path) -> None:
     jsonschema = pytest.importorskip("jsonschema")
     identity = _identity()
@@ -136,6 +137,7 @@ def test_concurrent_appenders_leave_complete_schema_valid_lines(tmp_path: Path) 
         validator.validate(record)
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/run-journal-v1.schema.json"])
 def test_spawn_cancel_and_harvest_keep_one_exact_outer_identity(tmp_path: Path) -> None:
     jsonschema = pytest.importorskip("jsonschema")
 

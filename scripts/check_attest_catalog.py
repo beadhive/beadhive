@@ -26,38 +26,12 @@ KEY_RECIPES = {
     "packages": ("attest-packages", ("packages-check", "beads-client-check")),
     "bd-cli": ("attest-bd-cli", ("bd-cli-check",)),
     "hq-storage": ("attest-hq-storage", ("hq-storage-check",)),
-    "rust": ("attest-rust", ("rust-fmt-check", "rust-lint", "rust-test", "rust-deny")),
+    "rust": (
+        "attest-rust",
+        ("rust-fmt-check", "rust-lint", "rust-test", "bd-api-v0-client-check", "rust-deny"),
+    ),
 }
 ROOT = Path(__file__).resolve().parents[1]
-PANTS_FULL = (
-    "require-bd",
-    "lint",
-    "lint-md",
-    "license-check",
-    "architecture-structural-check",
-    "architecture-pants-check",
-    "pants-attest",
-    "pants-artifact-check",
-    "stateful-pants",
-    "stateful-native",
-    "root-composition-native",
-    "root-workspace-check",
-    "test-integration-land",
-    "demo-local-loop",
-    "demo-live-ingress",
-    "packages-check",
-    "beads-client-check",
-    "bd-cli-check",
-    "hq-storage-check",
-)
-PANTS_FAST = ("lint", "lint-md", "license-check", "architecture-structural-check", "test-changed")
-# Leaves only the optional Pants profile runs; a key (hence the native gate) must never run one.
-PANTS_ONLY = (
-    "architecture-pants-check",
-    "pants-attest",
-    "pants-artifact-check",
-    "stateful-pants",
-)
 # The shapes that make check-all-native a generated recipe instead of a hand-listed leaf set.
 DISCOVERY_SHAPES = (
     "just --summary --unsorted",
@@ -66,8 +40,19 @@ DISCOVERY_SHAPES = (
 )
 
 
+# A recipe definition line; the optional leading ``@`` is just's quiet-recipe form (``@name:``).
+RECIPE_DEF = r"(?m)^@?(_?[A-Za-z0-9][\w-]*)(?:\s[^:\n]*)?:(?!=)"
+
+
+def recipe_names(justfile: str) -> list[str]:
+    """Every recipe the root justfile defines, quiet (``@name:``) recipes included."""
+    return re.findall(RECIPE_DEF, justfile)
+
+
 def _dependencies(justfile: str, recipe: str) -> list[str]:
-    declaration = next(line for line in justfile.splitlines() if line.startswith(f"{recipe}:"))
+    declaration = next(
+        line for line in justfile.splitlines() if line.lstrip("@").startswith(f"{recipe}:")
+    )
     return [
         parenthesized or plain
         for parenthesized, plain in re.findall(r"\(([-\w]+)[^)]*\)|([-\w]+)", declaration)
@@ -76,7 +61,7 @@ def _dependencies(justfile: str, recipe: str) -> list[str]:
 
 
 def _recipe_body(justfile: str, recipe: str) -> list[str]:
-    match = re.search(rf"(?m)^{re.escape(recipe)}:[^\n]*\n((?:    .*\n)+)", justfile)
+    match = re.search(rf"(?m)^@?{re.escape(recipe)}:[^\n]*\n((?:    .*\n)+)", justfile)
     return match.group(1).splitlines() if match else []
 
 
@@ -94,7 +79,7 @@ def fast_keys(justfile: str) -> list[str]:
 def native_gate_leaves(justfile: str) -> list[str]:
     """Every leaf the generated ``check-all-native`` reaches, in attest-* declaration order."""
     leaves: list[str] = []
-    for recipe in re.findall(r"(?m)^(attest-[-\w]+):", justfile):
+    for recipe in re.findall(r"(?m)^@?(attest-[-\w]+):", justfile):
         leaves += _invoked_leaves(_recipe_body(justfile, recipe))
     return leaves
 
@@ -116,7 +101,9 @@ def docs_keys(docs: str) -> list[str]:
     return re.findall(r"(?m)^\| `([-\w]+)` \| `just attest-", docs)
 
 
-def live_catalog_errors(live: object, justfile: str, docs: str | None = None) -> list[str]:
+def live_catalog_errors(
+    live: object, justfile: str, docs: str | None = None, source: str = "live HQ catalog"
+) -> list[str]:
     """Compare the live HQ catalog (JSON ``[{name, cmd, enabled}]``) with this tree.
 
     The key set must equal the justfile ``attest-*`` recipes, ``KEY_RECIPES`` and the docs
@@ -126,33 +113,45 @@ def live_catalog_errors(live: object, justfile: str, docs: str | None = None) ->
     if not isinstance(live, list) or not all(
         isinstance(item, dict) and isinstance(item.get("name"), str) for item in live
     ):
-        return ["live catalog must be a JSON list of {name, cmd, enabled} objects"]
+        return [f"{source} must be a JSON list of {{name, cmd, enabled}} objects"]
     names = [item["name"] for item in live]
     errors: list[str] = []
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
-        errors.append(f"live HQ catalog has duplicate keys {duplicates!r}")
-    errors += catalog_key_errors(names, "live HQ catalog")
-    recipes = set(re.findall(r"(?m)^(attest-[-\w]+):", justfile))
+        errors.append(f"{source} has duplicate keys {duplicates!r}")
+    errors += catalog_key_errors(names, source)
+    recipes = set(re.findall(r"(?m)^@?(attest-[-\w]+):", justfile))
     recipe_keys = {recipe.removeprefix("attest-") for recipe in recipes}
     only_live = sorted(set(names) - recipe_keys)
     only_recipes = sorted(recipe_keys - set(names))
     if only_live:
-        errors.append(f"live HQ catalog has keys with no justfile recipe {only_live!r}")
+        errors.append(f"{source} has keys with no justfile recipe {only_live!r}")
     if only_recipes:
-        errors.append(
-            f"justfile has attest recipes absent from the live HQ catalog {only_recipes!r}"
-        )
+        errors.append(f"justfile has attest recipes absent from the {source} {only_recipes!r}")
     errors += catalog_key_errors(recipe_keys, "justfile attest-* recipes")
     if docs is not None:
         errors += catalog_key_errors(docs_keys(docs), "docs/ATTEST-KEYS.md table")
     for item in live:
         expected = f"just attest-{item['name']}"
         if item["name"] in KEY_RECIPES and item.get("cmd") != expected:
-            errors.append(
-                f"live HQ catalog key {item['name']!r} cmd {item.get('cmd')!r} != {expected!r}"
-            )
+            errors.append(f"{source} key {item['name']!r} cmd {item.get('cmd')!r} != {expected!r}")
     return errors
+
+
+def snapshot_catalog_errors(
+    attest: object, justfile: str, docs: str, source: str = "attest catalog snapshot"
+) -> list[str]:
+    """Hermetic: the committed snapshot must equal the tracked catalog.
+
+    The tracked catalog is the justfile attest-* recipes, the docs table and KEY_RECIPES.
+
+    Reads no live bh config; an empty or missing key list fails (every KEY_RECIPES key is missing).
+    """
+    keys = getattr(attest, "keys", None)
+    if not keys:
+        return [f"{source} carries no attest keys; regenerate it"]
+    items = [{"name": key.name, "cmd": key.cmd, "enabled": key.enabled} for key in keys]
+    return live_catalog_errors(items, justfile, docs, source)
 
 
 def fast_gate_leaves(justfile: str) -> list[str]:
@@ -166,7 +165,7 @@ def fast_gate_leaves(justfile: str) -> list[str]:
 def check(justfile: str, push_hook: str | None = None, docs: str | None = None) -> list[str]:
     expected = [leaf for _, leaves in KEY_RECIPES.values() for leaf in leaves]
     errors: list[str] = []
-    recipes = set(re.findall(r"(?m)^(attest-[-\w]+):", justfile))
+    recipes = set(re.findall(r"(?m)^@?(attest-[-\w]+):", justfile))
     errors += catalog_key_errors(
         (name.removeprefix("attest-") for name in recipes), "justfile attest-* recipes"
     )
@@ -179,19 +178,16 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
             f"{sorted(expected)!r} != attest-* recipe leaves {sorted(declared_leaves)!r}"
         )
     for leaf in sorted(set(declared_leaves)):
-        if not re.search(rf"(?m)^{re.escape(leaf)}(?:\s[^:\n]*)?:", justfile):
+        if leaf not in recipe_names(justfile):
             errors.append(f"{leaf}: invoked by an attest-* recipe but not a justfile recipe")
-    for leaf in PANTS_ONLY:
-        if leaf in declared_leaves:
+    for leaf in sorted(set(declared_leaves)):
+        if "pants" in leaf:
             errors.append(f"{leaf}: Pants-only step must not be part of the native gate")
-
-    for recipe, required in (
-        ("check-pants", PANTS_FAST),
-        ("check-all-pants", PANTS_FULL),
-    ):
-        declared = _dependencies(justfile, recipe)
-        if sorted(declared) != sorted(required) or len(declared) != len(set(declared)):
-            errors.append(f"{recipe} steps differ: expected {required!r}, got {declared!r}")
+    for match in re.finditer(r"(?m)^(?:import|mod)\b.*$", justfile):
+        errors.append(f"{match.group(0).strip()}: import/mod files are invisible to this check")
+    for recipe in sorted(recipe_names(justfile)):
+        if "pants" in recipe:
+            errors.append(f"{recipe}: Pants recipes were retired; the justfile must carry none")
 
     # check-all-native is generated from the attest-* recipes, never hand-listed; check-native is a
     # named key subset. Neither may carry dependencies (that would be a hand-listed leaf set).
@@ -220,15 +216,11 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
     selected_profiles: dict[str, str] = {}
     for alias in ("check", "check-all"):
         selected = _dependencies(justfile, alias)
-        allowed = (f"{alias}-native", f"{alias}-pants")
+        allowed = (f"{alias}-native",)
         if len(selected) != 1 or selected[0] not in allowed:
             errors.append(f"{alias} must alias exactly one of {allowed!r}, got {selected!r}")
         else:
             selected_profiles[alias] = selected[0]
-    if len(selected_profiles) == 2 and (
-        selected_profiles["check"].split("-")[-1] != selected_profiles["check-all"].split("-")[-1]
-    ):
-        errors.append("check and check-all must select the same profile")
     if push_hook is not None and "check-all" in selected_profiles:
         expected_gate = f'gate_cmd="just {selected_profiles["check-all"]}"'
         if expected_gate not in push_hook:
@@ -249,12 +241,6 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
             if previous != key:
                 errors.append(f"{leaf}: owned by both {previous} and {key}")
 
-    artifact = "\n".join(_recipe_body(justfile, "pants-artifact-check"))
-    if "./scripts/hermetic.sh uv run python scripts/pytest_with_report.py" not in artifact or (
-        "tests/test_beadhive_pants_artifacts.py::test_bh_pex_contains_and_resolves_the_backend"
-        not in artifact
-    ):
-        errors.append("pants-artifact-check must run the recursive PEX proof inside the fence")
     native = "\n".join(_recipe_body(justfile, "stateful-native"))
     if "not integration and not pants_profile" not in native:
         errors.append("stateful-native must exclude the Pants-only artifact proof")

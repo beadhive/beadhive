@@ -677,7 +677,7 @@ def test_prune_hive_rotated_ignores_the_live_backup_dir(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_usage_report_aggregates_every_root(monkeypatch, tmp_path):
+def test_usage_report_aggregates_every_root(tmp_cwd, monkeypatch, tmp_path):
     # Relies on the autouse-sandboxed $BH_HOME (already seeded with a config.yaml) — the
     # mirror slot's cwd-fallback resolution needs `config.load()` to find a real file.
     ws_root = tmp_path / "ws"
@@ -708,7 +708,7 @@ def test_usage_report_aggregates_every_root(monkeypatch, tmp_path):
     assert hive_entry.label.startswith("wid")
 
 
-def test_usage_report_skips_hives_never_backed_up(monkeypatch, tmp_path):
+def test_usage_report_skips_hives_never_backed_up(tmp_cwd, monkeypatch, tmp_path):
     ws_root = tmp_path / "ws"
     repo = ws_root / "github" / "acme" / "widget"
     repo.mkdir(parents=True)  # no .beads/backup at all
@@ -830,7 +830,7 @@ def test_cli_backup_export_explicit_dest_still_works(monkeypatch, tmp_path):
     assert (dest / "issues.jsonl").exists()
 
 
-def test_cli_backup_usage_text_and_json(monkeypatch, tmp_path):
+def test_cli_backup_usage_text_and_json(tmp_cwd, monkeypatch, tmp_path):
     _cli_env(monkeypatch, tmp_path)
     hq_root = tmp_path / "wshome" / "backups" / "hq"
     _make_dated_dir(hq_root, "2026-01-01")
@@ -1046,7 +1046,9 @@ def test_prune_migrate_backups_is_per_hive_not_across_the_root(monkeypatch, tmp_
     assert result.reclaimed_bytes == 200
 
 
-def test_usage_report_surfaces_migration_artifacts_and_legacy_locations(monkeypatch, tmp_path):
+def test_usage_report_surfaces_migration_artifacts_and_legacy_locations(
+    tmp_cwd, monkeypatch, tmp_path
+):
     """The defect bh-5009a exists for: the strongest backup bh takes was invisible to the one
     command whose job is to show what backups exist."""
     ws_root = tmp_path / "ws"
@@ -1076,7 +1078,7 @@ def test_usage_report_surfaces_migration_artifacts_and_legacy_locations(monkeypa
     assert "migrate-layout" in legacy_entry.detail
 
 
-def test_usage_report_lists_leftover_in_repo_pre_migrate_stores(monkeypatch, tmp_path):
+def test_usage_report_lists_leftover_in_repo_pre_migrate_stores(tmp_cwd, monkeypatch, tmp_path):
     ws_root = tmp_path / "ws"
     beads = ws_root / "github" / "acme" / "widget" / ".beads"
     (beads / "embeddeddolt.pre-migrate-20260808T000000Z").mkdir(parents=True)
@@ -1268,7 +1270,7 @@ def test_migrate_layout_reports_a_repoint_failure_without_raising(monkeypatch, t
 
 
 def test_usage_report_flags_a_hive_whose_bd_backup_is_mispointed_into_a_migrate_set(
-    monkeypatch, tmp_path
+    tmp_cwd, monkeypatch, tmp_path
 ):
     ws_root = tmp_path / "ws"
     hive_dir = ws_root / "github" / "acme" / "widget"
@@ -1290,7 +1292,9 @@ def test_usage_report_flags_a_hive_whose_bd_backup_is_mispointed_into_a_migrate_
     assert str(target) in hive_entry.detail
 
 
-def test_usage_report_hive_row_is_ordinary_when_bd_is_correctly_pointed(monkeypatch, tmp_path):
+def test_usage_report_hive_row_is_ordinary_when_bd_is_correctly_pointed(
+    tmp_cwd, monkeypatch, tmp_path
+):
     ws_root = tmp_path / "ws"
     hive_dir = ws_root / "github" / "acme" / "widget"
     (hive_dir / ".beads" / "backup").mkdir(parents=True)
@@ -1306,7 +1310,7 @@ def test_usage_report_hive_row_is_ordinary_when_bd_is_correctly_pointed(monkeypa
     assert "NOT actually here" not in hive_entry.detail
 
 
-def test_cli_backup_migrate_layout_requires_confirm(monkeypatch, tmp_path):
+def test_cli_backup_migrate_layout_requires_confirm(tmp_cwd, monkeypatch, tmp_path):
     _cli_env(monkeypatch, tmp_path)
     home = tmp_path / "wshome"
     _make_dated_dir(home / "hq-backups", "2026-01-01")
@@ -1322,7 +1326,9 @@ def test_cli_backup_migrate_layout_requires_confirm(monkeypatch, tmp_path):
     assert "relocated 1 set" in result.output
 
 
-def test_hq_is_treated_as_a_backed_up_store_not_excluded_as_a_non_hive(monkeypatch, tmp_path):
+def test_hq_is_treated_as_a_backed_up_store_not_excluded_as_a_non_hive(
+    tmp_cwd, monkeypatch, tmp_path
+):
     """`registry.hives` excludes the HQ singleton, but HQ has its own `.beads/backup`, migrates
     storage mode, and therefore writes a `migrate/` set. Routing these sweeps through
     `registry.hives` sent HQ's own 68.7 MB pre-migration backup to `migrate/_unresolved/` on a

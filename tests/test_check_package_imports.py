@@ -277,7 +277,7 @@ def test_library_package_importing_another_librarys_private_module_is_rejected(
 
 def test_same_distribution_imports_are_not_restricted(tmp_path: Path) -> None:
     # A single distribution can ship more than one top-level import name (as
-    # beadhive-beads-client ships both beads_v1_3 and beadhive_beads_client); code within one
+    # beadhive-beads-client ships both bd_api_v0_client and beadhive_beads_client); code within one
     # import name may freely use the other's internals, and a package's own tests may reach
     # into its own private submodules without an __all__.
     _make_package(
@@ -392,7 +392,7 @@ def test_real_repository_packages_classify_and_pass() -> None:
     # architecture-contracts key); this keeps only the classification assertions (bh-w2zi5).
     packages = {pkg.name: pkg for pkg in MODULE._discover_packages(MODULE.ROOT)}
 
-    assert packages["beadhive-pants"].is_plugin is True
+    assert "beadhive-pants" not in packages  # removed (bh-l9c12c)
     assert packages["beadhive-beads-client"].is_plugin is False
     assert packages["beadhive-core"].is_plugin is False
     assert packages["_template"].is_plugin is False

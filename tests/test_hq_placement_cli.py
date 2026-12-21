@@ -298,6 +298,7 @@ def run(monkeypatch):
     return invoke
 
 
+@pytest.mark.reads_repo(paths=["docs/CLI.md"])
 def test_cli_is_a_documented_hq_verb_pointing_at_its_runbook(run):
     """Promoted from hidden by bh-vl0r3: the director CAS a verified/attested fleet places
     through, and the command a trusted fleet's self-placement refusal prints."""

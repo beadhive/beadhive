@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import importlib
 import json as _json
+import os
 import sys
 import tempfile
+import threading
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import typer
 
@@ -47,8 +51,14 @@ def routes(cwd: Any) -> Any:
     Cycle-heavy legacy facades such as :mod:`beadhive.worktree` already depend on this module.
     Composing there avoids a second edge through :mod:`beadhive.bd_cli` while keeping every argv
     shape owned by ``beadhive-bd-cli``.
+
+    When a seam holding an open Beads session for ``cwd``'s hive bound its writes
+    (:func:`serving_writes`, bh-tue9d1), the api-ready write routes (label add/remove, comment
+    add, dependency add/remove, one-key metadata document) are answered over that session through
+    the operation matrix; every other route, and any write the session declines before sending,
+    is the CLI route it always was.
     """
-    return _cli().CliRoutes(sys.modules[__name__], cwd)
+    return wrap_routes(_cli().CliRoutes(sys.modules[__name__], cwd), cwd)
 
 
 def run(
@@ -158,14 +168,269 @@ def err_detail(res) -> str:
     return f"exit {res.returncode}"
 
 
+# ---- route-aware reads: the session port (bh-6jtufc) -----------------------------------------
+
+
+class NotServed(Exception):  # noqa: N818 — a signal, not an error: "ask bd instead"
+    """A bound :class:`SessionReads` declines one read; the ``bd`` subprocess route answers it.
+
+    Raised when the session cannot give ``bd``'s exact answer: it lacks the capability, a flag
+    has no API spelling (both decided before anything is sent), or the service withheld a
+    setting the caller asked for (redacted by name) or did not return the whole answer (a
+    settings page with more to come). It is never raised for a read that FAILED, so the ``bd``
+    route is not a retry of a failed API read."""
+
+
+class SessionReads(Protocol):
+    """The port :func:`show` / :func:`child_rows` / :func:`children` / :func:`config_list` /
+    :func:`config_get` consult before spawning ``bd``.
+
+    Implemented above this module (``beadhive.beads_routing.SessionBeadReads`` over one open
+    ``BeadsSession``) and bound with :func:`serving_reads` by a seam that ALREADY holds an open
+    session for the hive — so a bound read costs no session open, and this module never imports
+    ``beads_routing`` (``beads_routing`` sits above it). Each method answers exactly as the ``bd``
+    route would (``None`` on a failed read) or raises :class:`NotServed`."""
+
+    def show(self, bead: str) -> dict | None: ...
+
+    def child_rows(
+        self, parent: str, extra: Sequence[str], *, include_closed: bool
+    ) -> list[dict] | None: ...
+
+    def config_list(self, prefix: str) -> dict | None: ...
+
+    def config_get(self, key: str) -> dict | None: ...
+
+
+#: ``(realpath of the hive's main checkout, binding thread's ident, reader)`` triples, innermost
+#: last. A ContextVar alone would leak a binding into every context copied from this one
+#: (``contextvars.copy_context().run``, asyncio tasks, ``asyncio.to_thread``), so a worker thread
+#: could share the one open session concurrently; :func:`bound_reads` therefore also requires the
+#: thread that bound it. Any other thread reads through ``bd`` as before.
+_SESSION_READS: contextvars.ContextVar[tuple[tuple[str, int, SessionReads], ...]] = (
+    contextvars.ContextVar("bh_bd_session_reads", default=())
+)
+
+
+def _dir_key(path: Any) -> str:
+    return os.path.realpath(os.fspath(path))
+
+
+@contextlib.contextmanager
+def serving_reads(main: Any, reads: SessionReads) -> Iterator[SessionReads]:
+    """Serve this module's bead and config reads for the hive at ``main`` from ``reads`` until
+    the block exits. Only a read whose ``cwd`` IS ``main`` (after ``realpath``) is served: a
+    worktree path, another hive or HQ keeps the ``bd`` route — and only on the thread that
+    entered this block (see :data:`_SESSION_READS`)."""
+    binding = (_dir_key(main), threading.get_ident(), reads)
+    token = _SESSION_READS.set((*_SESSION_READS.get(), binding))
+    try:
+        yield reads
+    finally:
+        _SESSION_READS.reset(token)
+
+
+def bound_reads(cwd: Any) -> SessionReads | None:
+    """The reader bound for ``cwd``'s hive by :func:`serving_reads`, or ``None`` (no session is
+    open for it in this context and thread: every read takes the ``bd`` route)."""
+    bound = _SESSION_READS.get()
+    if not bound or cwd is None:
+        return None
+    key, thread = _dir_key(cwd), threading.get_ident()
+    for main, owner, reads in reversed(bound):
+        if main == key and owner == thread:
+            return reads
+    return None
+
+
+# ---- route-aware shell writes: the session port (bh-tue9d1) ---------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class WriteResult:
+    """What a session-served write answers in the shape callers already read from a ``bd``
+    process: ``returncode`` (0 done, 1 refused or outcome unknown), ``stdout`` and ``stderr``."""
+
+    returncode: int = 0
+    stdout: str = ""
+    stderr: str = ""
+
+
+class SessionWrites(Protocol):
+    """The write port :func:`routes` consults before shaping a ``bd`` argv.
+
+    Implemented above this module (``beadhive.beads_routing.SessionBeadWrites`` over one open
+    ``BeadsSession``, every call going through the operation matrix) and bound with
+    :func:`serving_writes` by a seam that ALREADY holds an open session, exactly as
+    :class:`SessionReads`. Each method returns a :class:`WriteResult` or raises
+    :class:`NotServed` BEFORE sending anything (no capability, no actor to attribute the write
+    to): the caller then runs the CLI route. A write that was sent and failed or came back
+    unknown is a nonzero :class:`WriteResult` and is NEVER replayed through ``bd``."""
+
+    def add_label(self, bead: str, label: str, *, actor: str) -> WriteResult: ...
+
+    def remove_label(self, bead: str, label: str, *, actor: str) -> WriteResult: ...
+
+    def comment_add(self, bead: str, body: str, *, author: str, actor: str) -> WriteResult: ...
+
+    def dependency_add(
+        self, source: str, target: str, type_: str, *, actor: str
+    ) -> WriteResult: ...
+
+    def dependency_remove(self, source: str, target: str, *, actor: str) -> WriteResult: ...
+
+    def set_metadata_document(
+        self, bead: str, key: str, document: Any, *, actor: str
+    ) -> WriteResult: ...
+
+
+_SESSION_WRITES: contextvars.ContextVar[tuple[tuple[str, int, SessionWrites], ...]] = (
+    contextvars.ContextVar("bh_bd_session_writes", default=())
+)
+
+
+@contextlib.contextmanager
+def serving_writes(main: Any, writes: SessionWrites) -> Iterator[SessionWrites]:
+    """Serve :func:`routes`' api-ready writes for the hive at ``main`` from ``writes`` until the
+    block exits — same scoping as :func:`serving_reads`: only a route whose ``cwd`` IS ``main``
+    (after ``realpath``), and only on the thread that entered the block."""
+    binding = (_dir_key(main), threading.get_ident(), writes)
+    token = _SESSION_WRITES.set((*_SESSION_WRITES.get(), binding))
+    try:
+        yield writes
+    finally:
+        _SESSION_WRITES.reset(token)
+
+
+def bound_writes(cwd: Any) -> SessionWrites | None:
+    """The writer bound for ``cwd``'s hive by :func:`serving_writes`, or ``None``."""
+    bound = _SESSION_WRITES.get()
+    if not bound or cwd is None:
+        return None
+    key, thread = _dir_key(cwd), threading.get_ident()
+    for main, owner, writes in reversed(bound):
+        if main == key and owner == thread:
+            return writes
+    return None
+
+
+class SessionFirstRoutes:
+    """``CliRoutes`` whose api-ready write routes try the bound session first.
+
+    The session is tried once, and only to decide BEFORE sending: a :class:`NotServed` selects
+    the CLI route for that one write; anything the session answered (done, refused, outcome
+    unknown) is the answer. Every other attribute is the wrapped ``CliRoutes``'."""
+
+    def __init__(self, inner: Any, writes: SessionWrites) -> None:
+        self._inner = inner
+        self._writes = writes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def issue_add_label(self, bead: str, label: str, *, actor: str = "") -> Any:
+        try:
+            return self._writes.add_label(bead, label, actor=actor)
+        except NotServed:
+            return self._inner.issue_add_label(bead, label, actor=actor)
+
+    def issue_remove_label(
+        self, bead: str, label: str, *, actor: str = "", capture: bool = False
+    ) -> Any:
+        try:
+            return self._writes.remove_label(bead, label, actor=actor)
+        except NotServed:
+            return self._inner.issue_remove_label(bead, label, actor=actor, capture=capture)
+
+    def comment_add(self, bead: str, body: str, *, actor: str = "") -> Any:
+        try:
+            return self._writes.comment_add(bead, body, author=actor, actor=actor)
+        except NotServed:
+            return self._inner.comment_add(bead, body, actor=actor)
+
+    def comment_add_authored(self, bead: str, body: str, *, author: str, actor: str = "") -> Any:
+        try:
+            return self._writes.comment_add(bead, body, author=author, actor=actor)
+        except NotServed:
+            return self._inner.comment_add_authored(bead, body, author=author, actor=actor)
+
+    def dependency_add(
+        self, source: str, target: str, type_: str, *, actor: str = "", capture: bool = False
+    ) -> Any:
+        try:
+            return self._writes.dependency_add(source, target, type_, actor=actor)
+        except NotServed:
+            return self._inner.dependency_add(source, target, type_, actor=actor, capture=capture)
+
+    def dependency_remove(
+        self, source: str, target: str, *, actor: str = "", capture: bool = False
+    ) -> Any:
+        try:
+            return self._writes.dependency_remove(source, target, actor=actor)
+        except NotServed:
+            return self._inner.dependency_remove(source, target, actor=actor, capture=capture)
+
+    def issue_set_metadata_document(
+        self,
+        bead: str,
+        key: str,
+        document: Any,
+        *,
+        actor: str = "",
+        capture: bool = True,
+    ) -> Any:
+        try:
+            return self._writes.set_metadata_document(bead, key, document, actor=actor)
+        except NotServed:
+            return self._inner.issue_set_metadata_document(
+                bead, key, document, actor=actor, capture=capture
+            )
+
+
+def wrap_routes(inner: Any, cwd: Any) -> Any:
+    """``inner`` (a ``CliRoutes`` for ``cwd``), session-first when writes are bound for it."""
+    writes = bound_writes(cwd)
+    return inner if writes is None else SessionFirstRoutes(inner, writes)
+
+
 def show(bead, cwd, *, strict=False):
     """The bead's JSON object, or None — the ``bd show`` read route
-    (``beadhive_bd_cli.reads.show``) over this module's :func:`json`.
+    (``beadhive_bd_cli.reads.show``) over this module's :func:`json`, or the hive's open Beads
+    session when one is bound for ``cwd`` (:func:`serving_reads`, bh-6jtufc).
 
     `strict=True` — or being anywhere inside :func:`strict_reads` — raises `BinaryMissing` when bd
     itself is absent, rather than returning the None that a caller cannot tell from "no such bead"
-    (bh-8x452)."""
+    (bh-8x452). A session-served read needs no binary, so it cannot raise that."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.show(str(bead))
     return _cli().reads.show(sys.modules[__name__], bead, cwd, strict=strict)
+
+
+def config_list(cwd, *, prefix: str = "") -> dict | None:
+    """The hive's stored config rows as a flat ``key -> value`` map (``bd config list --json``),
+    narrowed to keys starting with ``prefix``; ``None`` when unreadable. Served by the bound
+    session (``config.list``) when one is open for ``cwd`` and none of the rows asked for is
+    redacted by the service, else by ``bd``."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.config_list(prefix)
+    rows = routes(cwd).config_list()
+    if not isinstance(rows, dict):
+        return None
+    return {k: v for k, v in rows.items() if str(k).startswith(prefix)} if prefix else rows
+
+
+def config_get(key: str, cwd) -> dict | None:
+    """One stored config row (``bd config get <key> --json``), or ``None`` when unreadable —
+    served by the bound session (``config.get``) unless the service redacts ``key``."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.config_get(key)
+    return routes(cwd).config_get(key)
 
 
 def state(bead, dim, cwd) -> str:
@@ -188,6 +453,12 @@ def states_for(ids, dim, cwd) -> dict[str, str]:
     query_ids = [bead_id for bead_id in requested if bead_id]
     if not query_ids:
         return values
+
+    reads = bound_reads(cwd)
+    served = getattr(reads, "states_for", None)
+    if served is not None:  # an open 1.4 session: ``batchGet``, else NotServed and ``bd`` answers
+        with contextlib.suppress(NotServed):
+            return served(requested, dim)
 
     rows = json(
         [
@@ -409,8 +680,8 @@ def _missing_binary_message(binary: str, *, narrating: bool) -> str:
     subject = "every bead read below is" if narrating else "this is"
     return (
         f"`{binary}` is not on PATH — {subject} a FAILED LOOKUP, not an answer about your data. "
-        f"Install it, or add its directory to PATH (`{config.BINARY_ALIAS} doctor` names the "
-        f"remedy)."
+        f"Install it, or add its directory to PATH "
+        f"(`{config.BINARY_ALIAS} doctor --section warnings` names the remedy)."
     )
 
 
@@ -442,7 +713,12 @@ def _warn_missing_binary(res, cwd=None) -> None:
 def child_rows(parent, cwd, extra=None, *, include_closed=False):
     """Rows selected by ``bd list --parent`` without imposing parent-edge membership; ``None`` on
     a read failure — ``beadhive_bd_cli.reads.child_rows`` (see its docstring for the two
-    consumers and the load-bearing ``--all`` / ``--limit 0``)."""
+    consumers and the load-bearing ``--all`` / ``--limit 0``), or the bound session's
+    ``work.issue.list`` (:func:`serving_reads`)."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.child_rows(str(parent), list(extra or []), include_closed=include_closed)
     return _cli().reads.child_rows(
         sys.modules[__name__], parent, cwd, extra, include_closed=include_closed
     )
@@ -450,10 +726,16 @@ def child_rows(parent, cwd, extra=None, *, include_closed=False):
 
 def children(epic, cwd, extra=None, *, include_closed=False):
     """`bd list --parent <epic>` narrowed to rows that are ACTUALLY children by the parent EDGE
-    (bh-89mrf); ``None`` on a read failure — ``beadhive_bd_cli.reads.children``."""
-    return _cli().reads.children(
-        sys.modules[__name__], epic, cwd, extra, include_closed=include_closed
-    )
+    (bh-89mrf); ``None`` on a read failure — ``beadhive_bd_cli.reads.children``, over the bound
+    session's rows when one is open for ``cwd``."""
+    if bound_reads(cwd) is None:
+        return _cli().reads.children(
+            sys.modules[__name__], epic, cwd, extra, include_closed=include_closed
+        )
+    rows = child_rows(epic, cwd, extra, include_closed=include_closed)
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if _cli().reads.has_parent_edge(r, str(epic))]
 
 
 def _is_help(args) -> bool:
@@ -965,7 +1247,24 @@ def _run_one(args, cwd, cfg=None):
             "timeout_info": info,
             "env": engine.transfer_env(args, cwd, info=info),
         }
-    return run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra).returncode
+    with contextlib.ExitStack() as held:
+        if guard.is_store_publish(args):
+            # A passthrough that can push the store (`bh bd dolt push`, `bh bd sync`,
+            # `bh bd federation sync`, `bh bd sql` running DOLT_PUSH) takes the same per-store
+            # push lock Engine.push_state holds (bh-x1g80e.3), so an operator push never
+            # overlaps a managed one of the same store on this host. `state_push` is resolved
+            # at the call: it imports this module.
+            state_push = importlib.import_module("beadhive.state_push")
+            try:
+                held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                typer.echo(
+                    f"✗ cannot take this store's push lock, so the push did not run: {exc}",
+                    err=True,
+                )
+                return 1
+        res = run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra)
+    return res.returncode
 
 
 def passthrough(mode, target, args):

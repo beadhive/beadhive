@@ -1,0 +1,369 @@
+{
+  "git": [
+    {
+      "args": [
+        "rev-parse",
+        "--verify",
+        "882c18bd41747e82cbe64f7419bf2a13215f5656^{tree}"
+      ],
+      "returncode": 0,
+      "stdout": "76870cab31a32ac2e7d3aa54de29d7c5ef03eede\n"
+    },
+    {
+      "args": [
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "882c18bd41747e82cbe64f7419bf2a13215f5656",
+        "--",
+        ".beadhive/validate-request.json"
+      ],
+      "returncode": 0,
+      "stdout": ""
+    },
+    {
+      "args": [
+        "hash-object",
+        "-w",
+        "--stdin"
+      ],
+      "input": "{\n  \"bead\": \"bh-ggzzgt.5\",\n  \"commit\": \"882c18bd41747e82cbe64f7419bf2a13215f5656\",\n  \"keys\": [\n    {\n      \"key\": \"docs\",\n      \"shards\": 1\n    },\n    {\n      \"key\": \"unit\",\n      \"shards\": 1\n    }\n  ],\n  \"max_parallel\": 17,\n  \"requester\": \"dev/ghabackend\",\n  \"schema\": 1,\n  \"tree\": \"76870cab31a32ac2e7d3aa54de29d7c5ef03eede\"\n}\n",
+      "returncode": 0,
+      "stdout": "908558a4cecb2ef37ce7d26beda766272341cc50\n"
+    },
+    {
+      "args": [
+        "read-tree",
+        "882c18bd41747e82cbe64f7419bf2a13215f5656"
+      ],
+      "returncode": 0,
+      "stdout": ""
+    },
+    {
+      "args": [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "100644,908558a4cecb2ef37ce7d26beda766272341cc50,.beadhive/validate-request.json"
+      ],
+      "returncode": 0,
+      "stdout": ""
+    },
+    {
+      "args": [
+        "write-tree"
+      ],
+      "returncode": 0,
+      "stdout": "a70e079d2b46998afcf526a1356f193f0e500f7b\n"
+    },
+    {
+      "args": [
+        "commit-tree",
+        "a70e079d2b46998afcf526a1356f193f0e500f7b",
+        "-p",
+        "882c18bd41747e82cbe64f7419bf2a13215f5656",
+        "-m",
+        "chore(validate): request advisory remote validation"
+      ],
+      "returncode": 0,
+      "stdout": "447e4ba218faa07130de34f376b4b168ac0bde39\n"
+    },
+    {
+      "args": [
+        "rev-list",
+        "--parents",
+        "-n",
+        "1",
+        "447e4ba218faa07130de34f376b4b168ac0bde39"
+      ],
+      "returncode": 0,
+      "stdout": "447e4ba218faa07130de34f376b4b168ac0bde39 882c18bd41747e82cbe64f7419bf2a13215f5656\n"
+    },
+    {
+      "args": [
+        "diff-tree",
+        "-r",
+        "--no-renames",
+        "--name-status",
+        "882c18bd41747e82cbe64f7419bf2a13215f5656",
+        "447e4ba218faa07130de34f376b4b168ac0bde39"
+      ],
+      "returncode": 0,
+      "stdout": "A\t.beadhive/validate-request.json\n"
+    },
+    {
+      "args": [
+        "show",
+        "447e4ba218faa07130de34f376b4b168ac0bde39:.beadhive/validate-request.json"
+      ],
+      "returncode": 0,
+      "stdout": "{\n  \"bead\": \"bh-ggzzgt.5\",\n  \"commit\": \"882c18bd41747e82cbe64f7419bf2a13215f5656\",\n  \"keys\": [\n    {\n      \"key\": \"docs\",\n      \"shards\": 1\n    },\n    {\n      \"key\": \"unit\",\n      \"shards\": 1\n    }\n  ],\n  \"max_parallel\": 17,\n  \"requester\": \"dev/ghabackend\",\n  \"schema\": 1,\n  \"tree\": \"76870cab31a32ac2e7d3aa54de29d7c5ef03eede\"\n}\n"
+    },
+    {
+      "args": [
+        "push",
+        "--quiet",
+        "origin",
+        "+447e4ba218faa07130de34f376b4b168ac0bde39:refs/heads/validate/bh-ggzzgt.5-882c18bd4174"
+      ],
+      "returncode": 0,
+      "stdout": "\u001b[38;2;0;0;0m\u256d\u001b[38;2;6;6;6m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u256e\u001b[m\n\u001b[38;2;0;0;0m\u2502\u001b[m \ud83e\udd4a lefthook  v2.1.10   hook:  \u001b[1mpre-push\u001b[m \u001b[38;2;56;56;56m\u2502\u001b[m\n\u001b[38;2;6;6;6m\u2570\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;48;48;48m\u256f\u001b[m\n\u2503  bh-fence \u276f \n\n\u2503  main-gate \u276f \n\n\u001b[38;2;56;56;56m  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[m\nsummary: (done in 4.02 seconds)\n\u2714\ufe0f bh-fence (3.99 seconds)\n\u2714\ufe0f main-gate (0.03 seconds)\n"
+    },
+    {
+      "args": [
+        "cat-file",
+        "-e",
+        "447e4ba218faa07130de34f376b4b168ac0bde39^{commit}"
+      ],
+      "returncode": 0,
+      "stdout": ""
+    },
+    {
+      "args": [
+        "push",
+        "--quiet",
+        "origin",
+        ":refs/heads/validate/bh-ggzzgt.5-882c18bd4174"
+      ],
+      "returncode": 0,
+      "stdout": "\u001b[38;2;0;0;0m\u256d\u001b[38;2;6;6;6m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u256e\u001b[m\n\u001b[38;2;0;0;0m\u2502\u001b[m \ud83e\udd4a lefthook  v2.1.10   hook:  \u001b[1mpre-push\u001b[m \u001b[38;2;56;56;56m\u2502\u001b[m\n\u001b[38;2;6;6;6m\u2570\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;56;56;56m\u2500\u001b[38;2;52;52;52m\u2500\u001b[38;2;48;48;48m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;0;0;0m\u2500\u001b[38;2;6;6;6m\u2500\u001b[38;2;12;12;12m\u2500\u001b[38;2;17;17;17m\u2500\u001b[38;2;20;20;20m\u2500\u001b[38;2;24;24;24m\u2500\u001b[38;2;27;27;27m\u2500\u001b[38;2;31;31;31m\u2500\u001b[38;2;34;34;34m\u2500\u001b[38;2;38;38;38m\u2500\u001b[38;2;41;41;41m\u2500\u001b[38;2;45;45;45m\u2500\u001b[38;2;48;48;48m\u256f\u001b[m\n\u2503  bh-fence \u276f \n\n\u2503  main-gate \u276f \n\n\u001b[38;2;56;56;56m  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[m\nsummary: (done in 4.05 seconds)\n\u2714\ufe0f bh-fence (4.01 seconds)\n\u2714\ufe0f main-gate (0.04 seconds)\n"
+    }
+  ],
+  "ref": {
+    "backend": "gh-actions",
+    "bead": "bh-ggzzgt.5",
+    "commit": "882c18bd41747e82cbe64f7419bf2a13215f5656",
+    "head_sha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+    "ref": "refs/heads/validate/bh-ggzzgt.5-882c18bd4174",
+    "repository": "beadhive/beadhive",
+    "tree": "76870cab31a32ac2e7d3aa54de29d7c5ef03eede"
+  },
+  "request": {
+    "bead": "bh-ggzzgt.5",
+    "commit": "882c18bd41747e82cbe64f7419bf2a13215f5656",
+    "keys": [
+      {
+        "key": "docs",
+        "shards": 1
+      },
+      {
+        "key": "unit",
+        "shards": 1
+      }
+    ],
+    "max_parallel": 17,
+    "requester": "dev/ghabackend",
+    "schema": 1,
+    "tree": "76870cab31a32ac2e7d3aa54de29d7c5ef03eede"
+  },
+  "source": "https://github.com/beadhive/beadhive/actions/runs/49073794012",
+  "steps": [
+    {
+      "list": [],
+      "view": null
+    },
+    {
+      "list": [
+        {
+          "attempt": 1,
+          "conclusion": "",
+          "databaseId": 49073794012,
+          "event": "push",
+          "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+          "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+          "status": "in_progress",
+          "workflowName": "validate"
+        }
+      ],
+      "view": {
+        "attempt": 1,
+        "conclusion": "",
+        "databaseId": 49073794012,
+        "event": "push",
+        "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+        "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+        "jobs": [
+          {
+            "completedAt": "0001-01-01T00:00:00Z",
+            "conclusion": "",
+            "databaseId": 150953103936,
+            "name": "plan",
+            "startedAt": "2026-12-13T05:52:40Z",
+            "status": "in_progress",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953103936"
+          }
+        ],
+        "status": "in_progress",
+        "workflowName": "validate"
+      }
+    },
+    {
+      "list": [
+        {
+          "attempt": 1,
+          "conclusion": "",
+          "databaseId": 49073794012,
+          "event": "push",
+          "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+          "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+          "status": "queued",
+          "workflowName": "validate"
+        }
+      ],
+      "view": {
+        "attempt": 1,
+        "conclusion": "",
+        "databaseId": 49073794012,
+        "event": "push",
+        "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+        "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+        "jobs": [
+          {
+            "completedAt": "2026-12-13T05:52:47Z",
+            "conclusion": "success",
+            "databaseId": 150953103936,
+            "name": "plan",
+            "startedAt": "2026-12-13T05:52:40Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953103936"
+          },
+          {
+            "completedAt": "0001-01-01T00:00:00Z",
+            "conclusion": "",
+            "databaseId": 150953149603,
+            "name": "docs-1-of-1",
+            "startedAt": "2026-12-13T05:52:51Z",
+            "status": "in_progress",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953149603"
+          },
+          {
+            "completedAt": "0001-01-01T00:00:00Z",
+            "conclusion": "",
+            "databaseId": 150953149619,
+            "name": "unit-1-of-1",
+            "startedAt": "2026-12-13T05:52:51Z",
+            "status": "in_progress",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953149619"
+          }
+        ],
+        "status": "queued",
+        "workflowName": "validate"
+      }
+    },
+    {
+      "list": [
+        {
+          "attempt": 1,
+          "conclusion": "",
+          "databaseId": 49073794012,
+          "event": "push",
+          "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+          "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+          "status": "in_progress",
+          "workflowName": "validate"
+        }
+      ],
+      "view": {
+        "attempt": 1,
+        "conclusion": "",
+        "databaseId": 49073794012,
+        "event": "push",
+        "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+        "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+        "jobs": [
+          {
+            "completedAt": "2026-12-13T05:52:47Z",
+            "conclusion": "success",
+            "databaseId": 150953103936,
+            "name": "plan",
+            "startedAt": "2026-12-13T05:52:40Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953103936"
+          },
+          {
+            "completedAt": "0001-01-01T00:00:00Z",
+            "conclusion": "",
+            "databaseId": 150953149603,
+            "name": "docs-1-of-1",
+            "startedAt": "2026-12-13T05:52:51Z",
+            "status": "in_progress",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953149603"
+          },
+          {
+            "completedAt": "0001-01-01T00:00:00Z",
+            "conclusion": "",
+            "databaseId": 150953149619,
+            "name": "unit-1-of-1",
+            "startedAt": "2026-12-13T05:52:51Z",
+            "status": "in_progress",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953149619"
+          }
+        ],
+        "status": "in_progress",
+        "workflowName": "validate"
+      }
+    },
+    {
+      "list": [
+        {
+          "attempt": 1,
+          "conclusion": "success",
+          "databaseId": 49073794012,
+          "event": "push",
+          "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+          "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+          "status": "completed",
+          "workflowName": "validate"
+        }
+      ],
+      "view": {
+        "attempt": 1,
+        "conclusion": "success",
+        "databaseId": 49073794012,
+        "event": "push",
+        "headBranch": "validate/bh-ggzzgt.5-882c18bd4174",
+        "headSha": "447e4ba218faa07130de34f376b4b168ac0bde39",
+        "jobs": [
+          {
+            "completedAt": "2026-12-13T05:52:47Z",
+            "conclusion": "success",
+            "databaseId": 150953103936,
+            "name": "plan",
+            "startedAt": "2026-12-13T05:52:40Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953103936"
+          },
+          {
+            "completedAt": "2026-12-13T05:55:03Z",
+            "conclusion": "success",
+            "databaseId": 150953149603,
+            "name": "docs-1-of-1",
+            "startedAt": "2026-12-13T05:52:51Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953149603"
+          },
+          {
+            "completedAt": "2026-12-13T05:54:54Z",
+            "conclusion": "success",
+            "databaseId": 150953149619,
+            "name": "unit-1-of-1",
+            "startedAt": "2026-12-13T05:52:51Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953149619"
+          },
+          {
+            "completedAt": "2026-12-13T05:55:03Z",
+            "conclusion": "skipped",
+            "databaseId": 150953715703,
+            "name": "collect ${{ matrix.label }}",
+            "startedAt": "2026-12-13T05:55:03Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49073794012/job/150953715703"
+          }
+        ],
+        "status": "completed",
+        "workflowName": "validate"
+      }
+    }
+  ]
+}

@@ -12,6 +12,19 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        ".gitignore",
+        "docker/Dockerfile",
+        "docker/write-manifest.sh",
+        "src/beadhive/**",
+        "tests/**",
+        "git:*",
+    ]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 

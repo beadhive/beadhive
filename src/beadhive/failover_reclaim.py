@@ -62,6 +62,7 @@ __all__ = [
     "ReclaimData",
     "ReclaimPlan",
     "Row",
+    "SessionPolicyData",
     "audit_author",
     "decide",
     "for_fence_data",
@@ -536,11 +537,47 @@ class GitBackupProbe:
         return work_backup.delete_backup(self.cwd, self._remote(policy), ref, sha)
 
 
+@dataclass(frozen=True)
+class SessionPolicyData:
+    """:class:`ReclaimData` whose policy read (``config_rows``) rides the hive's Beads session
+    when one is open in this context (``config.list``, :func:`beadhive.bd.bound_reads`), above
+    the write guard where the session lives (bh-6jtufc). ``claims`` — and the policy read when no
+    session is bound, or the service redacts a ``bh.`` key by name (``bh.pairing.secret_scan.*``)
+    — stay on ``fence``, exactly as before. No session is opened for this: two policy reads do
+    not repay an open.
+
+    A policy read that FAILS over the session is not replayed on the fence (the route rule); it
+    raises, and :meth:`FailoverReclaim.plan` reads that as the off state, as for any unreadable
+    policy."""
+
+    fence: ReclaimData
+    cwd: Path
+
+    def config_rows(self) -> Mapping[str, str]:
+        from . import bd  # lazy: this module is imported below the guard that bd imports
+
+        reads = bd.bound_reads(self.cwd)
+        if reads is not None:
+            try:
+                rows = reads.config_list(work_pairing_policy.PREFIX)
+            except bd.NotServed:
+                pass
+            else:
+                if rows is None:
+                    raise RuntimeError("the bh.* policy read over the Beads session failed")
+                return rows
+        return self.fence.config_rows()
+
+    def claims(self) -> Sequence[Claim]:
+        return self.fence.claims()
+
+
 def for_fence_data(
     data: object, *, cwd: Path, failover: bool | None = True
 ) -> FailoverReclaim | None:
     """The reclaim hook for a coexistence adopt, or ``None`` (dormant) when the hive's fence
-    adapter does not also read claims and policy (:class:`ReclaimData`)."""
+    adapter does not also read claims and policy (:class:`ReclaimData`). Its policy read goes
+    through :class:`SessionPolicyData`."""
     if not isinstance(data, ReclaimData):
         return None
-    return FailoverReclaim(data, GitBackupProbe(Path(cwd)), failover)
+    return FailoverReclaim(SessionPolicyData(data, Path(cwd)), GitBackupProbe(Path(cwd)), failover)

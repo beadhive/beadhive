@@ -17,15 +17,27 @@ erroring falls back to the slots engine with a loud warning, at selection time o
 A gate's pending attest keys run side by side through the local engine itself
 (:func:`local_engine`, ``bh-qhrl6``): there a failing engine sends the keys it has not started
 back to today's sequential slots path, loudly, instead of to the slots engine's port.
+
+**Who is waiting, for what (bh-1473w0).** The local engine lives inside one process, so each one
+publishes its queue to :func:`queue_dir` (one file per process, under the host validation slot
+directory). :func:`wait_progress` is the gate's progress line for a key still waiting for its
+grant (need, free, holders, here and in the other processes); :func:`queue_report` is what
+``bh doctor --section validation_broker`` and ``python -m beadhive.validation_broker_engine
+--queue`` list. When the shortfall is memory and a RAM-backed ``TMPDIR`` holds stale scratch,
+:func:`scratch_hint` names it as the likely cause and points at the sweep (bh-x2g6v, bh-nw73c).
 """
 
 from __future__ import annotations
 
 import os
+import shutil
+import stat
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 
@@ -40,14 +52,26 @@ from beadhive_validation_broker import (
     MeminfoAvailability,
     PackerPolicy,
     ProcessLiveness,
+    PublishedQueue,
+    QueuePublisher,
+    QueueSnapshot,
     RootKind,
+    current_owner,
+    format_bytes,
+    format_duration,
     pid_alive,
+    queue_lines,
+    read_published,
     statvfs_free,
+    wait_lines,
 )
 
 from . import config_paths, validation_memory
 from .modules.config.contracts import ValidationBrokerConfig
 from .validation_broker_slots import SlotsEngine
+
+if TYPE_CHECKING:
+    from .validation_side_by_side import WaitProgress
 
 __all__ = [
     "ENGINES",
@@ -60,8 +84,16 @@ __all__ = [
     "execution_roots",
     "local_engine",
     "main",
+    "queue_dir",
+    "queue_publisher",
+    "queue_report",
+    "render_queue_report",
     "resolve_broker",
+    "scratch_hint",
     "select_engine",
+    "stale_scratch",
+    "subject_of",
+    "wait_progress",
 ]
 
 ENGINE_ENV = "BH_VALIDATION_BROKER_ENGINE"
@@ -186,10 +218,16 @@ def broker_settings(cfg: dict, entry=None) -> ValidationBrokerConfig:
     return resolve_broker(cfg, entry).settings
 
 
-def describe_broker(cfg: dict, entry=None, environ: Mapping[str, str] | None = None) -> dict:
+def describe_broker(
+    cfg: dict,
+    entry=None,
+    environ: Mapping[str, str] | None = None,
+    *,
+    cpu_count: Callable[[], int | None] = os.cpu_count,
+) -> dict:
     """Effective broker settings plus a ``sources`` map (``python -m
     beadhive.validation_broker_engine`` prints it)."""
-    resolution = resolve_broker(cfg, entry)
+    resolution = resolve_broker(cfg, entry, cpu_count=cpu_count)
     env = os.environ if environ is None else environ
     sources = dict(resolution.sources)
     if (env.get(ENGINE_ENV) or "").strip():
@@ -240,6 +278,7 @@ def build_local_engine(
     disk_space: DiskSpace = statvfs_free,
     memory_backed: Callable[[Path], bool] = _memory_backed,
     memory_ceiling: str | None = None,
+    observer: Callable[[QueueSnapshot], None] | None = None,
 ) -> LocalEngine:
     """A local engine whose budget and floor are resolved against this host's memory and CPUs.
 
@@ -275,6 +314,7 @@ def build_local_engine(
         repoll_seconds=settings.repoll_seconds,
         roots=roots,
         disk_space=disk_space if roots else None,
+        observer=observer,
     )
 
 
@@ -291,6 +331,8 @@ def select_engine(
     warn: Callable[[str], None] = _warn,
     disk_space: DiskSpace = statvfs_free,
     memory_backed: Callable[[Path], bool] = _memory_backed,
+    cpu_count: Callable[[], int | None] = os.cpu_count,
+    observer: Callable[[QueueSnapshot], None] | None = None,
 ) -> BrokerPort:
     """The configured validation broker engine, falling back to slots loudly."""
 
@@ -307,6 +349,8 @@ def select_engine(
         warn=warn,
         disk_space=disk_space,
         memory_backed=memory_backed,
+        cpu_count=cpu_count,
+        observer=observer,
     )
     if local is None:
         return slots()
@@ -324,11 +368,15 @@ def local_engine(
     warn: Callable[[str], None] = _warn,
     disk_space: DiskSpace = statvfs_free,
     memory_backed: Callable[[Path], bool] = _memory_backed,
+    cpu_count: Callable[[], int | None] = os.cpu_count,
+    observer: Callable[[QueueSnapshot], None] | None = None,
 ) -> LocalEngine | None:
     """The probed local engine when it is the configured engine, else ``None``.
 
     ``None`` without a word under slots; ``None`` with a loud warning when the engine name is
     invalid or the local engine is misconfigured or unavailable (the caller uses slots).
+    ``observer`` receives the engine's queue snapshots; by default they are published to
+    :func:`queue_dir` (:func:`queue_publisher`) so doctor and the queue view can list them.
     """
     try:
         name = configured_engine(cfg, environ, entry)
@@ -338,7 +386,7 @@ def local_engine(
     if name == "slots":
         return None
     try:
-        resolution = resolve_broker(cfg, entry)
+        resolution = resolve_broker(cfg, entry, cpu_count=cpu_count)
         local = build_local_engine(
             resolution.settings,
             memory_ceiling=resolution.memory_ceiling,
@@ -347,6 +395,7 @@ def local_engine(
             owner_alive=owner_alive,
             disk_space=disk_space,
             memory_backed=memory_backed,
+            observer=observer if observer is not None else queue_publisher(),
         )
         local.status()  # one live probe before any job depends on it
     except Exception as exc:  # noqa: BLE001 - any local failure means today's slots, loudly
@@ -370,7 +419,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m beadhive.validation_broker_engine")
     parser.add_argument("--hive", default="", help="hive to resolve (default: owner of cwd)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument(
+        "--queue",
+        action="store_true",
+        help="list the local engines' queued keys and running grants instead (read-only)",
+    )
     args = parser.parse_args(argv)
+    if args.queue:
+        return queue_main(as_json=args.json)
     cfg = load()
     entry = registry.resolve_hive(cfg, args.hive) if args.hive else registry.current_hive(cfg)
     try:
@@ -389,6 +445,185 @@ def main(argv: Sequence[str] | None = None) -> int:
         typer.echo(f"  budget.{name}: {settings['budget'][name]}  [{sources[f'budget.{name}']}]")
     for name in ("packer", "setup", "floor", "repoll_seconds", "roots"):
         typer.echo(f"  {name}: {settings[name]}  [{sources[name]}]")
+    return 0
+
+
+# ---- the queue view (bh-1473w0) ------------------------------------------------------------
+
+#: The directory, under the host validation slot directory, each local engine publishes to.
+QUEUE_DIRNAME = "broker-queue"
+
+#: Scratch a killed or abandoned run leaves under ``TMPDIR``: hermetic fences (bh-x2g6v), named
+#: bh scratch roots (bh-nw73c) and pytest base temps. Only reported, never removed here.
+SCRATCH_PATTERNS = ("bh-hermetic-*", "bh-app-*", "pytest-of-*/pytest-*")
+
+#: Scratch untouched for this long is presumed stale (a live run keeps writing its tree).
+STALE_SCRATCH_SECONDS = 3600.0
+
+#: The sweep that reclaims it.
+SWEEP_BEADS = "bh-x2g6v, bh-nw73c"
+
+
+def queue_dir() -> Path:
+    """Where each process's local engine publishes its queue."""
+    from . import validation_admission_port
+
+    return validation_admission_port.slot_root() / QUEUE_DIRNAME
+
+
+def queue_publisher(directory: Path | None = None) -> QueuePublisher:
+    """This process's publisher: ``<queue_dir>/<pid>.json``, dead owners' files pruned."""
+    return QueuePublisher(directory or queue_dir(), current_owner(), owner_alive=pid_alive)
+
+
+def subject_of(ref: str | None) -> str | None:
+    """The bead id of a bead branch (``wt/bead/<type>/<id>``), else ``ref`` itself."""
+    if not ref:
+        return None
+    parts = ref.removeprefix("refs/heads/").split("/")
+    if len(parts) >= 3 and parts[0] == "wt" and parts[1] in ("bead", "batch"):
+        return parts[-1]
+    return ref
+
+
+def stale_scratch(
+    tmpdir: Path,
+    *,
+    now: float,
+    min_age_s: float = STALE_SCRATCH_SECONDS,
+    patterns: Sequence[str] = SCRATCH_PATTERNS,
+) -> list[tuple[Path, float]]:
+    """Scratch directories under ``tmpdir`` untouched for ``min_age_s``, oldest first."""
+    found: dict[Path, float] = {}
+    for pattern in patterns:
+        for path in tmpdir.glob(pattern):
+            try:
+                info = path.lstat()  # never follow a link out of the scratch root
+            except OSError:
+                continue
+            age = now - info.st_mtime
+            if stat.S_ISDIR(info.st_mode) and age >= min_age_s:
+                found[path] = age
+    return sorted(found.items(), key=lambda item: (-item[1], str(item[0])))
+
+
+def scratch_hint(
+    need: Capacity,
+    free: Capacity | None,
+    *,
+    tmpdir: Path | None = None,
+    statfs_type: Callable[[Path], int | None] = config_paths.statfs_type,
+    used_bytes: Callable[[Path], int | None] | None = None,
+    now: Callable[[], float] = time.time,
+    min_age_s: float = STALE_SCRATCH_SECONDS,
+) -> str | None:
+    """The likely cause of a memory shortfall when a RAM-backed ``TMPDIR`` holds stale scratch.
+
+    ``None`` unless memory is short, ``TMPDIR`` is tmpfs/ramfs and something there matches
+    :data:`SCRATCH_PATTERNS` and is older than ``min_age_s``.
+    """
+    if free is None or need.memory_bytes <= free.memory_bytes:
+        return None
+    tmp = Path(tmpdir) if tmpdir is not None else Path(tempfile.gettempdir())
+    if statfs_type(tmp) not in config_paths.MEMORY_BACKED_MAGICS:
+        return None
+    stale = stale_scratch(tmp, now=now(), min_age_s=min_age_s)
+    if not stale:
+        return None
+    used = (used_bytes or _used_bytes)(tmp)
+    held = f" ({format_bytes(used)} in use)" if used else ""
+    shown = ", ".join(f"{path} ({format_duration(age)} old)" for path, age in stale[:5])
+    more = f" and {len(stale) - 5} more" if len(stale) > 5 else ""
+    return (
+        f"likely cause: memory is short and RAM-backed {tmp}{held} holds stale scratch: "
+        f"{shown}{more}. Sweep stale scratch ({SWEEP_BEADS}); remove only what no live run owns."
+    )
+
+
+def _used_bytes(path: Path) -> int | None:
+    try:
+        return shutil.disk_usage(path).used
+    except OSError:
+        return None
+
+
+def wait_progress(
+    engine: object,
+    *,
+    directory: Path | None = None,
+    owner_alive: ProcessLiveness = pid_alive,
+    hint: Callable[[Capacity, Capacity | None], str | None] = scratch_hint,
+) -> WaitProgress | None:
+    """The progress report for a key waiting on ``engine``; ``None`` for an engine with no
+    queue view (only the local engine has one)."""
+    from .validation_side_by_side import WaitProgress
+
+    snapshot = getattr(engine, "snapshot", None)
+    if not callable(snapshot):
+        return None
+
+    def describe(job_id: str, waited_s: float) -> list[str]:
+        snap = snapshot()
+        peers = read_published(
+            directory or queue_dir(), owner_alive=owner_alive, exclude_pid=os.getpid()
+        )
+        job = snap.queued_job(job_id)
+        cause = hint(job.need, snap.free) if job is not None else None
+        return wait_lines(job_id, snap, waited_s=waited_s, peers=peers, hint=cause)
+
+    return WaitProgress(describe)
+
+
+def queue_report(
+    *,
+    directory: Path | None = None,
+    owner_alive: ProcessLiveness = pid_alive,
+    wall_clock: Callable[[], float] = time.time,
+    hint: Callable[[Capacity, Capacity | None], str | None] = scratch_hint,
+) -> dict:
+    """Every live local engine's queue and running grants on this host (read-only)."""
+    root = directory or queue_dir()
+    published = read_published(root, owner_alive=owner_alive)
+    hints: dict[str, str] = {}
+    for entry in published:
+        for job in entry.snapshot.queued:
+            cause = hint(job.need, entry.snapshot.free)
+            if cause:
+                hints[job.job_id] = cause
+    return {
+        "queue_dir": str(root),
+        "now": wall_clock(),
+        "engines": [entry.to_dict() for entry in published],
+        "queued": sum(len(entry.snapshot.queued) for entry in published),
+        "running": sum(len(entry.snapshot.running) for entry in published),
+        "hints": hints,
+    }
+
+
+def queue_report_lines(data: Mapping) -> list[str]:
+    published = [PublishedQueue.from_dict(entry) for entry in data.get("engines") or ()]
+    hints = data.get("hints") or {}
+    return queue_lines(
+        published, now=data.get("now"), hint=lambda job, _snap: hints.get(job.job_id)
+    )
+
+
+def render_queue_report(data: Mapping, echo: Callable[[str], object] = typer.echo) -> None:
+    echo("\n# Validation broker (local engine queues)")
+    for line in queue_report_lines(data):
+        echo(f"  {line}")
+
+
+def queue_main(*, as_json: bool = False) -> int:
+    import json
+
+    report = queue_report()
+    if as_json:
+        typer.echo(json.dumps(report, indent=2, sort_keys=True, default=str))
+        return 0
+    typer.echo(f"validation broker queues ({report['queue_dir']})")
+    for line in queue_report_lines(report):
+        typer.echo(f"  {line}")
     return 0
 
 

@@ -10,19 +10,30 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
 import stat
 import statistics
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
 from . import host, private_paths, state_services
 from .modules.state import ValidationQuery, ValidationRecord
+from .modules.work.domain import remote_validation as remote_contract
+from .modules.work.domain.advisory_verdict import (
+    ADVISORY_MAX_JUNIT_BYTES as ADVISORY_MAX_JUNIT_BYTES,  # re-exported (bh-euyxw3 name)
+)
+from .modules.work.domain.advisory_verdict import (
+    AdvisoryInputError,
+    cross_check_junit,
+    parse_advisory_verdict,
+    summarize_junit,
+)
 
 Lifecycle = Literal["running", "completed", "abandoned"]
 Verdict = Literal["green", "red", "none"]
@@ -46,6 +57,57 @@ _MANIFEST_CACHE_DEPTH = 0
 
 def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat()
+
+
+#: Reads the 1/5/15-minute load average; ``os.getloadavg`` by default, a planted tuple in tests.
+LoadProvider = Callable[[], tuple[float, float, float]]
+
+
+def load_snapshot(provider: LoadProvider | None = None) -> dict | None:
+    """The 1- and 5-minute load average now, or ``None`` where the host cannot report one."""
+    try:
+        one, five, _fifteen = (provider or os.getloadavg)()
+    except (OSError, AttributeError, ValueError):
+        return None
+    return {"load1": round(float(one), 2), "load5": round(float(five), 2)}
+
+
+def admission_view(run: dict | None) -> dict:
+    """The admission-wait and load facts of a run record; every field is ``None`` when absent.
+
+    Reads records written before these fields existed without error.
+    """
+    raw = (run or {}).get("admission")
+    admission = raw if isinstance(raw, dict) else {}
+    wait = admission.get("wait_seconds")
+    if wait is None:
+        wait = admission.get("queue_seconds")
+    return {
+        "wait_seconds": wait,
+        "command_wait_seconds": admission.get("command_wait_seconds"),
+        "load_at_admission": admission.get("load_at_admission"),
+        "load_at_completion": admission.get("load_at_completion"),
+    }
+
+
+def _load_text(load: object) -> str:
+    if not isinstance(load, dict):
+        return "n/a"
+    return f"{load.get('load1')}/{load.get('load5')}"
+
+
+def admission_line(run: dict | None) -> str | None:
+    """One summary line of the run's admission wait and host load, or ``None`` with no facts."""
+    view = admission_view(run)
+    if view["wait_seconds"] is None and view["load_at_admission"] is None:
+        return None
+    wait = view["wait_seconds"]
+    waited = f"{float(wait):.3f}s" if wait is not None else "n/a"
+    return (
+        f"  admission wait {waited}; load 1m/5m at admission "
+        f"{_load_text(view['load_at_admission'])}, at completion "
+        f"{_load_text(view['load_at_completion'])}"
+    )
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -199,6 +261,7 @@ def begin_run(
     admission: dict | None = None,
     priority: dict | None = None,
     memory: dict | None = None,
+    load_provider: LoadProvider | None = None,
 ) -> dict | None:
     """Allocate an independent running record using mkdir as the atomic claim."""
     root = _validation_root(hive, create=True)
@@ -257,6 +320,13 @@ def begin_run(
                 "slot": admission.get("slot"),
                 "queue_seconds": admission.get("queue_seconds"),
                 "memory": admission.get("memory"),
+                # Admission wait (queue plus any memory-floor wait), time from command start to
+                # first admission, and the host load when the run started executing.
+                "wait_seconds": admission.get("wait_seconds", admission.get("queue_seconds")),
+                "command_wait_seconds": admission.get("command_wait_seconds"),
+                "load_at_admission": admission.get("load_at_admission")
+                or load_snapshot(load_provider),
+                "load_at_completion": None,
             }
             if isinstance(admission, dict)
             else None,
@@ -510,6 +580,7 @@ def finish_run(
     signal_number: int | None = None,
     reason: str | None = None,
     protocol: dict | None = None,
+    load_provider: LoadProvider | None = None,
 ) -> dict | None:
     """Atomically transition running to completed with a fail-closed typed verdict.
 
@@ -542,6 +613,8 @@ def finish_run(
         reason=reason,
         finished_at=_now(),
     )
+    if isinstance(current.get("admission"), dict):
+        current["admission"]["load_at_completion"] = load_snapshot(load_provider)
     root = _validation_root(hive)
     if root is None:
         return None
@@ -937,3 +1010,276 @@ def migrate_legacy_active(hive: str | Path) -> int:
             continue
         migrated += 1
     return migrated
+
+
+# ---- advisory remote-run records (bh-euyxw3) -------------------------------------------------
+#
+# A remote backend (bh-on1qt7: GitHub Actions) runs attest keys on a pushed tree and returns, per
+# key and shard, a JUnit report plus a small verdict JSON.  Those results are ADVISORY: they are
+# stored under ``<git-private>/validation/advisory/<tree>/`` and nowhere else, carry
+# ``kind: advisory``, and have no ``run_id`` / ``lifecycle`` / ``verdict`` fields, so every gate
+# reader -- the ``runs/`` manifests, the ``verdicts/`` and ``carried/`` pointers that
+# ``validation_ledger.key_verdict`` and ``green_verdict`` read, and ``is_qualifying_green`` --
+# can neither find nor accept one.  Only :func:`advisory_records` reads them, for warning lines.
+#
+# Verdict JSON, schema 1 (unknown fields are rejected; the schema number is bumped on change).
+# Its field set, name/id/URL patterns and shard bound live in the remote-validation wire contract
+# ``modules.work.domain.remote_validation`` (bh-ggzzgt.3), which also renders the published JSON
+# Schema ``docs/schemas/advisory-verdict-v1.schema.json`` from them; ``junit`` and ``counts``
+# were added there, ``sha`` made required and ``run_attempt`` added, before schema 1 was first
+# released:
+#
+#   {
+#     "schema": 1,                          required, exactly the integer 1
+#     "tree": "<40 or 64 hex>",             required, the exact git tree the run validated
+#     "sha": "<40 or 64 hex>",              required, the commit the job checked out (both as
+#                                           measured: the candidate C's, never the wrapper W's)
+#     "key": "stateful",                    required, attest key name ([A-Za-z0-9][A-Za-z0-9._-]*)
+#     "shard": {"index": 1, "count": 4},    optional, 1-based, count <= 32; default 1 of 1
+#     "backend": "gh-actions",              required, the remote backend TYPE
+#     "run_url": "https://...",             required, the run's canonical URL (run_url():
+#                                           .../actions/runs/<id>, never attempt-qualified)
+#     "run_attempt": 1,                     optional, integer >= 1, the attempt that wrote it
+#     "job_url": "https://..." | null,      optional, https URL of the job
+#     "wall_seconds": 812.4,                required, number >= 0, measured by the runner
+#     "outcome": "pass" | "fail" | "error", required, the runner's view; "error" = infrastructure,
+#                                           or a measured checkout that is not the request's
+#     "exit_code": 0 | null,                required, the key command's exit code (null: "error")
+#     "junit_expected": true,               optional, default true; false for keys with no pytest
+#     "bead": "bh-xxxx",                    optional, the bead whose submit pushed the tree
+#     "junit": ["pytest-1-x.xml"],          optional, the JUnit file names in junit-<label>;
+#                                           every name must be among the supplied reports
+#     "counts": {"passed": 2, "failed": 0,  optional, the runner's JUnit tally; must equal
+#                "skipped": 1, "errors": 0} the supplied reports' summary, or ingest refuses
+#   }
+#
+# ``junit`` and ``counts`` are absent when ``junit_expected`` is false.
+#
+# The recorded ``outcome`` folds the JUnit report(s) in and fails closed: "error" when the runner
+# says so; "fail" on a "fail" outcome, a nonzero exit code, or any failed/errored case; "vacuous"
+# when JUnit was expected but no case ran or every case skipped; "pass" only otherwise.  Malformed
+# input raises :class:`AdvisoryInputError` and records nothing.
+
+ADVISORY_KIND = "advisory"
+ADVISORY_SCHEMA_VERSION = remote_contract.VERDICT_SCHEMA_VERSION
+ADVISORY_DIR = "advisory"
+ADVISORY_OUTCOMES = ("pass", "fail", "error", "vacuous")
+_advisory_object_id = remote_contract.is_object_id
+_advisory_name = remote_contract.is_name
+
+
+def advisory_outcome(verdict: dict, junit: dict) -> str:
+    """The fail-closed recorded outcome of one parsed verdict plus its JUnit summary."""
+    if verdict["reported_outcome"] == "error":
+        return "error"
+    if (
+        verdict["reported_outcome"] == "fail"
+        or verdict["exit_code"] != 0
+        or junit["failed"]
+        or junit["errors"]
+    ):
+        return "fail"
+    if verdict["junit_expected"] and (junit["tests"] == 0 or junit["skipped"] == junit["tests"]):
+        return "vacuous"
+    return "pass"
+
+
+def build_advisory_record(
+    verdict: object,
+    junit_paths: Iterable[str | Path],
+    *,
+    now: Callable[[], str] | None = None,
+    backend_name: str | None = None,
+) -> dict:
+    """One advisory record from a verdict JSON object and that key/shard's JUnit report(s).
+
+    ``backend_name`` (bh-fax3mh) is the NAME of the routing entry whose run produced the verdict
+    (routing ADR D1); the record's ``backend`` stays the verdict's, the backend TYPE.  It is
+    stored as ``backend_name`` only when given, so a record written without it (every record
+    before this field) reads exactly as before.
+    """
+    if backend_name is not None and not _advisory_name(backend_name):
+        raise AdvisoryInputError("advisory backend_name must be a non-empty name")
+    parsed = parse_advisory_verdict(verdict)
+    paths = [Path(path) for path in junit_paths]
+    junit = summarize_junit(paths)
+    cross_check_junit(parsed, paths, junit)
+    # The runner's own tally is only a cross-check: the record keeps the JUnit summary.
+    fields = {name: field for name, field in parsed.items() if name != "counts"}
+    named = {} if backend_name is None else {"backend_name": backend_name}
+    return {
+        "kind": ADVISORY_KIND,
+        "schema": ADVISORY_SCHEMA_VERSION,
+        **fields,
+        **named,
+        "junit": junit,
+        "outcome": advisory_outcome(parsed, junit),
+        "recorded_at": (now or _now)(),
+    }
+
+
+def _advisory_dir(hive: str | Path, *, create: bool = False) -> Path | None:
+    root = _validation_root(hive, create=create)
+    return root / ADVISORY_DIR if root is not None else None
+
+
+#: Where ``bh work submit`` records the advisory run it started, one ``<bead>.json`` per bead
+#: (bh-8uqmq8; ``modules.work.application.advisory_lane``).  A sibling of ``advisory/``, so the
+#: record readers above never see these files.
+ADVISORY_RUNS_DIR = "advisory-runs"
+
+
+def advisory_runs_dir(hive: str | Path, *, create: bool = False) -> Path | None:
+    """``<git-private>/validation/advisory-runs`` for ``hive``, or ``None`` without a root."""
+    root = _validation_root(hive, create=create)
+    return root / ADVISORY_RUNS_DIR if root is not None else None
+
+
+def _advisory_file(record: dict) -> str:
+    shard = record["shard"]
+    return f"{record['key']}.shard-{shard['index']}-of-{shard['count']}.json"
+
+
+def ingest_advisory(
+    hive: str | Path,
+    verdict: object,
+    junit_paths: Iterable[str | Path],
+    *,
+    now: Callable[[], str] | None = None,
+    backend_name: str | None = None,
+) -> dict:
+    """Validate, fold, and store one advisory record; return it.
+
+    ``verdict`` is the parsed verdict JSON object, or a path to the JSON file.  The record is
+    written to ``validation/advisory/<tree>/<key>.shard-<i>-of-<n>.json``; a re-ingest of the
+    same tree/key/shard replaces it, and the records of the same tree and key under a different
+    shard count (an earlier run split differently) are removed, so they stop warning.  Raises
+    :class:`AdvisoryInputError` on malformed input and ``OSError`` when the hive has no
+    git-private root -- in neither case is anything written.
+    """
+    if isinstance(verdict, str | Path):
+        try:
+            verdict = json.loads(Path(verdict).read_text())
+        except (OSError, ValueError) as exc:
+            raise AdvisoryInputError(f"cannot read advisory verdict JSON: {exc}") from None
+    record = build_advisory_record(verdict, junit_paths, now=now, backend_name=backend_name)
+    directory = _advisory_dir(hive, create=True)
+    if directory is None:
+        raise OSError(f"no git-private root for {hive}; advisory record not stored")
+    folder = directory / record["tree"]
+    _atomic_json(folder / _advisory_file(record), record)
+    _drop_other_shard_counts(folder, record["key"], record["shard"]["count"])
+    return record
+
+
+def _drop_other_shard_counts(folder: Path, key: str, count: int) -> None:
+    """Remove ``key``'s records in ``folder`` split into other than ``count`` shards.
+
+    The newest split wins as soon as its FIRST shard is ingested: a partial newer split (some
+    shards not ingested yet, or never uploaded) therefore hides an older split's red shard for
+    this tree and key.  That is by design -- the older split is stale -- but it means the stored
+    records alone never prove a key green: the caller must apply the request's
+    ``remote_backend.missing_shards`` and treat any missing shard as not validated.
+    """
+    for path in folder.glob("*.json"):
+        match = _ADVISORY_FILE.fullmatch(path.name)
+        if match is None or match["key"] != key or int(match["count"]) == count:
+            continue
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+
+
+#: ``<key>.shard-<i>-of-<n>.json``; the key is everything before the LAST ``.shard-``.
+_ADVISORY_FILE = re.compile(r"(?P<key>.+)\.shard-(?P<index>[0-9]+)-of-(?P<count>[0-9]+)\.json")
+
+
+def is_advisory_record(value: object) -> bool:
+    """Whether ``value`` is a structurally valid stored advisory record."""
+    if not isinstance(value, dict) or value.get("kind") != ADVISORY_KIND:
+        return False
+    if type(value.get("schema")) is not int or value.get("schema") != ADVISORY_SCHEMA_VERSION:
+        return False
+    shard = value.get("shard")
+    return (
+        _advisory_object_id(value.get("tree"))
+        and _advisory_name(value.get("key"))
+        and isinstance(shard, dict)
+        and type(shard.get("index")) is int
+        and type(shard.get("count")) is int
+        and isinstance(value.get("run_url"), str)
+        and isinstance(value.get("junit"), dict)
+        and value.get("outcome") in ADVISORY_OUTCOMES
+        and ("backend_name" not in value or _advisory_name(value["backend_name"]))
+    )
+
+
+def advisory_records(
+    hive: str | Path, *, tree: str | None = None, bead: str | None = None
+) -> list[dict]:
+    """Stored advisory records for ``tree``, for ``bead``, or (both given) for either.
+
+    With neither given, every stored record.  Unreadable or malformed files are skipped: these
+    records only ever feed warning lines.  Sorted by key, shard, then tree.
+    """
+    directory = _advisory_dir(hive)
+    if directory is None or not directory.is_dir():
+        return []
+    if tree is not None and bead is None:
+        if not _advisory_object_id(tree):
+            return []
+        trees = [directory / tree]
+    else:
+        trees = sorted(path for path in directory.iterdir() if path.is_dir())
+    found = []
+    for folder in trees:
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.json")):
+            try:
+                value = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not is_advisory_record(value) or value["tree"] != folder.name:
+                continue
+            if (
+                (tree is None and bead is None)
+                or value["tree"] == tree
+                or (bead is not None and value.get("bead") == bead)
+            ):
+                found.append(value)
+    return sorted(
+        found,
+        key=lambda item: (
+            item["key"],
+            item["shard"]["index"],
+            item["shard"]["count"],
+            item["tree"],
+        ),
+    )
+
+
+def advisory_line(record: dict) -> str:
+    """One human line for one advisory record: key, shard, outcome, JUnit counts, run URL."""
+    shard = record["shard"]
+    where = f" shard {shard['index']}/{shard['count']}" if shard["count"] > 1 else ""
+    junit = record["junit"]
+    counts = (
+        f"{junit.get('failed', 0)} failed, {junit.get('errors', 0)} errors, "
+        f"{junit.get('skipped', 0)} skipped of {junit.get('tests', 0)}"
+    )
+    outcome = str(record["outcome"]).upper()
+    return f"advisory {record['key']}{where}: {outcome} ({counts}) — {record['run_url']}"
+
+
+def advisory_warning_lines(records: Iterable[dict]) -> list[str]:
+    """Warning lines for every advisory record that is not a pass; empty when all passed.
+
+    Advisory runs never satisfy or refuse a gate, so callers print these and carry on.
+    """
+    return [
+        f"⚠ {advisory_line(record)} (advisory only; gates ignore remote runs)"
+        for record in records
+        if record.get("outcome") != "pass"
+    ]

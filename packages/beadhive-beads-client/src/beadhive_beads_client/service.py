@@ -37,7 +37,7 @@ from typing import Literal
 
 import httpx
 
-from beads_v1_3.models import ContextResponse
+from bd_api_v0_client.models import ContextResponse
 
 from .session import (
     _BASE_CAPABILITIES,
@@ -511,6 +511,12 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+#: Duplicated from ``beadhive.engine.BD_AUTO_PUSH_ENV`` on purpose: this package must not import
+#: the bh core. bd's own dolt auto-push is an unfenced pusher (no push lock, a full remote fsck
+#: per push), so the supervised ``bd serve`` never inherits it from the host (bh-0j84u0).
+AUTO_PUSH_ENV = "BD_DOLT_AUTO_PUSH"
+
+
 def _spawn(spec: ServiceSpec, token_file: Path, port: int) -> subprocess.Popen[bytes]:
     argv = [
         str(spec.bd_executable),
@@ -527,6 +533,7 @@ def _spawn(spec: ServiceSpec, token_file: Path, port: int) -> subprocess.Popen[b
         return subprocess.Popen(
             argv,
             cwd=spec.repo_root,
+            env={**os.environ, AUTO_PUSH_ENV: "false"},
             stdin=subprocess.DEVNULL,
             stdout=log_fd,
             stderr=log_fd,

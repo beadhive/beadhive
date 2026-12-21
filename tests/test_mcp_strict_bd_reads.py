@@ -170,6 +170,7 @@ def test_worktree_statuses_raise_instead_of_classifying_from_an_empty_status(mon
 # ---- end to end through the envelope ----------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["packages/beadhive-bd-cli/src/beadhive_bd_cli/routes.py"])
 def test_the_client_sees_an_error_naming_the_binary(monkeypatch, tmp_path):
     """Through a live client: the measured envelope maps BinaryMissing to a ResourceError whose
     text names `bd`, so the agent reads the cause instead of an empty inbox."""

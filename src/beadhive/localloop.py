@@ -2209,8 +2209,11 @@ class LocalLoop:
             #    and has no `--dry-run` of its own to fall back to.
             #    `dispatch-owner:gc` members are gc's to recover (bh-njarn) — excluded by the same
             #    label the stand-down predicate reads.
-            rec = coordination.reclaim(
+            from . import dispatch_state
+
+            rec = dispatch_state.lease_reclaim(
                 self.hive_dir,
+                self._hive_entry(),
                 actor=self.actor,
                 exclude_label=[dispatch_loop_owner.OWNER_LABEL_GC],
             )
@@ -2262,9 +2265,12 @@ class LocalLoop:
             #    a worker that stops heartbeating is exactly what makes its lease reclaimable.
             #    A dry loop never has anything in `in_flight` (nothing here ever spawns one), so
             #    this is skipped rather than iterated over nothing.
+            from . import dispatch_state
+
             beats = []
+            entry = self._hive_entry()
             for bead in list(self.in_flight):
-                if coordination.heartbeat(self.hive_dir, bead, actor=self.actor).ok:
+                if dispatch_state.lease_heartbeat(self.hive_dir, entry, bead, actor=self.actor).ok:
                     beats.append(bead)
             report.heartbeats = tuple(beats)
 

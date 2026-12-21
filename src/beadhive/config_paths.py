@@ -498,7 +498,13 @@ def plugin_root(api, cfg=None) -> Path:
     except FileNotFoundError:
         cfg = {}
     plugin = api.claude_plugin_name(cfg)
-    root = api._marketplace_root(cfg, plugin) or Path(api.__file__).resolve().parents[2]
+    root = api._marketplace_root(cfg, plugin)
+    if root is None:
+        # No local marketplace vends the plugin, and `_marketplace_root` has already checked
+        # (and rejected) the package anchor's manifest, so re-reading it here can never match.
+        # Return the anchor as is: under an editable install that re-read opened the source
+        # checkout on every `bh doctor` (bh-7ztjdv).
+        return Path(api.__file__).resolve().parents[2]
     manifest = root / ".claude-plugin" / "marketplace.json"
     try:
         for item in json.loads(manifest.read_text()).get("plugins") or []:

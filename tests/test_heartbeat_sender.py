@@ -159,6 +159,9 @@ def test_launchd_units_derive_timing_from_the_in_tree_constants():
     assert renew["ProgramArguments"] == [PY, "-m", "beadhive.heartbeat_sender", "renew"]
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/heartbeat_report.py", "src/beadhive/heartbeat_sender.py"]
+)
 def test_ttl_has_one_in_tree_source():
     """No sender module restates the TTL: only heartbeat_conformance names the number."""
     from pathlib import Path
@@ -541,6 +544,7 @@ def test_renew_loop_failure_prints_the_same_safe_description(monkeypatch, capsys
     assert "hq-service refusal code=grant_retired, HTTP 409" in err and SECRET not in err
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_fixed_session_refusal_messages_are_all_printable():
     """Drift guard: a new or reworded fixed message on these modules would be withheld."""
     names = {"HeartbeatError", "HqUnavailable", "HqRefused"}

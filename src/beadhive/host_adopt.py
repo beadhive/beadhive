@@ -69,6 +69,7 @@ __all__ = [
     "EpochRefLost",
     "HiveNotCloned",
     "PlacementLost",
+    "ReplicaNotLevel",
     "adopt",
     "fence_data_for",
     "set_fence_data_resolver",
@@ -277,6 +278,28 @@ def _require_hive_policy(prefix: str, hq_cwd: Path) -> None:
         raise HostLeaseRejected(f"{prefix}: adopt refused before the fence moved — {exc}") from None
 
 
+class ReplicaNotLevel(AdoptError):
+    """This frame is not the writer and its local ``main`` carries a commit bd did not make on
+    its own (bh-cwyj6s). Refused before either remote is touched; nothing was reset."""
+
+
+def _level_replica(prefix: str, hive_cwd: Path) -> None:
+    """:func:`beadhive.fence_orphan.level_before_adopt`, its refusal as an adopt error; any
+    other pull failure is logged and the adopt goes on (it reads the remote itself)."""
+    from . import fence_orphan  # lazy: adopt's import graph stays as it was
+
+    try:
+        problem = fence_orphan.level_before_adopt(hive_cwd)
+    except fence_orphan.ReplicaRefused as exc:
+        raise ReplicaNotLevel(f"{prefix}: adopt refused before the fence moved.\n{exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - an undecidable level never blocks the adopt
+        problem = f"{type(exc).__name__}: {str(exc)[:300]}"
+    if problem:
+        log.get_logger(__name__).warning(
+            "adopt_replica_level_failed", hive_prefix=prefix, error=problem
+        )
+
+
 def adopt(
     *,
     prefix: str,
@@ -369,6 +392,12 @@ def adopt(
             f"  Adopting it would take a fleet-visible lease this host cannot honour. Clone it "
             f"first (`git workspace update`), then adopt."
         )
+
+    # ---- precondition: a replica adopts level with the remote (bh-cwyj6s) ------------
+    # A frame that is not the writer yet must not take the role carrying bd's stale
+    # auto-commit / pull-merge: it is kept on a dated branch and main reset to the remote.
+    # A commit that is not bd's own refuses the adopt here, before either remote is touched.
+    _level_replica(prefix, Path(hive_cwd))
 
     # ---- director placement (dolt-server HQ, bh-a94qw): the director placed first -----
     # A director-written placement row owns who should write: this frame neither CASes HQ

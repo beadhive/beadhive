@@ -457,6 +457,7 @@ def _fold(schema: dict) -> dict:
     return out
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/artifacts/config-v1.schema.json"])
 def test_every_widened_value_and_new_key_has_a_floor():
     """bh-q2tud6: diff the fleet config schema against a pinned v0.44.4 copy. An existing key
     that now accepts a value or type it did not (an enum member, null) needs a VALUE_MIN_READER

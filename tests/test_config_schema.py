@@ -44,6 +44,7 @@ def test_fresh_model_carries_schema_version_1():
     assert BeadhiveConfig().schema_version == 1
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_example_yaml_and_config_init_output_carry_schema_version_1():
     """config_init copies config.example.yaml verbatim (src/beadhive/cli.py config_init), so
     stamping the template is sufficient for both the shipped example and a freshly-scaffolded
@@ -55,6 +56,7 @@ def test_example_yaml_and_config_init_output_carry_schema_version_1():
 # ---- validates the shipped config.example.yaml -------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_beadhive_config_validates_shipped_example_with_no_errors():
     data = _load_example()
     cfg = BeadhiveConfig(**data)

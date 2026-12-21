@@ -30,7 +30,8 @@ from . import (
     store_locator,
     validate_probe,
 )
-from .bootstrap.build_verify import collect_build_verify_diagnostics
+from .bootstrap.build_verify import BUILD_VERIFY_NONE_BOUND, collect_build_verify_diagnostics
+from .bootstrap.removed_impact_backends import removed_backend_warnings
 from .config_work_settings import attest_config
 from .hive import _is_plugin_installed  # shared with the installer (defined in hive.py)
 from .identity import workspace_identity
@@ -248,11 +249,12 @@ def _link_coverage_check(cfg, entry, root: Path | None = None) -> list[Check]:
 
 def _build_verify_checks(cfg, entry, root: Path) -> list[Check]:
     """Project plugin diagnostics; errors fail readiness because impact would be unsound."""
-    if not (root / "pants.toml").is_file():
-        return []
+    attest = attest_config(cfg, entry)
     diagnostics = collect_build_verify_diagnostics(
-        str(root), attest_config(cfg, entry), plugin_kernel=cfg.get("plugin_kernel")
+        str(root), attest, plugin_kernel=cfg.get("plugin_kernel")
     )
+    if not diagnostics:  # explicit, never a silent return
+        return [Check("build verify", False, "off", f"skipped: {BUILD_VERIFY_NONE_BOUND}")]
     return [
         Check(
             f"{diagnostic.plugin_id} {diagnostic.code.value}",
@@ -261,6 +263,14 @@ def _build_verify_checks(cfg, entry, root: Path) -> list[Check]:
             diagnostic.detail,
         )
         for diagnostic in diagnostics
+    ]
+
+
+def _removed_backend_checks(cfg, entry) -> list[Check]:
+    """One warning line per setting naming a removed backend; nothing for a clean config."""
+    return [
+        Check("removed backend", False, "warn", message)
+        for message in removed_backend_warnings(attest_config(cfg, entry), cfg)
     ]
 
 
@@ -493,6 +503,131 @@ def _tracked_sync_remote_check(entry, root: Path) -> Check:
     return Check("tracked sync.remote", True, "missing", finding)
 
 
+def _off_writer(cfg, root: Path):
+    """The :class:`~beadhive.write_policy.OffPrimary` naming the hive's writer when this host is
+    not it, else ``None`` (this host is the writer, a single-host factory, or the fence cannot be
+    read). ``None`` keeps the writer's migration wording: a reset hint is only safe where the
+    hive's writer is known to be another frame."""
+    from . import write_policy
+
+    try:
+        return write_policy.off_primary(cfg=cfg, hive_dir=root)
+    except Exception:  # noqa: BLE001 - unreadable fence: fall back to the writer's wording
+        return None
+
+
+def _repoint_hint(name: str, desired: str, writer: str) -> str:
+    """Steps for a replica whose HQ-declared remote already holds the corpus: repoint the
+    registration, fetch, then hard-reset to the remote head. Printed only, never run."""
+    return (
+        f"this host is not the hive's writer ({writer or 'another frame'}), so HQ's remote "
+        "already holds the corpus — repoint, fetch and reset: "
+        f"(1) `bd dolt remote remove {name}` then `bd dolt remote add {name} {desired}`; "
+        f"(2) `bd sql \"CALL DOLT_FETCH('{name}')\"`; "
+        f"(3) `bd sql \"CALL DOLT_RESET('--hard', '{name}/main')\"` "
+        "(discards local commits that are not on HQ's remote)"
+    )
+
+
+def _dolt_remote_check(cfg, entry, root: Path) -> Check:
+    """Required: bd's Dolt remote registration matches the hive's HQ descriptor (bh-l0mdoq).
+
+    Reuses :func:`beadhive.dolt_remote_reconcile.reconcile_hive` read-only (``dry_run``, no
+    credential resolution): one local ``bd dolt remote list``, no network round trip, and
+    nothing is ever repointed. ``no-descriptor`` / ``no-local-store`` are not applicable; a
+    missing registration is an advisory ``hive remote --reconcile`` nudge, and an unreadable
+    listing is advisory too (an operational fact, like a down server). A registration that
+    points elsewhere fails, and its remediation depends on this host's role: the writer must move
+    the corpus (a migration), a replica only repoints, fetches and resets."""
+    from . import dolt_remote_reconcile as reconcile
+
+    label = "dolt remote"
+    if not (entry or {}).get("dolt_remote"):
+        return Check(label, False, "na", "no HQ remote descriptor")
+    try:
+        report = reconcile.reconcile_hive(
+            entry, cfg, dry_run=True, check_credentials=False, hive_dir=root
+        )
+    except Exception as exc:  # noqa: BLE001 - a readiness line, never a crash
+        return Check(label, False, "warn", f"{type(exc).__name__} while comparing")
+    outcome = reconcile.Outcome
+    if report.outcome in {outcome.NO_DESCRIPTOR, outcome.NO_LOCAL_STORE}:
+        return Check(label, False, "na", report.detail)
+    if report.outcome == outcome.IN_SYNC:
+        return Check(label, True, "ok", f"{report.remote} → {report.desired}")
+    if report.outcome == outcome.WOULD_ADD:
+        return Check(
+            label,
+            False,
+            "warn",
+            f"{report.remote!r} not registered — `{config.BINARY_ALIAS} hive remote "
+            f"{report.hive} --reconcile`",
+        )
+    if report.outcome == outcome.ERROR:
+        return Check(label, False, "warn", report.detail)
+    if report.outcome != outcome.MIGRATION_REQUIRED:
+        return Check(label, True, "missing", f"{report.outcome.value}: {report.detail}")
+    where = f"{report.remote} → {report.actual}, HQ declares {report.desired}"
+    off = _off_writer(cfg, root)
+    if off is not None:
+        hint = _repoint_hint(report.remote, report.desired, off.writer)
+        return Check(label, True, "missing", f"{where}; {hint}")
+    return Check(label, True, "missing", f"{where}; {report.detail}")
+
+
+def _state_published_check(root: Path) -> Check:
+    """Optional: this hive's bead state is unpublished when its newest push failed (or a flush
+    is pending) with no success since, read from the push log alone (bh-aagebe). Never fails
+    the gate; ``na`` when nothing is unpublished or the store cannot be named."""
+    from . import state_push, state_unpublished
+
+    try:
+        found = state_unpublished.current(store=state_push.store_key(root))
+    except Exception:  # advisory: a probe that cannot answer reports nothing
+        found = []
+    if not found:
+        return Check("state published", False, "na", "no unpublished bead state on record")
+    return Check("state published", False, "warn", found[0].line())
+
+
+def _remote_behind_check(cfg, root: Path) -> Check:
+    """Optional: this hive's remote lags its local head past ``hive.sync.behind_after`` or
+    ``behind_commits`` (bh-ilm1ey). Never fails the gate; ``na`` when in sync or unprovable."""
+    import datetime
+
+    from . import remote_behind, state_push
+
+    try:
+        found = remote_behind.evaluate(
+            cfg,
+            label=root.name,
+            store=state_push.store_key(root),
+            path=root,
+            now=datetime.datetime.now(datetime.UTC),
+        )
+    except Exception:  # advisory: a probe that cannot answer reports nothing
+        found = None
+    if found is None:
+        return Check("remote behind", False, "na", "remote is not behind local")
+    return Check("remote behind", False, "warn", found.line())
+
+
+def _push_lock_check(root: Path) -> Check:
+    """Optional: this hive's store push lock is wedged when its holder has held it past the push
+    timeout with no bd/dolt child (bh-hm1jnw), so every later push of the store queues behind
+    it. Names the holder's pid; never fails the gate and never kills or breaks anything."""
+    from . import state_push
+
+    try:
+        key = state_push.store_key(root)
+        wedged = [w for w in state_push.wedged_locks() if w.store == key]
+    except Exception:  # advisory: a probe that cannot answer reports nothing
+        wedged = []
+    if not wedged:
+        return Check("push lock", False, "na", "no wedged push lock")
+    return Check("push lock", False, "warn", wedged[0].line())
+
+
 def _host_daemon_check(cfg) -> Check:
     """Optional daemon availability; direct CLI/stdio readiness never depends on it."""
     if not daemon_supervisor.configured(cfg):
@@ -614,6 +749,10 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     store_check = _internal_store_check(entry, root)
     if store_check is not None:
         checks.append(store_check)
+        # No database to list remotes from: the store line above already names the fix.
+        checks.append(Check("dolt remote", False, "na", "no internal store to compare"))
+    else:
+        checks.append(_dolt_remote_check(cfg, entry, root))
     # Escalation parent: every host needs a kind=hq hive so `bh escalate` always has a
     # target — 'escalation parent: none' is on track to become invalid config (bh-ufne).
     hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
@@ -694,6 +833,9 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_dolt_server_check(root))
     checks.append(_tracked_sync_remote_check(entry, root))
     checks.append(_host_daemon_check(cfg))
+    checks.append(_state_published_check(root))
+    checks.append(_remote_behind_check(cfg, root))
+    checks.append(_push_lock_check(root))
     checks.append(_schema_version_check(entry, root))
     seat_programs = _seat_program_check(cfg, entry)
     if seat_programs is not None:
@@ -705,6 +847,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.extend(_tracker_adapter_checks(cfg, entry))
     checks.extend(_link_coverage_check(cfg, entry, root))
     checks.extend(_build_verify_checks(cfg, entry, root))
+    checks.extend(_removed_backend_checks(cfg, entry))
     checks.append(_grant_check(cfg, root, provider, org, repo))
     checks.append(_codex_sandbox_check(cfg, root, provider, org, repo))
     checks.append(_hint_check("AGENTS.md hint", root / "AGENTS.md"))

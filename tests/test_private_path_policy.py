@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from beadhive import private_paths
 
 ROOT = Path(__file__).parents[1]
@@ -398,6 +400,10 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("backup.py", "bd_backup_target", ".beads")
     | _owned("backup.py", "_hive_rotated_dirs", ".beads")
     | _owned("bd.py", "<module>", ".beads")
+    # bd's own endpoint files, read (never written) to mirror where bd connects: the hive's
+    # .beads/config.yaml and port file, ~/.beads/shared-server, and bd's ~/.config/bd/config.yaml
+    # and ~/.config/beads/credentials (an existence probe only) (bh-a0ijl6).
+    | _owned("fence_data.py", "server_endpoint", ".beads", ".config")
     | _owned("doctor.py", "_data_prefix_mismatches", ".beads")
     | _owned("doctor.py", "_data_node_id", ".beads")
     | _owned("doctor.py", "_data_beads_role", ".beads")
@@ -407,6 +413,8 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("doctor.py", "_data_store_engine", ".beads")
     | _owned("doctor.py", "_this_host_manifest", ".beads")
     | _owned("doctor.py", "_data_warnings", ".beads")
+    | _owned("doctor.py", "_data_remote_behind", ".beads")
+    | _owned("hive_sync_loop.py", "live_hq", ".beads")
     | _owned("doctor.py", "_bd_schema_skew_warnings", ".beads")
     | _owned("dolt_health.py", "probe_embedded_schema_version", ".dolt")
     | _owned("dolt_health.py", "probe_embedded_lineage", ".dolt")
@@ -507,6 +515,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("worktree_repair.py", "_roll_back", ".git")
     | _owned("worktree_local_reclaim.py", "discover_roots", ".git")
     | _owned("worktree_local_reclaim.py", "_check_local_nodes", ".git")
+    | _owned("cache_locality.py", "_main_checkout", ".git")
     | _owned("worktree_local_reclaim.py", "_default_roots", ".beadhive")
     # Recovery reads existing disposable caches and pre-migration claim markers only.
     | _owned("worktree_local_reclaim.py", "_check_clean", ".venv")
@@ -602,6 +611,7 @@ def _violations(module: str, source: str) -> list[_Use]:
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_no_undocumented_repo_hidden_roots_outside_bh():
     violations = []
     for path in sorted(SOURCE.glob("*.py")):

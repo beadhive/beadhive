@@ -108,6 +108,7 @@ def test_watched_list_is_config_driven():
         W.resolve_watched(config={"nope": {}})
 
 
+@pytest.mark.reads_repo(paths=["deploy/dolt/watched-globals.json"])
 def test_shipped_watched_globals_json_matches_defaults():
     shipped = json.loads((ROOT / "deploy" / "dolt" / "watched-globals.json").read_text())
     assert W.resolve_watched(config=shipped) == W.DEFAULT_WATCHED
@@ -120,6 +121,7 @@ def test_product_watched_list_matches_the_watchdog_default():
     assert hive_forward.WATCHED_GLOBALS == W.DEFAULT_WATCHED
 
 
+@pytest.mark.reads_repo(paths=["deploy/dolt/hive-server.yaml.example"])
 def test_hive_template_max_connections_matches_the_watched_default():
     text = (ROOT / "deploy" / "dolt" / "hive-server.yaml.example").read_text()
     assert f"max_connections: {W.DEFAULT_WATCHED['max_connections']}" in text
@@ -153,6 +155,9 @@ def test_root_check(tmp_path):
     assert W.root_check(tmp_path / "missing")[0] == 3
 
 
+@pytest.mark.reads_repo(
+    paths=["deploy/dolt/hive-server.yaml.example", "deploy/dolt/hq-server.yaml.example"]
+)
 def test_config_templates_have_tls_and_no_cohost_note():
     for name in ("hq-server.yaml.example", "hive-server.yaml.example"):
         text = (ROOT / "deploy" / "dolt" / name).read_text()
@@ -160,6 +165,12 @@ def test_config_templates_have_tls_and_no_cohost_note():
     assert "NEVER co-host" in (ROOT / "deploy/dolt/hq-server.yaml.example").read_text()
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "docs/upstream/bd-writer-fencing-issues.md",
+        "docs/upstream/dolt-writer-fencing-issues.md",
+    ]
+)
 def test_upstream_drafts_are_marked_internal():
     for name in ("bd-writer-fencing-issues.md", "dolt-writer-fencing-issues.md"):
         text = (ROOT / "docs" / "upstream" / name).read_text()

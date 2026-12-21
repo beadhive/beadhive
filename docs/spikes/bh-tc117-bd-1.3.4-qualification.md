@@ -128,7 +128,7 @@ ran on 1.3.4, with no skips reported. Only failures were re-run on 1.3.0.
 
 **Not run:** `test_cluster_rewind_int`, `test_epoch_fencing_int`, `test_fence_composed_int`,
 `test_fence_orphan_int`, `test_writer_fencing_fixture_int` and
-`spikes/test_bh_32379_cutover_int`, left out to stop holding the shared validation lock. The
+`spikes/bh_32379_cutover_int`, left out to stop holding the shared validation lock. The
 other two of the 64 ran as part of the fence canary. The full integration lane was not run.
 
 ### 3. Schema and mixed-version compatibility

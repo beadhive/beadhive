@@ -6,6 +6,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_generated_evidence.py"
 SPEC = importlib.util.spec_from_file_location("check_generated_evidence", SCRIPT)
@@ -15,20 +17,19 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
-def _documents(*, test_importers=158, revision="base"):
+def _documents(*, committed_count=False, revision="base"):
     evidence = {
         "baseline_revision": "base",
-        "fan_in": {
-            "production_config_importers_after": 40,
-            "production_config_schema_importers_after": 7,
-        },
-        "static_test_blast_radius": {"exact_ast_files_after": 158},
+        "fan_in": {"production_config_importers_before": 95},
+        "static_test_blast_radius": {"exact_ast_files_at_baseline": 135},
     }
+    if committed_count:
+        evidence["static_test_blast_radius"]["exact_ast_files_after"] = 158
     ledger = {
         "current": {
-            "production_config_importer_count": 40,
-            "production_config_schema_importer_count": 7,
-            "test_config_importer_count": test_importers,
+            "production_config_importers": ["src/beadhive/a.py"],
+            "production_config_schema_importers": [],
+            "test_config_importers": ["tests/test_a.py"],
         }
     }
     metrics = {"before": {"revision": revision}}
@@ -40,13 +41,29 @@ def test_module_evidence_matching_the_checked_ledger_is_current() -> None:
 
 
 def test_module_evidence_drift_names_the_exact_field_and_value() -> None:
-    errors = MODULE.module_evidence_errors(*_documents(test_importers=159, revision="other"))
+    errors = MODULE.module_evidence_errors(*_documents(committed_count=True, revision="other"))
 
     assert errors == [
-        "docs/design/config-module-evidence.json: static_test_blast_radius."
-        "exact_ast_files_after is 158; the checked ledger says 159",
+        "docs/design/config-module-evidence.json: delete static_test_blast_radius."
+        "exact_ast_files_after; the current count is len(current.test_config_importers) in "
+        "docs/design/config-consumer-migration-ledger.json, derived at check time",
         "docs/design/config-module-structural-metrics.json: before.revision must equal "
         "docs/design/config-module-evidence.json baseline_revision",
+    ]
+
+
+def test_module_evidence_fails_closed_on_a_ledger_without_its_lists() -> None:
+    evidence, _ledger, metrics = _documents()
+
+    errors = MODULE.module_evidence_errors(evidence, {}, metrics)
+
+    assert errors == [
+        f"docs/design/config-consumer-migration-ledger.json: current.{source} must be a list"
+        for source in (
+            "production_config_importers",
+            "production_config_schema_importers",
+            "test_config_importers",
+        )
     ]
 
 
@@ -93,6 +110,7 @@ def test_green_report_is_one_summary_line(capsys) -> None:
     assert capsys.readouterr().out.splitlines()[-1] == "generated-evidence: OK (1 checks, 0.5s)"
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
     names = [check.name for check in MODULE.CHECKS]
 
@@ -101,7 +119,9 @@ def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
         "config dependency ledger",
         "config module evidence",
         "config evidence assertions",
+        "attest catalog snapshot",
         "native impact map",
+        "root composition registry",
     } <= set(names)
     assert all(check.artifact and check.regenerate for check in MODULE.CHECKS)
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
@@ -150,3 +170,33 @@ def test_pytest_failure_detail_keeps_everything_when_no_test_was_reached() -> No
     assert MODULE.pytest_failure_detail(output) == (
         "bash: scripts/hermetic.sh: No such file or directory"
     )
+
+
+def _workspace_with_unregistered_consumer(tmp_path: Path) -> None:
+    package = tmp_path / "packages" / "beadhive-example"
+    package.mkdir(parents=True)
+    (package / "pyproject.toml").write_text(
+        '[project]\nname = "beadhive-example"\n'
+        '[tool.hatch.build.targets.wheel]\npackages = ["src/beadhive_example"]\n'
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_consumer.py").write_text("import beadhive_example\n")
+
+
+@pytest.mark.parametrize(("registered", "ok"), [((), False), (("tests/test_consumer.py",), True)])
+def test_precheck_fails_an_unregistered_root_dependent_and_passes_a_registered_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: tuple[str, ...], ok: bool
+) -> None:
+    _workspace_with_unregistered_consumer(tmp_path)
+    composition = MODULE._root_composition()
+    monkeypatch.setattr(composition, "PACKAGE_TESTS", {"beadhive-example": registered})
+    check = next(c for c in MODULE.CHECKS if c.name == "root composition registry")
+
+    outcome = check.run(tmp_path)
+
+    assert outcome.ok is ok
+    if not ok:
+        assert outcome.detail == (
+            "direct root dependents lack PACKAGE_TESTS coverage: "
+            "beadhive-example: tests/test_consumer.py"
+        )

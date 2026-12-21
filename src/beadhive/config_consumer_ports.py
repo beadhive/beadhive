@@ -42,6 +42,7 @@ daemon_settings = CapabilitySettings(
     {
         "BINARY_ALIAS",
         "home",
+        "hq_dir",
         "load",
         "load_host",
         "otel_flush_timeout",
@@ -83,6 +84,7 @@ work_settings = CapabilitySettings(
         "home",
         "ledger_ttl",
         "load",
+        "load_host",
         "max_commits",
         "observaloop_enabled",
         "observaloop_profile_name",

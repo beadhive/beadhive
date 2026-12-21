@@ -58,7 +58,8 @@ from . import (
     worktree,
 )
 from . import fleet_roster as hosts
-from .bootstrap.build_verify import collect_build_verify_diagnostics
+from .bootstrap.build_verify import BUILD_VERIFY_NONE_BOUND, collect_build_verify_diagnostics
+from .bootstrap.removed_impact_backends import removed_backend_warnings
 from .config_work_settings import attest_config
 from .identity import workspace_mode, workspace_root
 from .kernel.plugins import DiagnosticSeverity
@@ -555,9 +556,13 @@ def _orphan_safety_ref_warnings(cfg) -> list[str]:
         refs = worktree.safety_refs(entry)
         if not any(ref.bead_id for ref in refs):
             return []
-        # One complete snapshot per hive, then O(1) lookups regardless of ref count. A failed
-        # store read is inconclusive, so it emits no orphan claim rather than manufacturing one.
-        rows = bd.json(["list", "--all", "--include-infra", "--limit", "0"], main)
+        # One exact-id read per hive for just the beads the refs encode (bh-uk7zw2): its size
+        # follows the ref count, never the hive's bead count. A failed store read is
+        # inconclusive, so it emits no orphan claim rather than manufacturing one.
+        ids = ",".join(dict.fromkeys(ref.bead_id for ref in refs if ref.bead_id))
+        rows = bd.json(
+            ["list", "--id", ids, "--all", "--include-infra", "--limit", "0", "--brief"], main
+        )
         if not isinstance(rows, list):
             return []
         resolved = {
@@ -929,6 +934,88 @@ def _render_unpublished(findings: list[dict]) -> None:
         typer.echo(f"  ⚠ {f['hive']} (prefix {f['prefix']}): origin has no refs/dolt/data")
         for line in f["remediation"]:
             typer.echo(f"    fix ({line})")
+
+
+# ---- unpublished bead state (bh-aagebe) ---------------------------------------------------
+# The push log's newest outcome per store: a failed push with no success after it, shown as
+# "state unpublished since <time> (<last error>)" until the next successful push. Silent when
+# nothing is unpublished. Read from the log tail only; no dolt call.
+
+
+@_fleet_safe
+def _data_state_unpublished(cfg) -> list[dict]:
+    from . import state_push, state_unpublished
+
+    names: dict[str, str] = {}
+    for e in registry.hives(cfg):
+        try:
+            names[state_push.store_key(registry.hive_dir(e))] = (
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+            )
+        except Exception:
+            continue
+    return [
+        {
+            "hive": names.get(u.store, f"store {u.store}"),
+            "since": u.since.isoformat(timespec="seconds"),
+            "error": u.error,
+            "line": u.line(),
+        }
+        for u in state_unpublished.current()
+    ]
+
+
+def _render_state_unpublished(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# bead state not published ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['hive']}: {f['line']}")
+
+
+# ---- remote behind local (bh-ilm1ey) -------------------------------------------------------
+# Each hive's store and HQ's, compared with the remote: commits not pushed and how long ago the
+# last push was. Silent when every store is in sync or under the hive.sync.behind_* thresholds.
+# The commit count needs a network fetch, so it only runs with hive.sync.behind_fetch on.
+
+
+@_fleet_safe
+def _data_remote_behind(cfg) -> list[dict]:
+    import datetime
+
+    from . import remote_behind, state_push
+
+    now = datetime.datetime.now(datetime.UTC)
+    targets = [
+        (f"{e['provider']}/{e['org']}/{e['repo']}", registry.hive_dir(e))
+        for e in registry.hives(cfg)
+    ]
+    targets.append(("HQ", config.hq_dir()))
+    rows = []
+    for label, path in targets:
+        try:
+            if not (path / ".beads").is_dir():
+                continue
+            found = remote_behind.evaluate(
+                cfg,
+                label=label,
+                store=state_push.store_key(path),
+                path=path,
+                now=now,
+            )
+        except Exception:
+            continue
+        if found is not None:
+            rows.append({"store": label, "commits": found.commits, "line": found.line()})
+    return rows
+
+
+def _render_remote_behind(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# remote behind local ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['store']}: {f['line']}")
 
 
 # ---- bd routing section (bh-5lpl9.1) -------------------------------------------
@@ -1995,6 +2082,9 @@ def _data_install(cfg) -> dict:
         repowise = repowise_plugin.capability_error() or "required command flags available"
     return {
         "version": version,
+        # The release-channels ADR Decision 3 stamp (bh-6wfosk.3): release_channel,
+        # release_channel_stamp and, for an unknown stamp, its raw text.
+        **install_plane.release_channel(),
         "running_from": str(running),
         "source_dir": str(source) if source is not None else None,
         "from_source": from_source,
@@ -2067,6 +2157,8 @@ def _source_pin(source: Path | None) -> str:
 def _render_install(d: dict) -> None:
     typer.echo("\n# Install")
     typer.echo(f"  version: {d['version']}")
+    if "release_channel_stamp" in d:
+        typer.echo(f"  {install_plane.describe_release_channel(d)}")
     typer.echo(f"  running from: {d['running_from']}")
     if d["from_source"]:
         typer.echo("  ✓ running from source checkout (always current)")
@@ -2551,7 +2643,9 @@ def _local_commits_while_not_primary(cfg, entry, path: Path) -> tuple[int, str]:
     return total, (lease.host_id or "nobody")
 
 
-def _adopt_incomplete_warning(cfg, entry, path: Path) -> str | None:
+def _adopt_incomplete_warning(
+    cfg, entry, path: Path, fence_status: dict | None = None
+) -> str | None:
     """ "Adopt incomplete" (``placement_ahead``) on a cut-over hive, with its recovery command
     (bh-4c7p4, ADR §2): placement names a higher epoch than the hive's ``bh_writer``.
 
@@ -2559,15 +2653,25 @@ def _adopt_incomplete_warning(cfg, entry, path: Path) -> str | None:
     (:func:`host_adopt.fence_data_for`, M1) AND the remote head carries ``bh_writer`` — a
     legacy hive never reports it. Placement is this host's cached lease (the same local read
     the guard uses), so a host sees the half-state its own interrupted adopt left behind even
-    with HQ unreachable. Never fatal: a read failure is simply no finding."""
+    with HQ unreachable. Never fatal: a read failure is simply no finding.
+
+    ``fence_status`` is the hive's :func:`_writer_fence_status` when the caller already has it:
+    that probe fetched and read ``bh_writer`` at the remote head, so its writer is used instead
+    of a second fetch (bh-uk7zw2)."""
     from . import host_adopt, writer_adopt
 
     prefix = str(entry.get("prefix", ""))
     try:
-        data = host_adopt.fence_data_for(prefix, path)
-        if data is None:
-            return None
-        writer = data.remote_writer()
+        if fence_status is not None:
+            frame = fence_status.get("writer") if fence_status.get("cut_over") else None
+            writer = (
+                writer_adopt.WriterRow(str(frame), int(fence_status["epoch"])) if frame else None
+            )
+        else:
+            data = host_adopt.fence_data_for(prefix, path)
+            if data is None:
+                return None
+            writer = data.remote_writer()
         state = guard.primary_state(cfg=cfg, entry=entry)
     except Exception:  # noqa: BLE001 — doctor reports findings; it never crashes on a probe
         return None
@@ -2592,7 +2696,9 @@ def _writer_fence_status(cfg, entry, path: Path) -> dict | None:
     ``bh hive fence status`` prints. ``None`` for every legacy hive (the data switch,
     :func:`host_adopt.fence_data_for`, answers no adapter), so a fleet with no cut-over hive
     pays nothing beyond the probe the adopt-incomplete check already makes. Placement is this
-    host's cached lease (the guard's local read). Never raises: an unreadable part is a finding."""
+    host's cached lease (the guard's local read). The reads go through
+    :func:`beadhive.fence_data.read_only` (bh-6kjvwd). Never raises: an unreadable part is a
+    finding."""
     from . import fence_cutover, fence_data, fence_orphan, host_adopt, writer_adopt
 
     prefix = str(entry.get("prefix", ""))
@@ -2607,6 +2713,7 @@ def _writer_fence_status(cfg, entry, path: Path) -> dict | None:
     except Exception:  # noqa: BLE001 — the resolver never raises; belt and braces for doctor
         node = None
     if isinstance(node, fence_data.FenceNode):
+        node = fence_data.read_only(node)
         placement = None
         note: list[str] = []
         try:
@@ -2648,19 +2755,36 @@ def _writer_fence_warnings(status: dict | None) -> list[str]:
     ]
 
 
+#: Worker cap for the writer-fence section's per-hive reads (bh-6kjvwd): each hive costs one
+#: fetch plus about fifteen ``bd sql`` reads, independent of every other hive's. Below
+#: ``fleet.MAX_WORKERS`` on purpose: 8 and 16 measured the same wall time on a 28-hive factory
+#: (the reads contend for the shared server and the CPU), and 8 spawns half the processes.
+_FENCE_WORKERS = 8
+
+
 @_fleet_safe
-def _data_writer_fence(cfg) -> list[dict]:
-    """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host."""
+def _fence_statuses(cfg, probe) -> list[dict | None]:
+    """``probe(cfg, entry, path)`` for every managed hive checked out on this host, fanned out
+    under :data:`_FENCE_WORKERS` (bh-6kjvwd); results keep ``managed_repos`` order."""
     root = Path(workspace_root())
-    out = []
-    for e in cfg.get("managed_repos", []) or []:
-        path = root / e["provider"] / e["org"] / e["repo"]
-        if not path.exists():
-            continue
-        status = _writer_fence_status(cfg, e, path)
-        if status is not None:
-            out.append(status)
-    return out
+    hives = [
+        (e, path)
+        for e in cfg.get("managed_repos", []) or []
+        if (path := root / e["provider"] / e["org"] / e["repo"]).exists()
+    ]
+    return fleet.fanout(lambda hive: probe(cfg, *hive), hives, workers=_FENCE_WORKERS)
+
+
+@_fleet_safe
+def _data_writer_fence(cfg, fence_probe=None) -> list[dict]:
+    """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host.
+
+    SHAPE B (``fleet.fanout``): a hive's status is a fetch of its own remote plus reads of its
+    own store, nothing the shared server holds for the fleet, so the hives run side by side
+    under :data:`_FENCE_WORKERS`; the rows keep ``managed_repos`` order. ``fence_probe`` is the
+    doctor run's shared probe, so the warnings section reuses its results (bh-uk7zw2)."""
+    probe = fence_probe or _writer_fence_status
+    return [status for status in _fence_statuses(cfg, probe) if status is not None]
 
 
 def _render_writer_fence(items: list[dict]) -> None:
@@ -2832,6 +2956,9 @@ _KNOWN_HOME_ENTRIES = frozenset(
         # The Rust `bh` shim's per-version Python payload environments (bh-dtlxfa): regenerable,
         # rebuilt by the shim on its next run if removed.
         "payload",
+        # The Rust `bh` shim's opt-in per-invocation fallback counter (bh-fveysw):
+        # `native/counter.on` (marker) and `native/invocations.log[.1]`. Regenerable KPI data.
+        "native",
         # migrate-storage's own bookkeeping — small, machine-local, written at the top level.
         # Classified here (and in the contract doc) by bh-5009a: relocating
         # `storage-migrate-backups/` under `backups/` left these two as the only unexplained
@@ -2976,10 +3103,41 @@ def _disabled_attest_key_warnings(cfg, hives) -> list[str]:
     return warnings
 
 
+def _removed_backend_doctor_warnings(cfg, hives) -> list[str]:
+    """Removed-backend notices per hive (global policy when no hive)."""
+    targets = list(hives) or [None]
+    warnings: list[str] = []
+    for entry in targets:
+        label = f"hive '{entry.get('prefix', '?')}'" if entry is not None else "global work policy"
+        warnings += [
+            f"{label}: {message}"
+            for message in removed_backend_warnings(config.attest_config(cfg, entry), cfg)
+        ]
+    return warnings
+
+
 @_fleet_safe
-def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untracked):
+def _data_warnings(
+    cfg,
+    root: Path,
+    hives,
+    git_repos,
+    nonrepo,
+    unknown_top,
+    untracked,
+    *,
+    fence: bool = True,
+    fence_probe=None,
+):
     """Warnings section: config drift, prefix collisions, untracked/unrecognized folders,
-    and per-hive checkout/beads/grant issues. Excluded orgs are out of scope — skipped."""
+    and per-hive checkout/beads/grant issues. Excluded orgs are out of scope — skipped.
+
+    ``fence=False`` leaves out the findings of the per-hive writer-fence probe (writer fence,
+    unmerged orphans, adopt incomplete): a fetch plus a history read per cut-over hive, which
+    is the writer_fence section's cost, not this one's (bh-uk7zw2). ``fence_probe`` is the
+    doctor run's shared probe (default :func:`_writer_fence_status`), so one report fetches
+    each hive once."""
+    fence_probe = fence_probe or _writer_fence_status
     # Factory HQ is a control-plane store, not a hive checkout.  Callers historically
     # passed raw managed_repos here, so make that boundary explicit before applying
     # hive diagnostics.
@@ -3003,6 +3161,7 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
         for v in config.literal_violations(cfg)
     ]
     warns += _disabled_attest_key_warnings(cfg, hives)
+    warns += _removed_backend_doctor_warnings(cfg, hives)
     # BH_HQ_AUTHORITY_ENFORCE=false: UNSUPPORTED dev-only per-host switch (bh-6pqul).
     from . import hq_authority_enforce
 
@@ -3058,6 +3217,24 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
         f"(orca discover_repos won't find it): {p}"
         for p in sorted(gitworkspace.deep_nested_paths(cfg))
     ]
+    # The writer-fence probe is the per-hive cost here (a fetch plus a history read per cut-over
+    # hive), so the hives this loop would probe are probed up front, side by side under
+    # :data:`_FENCE_WORKERS` (bh-uk7zw2), in the same shape as the writer_fence section.
+    fence_hives = [
+        (e, path)
+        for e in hives
+        if fence
+        and str(e["prefix"]) not in remote_only
+        and (path := root / e["provider"] / e["org"] / e["repo"]).exists()
+    ]
+    fence_statuses = {
+        (str(e["prefix"]), str(path)): status
+        for (e, path), status in zip(
+            fence_hives,
+            fleet.fanout(lambda hive: fence_probe(cfg, *hive), fence_hives, workers=_FENCE_WORKERS),
+            strict=True,
+        )
+    }
     for e in hives:
         path = root / e["provider"] / e["org"] / e["repo"]
         if str(e["prefix"]) in remote_only:
@@ -3128,10 +3305,12 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
             split_brain = _split_brain_lineage_warning(e, path)
             if split_brain:
                 warns.append(split_brain)
-            adopt_incomplete = _adopt_incomplete_warning(cfg, e, path)
-            if adopt_incomplete:
-                warns.append(adopt_incomplete)
-            warns += _writer_fence_warnings(_writer_fence_status(cfg, e, path))
+            if fence:
+                status = fence_statuses.get((str(e["prefix"]), str(path)))
+                adopt_incomplete = _adopt_incomplete_warning(cfg, e, path, status)
+                if adopt_incomplete:
+                    warns.append(adopt_incomplete)
+                warns += _writer_fence_warnings(status)
             warns += _forward_warnings(_forward_status(cfg, e, path))
     # First: a missing required binary makes everything derived from it untrustworthy, so the
     # operator should read that before any finding it could have manufactured (bh-7m2h9).
@@ -3740,6 +3919,29 @@ def _stale_process_warnings() -> list[str]:
     return process_versions.stale_warnings()
 
 
+def _wedged_push_lock_warnings(cfg) -> list[str]:
+    """One warning per store whose push lock is held past the push timeout by a process with no
+    bd/dolt child (bh-hm1jnw): every later push of that store queues behind it. Names the
+    holder's pid; reports only, never kills or breaks the lock."""
+    try:
+        from . import state_push
+
+        wedged = state_push.wedged_locks()
+    except Exception:  # a warning source must never take doctor down
+        return []
+    if not wedged:
+        return []
+    names: dict[str, str] = {}
+    for e in registry.hives(cfg):
+        try:
+            names[state_push.store_key(registry.hive_dir(e))] = (
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+            )
+        except Exception:
+            continue
+    return [f"{names[w.store]}: {w.line()}" if w.store in names else w.line() for w in wedged]
+
+
 def _adopted_unit_warnings() -> list[str]:
     """One warning when this host adopted the release pointer but its daemon unit no longer
     runs the launcher (an older bh's ``bh host daemon install`` overwrote it; bh-2x5kma), or
@@ -3752,100 +3954,193 @@ def _adopted_unit_warnings() -> list[str]:
         return []
 
 
-def _collect(cfg, *, full_seats: bool = False) -> dict:
-    """Gather the full diagnostics dict, section by section, from the shared inputs.
+#: Sections ``bh doctor`` skips unless asked (``--full`` / ``--section``): those whose cost
+#: dominates the report on a given host. Empty since bh-6kjvwd fanned ``writer_fence`` out over
+#: read-only reads and bh-uk7zw2 shared its probe with ``warnings``. Overridable via
+#: ``doctor.skip_sections``.
+DEFAULT_SKIP_SECTIONS: tuple[str, ...] = ()
 
-    Reuses ``metadata.read_fleet`` / ``registry.*`` / ``gitworkspace.*`` and runs the metadata
-    rollup ONCE (Disk Usage + Fleet Health share it, so no repo is disk-walked twice). Pure data:
-    makes no ``typer.echo`` calls, returns a JSON-able dict keyed by section, plus a
-    ``timings`` key (section name -> milliseconds, plus ``total``) from a monotonic clock.
+#: Every payload section ``--section`` can select, in render order (``timings`` and the
+#: version envelope are not sections).
+SECTION_NAMES: tuple[str, ...] = (
+    "config",
+    "providers",
+    "orgs",
+    "hives",
+    "inventory",
+    "disk_usage",
+    "worktree_disk_usage",
+    "ram_backed",
+    "fleet_health",
+    "worktrees",
+    "molecules",
+    "prefix_mismatches",
+    "hq_remotes",
+    "node_id",
+    "beads_role",
+    "beads_routing",
+    "unpublished",
+    "state_unpublished",
+    "remote_behind",
+    "stores",
+    "store_engine",
+    "dispatch",
+    "host_daemon",
+    "group_auth",
+    "authority_expiry",
+    "trust_profile",
+    "write_policy",
+    "hq_route",
+    "mcp",
+    "harness_plugin",
+    "seats",
+    "intake_holds",
+    "intake_reports",
+    "install",
+    "observability",
+    "build_verify",
+    "tracker_adapters",
+    "link_coverage",
+    "writer_fence",
+    "forward",
+    "validation_routing",
+    "validation_broker",
+    "warnings",
+)
+
+
+class UnknownSectionError(ValueError):
+    """``--section`` named something that is not a doctor section."""
+
+
+def configured_skip_sections(cfg) -> list[str]:
+    """The ``doctor.skip_sections`` list (default :data:`DEFAULT_SKIP_SECTIONS`); unknown names
+    are dropped so a stale entry can never hide a real section by accident."""
+    section = (cfg or {}).get("doctor") or {}
+    raw = section.get("skip_sections") if isinstance(section, dict) else None
+    names = list(DEFAULT_SKIP_SECTIONS) if raw is None else [str(n) for n in raw]
+    return [n for n in names if n in SECTION_NAMES]
+
+
+def _skip_reason(name: str, why: str) -> str:
+    return f"skipped ({why}; use --full or --section {name})"
+
+
+def _collect(
+    cfg,
+    *,
+    full_seats: bool = False,
+    sections: list[str] | None = None,
+    full: bool = False,
+) -> dict:
+    """Gather the diagnostics dict, section by section, from the shared inputs.
+
+    Which sections run: ``sections`` (``--section``) runs exactly those, ``full`` (``--full``)
+    runs every one, otherwise everything except ``doctor.skip_sections`` runs. Every section that
+    does NOT run is named in the payload's ``skipped_sections`` map (name -> reason) so a skip is
+    never mistaken for a clean result. The shared scan / metadata rollup inputs are computed
+    lazily, only when a running section needs them. Pure data: makes no ``typer.echo`` calls,
+    returns a JSON-able dict keyed by section, plus a ``timings`` key (section name ->
+    milliseconds, plus ``total``) from a monotonic clock.
     """
     cfg, skipped = _skip_tripletless(cfg)
+    if sections:
+        unknown = [n for n in sections if n not in SECTION_NAMES]
+        if unknown:
+            raise UnknownSectionError(
+                f"unknown doctor section(s): {', '.join(unknown)} "
+                f"(valid: {', '.join(SECTION_NAMES)})"
+            )
+        run = [n for n in SECTION_NAMES if n in sections]
+        skip_map = {
+            n: _skip_reason(n, "not selected by --section") for n in SECTION_NAMES if n not in run
+        }
+    else:
+        configured = [] if full else configured_skip_sections(cfg)
+        run = [n for n in SECTION_NAMES if n not in configured]
+        skip_map = {n: _skip_reason(n, "slow; skipped by doctor.skip_sections") for n in configured}
+        if "writer_fence" in skip_map and "warnings" in run:
+            skip_map["writer_fence"] = _skip_reason(
+                "writer_fence",
+                "slow; skipped by doctor.skip_sections, its findings left out of warnings too",
+            )
+    # The writer-fence probe (a fetch plus a history read per cut-over hive) runs at most once
+    # per hive per report, shared by writer_fence and warnings (bh-uk7zw2). Warnings leaves its
+    # findings out only when the skip list, not --section, dropped writer_fence.
+    fence_in_warnings = bool(sections) or "writer_fence" not in skip_map
+    fence_memo: dict[tuple[str, str], dict | None] = {}
+
+    def fence_probe(c, entry, path):
+        key = (str(entry.get("prefix", "")), str(path))
+        if key not in fence_memo:
+            fence_memo[key] = _writer_fence_status(c, entry, path)
+        return fence_memo[key]
+
     root = Path(workspace_root())
     hives = cfg.get("managed_repos", []) or []
     timings: dict[str, float] = {}
     t_start = time.monotonic()
+    memo: dict[str, object] = {}
 
-    # ---- inventory intermediates (also feed disk usage, fleet health, warnings) ----
-    hive_keys = {f"{e['provider']}/{e['org']}/{e['repo']}" for e in hives}
-    git_repos, nonrepo, unknown_top = _timed(
-        timings, "scan", _scan, root, registry.effective_providers(cfg)
-    )
-    tracked = _timed(timings, "tracked", _tracked, root)
-    universe = tracked if tracked is not None else git_repos
-    excluded = {k for k in git_repos if registry.is_excluded(cfg, *k.split("/"))}
-    candidates = {
-        k for k in universe if k not in hive_keys and not registry.is_excluded(cfg, *k.split("/"))
-    }
-    untracked = (git_repos - tracked) if tracked is not None else set()
+    def scan_inputs():
+        if "scan" not in memo:
+            memo["scan"] = _timed(timings, "scan", _scan, root, registry.effective_providers(cfg))
+        return memo["scan"]
 
-    inventory = {
-        "hives_registered": len(hive_keys),
-        "git_repos_on_disk": len(git_repos),
-        "onboarding_candidates": len(candidates),
-        "excluded": len(excluded),
-        "untracked_git_repos": (len(untracked) if tracked is not None else None),
-        "non_repo_folders": len(nonrepo),
-        "unrecognized_top_dirs": len(unknown_top),
-    }
+    def tracked_set():
+        if "tracked" not in memo:
+            memo["tracked"] = _timed(timings, "tracked", _tracked, root)
+        return memo["tracked"]
 
-    # ---- single metadata rollup (Disk Usage + Fleet Health share it) ----
-    hive_keys_on_disk = {
-        f"{e['provider']}/{e['org']}/{e['repo']}"
-        for e in hives
-        if (root / e["provider"] / e["org"] / e["repo"]).exists()
-    }
-    records = _timed(
-        timings,
-        "metadata_rollup",
-        metadata.read_fleet,
-        cfg,
-        sorted(git_repos | hive_keys_on_disk),
-        ttl=metadata.ttl(cfg),
-    )
+    def git_repos_set():
+        return scan_inputs()[0]
 
-    data = {
-        "config": _timed(timings, "config", _data_config, cfg, root),
-        "providers": _timed(timings, "providers", _data_providers, cfg),
-        "orgs": _timed(timings, "orgs", _data_orgs, cfg),
-        "hives": _timed(timings, "hives", _data_hives, cfg),
-        "inventory": inventory,
-        "disk_usage": _timed(timings, "disk_usage", _data_disk_usage, hives, root, records),
-        "worktree_disk_usage": _timed(
-            timings, "worktree_disk_usage", _data_worktree_disk_usage, cfg
-        ),
-        "ram_backed": _timed(timings, "ram_backed", _data_ram_backed, cfg),
-        "fleet_health": _timed(timings, "fleet_health", _data_fleet_health, records, git_repos),
-        "worktrees": _timed(timings, "worktrees", _data_worktrees, cfg),
-        "molecules": _timed(timings, "molecules", _data_molecules, cfg),
-        "prefix_mismatches": _timed(timings, "prefix_mismatches", _data_prefix_mismatches, cfg),
-        "hq_remotes": _timed(timings, "hq_remotes", _data_hq_remotes, cfg),
-        "node_id": _timed(timings, "node_id", _data_node_id, cfg),
-        "beads_role": _timed(timings, "beads_role", _data_beads_role, cfg),
-        "beads_routing": _timed(timings, "beads_routing", _data_beads_routing, cfg),
-        "unpublished": _timed(timings, "unpublished", _data_unpublished, cfg),
-        "stores": _timed(timings, "stores", _data_stores, cfg),
-        "store_engine": _timed(timings, "store_engine", _data_store_engine, cfg),
-        "dispatch": _timed(timings, "dispatch", _data_dispatch, cfg),
-        "host_daemon": _timed(timings, "host_daemon", _data_host_daemon, cfg),
-        "group_auth": _timed(timings, "group_auth", _data_group_auth, cfg),
-        "authority_expiry": _timed(timings, "authority_expiry", _data_authority_expiry),
-        "trust_profile": _timed(timings, "trust_profile", _data_trust_profile, cfg),
-        "write_policy": _timed(timings, "write_policy", _data_write_policy, cfg),
-        "hq_route": _timed(timings, "hq_route", _data_hq_route),
-        "mcp": _timed(timings, "mcp", _data_mcp, cfg),
-        "harness_plugin": _timed(timings, "harness_plugin", _data_harness_plugin, cfg),
-        "seats": _timed(timings, "seats", _data_seats, cfg, full=full_seats),
-        "intake_holds": _timed(timings, "intake_holds", _data_intake_holds, cfg),
-        "intake_reports": _timed(timings, "intake_reports", _data_intake_reports, cfg),
-        "install": _timed(timings, "install", _data_install, cfg),
-        "observability": _timed(timings, "observability", _data_observability, cfg),
-        "build_verify": _timed(timings, "build_verify", _data_build_verify, cfg),
-        "tracker_adapters": _timed(timings, "tracker_adapters", _data_tracker_adapters, cfg),
-        "link_coverage": _timed(timings, "link_coverage", _data_link_coverage, cfg),
-        "writer_fence": _timed(timings, "writer_fence", _data_writer_fence, cfg),
-        "forward": _timed(timings, "forward", _data_forward, cfg),
-        "warnings": _timed(
+    def untracked_set():
+        tracked = tracked_set()
+        return (git_repos_set() - tracked) if tracked is not None else set()
+
+    def records():
+        if "records" not in memo:
+            hive_keys_on_disk = {
+                f"{e['provider']}/{e['org']}/{e['repo']}"
+                for e in hives
+                if (root / e["provider"] / e["org"] / e["repo"]).exists()
+            }
+            memo["records"] = _timed(
+                timings,
+                "metadata_rollup",
+                metadata.read_fleet,
+                cfg,
+                sorted(git_repos_set() | hive_keys_on_disk),
+                ttl=metadata.ttl(cfg),
+            )
+        return memo["records"]
+
+    def inventory():
+        hive_keys = {f"{e['provider']}/{e['org']}/{e['repo']}" for e in hives}
+        git_repos, nonrepo, unknown_top = scan_inputs()
+        tracked = tracked_set()
+        universe = tracked if tracked is not None else git_repos
+        excluded = {k for k in git_repos if registry.is_excluded(cfg, *k.split("/"))}
+        candidates = {
+            k
+            for k in universe
+            if k not in hive_keys and not registry.is_excluded(cfg, *k.split("/"))
+        }
+        untracked = untracked_set()
+        return {
+            "hives_registered": len(hive_keys),
+            "git_repos_on_disk": len(git_repos),
+            "onboarding_candidates": len(candidates),
+            "excluded": len(excluded),
+            "untracked_git_repos": (len(untracked) if tracked is not None else None),
+            "non_repo_folders": len(nonrepo),
+            "unrecognized_top_dirs": len(unknown_top),
+        }
+
+    def warnings_section():
+        git_repos, nonrepo, unknown_top = scan_inputs()
+        base = _timed(
             timings,
             "warnings",
             _data_warnings,
@@ -3855,16 +4150,83 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
             git_repos,
             nonrepo,
             unknown_top,
-            untracked,
-        ),
+            untracked_set(),
+            fence=fence_in_warnings,
+            fence_probe=fence_probe,
+        )
+        return (
+            skipped
+            + base
+            + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+            + _timed(timings, "stale_processes", _stale_process_warnings)
+            + _timed(timings, "adopted_unit", _adopted_unit_warnings)
+            + _timed(timings, "wedged_push_locks", _wedged_push_lock_warnings, cfg)
+        )
+
+    # name -> zero-arg builder; each timed under its own name (shared inputs time themselves).
+    builders = {
+        "config": lambda: _data_config(cfg, root),
+        "providers": lambda: _data_providers(cfg),
+        "orgs": lambda: _data_orgs(cfg),
+        "hives": lambda: _data_hives(cfg),
+        "disk_usage": lambda: _data_disk_usage(hives, root, records()),
+        "worktree_disk_usage": lambda: _data_worktree_disk_usage(cfg),
+        "ram_backed": lambda: _data_ram_backed(cfg),
+        "fleet_health": lambda: _data_fleet_health(records(), git_repos_set()),
+        "worktrees": lambda: _data_worktrees(cfg),
+        "molecules": lambda: _data_molecules(cfg),
+        "prefix_mismatches": lambda: _data_prefix_mismatches(cfg),
+        "hq_remotes": lambda: _data_hq_remotes(cfg),
+        "node_id": lambda: _data_node_id(cfg),
+        "beads_role": lambda: _data_beads_role(cfg),
+        "beads_routing": lambda: _data_beads_routing(cfg),
+        "unpublished": lambda: _data_unpublished(cfg),
+        "state_unpublished": lambda: _data_state_unpublished(cfg),
+        "remote_behind": lambda: _data_remote_behind(cfg),
+        "stores": lambda: _data_stores(cfg),
+        "store_engine": lambda: _data_store_engine(cfg),
+        "dispatch": lambda: _data_dispatch(cfg),
+        "host_daemon": lambda: _data_host_daemon(cfg),
+        "group_auth": lambda: _data_group_auth(cfg),
+        "authority_expiry": lambda: _data_authority_expiry(),
+        "trust_profile": lambda: _data_trust_profile(cfg),
+        "write_policy": lambda: _data_write_policy(cfg),
+        "hq_route": lambda: _data_hq_route(),
+        "mcp": lambda: _data_mcp(cfg),
+        "harness_plugin": lambda: _data_harness_plugin(cfg),
+        "seats": lambda: _data_seats(cfg, full=full_seats),
+        "intake_holds": lambda: _data_intake_holds(cfg),
+        "intake_reports": lambda: _data_intake_reports(cfg),
+        "install": lambda: _data_install(cfg),
+        "observability": lambda: _data_observability(cfg),
+        "build_verify": lambda: _data_build_verify(cfg),
+        "tracker_adapters": lambda: _data_tracker_adapters(cfg),
+        "link_coverage": lambda: _data_link_coverage(cfg),
+        "writer_fence": lambda: _data_writer_fence(cfg, fence_probe),
+        "forward": lambda: _data_forward(cfg),
+        "validation_routing": lambda: _data_validation_routing(cfg),
+        "validation_broker": lambda: _data_validation_broker(),
     }
-    data["warnings"] = (
-        skipped
-        + data["warnings"]
-        + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
-        + _timed(timings, "stale_processes", _stale_process_warnings)
-        + _timed(timings, "adopted_unit", _adopted_unit_warnings)
-    )
+    data: dict = {}
+    for name in run:
+        if name == "inventory":
+            data[name] = inventory()
+        elif name == "warnings":
+            data[name] = warnings_section()
+        else:
+            data[name] = _timed(timings, name, builders[name])
+    if not sections:
+        # list-typed placeholders keep the always-present keys iterable for payload consumers
+        # (MCP, alerts); `skipped_sections` below is what says they were NOT checked.
+        if "writer_fence" in skip_map:
+            data["writer_fence"] = []
+        if "warnings" in skip_map:
+            data["warnings"] = list(skipped)
+            # The per-hive bd schema records `bh hive ready` reads are refreshed by plain
+            # `bh doctor`, not by the (skippable) warnings section: keep that refresh on the
+            # always-on path. The advisories it returns are dropped here, the records persist.
+            _timed(timings, "schema_refresh", _bd_schema_skew_warnings, cfg, hives, root)
+    data["skipped_sections"] = skip_map
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
     return data
@@ -3938,9 +4300,20 @@ def _render_link_coverage(rows: list[dict]) -> None:
 
 def _data_build_verify(cfg) -> list[dict]:
     root = Path.cwd()
-    if not (root / "pants.toml").is_file():
-        return []
     entry = registry.current_hive(cfg)
+    attest = attest_config(cfg, entry)
+    diagnostics = collect_build_verify_diagnostics(
+        str(root), attest, plugin_kernel=cfg.get("plugin_kernel")
+    )
+    if not diagnostics:  # explicit, never a silent return
+        return [
+            {
+                "code": "skipped",
+                "severity": DiagnosticSeverity.INFO.value,
+                "plugin_id": "build-verify",
+                "detail": BUILD_VERIFY_NONE_BOUND,
+            }
+        ]
     return [
         {
             "code": diagnostic.code.value,
@@ -3948,9 +4321,7 @@ def _data_build_verify(cfg) -> list[dict]:
             "plugin_id": diagnostic.plugin_id,
             "detail": diagnostic.detail,
         }
-        for diagnostic in collect_build_verify_diagnostics(
-            str(root), attest_config(cfg, entry), plugin_kernel=cfg.get("plugin_kernel")
-        )
+        for diagnostic in diagnostics
     ]
 
 
@@ -3965,7 +4336,186 @@ def _render_build_verify(diagnostics: list[dict]) -> None:
         )
 
 
-def doctor_payload(*, full_seats: bool = False) -> dict:
+def _release_bumps(hive: Path, branch: str = "HEAD") -> dict[str, str]:
+    """``{R: B}`` for every ``bump:`` commit B on ``branch`` of ``hive`` and its first parent R
+    (the release-exact bar's real bumps).  Empty when git cannot say."""
+    import subprocess
+
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [
+                "git",
+                "-C",
+                str(hive),
+                "log",
+                "--format=%H %P",
+                "-E",
+                "--grep=^bump: version",
+                branch,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found: dict[str, str] = {}
+    for line in out.stdout.splitlines() if out.returncode == 0 else ():
+        parts = line.split()
+        if len(parts) >= 2:
+            found[parts[1]] = parts[0]
+    return found
+
+
+def _local_runs(hive: Path):
+    """The shadow report's reader of ``hive``'s executed local runs."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import LocalRuns
+
+    return LocalRuns(
+        runs=lambda tree, cmd_hash: validation_records.matching_runs(
+            hive, tree=tree, command_hash=cmd_hash
+        ),
+        is_green=validation_records.is_qualifying_green,
+        infrastructure=validation_records.INFRASTRUCTURE_REASONS,
+        release_bumps=lambda: _release_bumps(hive),
+    )
+
+
+def _data_shadow_reports(cfg) -> list[dict]:
+    """One shadow agreement report per registered hive that has trust reports."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import shadow_for_root
+
+    found = []
+    for entry in registry.hives(cfg):
+        try:
+            hive = registry.hive_dir(entry)
+            if not hive.is_dir():
+                continue
+            report = shadow_for_root(validation_records._validation_root(hive), _local_runs(hive))
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+        if report is not None:
+            found.append({"hive": registry.hive_key(entry), **report.to_json()})
+    return found
+
+
+def _data_capacity_skips(cfg) -> list[dict]:
+    """Each registered hive's last ``at capacity N/M`` skip per routing entry, from its route
+    ledger (read-only; a hive with none is left out)."""
+    from . import validation_records
+    from .bootstrap.validation_routing_report import capacity_skips_for_root
+
+    found = []
+    for entry in registry.hives(cfg):
+        try:
+            hive = registry.hive_dir(entry)
+            if not hive.is_dir():
+                continue
+            skips = capacity_skips_for_root(validation_records._validation_root(hive))
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+        if skips:
+            found.append({"hive": registry.hive_key(entry), "skips": skips})
+    return found
+
+
+def _validate_trigger_problems(cfg, host_layer) -> list[str]:
+    """Each registered hive whose phase-1 workflow's push trigger does not match the effective
+    validate-ref base it relies on (bh-am7yv4), with the one-line fix.  Read-only: the workflow
+    file in the hive's checkout; a hive without one (its runs live in another repository) is
+    skipped, never guessed."""
+    from .modules.config.application import validation_routing as routing_config
+
+    raw = dict(cfg) if isinstance(cfg, dict) else {}
+    global_work = raw.get("work") if isinstance(raw.get("work"), dict) else {}
+    host_work = host_layer.get("work") if isinstance(host_layer.get("work"), dict) else {}
+    found: list[str] = []
+    for entry in registry.hives(raw):
+        try:
+            hive_work = entry.get("work") if isinstance(entry.get("work"), dict) else {}
+            checks = routing_config.trigger_checks(global_work, hive_work, host_work=host_work)
+            if not checks:
+                continue
+            hive = registry.hive_dir(entry)
+            for workflow, base in checks:
+                path = hive / workflow
+                if not path.is_file():
+                    continue
+                for problem in routing_config.validate_trigger_problems(
+                    path.read_text(encoding="utf-8"), base, workflow=workflow
+                ):
+                    found.append(f"`{registry.hive_key(entry)}`: {problem}")
+        except Exception:  # noqa: BLE001 - a diagnostic never takes doctor down
+            continue
+    return found
+
+
+def _data_validation_routing(cfg) -> dict:
+    """The routing table, every inert note, the shadow agreement report (routing ADR item 7) and
+    each hive's last capacity skips.
+
+    Read-only and offline (see :mod:`beadhive.bootstrap.validation_routing_report`); silent when
+    nothing is configured."""
+    from . import config_validate as cv
+    from .bootstrap.validation_routing_report import routing_report
+    from .config_consumer_ports import work_settings
+
+    try:
+        host_layer = config.load_host() or {}
+    except Exception:  # noqa: BLE001 - no readable host layer: no host off switch
+        host_layer = {}
+    raw = dict(cfg) if isinstance(cfg, dict) else {}
+    data = routing_report(
+        raw,
+        host_layer,
+        problems=[
+            *(p["message"] for p in cv.validation_routing_problems(raw, host=host_layer)),
+            *(p["message"] for p in cv.validation_routing_shard_problems(raw, host=host_layer)),
+            *_validate_trigger_problems(raw, host_layer),
+        ],
+        notes=cv.validation_routing_notes(raw, host=host_layer),
+        home=work_settings.home(),
+    )
+    return {
+        **data,
+        "shadow": _data_shadow_reports(cfg),
+        "capacity_skips": _data_capacity_skips(cfg),
+    }
+
+
+def _render_validation_routing(data: dict) -> None:
+    from .bootstrap.validation_routing_report import render
+
+    render(typer.echo, data)
+
+
+def _data_validation_broker() -> dict:
+    """Every live local validation broker engine's queued keys (need, wait, short dimensions)
+    and running grants (job, bead, pid) on this host, from the queues each engine publishes
+    (bh-1473w0). Read-only: a directory read, no probe of the engines themselves."""
+    from . import validation_broker_engine
+
+    try:
+        return validation_broker_engine.queue_report()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic never takes doctor down
+        return {"error": str(exc), "engines": [], "queued": 0, "running": 0, "hints": {}}
+
+
+def _render_validation_broker(data: dict) -> None:
+    from . import validation_broker_engine
+
+    if data.get("error"):
+        typer.echo(f"\n# Validation broker (local engine queues)\n  unreadable: {data['error']}")
+        return
+    validation_broker_engine.render_queue_report(data)
+
+
+def doctor_payload(
+    *, full_seats: bool = False, sections: list[str] | None = None, full: bool = False
+) -> dict:
     """Structured `ws doctor` diagnostics — the data layer beneath the text render.
 
     Returns a JSON-able dict keyed by section (``config``, ``providers``, ``orgs``, ``hives``,
@@ -3976,7 +4526,8 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     ``seats``, ``intake_holds``, ``intake_reports``,
     ``install``, ``observability``, ``build_verify``, ``tracker_adapters``, ``link_coverage``,
     ``writer_fence``,
-    ``forward``, ``trust_profile``, ``write_policy``, ``warnings``), plus
+    ``forward``, ``validation_routing``, ``validation_broker``, ``trust_profile``,
+    ``write_policy``, ``warnings``), plus
     ``timings`` (section name -> milliseconds
     from a monotonic clock, plus ``total`` — bh-8nnh7, metadata for attributing doctor's cost,
     always present regardless of ``--json``/verbosity), under the ``schema_version`` / ``command``
@@ -3998,9 +4549,17 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     — the same object, read by the same kind of consumer — without one, which is two shapes for
     one payload. This is the only place the object is built, so it is the only place that can
     carry the version.
+
+    Every section runs by default (``doctor.skip_sections`` names any to skip; a skipped
+    ``writer_fence`` also leaves its findings out of ``warnings``, bh-uk7zw2): ``full=True`` runs
+    everything, ``sections=[...]`` exactly those.
+    ``skipped_sections`` (name -> "skipped (... use --full ...)") names every section that did
+    not run, so an empty skipped section is never mistaken for a clean one.
     """
     return jsonout.envelope(
-        "doctor", jsonout.DOCTOR_SCHEMA, _collect(config.load(), full_seats=full_seats)
+        "doctor",
+        jsonout.DOCTOR_SCHEMA,
+        _collect(config.load(), full_seats=full_seats, sections=sections, full=full),
     )
 
 
@@ -4054,59 +4613,80 @@ def _offer_workspace_init(d: dict) -> None:
     typer.echo(f"  ✓ created {root}")
 
 
-def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
-    """Render the full `ws doctor` report from the structured payload.
+def doctor(
+    as_json: bool = False,
+    verbose: bool = False,
+    seats: bool = False,
+    sections: list[str] | None = None,
+    full: bool = False,
+):
+    """Render the `ws doctor` report from the structured payload.
 
     ``as_json`` emits :func:`doctor_payload` — the SAME object the renders below consume, not a
     parallel assembly of it — and nothing else on stdout (it always carries ``timings``).
-    ``verbose`` additionally prints the per-section timings breakdown in text mode; the default
-    text report is unchanged (bh-8nnh7). ``seats`` (bh-gqfrm) opts into the full per-seat
-    `hitch profile preflight` fanout (~2.7s) — the default report checks that hitch itself is
-    usable and says explicitly that per-seat detail was skipped, rather than silently omitting it.
+    ``verbose`` additionally prints the per-section timings breakdown in text mode.
+    ``seats`` (bh-gqfrm) opts into the full per-seat `hitch profile preflight` fanout (~2.7s).
+    ``sections`` / ``full`` choose which sections run (:func:`_collect`); a section that did not
+    run renders as an explicit "skipped" line, never as a clean one.
     """
-    data = doctor_payload(full_seats=seats)
+    data = doctor_payload(full_seats=seats, sections=sections, full=full)
     if as_json:
         jsonout.emit(data)
         return
-    _render_config(data["config"])
-    _render_providers(data["providers"])
-    _render_orgs(data["orgs"])
-    _render_hives(data["hives"])
-    _render_inventory(data["inventory"])
-    _render_disk_usage(data["disk_usage"])
-    _render_worktree_disk_usage(data["worktree_disk_usage"])
-    doctor_ram.render(data["ram_backed"])
-    _render_fleet_health(data["fleet_health"])
-    _render_worktrees(data["worktrees"])
-    _render_molecules(data["molecules"])
-    _render_prefix_mismatches(data["prefix_mismatches"])
-    _render_hq_remotes(data.get("hq_remotes") or [])
-    _render_node_id(data["node_id"])
-    _render_beads_role(data["beads_role"])
-    _render_beads_routing(data.get("beads_routing") or [])
-    _render_unpublished(data.get("unpublished") or [])
-    _render_stores(data.get("stores") or [])
-    _render_store_engine(data["store_engine"])
-    _render_dispatch(data["dispatch"])
-    _render_host_daemon(data["host_daemon"])
-    _render_group_auth(data["group_auth"])
-    _render_authority_expiry(data["authority_expiry"])
-    _render_trust_profile(data["trust_profile"])
-    _render_write_policy(data["write_policy"])
-    _render_hq_route(data["hq_route"])
-    _render_mcp(data["mcp"])
-    _render_harness_plugin(data["harness_plugin"])
-    _render_seats(data["seats"])
-    _render_intake_holds(data.get("intake_holds") or [])
-    _render_intake_reports(data.get("intake_reports") or [])
-    _render_install(data["install"])
-    _render_observability(data["observability"])
-    _render_build_verify(data["build_verify"])
-    _render_tracker_adapters(data.get("tracker_adapters") or [])
-    _render_link_coverage(data.get("link_coverage") or [])
-    _render_writer_fence(data.get("writer_fence") or [])
-    _render_forward(data.get("forward") or [])
-    _render_warnings(data["warnings"])
-    _offer_workspace_init(data["config"])
+    skipped = data.get("skipped_sections") or {}
+    renders = (
+        ("config", lambda d: _render_config(d)),
+        ("providers", lambda d: _render_providers(d)),
+        ("orgs", lambda d: _render_orgs(d)),
+        ("hives", lambda d: _render_hives(d)),
+        ("inventory", lambda d: _render_inventory(d)),
+        ("disk_usage", lambda d: _render_disk_usage(d)),
+        ("worktree_disk_usage", lambda d: _render_worktree_disk_usage(d)),
+        ("ram_backed", lambda d: doctor_ram.render(d)),
+        ("fleet_health", lambda d: _render_fleet_health(d)),
+        ("worktrees", lambda d: _render_worktrees(d)),
+        ("molecules", lambda d: _render_molecules(d)),
+        ("prefix_mismatches", lambda d: _render_prefix_mismatches(d)),
+        ("hq_remotes", lambda d: _render_hq_remotes(d or [])),
+        ("node_id", lambda d: _render_node_id(d)),
+        ("beads_role", lambda d: _render_beads_role(d)),
+        ("beads_routing", lambda d: _render_beads_routing(d or [])),
+        ("unpublished", lambda d: _render_unpublished(d or [])),
+        ("state_unpublished", lambda d: _render_state_unpublished(d or [])),
+        ("remote_behind", lambda d: _render_remote_behind(d or [])),
+        ("stores", lambda d: _render_stores(d or [])),
+        ("store_engine", lambda d: _render_store_engine(d)),
+        ("dispatch", lambda d: _render_dispatch(d)),
+        ("host_daemon", lambda d: _render_host_daemon(d)),
+        ("group_auth", lambda d: _render_group_auth(d)),
+        ("authority_expiry", lambda d: _render_authority_expiry(d)),
+        ("trust_profile", lambda d: _render_trust_profile(d)),
+        ("write_policy", lambda d: _render_write_policy(d)),
+        ("hq_route", lambda d: _render_hq_route(d)),
+        ("mcp", lambda d: _render_mcp(d)),
+        ("harness_plugin", lambda d: _render_harness_plugin(d)),
+        ("seats", lambda d: _render_seats(d)),
+        ("intake_holds", lambda d: _render_intake_holds(d or [])),
+        ("intake_reports", lambda d: _render_intake_reports(d or [])),
+        ("install", lambda d: _render_install(d)),
+        ("observability", lambda d: _render_observability(d)),
+        ("build_verify", lambda d: _render_build_verify(d)),
+        ("tracker_adapters", lambda d: _render_tracker_adapters(d or [])),
+        ("link_coverage", lambda d: _render_link_coverage(d or [])),
+        ("writer_fence", lambda d: _render_writer_fence(d or [])),
+        ("forward", lambda d: _render_forward(d or [])),
+        ("validation_routing", lambda d: _render_validation_routing(d)),
+        ("validation_broker", lambda d: _render_validation_broker(d)),
+        ("warnings", lambda d: _render_warnings(d)),
+    )
+    for name, render in renders:
+        if name in skipped:
+            typer.echo(f"\n# {name}\n  {skipped[name]}")
+            if name == "warnings" and data.get("warnings"):
+                render(data["warnings"])
+        elif name in data:
+            render(data[name])
+    if "config" in data:
+        _offer_workspace_init(data["config"])
     if verbose:
         _render_timings(data["timings"])

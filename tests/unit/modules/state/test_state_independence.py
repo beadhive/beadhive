@@ -13,6 +13,8 @@ import sys
 import threading
 from pathlib import Path
 
+import pytest
+
 
 def test_state_module_import_has_no_outer_runtime_or_effects(monkeypatch) -> None:
     forbidden_imports = (
@@ -59,6 +61,7 @@ def test_state_module_import_has_no_outer_runtime_or_effects(monkeypatch) -> Non
         sys.meta_path.remove(finder)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/state/**"])
 def test_state_module_has_no_import_back_to_consumers_or_adapters() -> None:
     module_root = Path(__file__).parents[4] / "src" / "beadhive" / "modules" / "state"
     forbidden_dependencies = {

@@ -20,6 +20,8 @@ import pytest
 
 from beadhive import wire_release
 
+pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
+
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = ROOT / "docs" / "schemas" / "wire" / "index.json"
 
@@ -121,9 +123,12 @@ def test_record_names_a_latest_missing_from_releases(tmp_path: Path) -> None:
         wire_release.record_from_index(fake)
 
 
-def test_module_path_prints_one_json_object() -> None:
+def test_module_path_prints_one_json_object(tmp_path: Path) -> None:
+    # The child starts in the test's temp tree, not the checkout (bh-xma5bg): it finds the
+    # index next to its own module, never through the cwd.
     out = subprocess.run(
         [sys.executable, "-m", "beadhive.wire_release"],
+        cwd=tmp_path,
         check=True,
         capture_output=True,
         text=True,

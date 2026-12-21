@@ -38,6 +38,7 @@ def _load_schema() -> dict:
 # ---- self_document -----------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/report-channel.schema.json"])
 def test_self_document_returns_valid_discovery_document():
     """ACCEPTANCE: ``self_document()`` returns a document that validates against the .2 schema."""
     with patch.object(report_target, "_resolve_self_triplet", return_value=_TRIPLET):
@@ -80,6 +81,7 @@ def test_self_document_returns_none_when_identity_unresolvable():
 # ---- emit --------------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/report-channel.schema.json"])
 def test_emit_json_is_valid_discovery_document(capsys):
     """``emit(as_json=True)`` writes a schema-valid JSON document to stdout."""
     with patch.object(report_target, "_resolve_self_triplet", return_value=_TRIPLET):

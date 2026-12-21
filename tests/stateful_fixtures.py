@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,6 +28,7 @@ import pytest
 
 from harness import duration_order
 from harness.dolt_root import seed_dolt_root
+from harness.isolation_port import isolation
 
 if TYPE_CHECKING:
     from harness.world import World
@@ -57,7 +59,7 @@ def _operator_roots() -> tuple[Path, ...]:
     only the Beadhive homes beneath it are claimed there."""
     env = os.environ
     roots = [Path(os.path.expanduser("~/.beadhive")), Path(os.path.expanduser("~/.ws"))]
-    if env.get("BH_HERMETIC_FENCE") != "1" and env.get("HOME"):
+    if not isolation.inside_fence(env) and env.get("HOME"):
         roots.append(Path(env["HOME"]))
     for name in (
         "BH_HOME",
@@ -76,6 +78,23 @@ def _operator_roots() -> tuple[Path, ...]:
 
 
 _OPERATOR_ROOTS = _operator_roots()
+# HOME exactly as the run was started with it (the fence's tmpfs under bwrap), captured before any
+# per-test redirect. Tests of the fence itself assert on this, not on the per-test HOME.
+AMBIENT_HOME = os.environ.get("HOME", "")
+
+
+def _shared_uv_cache_dir(env: dict[str, str] | None = None) -> str:
+    """The uv cache this run resolved before any per-test HOME redirect.
+
+    ``UV_CACHE_DIR`` as the fence (or the caller) set it; otherwise uv's own default from the
+    environment as it stands now: ``$XDG_CACHE_HOME/uv``, else ``$HOME/.cache/uv``.
+    """
+    env = os.environ if env is None else env
+    if env.get("UV_CACHE_DIR"):
+        return env["UV_CACHE_DIR"]
+    xdg = env.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path(env.get("HOME") or os.path.expanduser("~")) / ".cache"
+    return str(base / "uv")
 
 
 class _RealHomeGuard:
@@ -204,6 +223,18 @@ def pytest_collection_modifyitems(config, items):
     items[:] = duration_order.apply(items)
     slots = int(os.environ.get("BH_DOLT_SLOTS", "8"))
     items[:] = _interleave_dolt_items(items, slots)
+
+
+def sandbox_dir(tmp_path_factory: pytest.TempPathFactory, name: str) -> Path:
+    """Allocate one per-test sandbox directory in O(1) (bh-hqjpo3).
+
+    ``mktemp(name)`` defaults to ``numbered=True``, which ``scandir``s the whole per-worker
+    basetemp on every call, so each allocation costs more the more tests the worker has run.
+    A unique unnumbered name never scans: the uuid keeps every test and xdist worker isolated
+    (the basetemp is per-worker already) and the directory still lives under pytest's basetemp,
+    so its retention policy applies unchanged.
+    """
+    return tmp_path_factory.mktemp(f"{name}-{uuid.uuid4().hex[:12]}", numbered=False)
 
 
 @pytest.fixture
@@ -372,7 +403,7 @@ def _sandbox_bh_home(tmp_path_factory, monkeypatch):
     happens to have one — exactly the kind of hidden real-state dependency this fixture exists
     to close off). Tests that need specific config content still set their own `BH_CONFIG` /
     `config.config_path` override, which simply wins over this default."""
-    home = tmp_path_factory.mktemp("bh-home")
+    home = sandbox_dir(tmp_path_factory, "bh-home")
     monkeypatch.setenv("BH_HOME", str(home))
     monkeypatch.delenv("WS_HOME", raising=False)
     # `BH_HQ_SQL_LIVENESS` outranks `hq.sql.liveness` in every process that reads it. An operator
@@ -406,11 +437,13 @@ def _sandbox_bh_home(tmp_path_factory, monkeypatch):
     # `bd` loads its own global config from HOME (and XDG_CONFIG_HOME), independently of
     # Beadhive's BH_HOME. Keep a developer's global Beads configuration from changing fixture
     # behavior, particularly embedded-vs-shared-server initialization.
-    # The outer bubblewrap fence already replaces HOME with its own tmpfs mount. Preserve that
-    # mount (and the UV cache it explicitly rebinds) when fenced; direct pytest runs need the
-    # per-test HOME because they have no process-level isolation.
-    if os.environ.get("BH_HERMETIC_FENCE") != "1":
-        monkeypatch.setenv("HOME", str(home))
+    # Always a per-test HOME, fenced or not (bh-1e1b9k). The fence's own HOME is ONE tmpfs shared
+    # by every xdist worker, so relying on it let workers race on one ~/.dolt (bh-m3bp1q). The
+    # fresh HOME would also hide uv's default cache (it lives under HOME), so pin UV_CACHE_DIR to
+    # whatever the run resolved BEFORE the redirect: the fence's rebound cache when it set one,
+    # otherwise the account's shared cache. uv then never re-downloads into an empty cache.
+    monkeypatch.setenv("UV_CACHE_DIR", _shared_uv_cache_dir())
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     # Same reasoning for the in-image component manifest: running the suite INSIDE a Beadhive
     # image must not change what `bh setup check` does under test. Point it at a path that does
@@ -463,7 +496,7 @@ def _sandbox_claude_home(tmp_path_factory, monkeypatch):
     honest default — the ambient case is the unusual one — and it means a test that needs an
     install says so by writing the registry itself (see ``tests/test_hive_ready.py``), which is
     also the only way that code path gets exercised deterministically at all."""
-    monkeypatch.setenv("BH_CLAUDE_HOME", str(tmp_path_factory.mktemp("claude-home")))
+    monkeypatch.setenv("BH_CLAUDE_HOME", str(sandbox_dir(tmp_path_factory, "claude-home")))
 
 
 @pytest.fixture
@@ -474,7 +507,7 @@ def _sandbox_codex_home(tmp_path_factory, monkeypatch):
     (`config.codex_home()`); without this, a test exercising the global grant would read or
     write the OPERATOR's real Codex config — including its `[projects."<path>"]` trust
     records — same real-state risk bh-nvv66 closed off for Claude."""
-    monkeypatch.setenv("BH_CODEX_HOME", str(tmp_path_factory.mktemp("codex-home")))
+    monkeypatch.setenv("BH_CODEX_HOME", str(sandbox_dir(tmp_path_factory, "codex-home")))
 
 
 @pytest.fixture
@@ -500,7 +533,7 @@ def _sandbox_global_git_config(tmp_path_factory, monkeypatch):
     to the operator's ``$XDG_CONFIG_HOME/git/ignore`` independently of ``GIT_CONFIG_GLOBAL``,
     making hermetic fixture setup depend on personal ignore state (bh-idn2c). A test that wants
     existing identity or excludes writes them into this isolated file itself."""
-    root = tmp_path_factory.mktemp("git-global")
+    root = sandbox_dir(tmp_path_factory, "git-global")
     cfg = root / "gitconfig"
     excludes = root / "excludes"
     excludes.write_text("")
@@ -530,7 +563,7 @@ def _sandbox_workspace_root(tmp_path_factory, monkeypatch):
     Tests needing a populated workspace still build one and point at it — via their own
     ``monkeypatch.setenv``/``registry.workspace_root`` override, which runs after this autouse
     default and simply wins, the same way ``BH_CONFIG`` overrides the seeded config above."""
-    root = tmp_path_factory.mktemp("git-workspace")
+    root = sandbox_dir(tmp_path_factory, "git-workspace")
     monkeypatch.setenv("GIT_WORKSPACE", str(root))
 
 
@@ -563,13 +596,17 @@ def _sandbox_validation_host(tmp_path_factory, monkeypatch):
     production flock behavior inside their sandbox. Tests needing a particular root or capacity
     may explicitly override either variable after this baseline.
     """
-    root = tmp_path_factory.mktemp("validation-host")
+    root = sandbox_dir(tmp_path_factory, "validation-host")
     monkeypatch.setenv("BH_VALIDATION_SLOT_ROOT", str(root))
     monkeypatch.delenv("BH_VALIDATION_SLOTS", raising=False)
     # The simulated host's admission must not wait on the real host's MemAvailable (bh-jg7fy):
     # the gate running this suite was already admitted against it.  Floor tests fake meminfo.
     monkeypatch.setenv("BH_VALIDATION_MEMORY_FLOOR", "0")
     monkeypatch.delenv("BH_VALIDATION_MEMORY", raising=False)
+    # Likewise the free-disk floor (bh-0mif2a): never read the real disks; floor tests inject one.
+    monkeypatch.setenv("BH_VALIDATION_DISK_FLOOR", "0")
+    # And never run `uv cache clean` against the real cache (bh-kybeap).
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
 
 
 @pytest.fixture
@@ -664,7 +701,7 @@ def _sandbox_shared_server(tmp_path_factory, monkeypatch):
     same way `BH_CONFIG` overrides `_sandbox_bh_home`'s seeded config."""
     from harness.world import free_port, reap_dolt_server
 
-    shared = tmp_path_factory.mktemp("bh-shared-server")
+    shared = sandbox_dir(tmp_path_factory, "bh-shared-server")
     monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(shared))
     monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(free_port()))
     yield
@@ -690,7 +727,7 @@ def _sandbox_dolt_root(tmp_path_factory, monkeypatch):
     missing (embedded bd creating ``{}`` racing ``dolt config --add user.name``). Isolation is
     the fix regardless of which: a private, pre-seeded root. A test that needs its own root
     overrides ``DOLT_ROOT_PATH`` after this fixture."""
-    root = seed_dolt_root(tmp_path_factory.mktemp("bh-dolt-root"))
+    root = seed_dolt_root(sandbox_dir(tmp_path_factory, "bh-dolt-root"))
     monkeypatch.setenv("DOLT_ROOT_PATH", str(root))
 
 

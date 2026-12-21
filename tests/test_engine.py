@@ -8,6 +8,7 @@ so no real `bd` binary is needed, and assert on the recorded command/kwargs.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections import namedtuple
 
@@ -16,6 +17,20 @@ import pytest
 from beadhive import bd, config, engine, host_fence, store_locator
 
 Completed = namedtuple("Completed", "returncode stdout stderr")
+
+
+def _sans_env(kwargs):
+    """Recorded kwargs with the ``BD_DOLT_AUTO_PUSH=false`` every bd call now carries (bh-0j84u0;
+    asserted in its own tests below) removed: an inherited-environment copy is dropped, an
+    explicit caller env is kept minus that key, so the shape checks stay about the shape."""
+    kwargs = dict(kwargs)
+    env = dict(kwargs.pop("env", None) or {})
+    if env:
+        assert env.pop("BD_DOLT_AUTO_PUSH") == "false"
+        inherited = {k: v for k, v in os.environ.items() if k != "BD_DOLT_AUTO_PUSH"}
+        if env != inherited:
+            kwargs["env"] = env
+    return kwargs
 
 
 # ---- config: beads: section -------------------------------------------------
@@ -72,7 +87,7 @@ def test_passthrough_matches_bd_run_shape(monkeypatch):
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "-C", "/hive", "--actor", "dev/a", "show", "mr-1"]
-    assert kwargs == {"check": False, "capture": True, "timeout": engine.STATE_TIMEOUT}
+    assert _sans_env(kwargs) == {"check": False, "capture": True, "timeout": engine.STATE_TIMEOUT}
 
 
 def test_passthrough_omits_actor_flag_when_unset(monkeypatch):
@@ -92,7 +107,7 @@ def test_export_jsonl_matches_hub_sync_shape(monkeypatch):
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "-C", "/hive", "export", "-o", "/hive/.beads/issues.jsonl"]
-    assert kwargs == {
+    assert _sans_env(kwargs) == {
         "env": {"X": "1"},
         "check": False,
         "capture": True,
@@ -118,7 +133,7 @@ def test_stream_gate_list_reads_all_states_without_default_limit(monkeypatch):
         "--all",
         "--json",
     ]
-    assert kwargs == {"check": False, "capture": True, "timeout": engine.STATE_TIMEOUT}
+    assert _sans_env(kwargs) == {"check": False, "capture": True, "timeout": engine.STATE_TIMEOUT}
 
 
 def test_import_jsonl_matches_import_labeled_shape(monkeypatch):
@@ -129,7 +144,7 @@ def test_import_jsonl_matches_import_labeled_shape(monkeypatch):
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "import", "--dry-run", "/tmp/x.jsonl"]
-    assert kwargs == {
+    assert _sans_env(kwargs) == {
         "check": False,
         "capture": True,
         "cwd": "/hive",
@@ -137,7 +152,7 @@ def test_import_jsonl_matches_import_labeled_shape(monkeypatch):
     }
 
 
-def test_import_jsonl_passes_none_cwd_through_unstringified(monkeypatch):
+def test_import_jsonl_passes_none_cwd_through_unstringified(tmp_path, monkeypatch):
     """bh-r7mq.1 regression: the default (no `-a`/`-r`) `bh bd import` route hands `cwd=None`
     down to `import_jsonl` (route.targets' "cwd" mode). `str(None)` used to become the literal
     directory "None", so subprocess tried (and failed) to chdir into it — every readable-source
@@ -145,6 +160,7 @@ def test_import_jsonl_passes_none_cwd_through_unstringified(monkeypatch):
     "inherit the parent's cwd" sentinel), matching the un-extracted `bd._run_one` reference."""
     calls = []
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append((cmd, k)) or Completed(0, "", ""))
+    monkeypatch.chdir(tmp_path)  # cwd=None means the process cwd: a temp tree (bh-7ztjdv)
 
     engine.BdEngine().import_jsonl(None, ["/tmp/x.jsonl"])
 
@@ -161,7 +177,7 @@ def test_bootstrap_matches_hub_fetch_cache_shape(monkeypatch):
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "bootstrap", "--non-interactive"]
-    assert kwargs == {
+    assert _sans_env(kwargs) == {
         "cwd": "/cache",
         "env": {"BD_NON_INTERACTIVE": "1"},
         "check": False,
@@ -180,7 +196,7 @@ def test_bootstrap_plan_is_the_read_only_dry_run_of_the_same_store(monkeypatch):
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "bootstrap", "--dry-run", "--json"]
-    assert kwargs == {
+    assert _sans_env(kwargs) == {
         "cwd": "/hive",
         "env": {"BEADS_DOLT_AUTO_START": "0"},
         "check": False,
@@ -501,7 +517,11 @@ def test_federation_status_builds_command_and_parses_verified_shape(monkeypatch)
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "-C", "/hive", "federation", "status", "--json"]
-    assert kwargs == {"check": False, "capture": True, "timeout": engine.FEDERATION_TIMEOUT}
+    assert _sans_env(kwargs) == {
+        "check": False,
+        "capture": True,
+        "timeout": engine.FEDERATION_TIMEOUT,
+    }
     assert got == engine.FederationStatus(
         ok=True,
         pending_changes=3,
@@ -581,7 +601,7 @@ def test_list_peers_returns_the_configured_names_and_pays_no_network_timeout(mon
 
     cmd, kwargs = calls[0]
     assert cmd == ["bd", "-C", "/hive", "federation", "list-peers", "--json"]
-    assert kwargs == {
+    assert _sans_env(kwargs) == {
         "check": False,
         "capture": True,
         "timeout": engine.STATE_TIMEOUT,
@@ -620,7 +640,7 @@ def test_add_peer_builds_the_bd_command(monkeypatch):
         "origin",
         "git+ssh://git@github.com/acme/app.git",
     ]
-    assert kwargs == {"check": False, "capture": True, "timeout": engine.STATE_TIMEOUT}
+    assert _sans_env(kwargs) == {"check": False, "capture": True, "timeout": engine.STATE_TIMEOUT}
     assert got.returncode == 0
 
 
@@ -660,7 +680,11 @@ def test_sync_state_builds_command_with_peer_and_strategy(monkeypatch):
         "theirs",
         "--json",
     ]
-    assert kwargs == {"check": False, "capture": True, "timeout": engine.FEDERATION_TIMEOUT * 2}
+    assert _sans_env(kwargs) == {
+        "check": False,
+        "capture": True,
+        "timeout": engine.FEDERATION_TIMEOUT * 2,
+    }
     assert got == engine.SyncOutcome(ok=True)
 
 
@@ -982,3 +1006,52 @@ def test_clone_remote_child_env_carries_fsck_allowance(tmp_path, monkeypatch):
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: kwargs.append(k) or Completed(0, "", ""))
     engine.BdEngine().clone_remote(tmp_path, "file:///srv/r")
     assert kwargs and kwargs[-1]["env"]["BEADS_FSCK_TIMEOUT"] == str(engine.FSCK_TIMEOUT)
+
+
+# ---- bh-0j84u0: bh's own bd calls never inherit bd's unfenced dolt auto-push ---------------
+
+
+def test_invoke_and_bd_run_carry_auto_push_off(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append(k) or Completed(0, "", ""))
+    monkeypatch.delenv("BD_DOLT_AUTO_PUSH", raising=False)
+
+    engine.BdEngine().invoke(["show", "x-1"], cwd="/hive", capture=True)
+    bd.run(["show", "x-1"], "/hive", capture=True)
+
+    assert [k["env"]["BD_DOLT_AUTO_PUSH"] for k in calls] == ["false", "false"]
+
+
+def test_user_set_auto_push_true_is_overridden_with_a_debug_line(monkeypatch, caplog):
+    calls = []
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append(k) or Completed(0, "", ""))
+    monkeypatch.setenv("BD_DOLT_AUTO_PUSH", "true")
+
+    with caplog.at_level("DEBUG", logger="beadhive.engine"):
+        bd.run(["show", "x-1"], "/hive", capture=True)
+        bd.run(["show", "x-1"], "/hive", capture=True, env={"BD_DOLT_AUTO_PUSH": "true", "A": "1"})
+
+    assert [k["env"]["BD_DOLT_AUTO_PUSH"] for k in calls] == ["false", "false"]
+    assert calls[1]["env"]["A"] == "1"
+    assert sum("overriding BD_DOLT_AUTO_PUSH" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_serve_supervisor_spawns_bd_with_auto_push_off(monkeypatch, tmp_path):
+    from beadhive_beads_client import service
+
+    seen = {}
+    monkeypatch.setenv("BD_DOLT_AUTO_PUSH", "true")
+    monkeypatch.setattr(service.subprocess, "Popen", lambda argv, **k: seen.update(k))
+    spec = type(
+        "S",
+        (),
+        {
+            "bd_executable": "bd",
+            "repo_root": tmp_path,
+            "paths": type("P", (), {"log": tmp_path / "log"})(),
+        },
+    )()
+
+    service._spawn(spec, tmp_path / "tok", 1234)
+
+    assert seen["env"]["BD_DOLT_AUTO_PUSH"] == "false"

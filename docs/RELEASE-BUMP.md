@@ -1,6 +1,12 @@
 # Choosing the version with `just bump`
 
 `just bump` is the local, reversible half of a release (signed release commit, changelog, tag).
+It first runs the oracle drift gate (`just check-oracle-drift`): a native-owned operation whose
+Python no longer matches its recorded corpus refuses the bump and names the operation (ADR
+Decision 9 rule 6). The same recipe then runs the oracle anti-cheat gate
+(`tests/harness/oracle_anticheat.py check`, bh-3gbjky), so a tree whose anti-cheat check fails (a
+dropped baseline case, an unpinned spawn, an unscanned source) also refuses the bump, naming the
+failure, before the release transaction runs.
 `just release` stays the one-way step. The version is chosen one of three mutually exclusive ways:
 
 | Form | Meaning |
@@ -48,6 +54,142 @@ A hive NOT in shared mode is unchanged: nothing is fetched, and local `main` ahe
 many landed commits is the normal hold-main flow. The `just release` check runs this tree's
 `scripts/release_origin_check.py <hive>` (exit 0 clear, 1 refused); it is not a `bh` verb.
 
+## Proving main's tip remotely before the bump (`release-exact`, bh-9booql)
+
+Trust ADR Amendment RX (`docs/design/remote-verdict-trust-adr.md`), step 1 (preflight-only).
+Off by default: nothing below happens unless a routed `gh-actions` entry with `dispatch:
+main-with-input` lists `release-exact` in its `work.validation_trust` `shadow_at` or `accept_at`.
+With it configured nowhere, `bh release attest`, `bh release preflight` and `just bump` behave
+exactly as before.
+
+| Step | What runs |
+|---|---|
+| `just remote-attest` | Main's tip R goes out as a `release-exact` run under the release label `release-<12 hex of R>`, every release key, `gate` or `shadow` by the config; the gate runs are waited on. An accepted key is kept in the attested store, never in the local ledger or a marker. Then every release key still without a proof runs locally, as `just attest` would. Refused, with nothing sent, unless `release-exact` is configured and HEAD is main's tip. |
+| `just bump` (preflight) | With `release-exact` in an `accept`-mode entry's `accept_at` and the hive on the local, `relaxed`, unshared land path (R5), a key with no local verdict is satisfied by an accepted `release-exact` attestation of R, re-verified now (TTL, pins and allow-lists re-read). The output names each key's source. A key outside `accept_keys`, an expired TTL or a removed pin refuses and names the key. A commit that is not main's tip reads the local ledger only. |
+| `just bump` (bump tree B) | B's own `release-exact` run is fired in the background (evidence only, RX.7). When the column is accepted, B's local gate also moves to the background as a keys-path `attest --if-needed` that carries from R where R has a local verdict and runs every other release key on B. That is new: the old background gate ran the full legacy command. `just release` waits on it as before. |
+
+Under step 1 the pre-push hook, `bh release await`, `bh release preview`, the bump-parent check
+and every land stay at the `finish` column and read the local ledger only: the last local check
+before publication remains. `remote-attest` is a script for now, not `bh release attest
+--remote`, because a new flag changes the published operation catalog. It is not named
+`attest-remote`, because every `attest-*` recipe is an attest key.
+`scripts/release_attest_remote.py <rev> --no-local` is its shadow-only mode (dispatch and ingest,
+no local run). Adding the column to `shadow_at`, the shadow bar (X1-X10), moving it to `accept_at`
+and rollback are in the [release-exact runbook](runbooks/release-exact.md).
+
+## Step 2: the release push reads B's `release-exact` proof (bh-qe5hk5.4)
+
+Trust ADR Amendment RX, RX.6. Its own switch, off by default and separate from step 1:
+`release_push: true` on the `work.validation_trust` entry. The config refuses it unless that entry
+is in `mode: accept` with `release-exact` in `accept_at` (step 1). Every entry accepting
+`release-exact` must set it, or step 2 stays off for the hive. The operator sets it only once the
+step 2 bar (RX.8, X8-X10) is met, and accepts RX.9's step 2 residual by doing so: for an accepted
+key, no local run happens before `main` and the tag leave the factory.
+
+| Step | What runs under step 2 |
+|---|---|
+| `just bump` (bump tree B) | B's own `release-exact` run is fired in the background, as under step 1, with a small run record beside its log (pid, host, commit; no verdict). B's local gate does **not** run now. If the remote run cannot start, step 1's background local gate runs instead. |
+| `just release` (before the push) | `scripts/release_push_gate.py prepare <tag>` first runs, locally on B, the release keys no release-push entry routes and accepts (the routing entry's `accepts` and the trust rule's `accept_keys`), while B's remote run is still going; it then waits for that run (for what is left of `--timeout`) and reads B's release profile: a key with no local verdict stands on an accepted `release-exact` attestation of B, re-verified now. Any routed key not accepted, red, advisory, expired or unverifiable runs locally on B afterwards (a key the release receipt marks unaffected carries from R where R has a local verdict). A local red outvotes a remote green. Green: it writes the release-push record and the push goes ahead. Still unproven: exit 5, and the release stops before anything leaves. |
+| the pre-push hook | Only for a push that carries exactly one tag beside `main` while the release-push record exists: `scripts/release_push_gate.py hook <B> <tag>` re-checks the switch, the record (this B, this tag, this host), that the tag names main's tip, and every attestation, offline. Green skips the local gate; anything else runs it, unchanged. No key runs and nothing remote is asked inside the push. |
+| `bh release await` | For main's tip under step 2, also reads B's `release-exact` attestations. |
+
+How the hook tells the release push from an ordinary push is RX.6's open design point. Here it is
+both signals: the tag ref on the hook's stdin and the release-push record that only `just
+release` writes. The record lives in `<git-common-dir>/bh/release/release-push.json`. It holds no
+verdict and no remote result. Remote results are never written to the local ledger. A hive whose
+`push-main` profile selects a key its `release` profile does not keeps today's push gate.
+
+**Step 2 off** (the switch absent or false): `prepare` prints nothing and exits 4 and writes no
+record, so the release push meets today's local hook. A record left behind from before a rollback
+can still bring a tagged push to the hook's step 2 read, which re-checks the switch, finds it off
+and falls through to today's local gate. **Rollback** (RX.10): remove `release_push`. A release in
+flight then meets the local gate at the push (the hook's miss path), and `bh release await` reads
+the local ledger only again. Step 1 stays as configured.
+
+### Timing note: the tail after B's run (bh-34saje)
+
+This is the time from GitHub finishing B's `release-exact` run to the push. The v0.54.0 column
+comes from its release log and file times. The "after" column is a dry rehearsal of each read on
+the same ledger (about 21,500 run manifests), with no push. Wait lags give the maximum and, in
+brackets, the average.
+
+| Step | v0.54.0 | After |
+|---|---|---|
+| B's background run sees GitHub's result and ingests it | ~38 s (polls up to 60 s apart) | polls up to 15 s apart (7.5 s); ingest unchanged |
+| B's background run: closing proof read | ~70 s | 12.4 s |
+| `prepare` sees B's process end | up to 10 s | up to 2 s |
+| `prepare`: proof read, then the record | ~76 s | 14.1 s |
+| `push-main.sh` reads origin before the push | <1 s | <1 s |
+| pre-push `bh-fence` | 3.2 s | 3.9 s (unchanged) |
+| pre-push `main-gate`: the hook's re-read | 76.7 s | 17.9 s |
+| transport, then the ls-remote checks | ~3 s | ~3 s |
+| **total** | **~273 s** | **~60-80 s** |
+
+Each of the three proof reads looked up every key's verdict twice. Every lookup parsed every run
+manifest again, so each read made 22 full scans. Now each read runs inside one manifest-cache
+scope and parses the manifests once, and each script loads the effective config once. The
+verdicts are the same. Each read still re-verifies every proof. The hook's re-read stays, because
+it is the guard that B is still proven at the push. `prepare`, the hook and B's run each print
+how long their read took.
+
+## Step 2 without R's proof: `just bump` then `just release` (bh-er64ua)
+
+Under step 2, `just release` already proves every release key of B, the exact tree it publishes,
+before anything is pushed. R's proof at the bump preflight then only fails early, and it costs a
+second full GitHub round trip per release (`just remote-attest`, about 16 minutes on v0.54.0). The
+host key `release.preflight_defers_to_push` (default `false`;
+[CONFIGURATION.md](CONFIGURATION.md#release-preflight-defers-to-push)) lets the preflight pass
+without it. The key only takes effect when all of these hold:
+
+- the key is `true` in **this host's** config document. Only the host layer is read: a value
+  in a fleet document (`fleet.yaml` or the SQL route's) or in a per-hive `release` override is
+  ignored, so each frame opts in for its own bump;
+- the hive's config accepts `release-exact` and turns on step 2 (`release_push`, RX.6);
+- R is the integration branch's tip;
+- R's read refused only because release keys have no proof: it gave one line per release key,
+  and every failing key has no local verdict and no accepted `release-exact` attestation of R.
+  A local current verdict at R that is not green is a measured red, not a missing proof, and
+  still refuses. So does a read that gives no per-key lines (an unresolved tree, an empty
+  catalog, a disabled catalog key: B's read at `just release` would refuse the same way, only
+  later), and a read where every key has a proof but the catalog drift or always-run check
+  failed;
+- the catalog drift check and the always-run check pass at R. R's read runs them only once
+  every key is green, so on this path the preflight runs both itself, exactly as a proven R
+  would have them run: the drift check on R's tree, the always-run set in the hive's clone,
+  whose HEAD is R at the preflight.
+
+Otherwise the preflight refuses. With the key off, `release-exact` not accepted, or R not the
+tip, the output is byte for byte today's. With the key on and step 2 off, or with any refusal
+above, it adds one line naming why the key did not apply. R is still read first: a green R
+passes with the usual per-key sources, and the origin/main compare (shared integration), the
+clean-tree check and the bump-parent check (RX.5) are unchanged.
+
+The step-2 path, with no `just remote-attest`:
+
+| Step | What happens |
+|---|---|
+| `just bump` | The preflight reads R. When R is not proven, it passes and says so: `→ R <sha> not proven: B's release-exact run and the release push will prove every release key of B before the push`, followed by each key's line. The bump writes B and its local tag, and fires B's own `release-exact` run in the background, as under step 2. B's local gate does not run now. If B's run cannot start, step 1's background local gate runs every key on B instead. The bump-parent relaxation (RX.5) is a config read, so it holds with nothing proven at R: no key carries from R, and every key runs on B. |
+| `just release` | `scripts/release_push_gate.py prepare` proves every release key of B, as in the step-2 table above: accepted keys from B's run, every other key locally on B. Green arms the push. |
+
+**When B's run comes back red on a key.** That key has no accepted attestation, so `prepare` runs
+it locally on B. If the local run is red too, `prepare` exits 5 with `✗ release push: B <sha> is
+not proven (...) — NOTHING WAS PUSHED`, and `just release` stops before `push-main.sh`. Main and
+the tag are still local. Undo the bump with `bh release recover` (it measures the remote first),
+then `bh release recover --apply`, which restores the pre-bump tip and deletes the local tag. Fix
+forward on main, then run `just bump` again.
+
+**Why this changes no trust rule.** Every published tree is still proven exactly: B's
+`release-exact` attestations name B's commit and tree, and the rest of B's keys run locally on
+B (R1). Nothing carries into `release-exact`: R's proof is not used for B, and nothing from R
+becomes a `release-exact` verdict of B (R2). The change removes a check of R, a tree that is
+never published. It removes no check of B. `just remote-attest` is still available. It warns
+early, and on a host without the key it gives the proof the preflight needs.
+
+The key is read by the `bh` that `just bump` runs (`BH_EXEC`, the installed `bh` by default). A
+`bh` older than this change refuses the unknown key when it loads the host config, so set the key
+only after the installed `bh` includes this change. Rollback: `bh config unset
+release.preflight_defers_to_push --scope host`.
+
 ## Exact-version rule
 
 The version must be an immediate successor of the current version (PEP 440, as the repo's
@@ -59,6 +201,27 @@ The version must be an immediate successor of the current version (PEP 440, as t
   later kind (`a` then `b` then `rc`).
 - Refused, listing the allowed successors: equal or lower versions, skipped versions, malformed or
   non-canonical versions, a `v` prefix, and a version whose local tag already exists.
+
+## Release gates take priority on the validation broker (bh-2kptjs)
+
+Heavy validation work queues on the broker, which admits by priority class (critical path, then
+check/submit, then merge/land, then background; [validation broker
+ADR](design/validation-broker-adr.md)). Release work is the `critical-path` class, so with other
+heavy holders queued a release gate is admitted next, not in arrival order. No new lock was added:
+this reuses the broker's `PriorityClass` (`engine: local`; the default slots engine has no classes
+and admits first come first served).
+
+- **Automatic.** A gate run in phase `release`, `push-main`, `bump`, `attest` or `release-exact`
+  is `critical-path` (the pre-push `push-main` gate and the `bh release` gates use these phases).
+  The `just attest`, `just remote-attest` and `just bump` recipes also export
+  `BH_VALIDATION_RELEASE=1`, so the attest keys they start inherit the class.
+- **A release's finishes and hand-run gates.** Export `BH_VALIDATION_RELEASE=1` (`1`, `true`,
+  `yes` or `on`; anything else is ignored) in the session that runs `bh work finish`, `bh release
+  attest` or a full suite for the release. The gate's key group (`CheckoutKeyRunner.run_group`, the
+  path finish, attest and push-main use) and the native full-suite recipe read it from that
+  process's environment, so every gate it starts is lifted, whatever its phase. Unset it afterwards.
+  A gate started by another process (a daemon, another shell) does not see your export.
+- It only reorders the queue: it never preempts a running holder.
 
 ## Refused cz flags
 
@@ -81,20 +244,22 @@ the wire release a built crate embeds (`--embedded-wire`).
 ## Vendored crate inputs and publishing the crate (bh-ajspqt)
 
 `cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
-reads three repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+reads five repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
 `build.rs` prefers those copies:
 
 | vendored copy | repo source |
 |---|---|
 | `vendor/wire/index.json` | `docs/schemas/wire/index.json` |
 | `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
+| `vendor/wire/v<latest>/operation-catalog-v1.schema.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.schema.json` |
 | `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
+| `vendor/native-audit.ndjson` | `tests/oracle/native-audit.ndjson` |
 
 (The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)
 `scripts/sync-crate-vendor.py --check` runs in `just architecture-structural-check` and fails on a
 missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/sync-crate-vendor.py
 --sync` and commit the result whenever a wire release lands (it changes `index.json` and
-`latest`) or `native-owned.json` changes**; the check tells you when you forgot.
+`latest`) or `native-owned.json` or `native-audit.ndjson` changes**; the check tells you when you forgot.
 
 Two forms of the crates.io dry run, neither of which can publish:
 
@@ -194,3 +359,114 @@ workflow with `rehearsal=false` for the tag: a fresh run rebuilds everything and
 `publish`, because the upload has no skip-existing and PyPI refuses the existing files, so the
 jobs after it never run. `github-release` refreshes the assets of an existing release with
 `--clobber`; `attest` signs the release manifest again over the same pure wheel.
+
+## Promoting `stable` (bh-j7geev)
+
+Release-channels ADR ([release-channels-adr.md](design/release-channels-adr.md)), Decision 1.
+`release.yml` moves only `latest`, on every publish. `stable` moves only when the operator runs
+`.github/workflows/promote-stable.yml`; nothing promotes it automatically and no agent dispatches
+or approves it. An agent may prepare the soak evidence below and ask. That is a rule of the
+process, not something GitHub enforces on the branch: the `stable-channel` environment gates the
+workflow, and `stable` itself has no ruleset (see
+[What the environment does not cover](#what-the-environment-does-not-cover)).
+
+**Before dispatching, the operator checks two things the workflow cannot:**
+
+- [ ] the factory has run the version, or a later one in the same minor line;
+- [ ] no open regression bead names it.
+
+**Dispatch** (operator only): `gh workflow run promote-stable.yml --ref main -f version=<X.Y.Z>`,
+adding `-f soak_waiver='<reason>'` only to promote before the soak ends. Then approve the
+`stable-channel` deployment in GitHub. The run refuses, and moves nothing, at the first check that
+fails:
+
+| Step | Refuses |
+|---|---|
+| environment gate (`scripts/promote-stable.py gate`) | `STABLE_CHANNEL_OPERATOR` unset on the environment; a run not dispatched by that login or not from `main`; an environment whose required reviewer is not that login alone, that lets admins bypass, or that deploys from anything but branch `main`; a run with no approval by that login for `stable-channel` |
+| version | anything not `MAJOR.MINOR.PATCH` (a leading `v` is stripped) |
+| tag (`promote-stable.py tag`) | no such tag on origin (never released), or a lightweight tag |
+| PyPI | not on PyPI, inconclusive, or yanked |
+| soak (`promote-stable.py soak`) | no published GitHub release for the tag (missing, draft or pre-release), or `published_at` less than 7 days ago with no `soak_waiver` |
+| toolchain | `scripts/check-channel-toolchain.py --channel stable --verify-bh`: bd below 1.3.4 or at 1.4.0 and above, or a tagged Nix `bh` that does not build or report the version |
+| fast-forward (`promote-stable.py promote`) | a missing `stable` (it is never created here), or a tag that does not descend from `stable` (a rewind or a fork); the push is never forced, so git also refuses it if `stable` moved since the check |
+
+Re-promoting the version `stable` already names is a no-op, not an error. The step summary is the
+audit record: requested version and actor, environment and approver, tag, PyPI, `published_at`,
+soak age or waiver reason, toolchain result, previous `stable` and the result. The environment's
+deployment history records the approval and its time.
+
+**Rollback is forward.** A bad release on `stable` is answered by a fix release, promoted with a
+waiver if it cannot wait. Moving `stable` backwards (deleting and re-creating the branch) is an
+operator act out of band, recorded as an amendment to the ADR.
+
+**Rehearsal.** The environment deploys from `main` only, so a change to the workflow is rehearsed
+against a scratch repository: `tests/test_promote_stable.py` drives `promote-stable.py` against a
+bare scratch origin, and `python3 scripts/promote-stable.py promote --repo <scratch clone> --tag
+v<X.Y.Z> --dry-run` runs the fast-forward check against any clone without pushing.
+
+### The `stable-channel` environment (a beadhive/infra setting)
+
+The workflow refuses to promote until this exists exactly as below; GitHub would otherwise
+auto-create an unprotected environment of that name on the first dispatch. It is configured in
+`beadhive/infra` (bh-infra writes go through the Mac session), not in this repository.
+
+| Setting | Value |
+|---|---|
+| Repository | `beadhive/beadhive` |
+| Environment name | `stable-channel` (the workflow names it in `jobs.promote.environment.name`) |
+| Required reviewers | exactly one: the operator's GitHub **user** account; no team, no second user |
+| Prevent self-review | **off**: the operator both dispatches and approves, and no one else may approve |
+| Wait timer | none (the soak is measured from `published_at` by the workflow) |
+| Allow administrators to bypass configured protection rules | **off** (`can_admins_bypass: false`) |
+| Deployment branches and tags | selected branches and tags, one rule: branch `main`; no tag rule |
+| Environment variable | `STABLE_CHANNEL_OPERATOR` = the operator's GitHub login, set on the environment (not as a repository variable) |
+| Environment secrets | none: the job uses only the run's `GITHUB_TOKEN` (`contents: write`, `actions: read`) |
+| Custom deployment protection rules | none |
+
+The workflow reads `vars.STABLE_CHANNEL_OPERATOR`, then `GET
+/repos/beadhive/beadhive/environments/stable-channel`, its `/deployment-branch-policies`, and
+`GET /repos/beadhive/beadhive/actions/runs/<run id>/approvals`, and checks each row above that the
+API exposes. In the GitHub Terraform/OpenTofu provider this is a `github_repository_environment`
+(`environment = "stable-channel"`, `can_admins_bypass = false`, `prevent_self_review = false`,
+`reviewers { users = [<operator user id>] }`, `deployment_branch_policy { protected_branches =
+false, custom_branch_policies = true }`), a `github_repository_environment_deployment_policy`
+(`branch_pattern = "main"`) and a `github_actions_environment_variable`
+(`variable_name = "STABLE_CHANNEL_OPERATOR"`); check the spelling against the provider version
+`beadhive/infra` pins. If a dispatch ran before the environment was applied, GitHub has already
+created an empty `stable-channel`: import it rather than create it.
+
+### What the environment does not cover
+
+The environment gates the **workflow**, not the **branch**. Today:
+
+- `stable` has **no ruleset** and no branch protection. Any token with `contents: write` (an
+  agent's, a personal access token, or another workflow's `GITHUB_TOKEN`) can `git push` `stable`
+  directly, including a forced rewind, without running `promote-stable.yml` and without the
+  operator's approval. The environment's approval record would show nothing.
+- What the workflow guarantees is narrower: a promotion made **through it** was dispatched from
+  `main` by the operator, approved by the operator, soaked (or waived in writing), and a
+  fast-forward. Its push is not forced, so git refuses a non-fast-forward of the `stable` origin
+  advertises at push time and the update fails if `stable` moved in between; origin applies no
+  fast-forward rule of its own.
+
+**Open operator decision (not specified here):** whether to add a ruleset on `stable` that
+restricts updates, deletions and force pushes, with the only bypass an app whose key is an
+environment secret of `stable-channel`, so that only an approved run of this workflow could move
+the branch. Until that is decided and applied in `beadhive/infra`, a direct push to `stable` is
+possible, and the environment's deployment history is the audit trail only for promotions made
+through the workflow.
+
+### Checking the applied environment
+
+To check the applied environment without dispatching anything, feed the gate the live answers and
+a stand-in approval:
+
+```sh
+gh api repos/beadhive/beadhive/environments/stable-channel > env.json
+gh api repos/beadhive/beadhive/environments/stable-channel/deployment-branch-policies > policies.json
+printf '[{"state":"approved","environments":[{"name":"stable-channel"}],"user":{"login":"%s"}}]' \
+  "$OPERATOR_LOGIN" > approvals.json
+python3 scripts/promote-stable.py gate --environment-json env.json \
+  --branch-policies-json policies.json --approvals-json approvals.json \
+  --operator "$OPERATOR_LOGIN" --actor "$OPERATOR_LOGIN" --ref refs/heads/main
+```

@@ -338,14 +338,16 @@ def validate(key: str, value: str) -> str:
 
 
 def read(main) -> PairingPolicy:
-    """The policy stored in the hive at ``main`` (one ``bd config list --json`` read).
+    """The policy stored in the hive at ``main`` (one ``bd config list --json`` read, or the
+    command's open Beads session's ``config.list`` when one is bound:
+    :func:`beadhive.bd.config_list`).
 
     Any failure to read reads as :data:`DEFAULT` — every switch off, exactly 0.22.x behaviour —
     because a hive whose data cannot be read has not opted into anything."""
-    from . import bd_cli
+    from . import bd
 
     try:
-        rows = bd_cli.routes(main).config_list()
+        rows = bd.config_list(main, prefix=PREFIX)
     except Exception:
         return DEFAULT
     return parse(rows if isinstance(rows, dict) else None)

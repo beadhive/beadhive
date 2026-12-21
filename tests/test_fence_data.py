@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,8 +23,12 @@ from beadhive import fence_schema as fs
 class FakeEngine:
     """Just enough of a Dolt node to drive :class:`fd.FenceNode` without an engine."""
 
-    def __init__(self, *, triggers=None, procedure=False, writer=None, ignore=(False, False)):
+    def __init__(
+        self, *, triggers=None, procedure=False, writer=None, ignore=(False, False), tables=()
+    ):
         self.triggers = set(triggers or ())
+        #: the fs.GUARDED_IF_PRESENT tables the store has (none: a schema v66 store)
+        self.tables = set(tables)
         self.procedure = procedure
         self.writer = writer
         self.ignore_head, self.ignore_work = ignore
@@ -38,6 +43,10 @@ class FakeEngine:
 
     def query(self, sql):
         s = sql.lower()
+        if "information_schema.tables" in s and "table_name in (" in s:
+            # fs.PRESENT_TABLES_QUERY, or the Dolt adapter's table_guards read
+            asked = set(re.findall(r"'(\w+)'", s.split("table_name in (", 1)[1]))
+            return [{"TABLE_NAME": t} for t in sorted(self.tables & asked)]
         if "information_schema.tables" in s:
             return [{"n": int(self.writer is not None)}]
         if "information_schema.triggers" in s:
@@ -69,7 +78,7 @@ class FakeEngine:
             self.writer = (frame, epoch)
         if "create procedure" in joined and self.complete_on_install:
             self.procedure = True
-            self.triggers |= set(fs.trigger_names())
+            self.triggers |= set(re.findall(r"create trigger (\w+)", joined))
         if "replace into dolt_ignore" in joined:
             self.ignore_work = True
 
@@ -112,6 +121,34 @@ def test_a_node_short_of_44_refuses_to_act_as_writer():
         node.require_writer_ready()
 
 
+def test_a_v74_node_expects_the_v74_tables_triggers_too():
+    """bh-h4a82k.6: the expected set follows the node's own tables. A v66 node that bd 1.4
+    migrated keeps its 44 but is now short of the 12 on the v74 tables: it refuses to act as
+    writer, through the port's conformance and the node's own report alike."""
+    v74 = fs.GUARDED_IF_PRESENT
+    engine = FakeEngine(triggers=fs.trigger_names(), procedure=True, writer=("a", 1), tables=v74)
+    node = fd.FenceNode(engine)
+    report = node.guard_report()
+    assert report.tables == frozenset(v74) and report.expected_count == 56
+    assert (report.count, report.total, len(report.missing), report.complete) == (44, 44, 12, False)
+    assert "44 of 56" in report.describe()
+    port = node.guard_conformance()
+    assert (port.expected, port.present, port.missing) == (56, 44, report.missing)
+    with pytest.raises(fd.GuardIncomplete, match="44 of 56.*bh_guard_epoch_minted_addresses_ins"):
+        node.require_writer_ready()
+    engine.triggers = set(fs.trigger_names(v74))
+    assert node.guard_report().complete and node.guard_conformance().missing == ()
+
+
+def test_a_v66_node_is_unchanged():
+    engine = FakeEngine(triggers=fs.trigger_names(), procedure=True, writer=("a", 1))
+    node = fd.FenceNode(engine)
+    report = node.require_writer_ready()
+    assert (report.tables, report.expected_count, report.count) == (frozenset(), 44, 44)
+    assert report.expected == tuple(fs.trigger_names())
+    assert node.guard_conformance().expected == 44
+
+
 # ---- install -----------------------------------------------------------------------------
 
 
@@ -127,6 +164,25 @@ def test_first_install_seeds_then_reinstall_only_rebuilds_the_guard():
     again = node.install("z", 99)
     assert not again.seeded and again.writer.frame == "a" and again.writer.epoch == 7
     assert engine.executed[1] == fs.install_statements(None)
+
+
+def test_install_reads_the_store_and_guards_the_v74_tables_it_has():
+    """A first install on a v74 store and a re-install on a migrated one both guard the v74
+    tables, because the install reads the store's tables first."""
+    v74 = fs.GUARDED_IF_PRESENT
+    engine = FakeEngine(tables=v74)
+    first = fd.FenceNode(engine).install("a", 7, revision="r7")
+    assert engine.executed[0] == fs.install_statements(("a", 7, "r7"), v74)
+    assert first.guard.complete and first.guard.total == 56
+
+    migrated = FakeEngine()
+    node = fd.FenceNode(migrated)
+    assert node.install("a", 7).guard.total == 44
+    migrated.tables = set(v74)  # bd 1.4 migrates the store: v74 tables, no triggers on them
+    assert not node.guard_report().complete
+    again = node.install("z", 99)
+    assert migrated.executed[-1] == fs.install_statements(None, v74)
+    assert again.guard.complete and again.guard.total == 56 and not again.seeded
 
 
 def test_install_that_leaves_the_guard_short_raises():
@@ -208,6 +264,287 @@ def test_push_maps_a_rejection_to_false_and_anything_else_to_unreachable(monkeyp
     assert engine.push() is False
     with pytest.raises(writer_adopt.DataUnreachable):
         engine.push()
+
+
+# ---- server mode: one `bd sql` per batch (bh-94yupe) -------------------------------------
+
+
+def _bd_recorder(monkeypatch, rc: int = 0, err: str = ""):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, rc, "", err)
+
+    monkeypatch.setattr(fd, "run", fake_run)
+    return calls
+
+
+def test_server_execute_sends_the_whole_batch_as_one_bd_sql(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    engine = fd.BdServerEngine(tmp_path)
+    install = fs.install_statements(("a", 1, "r1"))
+    engine.execute(install)
+    assert len(calls) == 1
+    assert calls[0][:4] == ["bd", "-C", str(tmp_path), "sql"]
+    assert calls[0][4] == "; ".join(install)  # trigger bodies ride intact, ';' and all
+    engine.execute([])
+    engine.execute_session([])
+    assert len(calls) == 1  # an empty batch makes no call
+
+
+def test_server_execute_session_no_longer_refuses_a_semicolon(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    body = fs.guard_statements(("issues",))[3]  # a trigger body: `begin ...; ...; end`
+    assert body.startswith("CREATE TRIGGER") and ";" in body
+    fd.BdServerEngine(tmp_path).execute_session(["SET @x = 'a;b'", body])
+    assert calls == [["bd", "-C", str(tmp_path), "sql", f"SET @x = 'a;b'; {body}"]]
+
+
+def test_a_failure_inside_a_server_batch_raises_naming_the_whole_batch(monkeypatch, tmp_path):
+    _bd_recorder(monkeypatch, rc=1, err="Error 1146: table not found: nope")
+    engine = fd.BdServerEngine(tmp_path)
+    with pytest.raises(
+        fd.SqlFailed, match=r"batch of 3 statements .*may have run.*table not found"
+    ):
+        engine.execute(["CREATE TABLE t (id INT)", "INSERT INTO nope VALUES (1)", "SELECT 1"])
+    with pytest.raises(fd.SqlFailed, match=r"batch of 2 statements"):
+        engine.execute_session(["SET @a = 1", "INSERT INTO nope VALUES (1)"])
+    with pytest.raises(fd.SqlFailed, match=r"statement 'INSERT INTO nope': Error 1146"):
+        engine.execute(["INSERT INTO nope VALUES (1)"])
+
+
+def test_a_batch_past_the_argv_limit_is_split_in_order(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    monkeypatch.setattr(fd, "_BATCH_MAX_BYTES", 30)
+    statements = ["INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)", "x" * 50, "SELECT 1"]
+    fd.BdServerEngine(tmp_path).execute(statements)
+    assert [c[4] for c in calls] == statements  # each run fits alone; order kept
+    calls.clear()
+    monkeypatch.setattr(fd, "_BATCH_MAX_BYTES", 60)
+    fd.BdServerEngine(tmp_path).execute(statements)
+    assert [c[4] for c in calls] == ["; ".join(statements[:2]), "; ".join(statements[2:])]
+
+
+def test_a_failed_chunk_stops_the_later_chunks(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch, rc=1, err="boom")
+    monkeypatch.setattr(fd, "_BATCH_MAX_BYTES", 30)
+    with pytest.raises(fd.SqlFailed, match="boom"):
+        fd.BdServerEngine(tmp_path).execute(["INSERT INTO t VALUES (1)"] * 3)
+    assert len(calls) == 1
+
+
+def test_a_statement_over_the_argv_limit_is_sql_failed_with_nothing_sent(monkeypatch, tmp_path):
+    """exec refuses one argv string over MAX_ARG_STRLEN with E2BIG (an OSError); every caller
+    (frame_merge's session batch included) catches only SqlFailed, so it must be that."""
+    calls = _bd_recorder(monkeypatch)
+    engine = fd.BdServerEngine(tmp_path)
+    huge = "INSERT INTO t VALUES ('" + "x" * (fd._ARG_MAX_BYTES) + "')"
+    with pytest.raises(fd.SqlFailed, match=r"over the \d+-byte argv limit; nothing was sent"):
+        engine.execute([huge])
+    with pytest.raises(fd.SqlFailed, match=r"batch of 2 statements .*argv limit"):
+        engine.execute_session(["SET @a = 1", huge])  # a session batch is never split
+    assert calls == []
+
+
+def test_an_oversize_statement_after_smaller_ones_sends_nothing(monkeypatch, tmp_path):
+    """The oversize statement lands in a later chunk of its own; every chunk is size-checked
+    before the first is sent, so the earlier chunks never run and "nothing was sent" holds."""
+    calls = _bd_recorder(monkeypatch)
+    huge = "INSERT INTO t VALUES ('" + "x" * (140 * 1024) + "')"
+    assert len(fd._chunks(["SELECT 1", huge])) == 2
+    with pytest.raises(fd.SqlFailed, match=r"statement 'INSERT INTO t' .*nothing was sent"):
+        fd.BdServerEngine(tmp_path).execute(["SELECT 1", huge])
+    assert calls == []
+
+
+def test_an_e2big_exec_is_sql_failed_and_other_os_errors_pass(monkeypatch, tmp_path):
+    import errno
+
+    def refuse(code):
+        def fake_run(cmd, **_):
+            raise OSError(code, os.strerror(code))
+
+        return fake_run
+
+    engine = fd.BdServerEngine(tmp_path)
+    monkeypatch.setattr(fd, "run", refuse(errno.E2BIG))
+    with pytest.raises(fd.SqlFailed, match="not sent"):
+        engine.execute(["SELECT 1"])
+    monkeypatch.setattr(fd, "run", refuse(errno.EACCES))
+    with pytest.raises(PermissionError):
+        engine.execute(["SELECT 1"])
+
+
+#: A planted dummy ``mysql_native_password`` hash (never a real credential).
+_DUMMY_HASH = "*" + "D00DFEEDC0FFEE" * 2 + "0123456789AB"
+
+
+def _hex_runs(text: str) -> list[str]:
+    import re
+
+    return re.findall(r"[0-9A-Fa-f]{6,}", text)
+
+
+def test_a_failed_batch_is_described_by_verb_never_by_literal(monkeypatch, tmp_path):
+    _bd_recorder(monkeypatch, rc=1, err="Error 1396: Operation DROP USER failed")
+    engine = fd.BdServerEngine(tmp_path)
+    create = f"CREATE USER 'probe'@'%' IDENTIFIED WITH mysql_native_password AS '{_DUMMY_HASH}'"
+    for batch in ([create], ["DROP USER 'probe'@'%'", create], [create, "SELECT 1"]):
+        with pytest.raises(fd.SqlFailed) as failed:
+            engine.execute(batch)
+        message = str(failed.value).replace(str(tmp_path), "")
+        assert "CREATE USER" in message and "probe" not in message
+        assert _hex_runs(_DUMMY_HASH)[0] not in message and not _hex_runs(message)
+    assert fd._verb("INSERT INTO zz_batch VALUES (1, 'a;b')") == "INSERT INTO zz_batch"
+    assert fd._verb("CALL DOLT_MERGE('--no-ff', 'rev')") == "CALL DOLT_MERGE"
+    assert fd._verb("SET @x = 'secret'") == "SET"
+    assert fd._verb("UPDATE t SET v = 'secret'") == "UPDATE t SET"
+    assert fd._verb("'leading literal'") == "?"
+
+
+def test_a_timed_out_batch_never_echoes_its_statements(monkeypatch, tmp_path):
+    def slow(cmd, **_):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(fd, "run", slow)
+    create = f"CREATE USER 'probe'@'%' IDENTIFIED WITH mysql_native_password AS '{_DUMMY_HASH}'"
+    with pytest.raises(fd.SqlFailed, match=r"^bd sql timed out") as failed:
+        fd.BdServerEngine(tmp_path).execute([create])
+    assert not _hex_runs(str(failed.value)) and "probe" not in str(failed.value)
+
+
+def test_server_login_account_writes_run_as_one_unverified_batch(monkeypatch, tmp_path):
+    """SQL accounts over a hive server login (``hive_server_capabilities(BdServerEngine)``) are
+    the one batch writer that does not verify: create_user(replace=True), grant and revoke each
+    send their whole batch as one ``bd sql``, so the statements after a failing one may have
+    run; the failure still surfaces as SqlFailed, which is what the operator sees (benign:
+    every account statement is one a retry converges on, see FenceEngine.execute)."""
+    from beadhive.hq_storage_composition import hive_server_capabilities
+    from beadhive_hq_storage_dolt import DoltAccounts, Revocation
+
+    calls = _bd_recorder(monkeypatch, rc=1, err="Error 1396: Operation DROP USER failed")
+    accounts = hive_server_capabilities(fd.BdServerEngine(tmp_path)).capability(DoltAccounts)
+    with pytest.raises(
+        fd.SqlFailed,
+        match=r"batch of 2 statements \('DROP USER' \.\.\. "
+        r"'CREATE USER'; statements after a failing one may have run\)",
+    ):
+        accounts.create_user("probe", "%", native_hash=_DUMMY_HASH, replace=True)
+    (sent,) = [c[4] for c in calls]
+    assert sent.startswith("DROP USER 'probe'@'%'; CREATE USER 'probe'@'%' IDENTIFIED WITH")
+    calls.clear()
+    with pytest.raises(fd.SqlFailed, match="batch of 2 statements"):
+        accounts.grant("probe", "%", {"issues": ["SELECT"], "events": ["INSERT"]}, database="d")
+    assert len(calls) == 1 and calls[0][4].count("GRANT ") == 2
+    calls.clear()
+    with pytest.raises(fd.SqlFailed, match="batch of 2 statements"):
+        accounts.revoke(
+            "probe",
+            "%",
+            [
+                Revocation(
+                    database="d",
+                    table="issues",
+                    privileges=frozenset({"SELECT"}),
+                    grant_option=True,
+                )
+            ],
+        )
+    assert len(calls) == 1 and calls[0][4].startswith("REVOKE GRANT OPTION ON")
+
+
+def test_a_batched_install_that_ran_past_a_failure_is_caught_by_the_guard_report():
+    """bd exits 0 yet a statement in the batch did not land (the case rc cannot see): the
+    install's guard-report check still refuses the node (bh-94yupe)."""
+
+    class LostTrigger(FakeEngine):
+        def execute(self, statements):
+            super().execute(statements)
+            self.triggers.discard(fs.trigger_names()[5])
+
+    with pytest.raises(fd.GuardIncomplete, match="43 of 44"):
+        fd.FenceNode(LostTrigger()).install("a", 1)
+
+
+# ---- read-only reads for a caller that only reads (bh-6kjvwd) -------------------------------
+
+_Q = "SELECT frame FROM bh_writer WHERE id = 1"
+_RO = ["bd", "-C", "{hive}", "--readonly", "sql", "--json", _Q]
+_RW = ["bd", "-C", "{hive}", "sql", "--json", _Q]
+
+
+@pytest.mark.parametrize(
+    ("read_only", "outcomes", "sent", "answer"),
+    [
+        (False, [(0, '[{"frame": "rw"}]')], [_RW], [{"frame": "rw"}]),
+        (True, [(0, '[{"frame": "ro"}]')], [_RO], [{"frame": "ro"}]),
+        (True, [(1, "refused"), (0, '[{"frame": "rw"}]')], [_RO, _RW], [{"frame": "rw"}]),
+        (True, [(1, "refused"), (1, "Error 1146: table not found")], [_RO, _RW], "table not found"),
+    ],
+    ids=["plain", "read-only", "read-only-refused-falls-back", "both-fail-raises-plain-error"],
+)
+def test_a_read_only_query_falls_back_to_the_plain_call(
+    monkeypatch, tmp_path, read_only, outcomes, sent, answer
+):
+    calls: list[list[str]] = []
+    replies = iter(outcomes)
+
+    def fake_run(cmd, **_):
+        calls.append(list(cmd))
+        rc, out = next(replies)
+        return subprocess.CompletedProcess(cmd, rc, out if rc == 0 else "", "" if rc == 0 else out)
+
+    monkeypatch.setattr(fd, "run", fake_run)
+    node = fd.FenceNode(fd.BdServerEngine(tmp_path))
+    node = fd.read_only(node) if read_only else node
+    if isinstance(answer, str):
+        with pytest.raises(fd.SqlFailed, match=answer):
+            node.query(_Q)
+    else:
+        assert node.query(_Q) == answer
+    assert calls == [[str(tmp_path) if a == "{hive}" else a for a in c] for c in sent]
+
+
+def test_a_read_only_node_keeps_its_engine_settings_and_fetches_read_write(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    db = tmp_path / "db"
+    plain = fd.FenceNode(
+        fd.BdServerEngine(tmp_path, remote="up", env={"K": "v"}, timeout=7.0, db_dir=db),
+        remote="up",
+        branch="trunk",
+    )
+    node = fd.read_only(plain)
+    engine = node.engine
+    assert isinstance(engine, fd.BdServerEngine) and engine.readonly_reads
+    assert not plain.engine.readonly_reads  # the caller's node is untouched
+    assert (engine.hive_dir, engine.remote, engine.env, engine.timeout, engine.store) == (
+        tmp_path,
+        "up",
+        {"K": "v"},
+        7.0,
+        db,
+    )
+    assert (node.remote, node.branch) == ("up", "trunk")
+    assert fd.read_only(node) is node
+    node.fetch()  # a CALL: never through --readonly
+    assert calls == [["bd", "-C", str(tmp_path), "sql", "CALL DOLT_FETCH('up')"]]
+
+
+@pytest.mark.parametrize("engine", [None, fd.DoltCliEngine(Path("/nowhere"))], ids=["fake", "cli"])
+def test_only_a_server_mode_node_gets_read_only_reads(engine):
+    node = fd.FenceNode(engine)  # type: ignore[arg-type]
+    assert fd.read_only(node) is node
+
+
+def test_a_timed_out_read_only_query_never_echoes_its_statement(monkeypatch, tmp_path):
+    def slow(cmd, **_):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(fd, "run", slow)
+    with pytest.raises(fd.SqlFailed, match=r"^bd sql timed out") as failed:
+        fd.read_only(fd.FenceNode(fd.BdServerEngine(tmp_path))).query("SELECT 'secret'")
+    assert "secret" not in str(failed.value)
 
 
 # ---- the data switch ---------------------------------------------------------------------
@@ -317,6 +654,7 @@ def test_a_process_that_never_imports_fence_data_treats_every_hive_as_legacy(tmp
     assert out.stdout.split() == ["None", "None"]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/fence_data_port.py"])
 def test_the_port_stays_a_leaf_at_module_load():
     tree = ast.parse(Path(fence_data_port.__file__).read_text())
     top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]

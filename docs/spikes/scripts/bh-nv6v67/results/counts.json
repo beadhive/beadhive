@@ -1,0 +1,4718 @@
+{
+ "durations_from_transcripts": {
+  "bh work issue": {
+   "n": 763,
+   "p50": 4.598,
+   "p95": 35.356,
+   "total_s": 7192.637
+  },
+  "bh work list": {
+   "n": 54,
+   "p50": 5.341,
+   "p95": 15.044,
+   "total_s": 401.233
+  },
+  "bh work assign": {
+   "n": 110,
+   "p50": 24.433,
+   "p95": 327.488,
+   "total_s": 6767.927
+  },
+  "bh bd gate": {
+   "n": 2,
+   "p50": 7.408,
+   "p95": 18.723,
+   "total_s": 26.131
+  },
+  "bh release": {
+   "n": 3,
+   "p50": 4.611,
+   "p95": 8.847,
+   "total_s": 18.012999999999998
+  },
+  "bh work approve": {
+   "n": 122,
+   "p50": 40.176,
+   "p95": 184.484,
+   "total_s": 9694.597
+  },
+  "bh bd search": {
+   "n": 11,
+   "p50": 9.238,
+   "p95": 55.996,
+   "total_s": 175.387
+  },
+  "bh work bounce": {
+   "n": 146,
+   "p50": 15.558,
+   "p95": 24.593,
+   "total_s": 2374.989
+  },
+  "bh report": {
+   "n": 2,
+   "p50": 4.124,
+   "p95": 4.51,
+   "total_s": 8.634
+  },
+  "bh host": {
+   "n": 14,
+   "p50": 5.345,
+   "p95": 14.213,
+   "total_s": 146.308
+  },
+  "bh work accept": {
+   "n": 1,
+   "p50": 3.852,
+   "p95": 3.852,
+   "total_s": 3.852
+  },
+  "bh bd create": {
+   "n": 35,
+   "p50": 11.487,
+   "p95": 38.938,
+   "total_s": 555.034
+  },
+  "bh bd show": {
+   "n": 153,
+   "p50": 3.287,
+   "p95": 18.759,
+   "total_s": 1005.812
+  },
+  "bh bd update": {
+   "n": 109,
+   "p50": 11.811,
+   "p95": 63.129,
+   "total_s": 2417.756
+  },
+  "bh work show": {
+   "n": 109,
+   "p50": 6.667,
+   "p95": 101.304,
+   "total_s": 2507.852
+  },
+  "bh plan file": {
+   "n": 25,
+   "p50": 30.195,
+   "p95": 120.792,
+   "total_s": 931.07
+  },
+  "bh plan check": {
+   "n": 12,
+   "p50": 5.035,
+   "p95": 15.465,
+   "total_s": 88.871
+  },
+  "bh plan verify": {
+   "n": 3,
+   "p50": 37.393,
+   "p95": 47.699,
+   "total_s": 95.829
+  },
+  "bh work start": {
+   "n": 30,
+   "p50": 21.397,
+   "p95": 32.485,
+   "total_s": 708.016
+  },
+  "bh bd comments": {
+   "n": 155,
+   "p50": 8.97,
+   "p95": 23.182,
+   "total_s": 1942.911
+  },
+  "bh work ready": {
+   "n": 29,
+   "p50": 4.982,
+   "p95": 121.376,
+   "total_s": 1190.212
+  },
+  "bh bd children": {
+   "n": 4,
+   "p50": 12.141,
+   "p95": 19.772,
+   "total_s": 49.992999999999995
+  },
+  "bh --version": {
+   "n": 107,
+   "p50": 0.47,
+   "p95": 16.741,
+   "total_s": 1063.386
+  },
+  "bh hive ready": {
+   "n": 1,
+   "p50": 17.039,
+   "p95": 17.039,
+   "total_s": 17.039
+  },
+  "bh plan show": {
+   "n": 49,
+   "p50": 6.601,
+   "p95": 34.944,
+   "total_s": 530.61
+  },
+  "bh bd list": {
+   "n": 11,
+   "p50": 3.778,
+   "p95": 61.911,
+   "total_s": 156.309
+  },
+  "bh bd dep": {
+   "n": 5,
+   "p50": 24.679,
+   "p95": 52.019,
+   "total_s": 136.532
+  },
+  "bh work abandon": {
+   "n": 8,
+   "p50": 11.837,
+   "p95": 20.134,
+   "total_s": 82.558
+  },
+  "bh bd close": {
+   "n": 7,
+   "p50": 40.776,
+   "p95": 121.655,
+   "total_s": 366.714
+  },
+  "bh hive list": {
+   "n": 5,
+   "p50": 4.558,
+   "p95": 5.161,
+   "total_s": 23.817999999999998
+  },
+  "bh hive status": {
+   "n": 4,
+   "p50": 5.098,
+   "p95": 5.239,
+   "total_s": 19.717
+  },
+  "bh hive": {
+   "n": 1,
+   "p50": 4.389,
+   "p95": 4.389,
+   "total_s": 4.389
+  },
+  "bh config show": {
+   "n": 14,
+   "p50": 5.654,
+   "p95": 9.484,
+   "total_s": 101.509
+  },
+  "bh backup": {
+   "n": 1,
+   "p50": 4.396,
+   "p95": 4.396,
+   "total_s": 4.396
+  },
+  "bh config get": {
+   "n": 53,
+   "p50": 5.22,
+   "p95": 14.223,
+   "total_s": 381.295
+  },
+  "bh plan": {
+   "n": 5,
+   "p50": 4.105,
+   "p95": 4.452,
+   "total_s": 20.168
+  },
+  "bh bd ready": {
+   "n": 2,
+   "p50": 3.715,
+   "p95": 4.104,
+   "total_s": 7.819
+  },
+  "bh worktree rm": {
+   "n": 1,
+   "p50": 4.045,
+   "p95": 4.045,
+   "total_s": 4.045
+  },
+  "bh worktree prune": {
+   "n": 5,
+   "p50": 5.616,
+   "p95": 63.046,
+   "total_s": 103.593
+  },
+  "bh work schedule": {
+   "n": 3,
+   "p50": 5.644,
+   "p95": 26.785,
+   "total_s": 37.172
+  },
+  "bh config set": {
+   "n": 6,
+   "p50": 4.597,
+   "p95": 21.114,
+   "total_s": 45.446
+  },
+  "bh hq status": {
+   "n": 2,
+   "p50": 7.512,
+   "p95": 9.553,
+   "total_s": 17.065
+  },
+  "bh work finish": {
+   "n": 5,
+   "p50": 3.419,
+   "p95": 26.562,
+   "total_s": 53.822
+  },
+  "bh hq placement": {
+   "n": 1,
+   "p50": 4.112,
+   "p95": 4.112,
+   "total_s": 4.112
+  },
+  "bh hq release-catalog": {
+   "n": 1,
+   "p50": 8.438,
+   "p95": 8.438,
+   "total_s": 8.438
+  },
+  "bh hq": {
+   "n": 4,
+   "p50": 6.584,
+   "p95": 34.37,
+   "total_s": 51.092
+  },
+  "bh work": {
+   "n": 11,
+   "p50": 4.305,
+   "p95": 5.832,
+   "total_s": 48.945
+  },
+  "bh work claim": {
+   "n": 96,
+   "p50": 34.739,
+   "p95": 68.664,
+   "total_s": 3415.855
+  },
+  "bh plugin herdr": {
+   "n": 1,
+   "p50": 16.231,
+   "p95": 16.231,
+   "total_s": 16.231
+  },
+  "bh work refine": {
+   "n": 384,
+   "p50": 15.833,
+   "p95": 78.995,
+   "total_s": 9343.028
+  },
+  "bh bd set-state": {
+   "n": 1,
+   "p50": 16.035,
+   "p95": 16.035,
+   "total_s": 16.035
+  },
+  "bh plan status": {
+   "n": 3,
+   "p50": 52.09,
+   "p95": 52.181,
+   "total_s": 151.742
+  },
+  "bh hive frames": {
+   "n": 1,
+   "p50": 9.468,
+   "p95": 9.468,
+   "total_s": 9.468
+  },
+  "bh bd label": {
+   "n": 1,
+   "p50": 13.49,
+   "p95": 13.49,
+   "total_s": 13.49
+  },
+  "bh label": {
+   "n": 1,
+   "p50": 5.645,
+   "p95": 5.645,
+   "total_s": 5.645
+  },
+  "bh plan approve": {
+   "n": 8,
+   "p50": 30.536,
+   "p95": 49.524,
+   "total_s": 239.93
+  },
+  "bh work merge": {
+   "n": 5,
+   "p50": 3.684,
+   "p95": 27.171,
+   "total_s": 62.746
+  },
+  "bh work check": {
+   "n": 10,
+   "p50": 3.735,
+   "p95": 128.062,
+   "total_s": 279.252
+  },
+  "bh hive context": {
+   "n": 4,
+   "p50": 5.082,
+   "p95": 6.705,
+   "total_s": 18.415
+  },
+  "bh worktree": {
+   "n": 2,
+   "p50": 3.921,
+   "p95": 5.795,
+   "total_s": 9.716
+  },
+  "bh worktree status": {
+   "n": 3,
+   "p50": 4.058,
+   "p95": 9.197,
+   "total_s": 17.275
+  },
+  "bh worktree mark-landed": {
+   "n": 1,
+   "p50": 17.137,
+   "p95": 17.137,
+   "total_s": 17.137
+  },
+  "bh --help": {
+   "n": 10,
+   "p50": 4.637,
+   "p95": 6.712,
+   "total_s": 49.644
+  },
+  "bh work brief": {
+   "n": 121,
+   "p50": 4.556,
+   "p95": 6.342,
+   "total_s": 575.448
+  },
+  "bh config": {
+   "n": 7,
+   "p50": 4.931,
+   "p95": 7.191,
+   "total_s": 37.403999999999996
+  },
+  "bh config schema": {
+   "n": 3,
+   "p50": 4.439,
+   "p95": 4.865,
+   "total_s": 13.634
+  },
+  "bh work resume": {
+   "n": 242,
+   "p50": 26.635,
+   "p95": 33.589,
+   "total_s": 6435.524
+  },
+  "bh work review": {
+   "n": 44,
+   "p50": 9.044,
+   "p95": 13.446,
+   "total_s": 599.714
+  },
+  "bh worktree list": {
+   "n": 1,
+   "p50": 4.461,
+   "p95": 4.461,
+   "total_s": 4.461
+  },
+  "bh escalate": {
+   "n": 5,
+   "p50": 15.916,
+   "p95": 180.303,
+   "total_s": 239.555
+  },
+  "bh config path": {
+   "n": 11,
+   "p50": 4.917,
+   "p95": 8.012,
+   "total_s": 55.649
+  },
+  "bh bd note": {
+   "n": 50,
+   "p50": 10.867,
+   "p95": 43.639,
+   "total_s": 812.808
+  },
+  "bh work submit": {
+   "n": 13,
+   "p50": 48.656,
+   "p95": 180.246,
+   "total_s": 859.674
+  },
+  "bh hive sync": {
+   "n": 4,
+   "p50": 26.246,
+   "p95": 538.273,
+   "total_s": 574.169
+  },
+  "bh": {
+   "n": 1,
+   "p50": 1.727,
+   "p95": 1.727,
+   "total_s": 1.727
+  },
+  "bh work close": {
+   "n": 2,
+   "p50": 27.782,
+   "p95": 32.519,
+   "total_s": 60.301
+  },
+  "bh work refresh": {
+   "n": 7,
+   "p50": 10.046,
+   "p95": 10.991,
+   "total_s": 57.661
+  },
+  "bh --shim-version": {
+   "n": 1,
+   "p50": 2.763,
+   "p95": 2.763,
+   "total_s": 2.763
+  },
+  "bh config init": {
+   "n": 1,
+   "p50": 3.718,
+   "p95": 3.718,
+   "total_s": 3.718
+  },
+  "bh validate": {
+   "n": 2,
+   "p50": 3.07,
+   "p95": 3.406,
+   "total_s": 6.476
+  },
+  "bh work impact": {
+   "n": 1,
+   "p50": 6.181,
+   "p95": 6.181,
+   "total_s": 6.181
+  },
+  "bh bd comment": {
+   "n": 6,
+   "p50": 16.426,
+   "p95": 181.284,
+   "total_s": 266.30699999999996
+  },
+  "bh validation": {
+   "n": 6,
+   "p50": 4.47,
+   "p95": 31.941,
+   "total_s": 55.879
+  },
+  "bh work validation": {
+   "n": 1,
+   "p50": 3.437,
+   "p95": 3.437,
+   "total_s": 3.437
+  },
+  "bh hq authority": {
+   "n": 4,
+   "p50": 8.07,
+   "p95": 28.227,
+   "total_s": 47.605000000000004
+  },
+  "bh plugin": {
+   "n": 1,
+   "p50": 4.04,
+   "p95": 4.04,
+   "total_s": 4.04
+  },
+  "bh hq push": {
+   "n": 1,
+   "p50": 4.814,
+   "p95": 4.814,
+   "total_s": 4.814
+  },
+  "bh impact": {
+   "n": 2,
+   "p50": 4.374,
+   "p95": 4.88,
+   "total_s": 9.254
+  },
+  "bh worktree path": {
+   "n": 1,
+   "p50": 3.872,
+   "p95": 3.872,
+   "total_s": 3.872
+  },
+  "bh hq why": {
+   "n": 1,
+   "p50": 12.16,
+   "p95": 12.16,
+   "total_s": 12.16
+  },
+  "bh bd dolt": {
+   "n": 2,
+   "p50": 4.093,
+   "p95": 15.781,
+   "total_s": 19.874000000000002
+  },
+  "bh toolchain": {
+   "n": 1,
+   "p50": 4.323,
+   "p95": 4.323,
+   "total_s": 4.323
+  },
+  "bh sync": {
+   "n": 1,
+   "p50": 4.965,
+   "p95": 4.965,
+   "total_s": 4.965
+  },
+  "bh bd sync": {
+   "n": 2,
+   "p50": 289.873,
+   "p95": 446.401,
+   "total_s": 736.274
+  }
+ },
+ "window_days": 14,
+ "start": "2026-11-29T13:06:13.437878+00:00",
+ "end": "2026-12-13T13:06:13.437878+00:00",
+ "files": 978,
+ "sessions": 13,
+ "unique_tool_uses": 58860,
+ "bash_calls": 43994,
+ "bh_invocations": 5819,
+ "mcp_calls": 0,
+ "bh": {
+  "bh work issue": 1273,
+  "bh work refine": 412,
+  "bh bd comments": 289,
+  "bh work claim": 286,
+  "bh bd show": 264,
+  "bh work resume": 255,
+  "bh work brief": 255,
+  "bh bd update": 237,
+  "bh work approve": 225,
+  "bh work assign": 216,
+  "bh config get": 156,
+  "bh work bounce": 152,
+  "bh --version": 130,
+  "bh work show": 128,
+  "bh plan show": 119,
+  "bh plan verify": 106,
+  "bh work list": 83,
+  "bh bd dep": 76,
+  "bh bd note": 73,
+  "bh plan file": 65,
+  "bh work start": 59,
+  "bh work ready": 58,
+  "bh bd create": 57,
+  "bh plan approve": 56,
+  "bh work review": 50,
+  "bh plan check": 45,
+  "bh bd list": 41,
+  "bh worktree path": 40,
+  "bh bd search": 35,
+  "bh config path": 32,
+  "bh host": 29,
+  "bh work": 28,
+  "bh --help": 26,
+  "bh plan repair": 24,
+  "bh work submit": 23,
+  "bh work merge": 21,
+  "bh config show": 21,
+  "bh work check": 18,
+  "bh bd close": 17,
+  "bh hive list": 14,
+  "bh work schedule": 13,
+  "bh plan": 13,
+  "bh bd comment": 13,
+  "bh worktree rm": 12,
+  "bh work refresh": 12,
+  "bh work abandon": 11,
+  "bh plan status": 11,
+  "bh config": 11,
+  "bh bd": 10,
+  "bh config set": 10,
+  "bh bd gate": 9,
+  "bh bd children": 9,
+  "bh hq status": 8,
+  "bh hq": 8,
+  "bh hq authority": 8,
+  "bh validation": 8,
+  "bh worktree prune": 7,
+  "bh release": 6,
+  "bh work finish": 6,
+  "bh label": 6,
+  "bh escalate": 6,
+  "bh work accept": 5,
+  "bh hive status": 5,
+  "bh worktree list": 5,
+  "bh config schema": 5,
+  "bh hive sync": 5,
+  "bh P": 5,
+  "bh hive ready": 4,
+  "bh bd defer": 4,
+  "bh hive context": 4,
+  "bh worktree status": 4,
+  "bh work close": 4,
+  "bh validate": 4,
+  "bh bd dolt": 4,
+  "bh hive frames": 3,
+  "bh work nope": 3,
+  "bh bd sync": 3,
+  "bh report": 2,
+  "bh hive": 2,
+  "bh bd ready": 2,
+  "bh hq placement": 2,
+  "bh work validation": 2,
+  "bh plugin herdr": 2,
+  "bh bd label": 2,
+  "bh config validate": 2,
+  "bh bd sql": 2,
+  "bh worktree": 2,
+  "bh worktree mark-landed": 2,
+  "bh config init": 2,
+  "bh work impact": 2,
+  "bh plugin": 2,
+  "bh impact": 2,
+  "bh hq config": 2,
+  "bh hq why": 2,
+  "bh doctor P": 2,
+  "bh hq intake": 1,
+  "bh work intake": 1,
+  "bh plan adopt": 1,
+  "bh labels": 1,
+  "bh backup": 1,
+  "bh hq release-catalog": 1,
+  "bh work backup": 1,
+  "bh work artifacts-uploaded": 1,
+  "bh bd set-state": 1,
+  "bh work P": 1,
+  "bh": 1,
+  "bh --shim-version": 1,
+  "bh hive config": 1,
+  "bh attest": 1,
+  "bh release attest": 1,
+  "bh hq push": 1,
+  "bh work notes": 1,
+  "bh gate": 1,
+  "bh exit": 1,
+  "bh sleep": 1,
+  "bh work bd-notes": 1,
+  "bh config list": 1,
+  "bh bd config": 1,
+  "bh toolchain": 1,
+  "bh sync": 1
+ },
+ "mcp": {},
+ "by_kind": {
+  "main": {
+   "bh work issue": 223,
+   "bh plan verify": 104,
+   "bh --version": 95,
+   "bh bd update": 88,
+   "bh work approve": 85,
+   "bh bd comments": 84,
+   "bh work assign": 77,
+   "bh bd dep": 75,
+   "bh bd show": 70,
+   "bh plan file": 65,
+   "bh plan show": 64,
+   "bh bd create": 57,
+   "bh plan approve": 56,
+   "bh work bounce": 50,
+   "bh config get": 50,
+   "bh plan check": 45,
+   "bh work list": 34,
+   "bh bd list": 33,
+   "bh bd search": 27,
+   "bh plan repair": 23,
+   "bh work ready": 22,
+   "bh bd close": 14,
+   "bh plan": 12,
+   "bh hive list": 12,
+   "bh host": 10,
+   "bh work merge": 10,
+   "bh plan status": 10,
+   "bh worktree rm": 9,
+   "bh work": 8,
+   "bh work show": 8,
+   "bh work start": 8,
+   "bh work abandon": 6,
+   "bh hq status": 6,
+   "bh bd gate": 5,
+   "bh work accept": 5,
+   "bh bd children": 5,
+   "bh --help": 5,
+   "bh label": 5,
+   "bh hive status": 5,
+   "bh config set": 5,
+   "bh work schedule": 4,
+   "bh hive ready": 4,
+   "bh config show": 4,
+   "bh bd defer": 4,
+   "bh worktree list": 4,
+   "bh worktree prune": 4,
+   "bh hq": 4,
+   "bh work claim": 4,
+   "bh worktree status": 4,
+   "bh work finish": 3,
+   "bh hq authority": 3,
+   "bh work check": 3,
+   "bh work brief": 3,
+   "bh bd dolt": 3,
+   "bh hive sync": 3,
+   "bh bd sync": 3,
+   "bh report": 2,
+   "bh bd": 2,
+   "bh work refine": 2,
+   "bh bd ready": 2,
+   "bh hq placement": 2,
+   "bh P": 2,
+   "bh plugin herdr": 2,
+   "bh bd label": 2,
+   "bh hive frames": 2,
+   "bh config validate": 2,
+   "bh bd sql": 2,
+   "bh worktree mark-landed": 2,
+   "bh release": 1,
+   "bh work review": 1,
+   "bh hq intake": 1,
+   "bh work intake": 1,
+   "bh plan adopt": 1,
+   "bh labels": 1,
+   "bh config path": 1,
+   "bh hive": 1,
+   "bh backup": 1,
+   "bh hq release-catalog": 1,
+   "bh work resume": 1,
+   "bh work validation": 1,
+   "bh work backup": 1,
+   "bh work artifacts-uploaded": 1,
+   "bh doctor P": 1,
+   "bh bd set-state": 1,
+   "bh bd comment": 1,
+   "bh work refresh": 1,
+   "bh config": 1,
+   "bh hive context": 1,
+   "bh worktree": 1,
+   "bh toolchain": 1,
+   "bh work submit": 1,
+   "bh sync": 1
+  },
+  "subagent": {
+   "bh work issue": 1050,
+   "bh work refine": 410,
+   "bh work claim": 282,
+   "bh work resume": 254,
+   "bh work brief": 252,
+   "bh bd comments": 205,
+   "bh bd show": 194,
+   "bh bd update": 149,
+   "bh work approve": 140,
+   "bh work assign": 139,
+   "bh work show": 120,
+   "bh config get": 106,
+   "bh work bounce": 102,
+   "bh bd note": 73,
+   "bh plan show": 55,
+   "bh work start": 51,
+   "bh work review": 49,
+   "bh work list": 49,
+   "bh worktree path": 40,
+   "bh work ready": 36,
+   "bh --version": 35,
+   "bh config path": 31,
+   "bh work submit": 22,
+   "bh --help": 21,
+   "bh work": 20,
+   "bh host": 19,
+   "bh config show": 17,
+   "bh work check": 15,
+   "bh bd comment": 12,
+   "bh work merge": 11,
+   "bh work refresh": 11,
+   "bh config": 10,
+   "bh work schedule": 9,
+   "bh validation": 8,
+   "bh bd": 8,
+   "bh bd list": 8,
+   "bh bd search": 8,
+   "bh escalate": 6,
+   "bh config schema": 5,
+   "bh release": 5,
+   "bh config set": 5,
+   "bh work abandon": 5,
+   "bh hq authority": 5,
+   "bh bd gate": 4,
+   "bh work close": 4,
+   "bh hq": 4,
+   "bh validate": 4,
+   "bh bd children": 4,
+   "bh work finish": 3,
+   "bh hive context": 3,
+   "bh worktree rm": 3,
+   "bh worktree prune": 3,
+   "bh P": 3,
+   "bh work nope": 3,
+   "bh bd close": 3,
+   "bh hive list": 2,
+   "bh hive sync": 2,
+   "bh plan verify": 2,
+   "bh config init": 2,
+   "bh work impact": 2,
+   "bh plugin": 2,
+   "bh impact": 2,
+   "bh hq config": 2,
+   "bh hq status": 2,
+   "bh hq why": 2,
+   "bh worktree list": 1,
+   "bh hive": 1,
+   "bh label": 1,
+   "bh work P": 1,
+   "bh": 1,
+   "bh worktree": 1,
+   "bh plan repair": 1,
+   "bh --shim-version": 1,
+   "bh hive config": 1,
+   "bh attest": 1,
+   "bh release attest": 1,
+   "bh work validation": 1,
+   "bh doctor P": 1,
+   "bh hq push": 1,
+   "bh work notes": 1,
+   "bh plan": 1,
+   "bh gate": 1,
+   "bh exit": 1,
+   "bh sleep": 1,
+   "bh work bd-notes": 1,
+   "bh hive frames": 1,
+   "bh config list": 1,
+   "bh plan status": 1,
+   "bh bd dep": 1,
+   "bh bd dolt": 1,
+   "bh bd config": 1
+  }
+ },
+ "shapes": [
+  {
+   "key": "bh work issue",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 675
+  },
+  {
+   "key": "bh work issue",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 563
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--autosquash"
+   ],
+   "n": 329
+  },
+  {
+   "key": "bh work claim",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 279
+  },
+  {
+   "key": "bh work brief",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 255
+  },
+  {
+   "key": "bh work resume",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 250
+  },
+  {
+   "key": "bh work approve",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 216
+  },
+  {
+   "key": "bh work assign",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--to",
+    "P"
+   ],
+   "n": 188
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 151
+  },
+  {
+   "key": "bh --version",
+   "shape": [
+    "--version"
+   ],
+   "n": 129
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--append-notes",
+    "P"
+   ],
+   "n": 129
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 119
+  },
+  {
+   "key": "bh plan show",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 115
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 112
+  },
+  {
+   "key": "bh plan verify",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 106
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 101
+  },
+  {
+   "key": "bh work bounce",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-m",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 89
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "--file",
+    "P"
+   ],
+   "n": 85
+  },
+  {
+   "key": "bh work show",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 82
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 59
+  },
+  {
+   "key": "bh work start",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 58
+  },
+  {
+   "key": "bh work bounce",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P",
+    "-m",
+    "P"
+   ],
+   "n": 56
+  },
+  {
+   "key": "bh plan approve",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 55
+  },
+  {
+   "key": "bh bd note",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--file",
+    "P"
+   ],
+   "n": 53
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "-f",
+    "P"
+   ],
+   "n": 49
+  },
+  {
+   "key": "bh plan check",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 44
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 43
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 41
+  },
+  {
+   "key": "bh plan file",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 40
+  },
+  {
+   "key": "bh worktree path",
+   "shape": [
+    "P",
+    "P",
+    "--bead",
+    "P"
+   ],
+   "n": 40
+  },
+  {
+   "key": "bh work show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--view",
+    "P"
+   ],
+   "n": 33
+  },
+  {
+   "key": "bh config path",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 31
+  },
+  {
+   "key": "bh work review",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--view",
+    "P"
+   ],
+   "n": 30
+  },
+  {
+   "key": "bh work",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 28
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 28
+  },
+  {
+   "key": "bh work issue",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 27
+  },
+  {
+   "key": "bh --help",
+   "shape": [
+    "--help"
+   ],
+   "n": 26
+  },
+  {
+   "key": "bh work ready",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 23
+  },
+  {
+   "key": "bh plan repair",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 22
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--scope",
+    "P"
+   ],
+   "n": 21
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 18
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 15
+  },
+  {
+   "key": "bh bd close",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--reason",
+    "P"
+   ],
+   "n": 15
+  },
+  {
+   "key": "bh config show",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 15
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--add-label",
+    "P"
+   ],
+   "n": 14
+  },
+  {
+   "key": "bh work ready",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 14
+  },
+  {
+   "key": "bh work ready",
+   "shape": [
+    "P",
+    "P",
+    "--gated"
+   ],
+   "n": 13
+  },
+  {
+   "key": "bh work schedule",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 13
+  },
+  {
+   "key": "bh plan",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 13
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--plan",
+    "P"
+   ],
+   "n": 13
+  },
+  {
+   "key": "bh bd note",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 13
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 12
+  },
+  {
+   "key": "bh work show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 12
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--json"
+   ],
+   "n": 11
+  },
+  {
+   "key": "bh work check",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 11
+  },
+  {
+   "key": "bh config",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 11
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--notes",
+    "P"
+   ],
+   "n": 11
+  },
+  {
+   "key": "bh work submit",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 11
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh plan file",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--dry-run"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh bd",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh work merge",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh plan status",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--since",
+    "P",
+    "--dry-run"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh work submit",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 10
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 9
+  },
+  {
+   "key": "bh plan file",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 9
+  },
+  {
+   "key": "bh hive list",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 9
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--json"
+   ],
+   "n": 9
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--hive",
+    "P"
+   ],
+   "n": 9
+  },
+  {
+   "key": "bh work assign",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--to",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh work assign",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--to",
+    "P",
+    "--as",
+    "P",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--all",
+    "--json"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--labels",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh config set",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh hq",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--title",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P",
+    "-l",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh validation",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh work review",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--view",
+    "P",
+    "--view",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--since",
+    "P"
+   ],
+   "n": 8
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--status",
+    "P"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh work bounce",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh work review",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--remove-label",
+    "P",
+    "--remove-label",
+    "P"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--all"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh hq status",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--json"
+   ],
+   "n": 7
+  },
+  {
+   "key": "bh bd gate",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh release",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh plan file",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--save",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--parent",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh bd children",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh hq authority",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh escalate",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--autosquash",
+    "--dry-run"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh bd note",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh work refresh",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh work assign",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--to",
+    "P",
+    "P"
+   ],
+   "n": 6
+  },
+  {
+   "key": "bh work assign",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work merge",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work finish",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh hive list",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P",
+    "-t",
+    "P"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work abandon",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh worktree rm",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work approve",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work merge",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work ready",
+   "shape": [
+    "P",
+    "P",
+    "--gated",
+    "--json"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work check",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 5
+  },
+  {
+   "key": "bh work approve",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh hive ready",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh work abandon",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh config show",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--json",
+    "-n",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd defer",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh worktree rm",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--force"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh hive status",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh work resume",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--silent",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd comment",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh work refresh",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh worktree prune",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh work issue",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd comment",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh validate",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd comment",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--file",
+    "P"
+   ],
+   "n": 4
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work accept",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh label",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh worktree rm",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--body-file",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--remove-label",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work ready",
+   "shape": [
+    "P",
+    "P",
+    "-n",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh hive frames",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--json",
+    "--limit",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh hive context",
+   "shape": [
+    "P",
+    "P",
+    "--hook-json"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work close",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--reason",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh P",
+   "shape": [
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work nope",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh config schema",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--all"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work claim",
+   "shape": [
+    "P",
+    "P",
+    "--group",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "--all",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 3
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh report",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work accept",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P",
+    "-l",
+    "P",
+    "--deps",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--label",
+    "P",
+    "--json"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--description",
+    "P",
+    "--deps",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--add-label",
+    "P",
+    "--add-label",
+    "P",
+    "--add-label",
+    "P",
+    "--add-label",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--labels",
+    "P",
+    "--description",
+    "P",
+    "--deps",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P",
+    "--type",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "-r",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--body-file",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--body-file",
+    "P",
+    "--design",
+    "P",
+    "-l",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh label",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--label-pattern",
+    "P",
+    "--limit",
+    "P",
+    "--json"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--priority",
+    "P",
+    "--append-notes",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "--hive",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh hive",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh config show",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd ready",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "-n",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh worktree list",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh worktree list",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh config set",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "--scope",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh P",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--blocks",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work validation",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh plan repair",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--remove-label",
+    "P",
+    "--remove-label",
+    "P",
+    "--remove-label",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work abandon",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--rm"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--title",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P",
+    "--labels",
+    "P",
+    "--silent"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--title",
+    "P",
+    "--body-file",
+    "P",
+    "--design-file",
+    "P",
+    "--acceptance",
+    "P",
+    "--labels",
+    "P",
+    "--silent"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh config validate",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd sql",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh worktree",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh worktree status",
+   "shape": [
+    "P",
+    "P",
+    "--hive",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh worktree prune",
+   "shape": [
+    "P",
+    "P",
+    "--hive",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh config schema",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work review",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd gate",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--plan",
+    "P",
+    "--dry-run"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh plugin",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--scope",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work submit",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh impact",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work issue",
+   "shape": [
+    "-r",
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh hq config",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh plan show",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd children",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work claim",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd dolt",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work claim",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh hq authority",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "--all",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd dolt",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh hive sync",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--push",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh bd sync",
+   "shape": [
+    "--all",
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work review",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--run"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh doctor P",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 2
+  },
+  {
+   "key": "bh work issue",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--hive",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--body-file",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--assignee"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--limit",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P",
+    "-l",
+    "P",
+    "--deps",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--sort",
+    "P",
+    "--reverse",
+    "--limit",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--priority",
+    "P",
+    "--add-label",
+    "P",
+    "--add-label",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--description",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--label",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--remove-label",
+    "P",
+    "--remove-label",
+    "P",
+    "--add-label",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--remove-label",
+    "P",
+    "--add-label",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--description",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--labels",
+    "P",
+    "--description",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--add-label",
+    "P",
+    "--add-label",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq intake",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work intake",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--json",
+    "--brief"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--add-label",
+    "P",
+    "--append-notes",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--remove-label",
+    "P",
+    "--add-label",
+    "P",
+    "--append-notes",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--body-file",
+    "P",
+    "-l",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plan adopt",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--title",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--body-file",
+    "P",
+    "--design",
+    "P",
+    "-l",
+    "P",
+    "--silent"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--type",
+    "P",
+    "--label",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh labels",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh label",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--label-pattern",
+    "P",
+    "--limit",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--json",
+    "--limit",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--acceptance",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hive status",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh backup",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plan check",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-r",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--body-file",
+    "P",
+    "--design-file",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh worktree list",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-r",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh worktree prune",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq status",
+   "shape": [
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "-n",
+    "P",
+    "--sort",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq placement",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq placement",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq release-catalog",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work issue",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work backup",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work artifacts-uploaded",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plugin herdr",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plugin herdr",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--json",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--title",
+    "P",
+    "--body-file",
+    "P",
+    "--design-file",
+    "P",
+    "--acceptance",
+    "P",
+    "-l",
+    "P",
+    "--silent"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd label",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--dry-run",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd set-state",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--no-inherit-labels",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "--title",
+    "P",
+    "--body-file",
+    "P",
+    "--design-file",
+    "P",
+    "--acceptance",
+    "P",
+    "-l",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd label",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--limit",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plan approve",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--title",
+    "P",
+    "--body-file",
+    "P",
+    "--acceptance",
+    "P",
+    "-l",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd close",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--priority",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--title",
+    "P",
+    "--append-notes",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--external-ref",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hive context",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh worktree status",
+   "shape": [
+    "P",
+    "P",
+    "--all"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh worktree status",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh worktree mark-landed",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh worktree mark-landed",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work review",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "--all"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "--wheel",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work resume",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work check",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--json",
+    "--limit",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd note",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "--limit",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work refine",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work finish",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hive sync",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hive sync",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work P",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh",
+   "shape": [],
+   "n": 1
+  },
+  {
+   "key": "bh work close",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh --shim-version",
+   "shape": [
+    "--shim-version"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hive config",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh config init",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh config init",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh attest",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh release attest",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work impact",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--json",
+    "--limit",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh host",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json",
+    "--status",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq push",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh config get",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--scope",
+    "P",
+    "P",
+    "P",
+    "-e",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--view",
+    "P",
+    "--view",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd close",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--reason",
+    "P",
+    "--as",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work notes",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--status",
+    "P",
+    "--label",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd gate",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--notes-file",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh gate",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh config path",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd comment",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "-F",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh exit",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh sleep",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--notes"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work impact",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plan show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd children",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work bd-notes",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq why",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hq why",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work refresh",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work start",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh config list",
+   "shape": [
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plan show",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh plan status",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P",
+    "--actor",
+    "P",
+    "-f",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd dep",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--parent",
+    "P",
+    "--all",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--parent",
+    "P",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd comments",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--json",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh --version",
+   "shape": [
+    "--version",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd update",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--title",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work assign",
+   "shape": [
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd config",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work refresh",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--as",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh toolchain",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work check",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "-t",
+    "P",
+    "-p",
+    "P",
+    "P",
+    "-d",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh work merge",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--rm"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd show",
+   "shape": [
+    "P",
+    "--all",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd search",
+   "shape": [
+    "P",
+    "--all",
+    "P",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd list",
+   "shape": [
+    "P",
+    "P",
+    "--all",
+    "--json"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh hive sync",
+   "shape": [
+    "P",
+    "P",
+    "P",
+    "--push"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd create",
+   "shape": [
+    "P",
+    "P",
+    "--type",
+    "P",
+    "--priority",
+    "P",
+    "--title",
+    "P",
+    "--description",
+    "P"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh sync",
+   "shape": [
+    "P",
+    "--help"
+   ],
+   "n": 1
+  },
+  {
+   "key": "bh bd sync",
+   "shape": [
+    "P",
+    "P",
+    "--help"
+   ],
+   "n": 1
+  }
+ ],
+ "sanitised_keys": 6
+}

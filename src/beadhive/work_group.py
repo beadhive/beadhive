@@ -406,7 +406,7 @@ def _record_group_commits(members, main, shas: list[str]) -> None:
 
 
 def _validate_group_checkout(
-    entry, cfg, head_sha, base_sha, repo_path, *, phase: str, reuse: bool
+    entry, cfg, head_sha, base_sha, repo_path, *, phase: str, reuse: bool, target_ref: str
 ) -> int:
     """Validate a batch branch through the configured attestation boundary.
 
@@ -431,6 +431,7 @@ def _validate_group_checkout(
             cfg=cfg,
             reuse=reuse,
             phase=phase,
+            target_ref=target_ref,
         )
     from .validation_key_runner import CheckoutKeyRunner
 
@@ -442,6 +443,7 @@ def _validate_group_checkout(
         phase=phase,
         legacy_cmd=command,
         repo_path=str(repo_path),
+        target_ref=target_ref,
         runner=CheckoutKeyRunner(
             worktree,
             entry,
@@ -449,6 +451,7 @@ def _validate_group_checkout(
             cfg=cfg,
             reuse=True,
             phase=phase,
+            target_ref=target_ref,
         ),
     )
 
@@ -487,14 +490,17 @@ def _guard_group_base_ancestor(entry, branch, head_sha, base, base_sha, *, bound
     raise typer.Exit(1)
 
 
-def submit_group(cfg, hive, group_arg, as_):
+def submit_group(cfg, hive, group_arg, as_, after_gate=None):
     """Hand a whole work-group off to review from the ONE shared `wt/batch/<group>` worktree.
     Mirrors single-bead `submit` (clean tree, right branch, clean-checkout validation) with the
     batch history budget RELAXED to `max_commits × members`, then opens EXACTLY ONE review gate
     whose reason names every member — so the gate is description-visible to `review_gates(m)` for
     every member (a single `approve` on any member clears it, and a stray per-bead merge stays
     blocked) — and flips each member to `review=pending`. The batch's missing group-submit verb was
-    the fail-open: a batch had no path to open a review gate before `merge --group` (bh-n5z3.4)."""
+    the fail-open: a batch had no path to open a review gate before `merge --group` (bh-n5z3.4).
+
+    ``after_gate(entry, main, members, branch, actor)``, when given, runs once the gate is open
+    and every member is review=pending (submit's advisory-lane kick-off, bh-8uqmq8)."""
     from . import bd, work_logic  # lazy: guards/ensure_review_gate live in work_logic; avoid cycle
 
     members = _members(group_arg)
@@ -537,7 +543,14 @@ def submit_group(cfg, hive, group_arg, as_):
         raise typer.Exit(1)
 
     rc = _validate_group_checkout(
-        entry, cfg, head_sha, base_sha, target, phase="submit", reuse=False
+        entry,
+        cfg,
+        head_sha,
+        base_sha,
+        target,
+        phase="submit",
+        reuse=False,
+        target_ref=branch,
     )
     if not validation_bypass.is_bypassed(rc):
         otel.count_validation(rc == 0, {"bh.batch": group, "bh.work.phase": "submit"})
@@ -593,6 +606,8 @@ def submit_group(cfg, hive, group_arg, as_):
         f"✓ submitted batch {group} @ {sha} ({len(members)} beads: {', '.join(members)}) — "
         f"opened one {gate} review gate (approve any member to clear it)"
     )
+    if after_gate is not None:
+        after_gate(entry, main, tuple(members), branch, actor)
 
 
 def _reconcile_landed_group(
@@ -620,15 +635,19 @@ def _reconcile_landed_group(
             except work_backup.PairingRefused as exc:
                 typer.echo(f"✗ batch {group}: {exc}; no member was closed", err=True)
                 raise typer.Exit(1) from None
-        failed = [
-            m for m in members if not work_logic.close_merged(m, main, reason, data=datas.get(m))
-        ]
+        outcomes = {
+            m: work_logic.close_merged_outcome(m, main, reason, data=datas.get(m)) for m in members
+        }
+        failed = [m for m in members if not outcomes[m][0] and not outcomes[m][1]]
+        kept_open = {m: outcomes[m][1] for m in members if outcomes[m][1]}
     if rm:
         # Tolerant by construction: reconcile exists BECAUSE a previous run got part-way, so the
         # worktree it would remove may already be gone. A failure to remove an absent tree must
         # not turn a successful reconcile into an error — that would make the idempotent path
         # non-idempotent, which is the bug this bead is about.
         worktree.reclaim_merged(hive, branch)
+    for m, blockers in kept_open.items():
+        typer.echo(work_logic.kept_open_line(m, blockers))
     if failed:
         typer.echo(
             f"✗ batch {group} is ALREADY MERGED ({branch} → {base}) but these members could not "
@@ -784,7 +803,7 @@ def merge_group(cfg, group_arg, hive, rm):
         # exact command — the batch branch is unchanged since its submit. A changed tree or
         # command, or a stale/red entry, misses and runs.
         rc = _validate_group_checkout(
-            entry, cfg, head_sha, base_sha, target, phase="merge", reuse=True
+            entry, cfg, head_sha, base_sha, target, phase="merge", reuse=True, target_ref=base
         )
         if not validation_bypass.is_bypassed(rc):
             otel.count_validation(rc == 0, {"bh.batch": group, "bh.work.phase": "batch"})
@@ -849,9 +868,11 @@ def merge_group(cfg, group_arg, hive, rm):
                 err=True,
             )
             raise typer.Exit(1) from None
-        failed_close = [
-            m for m in members if not work_logic.close_merged(m, main, reason, data=datas.get(m))
-        ]
+        outcomes = {
+            m: work_logic.close_merged_outcome(m, main, reason, data=datas.get(m)) for m in members
+        }
+        failed_close = [m for m in members if not outcomes[m][0]]
+        kept_open = {m: outcomes[m][1] for m in failed_close if outcomes[m][1]}
 
     otel.record_merge_duration(
         time.perf_counter() - started, {"bh.merge.kind": "batch", "bh.batch": group}
@@ -887,6 +908,9 @@ def merge_group(cfg, group_arg, hive, rm):
             home=config.home,
             echo=lambda line: typer.echo(line, err=True),
         )
+    for m, blockers in kept_open.items():
+        typer.echo(work_logic.kept_open_line(m, blockers))
+    failed_close = [m for m in failed_close if m not in kept_open]
     if failed_close:
         typer.echo(
             f"✗ merged batch {group} ({len(members)} beads: {', '.join(members)}) "
@@ -897,5 +921,6 @@ def merge_group(cfg, group_arg, hive, rm):
         raise typer.Exit(1)
     typer.echo(
         f"✓ merged batch {group} ({len(members)} beads: {', '.join(members)}) "
-        f"({branch} --no-ff → {base}) and closed all members"
+        f"({branch} --no-ff → {base}) and closed "
+        + ("all members" if not kept_open else f"all but {', '.join(kept_open)} (kept open)")
     )

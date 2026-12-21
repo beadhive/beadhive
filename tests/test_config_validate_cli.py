@@ -37,6 +37,7 @@ def cfg_at(tmp_path, monkeypatch):
     return _write
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_clean_current_config_exits_zero(cfg_at):
     dst = cfg_at("")
     shutil.copy(config.template("config.example.yaml"), dst)
@@ -158,6 +159,7 @@ def test_uncaught_exception_exits_70(monkeypatch):
     assert "BH_PLANTED_DUMMY" not in result.output
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_post_load_check_failure_is_not_a_schema_refusal(cfg_at, monkeypatch):
     from beadhive import config_validate as cv
 

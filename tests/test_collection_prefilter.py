@@ -252,6 +252,7 @@ def test_enabled_reads_the_opt_in_switch():
         assert not prefilter.enabled({prefilter.ENABLE_ENV: off})
 
 
+@pytest.mark.reads_repo(paths=["tests/harness/collection_index.json"])
 def test_checked_in_index_is_well_formed():
     index = json.loads(prefilter.DEFAULT_INDEX.read_text())
     assert index["version"] == prefilter.VERSION

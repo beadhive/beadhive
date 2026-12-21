@@ -15,17 +15,21 @@ import shutil
 import stat
 import tempfile
 import time
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import platformdirs
 
+from . import validation_disk, validation_memory
 from .config_consumer_ports import work_settings as config
 
 DEFAULT_EPHEMERAL_ROOT = Path("/tmp/bh-cache")
 DEFAULT_MIN_FREE_BYTES = 512 * 1024**2
 DEFAULT_MIN_FREE_INODES = 10_000
+#: The managed durable root beside BH_HOME data, used when the XDG root is on another device.
+COLOCATED_DIRECTORY = "framework-cache"
 PRIVATE_MODE = 0o700
 _APPLICATION = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
@@ -276,6 +280,174 @@ def _environment(adapter: CacheAdapter, path: Path, same_device: bool) -> dict[s
     return values
 
 
+def colocated_root(environ: Mapping[str, str] | None = None) -> Path:
+    """The managed durable root beside BH_HOME data: ``$BH_HOME/framework-cache``.
+
+    Symlinks in BH_HOME are resolved (``~/.beadhive`` is often a link onto a data volume), so
+    the reported cache path names the real filesystem and binds cleanly into a fence.
+    """
+    env = os.environ if environ is None else environ
+    home = env.get("BH_HOME") or env.get("WS_HOME") or "~/.beadhive"
+    return Path(os.path.realpath(Path(home).expanduser())) / COLOCATED_DIRECTORY
+
+
+def colocated_caches(application: str, environ: Mapping[str, str] | None = None) -> list[Path]:
+    """The existing co-located cache directories for ``application`` (for maintenance)."""
+    path = colocated_root(environ) / _safe_application(application)
+    return [path] if path.is_dir() else []
+
+
+def _gib(value: int) -> str:
+    return f"{value / 1024**3:.1f}G"
+
+
+def _total_bytes(path: Path) -> int:
+    return shutil.disk_usage(_nearest_existing(path)).total
+
+
+def disk_policy_for(cfg: object) -> validation_disk.DiskSettings | None:
+    """``work.validation_disk`` for a loaded config mapping; the defaults when it is malformed.
+
+    ``None`` for anything but a mapping, so the resolver loads config itself if it needs it.
+    """
+    if not isinstance(cfg, dict):
+        return None
+    try:
+        return validation_disk.settings(cfg)
+    except (TypeError, ValueError):
+        return validation_disk.DiskSettings()
+
+
+def _load_disk_policy() -> validation_disk.DiskSettings:
+    try:
+        return validation_disk.settings(config.load())
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return validation_disk.DiskSettings()
+
+
+def _floor_bytes(policy: validation_disk.DiskSettings, total: int) -> int:
+    """The strictest ``work.validation_disk`` floor on a filesystem holding worktrees + uv cache."""
+    if not policy.enabled:
+        return 0
+    floors = [
+        validation_memory.parse_size(policy.floors.get(name, policy.floor), total)
+        for name in ("worktree", "uv_cache")
+    ]
+    return max((floor for floor in floors if floor), default=0)
+
+
+def _main_checkout(checkout: Path) -> Path | None:
+    """The main working tree of a linked git worktree, read from its ``.git`` file."""
+    dotgit = checkout / ".git"
+    try:
+        if not dotgit.is_file():
+            return None
+        text = dotgit.read_text(encoding="utf-8").strip()
+        if not text.startswith("gitdir:"):
+            return None
+        gitdir = Path(text.removeprefix("gitdir:").strip())
+        gitdir = gitdir if gitdir.is_absolute() else checkout / gitdir
+        common = gitdir
+        pointer = gitdir / "commondir"
+        if pointer.is_file():
+            common = (gitdir / pointer.read_text(encoding="utf-8").strip()).resolve()
+        return common.parent if common.name == ".git" else None
+    except OSError:
+        return None
+
+
+def _tree_bytes(root: Path) -> int:
+    """Allocated bytes of the regular files under ``root``, hard links counted once."""
+    seen: set[tuple[int, int]] = set()
+    total = 0
+    for directory, _dirs, files in os.walk(root):
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(directory, name))
+            except OSError:
+                continue
+            key = (info.st_dev, info.st_ino)
+            if not stat.S_ISREG(info.st_mode) or key in seen:
+                continue
+            seen.add(key)
+            total += info.st_blocks * 512
+    return total
+
+
+def _lock_bytes(lockfile: Path) -> int:
+    """uv.lock estimate: the largest artifact of each locked package (compressed bytes)."""
+    data = tomllib.loads(lockfile.read_text(encoding="utf-8"))
+    total = 0
+    for package in data.get("package", []):
+        sizes = [int(w.get("size", 0)) for w in package.get("wheels", [])]
+        sizes.append(int((package.get("sdist") or {}).get("size", 0)))
+        total += max(sizes)
+    return total
+
+
+def measure_need(adapter: CacheAdapter, checkout: Path) -> tuple[int, str]:
+    """Bytes this workspace's dependency cache needs, and where the number came from.
+
+    Measured from a populated dependency directory of the same workspace (the checkout's own,
+    else its main working tree's): every byte of it came out of the cache.  Without one, a uv
+    workspace falls back to its lockfile's artifact sizes; otherwise the need is unmeasured (0).
+    """
+    for candidate in (checkout, _main_checkout(checkout)):
+        if candidate is None:
+            continue
+        reference = candidate / adapter.dependency_directory
+        if reference.is_dir() and not reference.is_symlink() and any(reference.iterdir()):
+            return _tree_bytes(reference), f"measured from {reference}"
+    lockfile = checkout / "uv.lock"
+    if adapter.application == "uv" and lockfile.is_file():
+        try:
+            return _lock_bytes(lockfile), f"estimated from {lockfile}"
+        except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError):
+            pass
+    return 0, "unmeasured: no populated dependency directory to measure"
+
+
+def _colocated_durable(
+    adapter: CacheAdapter,
+    checkout: Path,
+    target: Path,
+    env: Mapping[str, str],
+    *,
+    disk_policy: validation_disk.DiskSettings | None,
+) -> tuple[Path, str]:
+    """Admit the managed root beside BH_HOME on the target's filesystem, or raise why not."""
+    root = colocated_root(env)
+    if _device(root) != _device(target):
+        raise CacheLocalityError(
+            f"no managed durable root on the dependency target's filesystem ({root} is on "
+            "another device; BH_DURABLE_CACHE_DIR selects one explicitly)"
+        )
+    # Conservative: the whole measured need, even when the root is already warm.
+    need, source = measure_need(adapter, checkout)
+    free_bytes, free_inodes = _capacity(root)
+    policy = _load_disk_policy() if disk_policy is None else disk_policy
+    floor = _floor_bytes(policy, _total_bytes(root))
+    sized = f"this workspace's cache needs {_gib(need)} ({source})"
+    if free_bytes - need < floor:
+        raise CacheLocalityError(
+            f"co-located durable cache {root} refused: its filesystem has {_gib(free_bytes)} "
+            f"free and {sized}, which would leave it below the {_gib(floor)} "
+            "work.validation_disk floor"
+        )
+    minimum_inodes = int(env.get("BH_CACHE_MIN_FREE_INODES", DEFAULT_MIN_FREE_INODES))
+    if free_inodes < minimum_inodes:
+        raise CacheLocalityError(
+            f"co-located durable cache {root} refused: {free_inodes} inodes free; "
+            f"requires {minimum_inodes}"
+        )
+    path = _prepare_managed(root, adapter.application)
+    return path, (
+        f"co-located durable cache admitted on dependency target device ({sized}; its "
+        f"filesystem has {_gib(free_bytes)} free, leaving {_gib(free_bytes - need)} against "
+        f"the {_gib(floor)} work.validation_disk floor)"
+    )
+
+
 def _selection(
     adapter: CacheAdapter,
     path: Path,
@@ -315,8 +487,13 @@ def resolve_cache(
     *,
     ephemeral: bool | None = None,
     worktree_root: Path | None = None,
+    disk_policy: validation_disk.DiskSettings | None = None,
 ) -> CacheSelection:
-    """Choose a safe cache tier and explicit link method for one dependency target."""
+    """Choose a safe cache tier and explicit link method for one dependency target.
+
+    ``disk_policy`` is the ``work.validation_disk`` floor policy for a co-located durable root;
+    ``None`` loads it from config only when that root is considered.
+    """
     env = os.environ if environ is None else environ
     application = _safe_application(adapter.application)
     checkout = checkout.absolute()
@@ -375,9 +552,9 @@ def resolve_cache(
             fallback_reasons.append(str(exc))
 
     xdg = Path(env.get("XDG_CACHE_HOME", platformdirs.user_cache_path())).expanduser().absolute()
-    durable_root = Path(
-        env.get("BH_DURABLE_CACHE_DIR", xdg / "beadhive" / "frameworks")
-    ).expanduser()
+    explicit_durable = env.get("BH_DURABLE_CACHE_DIR")
+    durable_root = Path(explicit_durable or xdg / "beadhive" / "frameworks").expanduser()
+    cross_device = False
     try:
         durable = _prepare_managed(durable_root, application)
         if _device(durable) == _device(target):
@@ -393,9 +570,35 @@ def resolve_cache(
                 admitted=True,
                 diagnostic=reason,
             )
+        cross_device = True
         fallback_reasons.append("durable cache and dependency target are on different devices")
     except (CacheLocalityError, OSError, ValueError) as exc:
         fallback_reasons.append(f"durable cache unsafe: {exc}")
+
+    # The default durable root (under $XDG_CACHE_HOME) sits on another filesystem than the
+    # dependency target, so a uv/pnpm import from it can only copy.  Unless the operator chose
+    # the durable root explicitly, place a managed root beside BH_HOME data when that is on the
+    # target's filesystem and the workspace's measured cache fits above the disk floor.
+    if cross_device and not explicit_durable:
+        try:
+            colocated, reason = _colocated_durable(
+                adapter, checkout, target, env, disk_policy=disk_policy
+            )
+            *earlier, cross_note = fallback_reasons
+            reason = f"{cross_note}; {reason}"
+            if earlier:
+                reason = f"cache fallback ({'; '.join(earlier)}); {reason}"
+            return _selection(
+                adapter,
+                colocated,
+                target,
+                tier="durable",
+                managed=True,
+                admitted=True,
+                diagnostic=reason,
+            )
+        except (CacheLocalityError, OSError, ValueError) as exc:
+            fallback_reasons.append(str(exc))
 
     native = xdg / (adapter.native_subdirectory or application)
     reason = "; ".join(fallback_reasons) or "no same-device managed cache"
@@ -473,6 +676,7 @@ def command_environment(
     *,
     worktree_root: Path | None = None,
     ephemeral: bool | None = None,
+    disk_policy: validation_disk.DiskSettings | None = None,
 ) -> tuple[dict[str, str], CacheSelection] | None:
     adapter = adapter_for_command(command)
     if adapter is None:
@@ -484,6 +688,7 @@ def command_environment(
         environ=env,
         worktree_root=worktree_root,
         ephemeral=ephemeral,
+        disk_policy=disk_policy,
     )
     env.update(selection.environment)
     return env, selection

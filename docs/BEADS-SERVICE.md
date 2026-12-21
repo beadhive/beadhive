@@ -68,6 +68,18 @@ Two behaviors, decided per command before its first Beads operation:
 
   Details: `packages/beadhive-core/README.md`, "CLI composition cutover".
 
+- **The shell's own reads, while a session is open (bh-6jtufc):** once `assign`, `claim`,
+  `resume`, `abandon`, submit's bead-state half, `approve` or `bounce` has opened its API session,
+  the same command's other bead and config reads for that hive (`bd show`, `bd list --parent`,
+  `bd config list` for the `bh.` policy rows, `bd config get`) are answered over it instead of
+  spawning `bd`. Nothing opens a session for this, and a read the session cannot answer exactly
+  as `bd` would still goes to `bd`: a `bd list` flag other than `--all` / `--include-infra`, a
+  missing capability, or a setting the service redacts by name (it withholds keys containing
+  `token`, `secret`, `password` or an API-key spelling, `bh.pairing.secret_scan.*` included),
+  or a settings list that comes back paged. A checkout this frame forwards
+  (`bh hive forward point`) binds nothing: its `bd` reads and writes go to the primary, so the
+  session's reads would lag them. A read that fails over the session is not retried through `bd`.
+
 ## Commands
 
 | Command | What it does |

@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "beads_release": "1.3.0",
+  "beads_release": ">=1.3.0,<1.5.0",
   "api_version": "v0",
-  "scope": "named routes required by bh-bwnys.1 and bh-sy36q.2/.3/.5; command cutover still requires Beadhive policy tests",
+  "scope": "named routes required by bh-bwnys.1 and bh-sy36q.2/.3/.5; command cutover still requires Beadhive policy tests; an api_ready_when row is cli-compatibility on every supported release and routes to its named session method on a server advertising that capability (bh-ubbsc9)",
   "operations": [
     {
       "name": "context.verify",
@@ -38,6 +38,20 @@
       "capability": "dependencies.list",
       "session_method": "list_dependencies",
       "evidence": "real-service created edge readback"
+    },
+    {
+      "name": "work.config.list",
+      "classification": "api-ready",
+      "capability": "config.list",
+      "session_method": "list_settings",
+      "evidence": "real-service settings plane against bd config list, including name-based redaction (bh-pngkmf png-3, bh-6jtufc)"
+    },
+    {
+      "name": "work.config.get",
+      "classification": "api-ready",
+      "capability": "config.get",
+      "session_method": "get_setting",
+      "evidence": "real-service stored setting against bd config get, including name-based redaction (bh-pngkmf png-3, bh-6jtufc)"
     },
     {
       "name": "work.dependencies.add",
@@ -283,17 +297,62 @@
     {
       "name": "work.lease.heartbeat",
       "classification": "cli-compatibility",
-      "reason": "v1.3 has no heartbeat route"
+      "reason": "v1.3 has no heartbeat route; bd heartbeat refreshes the lease",
+      "api_ready_when": {
+        "capability": "issues.heartbeat",
+        "session_method": "heartbeat_issue",
+        "since": "1.4.0",
+        "evidence": "real-service bd 1.4.0 (test-bd lane): holder-fenced refresh of a live claim, lease_expires_at after heartbeat_at, a non-holder refused; bd 1.3.4 advertises no issues.heartbeat and the session names the CLI route without sending"
+      }
     },
     {
       "name": "work.lease.reclaim",
       "classification": "cli-compatibility",
-      "reason": "v1.3 has no expired-lease reclaim route"
+      "reason": "v1.3 has no expired-lease reclaim route; bd reclaim reverts stale leases",
+      "api_ready_when": {
+        "capability": "issues.reclaim",
+        "session_method": "reclaim_issues",
+        "since": "1.4.0",
+        "evidence": "real-service bd 1.4.0 (test-bd lane): a live lease and an unknown id are absent from reclaimed and the holder is kept; bd 1.3.4 advertises no issues.reclaim and the session names the CLI route without sending"
+      }
     },
     {
       "name": "work.lease.release",
       "classification": "cli-compatibility",
       "reason": "issues.release drops an issue claim but does not implement the complete Beadhive lease release convention"
+    },
+    {
+      "name": "work.blocked.list",
+      "classification": "cli-compatibility",
+      "reason": "v1.3 has no blocked-listing route; bd blocked names each row's blockers",
+      "api_ready_when": {
+        "capability": "blocked.list",
+        "session_method": "list_blocked",
+        "since": "1.4.0",
+        "evidence": "real-service bd 1.4.0 (test-bd lane): a blocks-edge dependent listed under its parent with its blocker in blocked_by, has_more false; bd 1.3.4 advertises no blocked.list and the session names the CLI route without sending"
+      }
+    },
+    {
+      "name": "work.issue.batch-get",
+      "classification": "cli-compatibility",
+      "reason": "v1.3 has no batch read route; callers keep their per-issue reads (work.issue.get or bd show)",
+      "api_ready_when": {
+        "capability": "issues.batchGet",
+        "session_method": "batch_get_issues",
+        "since": "1.4.0",
+        "evidence": "real-service bd 1.4.0 (test-bd lane): first-mention order, duplicates collapsed, revisions present, an unknown id in missing; bd 1.3.4 advertises no issues.batchGet and the session names the CLI route without sending"
+      }
+    },
+    {
+      "name": "work.molecule.advance",
+      "classification": "cli-compatibility",
+      "reason": "v1.3 has no molecule-advance route; bd close --continue advances and claims the next step",
+      "api_ready_when": {
+        "capability": "issues.advanceMolecule",
+        "session_method": "advance_molecule",
+        "since": "1.4.0",
+        "evidence": "real-service bd 1.4.0 (test-bd lane): after closing a parent's first step, advance with auto_claim named the parent as molecule_id and claimed the blocked second step; bd 1.3.4 advertises no issues.advanceMolecule and the session names the CLI route without sending"
+      }
     },
     {
       "name": "work.merge-slot.check",

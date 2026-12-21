@@ -1,6 +1,6 @@
 [package]
 name = "beadhive"
-description = "The native `bh` front end for Beadhive: a multicall binary that forwards every command to the Python payload"
+description = "The native `bh` front end for Beadhive: a multicall binary that answers its native-owned commands and forwards every other command to the Python payload"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,28 +24,114 @@ path = "src/main.rs"
 # cargo-dist skips a `publish = false` package unless told otherwise: the release workflow builds
 # this crate's archives with `dist build` (root Cargo.toml `[workspace.metadata.dist]`, ADR A6).
 # crates.io stays off.
+#
+# `features`: the release archives (and so the shell installer, the Homebrew bottle repacked from
+# them, cargo binstall, and the platform wheels that repack the same binary) are built with
+# `uv-download` (bh-8l975m), so a standalone `bh` needs no preinstalled uv: BH_UV, else a PATH uv
+# at the floor, else a one-time sha256-pinned download (INSTALL.md, "The first run and uv").
+# A plain `cargo build` / `cargo install` stays without it.
 [package.metadata.dist]
 dist = true
+features = ["uv-download"]
+
+# `cargo binstall --git https://github.com/beadhive/beadhive beadhive` fetches the release
+# archive cargo-dist uploads (`beadhive-<target>.tar.xz`, one top directory `beadhive-<target>/`
+# holding `bh` plus README/LICENSE/CHANGELOG) instead of compiling. The `v` prefix is the tag.
+# binstall's default `bin-dir` carries a `-v<version>` suffix cargo-dist does not write.
+# tests/binstall_metadata.rs renders this template against the real asset names.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/beadhive-{ target }.tar.xz"
+pkg-fmt = "txz"
+bin-dir = "beadhive-{ target }/{ bin }{ binary-ext }"
 
 [build-dependencies]
+# build.rs validates the operation catalog against its JSON Schema (buildscript/schema.rs), whose
+# `pattern` keyword needs a regex engine. Build-time only: nothing of it is in `bh`.
+regex = { version = "1.12", default-features = false, features = ["std", "unicode"] }
+# buildscript/audit.rs parses each audit line through its own map visitor, which refuses a
+# repeated key (serde_json keeps the last). Already in the lockfile under serde_json.
+serde = "1"
 serde_json = "1"
+
+[dev-dependencies]
+# tests/schema_compile.rs: the Rust half of the schema-compile differential (bh-j2yucg, from the
+# bh-n0tooh spike). Offline: `resolve-file` only, no HTTP resolution and no TLS stack. Test-only;
+# nothing of it is in `bh`.
+jsonschema = { version = "0.65", default-features = false, features = ["resolve-file"] }
+# tests/catalog_build.rs compiles build.rs's own modules (buildscript/*.rs) to drive its refusals.
+regex = { version = "1.12", default-features = false, features = ["std", "unicode"] }
+serde = "1"
+# tests/bd_api_v0_*.rs drive the generated client against a one-shot loopback HTTP responder.
+# `test-util` pauses the clock, so the session's timeout mapping is tested with no wall-clock
+# wait; `macros` for `#[tokio::test]`.
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "test-util"] }
 
 [lints]
 workspace = true
 
 [features]
-# Off by default (ADR A12, "D+B"): uv is a prerequisite of the standalone shim. The first-run
-# download of a hash-pinned uv (`src/acquire.rs`) stays in the tree for a later decision, but
-# its HTTP client, TLS stack and archive readers are not even compiled unless this is set.
-# READ THE B1 NOTE AT THE TOP OF `src/acquire.rs` BEFORE ENABLING IT.
+# The first-run download of a hash-pinned uv (`src/acquire.rs`, bh-7yc7wi). Off for a plain
+# cargo build (its HTTP client and archive readers are not compiled then) and ON in the release
+# archives through `[package.metadata.dist] features` above (bh-8l975m; the review's B1 is fixed,
+# see the top of `src/acquire.rs`). `just rust-lint` / `just rust-test` check it as well.
 uv-download = ["dep:ureq", "dep:flate2", "dep:tar"]
 
 [dependencies]
+# The native bd reads' API route (bh-avrqlz, `src/native/ops/beads_api.rs`): when a hive's
+# `work.beads.route` selects the API and its supervised `bd serve` answers, `show`, `list`,
+# `search` and `comments` read over the bd /v0 HTTP API instead of spawning bd. The session
+# layer (discovery, negotiation, the loopback-or-HTTPS rule) is `src/bd_api_v0`'s; the op only
+# drives it, on a current-thread tokio runtime (`rt`; `net` and `time` for the I/O and timer
+# drivers reqwest needs).
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+# The generated bd /v0 client (`src/bd_api_v0`, folded in from the former publish=false
+# bd-api-v0-client crate by bh-h4a82k.3 so this crate packages alone): what
+# `src/bd_api_v0/generated.rs` needs, as `bd-api-v0-client-gen --write` prints it, plus the
+# TLS choice.
+# - jiff: `format: date-time` is jiff's Timestamp, not typify's default chrono (unmaintained,
+#   RUSTSEC-2026-0543): see DATE_TIME_TYPE in crates/bd-api-v0-client-gen. Timestamps only,
+#   so no time-zone database features.
+# - reqwest/rustls: rustls with the `ring` provider, and nothing else: `rustls-no-provider`
+#   (not `rustls`, which turns on aws-lc-rs and its C build) and no native-tls/OpenSSL.
+#   reqwest has no provider of its own then, so `bd_api_v0::http_client_builder` installs ring
+#   as the process default before any client is built. `cargo tree -p beadhive -i aws-lc-sys`
+#   / `-i openssl-sys` must both find nothing.
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
+progenitor-client = "0.17.1"
+regress = "0.12"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 dirs = "6.0.0"
 flate2 = { version = "1.1.11", optional = true }
-# The host runtime's JSON documents (switch.json, the release seal, runtime.json); already
-# in the lockfile as a build dependency.
-serde_json = "1"
+# `Serialize`, to drive serde_json's serializer with the Python-compatible formatter of
+# `src/wire` (bh-j2yucg); already in the lockfile through serde_json. `derive`: the generated
+# bd /v0 client's schema types (`src/bd_api_v0`).
+serde = { version = "1", features = ["derive"] }
+# The host runtime's JSON documents (switch.json, the release seal, runtime.json) and the wire
+# types (`src/wire`, bh-j2yucg).
+# - `preserve_order`: an object keeps its keys in document order, as Python's dict does, so a
+#   `--json` payload re-emits in the order Python wrote it. CRATE-WIDE (feature unification):
+#   every `Map` in this crate is insertion-ordered, not sorted. The runtime writes its keys in
+#   a fixed insertion order and sorts the one keyed map it builds (`prune`'s releases).
+# - `float_roundtrip`: a parsed float is the correctly rounded double, so the shortest repr
+#   Python wrote parses back to the same value and re-emits identically.
+# - `raw_value`: an API page's rows kept as the bytes bd's encoder wrote (`beads_api`), so the
+#   re-indented answer is bd's own `--json` text, escapes and number spellings included.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+# The native ports' YAML reads (host config, `src/native/config`): the operator's pick for
+# typed reads (ADR A8 / bh-n0tooh). Pinned EXACTLY: a parser upgrade can change how a plain
+# scalar resolves, which the native config subset relies on (`src/native/config/yaml.rs`
+# audits every scalar through the parser this crate re-exports, `granit_parser`, and
+# delegates on anything ruamel could read differently). Deserialize only: no serializer, no
+# comment capture.
+serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
+# The native `config set` / `config unset` edits (`src/native/ops/config_write.rs`): a lossless
+# comment-preserving YAML editor (ADR A8 / bh-n0tooh, operator answer 4). Pinned EXACTLY: a
+# minor release can change how an edit is laid out, and the byte-identical-to-ruamel bar
+# (`tests/native_config_edit.rs`, the bh-n0tooh differential) is proven for this release only.
+# yamlpatch, the block-style fallback the spike named, is not needed: every shape yaml-edit
+# cannot reproduce byte for byte delegates to the payload instead.
+yaml-edit = "=0.3.6"
 sha2 = "0.10.9"
 tar = { version = "0.4.46", default-features = false, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
@@ -60,4 +146,7 @@ signal-hook = { version = "0.3", features = ["extended-siginfo"] }
 # Safe `kill(2)`, `fsync`/`F_FULLFSYNC` and `fcntl` descriptor flags (this crate forbids
 # `unsafe`).
 # `fs`: fsync and macOS `F_FULLFSYNC` for the release pointer's write order (src/runtime).
+# `process`: also `kill(pid, 0)`, the bd /v0 endpoint record's liveness check
+# (src/bd_api_v0/discovery.rs); the anti-cheat gate allows spawning only `bd` and `git`, so not
+# `ps`.
 rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }

@@ -39,6 +39,10 @@ from pathlib import Path
 import pytest
 from packaging.version import Version
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[".github/workflows/release.yml", "justfile", "scripts/**"]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = ROOT / "scripts" / "local-build.sh"
 JUSTFILE = (ROOT / "justfile").read_text()
