@@ -234,3 +234,12 @@ def test_under_local_check_all_native_hands_the_recipes_to_the_broker_runner(tmp
     assert log.read_text().splitlines() == [
         "uv run python -m beadhive.validation_recipes attest-docs attest-unit"
     ]
+
+
+def test_local_integration_recipe_uses_the_full_gate_watchdog_bound() -> None:
+    justfile = (ROOT / "justfile").read_text(encoding="utf-8")
+    match = re.search(r"(?m)^test-integration-land:[^\n]*\n((?:    .*\n)+)", justfile)
+    assert match is not None
+    body = match.group(1)
+    assert "--timeout ${BH_TEST_TIMEOUT_SECONDS:-2400} --" in body
+    assert "--timeout 900" not in body
