@@ -451,6 +451,8 @@ class RoutedGate:
         self.identities: contextlib.ExitStack | None = None
         #: ``release-exact`` gate runs left queued for a later re-observe (bh-1ny163).
         self.left: list[LeftRun] = []
+        #: Inside :meth:`observe`: a poll or fetch that fails keeps the run left (bh-8bqi9a).
+        self.observing = False
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -858,10 +860,13 @@ class RoutedGate:
         except RemoteRunUnobserved as exc:
             return self._refuse_foreign(remote, str(exc))
         except (RemoteBackendError, OSError) as exc:
+            why = f"polling failed: {type(exc).__name__}"
+            if self.observing:  # one poll, no later one to retry on: keep the run left
+                return self._keep(remote, why)
             remote.errors += 1
             if remote.errors < self.io.pacing.max_poll_errors:
                 return None
-            return self._give_up(remote, f"polling failed: {type(exc).__name__}", "unknown")
+            return self._give_up(remote, why, "unknown")
         remote.errors = 0
         remote.entry = self.router.ledger.update_ref(remote.entry, status.run)
         if status.completed:
@@ -942,9 +947,10 @@ class RoutedGate:
         try:
             verdicts = tuple(port.fetch(ref))
         except RemoteBackendError as exc:
-            return self._give_up(
-                remote, f"results cannot be fetched: {type(exc).__name__}", "unknown"
-            )
+            why = f"results cannot be fetched: {type(exc).__name__}"
+            if self.observing:
+                return self._keep(remote, why)
+            return self._give_up(remote, why, "unknown")
         entry = entry_for(remote.backend)
         out: dict[str, int | None] = {}
         outcomes: list[str] = []
@@ -1079,20 +1085,30 @@ class RoutedGate:
         """ONE poll of every adopted run (:meth:`ValidationRouter.adopt`), never a wait: a
         completed run's keys as :meth:`finish` decides them (``0`` accepted, ``None`` not), and
         ``None`` for each key of a run not complete yet -- released again, never cancelled, and
-        kept in :attr:`left`.  Nothing runs locally here."""
+        kept in :attr:`left`.  A run whose poll or result fetch fails is kept in :attr:`left`
+        the same way (bh-8bqi9a): one failed read never drops a run a later re-observe can
+        still ingest.  Nothing runs locally here."""
         out: dict[str, int | None] = {}
-        for remote in self.remote:
-            decided = self._poll(remote)
-            if decided is not None:
+        self.observing = True
+        try:
+            for remote in self.remote:
+                decided = self._poll(remote)
+                if decided is None:
+                    decided = self._keep(remote, "not complete yet")
                 out.update(decided)
-                continue
-            why = f"run {remote.entry.ref.run_id} not complete yet; left for a later re-observe"
-            self.router.ledger.release(remote.entry, why, "abandoned")
-            self._leave(remote, why)
-            self.io.warn(f"  ? {', '.join(remote.keys)}: {why}")
-            out.update(dict.fromkeys(remote.keys))
+        finally:
+            self.observing = False
         self.remote = []
         return out
+
+    def _keep(self, remote: _Remote, why: str) -> dict[str, int | None]:
+        """An adopted run :meth:`observe` cannot decide now: released again, never cancelled,
+        and kept in :attr:`left` for a later re-observe; ``None`` for each of its keys."""
+        why = f"run {remote.entry.ref.run_id} {why}; left for a later re-observe"
+        self.router.ledger.release(remote.entry, why, "abandoned")
+        self._leave(remote, why)
+        self.io.warn(f"  ? {', '.join(remote.keys)}: {why}")
+        return dict.fromkeys(remote.keys)
 
     # ---- fail-fast and close (step 7) ----------------------------------------------------
 

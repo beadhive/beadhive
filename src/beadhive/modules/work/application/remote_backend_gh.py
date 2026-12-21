@@ -109,6 +109,8 @@ __all__ = [
     "ingest",
     "is_dispatched_run",
     "is_queued_dispatch",
+    "is_running_unnamed_dispatch",
+    "is_unnamed_dispatch",
     "observed_fields",
     "read_dispatched_run",
     "run_gh",
@@ -877,13 +879,41 @@ def is_queued_dispatch(run: object, *, run_id: int, branch: str, workflow_name: 
     other title (another correlation id: a foreign run) or that has started under the default
     title is not queued."""
     return (
+        is_unnamed_dispatch(run, run_id=run_id, branch=branch, workflow_name=workflow_name)
+        and isinstance(run, dict)
+        and run.get("status") in _NOT_STARTED
+    )
+
+
+#: GitHub run statuses of a run that is running: started, not completed.
+_RUNNING = frozenset(name for name, state in _STATES.items() if state == "running")
+
+
+def is_unnamed_dispatch(run: object, *, run_id: int, branch: str, workflow_name: str) -> bool:
+    """Whether gh's ``run`` JSON is run ``run_id`` of the dispatch workflow on ``branch`` showing
+    the workflow's own name as its title (GitHub's default title before ``run-name`` is
+    evaluated), whatever its status: every field of the dispatched run but the title, which is
+    not proven either way (bh-8bqi9a).  A run under any other title is never unnamed."""
+    return (
         isinstance(run, dict)
         and run.get("databaseId") == run_id
         and run.get("displayTitle") == workflow_name
-        and run.get("status") in _NOT_STARTED
         and _is_dispatched(
             {**run, "displayTitle": None}, title=None, branch=branch, workflow_name=workflow_name
         )
+    )
+
+
+def is_running_unnamed_dispatch(
+    run: object, *, run_id: int, branch: str, workflow_name: str
+) -> bool:
+    """:func:`is_unnamed_dispatch` for a run that has started and not completed: GitHub may still
+    show the default title for a moment after the run starts (bh-8bqi9a), so such a run is given
+    a bounded grace to show its own title before it is refused."""
+    return (
+        is_unnamed_dispatch(run, run_id=run_id, branch=branch, workflow_name=workflow_name)
+        and isinstance(run, dict)
+        and run.get("status") in _RUNNING
     )
 
 
