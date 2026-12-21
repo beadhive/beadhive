@@ -66,6 +66,7 @@ which command a verdict must have been earned under.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -75,7 +76,7 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import typer
@@ -1044,6 +1045,7 @@ def attest_remote(
     *,
     local: bool = True,
     monotonic: Callable[[], float] | None = None,
+    run_id: int | None = None,
 ) -> int:
     """Prove the integration branch's tip R with a ``release-exact`` run (trust ADR Amendment RX,
     RX.3): ``just remote-attest`` through ``scripts/release_attest_remote.py``.
@@ -1072,7 +1074,14 @@ def attest_remote(
 
     ``monotonic`` is the injected clock of the two timing lines (default: the real one, looked up
     at call time): how long the remote half and the closing proof read took, so the release log
-    shows where B's run spends the time after GitHub's run ends (bh-34saje)."""
+    shows where B's run spends the time after GitHub's run ends (bh-34saje).
+
+    **Left runs (bh-1ny163).**  A gate run still in GitHub's queue past its entry's
+    ``queue_timeout`` is left running and recorded beside R's run log (:data:`LEFT_RUNS_SUFFIX`).
+    When R has recorded left runs, the remote half re-observes them by run id
+    (:func:`selective_validation.reobserve_release`: a complete run's keys are accepted as from
+    a dispatched one) INSTEAD of dispatching a new run; ``run_id`` re-observes only that
+    recorded run, and is refused when R records no such run."""
     from . import selective_validation, validation_bypass
     from .modules.work.domain.landing_boundary import release_label
 
@@ -1115,17 +1124,34 @@ def attest_remote(
         )
         return REFUSED
     label = release_label(sha)
+    left = _left_runs(main, sha)
+    if run_id is not None:
+        left = [run for run in left if run.get("run_id") == run_id]
+        if not left:
+            typer.echo(
+                f"✗ release-exact: R {sha[:12]} records no left run {run_id} — nothing "
+                "dispatched or re-observed",
+                err=True,
+            )
+            return REFUSED
     typer.echo(f"→ release-exact: R {sha[:12]} ({label}) — every release key, remote first")
     now = monotonic or time.monotonic
     started = now()
-    dispatched = selective_validation.dispatch_release(entry, cfg, commit=sha, repo_path=str(main))
+    if left:
+        dispatched = _reobserve_left(entry, cfg, main, sha, left)
+    else:
+        dispatched = selective_validation.dispatch_release(
+            entry, cfg, commit=sha, repo_path=str(main)
+        )
+        if not dispatched.refused:
+            _record_left_runs(main, sha, dispatched.left)
     typer.echo(f"  · remote half (dispatch, wait, ingest): {now() - started:.1f}s")
     if dispatched.refused:
         typer.echo(f"✗ release-exact: {dispatched.refused} — nothing dispatched", err=True)
         return REFUSED
     for ref in dispatched.sent:
         typer.echo(f"  · sent {ref}")
-    if not dispatched.sent:
+    if not dispatched.sent and not left:
         typer.echo("  · no remote entry took any key: nothing was sent")
     accepted = sorted(dispatched.accepted)
     typer.echo(
@@ -1297,6 +1323,64 @@ def _remote_run_path(main: Path, sha: str, suffix: str) -> Path | None:
     return private_paths.repo_private_path(
         main, "release", "release-exact", f"{release_label(sha)}{suffix}"
     )
+
+
+#: Beside R's run log: R's ``release-exact`` gate runs left in GitHub's queue (bh-1ny163), each
+#: with its run id and route-ledger entry, so a later ``just release`` or ``just remote-attest``
+#: re-observes them by run id.  It holds no verdict; a re-observed run is dropped from it.
+LEFT_RUNS_SUFFIX = ".left.json"
+
+
+def _left_runs(main: Path, sha: str) -> list[dict]:
+    """R's recorded left runs (``[]`` when none, or the record is unreadable or another R's)."""
+    record = _read_json(_remote_run_path(main, sha, LEFT_RUNS_SUFFIX))
+    runs = record.get("runs") if record.get("sha") == sha else None
+    return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
+
+
+def _record_left_runs(main: Path, sha: str, runs: Sequence[Mapping]) -> None:
+    """Keep ``runs`` as R's left runs (none: the record is removed), saying how to re-observe
+    each.  Best effort: a record that cannot be written is reported, never fatal."""
+    path = _remote_run_path(main, sha, LEFT_RUNS_SUFFIX)
+    if path is None:
+        return
+    if not runs:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        return
+    payload = json.dumps({"sha": sha, "runs": list(runs)}, sort_keys=True) + "\n"
+    ids = ", ".join(str(run.get("run_id")) for run in runs)
+    if not _write_atomic(path, payload):
+        typer.echo(f"  ! release-exact: run(s) {ids} left queued could not be recorded", err=True)
+        return
+    typer.echo(
+        f"· release-exact: run(s) {ids} left queued on GitHub, recorded for R {sha[:12]}: "
+        "`just release` re-observes them, as does `scripts/release_attest_remote.py "
+        "--run-id <id>`"
+    )
+
+
+def _reobserve_left(entry, cfg, main: Path, sha: str, runs: Sequence[Mapping]):
+    """Re-observe ``runs`` (R's left runs) by run id, keep whatever is still not complete, and
+    return the :class:`~.selective_validation.ReleaseDispatch` (bh-1ny163)."""
+    from . import selective_validation
+
+    ids = ", ".join(str(run.get("run_id")) for run in runs)
+    typer.echo(f"· release-exact: re-observing run(s) {ids} of R {sha[:12]} by run id")
+    found = selective_validation.reobserve_release(
+        entry, cfg, commit=sha, runs=runs, repo_path=str(main)
+    )
+    if found.refused:
+        typer.echo(f"  ! release-exact: re-observe refused: {found.refused}", err=True)
+        return found
+    kept = [run for run in _left_runs(main, sha) if run not in runs]
+    _record_left_runs(main, sha, [*kept, *found.left])
+    accepted = sorted(found.accepted)
+    typer.echo(
+        f"· release-exact: {len(accepted)} release key(s) accepted from the re-observed "
+        f"run(s): {', '.join(accepted) or 'none'}"
+    )
+    return found
 
 
 def _fire_remote(entry, main: Path, sha: str, argv: list[str], *, step2: bool = False) -> bool:
@@ -1472,6 +1556,20 @@ def _await_remote_run(
         wait(poll)
 
 
+def _reobserve_before_read(entry, cfg, main: Path, sha: str) -> None:
+    """``prepare``'s pick-up of B's left runs (bh-1ny163): when B's own release-exact run left a
+    gate run in GitHub's queue, re-observe it by run id before the proof read, so a run that
+    has completed since proves its keys instead of their local fallback.  Any failure only
+    leaves those keys to the local run, as before."""
+    runs = _left_runs(main, sha)
+    if not runs:
+        return
+    try:
+        _reobserve_left(entry, cfg, main, sha, runs)
+    except Exception as exc:  # noqa: BLE001 -- the local fallback still proves every key
+        typer.echo(f"  ! release-exact: re-observe failed ({type(exc).__name__})", err=True)
+
+
 def _release_push_local_only(entry, cfg) -> tuple[str, ...]:
     """B's release keys its ``release-exact`` run can never prove (no entry step 2 reads both
     routes the key -- its ``accepts`` -- and accepts it -- ``accept_keys``), in catalog order.
@@ -1599,6 +1697,7 @@ def release_push_prepare(
     waited = now()
     left = max(0.0, timeout - (waited - started))
     _await_remote_run(main, sha, left, poll, monotonic=monotonic, sleep=sleep)
+    _reobserve_before_read(entry, cfg, main, sha)
     read = now()
     ok, lines, missing = _release_push_read(entry, cfg, sha)
     if not ok:
@@ -1933,6 +2032,16 @@ def _remote_refs_containing(main: Path, remote: str, bump_sha: str) -> tuple[int
             check=False,
         )
         if exists.returncode != 0:
+            kind = subprocess.run(
+                ["git", "-C", str(main), "cat-file", "-t", sha],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if kind.returncode == 0 and kind.stdout.strip() in ("blob", "tree", "tag"):
+                # Held but not a commit (or an annotated tag peeling to one): it cannot carry
+                # the bump, so it is measured as "does not contain".
+                continue
             return (
                 UNMEASURABLE,
                 [],

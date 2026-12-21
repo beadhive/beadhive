@@ -154,7 +154,11 @@ def _hinted(error: HqError) -> str:
         if " 404" in text:
             hint = "this hq-service does not serve the route: manifest publication needs v0.1.3"
         elif " 401" in text:
-            hint = "the hq.api credential is not bound with the lifecycle:operator scope"
+            hint = (
+                "the hq.api credential is not bound with the lifecycle:operator scope; an "
+                "operator host presents the operator's client certificate when "
+                "hq.api.operator_cert and hq.api.operator_key are set"
+            )
     return f"{text} ({hint})" if hint else text
 
 

@@ -314,6 +314,21 @@ These are properties of the code as it stands. None is hidden by the report.
    `1`..`200`) and `dispatch_lookup_delay_seconds` (default `3.0`, `0`..`60`) set the budget; an
    out-of-range value is refused by `bh config validate` and `bh doctor`. `gh_timeout_seconds`
    bounds one gh call only.
+
+   **A run still in GitHub's queue is waited on, not refused (bh-1ny163).** GitHub evaluates the
+   workflow's `run-name` only when a run starts, so a queued run shows the workflow's name
+   (`validate-dispatch`) as its title. A read of the run gh printed that is every field of the
+   dispatched run but the title, with that default title and a not-started status, ends the
+   lookup at once: the run is pinned and the gate waits on it in its normal poll loop (at most
+   15 s apart at `release-exact`). Each poll proves the title once the run starts; a run that
+   starts under another correlation id (a foreign run), or under the default title, is refused
+   then, never cancelled, and the ledger forgets its run id. Any other title is still re-read and
+   refused within the lookup budget, as before. The wait in the queue is bounded by the entry's
+   `queue_timeout` (default `60m`, wall-clock from the dispatch); the run's `timeout` counts from
+   when a poll first sees it started. Past `queue_timeout` the gate names the run id and the
+   elapsed time and runs the keys locally; at `release-exact` the run is not cancelled but left
+   running (released `abandoned`, so the orphan pass never cancels it) and recorded for a later
+   re-observe by run id (see [RELEASE-BUMP.md](RELEASE-BUMP.md)).
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already

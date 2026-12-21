@@ -2436,6 +2436,19 @@
           "title": "Push Timeout Seconds",
           "type": "integer"
         },
+        "queue_timeout": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "60m",
+          "description": "How long a found run may wait in GitHub's queue, not started yet, before the gate stops waiting on it: an int of seconds or <int>[smh] (default 60m). Wall-clock, independent of the poll pacing; a queued dispatched run still shows the workflow's name as its title and is waited on, never refused as a foreign run.",
+          "title": "Queue Timeout"
+        },
         "ref_base": {
           "default": "refs/heads/bh/validate/",
           "description": "The namespace this entry's validate refs are pushed, force-updated and pruned under (default refs/heads/bh/validate/; unset with a ref_prefix under the legacy refs/heads/validate/, it is that legacy base); the same hard limits as work.validation_remote.ref_base. A candidate-ref entry's workflow push trigger must match it.",
@@ -2479,7 +2492,7 @@
             }
           ],
           "default": "60m",
-          "description": "Run deadline: an int of seconds or <int>[smh] (default 60m).",
+          "description": "Run deadline: an int of seconds or <int>[smh] (default 60m), counted from when the run is first seen started; the time it waits in GitHub's queue is queue_timeout's.",
           "title": "Timeout"
         },
         "token_ref": {
@@ -3490,6 +3503,18 @@
           "default": "",
           "description": "Head the restore floor starts at when no floor file exists yet.",
           "title": "Initial Revision",
+          "type": "string"
+        },
+        "operator_cert": {
+          "default": "",
+          "description": "Absolute path of the HQ operator's mTLS client certificate (PEM), bound as the Gateway `operator` kind. Opt-in: when set, only operator-scoped calls present it (`POST /incarnations` and the plan/apply of rebind, release-policy, manifest publication and release-catalog import/revoke); every other call keeps `client_cert`. Unset, operator calls present `client_cert` as before. Needs `url` (a `unix_socket` presents no client certificate).",
+          "title": "Operator Cert",
+          "type": "string"
+        },
+        "operator_key": {
+          "default": "",
+          "description": "Absolute path of the private key for `operator_cert` (PEM).",
+          "title": "Operator Key",
           "type": "string"
         },
         "operator_public_key": {

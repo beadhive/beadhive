@@ -1695,6 +1695,9 @@ TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
 LOCAL_DISPATCH_SHAPE = "in-process"
 #: Default ``timeout`` of a gh-actions entry (routing ADR D3), sized from bh-dv4eo's cold walls.
 GH_ACTIONS_DEFAULT_TIMEOUT = "60m"
+#: Default ``queue_timeout`` of a gh-actions entry (bh-1ny163): sized for GitHub's queue when
+#: parallel dispatches take the account's runners (v0.54.1's release run waited 37 min).
+GH_ACTIONS_DEFAULT_QUEUE_TIMEOUT = "60m"
 GH_ACTIONS_DEFAULT_WORKFLOW = ".github/workflows/validate.yml"
 
 #: ``fnox:<profile>/<key>``; the key is an identifier, as ``FnoxBroker`` requires (routing ADR D9).
@@ -1943,7 +1946,19 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     )
     timeout: int | str = Field(
         GH_ACTIONS_DEFAULT_TIMEOUT,
-        description="Run deadline: an int of seconds or <int>[smh] (default 60m).",
+        description=(
+            "Run deadline: an int of seconds or <int>[smh] (default 60m), counted from when the "
+            "run is first seen started; the time it waits in GitHub's queue is queue_timeout's."
+        ),
+    )
+    queue_timeout: int | str = Field(
+        GH_ACTIONS_DEFAULT_QUEUE_TIMEOUT,
+        description=(
+            "How long a found run may wait in GitHub's queue, not started yet, before the gate "
+            "stops waiting on it: an int of seconds or <int>[smh] (default 60m). Wall-clock, "
+            "independent of the poll pacing; a queued dispatched run still shows the workflow's "
+            "name as its title and is waited on, never refused as a foreign run."
+        ),
     )
     shards: dict[str, int] = Field(
         default_factory=dict,
@@ -2061,14 +2076,14 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
             )
         return v
 
-    @field_validator("timeout", mode="before")
+    @field_validator("timeout", "queue_timeout", mode="before")
     @classmethod
     def _not_boolean(cls, v):
         if isinstance(v, bool):
             raise ValueError("a duration is an int of seconds or <int>[smh], not a boolean")
         return v
 
-    @field_validator("timeout")
+    @field_validator("timeout", "queue_timeout")
     @classmethod
     def _duration(cls, v: int | str) -> int | str:
         routing_duration_seconds(v)
@@ -2142,6 +2157,11 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     @property
     def timeout_seconds(self) -> int:
         return routing_duration_seconds(self.timeout)
+
+    @property
+    def queue_timeout_seconds(self) -> int:
+        """How long a found run may stay queued, not started, before the gate gives up on it."""
+        return routing_duration_seconds(self.queue_timeout)
 
     def shard_count(self, key: str) -> int:
         """Shards for ``key`` on this entry: its ``shards`` entry, else 1 (unsharded)."""
@@ -3380,6 +3400,20 @@ class HqApiConfig(_Section):
     ca_cert: str = Field(
         "", description="Absolute path of the CA bundle that verifies the Gateway (PEM)."
     )
+    operator_cert: str = Field(
+        "",
+        description=(
+            "Absolute path of the HQ operator's mTLS client certificate (PEM), bound as the "
+            "Gateway `operator` kind. Opt-in: when set, only operator-scoped calls present it "
+            "(`POST /incarnations` and the plan/apply of rebind, release-policy, manifest "
+            "publication and release-catalog import/revoke); every other call keeps "
+            "`client_cert`. Unset, operator calls present `client_cert` as before. Needs `url` "
+            "(a `unix_socket` presents no client certificate)."
+        ),
+    )
+    operator_key: str = Field(
+        "", description="Absolute path of the private key for `operator_cert` (PEM)."
+    )
     operator_public_key: str = Field(
         "",
         description=(
@@ -3405,12 +3439,22 @@ class HqApiConfig(_Section):
     def _absolute_paths(self):
         if self.operator_public_key and not self.operator_public_key.startswith("ssh-ed25519 "):
             raise ValueError("hq.api operator_public_key must be an Ed25519 public key")
-        for name in ("unix_socket", "client_cert", "client_key", "ca_cert", "floor_path"):
+        for name in (
+            "unix_socket",
+            "client_cert",
+            "client_key",
+            "ca_cert",
+            "operator_cert",
+            "operator_key",
+            "floor_path",
+        ):
             value = getattr(self, name)
             if value and not Path(value).is_absolute():
                 raise ValueError(f"hq.api {name} must be an absolute path")
         if bool(self.client_cert) != bool(self.client_key):
             raise ValueError("hq.api client_cert and client_key are set together")
+        if bool(self.operator_cert) != bool(self.operator_key):
+            raise ValueError("hq.api operator_cert and operator_key are set together")
         return self
 
 

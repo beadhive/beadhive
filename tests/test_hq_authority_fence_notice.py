@@ -71,6 +71,33 @@ def test_unbound_snapshot_prints_generic_command_and_eligible_pointer(monkeypatc
     assert "may unbind" not in err
 
 
+#: The operator client-cert requirement every rebind instruction carries (bh-vu6vpc).
+CLIENT_CERT = (
+    "on an hq.route: api operator host the rebind must also present the operator's mTLS "
+    "client certificate: set hq.api.operator_cert and hq.api.operator_key"
+)
+
+
+def test_the_degraded_notice_names_the_operator_client_cert(monkeypatch, capsys):
+    store = _store(monkeypatch, ValueError("boom"))
+    store.publish_snapshot((), expected_revision="OLDHEAD")
+    (line,) = capsys.readouterr().err.strip().splitlines()
+    assert line.startswith(
+        "notice: HQ authority could not be read, so whether this publish fences frames"
+    )
+    assert CLIENT_CERT in line
+    assert 'Gateway answers 403 "principal is not bound to this route"' in line
+
+
+def test_the_post_publish_notice_names_the_operator_client_cert(monkeypatch, capsys):
+    store = _store(monkeypatch, ("AUTHREV", _state(3), ("b", "g", "OLDHEAD"), {}))
+    store.publish_snapshot((), expected_revision="OLDHEAD")
+    err = capsys.readouterr().err
+    lines = err.splitlines()
+    rebind = next(i for i, line in enumerate(lines) if "bh hq authority rebind" in line)
+    assert lines[rebind + 1].startswith("  note: " + CLIENT_CERT)
+
+
 def test_silent_without_runtime_authority(monkeypatch, capsys):
     store = _store(monkeypatch, RuntimeError("never"), runtime=False)
     store.publish_snapshot((), expected_revision="OLDHEAD")

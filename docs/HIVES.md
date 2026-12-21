@@ -593,6 +593,11 @@ bh hive prefix   <group> <org> <repo> [kind]      # print the derived prefix
 bh hive ready    [-v]                             # hive readiness check (read-only)
 ```
 
+`bh hive ready`'s `bd schema version` row learns this host's bd version with a scratch `bd init`
+that is isolated from the host's bd server env and config and bounded by a timeout; a failure
+shows as `warn` with `probe failed: <reason>` and the other checks still run (see
+[DIAGNOSTICS](DIAGNOSTICS.md#bd-schema-probe)).
+
 Registration, the registry schema, and how hives are validated live in [LABELS](LABELS.md).
 Spinning up isolated worktrees for a hive (per bead/branch/session) lives in
 [WORKTREES](WORKTREES.md). The control-plane role that drives these verbs is documented in
