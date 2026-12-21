@@ -322,6 +322,16 @@ their shell installer, the checksum list and one Homebrew bottle per target.
 release-metadata carry-forward both treat `Cargo.toml` and `Cargo.lock` as release files, and
 the carry-forward only when the bump moved nothing but the version in them.
 
+The changelog is the bump's one content change (bh-5ctrpz). When `CHANGELOG.md` only gained the
+release's own section (one block inserted, every older line kept byte for byte, its heading naming
+exactly the new version, which no earlier heading named), that section counts as release metadata
+and the `docs` key carries from R like every other key. With nothing left to run on B, the
+precheck does not run either. Any other changelog edit (a reworded older entry, a hand-written
+`Unreleased` section folded in, a second section, a section for another version) is a real
+documentation change: `docs` runs on B, as does any key whose selectors name `CHANGELOG.md` itself
+on every bump. A doc file beside the release files is not release metadata at all: there is no
+receipt and every key runs.
+
 ## What the tag builds, and how to rehearse it (bh-lnjw6p)
 
 `.github/workflows/release.yml` builds every family from the tag in one run (ADR A6, A12):
