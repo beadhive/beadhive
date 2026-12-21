@@ -1,0 +1,14 @@
+{
+  "bead": "bh-jur4jg.3",
+  "commit": "fb221b19bd2d6aa8c4f731b48d8a04712337e102",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "41a26dfacc7ef96e771cbbb2ba000c6831492d31"
+}
