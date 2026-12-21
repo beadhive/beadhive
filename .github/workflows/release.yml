@@ -73,7 +73,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          enable-cache: true
+          # Off on purpose (bh-uhczkw, spike bh-64mw8a E10): the release build must not restore a
+          # uv cache that a validate-dispatch candidate on main could have written; uv trusts
+          # its own cache pointers and does not re-hash cached archives against uv.lock.
+          enable-cache: false
 
       - name: Verify MCP release metadata
         env:
