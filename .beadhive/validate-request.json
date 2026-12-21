@@ -1,0 +1,18 @@
+{
+  "bead": "bh-rcpr76",
+  "commit": "083e127aac7ce5a98d47390244d4f2a48c750d86",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "073fed99f080d7f9d6907ef546d452b064a2f84c"
+}
