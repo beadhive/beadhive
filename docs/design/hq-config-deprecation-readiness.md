@@ -33,12 +33,24 @@ record](fleet-membership-e2e-evidence.md), including its explicit test boundarie
 
 ## Config consumers, writers and enrollment paths
 
-The [config consumer migration ledger](config-consumer-migration-ledger.json) is the exhaustive
-static importer inventory for the inspected source: 87 production config importers, 5 production
-schema importers, 158 test config importers, 27 test schema importers, 328 config patch points,
-and 87 recorded broad dependencies. The ledger describes code dependencies; it does not prove that
-any live host currently selected Dolt. Most consumers reach config through the shared facade, not
-by connecting directly to HQ.
+The [config consumer migration ledger](config-consumer-migration-ledger.json) is the migration
+ratchet for retiring the legacy `beadhive.config` and `beadhive.config_schema` facades in favour of
+the config module's consumer port (`CapabilitySettings`, reached from production code through
+`beadhive.config_consumer_ports`). `scripts/config_dependency_ledger.py` measures the checkout
+statically (AST): which production and test files import either facade, and every test patch point
+that monkeypatches the facade directly, by string target, or through a declared adapter alias. The
+ledger commits the extraction baseline, the removal prerequisites, and CEILINGS only: the files
+allowed to import a facade and, per test file, the most patch points it may hold. Its `--check`
+(run by `just generated-evidence-check` and by
+`tests/unit/modules/config/test_dependency_ledger.py`) fails when a file exceeds its ceiling; fewer
+is always allowed, and it prints the live counts against the ceilings. No line numbers or live
+counts are committed (bh-j926ql), so an unrelated change that shifts lines or adds a config key
+regenerates nothing; a ceiling moves only by a deliberate commit (the default run tightens, `--admit`
+raises). Ceilings are keyed by file path, so renaming or moving a test file that holds patch points,
+or a production file that still imports a legacy facade, reads as a new file over its ceiling: that
+change needs `--admit` (the old path's ceiling is dropped by the next tightening run). The ledger describes code dependencies; it does not prove that any live host currently
+selected Dolt. Most consumers reach config through the shared facade, not by connecting directly to
+HQ.
 
 | Surface | Source path and behavior | Accepted isolated proof | Live cutover evidence still required |
 |---|---|---|---|
