@@ -28,8 +28,10 @@ driven by a ``work.validation_routing`` entry instead of the ``work.validation_r
   A run found while still in GitHub's queue (its title still the workflow's name, bh-1ny163)
   is returned at once and waited on; each :meth:`poll` then proves its title before the run
   counts as observed (a run that starts under another title is ``RemoteRunUnobserved``: a
-  foreign run, never waited on).  :meth:`expect_dispatched` arms the same proof for a run a
-  later process re-observes by its id.
+  foreign run, never waited on).  A run that has started but still shows the workflow's name
+  is given :attr:`title_grace_s` (the dispatch read's own window, on the injected ``clock``)
+  to show its title before it is refused the same way (bh-8bqi9a).  :meth:`expect_dispatched`
+  arms the same proof for a run a later process re-observes by its id.
   A dispatch whose run was never observed is looked up once more by its correlation id
   (:meth:`find_dispatched`) when the route ledger's reclaim pass reaches it after
   :attr:`dispatch_window_s`; a run not found then is retired from the ledger.
@@ -52,6 +54,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from beadhive.modules.config.contracts import (
@@ -79,6 +82,7 @@ from .remote_backend_gh import (
     find_dispatched_run,
     is_dispatched_run,
     is_queued_dispatch,
+    is_running_unnamed_dispatch,
     observed_fields,
     run_gh,
 )
@@ -170,6 +174,9 @@ class RoutedGhActionsBackend(GhActionsBackend):
     #: Run id -> the title it must show once it starts: a run found still queued, whose title
     #: is not proven yet (bh-1ny163).  :meth:`poll` proves it, or refuses the run.
     _unconfirmed: dict[int, str] = field(default_factory=dict, init=False, repr=False)
+    #: Run id -> when (``clock``) a poll first saw it started under the workflow's name, the
+    #: start of its :attr:`title_grace_s` (bh-8bqi9a).
+    _unnamed_since: dict[int, datetime] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         entry = getattr(self.config, "entry", None)
@@ -313,11 +320,21 @@ class RoutedGhActionsBackend(GhActionsBackend):
         shows it (bh-1ny163): a run found still queued, or one a later process re-observes."""
         self._unconfirmed[run_id] = DISPATCH_RUN_NAME.format(corr=corr)
 
+    @property
+    def title_grace_s(self) -> float:
+        """How long a run that has started may still show the workflow's name before it is
+        refused (bh-8bqi9a): the window the post-dispatch read gives a run to show its title
+        (``dispatch_lookup_attempts`` x ``dispatch_lookup_delay_seconds``, 2 min by default)."""
+        return max(self.lookup.attempts, 1) * self.lookup.delay
+
     def poll(self, ref: RunRef) -> RunStatus:
         """The landed ``poll``, except for a run whose title is not proven yet: while it is still
         in GitHub's queue under the workflow's name it is ``queued``; once it shows its own
-        title it is proven and polled as any other; any other title, or a run started under the
-        workflow's name, is :class:`RemoteRunUnobserved` (a foreign run, never ours)."""
+        title it is proven and polled as any other.  A run that has started (not completed)
+        under the workflow's name is polled as running for :attr:`title_grace_s` from the poll
+        that first saw it so, on the injected ``clock`` (bh-8bqi9a); past it, as for any other
+        title or a completed run under the workflow's name, it is :class:`RemoteRunUnobserved`
+        (a foreign run, never ours)."""
         title = self._unconfirmed.get(ref.run_id) if ref.run_id is not None else None
         if title is None or not self.dispatched:
             return super().poll(ref)
@@ -334,14 +351,25 @@ class RoutedGhActionsBackend(GhActionsBackend):
         ):
             assert isinstance(view, dict)
             del self._unconfirmed[ref.run_id]
+            self._unnamed_since.pop(ref.run_id, None)
             return self._status(ref, view)
         if is_queued_dispatch(
             view, run_id=ref.run_id, branch=branch, workflow_name=self.workflow_name
         ):
             return RunStatus(state="queued", run=ref)
+        why = ""
+        if is_running_unnamed_dispatch(view, run_id=ref.run_id, branch=branch, workflow_name=name):
+            assert isinstance(view, dict)
+            now = self.clock()
+            since = self._unnamed_since.setdefault(ref.run_id, now)
+            waited = (now - since).total_seconds()
+            if waited < self.title_grace_s:
+                return self._status(ref, view)
+            why = f" {waited:.0f}s after it started (title grace {self.title_grace_s:.0f}s)"
+        self._unnamed_since.pop(ref.run_id, None)
         raise RemoteRunUnobserved(
-            f"run {ref.run_id} refused, {observed_fields(view)}; not the {self.workflow_name} "
-            f"workflow_dispatch run {title!r} on {branch}"
+            f"run {ref.run_id} refused, {observed_fields(view)}{why}; not the "
+            f"{self.workflow_name} workflow_dispatch run {title!r} on {branch}"
         )
 
     @property

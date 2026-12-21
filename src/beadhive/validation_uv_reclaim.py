@@ -26,7 +26,12 @@ it quiet for the clean:
   own launcher (a lane wrapper) skips it too: the holder cannot be told apart from a peer;
 * on Linux, no other ``uv``/``uvx`` process of this user may be running (this process's own
   ancestors excepted);
-* it never runs on CI (``CI`` or ``GITHUB_ACTIONS`` set): a runner is single-use.
+* it never runs on CI (``CI`` or ``GITHUB_ACTIONS`` set): a runner is single-use;
+* a cache whose own lock is held is skipped (:func:`cache_in_use`).  uv holds its cache lock
+  shared for the whole life of every reader, ``uv run`` included, and ``uv cache clean`` waits for
+  every holder.  A bh run started under ``uv run`` (``just release``, ``just bump``) holds the
+  default cache itself, so its own clean of that cache waited out ``UV_LOCK_TIMEOUT`` (300 s) and
+  then failed, once per quiet admission (bh-5ctrpz).
 
 The co-located durable cache verify checkouts link from when the XDG cache is on another
 filesystem (``$BH_HOME/framework-cache/uv``, bh-uy9pes) is reclaimed on the same terms, against
@@ -57,6 +62,9 @@ Runner = Callable[[Sequence[str], float], "subprocess.CompletedProcess[str]"]
 LOCKS_ENV = "BH_VALIDATION_UV_RECLAIM_LOCKS"
 #: Process names that use the uv cache.
 UV_PROCESS_NAMES = frozenset({"uv", "uvx"})
+#: The lock file uv takes in its cache directory: shared by every reader for its whole life,
+#: exclusive for ``uv cache clean``.
+UV_CACHE_LOCK = ".lock"
 
 
 @dataclass(frozen=True)
@@ -253,6 +261,30 @@ def clean(
     return {**record, "status": status, "output": (done.stdout or done.stderr or "").strip()}
 
 
+def cache_in_use(cache_dir: Path) -> bool:
+    """Whether a running uv holds ``cache_dir``'s lock, so ``uv cache clean`` would wait on it.
+
+    A non-blocking exclusive ``flock`` on the cache's lock file, dropped at once: it fails while
+    any uv process (this run's own ``uv run`` ancestor included) holds the lock shared.  No lock
+    file means no uv has used the cache.  Any other doubt reads as in use: a skipped clean only
+    costs disk, a blocked one costs the run its lock wait."""
+    try:
+        fd = os.open(cache_dir / UV_CACHE_LOCK, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def maybe_reclaim(
     cfg: dict,
     *,
@@ -264,6 +296,7 @@ def maybe_reclaim(
     uv_processes: Callable[[], Sequence[int]] = other_uv_processes,
     echo: Callable[[str], None] | None = None,
     managed_caches: Sequence[Path] | None = None,
+    cache_busy: Callable[[Path], bool] = cache_in_use,
 ) -> dict | None:
     """Reclaim when the uv cache filesystem has less than ``trigger_free``; never raises.
 
@@ -276,6 +309,10 @@ def maybe_reclaim(
     filesystem's free space; by default (live ``paths`` only) the co-located durable cache that
     verify checkouts use when the XDG cache is on another filesystem (bh-uy9pes).  With more
     than one cache due, the record lists each under ``caches``.
+
+    ``cache_busy(cache_dir)`` (default :func:`cache_in_use`) skips one due cache whose lock a
+    running uv holds, with a ``deferred`` record and one ``echo`` line, instead of letting
+    ``uv cache clean`` wait for it.
     """
     try:
         policy = settings(cfg)
@@ -314,12 +351,23 @@ def maybe_reclaim(
                 return {"status": "deferred", "note": note, "free_before_bytes": free}
             records = []
             for cache_dir, cache_free in due:
-                record = clean(
-                    cache_dir,
-                    packages or policy.extra_packages,
-                    timeout=policy.timeout_seconds,
-                    runner=runner,
-                )
+                if cache_busy(cache_dir):
+                    note = f"the uv cache {cache_dir} is in use (a running uv holds its lock)"
+                    if echo is not None:
+                        echo(f"  → uv cache reclaim skipped: {note}; it runs on a quiet host")
+                    record = {
+                        "packages": list(packages or policy.extra_packages),
+                        "cache_dir": str(cache_dir),
+                        "status": "deferred",
+                        "note": note,
+                    }
+                else:
+                    record = clean(
+                        cache_dir,
+                        packages or policy.extra_packages,
+                        timeout=policy.timeout_seconds,
+                        runner=runner,
+                    )
                 record["free_before_bytes"] = cache_free
                 records.append(record)
         if len(records) == 1:
