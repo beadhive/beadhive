@@ -47,6 +47,15 @@ allowance plus a 60s transfer margin, never less than 120s:
 When the bound fires the command exits 124 and the message names the timeout, its source and
 these variables; for `dolt push` it also points at `bh hive sync remotes <hive> --push`.
 
+### bd schema probe fallback (opt-in) {#bd-schema-probe-fallback}
+
+`bh doctor` and `bh hive ready` learn this host's bd schema version with an isolated scratch
+`bd init` ([DIAGNOSTICS](DIAGNOSTICS.md#bd-schema-probe)). When that probe fails:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `BH_BD_SCHEMA_FALLBACK` | unset (off) | `1`/`true`/`yes`/`on` answers from a table of measured versions (bd 1.3.x -> 66, 1.4.0 -> 74) instead of "probe failed". The value is labelled `fallback` in both commands and is never cached as measured, so the next run probes again. An unknown bd release still reports "probe failed". |
+
 `GIT_WORKSPACE` (defaults to `~/workspace`) is **git-workspace's** variable, shared — it's
 the root directory (canonical HQ launch directory) from which `bh` derives `<group>/<account>/<repo>`
 identity for all cloned hives during initial setup and beyond (the first segment is the repo-group
