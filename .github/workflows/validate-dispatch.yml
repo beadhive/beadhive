@@ -26,6 +26,9 @@
 # Dispatch inputs reach scripts through env:, never through ${{ }} inside run:.  Every action is
 # pinned by commit sha.  No cache step of any kind, except the legs' opt-in compile cache below,
 # which is off unless the operator sets the repository variable BH_VALIDATE_LEG_CACHE to `on`.
+# The setup action restores one thing that is not a cache: the validator's git, built by the
+# main-only producer validate-git.yml and downloaded read-only from that producer's run (so the
+# jobs that run the setup's full profile hold `actions: read`; trust ADR amendment GP).
 #
 # The fence proof is the VALIDATOR's, never the candidate's (bh-08gx1e; trust ADR section 7,
 # amendment F1).  The runner from tooling/ runs every command of a key from the candidate's tree
@@ -233,6 +236,12 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # Read-only, plus `actions: read` for one thing: the setup action downloads the validator's
+    # git from a run of the main-only producer (validate-git.yml; bh-atzrge, trust ADR
+    # amendment GP).  It grants no write: no cache save, no artifact delete, no dispatch.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       verdict_id_00: ${{ steps.bind.outputs.verdict_id_00 }}
       verdict_id_01: ${{ steps.bind.outputs.verdict_id_01 }}
@@ -515,6 +524,12 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # Read-only, plus `actions: read` for one thing: the setup action downloads the validator's
+    # git from a run of the main-only producer (validate-git.yml; bh-atzrge, trust ADR
+    # amendment GP).  It grants no write: no cache save, no artifact delete, no dispatch.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.plan.outputs.unfenced_max_parallel) }}
@@ -1033,6 +1048,12 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # Read-only, plus `actions: read` for one thing: the setup action downloads the validator's
+    # git from a run of the main-only producer (validate-git.yml; bh-atzrge, trust ADR
+    # amendment GP).  It grants no write: no cache save, no artifact delete, no dispatch.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.plan.outputs.leg_max_parallel) }}

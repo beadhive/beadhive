@@ -2301,3 +2301,100 @@ it is a remote red that a local run does not show, so it holds the key out all t
 - Stage 2, and the evidence of section 8 that it asks for. Rows 6-12 being fixed is one part of
   that evidence. Shadow agreement is still to come.
 - Rows 1-5 of `bh-q442v`'s table. The runner works around them, and they never held a key out.
+
+## Amendment GP (proposed 2026-12-21) — the validator's git, built on `main` and restored read-only
+
+**Date:** 2026-12-21 · **Status: Proposed** (the operator accepts it with the validator digest
+it changes, below). · **Bead:** `bh-atzrge` (epic `bh-uqw6rh`, from spike `bh-64mw8a` E2 and its
+Recommendation 8) · **Amends:** section 4 (adds one file to the validator path set) and reads
+section 1, condition 9 (states why the restored git is not a cache in its sense). Nothing above
+is edited, and no condition is narrowed or waived.
+
+### Why
+
+`validate-setup` built git 2.55.0, the oracle corpus's exact version (`scripts/toolchain.toml`
+`[tools.git]`), from source on every job of every run: about 56 s of a 96-134 s setup
+(`bh-64mw8a` E2). Every key of every run paid it. It is the largest setup cost a validate job has.
+
+### What changes
+
+- **One producer, on `main` only.** `.github/workflows/validate-git.yml` runs on a push to
+  `main` that touches the git recipe, weekly, or on a manual dispatch. Its one job has
+  `if: github.ref == 'refs/heads/main'` and a `contents: read` token. It checks out `main`'s own
+  commit, takes no input, runs no candidate code, builds git with the same installer from the
+  same pinned source tarball into the same root (`/opt/bh-validate/git`), and uploads that root
+  as an artifact named by its exact key.
+- **The key is exact.** `bh-git-<version>-<ImageOS>-<arch>-<recipe>`, where `<recipe>` is a
+  digest of the whole `[tools.git]` entry (version, source url and sha256, make flags, apt build
+  deps), the install root, the installer (`scripts/install_toolchain.py`) and the producer file.
+  There is no prefix fallback. A change to any of them is a new key, so a validate job restores
+  only a build made by exactly the recipe and producer its own tooling checkout pins.
+- **Validate jobs restore read-only and verify before any candidate code runs.** In
+  `validate-setup` (from the tooling checkout), `git_prebuilt.py restore` takes the newest
+  successful run of the producer file on `main`, from a push, schedule or dispatch, in this
+  repository (never a fork), and that run's own artifact under the key. It checks the zip
+  against GitHub's recorded artifact digest, checks the pack's manifest (key, version and the
+  tarball's sha256), unpacks under the `data` extraction filter into an empty root, and requires
+  `git --version` to be exactly the pinned version with every shared library resolved. Any miss
+  or failure removes the root and builds from source, exactly as before; it is never red. Either
+  way, `git_prebuilt.py check` asserts the exact version before the job goes on. The jobs that run
+  the setup's full profile (`shard`, `shard-unfenced`, `leg`) get `actions: read` so they can
+  read the producer's artifact. That grants no write: no cache save, no artifact delete, no
+  dispatch.
+
+### How it fits condition 9
+
+Condition 9 is about **a cache that candidate code could have written**: the GitHub cache scope
+of `main` is shared, every phase-2 job runs on `main`, and candidate code holds the job's
+runtime token, so it can save an entry another candidate later restores. None of that holds for
+the restored git:
+
+1. **No candidate job can write it.** An artifact belongs to the run that uploaded it, and a
+   job's runtime token uploads only into its own run. A validate job's token cannot dispatch the
+   producer (that needs `actions: write`) or push `main` (`contents: write`). The restore accepts
+   only the producer's runs on `main` from trusted events, so an artifact uploaded by a validate
+   job, under the same name, is never selected: it belongs to a `validate-dispatch` run.
+2. **Its writer runs only `main`'s tree.** The producer checks out `main`'s own commit and nothing
+   else. Its inputs are the validator's own files, so the restored git is validator tooling, of
+   the same class as the pinned tool downloads, not candidate output.
+3. **It is checked before candidate code runs, and a failed check runs cold.** This is the same
+   order condition 9 asks of `restore-verified`.
+4. **It is pinned by the validator digest.** The producer file joins section 4's path set
+   (`validator_digest.VALIDATOR_TOOLING_PATHS`), and the key binds the producer, the installer
+   and the recipe. So the validator that accepted an artifact is exactly the one the operator
+   allow-listed.
+
+So a shard's `cache` stays `none`, and the leg cache (`LEG_CACHE`) is unchanged. The difference
+from a pinned tool download is stated plainly: the git bytes are not pinned by a digest in the
+tree, because a from-source build is not byte-reproducible across runner images. Their trust root
+is GitHub's binding of an artifact to its run, plus branch protection on `main`. The tooling
+checkout of `github.workflow_sha` already relies on both, so this adds no new trust root.
+
+### Residuals, stated
+
+- **An older build of the same recipe.** The artifact can come from a producer run at an earlier
+  `main` commit than `workflow_sha`, but only with the same key: the same recipe, installer and
+  producer file.
+- **Runner image drift.** The key names the image (`ImageOS`, for example `ubuntu24`), not its
+  weekly `ImageVersion`. Both are logged. A library the build needs that is missing or changed
+  shows as an unresolved library or a version mismatch, and the job builds from source.
+- **The API budget.** A restore makes three REST calls with the job token (about 1,000 calls an
+  hour per repository). An exhausted budget means a 403, so the job builds from source.
+- **`validate.yml` (phase 1) is unchanged.** Its jobs stay `contents: read` only. The lookup
+  fails there, and git builds from source. That lane is advisory in any case (section 4).
+
+### The validator digest changes
+
+Adding the producer file to the path set and changing `.github/actions/validate-setup/`,
+`scripts/install_toolchain.py` and `scripts/toolchain.toml` changes the validator digest.
+Accept mode refuses the new digest until the operator adds it to `validator_digests`. The
+operator computes it at the **release tag** that carries this change, after the push, never from
+an unpushed tree, and adds it to the allow-list (additive; the old digest can stay while older
+runs are verified).
+
+### Rollback
+
+Disable the producer workflow and let its artifacts expire (35 days): every job builds git from
+source again. Do not delete the file on its own: it is in the validator path set, and a path-set
+entry that matches no file fails the digest closed. Reverting the bead restores the old setup
+and the old validator digest.

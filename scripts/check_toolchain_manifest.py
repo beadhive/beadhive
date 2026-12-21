@@ -124,6 +124,12 @@ def drift_errors(manifest: dict, mise: dict, flake_text: str) -> list[str]:
                 errors.append(f"{where}: Pants url")
         if not tool.get("source"):
             errors.append(f"{name}: no `source` recording where the pin and digest came from")
+        if tool.get("kind") == "git-source":
+            flags = tool.get("make_flags")
+            if not isinstance(flags, list) or not all(isinstance(f, str) for f in flags):
+                errors.append(f"{name}: make_flags must be a list of strings")
+            elif any(f.startswith("prefix=") for f in flags):
+                errors.append(f"{name}: make_flags must not set prefix= (the installer does)")
 
         mise_key = tool.get("mise")
         if mise_key:

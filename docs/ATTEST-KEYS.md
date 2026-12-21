@@ -241,6 +241,17 @@ reported by `just rust-cache-stats`. Caveat: the measurement used an isolated ca
 `SCCACHE_DIR` and port), only `just rust-build` on a small workspace; clippy and test were not
 measured.
 
+sccache pin (bh-v0ztsf, 2026-12-21): `.mise.toml` pins sccache 0.22.0 (floor 0.21.0: Rust basedirs
+shipped in 0.20.0, and a shared server needs 0.21.0's per-compile `SCCACHE_BASEDIRS`), and
+`rust-env.sh` also sets `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`
+so a crate that bakes its manifest path is keyed per checkout. `SCCACHE_CACHE_SIZE` stays bounded
+(30G default). The cache directory is unchanged, so the existing cache is reused: 0.17.0 entries
+stay on disk but Rust keys hash differently under 0.22.0, so each crate misses once and refills.
+A running server keeps its old binary until restarted by the operator; the live server was not
+touched. Measured with a private server (port 4399, 2G cache, scratch dir, since deleted):
+`cargo build -p bd-api-v0-client-gen` cold in one checkout, 122 misses of 124 executed (70 s);
+the same tree at a different path then hit 122 of 124 executed with 0 new misses (15 s).
+
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
 targets tagged `attest:packages`; `just pkg <name> check` validates one package during
