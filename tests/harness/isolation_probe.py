@@ -798,8 +798,42 @@ def _hold(args: list[str]) -> int:
     return 0
 
 
+def _orphan(_args: list[str]) -> int:
+    """``orphan``: leave an orphan behind, the way bwrap leaves its namespace pid 1 behind.
+
+    Starts ``orphan-child``, waits until that child holds a pidfd on this process (it closes
+    the readiness pipe), and exits 0. Every wait is a handshake; nothing here sleeps."""
+    ready_r, ready_w = os.pipe()
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "orphan-child", str(ready_w)],
+        pass_fds=(ready_w,),
+    )
+    os.close(ready_w)
+    os.read(ready_r, 1)
+    return 0
+
+
+def _orphan_child(args: list[str]) -> int:
+    """``orphan-child <fd>``: wait for the parent's death (the kernel re-parents this process
+    before it signals that death), print ``ORPHANED <new parent pid>``, block on stdin until
+    EOF, print ``EXITING`` and exit 0."""
+    parent = os.pidfd_open(os.getppid())
+    os.close(int(args[0]))
+    select.select([parent], [], [])
+    print("ORPHANED", os.getppid(), flush=True)
+    sys.stdin.buffer.read()
+    print("EXITING", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
-    probes = {"facts": _facts, "hold": _hold, "daemon": _daemon}
+    probes = {
+        "facts": _facts,
+        "hold": _hold,
+        "daemon": _daemon,
+        "orphan": _orphan,
+        "orphan-child": _orphan_child,
+    }
     if not argv or argv[0] not in probes:
         print(f"usage: isolation_probe.py {{{'|'.join(probes)}}} ...", file=sys.stderr)
         return 64
