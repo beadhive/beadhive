@@ -197,6 +197,11 @@ kind = "git-source"
 default = false   # a minutes-long build; pass --tool git
 version_cmd = ["git", "--version"]
 apt_build_deps = ["libcurl4-openssl-dev", "libexpat1-dev", "libssl-dev", "zlib1g-dev", "gettext", "make", "gcc"]
+# The make flags of the build (prefix= is added by the installer). git >= 2.55 builds a Rust
+# component by default; NO_RUST keeps the build to gcc + make. This whole entry keys the
+# main-built artifact validate-setup restores instead of building (bh-atzrge;
+# .github/actions/validate-setup/git_prebuilt.py): change a flag and the key changes with it.
+make_flags = ["NO_TCLTK=1", "NO_RUST=YesPlease"]
 source = "https://www.kernel.org/pub/software/scm/git/sha256sums.asc (git-2.55.0.tar.xz); the factory's version"
 
 [tools.git.platforms.any]

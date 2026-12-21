@@ -45,7 +45,8 @@ __all__ = [
 ]
 
 #: Everything in the validator except the verdict workflow file: the setup action (and the
-#: toolchain installer and pins it runs), the shard runner and shard plugin, the fence the runner
+#: toolchain installer and pins it runs, and the main-only workflow that builds the git it
+#: restores, bh-atzrge), the shard runner and shard plugin, the fence the runner
 #: builds and proves around the candidate (the isolation port ``scripts/isolation.py`` and its
 #: profiles, loaded from the validator's own checkout, never the candidate's: bh-08gx1e), the
 #: verdict writer (``beadhive.bootstrap.remote_validation``), the signing job's attestation
@@ -56,6 +57,7 @@ __all__ = [
 #: runs them, and the fence it proves does not depend on them.
 VALIDATOR_TOOLING_PATHS: tuple[str, ...] = (
     ".github/actions/validate-setup/",
+    ".github/workflows/validate-git.yml",
     "scripts/install_toolchain.py",
     "scripts/isolation-profiles.toml",
     "scripts/isolation.py",
