@@ -1933,6 +1933,16 @@ def _remote_refs_containing(main: Path, remote: str, bump_sha: str) -> tuple[int
             check=False,
         )
         if exists.returncode != 0:
+            kind = subprocess.run(
+                ["git", "-C", str(main), "cat-file", "-t", sha],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if kind.returncode == 0 and kind.stdout.strip() in ("blob", "tree", "tag"):
+                # Held but not a commit (or an annotated tag peeling to one): it cannot carry
+                # the bump, so it is measured as "does not contain".
+                continue
             return (
                 UNMEASURABLE,
                 [],
