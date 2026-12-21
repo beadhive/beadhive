@@ -243,6 +243,11 @@ advisory. No condition has a default that passes.
    candidate's run can never pass as a seed manifest. *Design, not tested*: no seed manifest
    exists yet, so until one is built and shown, only `none` qualifies and phase 2 runs cold
    (`bh-dv4eo` Recommendation 9's cold figures).
+   **Note 2026-12-20:** the seeding procedure this condition presupposes (who may seed, what the
+   manifest signs, what a candidate leg may do, and what counts) is
+   [Amendment LC](#amendment-lc-accepted-2026-12-20--the-seeded-leg-cache), LC.1-LC.5, accepted
+   2026-12-20 (decision `bh-gdm9u6`; implementation molecule `bh-00n4zk`). Until that molecule
+   lands and a seed is shown, the sentence above still holds.
 10. **Fresh.** The signed time is within the TTL (section 5), and not in the future beyond a
     five-minute skew.
 11. **Complete provenance.** Every field of section 6 is present with its exact type. A missing
@@ -472,7 +477,7 @@ signing job folds it into the key attestation (b). v2 is v1 plus:
 | `cmd`, `cmd_hash` | string; 16 hex | the key's unexpanded command (for example `just attest-<key>`), never a shard's expanded command line; `sha256(cmd)[:16]` |
 | `fence` | `{state: fenced \| unfenced \| not-applicable, mechanism: name \| null, checks: {flag, home_hidden, git_readonly, network_closed}}` | asserted by the runner from the four checks of `bh-q442v`'s `fence.py`; a log containing `running UNFENCED` or `hermetic: DISABLED` forces `unfenced` |
 | `runner` | `{environment, os, arch, image: {name, version, digest \| null}, runner_version \| null, label \| null}` | `ImageOS` and `ImageVersion` on GitHub; the image digest and runner version on `gitea-act` |
-| `cache` | `{mode: none \| restore-verified \| restore-unverified \| save, entries: [{key, exact: bool, manifest_sha256 \| null}]}` | what this job did with the cache; `restore-verified` only for exact-key restores whose digest matched a signed seed manifest (condition 9), checked from the tooling checkout before candidate code ran |
+| `cache` | `{mode: none \| restore-verified \| restore-unverified \| save, entries: [{key, exact: bool, manifest_sha256 \| null}]}` | what this job did with the cache; `restore-verified` only for exact-key restores whose digest matched a signed seed manifest (condition 9), checked from the tooling checkout before candidate code ran; the seed and the restore are defined by Amendment LC (LC.1-LC.3), and `save` and `restore-unverified` never count |
 | `junit_sha256` | `{<report file name>: 64 hex}` | one digest per report named in `junit` |
 | `result_protocol` | `null \| {verdict, reason}` | the `beadhive-validation-result/v1` result, when the hive opts in (section 9) |
 
@@ -499,7 +504,7 @@ one Rekor entry per run, not per key. *Design, not tested*: the spike signed a s
 | `runner` | `{signer: {…as in a}, shards: [{index, …as in a}]}` | first-hand for the signer, relayed for the shards | `gh-actions`: every `environment` is `github-hosted`; `gitea-act`: label and image digest in the allow-list |
 | `workflow` | `{repository, repository_id, path, ref, sha, event, run_id, run_attempt, run_url}` | first-hand from the runner environment | each equal to the certificate (`gh-actions`) or to the service's API read (`gitea-act`) |
 | `validator` | `{digest: 64 hex, paths: [string]}` | first-hand, over the tooling checkout at `workflow.sha` | recomputed by the verifier from local git; in the allow-list (section 4) |
-| `cache` | `{signer: none, shards: [{index, mode, manifests: [64 hex]}]}` | first-hand for the signer, relayed for the shards | signer `none`; each shard `none`, or `restore-verified` with every manifest digest one the verifier can check against a seed-run signature (condition 9) |
+| `cache` | `{signer: none, shards: [{index, mode, manifests: [64 hex]}]}` | first-hand for the signer, relayed for the shards | signer `none`; each shard `none`, or `restore-verified` with every manifest digest one the verifier can check against a seed-run signature (condition 9; seed manifest per Amendment LC, LC.1) |
 | `result_protocol` | `{applied: bool, verdicts: [{index, verdict, reason}]}` | relayed | section 9 |
 | `created_at`, `wall_seconds` | RFC 3339; number | signer clock | informational; the TTL clock is section 5's |
 
@@ -829,7 +834,7 @@ work:
         trigger: workflow_dispatch
         trusted_root_sha256: ""
         seed_identity: ""          # cache-seeding workflow's identity, never equal to identity;
-                                   # empty: only cache none
+                                   # empty: only cache none (Amendment LC: LC.1, LC.5)
     factory-gitea:                 # a hypothetical gitea-act routing entry
       type: gitea-act
       mode: off
@@ -847,8 +852,9 @@ reads it from the entry it is passed: only `main-with-input` can count (section 
   Setting `mode: off`, `accept_at: []` or `accept_keys: []` is the rollback.
 - **Refusals.** `problems()` on the global section refuses, loudly: a column outside
   `[submit, merge]` in `accept_at`; `local` as a `type`; a `seed_identity` equal to
-  `identity`; and any `work.validation_trust` value set in a per-hive or host layer. Per hive,
-  on the effective config, it refuses a name match with a different `type` (above). A name
+  `identity` (Amendment LC, LC.1: the seed workflow's signer, never the verdict signer); and
+  any `work.validation_trust` value set in a per-hive or host layer. Per hive, on the effective
+  config, it refuses a name match with a different `type` (above). A name
   that matches no routed entry is inert, not refused, and condition 13 is the per-hive check
   above.
 - **`shadow`.** Remote verdicts are verified and recorded with the result of every section 1
@@ -2301,3 +2307,91 @@ it is a remote red that a local run does not show, so it holds the key out all t
 - Stage 2, and the evidence of section 8 that it asks for. Rows 6-12 being fixed is one part of
   that evidence. Shadow agreement is still to come.
 - Rows 1-5 of `bh-q442v`'s table. The runner works around them, and they never held a key out.
+
+## Amendment LC (accepted 2026-12-20) — the seeded leg cache
+
+**Date:** 2026-12-20 · **Status: LC.1-LC.5 accepted 2026-12-20 by the operator** (GO on
+decision `bh-gdm9u6`, option (c): "GO on bh-gdm9u6 with option (c)"). **LC.6 is proposed, not
+accepted:** it belongs to the spike's option (b), which is NO-GO for now. · **Spike:**
+`bh-64mw8a` (spike molecule `bh-en19rc`; `docs/spikes/bh-64mw8a-shared-sccache.md`, section
+"Proposed trust-ADR text", which lands with `bh-en19rc`) · **Applied by:** bead `bh-3wuq9z` ·
+**Implementation molecule:** `bh-00n4zk` · **Amends:** section 1 condition 9 (adds the seeding
+procedure it presupposes), section 6 (the `cache` field), section 8 (`seed_identity`).
+
+It narrows nothing above it and adds no new trust root. No rule above is changed: condition 9,
+the `cache` rows of section 6 a and b, and section 8's `seed_identity` pin and its refusal only
+gained a cross-reference pointing here (condition 9's as a dated note). Until `bh-00n4zk`
+lands and a seed is built and shown, condition 9's "*Design, not tested*" still holds: only
+cache `none` qualifies and phase 2 runs cold.
+
+**Why.** The spike measured four ways to share a Rust compile cache between validation runs.
+A live shared cache (sccache's GitHub Actions backend, or any store a candidate job can write)
+cannot count, because nothing verifies an entry's content. Turning `BH_VALIDATE_LEG_CACHE` on
+as it is today makes every remote rust verdict advisory. The shape that counts is the one
+condition 9 already describes: a seeding run of `main`'s own tree, a signed manifest of the
+content's digest, and a verified exact-key restore. Its content is the `target/` snapshot the
+leg cache already saves, the fastest mechanism measured (about 110 s off the rust test leg's
+compile). The cache's transport does not matter once the content is verified, so the GitHub
+Actions cache is a fine carrier.
+
+**LC.1 What may be seeded.** Only a run of the seed workflow, dispatched on `refs/heads/main`
+with no candidate input, building the tree it checked out, may produce a seed. Its build job
+holds no `id-token`; a separate signing job that checks out and runs nothing signs a manifest
+`{cache_key, content_digest, tree, toolchain_digest, lock_digest}` under `seed_identity` and the
+seed predicate type. `seed_identity` equal to `identity` stays refused. The seed workflow is
+the only workflow that declares `cache-mode: write`.
+
+**LC.2 What a candidate leg may do.** Restore by exact key only; verify the manifest's
+signature and identity, and recompute the restored content's digest, from the tooling checkout
+before any candidate code runs; on success record `restore-verified` with `manifest_sha256`; on
+any failure delete the restored content and run cold with `none`. A candidate run never saves a
+cache, in any mode, and this is enforced by the token: every job that runs candidate code runs
+under `cache-mode: read` (or `none`). A live shared compile cache (sccache on GHA, S3, or any
+store a candidate job can write) is never `restore-verified`, whatever its client
+configuration.
+
+**LC.3 What counts.** The verifier counts `none` and `restore-verified` only. `save` and
+`restore-unverified` stay advisory. This holds under `authority: signed` and under Amendment
+BT.5's `authority: trusted`: the cache condition protects one candidate's verdict from another
+candidate's code, which is a correctness check, not an authenticity check, so BT.5 does not
+waive it. An operator who wants unverified caches to count must say so in a separate, global,
+default-off `accept_unverified_cache` setting that warns like BT.5 does.
+
+> Amendment BT (the validation broker as the trust boundary, with BT.5's insecure, opt-in
+> `authority: trusted`) is proposed by spike `bh-c996y0` (molecule `bh-0wkdo2`) and is not yet
+> appended to this ADR. LC.3 binds either way: under today's signed-only rules, and under BT.5
+> if and when it is accepted. Nothing in this amendment adds `accept_unverified_cache`; it only
+> names the one form such a setting could take.
+
+**LC.4 Residual risk, stated plainly.** A restored seed carries cargo's incremental state from
+`main`'s build; a compiler or cargo incremental bug could make a warm build differ from a cold
+one. The seed is trusted code, so this is an accuracy risk, not a poisoning path; a cold run
+of the same tree (`none`) remains the tie-breaker.
+
+**LC.5 Rollback.** Stop dispatching the seed workflow, or remove `seed_identity`: every leg
+runs cold and records `none`, and every host of LC.6 drops its pulled layer, as before this
+amendment. (While LC.6 is not accepted there are no such hosts, and the first half is the whole
+rollback.)
+
+**LC.6 Hosts outside GitHub (proposed, not accepted).** *Recorded for a later decision; it is
+not part of the 2026-12-20 acceptance and nothing may rely on it.* The factory or a frame may read
+a seed only as a read-only lower tier of its own compile cache, pulled over its own outbound
+connection, and only after verifying the seed's attestation under `seed_identity` (signer
+workflow = the seed workflow, source ref `refs/heads/main`, GitHub-hosted runner). It never
+reads the output of a `validate-dispatch` run, a candidate run or another host, and never
+writes back. A local verdict produced with an unverified layer is advisory. No host outside
+GitHub ever produces a seed for the runners.
+
+> LC.6 is the spike's option (b) (Recommendation 7): feasible, but NO-GO for now, because the
+> factory's own sccache pin bump gains more for less. Revisit it only for a host that is cold
+> and downstream of the runners (a new frame or orb), after the seed of LC.1 exists. Accepting
+> it takes its own operator decision.
+
+### What this amendment does not decide
+
+- Any value of `seed_identity`, `accept_keys` or `mode`. `seed_identity` is fleet-owned
+  `work.validation_trust.<name>` config, and stays empty (only cache `none`) until the operator
+  publishes it.
+- The seed workflow's name, its cadence beyond "a run of `main`", or the content digest's exact
+  algorithm; those are `bh-00n4zk`'s implementation beads.
+- `accept_unverified_cache`, LC.6, and Amendment BT.
