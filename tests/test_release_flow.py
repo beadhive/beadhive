@@ -11,7 +11,8 @@ are under test here and every test below is one of them:
     green, because a place that establishes green is a place a red suite is discovered too late.
 
 2.  **THE HOLE THAT BIT 0.11.5.** A bump is a new tree, but its exact version-only metadata diff
-    can carry the fully-green parent's code attestations. Only its changelog key reruns; any
+    can carry the fully-green parent's code attestations. The changelog key carries too when the
+    changelog only gained the release's own section, and reruns on any other changelog edit; any
     broader or semantically different diff fails closed instead of repeating a hidden full gate.
 
 3.  **THE MEASURED BRANCH.** `recover` decides between bh-67utw's two cases from the TAG and every
@@ -1458,6 +1459,116 @@ def test_receipt_refuses_a_server_json_package_on_another_version(hive):
     server["packages"][0]["version"] = "0.1.0"
     bumped = _seed_then_bump(hive, **{"server.json": json.dumps(server, indent=2) + "\n"})
     assert _receipt(hive, bumped) is None
+
+
+# --- the release changelog section (bh-5ctrpz) ------------------------------------------------
+
+_PREAMBLE = "# Changelog\n\nGenerated from commits.\n\n"
+_OLD_SECTION = "## v0.1.0 (2026-01-01)\n\n### Fix\n\n- **a**: old entry\n"
+_NEW_SECTION = "## v0.1.1 (2026-01-02)\n\n### Feat\n\n- **b**: new entry\n\n"
+
+
+def _keys():
+    from beadhive.modules.work.domain.impact import AttestKey
+
+    return [
+        AttestKey("docs", "just docs", selectors={"paths": "*.md\n"}),
+        AttestKey("unit", "just unit", selectors={"paths": "src/*\npyproject.toml\n"}),
+        AttestKey("changelog-lint", "just cl", selectors={"paths": "README.md\nCHANGELOG.md\n"}),
+    ]
+
+
+def _changelog_bump(hive, after: str, before: str = _PREAMBLE + _OLD_SECTION, **over: str):
+    _commit_files(hive, _tree_files("0.1.0", **{"CHANGELOG.md": before}), "chore: seed")
+    files = _tree_files("0.1.1", **{"CHANGELOG.md": after, **over})
+    bumped = _commit_files(hive, files, "bump: version 0.1.1", tag="v0.1.1")
+    parent = _git("rev-parse", f"{bumped}^", cwd=hive["repo"])
+    return release._release_metadata_receipt(hive["entry"], hive["repo"], parent, bumped, _keys())
+
+
+def test_receipt_carries_docs_when_the_changelog_only_gained_the_release_section(hive):
+    receipt = _changelog_bump(hive, _PREAMBLE + _NEW_SECTION + _OLD_SECTION)
+
+    assert receipt is not None
+    assert receipt.unaffected_keys == ("docs", "unit")
+    assert "only the 0.1.1 section was added" in receipt.evidence["docs"].reason
+    assert receipt.evidence["unit"].reason == "version metadata only"
+    # A key whose selectors name CHANGELOG.md declared it reads the changelog: it always runs.
+    assert receipt.invalidated_keys == ("changelog-lint",)
+    assert "name CHANGELOG.md" in receipt.evidence["changelog-lint"].reason
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(
+            _PREAMBLE + _NEW_SECTION + _OLD_SECTION.replace("old entry", "old entry, edited"),
+            id="an-older-entry-edited",
+        ),
+        pytest.param(
+            _PREAMBLE.replace("Generated", "Written") + _NEW_SECTION + _OLD_SECTION,
+            id="the-preamble-edited",
+        ),
+        pytest.param(
+            _PREAMBLE + _NEW_SECTION.replace("v0.1.1", "v0.1.2") + _OLD_SECTION,
+            id="a-section-for-another-version",
+        ),
+        pytest.param(
+            _PREAMBLE + _NEW_SECTION + "## Notes\n\n- hand-written\n\n" + _OLD_SECTION,
+            id="a-second-section",
+        ),
+        pytest.param(_PREAMBLE + "## v0.1.1 (2026-01-02)\n\n- moved\n", id="history-replaced"),
+    ],
+)
+def test_receipt_runs_docs_for_any_other_changelog_edit(hive, after):
+    """Guard: the receipt never justifies docs for changelog text beyond the release's section."""
+    receipt = _changelog_bump(hive, after)
+
+    assert receipt is not None
+    assert set(receipt.invalidated_keys) == {"docs", "changelog-lint"}
+    assert "beyond its own release section" in receipt.evidence["docs"].reason
+    assert receipt.unaffected_keys == ("unit",)
+
+
+def test_receipt_runs_docs_when_the_section_already_existed_before_the_bump(hive):
+    before = _PREAMBLE + "## v0.1.1 (draft)\n\n- staged\n\n" + _OLD_SECTION
+    receipt = _changelog_bump(hive, _PREAMBLE + _NEW_SECTION + before[len(_PREAMBLE) :], before)
+
+    assert receipt is not None and "docs" in receipt.invalidated_keys
+
+
+def test_a_real_docs_change_in_the_bump_gets_no_receipt_so_docs_runs_in_full(hive):
+    """A doc file beside the release files is not release metadata: no receipt, nothing carries."""
+    receipt = _changelog_bump(
+        hive, _PREAMBLE + _NEW_SECTION + _OLD_SECTION, **{"README.md": "# edited\n"}
+    )
+
+    assert receipt is None
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        ("## v0.54.2 (2026-12-21)", True),
+        ("## 0.54.2", True),
+        ("## [0.54.2] - 2026-12-21", True),
+        ("## v0.54.20 (2026-12-21)", False),
+        ("## v10.54.2", False),
+        ("## v0.54.2-rc1", False),
+    ],
+)
+def test_the_section_heading_must_name_exactly_the_bump_version(line, named):
+    before = _PREAMBLE + "## v0.54.1\n\n- a\n"
+    after = _PREAMBLE + f"{line}\n\n- b\n\n" + "## v0.54.1\n\n- a\n"
+    assert release._changelog_adds_only_section(before, after, "0.54.2") is named
+
+
+def test_subheadings_inside_the_release_section_are_part_of_it():
+    before = _PREAMBLE + "## v1.0.0\n\n- a\n"
+    section = "## v1.0.1\n\n### Feat\n\n- b\n\n#### Detail\n\n- c\n\n"
+    after = _PREAMBLE + section + before[len(_PREAMBLE) :]
+    assert release._changelog_adds_only_section(before, after, "1.0.1")
+    assert not release._changelog_adds_only_section(before, before, "1.0.1")
 
 
 def test_release_paths_ok_pairs_and_requirements():

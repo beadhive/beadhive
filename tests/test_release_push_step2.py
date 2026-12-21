@@ -22,6 +22,9 @@ stubbed ``uv``, ``bh`` and ``just``.
 | a routed key comes back unproven | it still runs locally afterwards | ``test_a_routed_key_*`` |
 | local red with remote green (overlap) | refused | ``test_a_local_red_still_beats_*``,
   ``test_a_red_local_only_key_*`` |
+| a bump whose changelog only gained its own section (bh-5ctrpz) | docs carries from R like every
+  other key: no key and no precheck runs; any other changelog edit still runs the precheck and
+  docs | ``test_a_bump_that_only_adds_*``, ``test_a_bump_that_also_edits_*`` |
 """
 
 from __future__ import annotations
@@ -46,11 +49,13 @@ from tests.test_release_exact_flow import (
 )
 from tests.test_release_flow import (
     GATE_CMD,
+    _commit_files,
     _git,
     _marker,
     _minted_host_identity,
     _run,
     _seed_then_bump,
+    _tree_files,
     hive,
 )
 
@@ -196,6 +201,54 @@ def test_a_key_that_carries_from_r_does_not_run_on_b(hive, monkeypatch):
 
     assert _prepare() == 0
     assert ran == ["just attest-docs"]  # the changelog invalidates docs; unit carries
+
+
+_CHANGELOG_BEFORE = "# Changelog\n\n## v0.1.0 (2026-01-01)\n\n- **a**: old entry\n"
+_SECTION = "## v0.1.1 (2026-01-02)\n\n### Fix\n\n- **b**: new entry\n\n"
+_PRECHECK = "just generated-evidence-check"
+
+
+def _changelog_bumped(hive, monkeypatch, after: str) -> list[str]:
+    """B on R where R holds a local green for every release key, the precheck configured, nothing
+    accepted remotely; returns the recorded local runs."""
+    _keys(hive)
+    seed = _tree_files("0.1.0", **{"CHANGELOG.md": _CHANGELOG_BEFORE})
+    _commit_files(hive, seed, "chore: seed release files")
+    files = _tree_files("0.1.1", **{"CHANGELOG.md": after})
+    bumped = _commit_files(hive, files, "bump: version 0.1.1", tag=TAG)
+    parent = _git("rev-parse", f"{bumped}^", cwd=hive["repo"])
+    for name in ("unit", "docs"):
+        _record(hive, name, rev=parent)
+    monkeypatch.setattr(selective_validation, "precheck_cmd", lambda *_a: _PRECHECK)
+    _step(monkeypatch, step2=True)
+    _reuse(monkeypatch, {})
+    return _runs(monkeypatch)
+
+
+def test_a_bump_that_only_adds_its_changelog_section_runs_no_key_and_no_precheck(
+    hive, monkeypatch, capsys
+):
+    head, tail = _CHANGELOG_BEFORE.split("## v0.1.0", 1)
+    ran = _changelog_bumped(hive, monkeypatch, head + _SECTION + "## v0.1.0" + tail)
+
+    assert _prepare() == 0
+    out = capsys.readouterr().out
+
+    assert ran == []  # docs carries from R with unit; with nothing pending no precheck runs
+    assert "✓ docs: carried from" in out and "✓ unit: carried from" in out
+    assert "precheck" not in out
+
+
+def test_a_bump_that_also_edits_an_older_changelog_entry_still_runs_docs(hive, monkeypatch, capsys):
+    head, tail = _CHANGELOG_BEFORE.split("## v0.1.0", 1)
+    edited = head + _SECTION + "## v0.1.0" + tail.replace("old entry", "old entry, reworded")
+    ran = _changelog_bumped(hive, monkeypatch, edited)
+
+    assert _prepare() == 0
+    out = capsys.readouterr().out
+
+    assert ran == [_PRECHECK, "just attest-docs"]  # the receipt does not justify docs
+    assert "✓ unit: carried from" in out and "✓ docs: carried from" not in out
 
 
 def test_a_local_red_refuses_the_release_before_anything_is_pushed(hive, monkeypatch, capsys):
