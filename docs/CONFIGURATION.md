@@ -1742,6 +1742,12 @@ line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held 
 launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
 the `validate` and `validate-dispatch` workflows set `BH_VALIDATION_UV_RECLAIM=0`.
 
+A cache whose own lock a running uv holds is skipped with the same log line, never waited on
+(bh-5ctrpz). uv holds its cache lock for the whole life of every reader, `uv run` included, so a
+run started under `uv run` (`just release`, `just bump`) holds the default cache itself: its clean
+of that cache used to wait out `UV_LOCK_TIMEOUT` (300 s) for its own parent and then fail, at every
+quiet admission. A free co-located cache is still reclaimed.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |

@@ -443,7 +443,9 @@ awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's
 which would also refetch every third-party wheel. The clean runs only on a quiet host
 (bh-55z75u.3): it takes every host validation slot and every `quiesce_locks` file exclusively for
 the clean, and on Linux needs no other `uv`/`uvx` process of the user running; otherwise it is
-deferred with one log line. It never runs on CI (`CI` or `GITHUB_ACTIONS` set).
+deferred with one log line. A cache whose lock a running uv holds (a run under `uv run` holds its
+own default cache) is skipped the same way instead of waited on (bh-5ctrpz). It never runs on CI
+(`CI` or `GITHUB_ACTIONS` set).
 
 `work.validation_broker` is opt-in (bh-qrixp, the [validation broker
 ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,

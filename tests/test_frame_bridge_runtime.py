@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
@@ -109,7 +110,11 @@ def _live_snapshot() -> dict[str, object]:
     }
 
 
-def _operator_app(seen_authorizations: list[str | None] | None = None) -> Starlette:
+def _operator_app(
+    seen_authorizations: list[str | None] | None = None,
+    *,
+    event_revision: str = "beads-local-2",
+) -> Starlette:
     async def health(_request):
         return JSONResponse({"status": "live", "ready": True})
 
@@ -145,7 +150,7 @@ def _operator_app(seen_authorizations: list[str | None] | None = None) -> Starle
             return JSONResponse({"action": "resnapshot"}, status_code=409)
 
         async def stream():
-            payload = json.dumps({"revision": "beads-local-2", "private": "hidden"})
+            payload = json.dumps({"revision": event_revision, "private": "hidden"})
             yield f"event: operator-event\nid: {EPOCH}:2\ndata: {payload}\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")
@@ -628,6 +633,36 @@ def test_loopback_profile_sends_only_its_private_daemon_bearer() -> None:
 
     assert seen == [f"Bearer {DAEMON_BEARER}"] * 3
     assert all("caller" not in value for value in seen if value is not None)
+
+
+def test_loopback_profile_takes_the_revision_from_a_snapshot_event_without_another_read() -> None:
+    """bh-cyqm0d: a bead-state event names the snapshot revision it invalidates to, so the demo
+    stream forwards it without a second daemon read. That read was bounded by the client's
+    connect timeout, and a starved bridge timing it out ended the stream with no event."""
+    seen: list[str | None] = []
+    event_revision = "sha256:" + "b" * 64
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_operator_app(seen, event_revision=event_revision)),
+        base_url=frame_bridge_runtime.LOOPBACK_ORIGIN,
+    )
+    runtime = frame_bridge_runtime.LoopbackDemoRuntime(
+        daemon_bearer=daemon_auth.SecretBearer(DAEMON_BEARER),
+        client=client,
+    )
+
+    async def exercise() -> list[Mapping[str, object]]:
+        try:
+            source = await runtime.events("123e4567-e89b-42d3-a456-426614174000:1")
+            return [event async for event in source]
+        finally:
+            await runtime.close()
+
+    events = asyncio.run(exercise())
+
+    assert events == [
+        {"cursor": "123e4567-e89b-42d3-a456-426614174000:2", "revision": event_revision}
+    ]
+    assert seen == [f"Bearer {DAEMON_BEARER}"], "the event stream made another daemon read"
 
 
 def test_development_projection_selects_only_current_non_operational_work() -> None:

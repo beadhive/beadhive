@@ -70,6 +70,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -241,6 +242,76 @@ def _server_json_names_version(main: Path, sha: str, version: str) -> bool:
     )
 
 
+_CHANGELOG = "CHANGELOG.md"
+_HEADING = re.compile(r"^(#{1,6})[ \t]+\S")
+
+
+def _names_version(line: str, version: str) -> bool:
+    """``line`` names ``version`` as a whole token (``v0.54.2`` or ``0.54.2``, not ``0.54.20``)."""
+    return re.search(rf"(?<![\w.])v?{re.escape(version)}(?![\w.+-])", line) is not None
+
+
+def _is_release_section(block: list[str], version: str) -> bool:
+    """``block`` is exactly one changelog section for ``version``: its first non-blank line is a
+    heading naming the version, and no later line opens a heading at that level or above."""
+    lines = [line.rstrip("\r\n") for line in block]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if not lines:
+        return False
+    head = _HEADING.match(lines[0])
+    if head is None or not _names_version(lines[0], version):
+        return False
+    level = len(head.group(1))
+    return not any(
+        (other := _HEADING.match(line)) is not None and len(other.group(1)) <= level
+        for line in lines[1:]
+    )
+
+
+def _changelog_adds_only_section(before: str, after: str, version: str) -> bool:
+    """The bump's changelog change is the release's own generated section and nothing else.
+
+    True only when ``after`` is ``before`` with ONE contiguous block inserted (every line of
+    ``before`` kept, byte for byte and in order), that block is a single section whose heading
+    names ``version`` (:func:`_is_release_section`), and ``before`` had no heading for that
+    version yet.  Any edit to existing changelog text, a second section or a section for another
+    version is a real documentation change (bh-5ctrpz)."""
+    old, new = before.splitlines(keepends=True), after.splitlines(keepends=True)
+    added = len(new) - len(old)
+    if added <= 0 or any(_HEADING.match(line) and _names_version(line, version) for line in old):
+        return False
+    prefix = 0
+    while prefix < len(old) and old[prefix] == new[prefix]:
+        prefix += 1
+    # A pure insertion keeps new[:i] == old[:i] and new[i + added:] == old[i:]: every i up to the
+    # common prefix is a candidate (blank lines make the boundary ambiguous).
+    return any(
+        new[i + added :] == old[i:] and _is_release_section(new[i : i + added], version)
+        for i in range(prefix, -1, -1)
+    )
+
+
+def _names_changelog(key) -> bool:
+    """The key's selectors name ``CHANGELOG.md`` itself (one selector line), so the hive has
+    declared that this key reads the changelog: a release section is never carried for it."""
+    return any(
+        line.strip() == _CHANGELOG
+        for value in (getattr(key, "selectors", None) or {}).values()
+        for line in str(value).splitlines()
+    )
+
+
+def _changelog_section_only(main: Path, parent: str, sha: str, version: str) -> bool:
+    """:func:`_changelog_adds_only_section` for the bump's ``CHANGELOG.md`` (False on any doubt)."""
+    try:
+        before = _git_blob(main, parent, _CHANGELOG).decode()
+        after = _git_blob(main, sha, _CHANGELOG).decode()
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return _changelog_adds_only_section(before, after, version)
+
+
 def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
     """Return a narrow receipt only for the exact semantic shape of a release bump."""
     from .modules.work.domain.impact import ImpactReceipt, KeyEvidence
@@ -287,12 +358,28 @@ def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
         )
     ):
         return None
+    # The changelog is the bump's one content change.  Only its own generated section, prepended
+    # to a byte-identical history, is release metadata (bh-5ctrpz): then docs carries like every
+    # other key.  Any other changelog edit is a real documentation change and docs runs; a key
+    # whose selectors name CHANGELOG.md itself always runs on it.
+    section_only = _changelog_section_only(main, parent, sha, after_version)
+    reasons: dict[str, str] = {}
+    for key in keys:
+        if _names_changelog(key):
+            reasons[key.name] = f"its selectors name {_CHANGELOG}, which the release changed"
+        elif key.name == "docs" and not section_only:
+            reasons[key.name] = "release changelog changed beyond its own release section"
     names = tuple(key.name for key in keys)
-    invalidated = tuple(name for name in names if name == "docs")
-    unaffected = tuple(name for name in names if name != "docs")
+    invalidated = tuple(name for name in names if name in reasons)
+    unaffected = tuple(name for name in names if name not in reasons)
     evidence = {
         name: KeyEvidence(
-            reason="release changelog changed" if name == "docs" else "version metadata only"
+            reason=reasons.get(name)
+            or (
+                f"release changelog: only the {after_version} section was added"
+                if name == "docs"
+                else "version metadata only"
+            )
         )
         for name in names
     }
@@ -1446,6 +1533,26 @@ RELEASE_PUSH_REFUSED = 5
 #: The release-transaction record that arms the pre-push hook for ONE push, of B with its tag.
 #: It holds no verdict and no remote result: the hook re-reads every proof at the push.
 RELEASE_PUSH_RECORD = ("release", "release-push.json")
+#: ``release_push_prepare``'s wait for B's run past the slowest entry's ``queue_timeout`` +
+#: ``timeout`` (bh-8bqi9a): B's push, dispatch lookup, result fetch and attest around the run.
+RELEASE_PUSH_WAIT_MARGIN = 600.0
+#: Its wait when no entry step 2 reads yields that bound (the landed fixed hour).
+RELEASE_PUSH_WAIT_FALLBACK = 3600.0
+
+
+def _release_push_wait(cfg, entry) -> float:
+    """How long ``prepare`` waits, at most, for B's ``release-exact`` run (bh-8bqi9a): the
+    longest a gate run can keep step 2's entries waiting (``queue_timeout`` + ``timeout``,
+    :func:`attested_validation.release_push_wait_seconds`) plus :data:`RELEASE_PUSH_WAIT_MARGIN`,
+    so a run that queued up to its ``queue_timeout`` and then went green is still read by this
+    release; :data:`RELEASE_PUSH_WAIT_FALLBACK` when that bound cannot be read."""
+    from .bootstrap import attested_validation
+
+    try:
+        bound = attested_validation.release_push_wait_seconds(cfg, entry)
+    except Exception:  # noqa: BLE001 -- an unreadable bound keeps the landed fixed wait
+        bound = None
+    return RELEASE_PUSH_WAIT_FALLBACK if bound is None else bound + RELEASE_PUSH_WAIT_MARGIN
 
 
 def _release_push_on(cfg, entry) -> bool:
@@ -1629,7 +1736,7 @@ def release_push_prepare(
     hive: str = "",
     gate: str = "",
     *,
-    timeout: float = 3600.0,
+    timeout: float | None = None,
     poll: float = 2.0,
     monotonic: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -1645,7 +1752,8 @@ def release_push_prepare(
        entry step 2 reads routes and accepts), while B's own ``release-exact`` run (RX.7), fired
        by ``just bump``, is still going -- they need a local proof whatever it returns;
     2. wait for that run, for what is left of ``timeout`` (counted from the start, on the
-       injected clock);
+       injected clock; ``None``: :func:`_release_push_wait`, the entries' ``queue_timeout`` +
+       ``timeout`` plus a margin, bh-8bqi9a);
     3. read B's release profile: a key with no local verdict stands on an accepted
        ``release-exact`` attestation of B, re-verified now; a local red outvotes it;
     4. if a key has no proof (not accepted, red, advisory, expired or unverifiable), run the
@@ -1695,6 +1803,8 @@ def release_push_prepare(
     else:
         early = ()  # nothing ran early: a drifted catalog runs today's way, after the wait
     waited = now()
+    if timeout is None:
+        timeout = _release_push_wait(cfg, entry)
     left = max(0.0, timeout - (waited - started))
     _await_remote_run(main, sha, left, poll, monotonic=monotonic, sleep=sleep)
     _reobserve_before_read(entry, cfg, main, sha)
