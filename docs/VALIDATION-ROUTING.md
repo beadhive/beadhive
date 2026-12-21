@@ -321,14 +321,37 @@ These are properties of the code as it stands. None is hidden by the report.
    dispatched run but the title, with that default title and a not-started status, ends the
    lookup at once: the run is pinned and the gate waits on it in its normal poll loop (at most
    15 s apart at `release-exact`). Each poll proves the title once the run starts; a run that
-   starts under another correlation id (a foreign run), or under the default title, is refused
-   then, never cancelled, and the ledger forgets its run id. Any other title is still re-read and
-   refused within the lookup budget, as before. The wait in the queue is bounded by the entry's
+   starts under another correlation id (a foreign run) is refused then, never cancelled, and the
+   ledger forgets its run id. A run that has started but still shows the default title is polled
+   as running for a grace equal to the lookup budget (`dispatch_lookup_attempts` x
+   `dispatch_lookup_delay_seconds`, 2 min by default, on the backend's clock, from the poll that
+   first sees it so) and refused the same way if its own title has not appeared by then
+   (bh-8bqi9a); a completed run under the default title is refused at once. Any other title is
+   still re-read and refused within the lookup budget, as before. The wait in the queue is
+   bounded by the entry's
    `queue_timeout` (default `60m`, wall-clock from the dispatch); the run's `timeout` counts from
    when a poll first sees it started. Past `queue_timeout` the gate names the run id and the
    elapsed time and runs the keys locally; at `release-exact` the run is not cancelled but left
    running (released `abandoned`, so the orphan pass never cancels it) and recorded for a later
-   re-observe by run id (see [RELEASE-BUMP.md](RELEASE-BUMP.md)).
+   re-observe by run id (see [RELEASE-BUMP.md](RELEASE-BUMP.md)). A re-observe polls each
+   recorded run once; a run not complete yet, or whose poll or result download fails, stays
+   recorded for the next re-observe (bh-8bqi9a).
+
+   **Worst-case wait per boundary (bh-8bqi9a).** Because `timeout` counts from the run's start,
+   not from the dispatch, one remote gate run can hold its gate for up to `queue_timeout` +
+   `timeout`: 2 h with the defaults. Neither bound is capped further; lower them on the entry to
+   shorten the wait. Per boundary, with the defaults:
+
+   | Boundary | Who waits | Worst case before the key's local run | Past the bound |
+   |---|---|---|---|
+   | `submit`, `merge`, `finish-exact` | the gate (`bh work submit` / `merge` / `finish`) | dispatch lookup (~2 min) + `queue_timeout` + `timeout` = ~2 h 2 min | run cancelled; the key runs locally |
+   | `release-exact` (B's run, `just remote-attest`) | the detached run `just bump` starts | the same ~2 h 2 min | past `queue_timeout`: left running, recorded for a re-observe; past `timeout`: cancelled; no local run here |
+   | `just release` step 2 (`release_push_gate.py prepare`) | the release, before the push | the slowest step-2 entry's `queue_timeout` + `timeout` + 10 min margin = 2 h 10 min, counted from `prepare`'s start (`--timeout` overrides; 60 min when the bound cannot be read) | one re-observe of a recorded run, then the unproven keys run locally |
+   | re-observe (`scripts/release_attest_remote.py --run-id`) | the caller | one poll and, for a completed run, its result download; never a wait | the run stays recorded |
+
+   Each bound is read at a poll, so add one poll gap (at most 60 s, 15 s at `release-exact`). A
+   run that GitHub never lists is given up after 5 min (`find_within`) instead, and the title
+   grace of a run started under the default title runs inside its `timeout`, adding nothing.
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already

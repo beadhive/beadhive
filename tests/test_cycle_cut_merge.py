@@ -3,9 +3,10 @@
 Acceptance rows 1 and 2, on a synthetic repository in ``tmp_path``. One base commit records a
 cycle through ``beadhive.config`` four times over. Two branches each cut a different ledgered
 feedback edge (the import, its ``[[cycle_exception]]`` block, the ``[cycle_snapshot]`` line it
-kept cyclic, and the regenerated config dependency ledger and module inventory). ``git merge``
-of the two must report no conflict, and the merged tree must pass the import-boundary check and
-the generated-evidence checks that cover those artifacts as committed, with no regeneration.
+kept cyclic, the tightened config dependency ledger and the regenerated module inventory).
+``git merge`` of the two must report no conflict, and the merged tree must pass the
+import-boundary check and the generated-evidence checks that cover those artifacts as committed,
+with no regeneration.
 
 The copied generators anchor on their own location, so they render the synthetic tree, not the
 checkout. Before bh-q1xyzo both branches rewrote the aggregate ``[cycle_snapshot]`` digest and
@@ -218,7 +219,7 @@ def test_sibling_cycle_cuts_merge_cleanly_and_the_merged_tree_is_green(repo: Pat
     ledger = json.loads(
         (repo / "docs/design/config-consumer-migration-ledger.json").read_text(encoding="utf-8")
     )
-    assert ledger["current"]["production_config_importers"] == [
+    assert ledger["ceilings"]["production_config_importers"] == [
         "src/beadhive/middle.py",
         "src/beadhive/plain.py",
         "src/beadhive/zeta.py",
