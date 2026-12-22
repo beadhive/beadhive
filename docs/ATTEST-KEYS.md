@@ -241,6 +241,24 @@ reported by `just rust-cache-stats`. Caveat: the measurement used an isolated ca
 `SCCACHE_DIR` and port), only `just rust-build` on a small workspace; clippy and test were not
 measured.
 
+Stray-server cap and basedirs (bh-rn5oyv, 2026-12-22): every cargo call in this repo (the `rust-*`
+recipes and `cargo build --release`) sources `scripts/rust-env.sh`, and nothing else sets
+`RUSTC_WRAPPER`, so the only paths that start a server without that env are a bare `sccache`
+command (such as `sccache --show-stats`) and an agent's own cargo with a wrapper exported. Such a
+server kept the 10 GiB default cap and no basedirs until it idled out. `just rust-cache-pin`
+(`scripts/sccache-pin.sh`) writes `[cache.disk] size` (30 GiB) to the per-user sccache config
+(`$SCCACHE_CONF`, else `${XDG_CONFIG_HOME:-~/.config}/sccache/config.toml`) without rewriting an
+existing file; sccache 0.22.0 reads it on any start, so the cap no longer depends on the env.
+Basedirs cannot be pinned portably: `basedirs = [...]` is a valid top-level config key, but sccache
+strips only the prefix, so the entry must be the checkout root and one static value cannot cover
+many worktrees. `rust-env.sh` keeps exporting it per checkout and a running server reads it per
+compile, so a stray server loses only its cap. Caveats: env `SCCACHE_DIR` replaces the whole file's
+disk section (the repo never sets it), and a running server keeps its cap until restarted.
+Measured with a private server (port 14599, fresh 195 MB cache, config-only start showing
+`Max cache size 30 GiB` and no basedirs), `cargo build -p bd-api-v0-client-gen` under
+`rust-env.sh`: worktree 1 cold 0 hits of 122 misses; worktree 2 at a different path 88 hits of 122
+(72.1%, 34 misses unexamined); a rebuilt worktree 2 then 122 of 122.
+
 sccache pin (bh-v0ztsf, 2026-12-21): `.mise.toml` pins sccache 0.22.0 (floor 0.21.0: Rust basedirs
 shipped in 0.20.0, and a shared server needs 0.21.0's per-compile `SCCACHE_BASEDIRS`), and
 `rust-env.sh` also sets `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`
