@@ -571,3 +571,51 @@ def test_label_survives_gethostname_failing(monkeypatch):
     assert guard._label() == "this host"
     monkeypatch.setattr("beadhive.host.enrolled_frame_id", boom)
     assert guard._label() == "this host"
+
+
+# ---- work.conflict.regenerate (bh-fyfgpg): a list of mappings needs two floor spellings
+
+_REGENERATE_ENTRY = {
+    "name": "contract-release",
+    "kind": "generator",
+    "paths": ["schemas/**"],
+    "run": ["gen", "--write"],
+    "check": ["gen", "--check"],
+}
+
+
+@pytest.mark.parametrize("key", ["work.conflict.regenerate", "work.conflict.regenerate[]"])
+def test_regenerate_has_both_floor_spellings(key):
+    assert guard.KEY_MIN_READER[key] == "0.54.6"
+    assert guard.minimum_for(key) == "0.54.6"
+
+
+@pytest.mark.parametrize(
+    ("dotted", "value"),
+    [
+        # An entry's keys are walked as ``regenerate[].<field>``: only the ``[]`` floor sees them.
+        ("hives.bh.work.conflict.regenerate", [_REGENERATE_ENTRY]),
+        ("work.conflict.regenerate", [_REGENERATE_ENTRY]),
+        # An empty list is checked as the bare key.
+        ("hives.bh.work.conflict.regenerate", []),
+        # Setting the parent mapping carries the key and its entries.
+        ("hives.bh.work.conflict", {"regenerate": [_REGENERATE_ENTRY]}),
+    ],
+)
+def test_regenerate_is_refused_below_its_floor(monkeypatch, dotted, value):
+    _value_env(monkeypatch, lambda: [("frame f1", "0.54.5"), ("frame f2", "0.54.6")])
+    refusal, _ = guard.preflight(dotted, value)
+    assert refusal is not None and "needs readers on 0.54.6" in refusal
+    assert "frame f1 on 0.54.5" in refusal and "frame f2" not in refusal
+
+
+def test_regenerate_entry_keys_are_floored_by_the_list_spelling(monkeypatch):
+    monkeypatch.delitem(guard.KEY_MIN_READER, "work.conflict.regenerate[]")
+    assert guard.minimum_for("work.conflict.regenerate[].run") is None
+    _value_env(monkeypatch, lambda: pytest.fail("no floored leaf, so no reader is read"))
+    assert guard.preflight("hives.bh.work.conflict.regenerate", [_REGENERATE_ENTRY]) == (None, [])
+
+
+def test_regenerate_is_published_once_every_reader_is_at_the_floor(monkeypatch):
+    _value_env(monkeypatch, lambda: [("frame f1", "0.54.6"), ("frame f2", "0.55.0")])
+    assert guard.preflight("hives.bh.work.conflict.regenerate", [_REGENERATE_ENTRY]) == (None, [])

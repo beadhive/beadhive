@@ -481,4 +481,20 @@ worktrees:
 #   provider: the repo-group PATH (not necessarily the provider type); the stored key
 #             name is unchanged for backward compatibility — see git_workspace above.
 # Example: {"provider": "github", "org": "acme", "repo": "api", "prefix": "ac-api", "kind": "org-native", "herdr": {"kind": "codex"}, "worktree_init": [{"run": "just bootstrap"}]}
+#
+# Regenerate tier entries are PER HIVE ONLY (a global work.conflict.regenerate is ignored and
+# `bh config validate` warns). Set them only after every reader (each host that dispatches or
+# refreshes for the hive, every fleet frame) runs 0.54.6 or newer, and never with
+# BH_FLEET_READER_GUARD=warn or off. Fields and rules: docs/CONFIGURATION.md
+# "hives.<id>.work.conflict.regenerate". Example entry under a hive:
+#   work:
+#     conflict:
+#       regenerate:
+#         - name: contract-release        # unique, [a-z0-9-]+
+#           kind: generator               # generator | resolver
+#           paths: ["src/beadhive/schemas/contracts/v2.0.0/**"]  # repo-relative fnmatch globs
+#           run: ["uv", "run", "--frozen", "python", "scripts/generate_contract_release.py", "--write"]
+#           check: ["uv", "run", "--frozen", "python", "scripts/generate_contract_release.py", "--check"]
+#           timeout: 300                  # seconds per command, 1-1800
+#           pythonpath: ["src"]           # tree-relative, prepended to PYTHONPATH
 managed_repos: []
