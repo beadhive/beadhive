@@ -717,9 +717,10 @@ boolean is strict (`"false"` is invalid, not truthy). There is no `repo` key: ow
 repository come from the bound hive's `provider`/`org`/`repo`. No key holds a credential, a
 command or an approval; credentials stay ambient. The adapter's import package ships inside the
 `beadhive` wheel; the optional `beadhive[github]` extra adds its one third-party dependency,
-`githubkit` (`uv tool install 'beadhive[otel,github]'`, or `uv sync --extra github` in a
-checkout). Installing the extra enables nothing, `import beadhive` never imports `githubkit`, and
-enabling the plugin without the extra refuses naming `beadhive[github]`.
+`githubkit` (best-effort uv fallback, since the native routes install no extras:
+`uv tool install --force 'beadhive[otel,github]'`, or `uv sync --extra github` in a checkout).
+Installing the extra enables nothing, `import beadhive` never imports `githubkit`,
+and enabling the plugin without the extra refuses naming `beadhive[github]`.
 
 | Key (under `plugins.tracker-github`) | Default | Meaning |
 |---|---|---|
@@ -834,7 +835,8 @@ by default. bh never starts, stops or upgrades the node. No key holds the passwo
 node's `XTDB_PASSWORD`, resolved from the host's fnox secret broker through `credential`, and a
 `dsn` that embeds one is refused. The plugin's import packages ship inside the `beadhive` wheel;
 the optional `beadhive[xtdb]` extra adds its one third-party dependency, `psycopg` (LGPL-3.0;
-`uv tool install 'beadhive[xtdb]'`, or `uv sync --extra xtdb` in a checkout). Installing the
+best-effort uv fallback, since the native routes install no extras:
+`uv tool install --force 'beadhive[xtdb]'`, or `uv sync --extra xtdb` in a checkout). Installing the
 extra enables nothing, `import beadhive` never imports psycopg, and enabling the plugin without
 the extra refuses naming `beadhive[xtdb]`.
 
@@ -1766,6 +1768,13 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 | Key | Default | Values | Effect |
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
+
+## `work.gate.check_subset` — the check-phase subset of a remotely routed key
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.gate.check_subset.enabled` | `true` | bool, per hive or global | At `check`, run `just <recipe_prefix><key> <base>` instead of a key's command when the candidate's justfile defines that recipe, `work.gate.model` is `keys`, the `submit` profile requires the key and the entry submit's router would try first for it (in priority order, after its `accepts.keys` and `max_expected_s` skips) is remote. The full key still runs at submit, before review and merge; the subset's verdict never stands in for it. Check prints the choice and why for each such key. `false` runs the full key at check. See [ATTEST-KEYS.md](ATTEST-KEYS.md#check-phase-subset-of-a-key-routed-remotely-at-submit). |
+| `work.gate.check_subset.recipe_prefix` | `check-subset-` | recipe-name characters | The subset recipe's name prefix: key `rust` uses `check-subset-rust`. |
 
 ## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
 

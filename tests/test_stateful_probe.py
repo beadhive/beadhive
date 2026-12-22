@@ -16,7 +16,7 @@ import pytest
 from beadhive import selective_validation
 from beadhive.config_work_settings import gate_stateful_probe
 from beadhive.modules.config.contracts import AttestConfig, GateConfig
-from beadhive.modules.work.application import stateful_probe
+from beadhive.modules.work.application import check_subset, stateful_probe
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -392,6 +392,63 @@ def test_the_probe_is_never_routed(monkeypatch) -> None:
     assert rc == 0
     assert seen["pending"] == ["docs"]
     assert ran == ["just attest-docs", "just stateful-probe tests/test_policy.py"]
+
+
+class _RemoteGate:
+    """A routed gate that places every key it is handed remotely, green."""
+
+    def __init__(self, keys):
+        self.results = {key.name: 0 for key in keys}
+        self.local: list[str] = []
+
+    def finish(self, _run_local, stopped):  # noqa: ARG002
+        return {}
+
+    def retry_local(self, _name, rc, _rerun):
+        return rc
+
+    def close(self):
+        pass
+
+
+def test_a_routed_gate_still_runs_the_probe_here(monkeypatch) -> None:
+    routed: list[list[str]] = []
+
+    def router(_entry, _cfg, *, pending, **_kwargs):
+        routed.append([key.name for key in pending])
+        return object()
+
+    monkeypatch.setattr(selective_validation, "_gate_router", router)
+    monkeypatch.setattr(selective_validation, "_start_gate", lambda *args: _RemoteGate(args[6]))
+    rc, ran = _gate(monkeypatch, invalidated=("docs", "stateful"), changed=("src/x.py",))
+
+    assert rc == 0
+    assert routed == [["docs"]]
+    assert ran == ["just stateful-probe tests/test_policy.py"]  # docs ran remotely
+
+
+def test_the_probe_is_no_check_subset_candidate_and_runs_beside_one(monkeypatch) -> None:
+    # bh-xx29pj's check subset and this probe both stay local: a subset key is never routed and
+    # the probe is never offered to subset planning (nothing routes it at submit).
+    planned: list[list[str]] = []
+    routed: list[list[str]] = []
+
+    def subset(_entry, _cfg, _phase, keys, *_args):
+        planned.append([key.name for key in keys])
+        return {"docs": check_subset.Decision("docs", "just check-subset-docs base", "why")}
+
+    def router(_entry, _cfg, *, pending, **_kwargs):
+        routed.append([key.name for key in pending])
+        return object()
+
+    monkeypatch.setattr(selective_validation, "_check_subset", subset)
+    monkeypatch.setattr(selective_validation, "_gate_router", router)
+    rc, ran = _gate(monkeypatch, invalidated=("docs", "stateful"), changed=("src/x.py",))
+
+    assert rc == 0
+    assert planned == [["docs"]]
+    assert routed == []
+    assert ran == ["just check-subset-docs base", "just stateful-probe tests/test_policy.py"]
 
 
 # ---- configuration --------------------------------------------------------------------------

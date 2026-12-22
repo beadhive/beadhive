@@ -21,9 +21,17 @@ install. Add the `[otel]` extra so the server can also export OpenTelemetry sign
 makes `bh mcp serve` and `bh-mcp` print a friendly error and exit 1; the observaloop
 integration then reports unavailable.
 
+The native routes ([INSTALL.md](../INSTALL.md): the installer script, Homebrew or cargo binstall)
+put the core `bh` on the host, and the MCP server is part of it. The `[otel]` extra is a Python
+extra and **needs the best-effort uv fallback** today, because the native routes install the
+core payload only and give you no way to add an extra to it:
+
 ```sh
-uv tool install 'beadhive[otel]'   # or: pip install 'beadhive[otel]'
+uv tool install --force 'beadhive[otel]'   # best-effort fallback; or: pip install --upgrade 'beadhive[otel]'
 ```
+
+A long-running host (daemon, frame) on the release pointer does not use this command to upgrade;
+see [HOST-RUNTIME.md](HOST-RUNTIME.md#bootstrap-a-host).
 
 `just install` (the development recipe) installs the `[otel]` extra automatically.
 

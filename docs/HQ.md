@@ -1725,8 +1725,9 @@ without the table behaves exactly as before.
   `verify [<version>|--all]` re-checks stored bundles with no fetch; `revoke <version> --reason
   "..."` appends a tombstone. A PyPI yank never revokes. `--bundle`/`--wheel` import local files (air-gapped)
   and `--trusted-root` verifies offline against a pinned `trusted_root.json`.
-- **Verification is an optional extra**: `uv tool install 'beadhive[release-verify]'` (sigstore,
-  Apache-2.0). Core, frames and every other command import without it.
+- **Verification is an optional extra**: `uv tool install --force 'beadhive[release-verify]'` (sigstore,
+  Apache-2.0). The native routes install no extras, so this one needs the best-effort uv fallback.
+  Core, frames and every other command import without it.
 - **Identity policy**: issuer `https://token.actions.githubusercontent.com`; SAN
   `https://github.com/beadhive/beadhive/.github/workflows/release.yml@refs/tags/v<version>`; a
   `refs/tags/v*` ref only; the certificate's source digest equal to the predicate's `commit`;

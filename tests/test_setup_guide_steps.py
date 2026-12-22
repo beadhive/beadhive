@@ -1068,3 +1068,16 @@ def test_the_rescue_guide_never_offers_to_install_a_harness_or_nix() -> None:
     assert "NEVER fill by installing nix or an agent harness" in text
     for forbidden in ("claude plugin install", "curl", "nix profile install"):
         assert forbidden not in text, f"the rescue Guide must not run {forbidden!r}"
+
+
+def test_the_guide_names_the_release_pointer_for_long_running_hosts() -> None:
+    """bh-b2uvm1: a host upgrades through the pointer; `uv tool install` stays the fallback."""
+    guide = (_GUIDE_DIR / "GUIDE.md").read_text(encoding="utf-8")
+    route = (_STEPS_DIR / "020-choose-route.md").read_text(encoding="utf-8")
+    for text in (guide, route):
+        flat = " ".join(text.split())
+        assert "release pointer" in flat
+        assert "`confirm`" in flat
+    assert route.index("release Rust `bh`") < route.index("`uv tool install beadhive`")
+    install = (_STEPS_DIR / "030-install-bh.md").read_text(encoding="utf-8")
+    assert install.index("brew install beadhive/tap/beadhive") < install.index("uv tool install")
