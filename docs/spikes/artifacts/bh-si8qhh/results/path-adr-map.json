@@ -1,0 +1,1448 @@
+{
+ ".beads": [
+  "backup-retention-boundary-adr.md",
+  "beads-methodology-divergence-adr.md",
+  "cli-mcp-naming-conventions-adr.md",
+  "hq-dolt-remote-descriptor-adr.md",
+  "publish-boundary-adr.md",
+  "two-store-scope-adr.md"
+ ],
+ ".beads/.gitignore": [
+  "backup-retention-boundary-adr.md"
+ ],
+ ".beads/config.yaml": [
+  "beads-multi-repo-adoption-adr.md",
+  "dolt-first-hq-config-cutover-adr.md",
+  "hq-dolt-remote-descriptor-adr.md",
+  "publish-boundary-adr.md",
+  "remote-migration-transaction-adr.md"
+ ],
+ ".beads/metadata.json": [
+  "dolt-first-hq-config-cutover-adr.md",
+  "dolt-store-engine-liveness-adr.md",
+  "hq-dolt-remote-descriptor-adr.md",
+  "remote-migration-transaction-adr.md"
+ ],
+ ".github/actions/validate-setup": [
+  "remote-verdict-trust-adr.md"
+ ],
+ ".github/actions/validate-setup/action.yml": [
+  "remote-verdict-trust-adr.md"
+ ],
+ ".github/workflows/promote-stable.yml": [
+  "release-channels-adr.md"
+ ],
+ ".github/workflows/release.yml": [
+  "frame-release-range-adr.md",
+  "release-channel-branches-adr.md",
+  "remote-verdict-trust-adr.md"
+ ],
+ ".github/workflows/validate-dispatch.yml": [
+  "remote-verdict-trust-adr.md"
+ ],
+ ".github/workflows/validate-git.yml": [
+  "remote-verdict-trust-adr.md"
+ ],
+ ".github/workflows/validate.yml": [
+  "remote-verdict-trust-adr.md"
+ ],
+ ".gitignore": [
+  "backup-retention-boundary-adr.md",
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ ".mise.toml": [
+  "attested-green-adr.md",
+  "deployment-isolation-direction-adr.md",
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "Brewfile": [
+  "deployment-isolation-direction-adr.md"
+ ],
+ "CHANGELOG.md": [
+  "attested-green-adr.md",
+  "limn-naming-strategy-adr.md",
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "CLAUDE.md": [
+  "managed-harness-config-adr.md"
+ ],
+ "Cargo.lock": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "Cargo.toml": [
+  "rust-front-end-python-payload-adr.md",
+  "validation-broker-adr.md"
+ ],
+ "INSTALL.md": [
+  "deployment-isolation-direction-adr.md",
+  "release-channel-branches-adr.md",
+  "setup-guide-adr.md"
+ ],
+ "LICENSE": [
+  "tracker-adapter-port-adr.md",
+  "validation-broker-adr.md"
+ ],
+ "README.md": [
+  "managed-harness-config-adr.md",
+  "release-channel-branches-adr.md"
+ ],
+ "crates": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "crates/beadhive": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "crates/beadhive/build.rs": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "crates/beadhive/src/lib.rs": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "crates/beadhive/src/payload.rs": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "crates/beadhive/src/wheel.rs": [
+  "host-runtime-release-pointer-adr.md",
+  "release-channels-adr.md"
+ ],
+ "crates/beadhive/tests/fixtures/typer-tree.json": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "crates/beadhive/vendor/wire": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "deny.toml": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "deploy/systemd/beadhive-frame-bridge-dev.service.example": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "deploy/systemd/beadhive-frame-bridge@factory.service": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "docker-bake.hcl": [
+  "deployment-isolation-direction-adr.md"
+ ],
+ "docker/toolchain-metadata.json": [
+  "release-channels-adr.md"
+ ],
+ "docs": [
+  "attested-green-adr.md",
+  "backfill-history-pipeline-adr.md",
+  "backfill-merge-heavy-repos-adr.md",
+  "backfill-rerun-control-adr.md",
+  "cli-mcp-naming-conventions-adr.md",
+  "remote-verdict-trust-adr.md",
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/ADOPTION.md": [
+  "setup-guide-adr.md"
+ ],
+ "docs/ATTEST-KEYS.md": [
+  "attest-keys-single-gate-model-adr.md",
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "docs/BACKFILL.md": [
+  "backfill-merge-heavy-repos-adr.md",
+  "backfill-rerun-control-adr.md"
+ ],
+ "docs/BEAD-BACKENDS.md": [
+  "git-hooks-entrypoint-adr.md",
+  "multi-host-model-adr.md"
+ ],
+ "docs/BEADS-SYNC.md": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/BEAD_GROUPS.md": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md",
+  "beads-multi-repo-adoption-adr.md"
+ ],
+ "docs/CONFIGURATION.md": [
+  "backfill-rerun-control-adr.md",
+  "config-change-policies-adr.md",
+  "external-intake-module-adr.md",
+  "generated-artifacts-commit-policy-adr.md",
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/CONTAINER.md": [
+  "deployment-isolation-direction-adr.md"
+ ],
+ "docs/CONTROL-PLANE.md": [
+  "cli-mcp-naming-conventions-adr.md",
+  "multi-host-model-adr.md",
+  "temporal-control-plane-adr.md"
+ ],
+ "docs/DOLT.md": [
+  "dolt-store-engine-liveness-adr.md",
+  "frame-dolt-server-hq-mode-adr.md",
+  "release-channels-adr.md"
+ ],
+ "docs/FORWARD-WRITE-PATH.md": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/FRAME-FLEET-MEMBERSHIP.md": [
+  "frame-release-range-adr.md",
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/HERDR.md": [
+  "herdr-integration-adr.md"
+ ],
+ "docs/HOST-DAEMON.md": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "docs/HOST-RUNTIME.md": [
+  "config-change-policies-adr.md",
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "docs/HQ.md": [
+  "frame-dolt-server-hq-mode-adr.md",
+  "generated-artifacts-commit-policy-adr.md",
+  "hive-writer-partitioning-adr.md",
+  "hq-trust-profiles-and-capabilities-adr.md",
+  "multi-host-model-adr.md"
+ ],
+ "docs/HUB.md": [
+  "beads-multi-repo-adoption-adr.md",
+  "multi-host-model-adr.md"
+ ],
+ "docs/INTAKE-LIFECYCLE.md": [
+  "external-intake-module-adr.md"
+ ],
+ "docs/LABELS.md": [
+  "beads-methodology-divergence-adr.md"
+ ],
+ "docs/MODULES.md": [
+  "backfill-platform-adr.md",
+  "canonical-operation-catalog-adr.md",
+  "modular-dependency-and-test-closure-adr.md",
+  "package-class-library-vs-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/MULTI-WRITER.md": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/OBSERVABILITY.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/ONBOARDING.md": [
+  "setup-guide-adr.md"
+ ],
+ "docs/OPERATOR-UI.md": [
+  "unified-host-daemon-adr.md"
+ ],
+ "docs/PASSTHROUGH.md": [
+  "beads-multi-repo-adoption-adr.md",
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/PLUGIN-AUTHORING.md": [
+  "package-class-library-vs-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/RELEASE-BUMP.md": [
+  "hq-trust-profiles-and-capabilities-adr.md",
+  "release-channels-adr.md",
+  "remote-verdict-trust-adr.md"
+ ],
+ "docs/REPORT-CHANNEL.md": [
+  "beads-multi-repo-adoption-adr.md"
+ ],
+ "docs/TELEMETRY.md": [
+  "semantic-telemetry-event-envelope-v1-adr.md"
+ ],
+ "docs/TEST_PROCESS_POLICY.md": [
+  "hq-storage-port-adr.md",
+  "repo-invariants-policies-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "validation-broker-adr.md"
+ ],
+ "docs/TWO-STORES.md": [
+  "two-store-scope-adr.md"
+ ],
+ "docs/UPGRADING.md": [
+  "backfill-rerun-control-adr.md",
+  "hooks-as-functionality-adr.md",
+  "release-channels-adr.md"
+ ],
+ "docs/WORK.md": [
+  "beads-methodology-divergence-adr.md",
+  "gas-city-runtime-seam-adr.md",
+  "generated-artifacts-commit-policy-adr.md",
+  "work-runtime-tiers-adr.md"
+ ],
+ "docs/archive": [
+  "backfill-rerun-control-adr.md",
+  "retire-pants-adr.md"
+ ],
+ "docs/runbooks/release-pointer-rehearsal-2026-12.md": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "docs/runbooks/validate-seed.md": [
+  "config-change-policies-adr.md"
+ ],
+ "docs/runbooks/validation-routing-migration.md": [
+  "validation-routing-adr.md"
+ ],
+ "docs/runbooks/validator-digest-allow-list.md": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "docs/schemas": [
+  "canonical-operation-catalog-adr.md"
+ ],
+ "docs/schemas/advisory-verdict-v1.schema.json": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "docs/schemas/beadlog/v0.1": [
+  "beadlog-format-adr.md"
+ ],
+ "docs/schemas/beadlog/v0.1/examples/archive": [
+  "beadlog-format-adr.md"
+ ],
+ "docs/schemas/beadlog/v0.1/examples/id-vectors.json": [
+  "beadlog-format-adr.md"
+ ],
+ "docs/schemas/telemetry-event-envelope-v1.schema.json": [
+  "semantic-telemetry-event-envelope-v1-adr.md"
+ ],
+ "docs/schemas/wire": [
+  "beadlog-format-adr.md",
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/schemas/wire/README.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/schemas/wire/index.json": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/schemas/wire/v2.38.0/operation-catalog-v1.json": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes": [
+  "deployment-isolation-direction-adr.md",
+  "operational-workflow-substrate-adr.md",
+  "remote-verdict-trust-adr.md"
+ ],
+ "docs/spikes/artifacts/bh-a1svm/transport_httpx.py": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/spikes/artifacts/bh-gj1hb/tracker_contracts.py": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/spikes/bh-00cq-external-dolt-sql-server.md": [
+  "dolt-server-mode-adr.md"
+ ],
+ "docs/spikes/bh-1as1m7-push-fsck-cost.md": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/spikes/bh-1avl8r-payload-bootstrapper.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-1dj9x.3-pants-adoption-decision.md": [
+  "retire-pants-adr.md"
+ ],
+ "docs/spikes/bh-2jtgy2-bd-1-4-0-test-lane.md": [
+  "release-channels-adr.md"
+ ],
+ "docs/spikes/bh-32379-writer-partitioning-migration.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-3jp2g-xtdb-bitemporal-load.md": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md"
+ ],
+ "docs/spikes/bh-4ac0he-verdict.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-55vvh-state-work-pairing.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-5kg8w-worktree-provider-mechanics.md": [
+  "bh-mr9tk.2-worktree-manager-herdr-binding-adr.md"
+ ],
+ "docs/spikes/bh-5lpl9.4-store-partitioning.md": [
+  "two-store-scope-adr.md"
+ ],
+ "docs/spikes/bh-64mw8a-shared-sccache.md": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "docs/spikes/bh-6bkun-tracker-binding.md": [
+  "tracker-adapter-plugin-adr.md"
+ ],
+ "docs/spikes/bh-6wj9y-outbox-and-dimensions.md": [
+  "external-intake-module-adr.md"
+ ],
+ "docs/spikes/bh-7tzr7l-hq-route-census.md": [
+  "hq-service-only-hq-store-adr.md"
+ ],
+ "docs/spikes/bh-7uaoi-selective-validation-shadow.md": [
+  "selective-stateful-runs-no-go-adr.md"
+ ],
+ "docs/spikes/bh-a1svm-github-transport.md": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/spikes/bh-a7so.1-harness-wire-format.md": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "docs/spikes/bh-a7so.2-checkpoint-resume.md": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "docs/spikes/bh-a7so.3-codex-provider.md": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "docs/spikes/bh-a7so.7-graceful-interrupt.md": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "docs/spikes/bh-a7so.8-codex-empirical.md": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "docs/spikes/bh-bomrd.1-release-loop-wisp-fit.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-bomrd.2-dev-loop-wisp-fit.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-cntr0-xtdb-operational-fit.md": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md"
+ ],
+ "docs/spikes/bh-cvk70-placement-authority-and-failover.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-drhd2-overload-projection-policy.md": [
+  "bounded-operator-snapshot-projection-adr.md"
+ ],
+ "docs/spikes/bh-dv4eo-gh-roundtrip-timing.md": [
+  "validation-routing-adr.md"
+ ],
+ "docs/spikes/bh-eybn7-writer-fencing-fixture.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-fptob-conversation-model.md": [
+  "external-intake-module-adr.md"
+ ],
+ "docs/spikes/bh-gj0v9.1-formula-vs-python-hybrid.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-gj0v9.2-audit-trail-feedback-signal.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-gj0v9.3-guide-vs-formula-boundary.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-gj0v9.6-no-code-change-tasks.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-gj1hb-tracker-port.md": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/spikes/bh-hfjbtx.3-push-less-often.md": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/spikes/bh-hsus.2-dependency-table.md": [
+  "dependency-taxonomy-adr.md"
+ ],
+ "docs/spikes/bh-i6gua.7-coverage-map-shadow.md": [
+  "selective-stateful-runs-no-go-adr.md"
+ ],
+ "docs/spikes/bh-i6gua.8-repo-host-data-readers.md": [
+  "selective-stateful-runs-no-go-adr.md"
+ ],
+ "docs/spikes/bh-i6gua.9-selection-change-classes.md": [
+  "selective-stateful-runs-no-go-adr.md"
+ ],
+ "docs/spikes/bh-iads.1-cli-as-source.md": [
+  "mcp-name-single-sourcing-adr.md"
+ ],
+ "docs/spikes/bh-iaubc.1-gc-beads-safety.md": [
+  "gas-city-runtime-seam-adr.md"
+ ],
+ "docs/spikes/bh-ie41e.5-bd-serve-adoption-decision.md": [
+  "beads-api-first-parallel-replacement-adr.md"
+ ],
+ "docs/spikes/bh-ipwsax-hq-deletion-perimeter.md": [
+  "hq-service-only-hq-store-adr.md"
+ ],
+ "docs/spikes/bh-jbb6r-writer-partitioning-e2e.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-jq2d7v-plugin-boundary.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-jq2kyn-release-pipeline.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-k0z8wb-workspace-gate-cost.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-kp64s.1-gc-runtime-adapter.md": [
+  "gas-city-runtime-seam-adr.md"
+ ],
+ "docs/spikes/bh-ku9n9.2-test-runner-interface.md": [
+  "attested-green-provider-adr.md"
+ ],
+ "docs/spikes/bh-l1e6kr-push-fsck-options.md": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/spikes/bh-lko4x.1-beadflow-gc-pack.md": [
+  "gas-city-runtime-seam-adr.md"
+ ],
+ "docs/spikes/bh-mj7cl-external-intake-boundary.md": [
+  "external-intake-module-adr.md"
+ ],
+ "docs/spikes/bh-mqvdq-github-identity.md": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "docs/spikes/bh-mr9tk.1-worktree-manager-herdr-contract.md": [
+  "bh-mr9tk.2-worktree-manager-herdr-binding-adr.md"
+ ],
+ "docs/spikes/bh-n0tooh-dependency-inventory.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-nq6z6o-hq-floor-tables.md": [
+  "hq-service-only-hq-store-adr.md"
+ ],
+ "docs/spikes/bh-o1x4r-beadlog-store-landscape.md": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md"
+ ],
+ "docs/spikes/bh-pragwl-conflict-free-generated-refresh.md": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "docs/spikes/bh-q442v-gh-runner-capability.md": [
+  "remote-verdict-trust-adr.md",
+  "validation-routing-adr.md"
+ ],
+ "docs/spikes/bh-qpxui-remote-verdict-signing.md": [
+  "validation-routing-adr.md"
+ ],
+ "docs/spikes/bh-rktrh-tracker-plugin-category.md": [
+  "tracker-adapter-plugin-adr.md"
+ ],
+ "docs/spikes/bh-rwryq.3-correlation-yield.md": [
+  "bead-mention-correlation-yield-adr.md"
+ ],
+ "docs/spikes/bh-sieai-write-guard-and-nonprimary-writes.md": [
+  "hive-writer-partitioning-adr.md",
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "docs/spikes/bh-u562.1-dolt-server-lifecycle.md": [
+  "dolt-server-mode-adr.md",
+  "dolt-store-engine-liveness-adr.md",
+  "unified-host-daemon-adr.md"
+ ],
+ "docs/spikes/bh-u562.2-dolt-server-supervision.md": [
+  "unified-host-daemon-adr.md"
+ ],
+ "docs/spikes/bh-u562.3-unified-host-transport.md": [
+  "unified-host-daemon-adr.md"
+ ],
+ "docs/spikes/bh-u562.4-daemon-telemetry.md": [
+  "unified-host-daemon-adr.md"
+ ],
+ "docs/spikes/bh-uf4cd-gitea-act-compat.md": [
+  "validation-routing-adr.md"
+ ],
+ "docs/spikes/bh-uhx2r-forward-rpc-option-b.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-vje85-in-data-epoch-fencing.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-w56ts-xtdb-bead-shape.md": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md"
+ ],
+ "docs/spikes/bh-wtsrc-receiver-removal-liveness.md": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "docs/spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md": [
+  "release-channels-adr.md"
+ ],
+ "docs/spikes/bh-y2pzwq-rust-anything-evaluation.md": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "docs/spikes/bh-y6kiac-generated-artifact-inventory.md": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "docs/spikes/bh-yber2.1-guardrailed-wisp-mechanism.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-yber2.2-agent-loop-cost-measurement.md": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "docs/spikes/bh-ykyi.1-name-registry.md": [
+  "mcp-name-single-sourcing-adr.md"
+ ],
+ "flake.lock": [
+  "deployment-isolation-direction-adr.md",
+  "release-channel-branches-adr.md"
+ ],
+ "flake.nix": [
+  "dependency-taxonomy-adr.md",
+  "release-channel-branches-adr.md",
+  "release-channels-adr.md",
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "justfile": [
+  "attest-keys-single-gate-model-adr.md",
+  "attested-green-adr.md",
+  "attested-green-provider-adr.md",
+  "config-change-policies-adr.md",
+  "generated-artifacts-commit-policy-adr.md",
+  "remote-verdict-trust-adr.md",
+  "repo-invariants-policies-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "lefthook.yml": [
+  "git-hooks-entrypoint-adr.md",
+  "hooks-as-functionality-adr.md"
+ ],
+ "nix": [
+  "orca-first-host-runtime-channel-adr.md"
+ ],
+ "osv-scanner.toml": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "packages": [
+  "backfill-platform-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "tracker-adapter-plugin-adr.md",
+  "tracker-adapter-port-adr.md",
+  "validation-broker-adr.md"
+ ],
+ "packages/_template": [
+  "backfill-platform-adr.md",
+  "package-class-library-vs-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "packages/beadhive-beadlog-xtdb": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md"
+ ],
+ "packages/beadhive-beads-client/regenerate.py": [
+  "validation-broker-adr.md"
+ ],
+ "packages/beadhive-beads-client/spec/openapi.v0.yaml": [
+  "beadlog-format-adr.md"
+ ],
+ "packages/beadhive-gascity": [
+  "gas-city-runtime-seam-adr.md"
+ ],
+ "packages/beadhive-gascity/README.md": [
+  "gas-city-runtime-seam-adr.md"
+ ],
+ "packages/beadhive-hq-storage": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-hq-storage-dolt": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-hq-storage-dolt/src/beadhive_hq_storage_dolt/_capabilities.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-hq-storage-dolt/tests": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-hq-storage-dolt/tests/test_dolt_semantics_int.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-hq-storage-dolt/tests/test_hq_storage_dolt_adapter.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-hq-storage/tests": [
+  "hq-storage-port-adr.md"
+ ],
+ "packages/beadhive-plugins": [
+  "tracker-adapter-plugin-adr.md"
+ ],
+ "packages/beadhive-tracker-github": [
+  "tracker-adapter-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "packages/beadhive-validation-broker": [
+  "validation-broker-adr.md"
+ ],
+ "packages/beadhive-worktrees/tests/test_classification.py": [
+  "modular-dependency-and-test-closure-adr.md"
+ ],
+ "packages/beadlog": [
+  "beadlog-format-adr.md"
+ ],
+ "packages/beadlog-sources/src/beadlog_sources": [
+  "backfill-merge-heavy-repos-adr.md"
+ ],
+ "packages/beadlog-xtdb": [
+  "backfill-platform-adr.md",
+  "beadlog-format-adr.md"
+ ],
+ "pyproject.toml": [
+  "attested-green-adr.md",
+  "attested-green-provider-adr.md",
+  "backfill-rerun-control-adr.md",
+  "limn-naming-strategy-adr.md",
+  "package-class-library-vs-plugin-adr.md",
+  "release-channel-branches-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "setup-guide-adr.md",
+  "tracker-adapter-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "rust-toolchain.toml": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "rustfmt-nightly.toml": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "rustfmt.toml": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "scripts": [
+  "backfill-platform-adr.md"
+ ],
+ "scripts/backfill_commit_linkage.py": [
+  "backfill-platform-adr.md"
+ ],
+ "scripts/bead_commit_correlation.py": [
+  "backfill-platform-adr.md",
+  "bead-mention-correlation-yield-adr.md"
+ ],
+ "scripts/check-channel-toolchain.py": [
+  "release-channels-adr.md"
+ ],
+ "scripts/check_attest_catalog.py": [
+  "attest-keys-single-gate-model-adr.md",
+  "hq-storage-port-adr.md"
+ ],
+ "scripts/check_data_read_anchors.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "scripts/check_generated_evidence.py": [
+  "generated-artifacts-commit-policy-adr.md",
+  "repo-invariants-policies-adr.md"
+ ],
+ "scripts/check_import_boundaries.py": [
+  "external-intake-module-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "scripts/check_native_impact_map.py": [
+  "attest-keys-single-gate-model-adr.md",
+  "repo-invariants-policies-adr.md"
+ ],
+ "scripts/check_package_imports.py": [
+  "hq-storage-port-adr.md",
+  "package-class-library-vs-plugin-adr.md",
+  "tracker-adapter-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "scripts/check_test_wall_clock.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "scripts/check_wire_schema_compat.py": [
+  "external-intake-module-adr.md",
+  "hq-dolt-remote-descriptor-adr.md"
+ ],
+ "scripts/config_module_metrics.py": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "scripts/generate_config_schema.py": [
+  "config-change-policies-adr.md"
+ ],
+ "scripts/generate_contract_release.py": [
+  "config-change-policies-adr.md"
+ ],
+ "scripts/generate_contract_release_evidence.py": [
+  "config-change-policies-adr.md"
+ ],
+ "scripts/hermetic.sh": [
+  "attested-green-adr.md",
+  "remote-verdict-trust-adr.md",
+  "repo-invariants-policies-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "validation-broker-adr.md"
+ ],
+ "scripts/hq-config": [
+  "hq-service-only-hq-store-adr.md"
+ ],
+ "scripts/install_toolchain.py": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "scripts/isolate": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "scripts/isolation-profiles.toml": [
+  "remote-verdict-trust-adr.md",
+  "validation-broker-adr.md"
+ ],
+ "scripts/isolation.py": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "scripts/main-push-gate.sh": [
+  "attest-keys-single-gate-model-adr.md",
+  "attested-green-adr.md",
+  "remote-verdict-trust-adr.md"
+ ],
+ "scripts/platform-wheel.py": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "scripts/push-main.sh": [
+  "attested-green-adr.md"
+ ],
+ "scripts/release-manifest.py": [
+  "frame-release-range-adr.md"
+ ],
+ "scripts/release_transaction.py": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "scripts/render_telemetry_schema.py": [
+  "semantic-telemetry-event-envelope-v1-adr.md"
+ ],
+ "scripts/root_composition_tests.py": [
+  "validation-broker-adr.md"
+ ],
+ "scripts/rust-env.sh": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "scripts/toolchain.toml": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "scripts/validate_leg_seed.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "scripts/validate_runner.py": [
+  "remote-verdict-trust-adr.md",
+  "validation-routing-adr.md"
+ ],
+ "scripts/validate_shard_plugin.py": [
+  "remote-verdict-trust-adr.md",
+  "validation-routing-adr.md"
+ ],
+ "server.json": [
+  "attest-keys-single-gate-model-adr.md"
+ ],
+ "src": [
+  "attested-green-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "selective-stateful-runs-no-go-adr.md",
+  "tracker-adapter-plugin-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "src/beadhive": [
+  "backfill-platform-adr.md",
+  "hq-service-only-hq-store-adr.md",
+  "hq-storage-port-adr.md",
+  "modular-dependency-and-test-closure-adr.md",
+  "package-class-library-vs-plugin-adr.md",
+  "remote-migration-transaction-adr.md",
+  "selective-stateful-runs-no-go-adr.md",
+  "tracker-adapter-plugin-adr.md"
+ ],
+ "src/beadhive/assets": [
+  "setup-guide-adr.md"
+ ],
+ "src/beadhive/assets/guides/setup": [
+  "setup-guide-adr.md"
+ ],
+ "src/beadhive/assets/guides/setup/steps": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "src/beadhive/backfill_cli.py": [
+  "backfill-history-pipeline-adr.md",
+  "backfill-merge-heavy-repos-adr.md"
+ ],
+ "src/beadhive/backfill_decisions.py": [
+  "backfill-merge-heavy-repos-adr.md"
+ ],
+ "src/beadhive/backfill_history.py": [
+  "backfill-merge-heavy-repos-adr.md"
+ ],
+ "src/beadhive/backfill_views.py": [
+  "backfill-merge-heavy-repos-adr.md"
+ ],
+ "src/beadhive/bd_floor.py": [
+  "multi-host-model-adr.md",
+  "release-channels-adr.md"
+ ],
+ "src/beadhive/capabilities.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/cli.py": [
+  "backup-retention-boundary-adr.md",
+  "beads-multi-repo-adoption-adr.md"
+ ],
+ "src/beadhive/cli_entrypoint.py": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "src/beadhive/cli_fastpath.py": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "src/beadhive/complexity_backfill.py": [
+  "backfill-platform-adr.md"
+ ],
+ "src/beadhive/config.py": [
+  "managed-harness-config-adr.md",
+  "operational-workflow-substrate-adr.md"
+ ],
+ "src/beadhive/config_consumer_ports.py": [
+  "config-change-policies-adr.md",
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/config_validate.py": [
+  "config-change-policies-adr.md"
+ ],
+ "src/beadhive/config_work_settings.py": [
+  "config-change-policies-adr.md",
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/deps.py": [
+  "dependency-taxonomy-adr.md"
+ ],
+ "src/beadhive/director_failover.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/double_claims.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/fleet_reader_guard.py": [
+  "config-change-policies-adr.md"
+ ],
+ "src/beadhive/frame_eligibility.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/frame_merge.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/github_projection.py": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "src/beadhive/guard.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/hitch_plugin.py": [
+  "managed-harness-config-adr.md"
+ ],
+ "src/beadhive/host_daemon.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/host_lease.py": [
+  "beads-methodology-divergence-adr.md"
+ ],
+ "src/beadhive/host_release_check.py": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "src/beadhive/host_roles.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/hq.py": [
+  "publish-boundary-adr.md"
+ ],
+ "src/beadhive/hq_control_plane.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "src/beadhive/hq_restore.py": [
+  "publish-boundary-adr.md"
+ ],
+ "src/beadhive/hq_sql_session.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "src/beadhive/hq_trust_profile.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/hq_why_layer_write_policy.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/hub.py": [
+  "beads-multi-repo-adoption-adr.md",
+  "publish-boundary-adr.md"
+ ],
+ "src/beadhive/hub_bulk.py": [
+  "publish-boundary-adr.md"
+ ],
+ "src/beadhive/integration_mode.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/jsonout.py": [
+  "canonical-operation-catalog-adr.md",
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "src/beadhive/modules/config/application/partition.py": [
+  "config-change-policies-adr.md"
+ ],
+ "src/beadhive/modules/config/contracts.py": [
+  "attest-keys-single-gate-model-adr.md",
+  "beads-multi-repo-adoption-adr.md",
+  "config-change-policies-adr.md",
+  "generated-artifacts-commit-policy-adr.md",
+  "host-runtime-release-pointer-adr.md",
+  "remote-verdict-trust-adr.md"
+ ],
+ "src/beadhive/modules/tracker": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "src/beadhive/modules/work/contracts/impact.py": [
+  "retire-pants-adr.md"
+ ],
+ "src/beadhive/modules/worktrees": [
+  "package-class-library-vs-plugin-adr.md"
+ ],
+ "src/beadhive/open_overlap.py": [
+  "generated-artifacts-commit-policy-adr.md",
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/otel.py": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "src/beadhive/plan.py": [
+  "backfill-platform-adr.md"
+ ],
+ "src/beadhive/plugins.py": [
+  "managed-harness-config-adr.md",
+  "plugin-kernel-v1-adr.md"
+ ],
+ "src/beadhive/publish_export.py": [
+  "publish-boundary-adr.md"
+ ],
+ "src/beadhive/release.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "src/beadhive/report.py": [
+  "beads-multi-repo-adoption-adr.md"
+ ],
+ "src/beadhive/route.py": [
+  "beads-multi-repo-adoption-adr.md"
+ ],
+ "src/beadhive/runtime": [
+  "gas-city-runtime-seam-adr.md",
+  "selective-stateful-runs-no-go-adr.md"
+ ],
+ "src/beadhive/safety.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "src/beadhive/schemas/beadhive-gateway-projection-v1.json": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/schemas/beadhive-host-openapi-v1.json": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/schemas/contracts": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json": [
+  "config-change-policies-adr.md"
+ ],
+ "src/beadhive/schemas/contracts/v2.0.0/inventory.json": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/seatrun.py": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "src/beadhive/self_placement.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/service_launcher.py": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "src/beadhive/setup.py": [
+  "release-channel-branches-adr.md"
+ ],
+ "src/beadhive/store_target.py": [
+  "beads-methodology-divergence-adr.md",
+  "tracker-adapter-plugin-adr.md"
+ ],
+ "src/beadhive/templates/config.example.yaml": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/testing/tracker": [
+  "tracker-adapter-port-adr.md"
+ ],
+ "src/beadhive/trust_profiles.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/validation_ledger.py": [
+  "attested-green-adr.md",
+  "remote-verdict-trust-adr.md"
+ ],
+ "src/beadhive/validation_records.py": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "src/beadhive/work_merge.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/work_next.py": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "src/beadhive/work_shared_land.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/worktree.py": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "src/beadhive/write_policy.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "src/beadhive/writer_adopt.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests": [
+  "hq-storage-port-adr.md",
+  "selective-stateful-runs-no-go-adr.md",
+  "tracker-adapter-port-adr.md"
+ ],
+ "tests/contracts": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/contracts/test_builtin_plugin_manifests.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/contracts/test_hq_storage_composition.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/contracts/test_plugin_discovery_contract.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/data_read_anchor_allowlist.toml": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/fixtures/config-schema-v0.44.4.json": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/fixtures/stub_seat.py": [
+  "work-runtime-tiers-adr.md"
+ ],
+ "tests/harness": [
+  "rust-front-end-python-payload-adr.md"
+ ],
+ "tests/harness/collection_index.json": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "tests/harness/composed_fence.py": [
+  "hive-writer-partitioning-adr.md"
+ ],
+ "tests/harness/data_read_guard.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/harness/remote_backend_conformance.py": [
+  "validation-broker-adr.md"
+ ],
+ "tests/harness/s3.py": [
+  "hq-dolt-remote-descriptor-adr.md"
+ ],
+ "tests/harness/test_durations.json": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "tests/stateful_probe.toml": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/test_attest_rust_key.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_beadlog_schemas.py": [
+  "beadlog-format-adr.md"
+ ],
+ "tests/test_check_data_read_anchors.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_check_generated_evidence.py": [
+  "generated-artifacts-commit-policy-adr.md",
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_check_test_wall_clock.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_cli_projection.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_collect_document_squatting.py": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "tests/test_component_licenses.py": [
+  "deployment-isolation-direction-adr.md"
+ ],
+ "tests/test_config.py": [
+  "modular-dependency-and-test-closure-adr.md"
+ ],
+ "tests/test_config_boundaries.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_dotted.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_fleet_merge.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_intake.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_config_leak_guard_int.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_config_partition.py": [
+  "config-change-policies-adr.md",
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_schema.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_schema_drift.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_scope.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_split_migration.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_config_validate.py": [
+  "configuration-ownership-and-composition-adr.md"
+ ],
+ "tests/test_contract_release.py": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/test_contract_release_evidence.py": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/test_cycle_cut_merge.py": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "tests/test_data_read_guard.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_epoch_fencing_protocol.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_failover_policy.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_failover_reclaim.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_failover_reclaim_protocol.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_fence_cutover.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_fence_data.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_flake_toolchain.py": [
+  "dependency-taxonomy-adr.md",
+  "release-channel-branches-adr.md",
+  "release-channels-adr.md"
+ ],
+ "tests/test_fleet_reader_guard.py": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/test_generate_attest_catalog_snapshot.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_guard_writer_gate.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_hitch_plugin.py": [
+  "managed-harness-config-adr.md"
+ ],
+ "tests/test_host_adopt_coexistence.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_hq_dolt_remotes_e2e.py": [
+  "hq-dolt-remote-descriptor-adr.md"
+ ],
+ "tests/test_hq_sql_config_int.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_hq_sql_config_port.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_hq_sql_placement.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_image_build.py": [
+  "deployment-isolation-direction-adr.md"
+ ],
+ "tests/test_intake_bead_store.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_bead_store_int.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_checkpoints.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_cli_verbs.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_discover_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_discovery_timer.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_hold_int.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_import_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_investigate_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_investigate_int.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_labels_triage_cli.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_link_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_link_int.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_milestones_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_milestones_int.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_needs_info_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_process_adapters.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_intake_progress_milestones_composition.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_naming_conventions.py": [
+  "cli-mcp-naming-conventions-adr.md",
+  "mcp-name-single-sourcing-adr.md"
+ ],
+ "tests/test_native_impact_map.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_onboard_dag.py": [
+  "operational-workflow-substrate-adr.md"
+ ],
+ "tests/test_onboard_gh2455.py": [
+  "gh2455-dirty-config-bypass-adr.md"
+ ],
+ "tests/test_onboard_server_mode.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_private_path_policy.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_publish_boundary.py": [
+  "publish-boundary-adr.md"
+ ],
+ "tests/test_release_lane.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_release_workflow.py": [
+  "frame-release-range-adr.md"
+ ],
+ "tests/test_sender_stall_protocol.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/test_shim_module_entry.py": [
+  "host-runtime-release-pointer-adr.md"
+ ],
+ "tests/test_structural_facade_contracts.py": [
+  "configuration-ownership-and-composition-adr.md",
+  "modular-dependency-and-test-closure-adr.md"
+ ],
+ "tests/test_transport_inventory.py": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "tests/test_two_store_e2e_int.py": [
+  "two-store-scope-adr.md"
+ ],
+ "tests/test_validate_leg_seed.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/test_validation_key_ledger.py": [
+  "attest-keys-single-gate-model-adr.md"
+ ],
+ "tests/test_validation_routing_config.py": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/test_verdict_artifact_squatting.py": [
+  "remote-verdict-trust-adr.md"
+ ],
+ "tests/test_work.py": [
+  "modular-dependency-and-test-closure-adr.md"
+ ],
+ "tests/test_work_claim_milestones.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_work_container_refresh_int.py": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "tests/test_work_merge_milestones.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/test_work_reads.py": [
+  "modular-dependency-and-test-closure-adr.md"
+ ],
+ "tests/test_worktree.py": [
+  "modular-dependency-and-test-closure-adr.md"
+ ],
+ "tests/test_write_policy.py": [
+  "hq-trust-profiles-and-capabilities-adr.md"
+ ],
+ "tests/test_writer_adopt.py": [
+  "hq-storage-port-adr.md"
+ ],
+ "tests/unit/modules/config": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/unit/modules/config/test_dependency_ledger.py": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "tests/unit/modules/config/test_schema_artifacts.py": [
+  "config-change-policies-adr.md"
+ ],
+ "tests/unit/modules/config/test_structural_metrics.py": [
+  "generated-artifacts-commit-policy-adr.md"
+ ],
+ "tests/unit/modules/intake": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_discovery.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_import.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_investigate.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_link.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_link_catch_up.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_milestones.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_needs_info.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/unit/modules/intake/test_intake_progress_milestones.py": [
+  "external-intake-module-adr.md"
+ ],
+ "tests/wall_clock_allowlist.toml": [
+  "repo-invariants-policies-adr.md"
+ ],
+ "uv.lock": [
+  "attest-keys-single-gate-model-adr.md",
+  "attested-green-adr.md",
+  "hq-storage-port-adr.md",
+  "release-channels-adr.md",
+  "remote-verdict-trust-adr.md",
+  "rust-front-end-python-payload-adr.md",
+  "tracker-adapter-plugin-adr.md"
+ ]
+}
