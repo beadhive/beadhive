@@ -1360,7 +1360,9 @@ oracle-record *flags:
 # HOST key release.preflight_defers_to_push (default off, bh-er64ua) lets LINE 1's preflight pass
 # without R's proof, saying so, because `just release` proves every key of B before the push. It
 # defers only keys without proof: a measured red, a disabled key, catalog drift or a failing
-# always-run check at R still refuses. See docs/RELEASE-BUMP.md.
+# always-run check at R still refuses. Firing B's release-exact run also takes this frame's
+# release lane (bh-7yqvzp; see `release` below) until the release push ends. See
+# docs/RELEASE-BUMP.md.
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
 bump *args:
     just check-oracle-drift
@@ -1423,6 +1425,13 @@ release-preview *flags:
 # advisory, expired, unverifiable), then arms the pre-push hook for this one push of B and its tag.
 # Exit 5 means a key of B is still unproven: the release stops here, before anything leaves. Step 2
 # off, it prints nothing and exits 4, and the push meets today's local hook, as does any other exit.
+#
+# THE RELEASE LANE (bh-7yqvzp, host key release.lane, default on): `just bump` took this frame's
+# release lane when it fired B's release-exact run, so the frame's other remote validation
+# dispatches wait for the release instead of competing with B's run for runner slots. The push
+# line's trap ends it however the push ends (success, failure, interrupt); a refused step 2 ends
+# it too. Abandoning a release ends it with `bh release recover --apply` or by hand with
+# `scripts/release_lane.py end`; a lane whose keeper is gone is cleared as stale.
 # RELEASE — the ONE-WAY DOOR: main AND its tag pushed atomically, and CI publishes from the tag.
 release tag="" remote="origin":
     @just _await-bump-gate
@@ -1430,7 +1439,7 @@ release tag="" remote="origin":
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
     @uv run --locked python scripts/release_push_gate.py prepare "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" || [ $? -ne 5 ]
-    ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
+    trap 'uv run --locked python scripts/release_lane.py end --rev "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" --why "the release push ended"' EXIT; trap 'exit 130' INT TERM HUP; ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------
 #

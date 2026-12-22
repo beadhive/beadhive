@@ -274,6 +274,9 @@ worktrees:
 #     extra_packages: []           # cleaned in addition to the derived workspace members
 #     quiesce_locks: []            # lane lock files that must be free (held for the clean), besides
 #                                  # the host slots; BH_VALIDATION_UV_RECLAIM_LOCKS adds more.
+#   validation_run_store: filesystem  # host-owned run-record store adapter (bh-p65vt6):
+#                                  # filesystem (scan the run manifests) | sqlite (a verified,
+#                                  # rebuildable index beside them; manifests stay the truth).
 #   validation_broker:             # host-owned, opt-in validation broker engine (bh-qrixp).
 #     engine: slots                # slots (today's admission) | local; BH_VALIDATION_BROKER_ENGINE
 #                                  # overrides it. A failing local engine falls back to slots.

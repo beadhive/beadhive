@@ -2945,6 +2945,18 @@ class WorkConfig(_Section):
             "filesystem runs low (names derived from the uv workspace members)."
         ),
     )
+    validation_run_store: Literal["filesystem", "sqlite"] = Field(
+        "filesystem",
+        description=(
+            "HOST-scoped (bh-p65vt6). Which run-record store adapter answers this host's "
+            "validation run lookups. filesystem (the default) scans the directory of run "
+            "manifests, as before. sqlite adds a derived SQLite index beside the manifests "
+            "(<git-private>/validation/index/runs.sqlite3): writes go to the manifest first, "
+            "then the index; every answer is verified against the manifests, and a missing, "
+            "stale or corrupt index falls back to the scan and is rebuilt. Manifests stay the "
+            "truth and the audit trail either way. Read from the HOST config document only."
+        ),
+    )
     validation_broker: ValidationBrokerConfig = Field(
         default_factory=ValidationBrokerConfig,
         description=(
@@ -4493,6 +4505,30 @@ class ReleaseConfig(_Section):
             "check at R still refuses. False (the default): R's proof is required, as before. "
             "Read from the HOST config document only; a fleet document (fleet.yaml or SQL) "
             "and a per-hive `release` override do not set it."
+        ),
+    )
+    lane: bool = Field(
+        True,
+        description=(
+            "HOST-scoped (bh-7yqvzp). The release lane: from the moment `just bump` dispatches "
+            "the bump commit B's release-exact run until the release push ends (success, "
+            "failure or abandon), every other remote validation dispatch from this frame waits "
+            "at admission, in arrival order, and goes when the lane clears; it is not run "
+            "locally instead and not dropped. The release's own runs are never held, and a "
+            "lane whose owner process is gone is cleared with a message. True (the default) "
+            "holds the lane; false restores the earlier behaviour (no lane is taken and no "
+            "dispatch waits). Read from the HOST config document only; a fleet document "
+            "(fleet.yaml or SQL) and a per-hive `release` override do not set it."
+        ),
+    )
+    lane_max_hold_seconds: int = Field(
+        14400,
+        ge=0,
+        description=(
+            "HOST-scoped (bh-7yqvzp). The longest the release lane is held (seconds) when the "
+            "release is neither pushed nor abandoned: past it the lane's keeper ends the lane, "
+            "so a forgotten release cannot hold this frame's remote dispatches forever. "
+            "0 means no bound. Read from the HOST config document only."
         ),
     )
 

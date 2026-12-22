@@ -271,6 +271,14 @@ def get_value(api, dotted: str, cfg=None, scope: str | None = None) -> dict:
     return {"ok": True, "problems": [], "value": value}
 
 
+#: ``release.*`` keys each frame sets for itself (refused at fleet scope), and why.
+_HOST_RELEASE_KEYS: dict[tuple[str, ...], str] = {
+    ("preflight_defers_to_push",): "each frame opts in for its own bump preflight",
+    ("lane",): "each frame holds its own release lane",
+    ("lane_max_hold_seconds",): "each frame bounds its own release lane",
+}
+
+
 def _selects_api_route(host) -> bool:
     """True when the host mapping itself (not the environment) selects ``hq.route: api``."""
     hq = host.get("hq")
@@ -295,15 +303,31 @@ def _set_in(api, dotted: str, raw: str, as_json: bool, cfg, *, persist: bool, sc
             )
         )
         return {"ok": False, "problems": problems, "old": None, "new": None}
-    if scope == api.SCOPE_FLEET and parts == ["release", "preflight_defers_to_push"]:
-        # Each frame opts in for its own bump preflight (bh-er64ua): refuse the fleet write here
+    if (
+        scope == api.SCOPE_FLEET
+        and parts[:1] == ["release"]
+        and tuple(parts[1:]) in _HOST_RELEASE_KEYS
+    ):
+        # Each frame opts in for its own bump preflight (bh-er64ua) and holds its own release
+        # lane (bh-7yqvzp): refuse the fleet write here
         # (the SQL route refuses any host-only value too), and the reader takes the HOST layer
         # only, so a value hand-written into fleet.yaml is ignored rather than honoured.
         problems.append(
             api._problem(
                 "error",
-                "release.preflight_defers_to_push is host-owned (each frame opts in for its own "
-                "bump preflight); set it with --scope host",
+                f"release.{parts[1]} is host-owned ({_HOST_RELEASE_KEYS[tuple(parts[1:])]}); "
+                "set it with --scope host",
+            )
+        )
+        return {"ok": False, "problems": problems, "old": None, "new": None}
+    if scope == api.SCOPE_FLEET and parts == ["work", "validation_run_store"]:
+        # The run-record store adapter is a host-local cache choice (bh-p65vt6): each frame opts
+        # in for itself, and the reader takes the HOST layer only.
+        problems.append(
+            api._problem(
+                "error",
+                "work.validation_run_store is host-owned (each frame chooses its own run-record "
+                "store adapter); set it with --scope host",
             )
         )
         return {"ok": False, "problems": problems, "old": None, "new": None}

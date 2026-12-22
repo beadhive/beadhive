@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 
 from pydantic import TypeAdapter
 
@@ -689,6 +690,58 @@ def attest_config(cfg, entry):
 
 
 # ---- release (release-order planning, bh-k2j8) -------------------------------
+RUN_STORE_ADAPTERS = ("filesystem", "sqlite")
+
+
+def validation_run_store(host=None) -> str:
+    """``work.validation_run_store`` (bh-p65vt6; default ``filesystem``): which run-record store
+    adapter THIS host reads validation runs through -- ``filesystem`` (the manifest scan) or
+    ``sqlite`` (the verified SQLite index over the same manifests).
+
+    HOST layer only: read from ``host`` (default: the validated host document,
+    ``config.load_host()``), never from ``config.load()``'s merged view, so no fleet document can
+    switch a frame's store. Only the exact string ``sqlite`` selects the index; anything else,
+    and an unreadable host layer, reads ``filesystem``.
+
+    Every run-store lookup asks, and a host document load costs ~20 ms, so the answer for the
+    default document is remembered against that file's identity (path, inode, size, mtime,
+    ctime) and re-read as soon as the file changes."""
+    global _run_store_choice
+    signature = None
+    if host is None:
+        signature = _host_file_signature()
+        remembered = _run_store_choice
+        if signature is not None and remembered is not None and remembered[0] == signature:
+            return remembered[1]
+    try:
+        host = host if host is not None else _config.load_host()
+    except Exception:  # noqa: BLE001 -- an unreadable host layer never opts a frame in
+        return "filesystem"
+    work = host.get("work") if isinstance(host, dict) else None
+    chosen = work.get("validation_run_store") if isinstance(work, dict) else None
+    answer = "sqlite" if chosen == "sqlite" else "filesystem"
+    if signature is not None:
+        _run_store_choice = (signature, answer)
+    return answer
+
+
+_run_store_choice: tuple[tuple, str] | None = None
+
+
+def _host_file_signature() -> tuple | None:
+    try:
+        path = _config.config_path()
+    except Exception:  # noqa: BLE001 -- no resolvable host file: read it, do not remember
+        return None
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return (str(path), None)
+    except OSError:
+        return None
+    return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 # Advisory release-order policy consulted by the dispatcher's start-verdict and the
 # merger's merge-order (release_order.py, sibling beads) — never obeyed blindly, and a
 # no-op when unset (falls back to today's FCFS behavior).
@@ -750,4 +803,6 @@ __all__ = [
     "work_identity",
     "claim_authority",
     "attest_config",
+    "RUN_STORE_ADAPTERS",
+    "validation_run_store",
 ]

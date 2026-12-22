@@ -83,6 +83,7 @@ from . import (
     validation_ledger,
     validation_records,
 )
+from .modules.work.adapters import run_store_fs
 
 #: Under the same canonical root as raw per-run artifacts. `.summary` cannot
 #: collide with random ``run-*`` directory names, and legacy `.bh/testreport`
@@ -155,7 +156,7 @@ def _legacy_artifacts(hive: Path, source: Path, run_id: str) -> dict | None:
     private_root = private_paths.ensure_repo_private_root(hive)
     if private_root is None:
         return None
-    root = private_root / "validation" / "runs"
+    root = run_store_fs.artifact_runs_dir(private_root)
     target = root / run_id
     reports = target / "reports"
     if target.is_dir():
@@ -290,13 +291,11 @@ def migrate_legacy_tree(entry, tree: str) -> int:
     artifacts = _legacy_artifacts(hive, source, prepared[-1][0]["run_id"])
     if artifacts is not None:
         prepared[-1][0]["artifacts"] = artifacts
-    runs_root = control_root / "validation" / "runs"
+    store = validation_records.run_store_at(control_root / "validation")
     imported = 0
     try:
         for manifest, _summary in prepared:
-            path = runs_root / manifest["run_id"] / "manifest.json"
-            if not path.exists():
-                validation_records._write_manifest(path, manifest)
+            if store.import_manifest(manifest):
                 imported += 1
         payload = {
             "tree": tree,
