@@ -219,6 +219,7 @@ def test_legacy_public_imports_and_model_field_order_are_frozen():
     )
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_json_discriminators_redaction_and_checked_schema_boundary_are_frozen():
     resolved = resolve_agent_launch_profile(
         AgentLaunchProfile(
@@ -278,6 +279,9 @@ def test_typer_paths_and_catalog_signatures_are_frozen():
     )
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/cli.py", "src/beadhive/herdr_plugin.py", "src/beadhive/role.py"]
+)
 def test_supported_monkeypatch_points_and_dynamic_callers_remain_addressable():
     seams = {
         "_session_snapshot": (),
@@ -302,6 +306,9 @@ def test_supported_monkeypatch_points_and_dynamic_callers_remain_addressable():
     assert 'report["agent_launch_profile"]' in cli_source
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/herdr_plugin.py", "src/beadhive/integrations/herdr/*.py"]
+)
 def test_herdr_presentation_is_a_thin_production_application_projection(monkeypatch):
     """The supported CLI delegates; policy and provider composition are not presentation code."""
 
