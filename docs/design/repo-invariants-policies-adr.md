@@ -1,8 +1,9 @@
 # ADR: Repo test and code invariants as loadable policies
 
-> **Status: Proposed** (2026-12-22), for operator acceptance. Bead `bh-dzzefl`, under
-> `bh-5og32i` (development-practice policy ADRs from the 2026-12-21 retro).
->
+**Status:** Proposed 2026-12-22, for operator acceptance. Bead `bh-dzzefl`, under `bh-5og32i`
+(development-practice policy ADRs from the 2026-12-21 retro).
+
+
 > This ADR does two things. It **defines the shared Policies-section format** that the config,
 > trust, integration and review policy ADRs reuse, and it **encodes eight invariants** about
 > repo tests and code in that format. It changes no product code. Every enforcement path named
@@ -72,22 +73,24 @@ markdown line limit is 100); a loader joins them with single spaces.
 ### Worked example
 
 ```markdown
-### INV-5 No wall-clock waits in tests
+### XYZ-1 No wall-clock waits in tests
 
 - **level:** MUST
-- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or a
-  readiness handshake.
+- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock
+  or a readiness handshake.
 - **scope:** paths `tests/**/*.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
 - **evidence:** `bh-zbn8a`
-- **note:** A load-sensitive timing test failed a finish. The guard fails on `time.sleep`.
+- **note:** Illustration only, with the fake id `XYZ-1`: a loader parses just the Policies
+  section of an ADR, so this entry is not a policy. The guard fails on `time.sleep`.
 ```
 
 A loader turns that entry into this command (one line; shown wrapped here):
 
 ```sh
 actual adr new --policy \
-  "MUST: a test never waits on real time to make time pass; use an injected clock or a readiness handshake."
+  "MUST: a test never waits on real time to make time pass; use an injected clock or a \
+readiness handshake."
 ```
 
 When an ADR has a policy whose statement needs a quotation mark, rewrite the statement; do not
@@ -118,16 +121,24 @@ escape it.
   - `bh-ecvn5w.5`: a remote stateful shard failed one teardown error because
     `tests/test_release_lane.py::test_recover_apply_ends_the_lane` read `src/beadhive/release.py`
     unmarked.
-  - Two checks cover this rule. The **static backstop** `scripts/check_data_read_anchors.py` (run
-    by `architecture-check` in the `justfile`) fails a test module that anchors on the repo root and
-    declares no marker; its own tests are `tests/test_check_data_read_anchors.py`. The **data-read
-    guard** `tests/harness/data_read_guard.py` (tests in `tests/test_data_read_guard.py`) catches
-    unmarked and out-of-glob reads at runtime. It runs in `enforce` mode only in the
-    `stateful-native` recipe of the `justfile`, so a violation surfaces in the stateful lane and
-    not in the unit lane. The backstop is named as the enforcement because it runs in the
-    structural gate on every change; the guard is the stronger, later check. A spawned repo
-    script, `bh`, `python -m beadhive` or recipe-running `just` needs `paths=["**"]`. Never
-    declare `reads_host` to cover a checkout read. The full procedure is in
+  - Two checks cover this rule, and they are not equivalent.
+    - The **data-read guard** `tests/harness/data_read_guard.py` (tests in
+      `tests/test_data_read_guard.py`) is the runtime enforcement. It catches unmarked and
+      out-of-glob reads, including all four incident classes above. It runs in `enforce` mode in
+      the `stateful-native` recipe of the `justfile` and in the `stateful-probe` recipe (the
+      selected subset run at check and submit), so a violation surfaces in the stateful lane or
+      probe and not in the unit lane.
+    - The **static backstop** `scripts/check_data_read_anchors.py` (run by
+      `architecture-structural-check`; its tests are `tests/test_check_data_read_anchors.py`)
+      fails a test module that anchors on the repository root and declares no marker. It does
+      **not** catch the incident classes above: a sqlite `file:` URI, a Hypothesis constants
+      read, a spawned script that counts as a `**` read, or a read of `src/beadhive/release.py`
+      by a path that is not a root anchor. It also exempts 49 pending modules listed in
+      `tests/data_read_anchor_allowlist.toml`, which drain under `bh-52i1pm`.
+    - The enforcement field names the backstop because it is the only part that runs in the
+      structural gate on every change; the runtime guard is the stronger, later check.
+  - A spawned repo script, `bh`, `python -m beadhive` or recipe-running `just` needs
+    `paths=["**"]`. Never declare `reads_host` to cover a checkout read. The full procedure is in
     [Test process policy](../TEST_PROCESS_POLICY.md), "Tests that read the checkout as data".
 
 ### INV-2 No undocumented repo-hidden roots or .lock literals
@@ -148,10 +159,6 @@ escape it.
   `5ef87c0da` is a real instance: `cache_in_use` opens uv's own `.lock` inside the uv cache
   directory, which is not repo-private state, so it needed an exact exception. The roots and
   their owners are in [Private-path inventory](private-path-inventory.md).
-  **Evidence correction:** the bead named `bh-rcpr76` as the incident. That bead is a performance
-  investigation of why release v0.54.2 took about 52 minutes (Actions-only flakes, a bump tree
-  that re-ran its precheck and docs). It does not concern private paths or `.lock`, so it is not
-  cited as evidence here. The commit above is.
 
 ### INV-3 Generated evidence stays current
 
@@ -159,20 +166,25 @@ escape it.
 - **statement:** MUST: every checked-in generated evidence artifact matches what its generator
   produces for the current checkout before the change lands.
 - **scope:** paths `docs/design/config-consumer-migration-ledger.json`,
-  `docs/design/config-module-structural-metrics.json`, `docs/design/config-module-evidence.json`,
+  `docs/design/config-module-evidence.json`, `docs/design/attest-catalog-snapshot-v1.json`,
+  `docs/design/transport-projection-inventory-v1.json`, `docs/design/module-inventory-v1.json`,
   `scripts/check_generated_evidence.py`; changes `any`
 - **enforcement:** repo-policy test `tests/unit/modules/config/test_dependency_ledger.py`
 - **evidence:** `bh-2kodj`
 - **note:** Stale generated evidence was the most common red result of the stateful lane
   (`bh-2kodj`): a change forgot to regenerate a ledger, metrics file, module evidence count or
-  impact owner, and a test found it 12-15 minutes into the lane. The authoritative tests for the
-  config artifacts are `tests/unit/modules/config/test_dependency_ledger.py`,
-  `test_structural_metrics.py` and `test_module_evidence.py` in that directory. The fast
-  pre-check is `scripts/check_generated_evidence.py` (recipe `generated-evidence-check`, about 20
-  seconds); it is an early warning, not a gate step, and its own tests are
-  `tests/test_check_generated_evidence.py`. The pre-check names the generator to re-run. The
-  commit-policy ADR linked above may stop committing some of these files; the rule then applies to
-  those that remain.
+  native impact map, and a test found it 12-15 minutes into the lane. Enforcement is per
+  artifact. The config artifacts are checked by `test_dependency_ledger.py`,
+  `test_structural_metrics.py` and `test_module_evidence.py` in
+  `tests/unit/modules/config/`. The module inventory, transport inventory, operation catalog,
+  native impact map and daemon OpenAPI are checked by `--check` steps of
+  `architecture-structural-check` in the `justfile`. The attest catalog snapshot is covered only
+  by the pre-check below. The fast pre-check `scripts/check_generated_evidence.py` (recipe
+  `generated-evidence-check`, about 20 seconds) runs all of these generators in one pass; it is an
+  early warning, not a gate step, and its own tests are `tests/test_check_generated_evidence.py`.
+  It names the generator to re-run. The commit-policy ADR linked above stops committing
+  `docs/design/config-module-structural-metrics.json`, so it is deliberately not in scope; the
+  rule applies to the artifacts that stay committed.
 
 ### INV-4 Regenerate generated artifacts with their script, never by hand
 
@@ -182,8 +194,9 @@ escape it.
 - **scope:** paths `docs/design/*.json`, `scripts/generate_*.py`, `scripts/render_*.py`; changes
   `modify`
 - **enforcement:** review-attestation item
-- **evidence:** `bh-2kodj`
-- **note:** INV-3 catches a stale artifact but cannot tell a hand edit that happens to match the
+- **evidence:** `none`
+- **note:** The stale-evidence incident `bh-2kodj` motivates INV-3, not this rule; no bead
+  records a hand-edited generated file. INV-3 catches a stale artifact but cannot tell a hand edit that happens to match the
   generator's output from a regenerated file, and some artifacts have no checker. The reviewer
   attests that every changed generated file has a matching generator run in the change (for
   example the diff of the generator inputs, or the generator named in the commit body). A
@@ -192,20 +205,24 @@ escape it.
 ### INV-5 No wall-clock waits in tests
 
 - **level:** MUST
-- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or
-  pipe, or a readiness handshake, never a sleep or a retry.
+- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock
+  or a readiness handshake, never a sleep or a retry.
 - **scope:** paths `tests/**/*.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
 - **evidence:** `bh-zbn8a`
-- **note:** The operator's rule (2026-10-09, reaffirmed 2026-12-20) after the push gate of `main`
-  failed twice on one-second authority windows under load, and `bh-zy8cwr` (timing sweep 2)
-  tracks the rest. `scripts/check_test_wall_clock.py` parses `tests/**` with the stdlib AST and
+- **note:** `bh-zbn8a` is the bead that added the guard (it records no incident). The operator's
+  rule dates from 2026-10-09 and was reaffirmed on 2026-12-20, after the push gate of `main`
+  failed twice on one-second authority windows under load. A separate incident, the
+  2026-12-20 `bh work finish bh-kaef4i` that went red in the root-composition key under host
+  load, is tracked by `bh-zy8cwr` (timing sweep 2), which covers the remaining timing flakes.
+  `scripts/check_test_wall_clock.py` parses `tests/**` with the stdlib AST and
   fails on a `time.sleep` or `asyncio.sleep` with a non-zero wait and on an assert that compares
   a measured duration to a bound. An accepted wait needs a reasoned entry in
   `tests/wall_clock_allowlist.toml`, and a stale entry fails, so the list only shrinks. Tests
   that measure elapsed time are `@pytest.mark.perf`, deselected from every gate lane. The guard
-  runs in `architecture-check`; its own tests are `tests/test_check_test_wall_clock.py`. Which
-  clock to use is in [Test process policy](../TEST_PROCESS_POLICY.md), "Time in tests".
+  runs in `architecture-structural-check`; its own tests are
+  `tests/test_check_test_wall_clock.py`. Which clock to use is in
+  [Test process policy](../TEST_PROCESS_POLICY.md), "Time in tests".
 
 ### INV-6 Code with a deadline takes an injected clock
 
@@ -218,8 +235,8 @@ escape it.
 - **note:** The wall-clock guard in INV-5 sees only tests. Product code that reads
   `time.time()`, `time.monotonic()` or sleeps directly forces a test to wait or to patch the
   process clock, and no script can tell whether a seam was possible. A reviewer bounces direct
-  clock reads in code paths that tests exercise when an injected clock (the `StateClock` seam, or
-  a sleep callable as in `SessionRenewer.run`) is possible. Level is SHOULD because some code has
+  clock reads in code paths that tests exercise when an injected clock (the `StateClock` seam, or the `stop(wait_s)` and `clock`
+  parameters of `SessionRenewer.run` in `src/beadhive/hq_sql_session.py`) is possible. Level is SHOULD because some code has
   no seam yet.
 
 ### INV-7 Commit work in progress; never use git stash
@@ -236,7 +253,10 @@ escape it.
   merge commit of that bead; the incident itself is recorded in the operator memory note
   `no-git-stash-in-worktrees`, not in a bead. Nothing blocks the command: `src/beadhive/safety.py`
   only reports stash entries when it scans a repo, and no test forbids the call. So this is a
-  reminder, carried by developer and dispatcher briefs.
+  reminder. It is not yet carried by any brief or role skill in the repo or the bh plugin (a
+  search finds no mention of `git stash` there); only the operator memory note carries it. Adding
+  it to the developer and dispatcher briefs and skills is a follow-up that this ADR requires
+  before the reminder counts as delivered.
 
 ### INV-8 Probes and tests use planted dummy secrets, names only
 
