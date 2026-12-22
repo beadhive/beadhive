@@ -190,7 +190,7 @@ repo files and no bead holds them, so this ADR cites them for orientation only (
 - **scope:** paths `src/beadhive/selective_validation.py`,
   `src/beadhive/modules/config/contracts.py`, `src/beadhive/schemas/contracts/v2.0.0/**`,
   `docs/design/config-consumer-migration-ledger.json`; changes `modify`
-- **enforcement:** review-attestation item; backstop `src/beadhive/conflict_estimator.py`
+- **enforcement:** review-attestation item
 - **evidence:** `bh-0c2k1i.4`
 - **note:** The hotspot list is the two code files from the incidents plus the guarded
   generated artifacts that conflicted in them (the generated ones also have the regenerate
@@ -200,8 +200,9 @@ repo files and no bead holds them, so this ADR cites them for orientation only (
   exists is the `file-overlap` estimator (`release.conflict_estimator`), used by
   `schedule.start_gate` from `bh work schedule`. It does **not** meet this rule: it compares
   `path:` labels of beads within one epic's open children, never across molecules; it only
-  defers a bead and never refuses; `_apply_start_gating` in `src/beadhive/work_dispatch.py`
-  returns early when `release.strategy` resolves empty, and whether the default
+  defers a bead and never refuses; `impl__apply_start_gating` in `src/beadhive/work_dispatch.py`
+  (called through the `_apply_start_gating` wrapper in `src/beadhive/work.py`) returns
+  early when `release.strategy` resolves empty, and whether the default
   (`stable-versioning` in the contract, an empty default at that call site) activates it was
   not verified; and two recent hotspot beads read for this ADR, `bh-xx29pj` and `bh-k4g7z0`,
   carry no `path:` label, so the estimator would report LOW for them. The claim-time module
@@ -229,7 +230,7 @@ repo files and no bead holds them, so this ADR cites them for orientation only (
   leaves) is the bead's statement of the operator's observation; the reconcile beads that
   follow the held molecules are listed in the Context.
 
-### INT-6 Delete or move a hot-path file in two steps after scanning in-flight branches
+### INT-6 Delete a tracked file in two steps after scanning in-flight branches
 
 - **level:** MUST
 - **statement:** MUST: before a change deletes a tracked file, list every unlanded work branch
@@ -248,7 +249,9 @@ repo files and no bead holds them, so this ADR cites them for orientation only (
   edited a file merged cleanly when main only renamed it (git followed the edit to the new path),
   while a deletion on main left `UD` and `CONFLICT (modify/delete)`. That test used a small
   file with a high similarity; whether a rename with heavy edits still merges is not verified,
-  so the policy scopes on delete and treats a move that changes most of a file as a delete.
+  so the policy scopes on delete only. Moves are out of scope because a rename merges cleanly
+  with in-flight edits in the case tested; a move that rewrites most of a file should be treated
+  as a delete by the reviewer.
   The two-step shape (stop using the file, wait for hosts and branches, then delete) is decided
   for the three retired generated files in A1.8 and in held chore `bh-vtvldu`; this policy
   generalises it and adds no other file to that rule. The reviewer attests that the scan was run
