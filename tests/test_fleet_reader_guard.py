@@ -632,6 +632,17 @@ def test_regenerate_has_both_floor_spellings(key):
 
 
 @pytest.mark.parametrize(
+    "key",
+    ["work.conflict.regenerate", "work.conflict.regenerate[]", "work.conflict.regenerate[].run"],
+)
+def test_generic_key_leaves_the_regenerate_spellings_unchanged(key):
+    # ``work.conflict`` is not a named-entry map, so the list spelling reaches its own floor.
+    assert guard.generic_key(key) == key
+    assert guard._schema_key(f"hives.bh.{key}") == key
+    assert guard.minimum_for(guard._schema_key(f"hives.bh.{key}")) == "0.54.6"
+
+
+@pytest.mark.parametrize(
     ("dotted", "value"),
     [
         # An entry's keys are walked as ``regenerate[].<field>``: only the ``[]`` floor sees them.
