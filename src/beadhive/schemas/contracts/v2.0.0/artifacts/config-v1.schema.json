@@ -6643,6 +6643,28 @@
           "title": "Mode",
           "type": "string"
         },
+        "on_remote_red": {
+          "default": "local",
+          "description": "What a gate (submit, merge, finish-exact) does with a decided remote red of a key this entry accepts (trust ADR Amendment RR): local (the default; today's behaviour, the key reruns locally) or fail (the gate fails at once, naming the remote run). reproduce is reserved and refused until it is built. A red that is not decided always reruns locally.",
+          "enum": [
+            "local",
+            "fail"
+          ],
+          "title": "On Remote Red",
+          "type": "string"
+        },
+        "on_remote_red_keys": {
+          "additionalProperties": {
+            "enum": [
+              "local",
+              "fail"
+            ],
+            "type": "string"
+          },
+          "description": "Per-key override of on_remote_red, attest-key name -> local | fail; it wins over on_remote_red for that key only. Empty (the default) overrides nothing.",
+          "title": "On Remote Red Keys",
+          "type": "object"
+        },
         "pins": {
           "$ref": "#/$defs/GhActionsTrustPins",
           "description": "The verifier's identity pins for this entry (trust ADR section 5)."

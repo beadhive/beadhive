@@ -87,7 +87,17 @@ KEY_MIN_READER: dict[str, str] = {
     # Keys of the 0.54.6 cycle (absent from the v0.54.5 config schema): the check-phase subset of
     # a key routed remotely at submit (bh-xx29pj), covering enabled and recipe_prefix.
     "work.gate.check_subset": "0.54.6",
+    # The remote-red policy of a trust entry (trust ADR Amendment RR, RR.7; bh-u5qrn2). A trust
+    # field's dotted path carries the routing entry's name, so it is recorded under the generic
+    # entry segment ``*`` that :func:`generic_key` maps every name to.
+    "work.validation_trust.*.on_remote_red": "0.54.6",
+    "work.validation_trust.*.on_remote_red_keys": "0.54.6",
 }
+
+#: Mappings whose next dotted segment is a user-chosen entry name (``work.validation_trust.
+#: gh-actions.mode``), so a floor recorded for one of their fields cannot name it literally: the
+#: name is read as ``*`` before any lookup (:func:`generic_key`; trust ADR Amendment RR, RR.7).
+NAMED_ENTRY_MAPS: tuple[str, ...] = ("work.validation_trust",)
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
 #: then value (``None`` is the null value). Derived from the config schema: ``git diff v0.44.4
@@ -162,9 +172,22 @@ def mode(environ: Mapping[str, str] | None = None) -> str:
     return value if value in MODES else "refuse"
 
 
+def generic_key(key: str) -> str:
+    """Dotted ``key`` with the entry name under each :data:`NAMED_ENTRY_MAPS` mapping read as
+    ``*``: ``work.validation_trust.gh-actions.on_remote_red`` is
+    ``work.validation_trust.*.on_remote_red``. Any other key is returned unchanged."""
+    for prefix in NAMED_ENTRY_MAPS:
+        head = f"{prefix}."
+        if key.startswith(head):
+            _name, sep, rest = key[len(head) :].partition(".")
+            return f"{head}*{sep}{rest}"
+    return key
+
+
 def minimum_for(key: str) -> str | None:
-    """The recorded minimum reader release of dotted ``key`` (longest matching prefix)."""
-    parts = key.split(".")
+    """The recorded minimum reader release of dotted ``key`` (longest matching prefix), with an
+    entry name read as ``*`` first (:func:`generic_key`)."""
+    parts = generic_key(key).split(".")
     for end in range(len(parts), 0, -1):
         found = KEY_MIN_READER.get(".".join(parts[:end]))
         if found:
@@ -176,7 +199,7 @@ def value_minimum_for(key: str, value) -> str | None:
     """The recorded minimum reader of ``value`` for ``key`` (longest matching prefix), if any."""
     if value is not None and not isinstance(value, str):
         return None  # a list, mapping, number or bool: no recorded floor
-    parts = key.split(".")
+    parts = generic_key(key).split(".")
     for end in range(len(parts), 0, -1):
         found = VALUE_MIN_READER.get(".".join(parts[:end]), {}).get(value)
         if found:
@@ -185,7 +208,7 @@ def value_minimum_for(key: str, value) -> str | None:
 
 
 def _has_value_floor(key: str) -> bool:
-    parts = key.split(".")
+    parts = generic_key(key).split(".")
     return any(".".join(parts[:end]) in VALUE_MIN_READER for end in range(len(parts), 0, -1))
 
 
@@ -361,12 +384,12 @@ def _leaves(dotted: str, value) -> list[tuple[str, object]]:
 
 def _schema_key(dotted: str) -> str:
     """A per-hive override ``hives.<id>.<key>``, or a ``managed_repos[].<key>`` entry key, is read
-    as ``<key>``."""
+    as ``<key>``; an entry name under a :data:`NAMED_ENTRY_MAPS` mapping is read as ``*``."""
     head, sep, tail = dotted.partition("[].")
     if sep and "." not in head:
-        return tail
+        return generic_key(tail)
     parts = dotted.split(".")
-    return ".".join(parts[2:]) if len(parts) > 2 and parts[0] == "hives" else dotted
+    return generic_key(".".join(parts[2:]) if len(parts) > 2 and parts[0] == "hives" else dotted)
 
 
 def preflight(
