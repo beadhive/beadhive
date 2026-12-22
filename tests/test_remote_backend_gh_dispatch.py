@@ -306,6 +306,40 @@ def test_credentials_whose_at_sign_lies_past_the_truncation_are_still_redacted()
 # ---- inputs, refusals and tokens ----------------------------------------------------------------
 
 
+#: Planted seed pins (trust ADR Amendment LC): the entry's seed_identity and root pin.
+SEED = ghb.SeedPins(
+    "https://github.com/o/r/.github/workflows/validate-seed.yml@refs/heads/main", "a" * 64
+)
+
+
+def test_a_dispatch_with_seed_pins_sends_them_and_one_without_sends_nothing_new():
+    gh = FakeGh(dispatch=_printed())
+    _dispatch(gh, seed=SEED)
+    fields = [arg for arg in gh.calls[0] if "=" in arg]
+    assert fields[-2:] == [f"seed_identity={SEED.identity}", f"seed_trusted_root_sha256={'a' * 64}"]
+    plain = FakeGh(dispatch=_printed())
+    _dispatch(plain)
+    assert not [arg for arg in plain.calls[0] if arg.startswith("seed_")]
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [
+        ghb.SeedPins("https://github.com/o/r/.github/workflows/s.yml@refs/heads/feature", "a" * 64),
+        ghb.SeedPins("https://github.com/o/r/s.yml@refs/heads/x@refs/heads/main", "a" * 64),
+        ghb.SeedPins("http://github.com/o/r/s.yml@refs/heads/main", "a" * 64),
+        ghb.SeedPins("https://github.com/o/r/s.yml@refs/heads/main -f x=y", "a" * 64),
+        ghb.SeedPins(SEED.identity, "A" * 64),
+        ghb.SeedPins(SEED.identity, ""),
+    ],
+)
+def test_malformed_seed_pins_are_refused_before_any_gh_call(seed):
+    gh = FakeGh(dispatch=_printed())
+    with pytest.raises(RemoteBackendError):
+        _dispatch(gh, seed=seed)
+    assert gh.calls == []
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -409,12 +443,17 @@ def test_the_client_names_the_workflow_as_the_workflow_names_itself():
     assert document["name"] == ghb.DISPATCH_WORKFLOW_NAME
     assert document["run-name"] == ghb.DISPATCH_RUN_NAME.format(corr="${{ inputs.corr }}")
     inputs = document[True]["workflow_dispatch"]["inputs"]  # YAML 1.1 reads `on` as True
-    sent = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False, purpose="shadow")
+    sent = ghb.dispatch_inputs(
+        _ref(), corr=CORR, backend="b", sign=False, purpose="shadow", seed=SEED
+    )
     assert set(inputs) == set(sent)
     # A gate dispatch omits ``purpose`` (the workflow's default), so a workflow that predates
-    # the input still takes it (bh-gbbdbz).
+    # the input still takes it (bh-gbbdbz); one with no seed pins omits both seed inputs, whose
+    # workflow defaults are empty (bh-envkyx: no seed_identity, the legs run as before).
     gate = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False)
-    assert set(sent) - set(gate) == {"purpose"} and inputs["purpose"]["default"] == "gate"
+    assert set(sent) - set(gate) == {"purpose", "seed_identity", "seed_trusted_root_sha256"}
+    assert inputs["purpose"]["default"] == "gate"
+    assert inputs["seed_identity"]["default"] == inputs["seed_trusted_root_sha256"]["default"] == ""
 
 
 # ---- a not-found read of a just-dispatched run is re-read (bh-oceipf) ---------------------------

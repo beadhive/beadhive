@@ -49,6 +49,7 @@ from ..modules.config.application.resolution import deep_merge
 from ..modules.config.contracts import GhActionsRoutingBackend, ValidationRoutingConfig
 from ..modules.work.application.advisory_lane import prune_if_due
 from ..modules.work.application.attested_store import AttestedStore
+from ..modules.work.application.remote_backend_gh import SeedPins
 from ..modules.work.application.remote_backend_routed import EntryPushConfig, routed_gh_backend
 from ..modules.work.application.route_ledger import (
     LedgerEntry,
@@ -183,6 +184,23 @@ def _signs(policy: ConfiguredTrustPolicy) -> Callable[[str], bool]:
         return not policy.problems and rule is not None and rule.mode in ("shadow", "accept")
 
     return signs
+
+
+def _seed(policy: ConfiguredTrustPolicy) -> Callable[[str], SeedPins | None]:
+    """The seed pins a dispatch on entry ``name`` sends (trust ADR Amendment LC): its
+    ``pins.seed_identity`` and ``pins.trusted_root_sha256`` when it pins both and the trust
+    section has no problem; ``None`` otherwise, so the workflow's legs run cold (LC.5)."""
+
+    def seed(name: str) -> SeedPins | None:
+        rule = policy.trust.get(name)
+        if policy.problems or rule is None:
+            return None
+        pins = rule.pins
+        if not pins.seed_identity or not pins.trusted_root_sha256:
+            return None
+        return SeedPins(pins.seed_identity, pins.trusted_root_sha256)
+
+    return seed
 
 
 def _max_age(table: ValidationRoutingConfig) -> float:
@@ -392,6 +410,7 @@ def gate_router(
         warn=warn,
         health=health,
         signs=_signs(policy),
+        seed=_seed(policy),
         pacing=pacing or Pacing(),
         record_report=AttestedStore(hive.validation_root).write_report,
         **({"hold_identity": hold_identity} if hold_identity is not None else {}),

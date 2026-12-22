@@ -13,7 +13,15 @@ modelled:
   left), each into ``<path>/<artifact name>/``;
 * ``actions/cache/restore`` and ``actions/cache/save`` act on an in-memory cache of keys
   (:attr:`WorkflowReplay.caches`): an exact key hits, nothing else (the workflow uses no
-  ``restore-keys``), and a save records the key (bh-b0sb1d);
+  ``restore-keys``), and a save records the key (bh-b0sb1d) -- under the job's effective
+  ``cache-mode`` (bh-jai6x3), as GitHub documents it: the job's ``cache-mode``, else the
+  workflow's, else ``write`` for a trusted trigger (``workflow_dispatch``).  A restore under
+  ``none`` or ``write-only`` misses, and a save under ``read`` or ``none`` is refused with a
+  ``cache write denied:`` warning, creates no entry and does not fail the step.  The same rule
+  answers a candidate's direct save with the job's runtime token (:meth:`WorkflowReplay.
+  direct_cache_save`): the token is scoped, so no client setting is involved.  This models the
+  DOCUMENTED server-side refusal; the probe of ``docs/runbooks/cache-mode-probe.md`` is what
+  shows GitHub really enforces it;
 * the validator's setup action is a no-op, and the steps that run candidate code -- a shard's
   key run and a leg's run (``id: run``) and a collect job's collection (``id: collect``,
   bh-kw7p2o) -- call a test-supplied :data:`KeyHook`, which may also act as the candidate:
@@ -343,6 +351,13 @@ KeyHook = Callable[[str, Mapping, Mapping[str, str], ArtifactStore, Path], Mappi
 #: The step ids that run candidate code: a shard's key run, a leg's run and a collect job's
 #: collection.
 CANDIDATE_STEPS = frozenset({"run", "collect"})
+#: GitHub's ``cache-mode`` values (bh-64mw8a E13) and what each lets a job's token do.
+CACHE_MODES = frozenset({"read", "write", "write-only", "none"})
+_CACHE_CAN_RESTORE = frozenset({"read", "write"})
+_CACHE_CAN_SAVE = frozenset({"write", "write-only"})
+#: The prefix of GitHub's warning for a save its cache-mode refuses (bh-64mw8a E13).
+CACHE_WRITE_DENIED = "cache write denied:"
+
 #: The runner subcommands that run candidate code; only a hooked step may name one.
 _CANDIDATE_RUNNER = re.compile(r"python3[^\n]*validate_runner\.py[^\n]*\s(?:run|collect|leg)\s")
 
@@ -491,6 +506,10 @@ class WorkflowReplay:
         self.variables = dict(variables or {})
         #: The run's cache entries by exact key: the leg that saved each (bh-b0sb1d).
         self.caches: dict[str, str] = {}
+        #: Every key a restore asked for, hit or miss, in order (bh-jai6x3).
+        self.cache_requests: list[str] = []
+        #: Every refused save: ``(job label, key)`` (bh-jai6x3).
+        self.cache_denials: list[tuple[str, str]] = []
         self.needs: dict[str, dict] = {}
         self.legs: dict[str, list[JobRun]] = {}
         self._count = 0
@@ -535,6 +554,26 @@ class WorkflowReplay:
             "cancelled": False,
             "always": True,
         }
+
+    def cache_mode(self, job: str) -> str:
+        """The job's effective ``cache-mode``: its own, else the workflow's, else the
+        ``workflow_dispatch`` default (``write``)."""
+        mode = self.jobs[job].get("cache-mode") or self.document.get("cache-mode") or "write"
+        assert mode in CACHE_MODES, (job, mode)
+        return str(mode)
+
+    def direct_cache_save(self, job: str, label: str, key: str) -> tuple[bool, str]:
+        """A save straight through the cache service with ``job``'s runtime token, bypassing
+        any action (what a candidate's code can do with ACTIONS_RUNTIME_TOKEN): ``(created,
+        message)``.  The token carries the job's mode, so a read-only job is refused."""
+        mode = self.cache_mode(job)
+        if mode not in _CACHE_CAN_SAVE:
+            self.cache_denials.append((label, key))
+            return False, f"{CACHE_WRITE_DENIED} the job's cache-mode is {mode}"
+        if key in self.caches:  # entries are immutable: the first writer of a key wins
+            return False, f"the key {key} already exists"
+        self.caches[key] = label
+        return True, f"created {key}"
 
     def runs(self, job: str) -> bool:
         """Whether the job's ``if:`` lets it run, given the jobs finished so far."""
@@ -656,6 +695,10 @@ class WorkflowReplay:
             "ImageVersion": "20261201.1",
         }
 
+    def _job_env(self, job: str) -> dict[str, str]:
+        """What the runner adds for this job: its effective cache mode (bh-jai6x3)."""
+        return {"ACTIONS_CACHE_MODE": self.cache_mode(job)}
+
     def _step(
         self,
         job: str,
@@ -668,7 +711,8 @@ class WorkflowReplay:
         workspace, temp, home = dirs
         uses = str(step.get("uses", ""))
         with_ = {k: render(v, context) for k, v in (step.get("with") or {}).items()}
-        base = self._base_env(workspace, temp, home)
+        base = self._base_env(workspace, temp, home) | self._job_env(job)
+        label = str(leg.get("label") or job)
         notes: list[str] = []
         if uses.startswith("actions/checkout@"):
             return self._checkout(workspace, with_, base)
@@ -677,19 +721,21 @@ class WorkflowReplay:
             assert set(with_) <= {"key", "tooling", "candidate", "profile"}, with_
             return {}
         if uses.startswith("actions/upload-artifact@"):
-            return self._upload(str(leg.get("label") or job), with_, notes) | {
-                "__annotations__": notes
-            }
+            return self._upload(label, with_, notes) | {"__annotations__": notes}
         if uses.startswith("actions/download-artifact@"):
             return self._download(with_, notes) | {"__annotations__": notes}
         if uses.startswith("actions/cache/restore@"):
             assert set(with_) == {"key", "path"}, with_  # exact keys only: no restore-keys
-            hit = str(with_["key"]) in self.caches
-            return {"cache-hit": "true" if hit else "", "cache-primary-key": str(with_["key"])}
+            key = str(with_["key"])
+            self.cache_requests.append(key)
+            hit = key in self.caches and self.cache_mode(job) in _CACHE_CAN_RESTORE
+            return {"cache-hit": "true" if hit else "", "cache-primary-key": key}
         if uses.startswith("actions/cache/save@"):
             assert set(with_) == {"key", "path"}, with_
-            self.caches.setdefault(str(with_["key"]), str(leg.get("label") or job))
-            return {}
+            created, message = self.direct_cache_save(job, label, str(with_["key"]))
+            if not created:  # a refused save warns; it never fails the step (E13)
+                notes.append(f"::warning::{message}")
+            return {"__annotations__": notes}
         if uses:
             raise AssertionError(f"the replay does not model {uses}")
         self._count += 1

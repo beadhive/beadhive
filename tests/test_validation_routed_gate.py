@@ -128,11 +128,13 @@ class DispatchFake(FakeRemoteBackend):
 
     dispatched: list = field(default_factory=list)
     purposes: list = field(default_factory=list)
+    seeds: list = field(default_factory=list)
     refuse_dispatch: bool = False
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate", **seed):
         self.dispatched.append((ref.bead, corr, sign))
         self.purposes.append((purpose, ref.ref))
+        self.seeds.append(seed)
         if self.refuse_dispatch:
             raise RemoteBackendError("dispatch refused (planted)")
         self.advance(ref)
@@ -182,11 +184,12 @@ class Clock:
                     fake.advance(run.ref)
 
 
-def router(tmp_path, tbl, trust, *fakes, auto=True, boundary="submit"):
+def router(tmp_path, tbl, trust, *fakes, auto=True, boundary="submit", seed=None):
     ledger = RouteLedger(tmp_path / "routes", now=lambda: 1000.0)
     clock = Clock(fakes, auto=auto)
     lines: list[str] = []
     io = RouterIO(
+        **({"seed": seed} if seed is not None else {}),
         backends={fake.name: fake for fake in fakes},
         clock=clock,
         sleep=clock.sleep,
@@ -607,6 +610,52 @@ def test_a_main_with_input_gate_request_is_dispatched_with_its_corr(tmp_path):
     assert entry.corr == "0f8fad5b-d9cb-469f-a165-70867728950e" and entry.ref.run_id is not None
     assert gate.finish(LocalRuns()) == {"unit": 0}
     assert trust.attested[0][-1] == entry.corr  # RemoteResult.corr is the dispatch's
+
+
+@pytest.mark.parametrize("pins", [None, "planted-seed-pins"])
+def test_a_dispatch_carries_the_entrys_seed_pins_only_when_it_has_them(tmp_path, pins):
+    """bh-envkyx: the router hands the backend the entry's seed pins (``RouterIO.seed``) and
+    passes no ``seed`` at all when the entry pins none, so a backend that predates the
+    argument still dispatches exactly as before."""
+    phase2 = fake(tmp_path, "gh-m", DispatchFake)
+    asked: list[str] = []
+
+    def seed(name):
+        asked.append(name)
+        return pins
+
+    r, _clock, _lines = router(
+        tmp_path,
+        table(gh("gh-m", dispatch="main-with-input"), local()),
+        Trust("gh-m"),
+        phase2,
+        seed=seed,
+    )
+    gate = r.start([key("unit")], CANDIDATE)
+    assert gate.finish(LocalRuns()) == {"unit": 0}
+    assert asked == ["gh-m"]
+    assert phase2.seeds == ([{}] if pins is None else [{"seed": pins}])
+
+
+@pytest.mark.parametrize(
+    ("pins", "problems", "expected"),
+    [
+        ({"seed_identity": "S", "trusted_root_sha256": "R"}, (), ("S", "R")),
+        ({"seed_identity": "", "trusted_root_sha256": "R"}, (), None),  # LC.5: no seed
+        ({"seed_identity": "S", "trusted_root_sha256": ""}, (), None),  # no root, no verify
+        ({"seed_identity": "S", "trusted_root_sha256": "R"}, ("a trust problem",), None),
+    ],
+)
+def test_the_entrys_seed_pins_are_sent_only_when_it_pins_both(pins, problems, expected):
+    from types import SimpleNamespace
+
+    from beadhive.bootstrap.validation_routing import _seed
+
+    rule = SimpleNamespace(pins=SimpleNamespace(**pins))
+    seed = _seed(SimpleNamespace(trust={"gh-m": rule}, problems=problems))
+    found = seed("gh-m")
+    assert (None if found is None else (found.identity, found.trusted_root_sha256)) == expected
+    assert seed("another-entry") is None
 
 
 # ---- a gate start that fails part-way leaks no remote run (review S1) -------------------------
