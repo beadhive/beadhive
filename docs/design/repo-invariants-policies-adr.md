@@ -55,7 +55,8 @@ unchanged.
 ### Entry template
 
 Each entry is a level-3 heading `### <id>` followed by this list. Keep the field names exactly,
-so a loader can split on them.
+so a loader can split on them. A field value may wrap onto indented continuation lines (the
+markdown line limit is 100); a loader joins them with single spaces.
 
 ```markdown
 ### <PREFIX>-<n> <short title>
@@ -74,15 +75,21 @@ so a loader can split on them.
 ### INV-5 No wall-clock waits in tests
 
 - **level:** MUST
-- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or a readiness handshake.
+- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or a
+  readiness handshake.
 - **scope:** paths `tests/**/*.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
 - **evidence:** `bh-zbn8a`
 - **note:** A load-sensitive timing test failed a finish. The guard fails on `time.sleep`.
 ```
 
-A loader can turn that entry into
-`actual adr new --policy "MUST: a test never waits on real time to make time pass; use an injected clock or a readiness handshake."`.
+A loader turns that entry into this command (one line; shown wrapped here):
+
+```sh
+actual adr new --policy \
+  "MUST: a test never waits on real time to make time pass; use an injected clock or a readiness handshake."
+```
+
 When an ADR has a policy whose statement needs a quotation mark, rewrite the statement; do not
 escape it.
 
@@ -91,7 +98,8 @@ escape it.
 ### INV-1 Declare every checkout read in a test
 
 - **level:** MUST
-- **statement:** MUST: a test that reads the checkout as data declares it with the reads_repo marker and the narrowest honest path globs.
+- **statement:** MUST: a test that reads the checkout as data declares it with the reads_repo marker
+  and the narrowest honest path globs.
 - **scope:** paths `tests/**/*.py`, `tests/harness/data_read_guard.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test `scripts/check_data_read_anchors.py`
 - **evidence:** `bh-jur4jg.4`
@@ -125,9 +133,12 @@ escape it.
 ### INV-2 No undocumented repo-hidden roots or .lock literals
 
 - **level:** MUST
-- **statement:** MUST: product code puts Beadhive-owned repo-private state below the .bh directory and adds a hidden-root or .lock path literal only through an exact owned exception in the private-path policy test.
+- **statement:** MUST: product code puts Beadhive-owned repo-private state below the .bh directory
+  and adds a hidden-root or .lock path literal only through an exact owned exception in the
+  private-path policy test.
 - **scope:** paths `src/beadhive/*.py`, `tests/test_private_path_policy.py`; changes `add`, `modify`
-- **enforcement:** repo-policy test `tests/test_private_path_policy.py::test_no_undocumented_repo_hidden_roots_outside_bh`
+- **enforcement:** repo-policy test
+  `tests/test_private_path_policy.py::test_no_undocumented_repo_hidden_roots_outside_bh`
 - **evidence:** `5ef87c0da`
 - **note:** The test scans `src/beadhive/*.py` with an AST walk and fails on any static path
   literal that starts with a hidden root (a `.name/` or `.name` segment) other than `.bh`, unless
@@ -145,8 +156,11 @@ escape it.
 ### INV-3 Generated evidence stays current
 
 - **level:** MUST
-- **statement:** MUST: every checked-in generated evidence artifact matches what its generator produces for the current checkout before the change lands.
-- **scope:** paths `docs/design/config-consumer-migration-ledger.json`, `docs/design/config-module-structural-metrics.json`, `docs/design/config-module-evidence.json`, `scripts/check_generated_evidence.py`; changes `any`
+- **statement:** MUST: every checked-in generated evidence artifact matches what its generator
+  produces for the current checkout before the change lands.
+- **scope:** paths `docs/design/config-consumer-migration-ledger.json`,
+  `docs/design/config-module-structural-metrics.json`, `docs/design/config-module-evidence.json`,
+  `scripts/check_generated_evidence.py`; changes `any`
 - **enforcement:** repo-policy test `tests/unit/modules/config/test_dependency_ledger.py`
 - **evidence:** `bh-2kodj`
 - **note:** Stale generated evidence was the most common red result of the stateful lane
@@ -163,8 +177,10 @@ escape it.
 ### INV-4 Regenerate generated artifacts with their script, never by hand
 
 - **level:** MUST
-- **statement:** MUST: a generated artifact changes only by running its generator; never edit a generated file by hand.
-- **scope:** paths `docs/design/*.json`, `scripts/generate_*.py`, `scripts/render_*.py`; changes `modify`
+- **statement:** MUST: a generated artifact changes only by running its generator; never edit a
+  generated file by hand.
+- **scope:** paths `docs/design/*.json`, `scripts/generate_*.py`, `scripts/render_*.py`; changes
+  `modify`
 - **enforcement:** review-attestation item
 - **evidence:** `bh-2kodj`
 - **note:** INV-3 catches a stale artifact but cannot tell a hand edit that happens to match the
@@ -176,7 +192,8 @@ escape it.
 ### INV-5 No wall-clock waits in tests
 
 - **level:** MUST
-- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or pipe, or a readiness handshake, never a sleep or a retry.
+- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or
+  pipe, or a readiness handshake, never a sleep or a retry.
 - **scope:** paths `tests/**/*.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
 - **evidence:** `bh-zbn8a`
@@ -193,7 +210,8 @@ escape it.
 ### INV-6 Code with a deadline takes an injected clock
 
 - **level:** SHOULD
-- **statement:** SHOULD: code that has a deadline, expiry, poll, backoff or wait takes an injectable clock so its tests can step time.
+- **statement:** SHOULD: code that has a deadline, expiry, poll, backoff or wait takes an injectable
+  clock so its tests can step time.
 - **scope:** paths `src/beadhive/**/*.py`; changes `add`, `modify`
 - **enforcement:** review-attestation item
 - **evidence:** `bh-zy8cwr`
@@ -207,7 +225,8 @@ escape it.
 ### INV-7 Commit work in progress; never use git stash
 
 - **level:** MUST
-- **statement:** MUST: in a bh worktree commit work in progress or use bh work refine; never run git stash, and never pop or drop a stash entry you did not create.
+- **statement:** MUST: in a bh worktree commit work in progress or use bh work refine; never run git
+  stash, and never pop or drop a stash entry you did not create.
 - **scope:** paths `**`; changes `any`
 - **enforcement:** reminder
 - **evidence:** `feef65196`
@@ -222,7 +241,9 @@ escape it.
 ### INV-8 Probes and tests use planted dummy secrets, names only
 
 - **level:** MUST
-- **statement:** MUST: a test or probe that checks environment scrubbing, subprocess environment or leak detection uses planted dummy variables and reports variable names only; never dump or write a real environment.
+- **statement:** MUST: a test or probe that checks environment scrubbing, subprocess environment or
+  leak detection uses planted dummy variables and reports variable names only; never dump or write a
+  real environment.
 - **scope:** paths `tests/**/*.py`, `scripts/**`; changes `add`, `modify`
 - **enforcement:** reminder
 - **evidence:** `none`
