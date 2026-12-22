@@ -353,6 +353,12 @@ rust-package:
 
 rust-check: rust-fmt-check rust-lint rust-test bd-api-v0-client-check rust-deny
 
+# Pin the sccache 30G cap in the per-user config so a server started outside rust-env.sh (a bare
+# `sccache --show-stats`, an agent's own cargo) cannot keep the 10 GiB default (bh-rn5oyv).
+# Basedirs stay per checkout in rust-env.sh; see scripts/sccache-pin.sh.
+rust-cache-pin:
+    scripts/sccache-pin.sh
+
 # sccache hit rate, or why the cache is off.
 rust-cache-stats:
     #!/usr/bin/env bash
