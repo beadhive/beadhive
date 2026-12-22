@@ -318,7 +318,8 @@ Three incidents and one operator direction motivate the policies.
 
 - **level:** MUST
 - **statement:** MUST: treat a red remote verdict as a real failure: read the remote run, fix the
-  cause and resubmit; never re-dispatch the remote run, or rerun the key by hand, in the hope of a green.
+  cause and resubmit; never re-dispatch the remote run, or rerun the key by hand, in the hope of
+  a green.
 - **scope:** paths `**`; changes `any`
 - **enforcement:** reminder
 - **evidence:** `bh-hjx8bo`
