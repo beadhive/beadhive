@@ -828,8 +828,10 @@ steps. Run them as the account that owns `$BH_HOME`, on the host.
    bh host runtime status
    ```
 
-5. **Upgrade, every time** (wheel channel). Stage the target after adopt, switch, then confirm
-   once the new daemon is healthy; `rollback` returns an unconfirmed switch:
+5. **Upgrade, every time** (wheel channel). This is how a long-running host upgrades: not
+   `uv tool install`, not a reinstall of a front door, and no sudo after adopt. Stage the target
+   after adopt, switch, then confirm once the new daemon is healthy; `rollback` returns an
+   unconfirmed switch:
 
    ```sh
    bh host runtime stage <new-version>

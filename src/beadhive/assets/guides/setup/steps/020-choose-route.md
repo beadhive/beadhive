@@ -96,6 +96,10 @@ same; the evidence is [`docs/spikes/bh-62jgil-install-matrix.md`](https://github
    This is the Guide's **managed** route.
 3. **Best-effort fallback: `uv tool install beadhive`.** This is the Guide's **pypi** route.
 
+A long-running host (daemon, frame) takes route 1 once and then upgrades through the release
+pointer (`bh host runtime stage <version>`, `switch`, `confirm`; see
+`docs/HOST-RUNTIME.md`, "Bootstrap a host"), not by running an installer again.
+
 The fork below offers all three, because the default is now a route this Guide installs
 (`native`, step 030) alongside the two it already did (`managed`, `pypi`). The default is read
 like the PyPI route at step 040: it installs `bh` alone, so the four tools are not installed by it
