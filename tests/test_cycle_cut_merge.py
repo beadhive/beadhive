@@ -3,10 +3,10 @@
 Acceptance rows 1 and 2, on a synthetic repository in ``tmp_path``. One base commit records a
 cycle through ``beadhive.config`` four times over. Two branches each cut a different ledgered
 feedback edge (the import, its ``[[cycle_exception]]`` block, the ``[cycle_snapshot]`` line it
-kept cyclic, the tightened config dependency ledger and the regenerated module inventory).
-``git merge`` of the two must report no conflict, and the merged tree must pass the
-import-boundary check and the generated-evidence checks that cover those artifacts as committed,
-with no regeneration.
+kept cyclic and the tightened config dependency ledger). ``git merge`` of the two must report no
+conflict, and the merged tree must pass the import-boundary check and the generated-evidence
+checks that cover those artifacts as committed, with no regeneration. The module inventory is not
+committed (generated-artifacts ADR, Amendment 1); its totality check runs on the merged tree.
 
 The copied generators anchor on their own location, so they render the synthetic tree, not the
 checkout. Before bh-q1xyzo both branches rewrote the aggregate ``[cycle_snapshot]`` digest and
@@ -40,11 +40,13 @@ _SCRIPTS = (
     "scripts/config_dependency_ledger.py",
     "scripts/render_module_inventory.py",
 )
+#: The totality check validates against the committed schema, beside the copied generator.
+_INVENTORY_SCHEMA = "docs/design/module-inventory-v1.schema.json"
 _EVIDENCE_CHECKER = "scripts/check_generated_evidence.py"
-# The copied scripts and the evidence checker are read here; the inventory child also imports
-# beadhive.module_inventory from the installed checkout.
+# The copied scripts, the schema and the evidence checker are read here; the inventory child also
+# imports beadhive.module_inventory from the installed checkout.
 pytestmark = pytest.mark.reads_repo(
-    paths=[*_SCRIPTS, _EVIDENCE_CHECKER, "src/beadhive/module_inventory.py"]
+    paths=[*_SCRIPTS, _INVENTORY_SCHEMA, _EVIDENCE_CHECKER, "src/beadhive/module_inventory.py"]
 )
 
 #: Each feedback edge ``<module> -> beadhive.config`` closes ``beadhive.config -> <module>``.
@@ -140,8 +142,6 @@ def _write_tree(repo: Path, cyclic: tuple[str, ...]) -> None:
 
 def _regenerate(repo: Path) -> None:
     _run(repo, "scripts/config_dependency_ledger.py")
-    _git(repo, "add", "-A")  # the inventory renders the tracked tree
-    _run(repo, "scripts/render_module_inventory.py")
 
 
 def _commit(repo: Path, message: str) -> None:
@@ -163,18 +163,15 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for key, value in _GIT_ENV.items():
         monkeypatch.setenv(key, value)
     repo = tmp_path / "repo"
-    for script in _SCRIPTS:
-        (repo / script).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(_REPO_ROOT / script, repo / script)
+    for copied in (*_SCRIPTS, _INVENTORY_SCHEMA):
+        (repo / copied).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_REPO_ROOT / copied, repo / copied)
     _git(repo.parent, "init", "-q", "-b", "main", str(repo))
     _write_tree(repo, _MODULES)
     design = repo / "docs" / "design"
     (design / "config-module-evidence.json").write_text(
         json.dumps({"baseline_revision": "fixture", "fan_in": {}, "static_test_blast_radius": {}}),
         encoding="utf-8",
-    )
-    (design / "config-module-structural-metrics.json").write_text(
-        json.dumps({"before": {"revision": "fixture"}}), encoding="utf-8"
     )
     _regenerate(repo)
     _commit(repo, "chore: base with four owned config cycle edges")
@@ -192,8 +189,8 @@ def test_sibling_cycle_cuts_merge_cleanly_and_the_merged_tree_is_green(repo: Pat
         assert {
             "docs/design/import-boundary-exceptions.toml",
             "docs/design/config-consumer-migration-ledger.json",
-            "docs/design/module-inventory-v1.json",
         } <= set(changed)
+        assert not any(path.startswith(".bh/") for path in changed)
 
     # Row 1: no textual conflict, in docs/design/*.toml or *.json or anywhere else.
     _git(repo, "checkout", "-q", "cut-alpha")
@@ -208,7 +205,7 @@ def test_sibling_cycle_cuts_merge_cleanly_and_the_merged_tree_is_green(repo: Pat
     assert (result.cyclic_components, result.cyclic_edges) == (1, 4)
 
     evidence = _evidence_checker()
-    wanted = {"config dependency ledger", "config module evidence", "module inventory"}
+    wanted = {"config dependency ledger", "config module evidence", "module inventory totality"}
     checks = tuple(check for check in evidence.CHECKS if check.name in wanted)
     assert {check.name for check in checks} == wanted
     outcomes = evidence.run_checks(checks, repo, workers=1)

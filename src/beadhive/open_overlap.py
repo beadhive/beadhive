@@ -2,9 +2,17 @@
 
 Under an effective ``open`` write policy several frames claim beads of one hive on their own
 replicas.  After a claim, and after a hive-data pull, this module maps the bead's ``path:`` and
-``component:`` labels to modules through the module inventory
-(``docs/design/module-inventory-v1.json``) and lists the in-progress claims of OTHER frames that
-touch the same modules.  It only prints: the claim's exit code and result never change.
+``component:`` labels to modules through the module inventory and lists the in-progress claims
+of OTHER frames that touch the same modules.  It only prints: the claim's exit code and result
+never change.
+
+The inventory is built in process (generated-artifacts ADR, Amendment 1, A1.9):
+``module_inventory.build_inventory`` over the hive main clone's tracked files.  The result is
+cached at ``<main>/.bh/generated/module-inventory-v1.json`` (gitignored) together with the main
+clone's ``HEAD^{tree}``; a missing, unreadable or mismatched cache is rebuilt, and a failed cache
+write is ignored.  A clone whose git does not ignore that path gets no cache write, so the cache
+never dirties a main clone.  A tree that tracks nothing under ``src/beadhive/`` gets no build: the
+inventory models the beadhive layout.
 
 Label to module rules:
 
@@ -30,14 +38,18 @@ The outcome lines (each a plain stderr line, none when there is nothing to say):
 * no ``path:`` / ``component:`` label -> one "no footprint" line;
 * labels that map to no module -> one line naming them;
 * the claim's hive-data refresh failed or timed out, or other claims cannot be read -> one
-  "skipped" line with the reason; the inventory is missing or unreadable -> one "skipped" line;
+  "skipped" line with the reason; the hive has no ``src/beadhive`` layout, or the inventory
+  cannot be built -> one "skipped" line;
 * one warning per other bead sharing a module: bead id, frame, shared module ids.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
+import os
+import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -45,9 +57,23 @@ from typing import Any
 
 from . import log
 
-__all__ = ["INVENTORY", "after_claim", "footprint", "lines", "modules_for"]
+__all__ = [
+    "CACHE",
+    "CACHE_KEY",
+    "NoInventoryLayout",
+    "after_claim",
+    "footprint",
+    "lines",
+    "load_inventory",
+    "modules_for",
+]
 
-INVENTORY = "docs/design/module-inventory-v1.json"
+#: The in-process inventory cache under the hive's main clone (gitignored), and its key file:
+#: the ``HEAD^{tree}`` it was built from and the SHA-256 of the cached bytes.
+CACHE = ".bh/generated/module-inventory-v1.json"
+CACHE_KEY = ".bh/generated/module-inventory-v1.key.json"
+#: The layout ``module_inventory.build_inventory`` models; a tree without it gets no build.
+LAYOUT = "src/beadhive/"
 CLAIM_FRAME = "claim-frame:"
 _LAYERS = ("modules", "kernel", "adapters", "integrations", "packages", "crates")
 
@@ -111,10 +137,84 @@ def _frame_of(claim: Any) -> str | None:
     return None
 
 
-def _load_inventory(root: Path) -> Mapping[str, Any]:
-    document = json.loads((Path(root) / INVENTORY).read_text(encoding="utf-8"))
+class NoInventoryLayout(Exception):
+    """The hive tracks nothing under ``src/beadhive/``, so there is no module inventory."""
+
+
+def _git(root: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, check=True, timeout=60
+    ).stdout
+
+
+def _checked(document: Any) -> Mapping[str, Any]:
     if not isinstance(document, dict) or not isinstance(document.get("modules"), list):
         raise ValueError("no modules list")
+    return document
+
+
+def _read_cache(root: Path, tree: str) -> Mapping[str, Any] | None:
+    """The cached inventory when its key names `tree` and the cached bytes; else ``None``."""
+    try:
+        key = json.loads((root / CACHE_KEY).read_text(encoding="utf-8"))
+        data = (root / CACHE).read_bytes()
+        if key != {"tree": tree, "sha256": hashlib.sha256(data).hexdigest()}:
+            return None
+        return _checked(json.loads(data))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(data)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _cache_ignored(root: Path) -> bool:
+    """Whether git ignores the cache in `root`: a main clone that does not is never written to,
+    so the cache cannot dirty it (a dirty main clone refuses ``bh work merge``)."""
+    probe = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", CACHE],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    return probe.returncode == 0
+
+
+def _write_cache(root: Path, tree: str, text: str) -> None:
+    """Best effort: a failed or skipped write only means the next claim builds again."""
+    if not _cache_ignored(root):
+        return
+    data = text.encode("utf-8")
+    key = {"tree": tree, "sha256": hashlib.sha256(data).hexdigest()}
+    try:
+        (root / CACHE).parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(root / CACHE, data)
+        _write_atomic(root / CACHE_KEY, (json.dumps(key, sort_keys=True) + "\n").encode())
+    except OSError:
+        return
+
+
+def load_inventory(root: Path) -> Mapping[str, Any]:
+    """The module inventory of the main clone `root`, built in process and cached by its
+    ``HEAD^{tree}`` (A1.9).  Raises :class:`NoInventoryLayout` for a hive without the beadhive
+    layout, and any build or git error otherwise."""
+    root = Path(root)
+    tree = _git(root, "rev-parse", "HEAD^{tree}").decode().strip()
+    cached = _read_cache(root, tree)
+    if cached is not None:
+        return cached
+    tracked = [path for path in _git(root, "ls-files", "-z").decode().split("\0") if path]
+    if not any(path.startswith(LAYOUT) for path in tracked):
+        raise NoInventoryLayout
+    module_inventory = importlib.import_module("beadhive.module_inventory")
+    document = module_inventory.build_inventory(root, tracked)
+    _write_cache(root, tree, module_inventory.render(document))
     return document
 
 
@@ -133,12 +233,14 @@ def lines(
             f"overlap check skipped: hive-data pull failed ({refresh_failure}); the claim proceeds"
         ]
     try:
-        inventory = _load_inventory(root)
-    except (OSError, ValueError) as exc:
+        inventory = load_inventory(root)
+    except NoInventoryLayout:
         return [
-            f"overlap check skipped: module inventory unavailable ({INVENTORY}: {exc}); "
+            "overlap check skipped: no module inventory for this hive (no src/beadhive layout); "
             "the claim proceeds"
         ]
+    except Exception as exc:  # noqa: BLE001 - the overlap check never fails a claim
+        return [f"overlap check skipped: module inventory unavailable ({exc}); the claim proceeds"]
     labels = list(labels)
     paths, components = footprint(labels)
     if not paths and not components:
