@@ -196,8 +196,9 @@ escape it.
 - **enforcement:** review-attestation item
 - **evidence:** `none`
 - **note:** The stale-evidence incident `bh-2kodj` motivates INV-3, not this rule; no bead
-  records a hand-edited generated file. INV-3 catches a stale artifact but cannot tell a hand edit that happens to match the
-  generator's output from a regenerated file, and some artifacts have no checker. The reviewer
+  records a hand-edited generated file. INV-3 catches a stale artifact but cannot tell a hand edit
+  that happens to match the generator's
+  output from a regenerated file, and some artifacts have no checker. The reviewer
   attests that every changed generated file has a matching generator run in the change (for
   example the diff of the generator inputs, or the generator named in the commit body). A
   hand-edited file that INV-3 passes is allowed to merge only through this attestation.
@@ -235,8 +236,10 @@ escape it.
 - **note:** The wall-clock guard in INV-5 sees only tests. Product code that reads
   `time.time()`, `time.monotonic()` or sleeps directly forces a test to wait or to patch the
   process clock, and no script can tell whether a seam was possible. A reviewer bounces direct
-  clock reads in code paths that tests exercise when an injected clock (the `StateClock` seam, or the `stop(wait_s)` and `clock`
-  parameters of `SessionRenewer.run` in `src/beadhive/hq_sql_session.py`) is possible. Level is SHOULD because some code has
+  clock reads in code paths that tests exercise when an injected clock (the `StateClock` seam, or
+  the `stop(wait_s)` and `clock`
+  parameters of `SessionRenewer.run` in `src/beadhive/hq_sql_session.py`) is possible. Level is
+  SHOULD because some code has
   no seam yet.
 
 ### INV-7 Commit work in progress; never use git stash
