@@ -2839,10 +2839,10 @@ work:
 - **A policy only takes effect where a gate placement exists.** `on_remote_red: fail` on an
   entry whose `mode` is not `accept`, or whose `accept_at` names none of `submit`, `merge` and
   `finish-exact`, or an override for a key that is not in `accept_keys`, is **inert**. So is
-  `fail` for a leg-split key (`rust`), which is never decided ("Terms added"). It is never
-  consulted, it is not refused, and `bh doctor` notes it. It is not refused because the rollbacks of
-  section 8 (`mode: off`, `accept_keys: []`) must stay valid
-  config whatever these fields say.
+  `fail` for a leg-split key (`rust`), which is inert because its red is never decided ("Terms
+  added"). An inert policy is never refused, and `bh doctor` notes it. It is not refused because
+  the rollbacks of section 8 (`mode: off`, `accept_keys: []`) must stay valid config whatever
+  these fields say.
 - **There is no per-hive or per-host value**, as for every trust field: `trust_layer_problems`
   refuses a `work.validation_trust` set in a per-hive layer, and the host partition has no trust
   key (`modules/config/application/partition.py:157`). A hive that wants `local` for a remote
@@ -2935,7 +2935,7 @@ trust report whose remote result is red, and an executed local run of the same (
 that is green (status `disagree`, `modules/work/application/shadow_report.py`). It calls a report
 red only when a shard record of the same tree, key and entry in the advisory store has outcome
 `fail` (`read_remote_reds`, `shadow_report.py:270-287`). That match is not by run. Once any
-`fail` record exists for (T, K, entry), every later report for T that is not clean is classed red
+`fail` record exists for (T, K, entry), every report for T that is not clean is classed red
 as well, even one that failed on its signature and came from another run. Delta 3 keys the match
 by run, under every policy, `local` included: that is a change to the shadow report's definition of
 a red report, not to any gate (open decision 6). Keying by run has its own limit. The advisory store
@@ -3183,9 +3183,10 @@ then remote.
      is read (item 7). The reports are already downloaded, as `junit_paths`, but nothing checks
      their digests. Item 6 reads the client's `NON_PYTEST_KEYS`.
 
-   If the red is decided and the policy for (entry, K) is `fail`, K's result is the signed exit
-   code and K is not re-routed. Otherwise today's branch runs unchanged. Under `local`, nothing
-   new is read, so the path stays byte for byte. At `release-exact` the policy is never consulted:
+   If the red is decided and the resolved policy for (entry, K) is `fail`, K's result is the
+   signed exit code and K is not re-routed. Otherwise today's branch runs unchanged. Under
+   `local`, nothing new is read, so the path stays byte for byte. At `release-exact` the policy
+   is never consulted:
    `dispatch_release`'s `run_local` records each key that is not accepted as needing local
    evidence (`selective_validation.py:1839-1854`), and a red must still reach it there, so that
    path stays as it is (RR.4).
