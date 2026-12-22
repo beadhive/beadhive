@@ -8,7 +8,7 @@ bead `bh-vzvy5c`).
 **Supersedes:** `bh-8vmg94` (the seed refactor request; superseded by the implementation
 molecule once the operator approves its plan).
 **Amendment 1:** proposed 2026-12-22 (`bh-i56225`, epic `bh-vlre2x`), answering the independent
-review recorded on `bh-vzvy5c`. See [section 8](#8-amendment-1-independent-review-proposed).
+review recorded on `bh-vzvy5c`. See [section 8](#8-amendment-1-independent-review-accepted).
 Once accepted, section 8 wins wherever it differs from sections 1 to 7.
 
 ## Operator decisions (2026-12-22)
