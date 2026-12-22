@@ -1281,8 +1281,13 @@ demo-live-ingress:
 #
 # It probes the FLAG, not the verb: `--if-needed` is what this line actually needs, and a bh old
 # enough to have `release attest` without it fails exactly as cryptically.
+#
+# QUIET MODE (bh-d1d87j): the first line refuses, exit 77, while `bh host quiesce on` holds this
+# host quiet, the same guard `bh work check|submit|merge|finish` run. It is this tree's code
+# (`uv run`), so it works whatever bh is installed; a run already in flight is not touched.
 # prove this tree green and stamp the verdict — idempotent, so it's cheap on an already-proven tree
 attest:
+    @uv run --locked python -m beadhive.modules.work.application.host_quiesce guard --verb "just attest"
     @export BH_VALIDATION_RELEASE=1; if ${BH_EXEC:-bh} release attest --help 2>/dev/null | grep -q -- --if-needed; then \
         ${BH_EXEC:-bh} release attest "$(git rev-parse HEAD)" --if-needed; \
     else \
@@ -1299,9 +1304,11 @@ attest:
 # NOT `attest-remote`: every `attest-*` recipe is an attest KEY (check-all-native runs them all,
 # check-attest-catalog matches them to the catalog). And a script rather than a `bh release
 # attest --remote` flag for now: a new flag changes the published operation catalog. It runs
-# this tree's own code (`uv run`), like `_release-origin`.
+# this tree's own code (`uv run`), like `_release-origin`. Refused, exit 77, while this host is
+# quiet (`bh host quiesce`, bh-d1d87j), as `just attest` is.
 # prove main's tip with a remote release-exact run, then run only what is still unproven locally
 remote-attest:
+    @uv run --locked python -m beadhive.modules.work.application.host_quiesce guard --verb "just remote-attest"
     BH_VALIDATION_RELEASE=1 uv run --locked python scripts/release_attest_remote.py "$(git rev-parse HEAD)"
 
 # `bump-preview` and `release-preview` are a SUPERSET, not siblings (bh-k5te9): to say what the
