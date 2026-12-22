@@ -145,8 +145,8 @@ repo files and no bead holds them, so this ADR cites them for orientation only (
   (guard it at merge boundaries), both 2026-09-30, added the guard. Their messages carry no
   body; the test helper in `tests/test_work.py` replays what it calls the field-bug subject, a
   hand merge titled `chore(merge): refresh <epic> container from main (829425d9)`. The guard is
-  a runtime check that exits 1 at child dispatch, single merge, batch merge, finish and nested finish; the
-  named tests, `test_merge_rejects_noncanonical_container_refresh_after_child_dispatch`,
+  a runtime check that exits 1 at child dispatch, single merge, batch merge, finish and nested
+  finish; the named tests, `test_merge_rejects_noncanonical_container_refresh_after_child_dispatch`,
   `test_merge_group_rejects_noncanonical_container_refresh_after_dispatch` and
   `test_nested_finish_rejects_noncanonical_parent_container_refresh` in `tests/test_work.py`
   cover the other boundaries. What it does **not** catch, by reading
