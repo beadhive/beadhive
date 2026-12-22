@@ -4,7 +4,7 @@
   "baseline_revision": "5e47c61107a67a26676fc5890a89f0fd0b715c78",
   "artifacts": {
     "dependency_ledger": "docs/design/config-consumer-migration-ledger.json",
-    "structural_metrics": "docs/design/config-module-structural-metrics.json",
+    "structural_metrics": "not committed (generated-artifacts ADR, Amendment 1): scripts/config_module_metrics.py writes .bh/generated/config-module-structural-metrics.json, and the evidence tests build the metrics fresh",
     "closure_registry": "tests/closures.toml"
   },
   "fan_in": {

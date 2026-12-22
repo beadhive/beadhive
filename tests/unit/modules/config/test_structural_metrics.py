@@ -8,7 +8,7 @@ import pytest
 
 pytestmark = pytest.mark.reads_repo(
     paths=[
-        "docs/design/config-module-structural-metrics.json",
+        "scripts/config_module_metrics.py",
         "src/beadhive/modules/config/**",
         "git:*",
     ]
@@ -25,15 +25,6 @@ def _metrics_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def test_checked_structural_metrics_are_current(runtime_test_scope):
-    del runtime_test_scope
-    module = _metrics_module()
-
-    assert module.DEFAULT_OUTPUT.read_text(encoding="utf-8") == module._render(
-        module.build_metrics()
-    )
 
 
 def test_structural_metrics_name_revision_and_complexity_definition(runtime_test_scope):
