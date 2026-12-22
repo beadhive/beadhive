@@ -262,6 +262,33 @@ def test_trust_refuses_seed_identity_equal_to_identity():
     assert "condition 9" in problem
 
 
+@pytest.mark.parametrize(
+    "seed_identity",
+    [
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/feature",
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/main-x",
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/mainline",
+        # two refs: the source ref must be main and only main (bh-envkyx review note)
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/x@refs/heads/main",
+    ],
+)
+def test_trust_refuses_a_seed_identity_off_main(seed_identity):
+    message = _refused(ValidationTrustConfig, _trust(pins={"seed_identity": seed_identity}))
+    assert "pins.seed_identity must name exactly one ref, ending @refs/heads/main" in message
+    assert "Amendment LC, LC.1" in message
+
+
+def test_trust_takes_the_seed_workflows_identity_on_main():
+    seed = "https://github.com/example/example/.github/workflows/validate-seed.yml@refs/heads/main"
+    entry = ValidationTrustConfig.model_validate(
+        _trust(pins={"identity": IDENTITY, "seed_identity": seed})
+    )
+    assert entry.pins.seed_identity == seed
+    assert entry.problems("gh-actions") == []
+    empty = ValidationTrustConfig.model_validate(_trust(pins={"identity": IDENTITY}))
+    assert empty.pins.seed_identity == ""  # the LC.5 rollback: only cache none qualifies
+
+
 def test_trust_refuses_accept_mode_with_empty_validator_digests():
     entry = ValidationTrustConfig.model_validate(_trust(mode="accept", accept_at=["submit"]))
     (problem,) = entry.problems("gh-actions")

@@ -1961,7 +1961,7 @@ equal to the routing entry's):
 | `fence_mechanisms`, `fence_exempt_keys` | `[]` | Mechanisms that count as fenced; keys with no fenced leg. |
 | `validator_digests` | `[]` | Allow-listed validator digests (64 lowercase hex). Empty refuses `accept` ([runbook](runbooks/validator-digest-allow-list.md)). |
 | `pins.identity`, `pins.source_ref`, `pins.repository_id`, `pins.trusted_root_sha256`, `pins.trigger` | unset, unset, unset, unset, `workflow_dispatch` | The verifier's exact pins. Every one is required to verify. The trusted root is the file `<bh home>/validation/trusted-roots/<sha256>.jsonl`, installed by the operator. |
-| `pins.seed_identity` | `""` | The cache-seeding workflow's identity, never equal to `identity`. |
+| `pins.seed_identity` | `""` | The seed workflow's certificate identity (trust ADR Amendment LC, LC.1): `https://github.com/<owner>/<repo>/.github/workflows/validate-seed.yml@refs/heads/main`, the signer of the rust compile cache's seed manifests ([runbook](runbooks/validate-seed.md)). Refused when equal to `identity`, or unless it names exactly one ref, `refs/heads/main`. When set together with `trusted_root_sha256`, dispatches send both to the workflow, whose rust legs then restore only a verified seed and record `restore-verified`, which the `cache` check counts (LC.2, LC.3). Empty: the legs never restore a seed and only cache `none` qualifies; removing it is the LC.5 rollback. Fleet-owned: the operator publishes it. |
 
 `bh doctor` shows each hive's effective table, every inert note and the shadow agreement report
 (`validation_routing` in `bh doctor --json`).
