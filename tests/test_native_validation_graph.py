@@ -116,6 +116,13 @@ def test_backend_neutral_structural_gate_owns_shared_contract_checks() -> None:
     for sub_recipe in ("transport-artifact-check", "wire-schema-compat"):
         for command in _recipe_body(justfile, sub_recipe):
             assert f'"{command}"' in neutral, f"{sub_recipe}: {command} missing from the pool"
+    # The transport projection inventory is not committed (generated-artifacts ADR, Amendment 1):
+    # no recipe checks a committed copy any more.
+    assert "render_transport_inventory.py" not in neutral
+    assert not any(
+        "render_transport_inventory.py" in command
+        for command in _recipe_body(justfile, "transport-artifact-check")
+    )
 
     native_audit = "\n".join(_recipe_body(justfile, "architecture-check"))
     assert "pants" not in native_audit.lower()

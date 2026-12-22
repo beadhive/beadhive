@@ -1776,6 +1776,50 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 | `work.gate.check_subset.enabled` | `true` | bool, per hive or global | At `check`, run `just <recipe_prefix><key> <base>` instead of a key's command when the candidate's justfile defines that recipe, `work.gate.model` is `keys`, the `submit` profile requires the key and the entry submit's router would try first for it (in priority order, after its `accepts.keys` and `max_expected_s` skips) is remote. The full key still runs at submit, before review and merge; the subset's verdict never stands in for it. Check prints the choice and why for each such key. `false` runs the full key at check. See [ATTEST-KEYS.md](ATTEST-KEYS.md#check-phase-subset-of-a-key-routed-remotely-at-submit). |
 | `work.gate.check_subset.recipe_prefix` | `check-subset-` | recipe-name characters | The subset recipe's name prefix: key `rust` uses `check-subset-rust`. |
 
+## `hives.<id>.work.conflict.regenerate` — regenerate tier entries (per hive only) {#work-conflict-regenerate}
+
+The entries the container refresh's opt-in regenerate tier runs for generated files
+([generated-artifacts ADR](design/generated-artifacts-commit-policy-adr.md), Amendment 1, A1.3
+and A1.7). The default `[]` is today's refresh. The tier's behaviour, fail-closed rules and
+trailers are in [WORK.md](WORK.md#regenerate-tier).
+
+**Per hive only.** Only `hives.<id>.work.conflict.regenerate` (a hive's
+`managed_repos[*].work.conflict.regenerate`) is read. A global `work.conflict.regenerate` is
+ignored, and `bh config validate` warns about it: the commands belong to one tree, so a global
+entry would run that tree's scripts in every hive. The precedent is `work.validation_bypass`. This
+differs from `work.conflict.union_globs`, where a global value is inherited.
+
+| Field | Default | Values | Effect |
+|---|---|---|---|
+| `name` | required | `[a-z0-9-]+`, unique in the list | Named in the tier's warnings and bubble trailers. |
+| `kind` | required | `generator` \| `resolver` | `generator` rewrites whole files from the merged tree and runs with no arguments, so it can also regenerate a file that merged cleanly but is stale. `resolver` merges one conflicted path from its three index stages, once per conflicted path its globs match; it never runs on a clean merge. |
+| `paths` | required | non-empty list of fnmatch globs, repo-relative | The files the entry owns. A glob that matches the whole tree (`*`, `**`, `**/*`), is absolute or has a `..` component is refused at load. Overlapping globs are allowed; a conflicted path that two entries match is not eligible, and the merge aborts as today. |
+| `run` | required | argv list, never a shell string | The command that rewrites the paths. Only a resolver's `run` may use `{base}`, `{ours}`, `{theirs}` and `{path}`; the resolver writes its result to `{ours}`. A placeholder anywhere else is refused. |
+| `check` | required | argv list | Exits 0 only when the paths are current. Required, because an entry with no check cannot fail closed. |
+| `timeout` | `300` | seconds, 1-1800 | Limit for each command, `run` and `check` separately. |
+| `pythonpath` | `[]` | tree-relative directories | Prepended to `PYTHONPATH` for the commands, resolved under the seat (`["src"]` imports the tree's own package even when the seat's `.venv` is stale). |
+
+**Rollout rule.** An older reader rejects the whole fleet document once it carries this key,
+because `work.conflict` forbids unknown keys. `KEY_MIN_READER` floors both
+`work.conflict.regenerate` and `work.conflict.regenerate[]` (the entry keys) at **0.54.6**, so the
+`bh config set` preflight refuses the write while any reader is below it. Set the key only after
+0.54.6 or newer is installed and running on every reader: each host that dispatches or refreshes
+for the hive, and every fleet frame whose attested release the guard reads. Never publish it
+with `BH_FLEET_READER_GUARD=warn` or `off`.
+
+```sh
+bh config set hives.beadhive.work.conflict.regenerate '[{
+  "name": "contract-release", "kind": "generator",
+  "paths": ["src/beadhive/schemas/contracts/v2.0.0/**"],
+  "run": ["./scripts/isolate", "--profile", "gate", "--", "uv", "run", "--frozen",
+          "python", "scripts/generate_contract_release.py", "--write"],
+  "check": ["./scripts/isolate", "--profile", "gate", "--", "uv", "run", "--frozen",
+            "python", "scripts/generate_contract_release.py", "--check"],
+  "timeout": 300, "pythonpath": ["src"]}]' --json --scope fleet
+```
+
+Rollback: `bh config unset hives.beadhive.work.conflict.regenerate --scope fleet`.
+
 ## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
 
 Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
@@ -2103,9 +2147,10 @@ Opting in accepts a merge risk: textual and semantic conflicts, lost push races 
 claims between frames. Nothing prevents them; validation, the secret scan and the lease on the
 push catch what would break the integration branch, and the warnings and reports make the rest
 visible. Keep concurrent beads on separate modules with `path:` and `component:` labels (the
-claim-time overlap warning reads them through `docs/design/module-inventory-v1.json`). The
-operator guide and the rollout runbook, with rollback and how to read the double-claim counts
-after a week, are in [MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
+claim-time overlap warning maps them to modules through the module inventory, built in process
+from the main clone and cached under `.bh/generated/`). The operator guide and the rollout
+runbook, with rollback and how to read the double-claim counts after a week, are in
+[MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
 `work.integration.max_retries` (below), `work.integration_branch` (default `main`),
 `work.push_remote` (default `origin`; `upstream` is refused in shared mode) and, for review,
 [`work.beads.route`](#work-beads).
