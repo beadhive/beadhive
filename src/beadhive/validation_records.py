@@ -20,7 +20,9 @@ import re
 import shutil
 import signal
 import statistics
-from collections.abc import Callable, Iterable
+import threading
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -51,6 +53,45 @@ PROTOCOL_RESULT_ENV = "BH_VALIDATION_RESULT_PATH"
 INFRASTRUCTURE_REASONS = frozenset(
     {"missing_binary", "checkout_failure", "setup_failure", "interrupted", "owner_dead"}
 )
+
+#: The release-lane wait of the gate in flight in this process (bh-7yqvzp): set by the gate's
+#: admission while a :func:`release_lane_scope` is open, stamped on every run manifest the gate
+#: then begins (``release_lane``), and cleared when the scope closes.
+_RELEASE_LANE_WAIT: dict | None = None
+_RELEASE_LANE_DEPTH = 0
+_RELEASE_LANE_GUARD = threading.Lock()
+
+
+@contextmanager
+def release_lane_scope() -> Iterator[None]:
+    """One gate's scope for :func:`note_release_lane_wait`: a wait noted inside it is stamped
+    on the run manifests begun inside it, and on no other."""
+    global _RELEASE_LANE_WAIT, _RELEASE_LANE_DEPTH
+    with _RELEASE_LANE_GUARD:
+        _RELEASE_LANE_DEPTH += 1
+        if _RELEASE_LANE_DEPTH == 1:
+            _RELEASE_LANE_WAIT = None
+    try:
+        yield
+    finally:
+        with _RELEASE_LANE_GUARD:
+            _RELEASE_LANE_DEPTH -= 1
+            if _RELEASE_LANE_DEPTH == 0:
+                _RELEASE_LANE_WAIT = None
+
+
+def note_release_lane_wait(record: dict) -> None:
+    """Record that this gate's remote dispatch waited for the release lane (``{"release":
+    <sha>, "waited_seconds": <s>}``).  Outside a :func:`release_lane_scope` it is not kept."""
+    global _RELEASE_LANE_WAIT
+    with _RELEASE_LANE_GUARD:
+        if _RELEASE_LANE_DEPTH > 0:
+            _RELEASE_LANE_WAIT = dict(record)
+
+
+def _release_lane_wait() -> dict | None:
+    with _RELEASE_LANE_GUARD:
+        return dict(_RELEASE_LANE_WAIT) if _RELEASE_LANE_WAIT is not None else None
 
 
 def _now() -> str:
@@ -325,6 +366,10 @@ def begin_run(
             "memory": dict(memory) if isinstance(memory, dict) else None,
             "artifacts": artifacts,
         }
+        lane_wait = _release_lane_wait()
+        if lane_wait is not None:
+            # This gate's remote dispatch waited for the frame's release lane (bh-7yqvzp).
+            manifest["release_lane"] = lane_wait
         try:
             store.write_manifest(manifest)
             store.mark_active(run_id)

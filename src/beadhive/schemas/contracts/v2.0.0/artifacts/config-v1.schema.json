@@ -5506,6 +5506,19 @@
           "title": "Fix Churn Budget",
           "type": "integer"
         },
+        "lane": {
+          "default": true,
+          "description": "HOST-scoped (bh-7yqvzp). The release lane: from the moment `just bump` dispatches the bump commit B's release-exact run until the release push ends (success, failure or abandon), every other remote validation dispatch from this frame waits at admission, in arrival order, and goes when the lane clears; it is not run locally instead and not dropped. The release's own runs are never held, and a lane whose owner process is gone is cleared with a message. True (the default) holds the lane; false restores the earlier behaviour (no lane is taken and no dispatch waits). Read from the HOST config document only; a fleet document (fleet.yaml or SQL) and a per-hive `release` override do not set it.",
+          "title": "Lane",
+          "type": "boolean"
+        },
+        "lane_max_hold_seconds": {
+          "default": 14400,
+          "description": "HOST-scoped (bh-7yqvzp). The longest the release lane is held (seconds) when the release is neither pushed nor abandoned: past it the lane's keeper ends the lane, so a forgotten release cannot hold this frame's remote dispatches forever. 0 means no bound. Read from the HOST config document only.",
+          "minimum": 0,
+          "title": "Lane Max Hold Seconds",
+          "type": "integer"
+        },
         "preflight_defers_to_push": {
           "default": false,
           "description": "HOST-scoped (bh-er64ua). When true, `bh release preflight` (inside `just bump`) does not require a release proof of R, the integration branch's tip, for a hive whose config accepts release-exact AND turns on step 2 (`release_push`, trust ADR Amendment RX, RX.6): B's own release-exact run and `just release`'s step-2 read prove every release key of B before anything is pushed. Only release keys of R WITHOUT proof are deferred: a local current verdict at R that is not green, a disabled catalog key, an unresolved tree, a catalog drift or a failing always-run check at R still refuses. False (the default): R's proof is required, as before. Read from the HOST config document only; a fleet document (fleet.yaml or SQL) and a per-hive `release` override do not set it.",

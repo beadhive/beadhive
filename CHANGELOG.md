@@ -13,6 +13,30 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.4 (2026-12-22)
+
+### Feat
+
+- **doctor**: run-record index drift section, rebuild command and docs for the store port
+
+### Fix
+
+- **tests**: declare the release.py read in test_recover_apply_ends_the_lane
+- **validation**: verify the validator digest over the run's attested path set
+- **tests**: keep Hypothesis source mining out of the run-store index property test
+- **tests**: classify a sqlite file: URI by the path it names in the data-read guard
+- **validation**: store run-index identity as text so 64-bit inodes cannot overflow
+- **release**: let B's own gates through the release lane; the keeper only adopts its marker
+
+### Refactor
+
+- **validation**: put the run-record store behind a port with a filesystem adapter
+
+### Perf
+
+- **validation**: opt-in SQLite index adapter for the run-record store
+- **release**: hold this frame's other remote dispatches while a release is in flight
+
 ## v0.54.3 (2026-12-21)
 
 ### Fix
