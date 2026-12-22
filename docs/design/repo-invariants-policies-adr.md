@@ -26,8 +26,10 @@ integration, review) use the format defined here.
 
 ## Policies format (shared by every policy ADR)
 
-A policy ADR contains one section titled `## Policies` that holds one entry per rule. The format
-is fixed so a loader can parse it and so a statement can be passed to `actual adr new --policy`
+A policy ADR contains one section titled `## Policies` that holds one entry per rule. A loader
+matches the heading line exactly, `## Policies` (a level-2 heading with that whole text), and not
+a prefix: `## Policies format` or `## Policies (draft)` is not the section. The section ends at
+the next level-2 heading. The format is fixed so a loader can parse it and so a statement can be passed to `actual adr new --policy`
 unchanged.
 
 ### Fields
@@ -35,14 +37,17 @@ unchanged.
 | Field | Required | Meaning |
 |---|---|---|
 | `id` | yes | `<PREFIX>-<n>`, stable, never reused, never renumbered. Each ADR owns one prefix: this ADR uses `INV`; the others use `CFG`, `TRU`, `INT` and `REV`. Retire a policy by marking it `Withdrawn` in its entry, not by deleting it. |
-| `level` | yes | `MUST` (a violation blocks the change) or `SHOULD` (a violation needs a stated reason). |
+| `level` | yes | How binding the rule is, independent of how it is enforced. `MUST`: the rule holds for every change in scope, and a violation is a defect to fix before the change lands, whether or not a machine catches it. `SHOULD`: a change may depart from the rule when it states a reason. |
 | `statement` | yes | One sentence, imperative, starting with the level word and a colon: `MUST: ...`. It must make sense with no other context, because a loader passes it verbatim as `actual adr new --policy "MUST: ..."`. No double quotes inside it. |
 | `scope` | yes | Two parts: `paths` (repo-relative globs) and `changes` (any of `add`, `modify`, `delete`, or `any`). The policy applies to a change only when it touches a matching path with a matching change type. |
-| `enforcement` | yes | Exactly one of `repo-policy test`, `review-attestation item`, `reminder`. For a repo-policy test, the concrete path follows, with the test name where there is one. |
+| `enforcement` | yes | The class: exactly one of `repo-policy test`, `review-attestation item`, `reminder`. For a repo-policy test, give the primary check (the one that fails on a violation) with its path, and the test name where there is one; add at most one `backstop` path when a second, weaker or later check also covers the rule. The class is set by the primary check. |
 | `evidence` | yes | The incident bead id or commit sha that motivated the rule. If no bead or commit exists, write `none` and describe the source in the entry's note. |
 
 ### Deterministic versus judgment
 
+- Level and enforcement are independent. `level` says how binding the rule is; `enforcement`
+  says how a violation is found. A `MUST` with only a `reminder` is allowed, and means that
+  nobody yet blocks a violation mechanically.
 - A policy is **deterministic** if and only if its enforcement is a **repo-policy test**: a
   pytest test, or a check script that a gate lane runs and that fails the lane. A machine
   decides, with no reading of intent. These are the candidates for the registry's repo-policy
@@ -64,7 +69,7 @@ markdown line limit is 100); a loader joins them with single spaces.
 - **level:** MUST | SHOULD
 - **statement:** MUST: <one sentence>
 - **scope:** paths `<glob>[, <glob>...]`; changes `add|modify|delete|any`
-- **enforcement:** repo-policy test `<path>[::<test name>]` | review-attestation item | reminder
+- **enforcement:** repo-policy test `<path>[::<test name>]`[; backstop `<path>`] | review-attestation item | reminder
 - **evidence:** `<bead id or commit sha>`
 - **note:** <optional: what the incident was, and companion checks>
 ```
@@ -103,16 +108,14 @@ escape it.
 - **statement:** MUST: a test that reads the checkout as data declares it with the reads_repo marker
   and the narrowest honest path globs.
 - **scope:** paths `tests/**/*.py`, `tests/harness/data_read_guard.py`; changes `add`, `modify`
-- **enforcement:** repo-policy test `scripts/check_data_read_anchors.py`
-- **evidence:** `bh-jur4jg.4`
-- **note:** Three incidents, all the same class: a test read the checkout with no declaration, and
-  the guard failed a lane.
-  - `bh-jur4jg.4`: the stateful lane on the `bh-jur4jg` container was red with 9 data-read-guard
-    errors and no assertion failures. Eight were in `tests/test_doctor_run_store_index.py`, where
-    the guard reported a read of a sqlite `file:` URI under pytest's tmp dir from
-    `run_store_index.py` without `reads_repo`. One was a Hypothesis test that read
-    `.hypothesis/constants/*` and a source file. The bead required confirming the cause before
-    choosing a fix, and forbade widening what the guard allows beyond pytest's tmp dir.
+- **enforcement:** repo-policy test `tests/harness/data_read_guard.py` (runtime guard, primary);
+  backstop `scripts/check_data_read_anchors.py`
+- **evidence:** `bh-00n4zk.4`
+- **note:** Two incidents of the same class: a test read the checkout with no declaration, and
+  the guard failed a lane. A third bead, `bh-jur4jg.4`, is not an example: its 8 doctor errors
+  were a guard false positive (a sqlite `file:` URI under pytest's tmp dir was classified as a
+  cwd-relative checkout path; fixed by `file:` URI normalization in `sqlite_database_path` in
+  the guard) and its Hypothesis error was fixed in the test, not by declaring `reads_repo`.
   - `bh-00n4zk.4`: a GHA stateful shard failed one teardown error because
     `tests/test_validate_leg_seed.py` spawned `scripts/validate_leg_seed.py` in the checkout, which
     counts as a read of `**`. The fix is `reads_repo(paths=["**"])`, as
@@ -122,20 +125,22 @@ escape it.
     unmarked.
   - Two checks cover this rule, and they are not equivalent.
     - The **data-read guard** `tests/harness/data_read_guard.py` (tests in
-      `tests/test_data_read_guard.py`) is the runtime enforcement. It catches unmarked and
-      out-of-glob reads, including all four incident classes above. It runs in `enforce` mode in
+      `tests/test_data_read_guard.py`) is the primary enforcement and the check that fails on a
+      violation. It catches unmarked and out-of-glob reads, including both incidents above. It runs in `enforce` mode in
       the `stateful-native` recipe of the `justfile` and in the `stateful-probe` recipe (the
       selected subset run at check and submit), so a violation surfaces in the stateful lane or
       probe and not in the unit lane.
     - The **static backstop** `scripts/check_data_read_anchors.py` (run by
       `architecture-structural-check`; its tests are `tests/test_check_data_read_anchors.py`)
       fails a test module that anchors on the repository root and declares no marker. It does
-      **not** catch the incident classes above: a sqlite `file:` URI, a Hypothesis constants
-      read, a spawned script that counts as a `**` read, or a read of `src/beadhive/release.py`
-      by a path that is not a root anchor. It also exempts 49 pending modules listed in
-      `tests/data_read_anchor_allowlist.toml`, which drain under `bh-52i1pm`.
-    - The enforcement field names the backstop because it is the only part that runs in the
-      structural gate on every change; the runtime guard is the stronger, later check.
+      **not** catch the incidents above: a spawned script that counts as a `**` read, or a read
+      of `src/beadhive/release.py` by a path that is not a root anchor. It also exempts 49
+      pending modules listed in `tests/data_read_anchor_allowlist.toml`. That list is a standing
+      ratchet (an entry that no longer needs it is reported stale and must be deleted, so it only
+      shrinks); its original owner `bh-52i1pm` is closed and left those modules pending, and no
+      open bead owns draining it.
+    - The backstop runs in the structural gate on every change; the guard is the stronger, later
+      check.
   - A spawned repo script, `bh`, `python -m beadhive` or recipe-running `just` needs
     `paths=["**"]`. Never declare `reads_host` to cover a checkout read. The full procedure is in
     [Test process policy](../TEST_PROCESS_POLICY.md), "Tests that read the checkout as data".
@@ -168,7 +173,9 @@ escape it.
   `docs/design/config-module-evidence.json`, `docs/design/attest-catalog-snapshot-v1.json`,
   `docs/design/transport-projection-inventory-v1.json`, `docs/design/module-inventory-v1.json`,
   `scripts/check_generated_evidence.py`; changes `any`
-- **enforcement:** repo-policy test `tests/unit/modules/config/test_dependency_ledger.py`
+- **enforcement:** repo-policy test set: `tests/unit/modules/config/test_dependency_ledger.py`,
+  `test_structural_metrics.py` and `test_module_evidence.py` in that directory; backstop
+  `architecture-structural-check` (justfile)
 - **evidence:** `bh-2kodj`
 - **note:** Stale generated evidence was the most common red result of the stateful lane
   (`bh-2kodj`): a change forgot to regenerate a ledger, metrics file, module evidence count or
@@ -177,8 +184,9 @@ escape it.
   `test_structural_metrics.py` and `test_module_evidence.py` in
   `tests/unit/modules/config/`. The module inventory, transport inventory, operation catalog,
   native impact map and daemon OpenAPI are checked by `--check` steps of
-  `architecture-structural-check` in the `justfile`. The attest catalog snapshot is covered only
-  by the pre-check below. The fast pre-check `scripts/check_generated_evidence.py` (recipe
+  `architecture-structural-check` in the `justfile`. The attest catalog snapshot is checked by
+  `scripts/check_native_impact_map.py` (`snapshot_catalog_errors`), which that recipe runs, and
+  by `tests/test_native_impact_map.py` and `tests/test_generate_attest_catalog_snapshot.py`. The fast pre-check `scripts/check_generated_evidence.py` (recipe
   `generated-evidence-check`, about 20 seconds) runs all of these generators in one pass; it is an
   early warning, not a gate step, and its own tests are `tests/test_check_generated_evidence.py`.
   It names the generator to re-run. The commit-policy ADR linked above stops committing
@@ -206,7 +214,7 @@ escape it.
 
 - **level:** MUST
 - **statement:** MUST: a test never waits on real time to make time pass; use an injected clock
-  or a readiness handshake, never a sleep or a retry.
+  or a readiness handshake, never a sleep or a retry loop.
 - **scope:** paths `tests/**/*.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
 - **evidence:** `bh-zbn8a`
@@ -217,7 +225,8 @@ escape it.
   load, is tracked by `bh-zy8cwr` (timing sweep 2), which covers the remaining timing flakes.
   `scripts/check_test_wall_clock.py` parses `tests/**` with the stdlib AST and
   fails on a `time.sleep` or `asyncio.sleep` with a non-zero wait and on an assert that compares
-  a measured duration to a bound. An accepted wait needs a reasoned entry in
+  a measured duration to a bound. It does not detect a retry loop: that half of the rule is
+  judgment, left to review. An accepted wait needs a reasoned entry in
   `tests/wall_clock_allowlist.toml`, and a stale entry fails, so the list only shrinks. Tests
   that measure elapsed time are `@pytest.mark.perf`, deselected from every gate lane. The guard
   runs in `architecture-structural-check`; its own tests are
@@ -248,11 +257,10 @@ escape it.
   stash, and never pop or drop a stash entry you did not create.
 - **scope:** paths `**`; changes `any`
 - **enforcement:** reminder
-- **evidence:** `feef65196`
+- **evidence:** `bh-vx6qni.4`
 - **note:** On 2026-12-07 the developer of `bh-vx6qni.4` ran `git stash pop` and popped the entry
   of another worktree (the `wt/bead/issue/bh-ohzms` branch), because every linked worktree shares
-  one `refs/stash`. The pop conflicted, so git kept the entry and nothing was lost. The sha is the
-  merge commit of that bead; the incident itself is recorded in the operator memory note
+  one `refs/stash`. The pop conflicted, so git kept the entry and nothing was lost. The incident itself is recorded in the operator memory note
   `no-git-stash-in-worktrees`, not in a bead. Nothing blocks the command: `src/beadhive/safety.py`
   only reports stash entries when it scans a repo, and no test forbids the call. So this is a
   reminder. It is not yet carried by any brief or role skill in the repo or the bh plugin (a
@@ -294,7 +302,8 @@ repo-policy key and the four judgment policies as review-attestation items or re
 | Judgment | reminder | INV-7, INV-8 | 2 |
 | **Total** | | | **8** |
 
-Deterministic: 4. Judgment: 4 (2 review-attestation items, 2 reminders). MUST: 7. SHOULD: 1.
+Deterministic: 4. Judgment: 4 (2 review-attestation items, 2 reminders). MUST: 7. SHOULD: 1. Level is independent of enforcement: INV-7 and INV-8 are MUST with only a
+reminder behind them.
 
 ## Consequences
 
