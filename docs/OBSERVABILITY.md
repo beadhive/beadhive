@@ -78,10 +78,13 @@ OTel is **disabled by default** and requires the optional extra to export anythi
 The OTel features require the `[otel]` extra. (FastMCP is a core dependency, so the
 installed `bh` already serves as an observaloop MCP client — see [MCP.md](MCP.md).)
 
+The native routes ([INSTALL.md](../INSTALL.md)) install the core `bh` without extras, so the
+`[otel]` extra **needs the best-effort uv fallback** today:
+
 ```sh
-pip install 'beadhive[otel]'
+uv tool install --force 'beadhive[otel]'
 # or
-uv tool install 'beadhive[otel]'
+pip install --upgrade 'beadhive[otel]'
 ```
 
 `just install` (the development recipe) does this automatically. Without the `[otel]` extra,

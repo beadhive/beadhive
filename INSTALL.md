@@ -305,12 +305,14 @@ to run, on either route.
 
 ### The binary channel, and keeping only one `bh`
 
-Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive`
-puts the Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
-aarch64 macOS), and a pure wheel puts the Python `bh` there everywhere else. Standalone archives
-(GitHub Release assets: the shell installer, `cargo binstall`) and the Homebrew bottle install the
-same shim elsewhere. Those install the Python payload with uv on the first run of each version, and
-need no preinstalled uv (see the next section).
+The native routes are primary: the shell installer and `cargo binstall` (GitHub Release assets) and
+the Homebrew bottle install the Rust shim, which installs the Python payload with uv on the first
+run of each version and needs no preinstalled uv (see the next section). The best-effort fallback,
+`uv tool install --force beadhive`, puts the Rust `bh` in the uv tool env on the three
+platform-wheel targets (x86_64 and aarch64 Linux, aarch64 macOS), and a pure wheel puts the Python
+`bh` there everywhere else. A long-running host (daemon, frame) does not upgrade by reinstalling
+by either route: once adopted, it upgrades with the release pointer (`bh host runtime stage`,
+`switch`, `confirm`; see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md#bootstrap-a-host)).
 
 Keep **one** `bh` on PATH, preferably the wheel's. If you have several, PATH order decides which
 runs, and `bh setup check` and `bh doctor` both report it: they name every copy, say which one
