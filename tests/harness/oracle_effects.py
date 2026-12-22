@@ -294,6 +294,44 @@ def _store_ids(reader: Callable[..., Any]) -> set[str]:
     return {str(row["id"]) for row in rows if "id" in row}
 
 
+#: ``bd show`` flag that adds each bead's comments to its JSON row.
+INCLUDE_COMMENTS = "--include-comments"
+
+
+def _show_all(reader: Callable[..., Any], ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Every bead's ``bd show`` row WITH its comments (``comments``), from ONE bd process for the
+    whole store (bh-pxwg1m), not two per bead: ``bd show ID... --include-comments``.
+
+    Each row is the one a one-id ``bd show ID`` gives plus the ``comments`` a ``bd comments ID``
+    lists, in the same order (checked on bd 1.3.4 and 1.4.0 against the fixture templates); the
+    one key the flag changes is put back: without the flag bd sets ``comments_omitted: true`` on a
+    bead that has comments, and with it bd lists them instead. bd leaves the field out for a bead
+    without comments, so a bead whose ``comment_count`` is not 0 that came back with no comments
+    is refused, never dumped as having none. Nothing else is derived: every other key is bd's."""
+    if not ids:
+        return {}
+    shown: dict[str, dict[str, Any]] = {}
+    for row in _read(reader, "show", *ids, INCLUDE_COMMENTS):
+        bead = str(row.get("id"))
+        if bead not in ids or bead in shown:
+            raise OracleError(f"bd show {INCLUDE_COMMENTS}: unexpected or repeated row {bead!r}")
+        listed = row.get("comments")
+        plain = {k: v for k, v in row.items() if k != "comments"}
+        if listed:
+            plain["comments_omitted"] = True
+        elif row.get("comment_count"):
+            raise OracleError(
+                f"bd show {INCLUDE_COMMENTS}: {bead} has comment_count "
+                f"{row['comment_count']} but no comments"
+            )
+        plain["comments"] = _as_list(listed)
+        shown[bead] = plain
+    missing = [bead for bead in ids if bead not in shown]
+    if missing:
+        raise OracleError(f"bd show {INCLUDE_COMMENTS}: no row for {missing}")
+    return shown
+
+
 def _dep_edge(owner: str, dep: Mapping[str, Any]) -> list[str]:
     source = dep.get("issue_id") or owner
     target = dep.get("depends_on_id") or dep.get("id") or ""
@@ -633,10 +671,10 @@ def beads_dump(
                 "run (record_case and replay_case do it before every run)"
             )
         out: dict[str, Any] = {"beads": {}, "gates": []}
-        for row in sorted(_read(reader, "list", "--all", "--limit", "0"), key=lambda r: r["id"]):
-            shown = _read(reader, "show", row["id"])
-            full = {**row, **(shown[0] if shown else {})}
-            full["comments"] = _read(reader, "comments", row["id"])
+        rows = sorted(_read(reader, "list", "--all", "--limit", "0"), key=lambda r: r["id"])
+        shown = _show_all(reader, [str(row["id"]) for row in rows])
+        for row in rows:
+            full = {**row, **shown[str(row["id"])]}
             out["beads"][full["id"]] = _bead_view(full)
         out["gates"] = [_drop_top(g, VOLATILE_KEYS) for g in _read(reader, "gate", "list", "--all")]
         if alias_ids:
