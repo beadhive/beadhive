@@ -121,8 +121,12 @@ class GroupKey:
     expected_seconds: float
     #: Whether an UNKNOWN (75) result blocks: only a required key's does.
     required: bool = True
+    #: An exit that reports "nothing ran": a skip, so it never blocks (the stateful probe's 5).
+    skip_rc: int | None = None
 
     def blocks(self, rc: int) -> bool:
+        if self.skip_rc is not None and rc == self.skip_rc:
+            return False
         return rc != 0 and not (rc == 75 and not self.required)
 
 

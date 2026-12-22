@@ -158,7 +158,9 @@ def test_open_pull_timeout_is_one_skip_line(root):
     assert len(out) == 1 and "skipped" in out[0] and "timed out" in out[0]
 
 
-def test_open_inventory_unbuildable_without_a_git_tree_is_one_skip_line(tmp_path):
+def test_open_inventory_unbuildable_without_a_git_tree_is_one_skip_line(tmp_path, monkeypatch):
+    # Stop git's upward search at tmp_path, so the result does not depend on where tmp sits.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     (tmp_path / "nowhere").mkdir()
     out = _run(tmp_path / "nowhere", ["component:work"])
     assert len(out) == 1 and "skipped" in out[0] and "inventory unavailable" in out[0]
@@ -333,6 +335,39 @@ def test_inventory_cache_write_failure_is_ignored(beadhive_tree, builds, monkeyp
     first = open_overlap.load_inventory(beadhive_tree)
     assert open_overlap.load_inventory(beadhive_tree) == first
     assert len(builds) == 2
+
+
+def test_cache_ignore_probe_timeout_is_ignored_and_the_check_still_runs(
+    beadhive_tree, builds, monkeypatch
+):
+    real = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if "check-ignore" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(open_overlap.subprocess, "run", run)
+    out = _run(
+        beadhive_tree,
+        ["path:src/beadhive/modules/work/a.py"],
+        [_claim("fm-7", "frame-x", "component:work")],
+    )
+    assert len(out) == 1 and "fm-7" in out[0] and "inventory unavailable" not in out[0]
+    assert not (beadhive_tree / ".bh").exists()
+
+
+def test_cache_key_file_is_probed_for_ignore_like_the_cache(beadhive_tree, builds):
+    (beadhive_tree / ".gitignore").write_text("/.bh/generated/module-inventory-v1.json\n")
+    _git(beadhive_tree, "add", ".gitignore")
+    open_overlap.load_inventory(beadhive_tree)
+    assert not (beadhive_tree / ".bh").exists()
+
+
+def test_no_footprint_skips_the_inventory_build(beadhive_tree, builds):
+    out = _run(beadhive_tree, ["unrelated:label"], [])
+    assert len(out) == 1 and "no footprint" in out[0]
+    assert builds == []
 
 
 def test_hive_without_the_beadhive_layout_is_skipped_without_a_build(tmp_path, builds):

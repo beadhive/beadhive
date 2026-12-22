@@ -8,7 +8,7 @@ bead `bh-vzvy5c`).
 **Supersedes:** `bh-8vmg94` (the seed refactor request; superseded by the implementation
 molecule once the operator approves its plan).
 **Amendment 1:** proposed 2026-12-22 (`bh-i56225`, epic `bh-vlre2x`), answering the independent
-review recorded on `bh-vzvy5c`. See [section 8](#8-amendment-1-independent-review-proposed).
+review recorded on `bh-vzvy5c`. See [section 8](#8-amendment-1-independent-review-accepted).
 Once accepted, section 8 wins wherever it differs from sections 1 to 7.
 
 ## Operator decisions (2026-12-22)
@@ -228,7 +228,7 @@ replan step is separate). Proposed molecule under epic `bh-vlifoe`:
    `v2.0.0/` freeze; reuse of the tier for leaf-onto-container merges (must apply identically to
    `scratch_merge_no_ff` and the land).
 
-## 8. Amendment 1: independent review (Proposed)
+## 8. Amendment 1: independent review (Accepted)
 
 **Status:** Proposed for operator acceptance (bead `bh-i56225`, epic `bh-vlre2x`). It answers
 the independent review of 2026-12-21 (verdict ACCEPT WITH CHANGES, recorded on `bh-vzvy5c`).
