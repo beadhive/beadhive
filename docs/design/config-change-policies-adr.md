@@ -69,7 +69,8 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   free-form map or under `additionalProperties`, because the fold follows `properties` (and
   `managed_repos` items) and nothing else, so such keys are invisible to it. The backstop is
   the `repo-policy` group of the stateful probe, which lists the test so `bh work check` and
-  submit run it when a change touches `src/*` or `tests/*`; before `bh-qxzifj.4` it ran only in the stateful lane
+  submit run it when a change touches `src/*` or `tests/*`;
+  before `bh-qxzifj.4` it ran only in the stateful lane
   at finish.
 
 ### CFG-2 A widened value of an existing key gets a VALUE_MIN_READER floor
@@ -288,8 +289,7 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
 Adopt CFG-1 to CFG-11 as policies in the shared format. The four deterministic policies are
 candidates for the registry's repo-policy key; the seven judgment policies are
 review-attestation items or reminders. CFG-1 and CFG-2 share one test, and that test
-compares only against the
-pinned v0.44.4 schema.
+compares only against the pinned v0.44.4 schema.
 
 ## Counts
 
