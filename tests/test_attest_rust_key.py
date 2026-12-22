@@ -378,3 +378,28 @@ def test_rust_env_moves_target_off_a_memory_backed_root(tmp_path: Path) -> None:
     )
     assert kept["CARGO_TARGET_DIR"] == "/keep/target"
     assert on_disk["CARGO_TARGET_DIR"] is None
+
+
+@pytest.mark.reads_repo(paths=["**"])
+@needs_bash
+def test_sccache_pin_writes_the_cap_once_and_never_rewrites_a_file(tmp_path: Path) -> None:
+    """bh-rn5oyv: the config pin gives a server started outside rust-env.sh the 30G cap."""
+    script = Path(__file__).resolve().parent.parent / "scripts" / "sccache-pin.sh"
+    conf = tmp_path / "cfg" / "sccache" / "config.toml"
+    env = {"PATH": os.environ["PATH"], "SCCACHE_CONF": str(conf)}
+
+    def run() -> str:
+        done = subprocess.run(
+            ["bash", str(script)], env=env, capture_output=True, text=True, check=True
+        )
+        return done.stdout
+
+    assert "wrote" in run()
+    assert conf.read_text() == "[cache.disk]\nsize = 32212254720\n"  # 30 GiB
+    assert "already pins a size" in run()
+    conf.write_text("[cache.disk]\nsize = 1\n")
+    run()
+    assert conf.read_text() == "[cache.disk]\nsize = 1\n"
+    conf.write_text('basedirs = ["/x"]\n')
+    assert "[cache.disk]" in run()
+    assert conf.read_text() == 'basedirs = ["/x"]\n'

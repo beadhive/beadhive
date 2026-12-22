@@ -483,10 +483,9 @@ def _live(state):
     def read(*args):
         if args[0] == "list":
             return [dict(r) for r in state["rows"]]
-        if args[0] == "show":
-            return [dict(next(r for r in state["rows"] if r["id"] == args[1]))]
-        if args[0] == "comments":
-            return []
+        if args[0] == "show":  # bd show ID... --include-comments: one row per id, in order
+            ids = [a for a in args[1:] if a != fx.INCLUDE_COMMENTS]
+            return [dict(next(r for r in state["rows"] if r["id"] == i)) for i in ids]
         return [dict(g) for g in state.get("gates", ())]
 
     return read
@@ -523,6 +522,60 @@ def test_beads_dump_unreadable_fixture_raises_not_empty():
     state["broken"] = True
     with pytest.raises(OracleError):  # at dump time
         dumper()
+
+
+def test_beads_dump_reads_every_bead_in_one_bd_show_and_refuses_missing_comments():
+    """bh-pxwg1m: one ``bd show ID... --include-comments`` for every row and its comments,
+    whatever the bead count. The comments come from it, ``comments_omitted`` is what the plain
+    ``bd show`` sets, and a counted comment that does not come back, a stray row and a missing
+    row all fail."""
+    calls = []
+    rows = [_bead("bh-1", "a", comment_count=1), _bead("bh-2", "b", comment_count=0)]
+    note = {"id": "c-1", "issue_id": "bh-1", "author": "Fixture", "text": "hi"}
+
+    def store(with_note=True):
+        def read(*args):
+            calls.append(args)
+            if args[0] == "list":
+                return [dict(r) for r in rows]
+            if args[0] == "show":
+                assert args[-1] == fx.INCLUDE_COMMENTS
+                out = [dict(r) for r in rows]
+                if with_note:
+                    out[0]["comments"] = [note]
+                return out
+            return []
+
+        return read
+
+    dumped = json.loads(fx.beads_dump(Path("."), read=store(), alias_ids=False)())
+    assert dumped["beads"]["bh-1"]["comments"] == [{k: v for k, v in note.items() if k != "id"}]
+    assert dumped["beads"]["bh-1"]["comments_omitted"] is True
+    assert dumped["beads"]["bh-2"]["comments"] == []
+    assert "comments_omitted" not in dumped["beads"]["bh-2"]
+    assert calls == [
+        ("list", "--all", "--limit", "0"),
+        ("show", "bh-1", "bh-2", fx.INCLUDE_COMMENTS),
+        ("gate", "list", "--all"),
+    ]
+    with pytest.raises(OracleError, match="comment_count 1 but no comments"):
+        fx.beads_dump(Path("."), read=store(with_note=False), alias_ids=False)()
+
+    def answering(shown):
+        def read(*args):
+            if args[0] == "show":
+                return shown
+            return [dict(r) for r in rows] if args[0] == "list" else []
+
+        return read
+
+    with pytest.raises(OracleError, match="unexpected or repeated row 'bh-9'"):
+        fx.beads_dump(Path("."), read=answering([_bead("bh-9", "x")]), alias_ids=False)()
+    with pytest.raises(OracleError, match="unexpected or repeated row 'bh-2'"):
+        twice = [dict(rows[1]), dict(rows[1])]
+        fx.beads_dump(Path("."), read=answering(twice), alias_ids=False)()
+    with pytest.raises(OracleError, match=r"no row for \['bh-1'\]"):
+        fx.beads_dump(Path("."), read=answering([dict(rows[1])]), alias_ids=False)()
 
 
 def test_bead_ids_are_snapshotted_before_each_run_not_when_the_dumper_is_built(tmp_path):

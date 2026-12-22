@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import functools
 import hashlib
 import inspect
 import json
@@ -50,6 +51,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -309,6 +311,34 @@ class TemplateCache:
                     raise
             return self._built[name]
 
+    def prewarm(self, names: Sequence[str], jobs: int) -> None:
+        """Build the templates ``names`` CONCURRENTLY (bh-pxwg1m), each exactly as ``get`` builds
+        it, so parallel cases do not queue behind one ``get`` lock while every template is built
+        in turn. Call it before the cases start: a ``get`` of the same name racing it would build
+        into the same folder. A template that fails to build is left unbuilt (and its half-built
+        tree removed): the cases that need it then fail by name through ``get``."""
+        with self._lock:
+            todo = sorted(set(names) - set(self._built))
+            if not todo:
+                return
+            if self._scratch is None:
+                self._scratch = Path(tempfile.mkdtemp(prefix="oracle-templates-"))
+                atexit.register(shutil.rmtree, self._scratch, ignore_errors=True)
+            scratch = self._scratch
+
+        def one(name: str) -> None:
+            dest = scratch / name
+            try:
+                built = build_template(self.templates_root, name, dest)
+            except Exception:
+                shutil.rmtree(dest, ignore_errors=True)
+                return
+            with self._lock:
+                self._built.setdefault(name, built)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(todo)))) as pool:
+            list(pool.map(one, todo))
+
 
 # --- fixtures ------------------------------------------------------------------------------------
 
@@ -447,6 +477,26 @@ def build_case_fixture(
     )
 
 
+def recorded_templates(corpus: Path, operations: Sequence[str] | None = None) -> set[str]:
+    """The fixture templates the cases of ``corpus`` (or of ``operations``) record. An unreadable
+    entry contributes nothing here: the replay itself fails that case by name."""
+    names: set[str] = set()
+    if not corpus.is_dir():
+        return names
+    for folder in sorted(p for p in corpus.iterdir() if p.is_dir()):
+        if operations is not None and folder.name not in operations:
+            continue
+        try:
+            cases = oc._read_index(folder).get("cases", {})
+        except (OSError, ValueError, AttributeError):
+            continue
+        for entry in cases.values() if isinstance(cases, dict) else ():
+            fixture = entry.get("fixture") if isinstance(entry, dict) else None
+            if isinstance(fixture, dict) and isinstance(fixture.get("template"), str):
+                names.add(fixture["template"])
+    return names
+
+
 def corpus_fixture_factory(
     corpus: Path,
     templates_root: Path,
@@ -463,6 +513,9 @@ def corpus_fixture_factory(
     """
     shared = cache or TemplateCache(templates_root)
     fallback = rn.config_fixture_factory(list(argv0), fallback_template)
+    # Read once per factory (bh-pxwg1m: it was two processes per case); every case of the run
+    # still compares its recorded tools against it.
+    installed_tools = functools.cache(tool_versions)
 
     def build(case_dir: Path, operation: str, name: str) -> rn.CaseFixture:
         recorded = oc.load_case(corpus / operation, name).fixture
@@ -475,7 +528,7 @@ def corpus_fixture_factory(
                 f"{operation}/{name}: fixture template {template!r} changed since the recording "
                 f"(digest {actual[:12]}, recorded {recorded['digest'][:12]}); re-record the corpus"
             )
-        installed = tool_versions()
+        installed = installed_tools()
         if installed != recorded.get("tools"):
             raise TemplateError(
                 f"{operation}/{name}: tool versions changed since the recording "

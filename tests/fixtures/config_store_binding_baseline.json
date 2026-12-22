@@ -1450,6 +1450,10 @@
               "carry": {
                 "max_roots": 3
               },
+              "check_subset": {
+                "enabled": true,
+                "recipe_prefix": "check-subset-"
+              },
               "model": "legacy",
               "profiles": {},
               "push": {
