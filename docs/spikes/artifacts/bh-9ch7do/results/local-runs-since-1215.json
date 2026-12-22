@@ -1,0 +1,655 @@
+{
+ "since": "2026-12-15",
+ "rows": [
+  {
+   "key": "architecture-contracts",
+   "phase": "*",
+   "n": 316,
+   "p50_s": 62.7,
+   "p90_s": 74.2,
+   "max_s": 146.8,
+   "peak_mb_p50": 505,
+   "peak_mb_max": 600
+  },
+  {
+   "key": "architecture-contracts",
+   "phase": "check",
+   "n": 224,
+   "p50_s": 62.8,
+   "p90_s": 73.9,
+   "max_s": 96.2,
+   "peak_mb_p50": 506,
+   "peak_mb_max": 599
+  },
+  {
+   "key": "architecture-contracts",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "architecture-contracts",
+   "phase": "molecule",
+   "n": 39,
+   "p50_s": 62.8,
+   "p90_s": 69.9,
+   "max_s": 89.5,
+   "peak_mb_p50": 507,
+   "peak_mb_max": 600
+  },
+  {
+   "key": "architecture-contracts",
+   "phase": "postland",
+   "n": 4,
+   "p50_s": 86.4,
+   "p90_s": 146.8,
+   "max_s": 146.8,
+   "peak_mb_p50": 519,
+   "peak_mb_max": 548
+  },
+  {
+   "key": "architecture-contracts",
+   "phase": "submit",
+   "n": 47,
+   "p50_s": 61.9,
+   "p90_s": 72.4,
+   "max_s": 83.6,
+   "peak_mb_p50": 499,
+   "peak_mb_max": 556
+  },
+  {
+   "key": "architecture-contracts",
+   "phase": "validation",
+   "n": 1,
+   "p50_s": 74.2,
+   "p90_s": 74.2,
+   "max_s": 74.2,
+   "peak_mb_p50": 507,
+   "peak_mb_max": 507
+  },
+  {
+   "key": "bd-cli",
+   "phase": "*",
+   "n": 186,
+   "p50_s": 55.4,
+   "p90_s": 63.6,
+   "max_s": 101.9,
+   "peak_mb_p50": 1206,
+   "peak_mb_max": 2237
+  },
+  {
+   "key": "bd-cli",
+   "phase": "check",
+   "n": 125,
+   "p50_s": 55.9,
+   "p90_s": 66.7,
+   "max_s": 101.9,
+   "peak_mb_p50": 1207,
+   "peak_mb_max": 2187
+  },
+  {
+   "key": "bd-cli",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "bd-cli",
+   "phase": "molecule",
+   "n": 27,
+   "p50_s": 54.3,
+   "p90_s": 57.1,
+   "max_s": 59.3,
+   "peak_mb_p50": 1245,
+   "peak_mb_max": 2237
+  },
+  {
+   "key": "bd-cli",
+   "phase": "postland",
+   "n": 3,
+   "p50_s": 54.4,
+   "p90_s": 60.3,
+   "max_s": 60.3,
+   "peak_mb_p50": 1287,
+   "peak_mb_max": 1319
+  },
+  {
+   "key": "bd-cli",
+   "phase": "submit",
+   "n": 19,
+   "p50_s": 54.3,
+   "p90_s": 69.3,
+   "max_s": 80.9,
+   "peak_mb_p50": 1189,
+   "peak_mb_max": 1241
+  },
+  {
+   "key": "bd-cli",
+   "phase": "validation",
+   "n": 11,
+   "p50_s": 52.3,
+   "p90_s": 56.4,
+   "max_s": 86.4,
+   "peak_mb_p50": 1211,
+   "peak_mb_max": 1277
+  },
+  {
+   "key": "demos",
+   "phase": "*",
+   "n": 24,
+   "p50_s": 193.1,
+   "p90_s": 211.6,
+   "max_s": 238.1,
+   "peak_mb_p50": 459,
+   "peak_mb_max": 548
+  },
+  {
+   "key": "demos",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "demos",
+   "phase": "validation",
+   "n": 23,
+   "p50_s": 195.0,
+   "p90_s": 211.6,
+   "max_s": 238.1,
+   "peak_mb_p50": 459,
+   "peak_mb_max": 548
+  },
+  {
+   "key": "docs",
+   "phase": "*",
+   "n": 327,
+   "p50_s": 25.1,
+   "p90_s": 31.1,
+   "max_s": 49.0,
+   "peak_mb_p50": 306,
+   "peak_mb_max": 376
+  },
+  {
+   "key": "docs",
+   "phase": "check",
+   "n": 223,
+   "p50_s": 25.1,
+   "p90_s": 31.1,
+   "max_s": 43.7,
+   "peak_mb_p50": 302,
+   "peak_mb_max": 370
+  },
+  {
+   "key": "docs",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "docs",
+   "phase": "molecule",
+   "n": 37,
+   "p50_s": 25.9,
+   "p90_s": 30.0,
+   "max_s": 37.5,
+   "peak_mb_p50": 316,
+   "peak_mb_max": 376
+  },
+  {
+   "key": "docs",
+   "phase": "postland",
+   "n": 4,
+   "p50_s": 29.2,
+   "p90_s": 34.4,
+   "max_s": 34.4,
+   "peak_mb_p50": 323,
+   "peak_mb_max": 335
+  },
+  {
+   "key": "docs",
+   "phase": "submit",
+   "n": 42,
+   "p50_s": 23.6,
+   "p90_s": 31.2,
+   "max_s": 37.8,
+   "peak_mb_p50": 306,
+   "peak_mb_max": 355
+  },
+  {
+   "key": "docs",
+   "phase": "validation",
+   "n": 20,
+   "p50_s": 21.9,
+   "p90_s": 26.7,
+   "max_s": 49.0,
+   "peak_mb_p50": 342,
+   "peak_mb_max": 364
+  },
+  {
+   "key": "hq-storage",
+   "phase": "*",
+   "n": 184,
+   "p50_s": 32.4,
+   "p90_s": 39.4,
+   "max_s": 52.7,
+   "peak_mb_p50": 527,
+   "peak_mb_max": 970
+  },
+  {
+   "key": "hq-storage",
+   "phase": "check",
+   "n": 122,
+   "p50_s": 33.2,
+   "p90_s": 39.7,
+   "max_s": 52.7,
+   "peak_mb_p50": 527,
+   "peak_mb_max": 963
+  },
+  {
+   "key": "hq-storage",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "hq-storage",
+   "phase": "molecule",
+   "n": 27,
+   "p50_s": 30.3,
+   "p90_s": 34.2,
+   "max_s": 36.0,
+   "peak_mb_p50": 535,
+   "peak_mb_max": 604
+  },
+  {
+   "key": "hq-storage",
+   "phase": "postland",
+   "n": 3,
+   "p50_s": 28.4,
+   "p90_s": 29.6,
+   "max_s": 29.6,
+   "peak_mb_p50": 545,
+   "peak_mb_max": 970
+  },
+  {
+   "key": "hq-storage",
+   "phase": "submit",
+   "n": 20,
+   "p50_s": 31.7,
+   "p90_s": 40.1,
+   "max_s": 45.3,
+   "peak_mb_p50": 518,
+   "peak_mb_max": 970
+  },
+  {
+   "key": "hq-storage",
+   "phase": "validation",
+   "n": 11,
+   "p50_s": 31.1,
+   "p90_s": 36.1,
+   "max_s": 49.2,
+   "peak_mb_p50": 531,
+   "peak_mb_max": 552
+  },
+  {
+   "key": "integration",
+   "phase": "*",
+   "n": 16,
+   "p50_s": 968.2,
+   "p90_s": 997.3,
+   "max_s": 1001.5,
+   "peak_mb_p50": 12504,
+   "peak_mb_max": 13103
+  },
+  {
+   "key": "integration",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "integration",
+   "phase": "validation",
+   "n": 15,
+   "p50_s": 971.2,
+   "p90_s": 997.3,
+   "max_s": 1001.5,
+   "peak_mb_p50": 12504,
+   "peak_mb_max": 13103
+  },
+  {
+   "key": "packages",
+   "phase": "*",
+   "n": 192,
+   "p50_s": 71.8,
+   "p90_s": 91.1,
+   "max_s": 193.9,
+   "peak_mb_p50": 986,
+   "peak_mb_max": 1025
+  },
+  {
+   "key": "packages",
+   "phase": "check",
+   "n": 130,
+   "p50_s": 72.0,
+   "p90_s": 82.4,
+   "max_s": 106.9,
+   "peak_mb_p50": 987,
+   "peak_mb_max": 1022
+  },
+  {
+   "key": "packages",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "packages",
+   "phase": "molecule",
+   "n": 28,
+   "p50_s": 73.5,
+   "p90_s": 112.4,
+   "max_s": 143.8,
+   "peak_mb_p50": 988,
+   "peak_mb_max": 1007
+  },
+  {
+   "key": "packages",
+   "phase": "postland",
+   "n": 3,
+   "p50_s": 125.0,
+   "p90_s": 193.9,
+   "max_s": 193.9,
+   "peak_mb_p50": 409,
+   "peak_mb_max": 1025
+  },
+  {
+   "key": "packages",
+   "phase": "submit",
+   "n": 19,
+   "p50_s": 69.5,
+   "p90_s": 85.0,
+   "max_s": 91.1,
+   "peak_mb_p50": 974,
+   "peak_mb_max": 1001
+  },
+  {
+   "key": "packages",
+   "phase": "validation",
+   "n": 11,
+   "p50_s": 69.6,
+   "p90_s": 98.5,
+   "max_s": 123.6,
+   "peak_mb_p50": 1000,
+   "peak_mb_max": 1023
+  },
+  {
+   "key": "root-composition",
+   "phase": "*",
+   "n": 48,
+   "p50_s": 278.9,
+   "p90_s": 307.0,
+   "max_s": 385.8,
+   "peak_mb_p50": 1254,
+   "peak_mb_max": 3556
+  },
+  {
+   "key": "root-composition",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "root-composition",
+   "phase": "molecule",
+   "n": 32,
+   "p50_s": 278.9,
+   "p90_s": 307.0,
+   "max_s": 362.5,
+   "peak_mb_p50": 1255,
+   "peak_mb_max": 3556
+  },
+  {
+   "key": "root-composition",
+   "phase": "postland",
+   "n": 3,
+   "p50_s": 273.5,
+   "p90_s": 385.8,
+   "max_s": 385.8,
+   "peak_mb_p50": 1205,
+   "peak_mb_max": 1257
+  },
+  {
+   "key": "root-composition",
+   "phase": "validation",
+   "n": 12,
+   "p50_s": 281.0,
+   "p90_s": 295.2,
+   "max_s": 311.7,
+   "peak_mb_p50": 1231,
+   "peak_mb_max": 1365
+  },
+  {
+   "key": "rust",
+   "phase": "*",
+   "n": 62,
+   "p50_s": 564.2,
+   "p90_s": 881.3,
+   "max_s": 1092.4,
+   "peak_mb_p50": 2398,
+   "peak_mb_max": 6501
+  },
+  {
+   "key": "rust",
+   "phase": "check",
+   "n": 38,
+   "p50_s": 539.0,
+   "p90_s": 782.6,
+   "max_s": 855.3,
+   "peak_mb_p50": 2099,
+   "peak_mb_max": 6501
+  },
+  {
+   "key": "rust",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "rust",
+   "phase": "molecule",
+   "n": 10,
+   "p50_s": 683.8,
+   "p90_s": 886.0,
+   "max_s": 922.0,
+   "peak_mb_p50": 5149,
+   "peak_mb_max": 6125
+  },
+  {
+   "key": "rust",
+   "phase": "postland",
+   "n": 1,
+   "p50_s": 768.3,
+   "p90_s": 768.3,
+   "max_s": 768.3,
+   "peak_mb_p50": 5390,
+   "peak_mb_max": 5390
+  },
+  {
+   "key": "rust",
+   "phase": "submit",
+   "n": 3,
+   "p50_s": 475.6,
+   "p90_s": 551.9,
+   "max_s": 551.9,
+   "peak_mb_p50": 1107,
+   "peak_mb_max": 1802
+  },
+  {
+   "key": "rust",
+   "phase": "validation",
+   "n": 9,
+   "p50_s": 814.3,
+   "p90_s": 1090.6,
+   "max_s": 1092.4,
+   "peak_mb_p50": 3865,
+   "peak_mb_max": 6413
+  },
+  {
+   "key": "stateful",
+   "phase": "*",
+   "n": 40,
+   "p50_s": 479.1,
+   "p90_s": 581.8,
+   "max_s": 949.1,
+   "peak_mb_p50": 11151,
+   "peak_mb_max": 12249
+  },
+  {
+   "key": "stateful",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "stateful",
+   "phase": "molecule",
+   "n": 23,
+   "p50_s": 479.6,
+   "p90_s": 516.9,
+   "max_s": 598.5,
+   "peak_mb_p50": 11143,
+   "peak_mb_max": 12249
+  },
+  {
+   "key": "stateful",
+   "phase": "postland",
+   "n": 4,
+   "p50_s": 543.3,
+   "p90_s": 626.5,
+   "max_s": 626.5,
+   "peak_mb_p50": 10633,
+   "peak_mb_max": 11151
+  },
+  {
+   "key": "stateful",
+   "phase": "validation",
+   "n": 12,
+   "p50_s": 437.5,
+   "p90_s": 943.6,
+   "max_s": 949.1,
+   "peak_mb_p50": 11417,
+   "peak_mb_max": 12193
+  },
+  {
+   "key": "unit",
+   "phase": "*",
+   "n": 347,
+   "p50_s": 3.2,
+   "p90_s": 7.1,
+   "max_s": 56.1,
+   "peak_mb_p50": 157,
+   "peak_mb_max": 296
+  },
+  {
+   "key": "unit",
+   "phase": "check",
+   "n": 252,
+   "p50_s": 3.3,
+   "p90_s": 7.2,
+   "max_s": 12.5,
+   "peak_mb_p50": 157,
+   "peak_mb_max": 291
+  },
+  {
+   "key": "unit",
+   "phase": "full-gate-key",
+   "n": 1,
+   "p50_s": 0.0,
+   "p90_s": 0.0,
+   "max_s": 0.0,
+   "peak_mb_p50": null,
+   "peak_mb_max": null
+  },
+  {
+   "key": "unit",
+   "phase": "molecule",
+   "n": 39,
+   "p50_s": 3.1,
+   "p90_s": 4.2,
+   "max_s": 9.7,
+   "peak_mb_p50": 159,
+   "peak_mb_max": 239
+  },
+  {
+   "key": "unit",
+   "phase": "postland",
+   "n": 4,
+   "p50_s": 8.2,
+   "p90_s": 56.1,
+   "max_s": 56.1,
+   "peak_mb_p50": 153,
+   "peak_mb_max": 182
+  },
+  {
+   "key": "unit",
+   "phase": "submit",
+   "n": 50,
+   "p50_s": 3.2,
+   "p90_s": 6.3,
+   "max_s": 8.1,
+   "peak_mb_p50": 154,
+   "peak_mb_max": 296
+  },
+  {
+   "key": "unit",
+   "phase": "validation",
+   "n": 1,
+   "p50_s": 3.3,
+   "p90_s": 3.3,
+   "max_s": 3.3,
+   "peak_mb_p50": 218,
+   "peak_mb_max": 218
+  }
+ ]
+}

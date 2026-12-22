@@ -1,0 +1,2210 @@
+{
+ "run_id": 51155224238,
+ "tree": "18cbeb56c275374a5ffb026751ab5606dbc9ab5e",
+ "draft": "docs/spikes/artifacts/bh-9ch7do/draft-routing.json",
+ "keys": {
+  "docs": {
+   "aggregate": "pass",
+   "aggregate_reasons": [],
+   "cmd_hash": "826b1d4bffe1afca",
+   "signed_cmd_hash": "826b1d4bffe1afca",
+   "fence": "not-applicable",
+   "fence_mechanisms": [],
+   "junit": {
+    "errors": 0,
+    "expected": false,
+    "failed": 0,
+    "passed": 0,
+    "sha256": null,
+    "skipped": 0,
+    "tests": 0
+   },
+   "columns": {
+    "submit": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fence-exempt key"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "merge": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fence-exempt key"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "finish-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fence-exempt key"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "release-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fence-exempt key"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    }
+   }
+  },
+  "packages": {
+   "aggregate": "pass",
+   "aggregate_reasons": [],
+   "cmd_hash": "28e9a7e6f62a4df9",
+   "signed_cmd_hash": "28e9a7e6f62a4df9",
+   "fence": "fenced",
+   "fence_mechanisms": [
+    "sysctl"
+   ],
+   "junit": {
+    "errors": 0,
+    "expected": true,
+    "failed": 0,
+    "passed": 2514,
+    "sha256": "cd4258e3a86417aecef861f4e14f5510da4d2b27cb73f7b7a2a523f2e7da4372",
+    "skipped": 45,
+    "tests": 2559
+   },
+   "columns": {
+    "submit": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "2559 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "merge": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "2559 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "finish-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "2559 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "release-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "2559 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    }
+   }
+  },
+  "bd-cli": {
+   "aggregate": "pass",
+   "aggregate_reasons": [],
+   "cmd_hash": "343b0e180f2bff22",
+   "signed_cmd_hash": "343b0e180f2bff22",
+   "fence": "fenced",
+   "fence_mechanisms": [
+    "sysctl"
+   ],
+   "junit": {
+    "errors": 0,
+    "expected": true,
+    "failed": 0,
+    "passed": 86,
+    "sha256": "be2a091be1c8bf0364205e2025ad29ef7c72fa78a7efbf7e2d0ae252d5a8e1e8",
+    "skipped": 0,
+    "tests": 86
+   },
+   "columns": {
+    "submit": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "86 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "merge": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "86 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "finish-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "86 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "release-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "86 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    }
+   }
+  },
+  "hq-storage": {
+   "aggregate": "pass",
+   "aggregate_reasons": [],
+   "cmd_hash": "a00230144882db2d",
+   "signed_cmd_hash": "a00230144882db2d",
+   "fence": "fenced",
+   "fence_mechanisms": [
+    "sysctl"
+   ],
+   "junit": {
+    "errors": 0,
+    "expected": true,
+    "failed": 0,
+    "passed": 269,
+    "sha256": "cb71e710d966eb1e070b5d017ea3fa9cdf0d6c007cd33ad493c409ec6ac0e57c",
+    "skipped": 5,
+    "tests": 274
+   },
+   "columns": {
+    "submit": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "274 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "merge": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "274 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "finish-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "274 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "release-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "274 test(s)"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    }
+   }
+  },
+  "demos": {
+   "aggregate": "pass",
+   "aggregate_reasons": [],
+   "cmd_hash": "dafc36d14174c0a9",
+   "signed_cmd_hash": "dafc36d14174c0a9",
+   "fence": "fenced",
+   "fence_mechanisms": [
+    "sysctl"
+   ],
+   "junit": {
+    "errors": 0,
+    "expected": false,
+    "failed": 0,
+    "passed": 0,
+    "sha256": null,
+    "skipped": 0,
+    "tests": 0
+   },
+   "columns": {
+    "submit": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "merge": {
+     "accepted": true,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "finish-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    },
+    "release-exact": {
+     "accepted": false,
+     "checks": [
+      [
+       "trust-config",
+       true,
+       "holds"
+      ],
+      [
+       "routed",
+       true,
+       "holds"
+      ],
+      [
+       "dispatch-shape",
+       true,
+       "holds"
+      ],
+      [
+       "mode",
+       true,
+       "holds"
+      ],
+      [
+       "accept-at",
+       true,
+       "holds"
+      ],
+      [
+       "accept-keys",
+       true,
+       "holds"
+      ],
+      [
+       "local-landing",
+       true,
+       "holds"
+      ],
+      [
+       "finish-landing",
+       true,
+       "holds"
+      ],
+      [
+       "signed",
+       true,
+       "holds"
+      ],
+      [
+       "trusted-root",
+       true,
+       "holds"
+      ],
+      [
+       "verified",
+       true,
+       "signed at 2026-12-22 19:59:51+00:00"
+      ],
+      [
+       "run-binding",
+       true,
+       "holds"
+      ],
+      [
+       "request-binding",
+       true,
+       "holds"
+      ],
+      [
+       "candidate",
+       false,
+       "no route ledger entry facts for the run"
+      ],
+      [
+       "green",
+       true,
+       "holds"
+      ],
+      [
+       "shards",
+       true,
+       "1 shard(s)"
+      ],
+      [
+       "shard-verdicts",
+       true,
+       "holds"
+      ],
+      [
+       "junit",
+       true,
+       "no JUnit report expected"
+      ],
+      [
+       "fence",
+       true,
+       "fenced by sysctl"
+      ],
+      [
+       "cache",
+       true,
+       "holds"
+      ],
+      [
+       "runner",
+       true,
+       "holds"
+      ]
+     ]
+    }
+   }
+  }
+ }
+}
