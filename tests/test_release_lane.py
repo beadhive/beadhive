@@ -738,6 +738,7 @@ def test_lane_end_ends_only_bs_lane_and_never_raises(tmp_path, monkeypatch):
     assert release.lane_end(B, why="x") is False
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/release.py"])
 def test_recover_apply_ends_the_lane():
     """``bh release recover --apply`` (abandon) ends the lane once its undo succeeded."""
     text = (ROOT / "src" / "beadhive" / "release.py").read_text(encoding="utf-8")
