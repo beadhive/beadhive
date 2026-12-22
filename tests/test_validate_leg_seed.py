@@ -619,9 +619,7 @@ def test_a_malformed_root_pin_is_refused_before_gh_runs(roots, tmp_path):
 # ---- the CLI end to end, with a fake gh on PATH and a planted token ------------------------------
 
 
-@pytest.mark.reads_repo(
-    paths=["scripts/validate_leg_seed.py", "scripts/validate_runner.py", "scripts/validate_seed.py"]
-)
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_cli_runs_gh_by_name_and_never_prints_the_token(roots, tmp_path):
     base, home, digest = roots
     canned = tmp_path / "canned"
