@@ -77,8 +77,22 @@ def test_merge_and_refine_have_one_injected_implementation_behind_the_facade(
     assert next(iter(inspect.signature(implementation).parameters)) == "api"
     assert f"{module_name}.impl_{operation}" in facade_source
     assert "sys.modules[__name__]" in facade_source
-    assert len(facade_node.body) == 2
-    assert isinstance(facade_node.body[-1], ast.Return)
+    body = facade_node.body
+    # A lifecycle verb refuses to start while the host is quiet (bh-d1d87j). That one call is
+    # the CLI facade's own, before any delegation, so the contract is read after it.
+    if len(body) == 3 and _is_quiet_guard(body[1]):
+        body = [body[0], body[2]]
+    assert len(body) == 2
+    assert isinstance(body[-1], ast.Return)
+
+
+def _is_quiet_guard(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "_refuse_if_quiet"
+    )
 
 
 def test_extracted_services_do_not_import_the_mutable_work_facade():
