@@ -74,7 +74,7 @@ class Shard:
 
     @property
     def label(self) -> str:
-        return f"{self.key}-{self.index}-of-{self.count}" if self.count > 1 else self.key
+        return f"{self.key}-{self.index}-of-{self.count}"
 
     def report(self) -> bytes:
         return _junit(self.cases)
@@ -163,7 +163,7 @@ def test_the_bh_ecvn5w_shape_is_decided():
 def test_a_single_shard_red_is_decided():
     shard = Shard(1, 1, outcome="fail", exit_code=1, cases=[("test_a", "failure", "assert")])
     reading = decide([shard])
-    assert reading.decided and reading.failing_shards == ("stateful",)
+    assert reading.decided and reading.failing_shards == ("stateful-1-of-1",)
 
 
 def test_a_declared_non_pytest_key_is_decided_on_its_exit_codes():

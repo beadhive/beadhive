@@ -337,3 +337,30 @@ def test_doctor_flags_a_hive_whose_validate_trigger_misses_the_ref_base(
     # The doctor section lists it with the config checks' own problems.
     data = report.routing_report(cfg, {}, problems=found)
     assert data["configured"] is True and data["problems"] == found
+
+
+# ---- trust ADR Amendment RR: the remote-red policy in the doctor section -------------------------
+
+
+def test_the_remote_red_policy_is_shown_only_when_set_and_an_inert_one_is_noted(capsys):
+    cfg = _cfg(FULL)
+    cfg["work"]["validation_trust"]["gh-actions"].update(
+        on_remote_red="local", on_remote_red_keys={"docs": "fail", "stateful": "fail"}
+    )
+    cfg["work"]["validation_trust"]["ghost"].update(on_remote_red="fail")
+    data = _routing_report(cfg, {})
+    (scope,) = data["scopes"]
+    trust = scope["backends"][0]["trust"]
+    assert trust["on_remote_red"] == "local"
+    assert trust["on_remote_red_keys"] == {"docs": "fail", "stateful": "fail"}
+    notes = "\n".join(data["notes"])
+    # gh-actions is in mode shadow and ghost is off: neither accepts at a gate column.
+    assert "work.validation_trust.gh-actions sets on_remote_red fail but accepts" in notes
+    assert "work.validation_trust.ghost sets on_remote_red fail but accepts" in notes
+    report.render(print, {**data, "shadow": []})
+    out = capsys.readouterr().out
+    assert "on_remote_red local (per key: docs fail, stateful fail)" in out
+    assert "• inert: work.validation_trust.ghost sets on_remote_red fail" in out
+    # The default row is what it was.
+    (plain,) = _routing_report(_cfg(FULL), {})["scopes"]
+    assert "on_remote_red" not in plain["backends"][0]["trust"]
