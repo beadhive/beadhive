@@ -74,3 +74,41 @@ def test_frontmatter_and_prose_do_not_disagree_about_the_uv_command():
     body = INSTALL_MD.read_text().split("---\n", 2)[2]
     assert "uv tool install --force" in body
     assert re.search(r"uv tool install(?! --force)", body) is None
+
+
+# bh-b2uvm1: the native routes and the release pointer lead; `uv tool install` is only the
+# labelled best-effort fallback (or the one way to add a Python extra, said with the reason).
+_REPO = INSTALL_MD.parent
+_FALLBACK_LABEL = re.compile(r"best-effort fallback|uv fallback|fallback", re.I)
+
+
+def test_extras_docs_label_uv_as_the_fallback_not_the_default():
+    docs = ["docs/MCP.md", "docs/OBSERVABILITY.md", "docs/XTDB-STORE.md", "docs/HQ.md"]
+    for rel in docs:
+        text = (_REPO / rel).read_text()
+        hits = [m.start() for m in re.finditer(r"uv tool install (?=--force|')", text)]
+        assert hits, f"{rel} lost its extra-install command"
+        for pos in hits:
+            window = text[max(0, pos - 400) : pos + 400]
+            assert _FALLBACK_LABEL.search(window), f"{rel}: unlabelled `uv tool install`"
+            assert text.startswith("uv tool install --force", pos), f"{rel}: needs --force"
+
+
+def test_upgrading_and_host_runtime_name_the_release_pointer_for_hosts():
+    for rel in ("docs/UPGRADING.md", "docs/HOST-RUNTIME.md"):
+        text = (_REPO / rel).read_text()
+        for verb in ("bh host runtime stage", "bh host runtime switch", "bh host runtime confirm"):
+            assert verb in text, f"{rel} must name `{verb}` as the host upgrade path"
+    assert "no sudo after adopt" in (_REPO / "docs/HOST-RUNTIME.md").read_text()
+
+
+def test_the_binary_channel_prose_does_not_call_the_wheel_primary():
+    body = INSTALL_MD.read_text()
+    assert "the PyPI wheel is the primary binary channel" not in body
+    assert "The native routes are primary" in body
+
+
+def test_onboarding_has_no_stale_current_install_path_text():
+    text = (_REPO / "docs/ONBOARDING.md").read_text()
+    assert "The current install path" not in text
+    assert "planned as a separate release track" not in text

@@ -531,11 +531,34 @@ frame grant ...; running current` and keeps running `<v>` (F8). Roll it back by 
 [root]** on the factory). It keeps `current`, `releases/` and `launcher/`. Unadopt on a frame was
 **not exercised** in the frame rehearsal.
 
+## The first real adoption: the factory, 2026-12-21
+
+The factory adopted its first pointer on 2026-12-21 at 23:14 PST, on release 0.54.5, as a real
+(not rehearsed) run. What it printed and what was read back afterwards:
+
+- `bh host runtime adopt` printed `adopted release 0.54.5 ... current -> releases/0.54.5 (first
+  pointer); launcher/bh-host-launch installed from 0.54.5's bin/bh; the system unit
+  beadhive-host.service runs the launcher through
+  /etc/systemd/system/beadhive-host.service.d/90-bh-host-runtime.conf`.
+- `bh host runtime status`: frame `true`, current `releases/0.54.5`, previous absent, switch
+  none recorded, launcher installed.
+- `systemctl`: `ExecStart=/home/bees/.beadhive/launcher/bh-host-launch`, `Restart=always`, and the
+  `DropInPaths` end with `90-bh-host-runtime.conf`.
+- The links resolve as `~/.local/bin/bh` to `~/.beadhive/bin/bh` to `releases/0.54.5/bin/bh`.
+- `bh host eligible`: all nine predicates pass.
+
+What differed from the plan: the frame marker was left unset in
+`/etc/beadhive/host-daemon/config.yaml`, and the cordon was skipped because the factory lacks the
+authority writer. The root step came through `/etc/sudoers.d/bh-host-runtime`; its wildcard is a
+follow-up (`bh-1n9mrb`). After adopt no step needs sudo: the next upgrade is `stage`, `switch`,
+`confirm`.
+
 ## What remains unproven
 
-- A real systemd manager starting, restarting (`Restart=always` after exit 75) and stopping the
-  adopted unit, and a real launchd doing the same; the rehearsal and tests used planted
-  `systemctl`, `loginctl` and `sudo`.
+- A real systemd manager restarting (`Restart=always` after exit 75) and stopping the adopted
+  unit **through a switch**, and a real launchd doing the same. The factory's real adoption
+  (2026-12-21) showed the unit configured to run the launcher, but no switch has run on it yet;
+  the rehearsal and tests used planted `systemctl`, `loginctl` and `sudo`.
 - The effect of `Requires=beadhive-host.service` on the Frame Bridge when `try-restart` runs; the
   Frame Bridge also keeps using the uv tool environment, with its `uv tool install --force` race.
 - Staging or adopting on an enrolled frame with a **real** HQ catalog: the frame rehearsal used a
@@ -571,7 +594,8 @@ Tests are in `tests/test_host_runtime_adopt.py`; the ones that run the real laun
 | frame: `bh-host-launch switch <v> --rollout`, `rollback --rollout`; exit 5 without it; exit 2 elsewhere | frame rehearsal 8; `test_rollout_is_wired_end_to_end_through_the_real_launcher_on_a_frame` |
 | frame: the gate's hold, `bh host runtime confirm`, launcher promotion | frame rehearsal 8; `test_rollout_is_wired_end_to_end_through_the_real_launcher_on_a_frame` |
 | frame: the launcher's crash-loop rollback refused | frame rehearsal 8; `test_the_real_launcher_start_mode_never_declares_a_rollout` |
-| frame: `bh host release-check`, `cordon`, `drain`, `park`, `resume`, `eligible`, `jq` on the seal, `systemctl show` and `try-restart` after a switch, unadopt | **not exercised** |
+| factory (real, 2026-12-21): `bh host runtime adopt` (first pointer, system-unit drop-in), `bh host runtime status`, `systemctl show` of `ExecStart`, `Restart` and `DropInPaths`, the `~/.local/bin/bh` link chain, `bh host eligible` (nine predicates) | the factory adoption above; `cordon` skipped (no authority writer) |
+| frame: `bh host release-check`, `cordon`, `drain`, `park`, `resume`, `jq` on the seal, `systemctl show` and `try-restart` after a switch, unadopt | **not exercised** |
 | linger refusal before any write | `test_a_linger_refusal_comes_before_any_write` (rehearsal 11 found the old behavior) |
 | `bh host runtime switch <v>` | rehearsal 5, 6 |
 | `bh host runtime confirm` | rehearsal 5 |
