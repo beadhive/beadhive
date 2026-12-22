@@ -130,6 +130,11 @@ def test_is_available_fastmcp_missing_emits_mcp_extra_hint(monkeypatch):
     core dep, NOT observaloop-not-found), warn-once, and the server is never probed."""
     monkeypatch.setattr(observaloop, "_resolve_command", lambda cfg=None: ["uv", "run", "obs-mcp"])
     monkeypatch.setattr(observaloop, "_fastmcp_importable", lambda: False)
+    from beadhive import install_plane
+
+    # The repair half is plane-derived; pin the plane so the hint does not read the host.
+    monkeypatch.setattr(install_plane, "detect", lambda **k: install_plane.RELEASE_POINTER)
+    monkeypatch.setattr(install_plane, "_frame_enrolled", lambda: False)
     probed: list = []
 
     async def _ping(_command):
@@ -143,7 +148,10 @@ def test_is_available_fastmcp_missing_emits_mcp_extra_hint(monkeypatch):
     assert observaloop.is_available() is False  # warn-once across calls
     assert [e for e, _ in warnings] == ["observaloop_install_hint"]
     hint = warnings[0][1]["hint"]
-    assert hint == observaloop._MCP_EXTRA_HINT
+    assert hint.startswith(observaloop._MCP_EXTRA_HINT)
+    # bh-h530od: the repair follows the plane — on an adopted host, the release pointer verbs.
+    assert "bh host runtime stage" in hint
+    assert "uv tool install" not in hint
     assert hint != observaloop._INSTALL_HINT  # not misdiagnosed as a missing plugin
     assert "mcp" in hint
     assert probed == []  # skips the probe that would ImportError on fastmcp

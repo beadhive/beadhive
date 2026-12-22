@@ -26,6 +26,13 @@ and the setup Guide say the same.
   bd 1.3.x. See the
   [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
   To upgrade, install the same output again.
+- **A long-running host (daemon, frame) upgrades through the release pointer**, not by
+  reinstalling. After `bh host runtime adopt` (the one step that needs root, on a system unit) the
+  upgrade is `bh host runtime stage <version>`, `bh host runtime switch <version>` and
+  `bh host runtime confirm`, with no sudo; an unconfirmed switch rolls back with
+  `bh host runtime rollback`. A frame switches only in a declared rollout. See
+  [Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host) and the
+  [adopt runbook](runbooks/adopt-release-pointer.md); the factory adopted on 2026-12-21.
 - **Best-effort fallback: `uv tool install beadhive`.** It installs `bh` alone, is not in the
   matrix, and gets no support beyond best effort. Upgrade with
   `uv tool install --force 'beadhive[otel]'`.
