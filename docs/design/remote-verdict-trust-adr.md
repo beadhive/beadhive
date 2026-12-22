@@ -2492,3 +2492,74 @@ Disable the producer workflow and let its artifacts expire (35 days): every job 
 source again. Do not delete the file on its own: it is in the validator path set, and a path-set
 entry that matches no file fails the digest closed. Reverting the bead restores the old setup
 and the old validator digest.
+
+## Amendment VP (proposed 2026-12-22) — verify the validator over the run's attested path set
+
+**Date:** 2026-12-22 · **Status: Proposed** (acceptance is the operator's). · **Bead:**
+`bh-x66bre` (epic `bh-7sfaiq`) · **Amends:** section 4, the verifier's recomputation of the
+validator digest. The allow-list, the reachability check and every refusal of section 4 stand.
+No allow-list entry and no trust config changes.
+
+### Why
+
+v0.54.3 added `.github/workflows/validate-git.yml` to the path set (Amendment GP). Its
+release-exact run was green, but every remote key was refused with `validator-digest-mismatch`:
+the validator path(s) were absent at the commit. A run's validator is `github.workflow_sha`, the
+pushed `main` (v0.54.2), and that commit's own path set has no such file. The verifier
+recomputed the digest at `workflow_sha` with the **candidate's** path-set constant, so it named a
+file that does not exist there. Every release that changes the path set would repeat this.
+
+### Decision (proposed)
+
+The verifier recomputes the digest at `workflow_sha` over the path set the run attested
+(`validator.paths` of the key attestation, which the writer records with the digest from its own
+constant at `workflow_sha`). It requires, in order:
+
+1. the attested set names the pinned verdict workflow, and covers every blob at `workflow_sha`
+   under each directory entry of the candidate's path set (`.github/actions/validate-setup/`).
+   A candidate directory wholly absent at `workflow_sha` is a new entry and has nothing to cover;
+2. every attested path is a regular-file blob at `workflow_sha`. A path absent there still
+   refuses (`validator-digest-mismatch`), so nothing that names a missing file is accepted;
+3. the digest recomputed over that set, and the sorted set itself, equal the signed ones
+   (`validator-digest-mismatch`);
+4. the digest is in `validator_digests` (`validator-digest-unknown`).
+
+The schema requires `validator.paths`, so an attestation without a path set is refused by the
+schema (`attestation-schema`) before this check, as before.
+
+### Why a run cannot shrink its path set
+
+The digest is the sha256 of the sorted `<path> <blob id>` lines, so it covers the paths as well
+as their blobs. Each allow-listed digest was taken over a full path set by the operator, after
+the push. A run that drops a file from its attested set produces the digest of a different set
+of lines. That digest is not on the allow-list, so step 4 refuses it. A run cannot find a
+shrunk set that hashes to an allow-listed digest without a sha256 collision. Step 3 stops a run
+from attesting an allow-listed digest over blobs that `workflow_sha` does not hold.
+
+The path-set constant is itself in the digest. It lives in
+`modules/work/domain/validator_digest.py`, which is in the set. So an allow-listed digest pins the
+constant that defines the set, and a commit whose constant differs has a different digest.
+
+One gap remains that the allow-list alone does not close. A directory entry covers every blob
+under it, and a file added under a validator directory after the operator took a digest would
+sit outside a set that lists only the earlier files. Step 1 closes it, using the candidate's
+directory entries. This is the same coverage the candidate's own rule required. The directory
+entries are the candidate's, not the run's; that is safe because an allow-listed digest pins the
+identical blobs, so a candidate whose directory entries differ cannot widen what is accepted.
+
+### What this accepts that section 4 did not
+
+Only a run whose attested set differs from the candidate's expansion at `workflow_sha`, and whose
+digest over that set is allow-listed. That set is the path set of a validator the operator
+already allow-listed: its exact paths and blobs, at a commit reachable from the integration
+branch. In practice this is the release that changes the path set (v0.54.3, and `bh-00n4zk`
+next), verified against the previous validator it actually ran. Every input section 4 accepted
+is still accepted: an attested set equal to the candidate's expansion passes steps 1 to 3 with
+the same digest.
+
+### What this amendment does not decide
+
+- Which digests are on `validator_digests`. That remains the operator's step at each release
+  tag.
+- The writer. It already records `validator: {digest, paths}`, and it is unchanged, so the
+  validator digest does not change with this amendment.
