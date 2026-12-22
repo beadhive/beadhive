@@ -1,0 +1,46 @@
+# The stateful probe (bh-k4g7z0): what `bh work check` / `submit` run in place of the full
+# `stateful` key when their profile leaves it out and the change invalidates it. Read by bh from
+# the validated tree (`work.gate.stateful_probe.manifest`); see docs/CONFIGURATION.md
+# (`work.gate.stateful_probe`). Globs are fnmatch, as in the attest key selectors: `*` also
+# crosses `/`.
+schema = 1
+key = "stateful"
+# bh appends the selected repo-relative test paths. The recipe runs them as stateful-native does:
+# BH_DATA_READ_GUARD=enforce, the same marker expression and fence, root-composition tests dropped.
+cmd = "just stateful-probe"
+# A test module the change adds or modifies selects itself.
+tests = ["tests/test_*.py", "tests/*/test_*.py"]
+exclude = ["tests/fixtures/*"]
+
+# Whole-repo tripwires: each scans the tree (its reads_repo marker names what), so a new literal
+# or pattern anywhere under the paths it scans can turn it red without touching the test.
+[[policy]]
+name = "repo-policy"
+when = ["src/*", "tests/*"]
+tests = [
+    "tests/test_private_path_policy.py",
+    "tests/test_process_harness_policy.py",
+    "tests/test_bd_invocation_seam.py",
+    "tests/test_py311_dataclass_defaults.py",
+    "tests/test_capability_guard_boundary.py",
+    "tests/test_epoch_fence_claim_currentness.py",
+    "tests/test_source_compiles_clean.py",
+]
+
+# The private-path policy's own rules: the policy module and its tests.
+[[policy]]
+name = "private-path-policy"
+when = ["src/beadhive/private_paths.py", "tests/test_private_path_policy.py"]
+tests = ["tests/test_private_paths.py"]
+
+# The data-read guard itself: its harness, allow-list and static backstop.
+[[policy]]
+name = "data-read-guard"
+when = [
+    "tests/harness/data_read_guard.py",
+    "tests/data_read_anchor_allowlist.toml",
+    "tests/conftest.py",
+    "scripts/check_data_read_anchors.py",
+    "pyproject.toml",
+]
+tests = ["tests/test_data_read_guard.py", "tests/test_check_data_read_anchors.py"]
