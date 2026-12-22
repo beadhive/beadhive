@@ -130,6 +130,7 @@ from ..contracts.trust_seam import (
     TrustDecision,
     check_identity,
 )
+from ..domain import remote_red
 from ..domain.keyless_policy import GITHUB_HOSTED, Refusal
 from ..domain.landing_boundary import release_label
 from ..domain.remote_attestation import (
@@ -149,6 +150,7 @@ __all__ = [
     "FINISH_EXACT",
     "FINISH_EXACT_CHECKS",
     "RELEASE_EXACT",
+    "REMOTE_RED_COLUMNS",
     "RETURN_TIME_CHECKS",
     "STATIC_CHECKS",
     "AttestationRecorder",
@@ -162,6 +164,7 @@ __all__ = [
     "VerifierFactory",
     "accepting_columns",
     "expected_checks",
+    "inert_remote_red_notes",
     "keyless_factory",
     "retained_junit_path",
 ]
@@ -983,6 +986,54 @@ class ConfiguredTrustPolicy:
         twin = copy.copy(self)
         twin.recorder = recorder
         return twin
+
+
+#: The columns where a remote-red policy can take effect: the gate placements (Amendment RR.4).
+#: ``release-exact`` never reruns a red locally, so the policy is never consulted there.
+REMOTE_RED_COLUMNS: tuple[str, ...] = ("submit", "merge", FINISH_EXACT)
+
+
+def inert_remote_red_notes(trust: Mapping[str, ValidationTrustConfig]) -> list[str]:
+    """``bh doctor``'s notes for a remote-red policy that can never take effect (Amendment
+    RR.1): ``fail`` on an entry that is not in ``mode: accept`` or accepts at none of
+    ``submit``, ``merge`` and ``finish-exact``; an ``on_remote_red_keys`` override for a key not
+    in ``accept_keys``; and ``fail`` for a leg-split key, which is never decided.  Inert, never
+    refused: section 8's rollbacks must stay valid config whatever these fields say."""
+    notes: list[str] = []
+    for name in sorted(trust):
+        rule = trust[name]
+        safe = name if config_contracts.routing_name_is_safe(name) else "<name>"
+        where = f"work.validation_trust.{safe}"
+        failing = sorted(
+            key
+            for key in {*rule.accept_keys, *rule.on_remote_red_keys}
+            if rule.remote_red_policy(key) == "fail"
+        )
+        if not failing and rule.on_remote_red != "fail":
+            continue
+        columns = [column for column in rule.accept_at if column in REMOTE_RED_COLUMNS]
+        if rule.mode != "accept" or not columns:
+            notes.append(
+                f"{where} sets on_remote_red fail but accepts at no gate column (mode "
+                f"{rule.mode}, accept_at {list(rule.accept_at)}): no remote red reaches a gate "
+                "there, so the policy is never consulted (trust ADR Amendment RR.1; inert, not "
+                "refused)"
+            )
+            continue
+        outside = sorted(key for key in rule.on_remote_red_keys if key not in rule.accept_keys)
+        if outside:
+            notes.append(
+                f"{where}.on_remote_red_keys names {outside}, not in accept_keys: those keys "
+                "never reach a gate on this entry (trust ADR Amendment RR.1; inert, not refused)"
+            )
+        legs = sorted(key for key in failing if key in remote_red.LEG_SPLIT_KEYS)
+        if legs:
+            notes.append(
+                f"{where}: on_remote_red fail for the leg-split key(s) {legs} is inert: a "
+                "leg-split key's red is never decided, so it always reruns locally (trust ADR "
+                'Amendment RR, "Terms added"; inert, not refused)'
+            )
+    return notes
 
 
 def keyless_factory(*, repo: str | Path, integration_branch: str) -> VerifierFactory:
