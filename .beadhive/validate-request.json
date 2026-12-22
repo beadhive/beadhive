@@ -1,0 +1,14 @@
+{
+  "bead": "bh-5og32i",
+  "commit": "7f5b8c44b677c5254a2b54c429ac9b6787a1577c",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "26947168f4a4c08cec2fcd31d4cb82dac2aaf6de"
+}
