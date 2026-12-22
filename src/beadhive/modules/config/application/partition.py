@@ -108,6 +108,10 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         # Whether THIS frame's bump preflight may stand on the release push's proof of B instead
         # of R's (bh-er64ua, RX.6): host-local so the factory opts in without a fleet publish.
         "release.preflight_defers_to_push",
+        # This frame's release lane (bh-7yqvzp): a frame-local hold of its own remote dispatches
+        # while its release is in flight, so each frame opts out (or bounds it) on its own.
+        "release.lane",
+        "release.lane_max_hold_seconds",
     }
 )
 
