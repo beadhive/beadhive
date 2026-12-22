@@ -60,7 +60,8 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   `tests/test_fleet_reader_guard.py::test_every_widened_value_and_new_key_has_a_floor`;
   backstop `tests/stateful_probe.toml`
 - **evidence:** `bh-qxzifj.4`
-- **note:** CFG-1 shares this test with CFG-2 (one test, two rules). The test folds the checked config schema
+- **note:** CFG-1 shares this test with CFG-2 (one test, two rules). The test folds the checked
+  config schema
   (`src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json`, a hard-coded path)
   and a pinned v0.44.4 schema copy (`tests/fixtures/config-schema-v0.44.4.json`), and fails
   for any key absent from the old copy that has no floor (a floored ancestor prefix counts, by
