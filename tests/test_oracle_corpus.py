@@ -447,6 +447,42 @@ def test_a_case_in_a_non_default_template_is_not_drift_when_the_cli_picks_it_per
     assert not plain.report.ok
 
 
+@FENCED
+def test_one_replay_of_many_operations_prints_each_operations_count_after_the_verdict(
+    tmp_path, capsys
+):
+    """bh-pxwg1m: native_replay.rs replays every owned operation in ONE run and holds each to its
+    own recorded count, from the ``replayed <operation>: N`` lines after the verdict."""
+    corpus = tmp_path / "corpus"
+    only = tuple(
+        c
+        for c in oco.CASES
+        if (c.operation, c.name) in {("config.get", "int"), ("config.get", "string")}
+        or (c.operation, c.name) == ("config.unset", "missing-key")
+    )
+    oco.record(["config.get", "config.unset"], corpus=corpus, cases=only, work_dir=tmp_path / "r")
+    args = ["replay", "--corpus", str(corpus), "--templates", str(TEMPLATES), "-j", "2"]
+    assert rn.main([*args, "--only", "config.get", "--only", "config.unset"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    verdict = next(i for i, line in enumerate(lines) if line == "ok: 3 cases checked")
+    assert lines[verdict + 1 :] == ["replayed config.get: 2", "replayed config.unset: 1"]
+
+
+@FENCED
+def test_prewarmed_templates_are_the_ones_get_returns_and_a_failed_build_is_left_to_get(tmp_path):
+    cache = oco.TemplateCache(TEMPLATES, scratch=tmp_path / "scratch")
+    cache.prewarm(["config-host", "no-such-template"], jobs=2)
+    built = cache.get("config-host")
+    assert built == tmp_path / "scratch" / "config-host"
+    assert (built / "config.yaml").is_file()
+    assert not (tmp_path / "scratch" / "no-such-template").exists()
+    with pytest.raises(oco.TemplateError):  # the failure surfaces through get, by name
+        cache.get("no-such-template")
+    assert oco.recorded_templates(CORPUS, ["config.get"]) == {
+        oc.load_case(CORPUS / "config.get", n).fixture["template"] for n in _entries("config.get")
+    }
+
+
 def _case_stdout(corpus: Path, operation: str, name: str) -> str:
     return oc.load_case(corpus / operation, name).stdout
 

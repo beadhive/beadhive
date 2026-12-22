@@ -52,9 +52,14 @@ script: the built native shim. Each case still runs in the world its entry recor
 environment built from scratch; ``--bh-env`` adds a variable to it (a debug shim needs
 ``BH_SHIM_DEV_CHECKOUT`` to find the payload it delegates to), set through ``env(1)`` in front of
 the shim. ``--only`` limits the run to the named operations; an operation with no recordings, a
-``--bh`` that is not an executable file and a malformed ``--bh-env`` fail.
-``crates/beadhive/tests/native_replay.rs`` runs it, fenced, for every native-owned operation from
-``cargo test``.
+``--bh`` that is not an executable file and a malformed ``--bh-env`` fail. After the verdict it
+prints ``replayed <operation>: N`` for every operation it replayed.
+``crates/beadhive/tests/native_replay.rs`` runs it, fenced, ONCE over every native-owned operation
+from ``cargo test``, and holds each operation to its recorded count with those lines.
+
+ONE RUN, MANY OPERATIONS (bh-pxwg1m). The CLI builds every template its cases record BEFORE the
+cases start, concurrently (``TemplateCache.prewarm``), and reads ``bd --version`` / ``git
+--version`` once per run; a template or a tool that changed still fails each of its cases by name.
 """
 
 from __future__ import annotations
@@ -81,6 +86,8 @@ AUDIT_KEY = "python_audit"
 AUDIT_FIELDS = ("reason", "by")
 REQUIRED_ROOT = "bh_home"
 NO_NATIVE_FLAG = "drift:no-native-operations"
+#: Prefix of the per-operation count lines ``replay`` prints after its verdict.
+REPLAYED_PREFIX = "replayed "
 #: Problem texts of a case that did not run to a comparison (not drift).
 UNRUN_MARKERS = (": could not run:", ": fixture cleanup failed:")
 
@@ -459,22 +466,38 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         # One recording per bd release (bh-evydg6): the installed bd picks which one replays.
         args.corpus = oracle_corpus.corpus_for_installed_bd(args.corpus)
+        templates = args.templates or oracle_corpus.TEMPLATES_ROOT
+        cache = oracle_corpus.TemplateCache(templates)
         factory = oracle_corpus.corpus_fixture_factory(
             args.corpus,
-            args.templates or oracle_corpus.TEMPLATES_ROOT,
+            templates,
             argv0,
             fallback_template=args.template,
+            cache=cache,
         )
+        jobs = default_jobs() if args.jobs is None else args.jobs
         if args.command == "drift":
-            report = drift_check(args.corpus, load_ownership(args.owners), factory, jobs=args.jobs)
+            ownership = load_ownership(args.owners)
+            cache.prewarm(
+                sorted(oracle_corpus.recorded_templates(args.corpus, ownership.native)), jobs
+            )
+            report = drift_check(args.corpus, ownership, factory, jobs=jobs)
+            counts: dict[str, int] = {}
         else:
-            report = replay_parallel(
-                args.corpus, factory, jobs=args.jobs, operations=args.only
-            ).report
+            cache.prewarm(sorted(oracle_corpus.recorded_templates(args.corpus, args.only)), jobs)
+            run = replay_parallel(args.corpus, factory, jobs=jobs, operations=args.only)
+            report = run.report
+            counts = {}
+            for operation, _name, _case in run.cases:
+                counts[operation] = counts.get(operation, 0) + 1
     except OracleError as exc:
         print(f"FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(report.summary())
+    # After the verdict: how many cases each operation replayed, so one replay of many operations
+    # still proves each one's count (crates/beadhive/tests/native_replay.rs reads these lines).
+    for operation in sorted(counts):
+        print(f"{REPLAYED_PREFIX}{operation}: {counts[operation]}")
     return 0 if report.ok else 1
 
 

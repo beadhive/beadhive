@@ -10,8 +10,10 @@
 //!   the exit status, the BYTES of the host config afterwards and the files the write
 //!   leaves beside it (the lock file, no temporary file);
 //! - **delegated**: the shim must delegate (exit `EXIT_PAYLOAD_UNAVAILABLE`, since there
-//!   is no payload), print nothing and leave the host config exactly as it was. The
-//!   payload still runs it, so the table also records what the delegation is for.
+//!   is no payload), print nothing and leave the host config exactly as it was. Nothing
+//!   of the payload's answer is compared for it, so the payload does not run it
+//!   (bh-pxwg1m: about 3 s of payload start-up each); the table still records what the
+//!   delegation is for.
 //!
 //! The cases the corpus records (`tests/oracle/corpus/config.set`, `config.unset`) are
 //! among them in spirit, but the corpus replay checks those; this checks the rest: every
@@ -627,15 +629,16 @@ fn shim(case: &Case, world: &Path) -> (String, String, i32) {
     )
 }
 
+/// Whether the payload's answer to `case` is compared, so whether the payload runs it: a
+/// native case while the operation is native-owned.
+fn compares_payload(case: &Case, owned: bool) -> bool {
+    owned && case.native
+}
+
 /// What is wrong with one case, if anything: the shim's answer and the files it left,
-/// against the payload's.
-fn judge(case: &Case, python: &Value, base: &Path, owned: bool) -> Vec<String> {
+/// against the payload's (`python`, which every case `compares_payload` has).
+fn judge(case: &Case, python: Option<&Value>, base: &Path, owned: bool) -> Vec<String> {
     let mut problems = Vec::new();
-    let py = (
-        python["stdout"].as_str().unwrap().to_string(),
-        python["stderr"].as_str().unwrap().to_string(),
-        i32::try_from(python["code"].as_i64().unwrap()).unwrap(),
-    );
     let (py_world, rs_world) = (
         base.join(case.name).join("py"),
         base.join(case.name).join("rs"),
@@ -652,6 +655,12 @@ fn judge(case: &Case, python: &Value, base: &Path, owned: bool) -> Vec<String> {
         return problems;
     }
     if case.native {
+        let python = python.expect("a compared case has the payload's answer");
+        let py = (
+            python["stdout"].as_str().unwrap().to_string(),
+            python["stderr"].as_str().unwrap().to_string(),
+            i32::try_from(python["code"].as_i64().unwrap()).unwrap(),
+        );
         let py_file = fs::read_to_string(py_world.join("bh/config.yaml")).unwrap();
         if rs != py {
             problems.push(format!("{name}: native {rs:?} != python {py:?}"));
@@ -697,11 +706,18 @@ fn the_shim_writes_what_the_payload_writes_or_delegates_without_a_trace() {
     let base = std::env::temp_dir().join(format!("bh-native-write-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let all = cases();
-    let spec: Vec<Value> = all
+    for case in &all {
+        build_world(&base, case, "py");
+        build_world(&base, case, "rs");
+    }
+    let compared: Vec<&Case> = all
+        .iter()
+        .filter(|case| compares_payload(case, owned))
+        .collect();
+    let spec: Vec<Value> = compared
         .iter()
         .map(|case| {
-            let world = build_world(&base, case, "py");
-            build_world(&base, case, "rs");
+            let world = base.join(case.name).join("py");
             let env = world_env(&world, case.env);
             json!({
                 "args": case.args,
@@ -711,6 +727,10 @@ fn the_shim_writes_what_the_payload_writes_or_delegates_without_a_trace() {
             })
         })
         .collect();
+    assert!(
+        !owned || !compared.is_empty(),
+        "no case compares the payload's answer: the parity check cannot run, which fails"
+    );
     let spec_path = base.join("cases.json");
     fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
     let out = Command::new("uv")
@@ -732,12 +752,17 @@ fn the_shim_writes_what_the_payload_writes_or_delegates_without_a_trace() {
     let results: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         results.len(),
-        all.len(),
+        compared.len(),
         "the helper answered a different number of cases"
     );
-
+    let mut answers = results.iter();
     let mut problems = Vec::new();
-    for (case, python) in all.iter().zip(&results) {
+    for case in &all {
+        let python = if compares_payload(case, owned) {
+            answers.next()
+        } else {
+            None
+        };
         problems.extend(judge(case, python, &base, owned));
     }
     let _ = fs::remove_dir_all(&base);
