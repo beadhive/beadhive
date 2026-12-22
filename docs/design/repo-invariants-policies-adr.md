@@ -1,0 +1,262 @@
+# ADR: Repo test and code invariants as loadable policies
+
+> **Status: Proposed** (2026-12-22), for operator acceptance. Bead `bh-dzzefl`, under
+> `bh-5og32i` (development-practice policy ADRs from the 2026-12-21 retro).
+>
+> This ADR does two things. It **defines the shared Policies-section format** that the config,
+> trust, integration and review policy ADRs reuse, and it **encodes eight invariants** about
+> repo tests and code in that format. It changes no product code. Every enforcement path named
+> below was checked to exist in the tree when this was written.
+>
+> **Related:** [Generated artifacts: commit policy](generated-artifacts-commit-policy-adr.md)
+> changes which generated files are committed. It does not change INV-3 or INV-4, which apply
+> to whichever generated artifacts stay committed.
+
+## Context
+
+On 2026-12-21, 12 of 30 beads were repairs. Most rules that would have prevented them lived only
+in failures, operator memory notes and agent briefs, so developers and reviewers were not told
+them. The operator's direction of 2026-12-22 is to write those rules as ADRs that a convention
+checker can load: an optional Actual AI adapter, and the built-in rules registry, read the same
+files. The registry and port design is decided separately (spike molecule `bh-n2i3i5`); these
+ADRs give it real rules to model.
+
+This ADR covers the invariants of the repo's own tests and code. Four sibling ADRs (config, trust,
+integration, review) use the format defined here.
+
+## Policies format (shared by every policy ADR)
+
+A policy ADR contains one section titled `## Policies` that holds one entry per rule. The format
+is fixed so a loader can parse it and so a statement can be passed to `actual adr new --policy`
+unchanged.
+
+### Fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | `<PREFIX>-<n>`, stable, never reused, never renumbered. Each ADR owns one prefix: this ADR uses `INV`; the others use `CFG`, `TRU`, `INT` and `REV`. Retire a policy by marking it `Withdrawn` in its entry, not by deleting it. |
+| `level` | yes | `MUST` (a violation blocks the change) or `SHOULD` (a violation needs a stated reason). |
+| `statement` | yes | One sentence, imperative, starting with the level word and a colon: `MUST: ...`. It must make sense with no other context, because a loader passes it verbatim as `actual adr new --policy "MUST: ..."`. No double quotes inside it. |
+| `scope` | yes | Two parts: `paths` (repo-relative globs) and `changes` (any of `add`, `modify`, `delete`, or `any`). The policy applies to a change only when it touches a matching path with a matching change type. |
+| `enforcement` | yes | Exactly one of `repo-policy test`, `review-attestation item`, `reminder`. For a repo-policy test, the concrete path follows, with the test name where there is one. |
+| `evidence` | yes | The incident bead id or commit sha that motivated the rule. If no bead or commit exists, write `none` and describe the source in the entry's note. |
+
+### Deterministic versus judgment
+
+- A policy is **deterministic** if and only if its enforcement is a **repo-policy test**: a
+  pytest test, or a check script that a gate lane runs and that fails the lane. A machine
+  decides, with no reading of intent. These are the candidates for the registry's repo-policy
+  key.
+- A policy is **judgment** if its enforcement is a **review-attestation item** (a reviewer
+  attests it explicitly) or a **reminder** (the rule appears in briefs and role skills, and
+  nothing blocks a violation). If nothing enforces a rule, it is a reminder; an entry never
+  claims a test that does not exist.
+
+### Entry template
+
+Each entry is a level-3 heading `### <id>` followed by this list. Keep the field names exactly,
+so a loader can split on them.
+
+```markdown
+### <PREFIX>-<n> <short title>
+
+- **level:** MUST | SHOULD
+- **statement:** MUST: <one sentence>
+- **scope:** paths `<glob>[, <glob>...]`; changes `add|modify|delete|any`
+- **enforcement:** repo-policy test `<path>[::<test name>]` | review-attestation item | reminder
+- **evidence:** `<bead id or commit sha>`
+- **note:** <optional: what the incident was, and companion checks>
+```
+
+### Worked example
+
+```markdown
+### INV-5 No wall-clock waits in tests
+
+- **level:** MUST
+- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or a readiness handshake.
+- **scope:** paths `tests/**/*.py`; changes `add`, `modify`
+- **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
+- **evidence:** `bh-zbn8a`
+- **note:** A load-sensitive timing test failed a finish. The guard fails on `time.sleep`.
+```
+
+A loader can turn that entry into
+`actual adr new --policy "MUST: a test never waits on real time to make time pass; use an injected clock or a readiness handshake."`.
+When an ADR has a policy whose statement needs a quotation mark, rewrite the statement; do not
+escape it.
+
+## Policies
+
+### INV-1 Declare every checkout read in a test
+
+- **level:** MUST
+- **statement:** MUST: a test that reads the checkout as data declares it with the reads_repo marker and the narrowest honest path globs.
+- **scope:** paths `tests/**/*.py`, `tests/harness/data_read_guard.py`; changes `add`, `modify`
+- **enforcement:** repo-policy test `scripts/check_data_read_anchors.py`
+- **evidence:** `bh-jur4jg.4`
+- **note:** Three incidents, all the same class: a test read the checkout with no declaration, and
+  the guard failed a lane.
+  - `bh-jur4jg.4`: the stateful lane on the `bh-jur4jg` container was red with 9 data-read-guard
+    errors and no assertion failures. Eight were in `tests/test_doctor_run_store_index.py`, where
+    the guard reported a read of a sqlite `file:` URI under pytest's tmp dir from
+    `run_store_index.py` without `reads_repo`. One was a Hypothesis test that read
+    `.hypothesis/constants/*` and a source file. The bead required confirming the cause before
+    choosing a fix, and forbade widening what the guard allows beyond pytest's tmp dir.
+  - `bh-00n4zk.4`: a GHA stateful shard failed one teardown error because
+    `tests/test_validate_leg_seed.py` spawned `scripts/validate_leg_seed.py` in the checkout, which
+    counts as a read of `**`. The fix is `reads_repo(paths=["**"])`, as
+    `tests/test_attest_rust_key.py` does for spawned scripts.
+  - `bh-ecvn5w.5`: a remote stateful shard failed one teardown error because
+    `tests/test_release_lane.py::test_recover_apply_ends_the_lane` read `src/beadhive/release.py`
+    unmarked.
+  - Two checks cover this rule. The **static backstop** `scripts/check_data_read_anchors.py` (run
+    by `architecture-check` in the `justfile`) fails a test module that anchors on the repo root and
+    declares no marker; its own tests are `tests/test_check_data_read_anchors.py`. The **data-read
+    guard** `tests/harness/data_read_guard.py` (tests in `tests/test_data_read_guard.py`) catches
+    unmarked and out-of-glob reads at runtime. It runs in `enforce` mode only in the
+    `stateful-native` recipe of the `justfile`, so a violation surfaces in the stateful lane and
+    not in the unit lane. The backstop is named as the enforcement because it runs in the
+    structural gate on every change; the guard is the stronger, later check. A spawned repo
+    script, `bh`, `python -m beadhive` or recipe-running `just` needs `paths=["**"]`. Never
+    declare `reads_host` to cover a checkout read. The full procedure is in
+    [Test process policy](../TEST_PROCESS_POLICY.md), "Tests that read the checkout as data".
+
+### INV-2 No undocumented repo-hidden roots or .lock literals
+
+- **level:** MUST
+- **statement:** MUST: product code puts Beadhive-owned repo-private state below the .bh directory and adds a hidden-root or .lock path literal only through an exact owned exception in the private-path policy test.
+- **scope:** paths `src/beadhive/*.py`, `tests/test_private_path_policy.py`; changes `add`, `modify`
+- **enforcement:** repo-policy test `tests/test_private_path_policy.py::test_no_undocumented_repo_hidden_roots_outside_bh`
+- **evidence:** `5ef87c0da`
+- **note:** The test scans `src/beadhive/*.py` with an AST walk and fails on any static path
+  literal that starts with a hidden root (a `.name/` or `.name` segment) other than `.bh`, unless
+  `(module, function, path)` is in the exact ownership list in that file. The `.lock` literal is
+  one case of the same rule: the exceptions for `.lock` are exact, one per function
+  (`hq_beadyard.py` `_sql_adoption_lock`, `validation_uv_reclaim.py` `cache_in_use`). Commit
+  `5ef87c0da` is a real instance: `cache_in_use` opens uv's own `.lock` inside the uv cache
+  directory, which is not repo-private state, so it needed an exact exception. The roots and
+  their owners are in [Private-path inventory](private-path-inventory.md).
+  **Evidence correction:** the bead named `bh-rcpr76` as the incident. That bead is a performance
+  investigation of why release v0.54.2 took about 52 minutes (Actions-only flakes, a bump tree
+  that re-ran its precheck and docs). It does not concern private paths or `.lock`, so it is not
+  cited as evidence here. The commit above is.
+
+### INV-3 Generated evidence stays current
+
+- **level:** MUST
+- **statement:** MUST: every checked-in generated evidence artifact matches what its generator produces for the current checkout before the change lands.
+- **scope:** paths `docs/design/config-consumer-migration-ledger.json`, `docs/design/config-module-structural-metrics.json`, `docs/design/config-module-evidence.json`, `scripts/check_generated_evidence.py`; changes `any`
+- **enforcement:** repo-policy test `tests/unit/modules/config/test_dependency_ledger.py`
+- **evidence:** `bh-2kodj`
+- **note:** Stale generated evidence was the most common red result of the stateful lane
+  (`bh-2kodj`): a change forgot to regenerate a ledger, metrics file, module evidence count or
+  impact owner, and a test found it 12-15 minutes into the lane. The authoritative tests for the
+  config artifacts are `tests/unit/modules/config/test_dependency_ledger.py`,
+  `test_structural_metrics.py` and `test_module_evidence.py` in that directory. The fast
+  pre-check is `scripts/check_generated_evidence.py` (recipe `generated-evidence-check`, about 20
+  seconds); it is an early warning, not a gate step, and its own tests are
+  `tests/test_check_generated_evidence.py`. The pre-check names the generator to re-run. The
+  commit-policy ADR linked above may stop committing some of these files; the rule then applies to
+  those that remain.
+
+### INV-4 Regenerate generated artifacts with their script, never by hand
+
+- **level:** MUST
+- **statement:** MUST: a generated artifact changes only by running its generator; never edit a generated file by hand.
+- **scope:** paths `docs/design/*.json`, `scripts/generate_*.py`, `scripts/render_*.py`; changes `modify`
+- **enforcement:** review-attestation item
+- **evidence:** `bh-2kodj`
+- **note:** INV-3 catches a stale artifact but cannot tell a hand edit that happens to match the
+  generator's output from a regenerated file, and some artifacts have no checker. The reviewer
+  attests that every changed generated file has a matching generator run in the change (for
+  example the diff of the generator inputs, or the generator named in the commit body). A
+  hand-edited file that INV-3 passes is allowed to merge only through this attestation.
+
+### INV-5 No wall-clock waits in tests
+
+- **level:** MUST
+- **statement:** MUST: a test never waits on real time to make time pass; use an injected clock or pipe, or a readiness handshake, never a sleep or a retry.
+- **scope:** paths `tests/**/*.py`; changes `add`, `modify`
+- **enforcement:** repo-policy test `scripts/check_test_wall_clock.py`
+- **evidence:** `bh-zbn8a`
+- **note:** The operator's rule (2026-10-09, reaffirmed 2026-12-20) after the push gate of `main`
+  failed twice on one-second authority windows under load, and `bh-zy8cwr` (timing sweep 2)
+  tracks the rest. `scripts/check_test_wall_clock.py` parses `tests/**` with the stdlib AST and
+  fails on a `time.sleep` or `asyncio.sleep` with a non-zero wait and on an assert that compares
+  a measured duration to a bound. An accepted wait needs a reasoned entry in
+  `tests/wall_clock_allowlist.toml`, and a stale entry fails, so the list only shrinks. Tests
+  that measure elapsed time are `@pytest.mark.perf`, deselected from every gate lane. The guard
+  runs in `architecture-check`; its own tests are `tests/test_check_test_wall_clock.py`. Which
+  clock to use is in [Test process policy](../TEST_PROCESS_POLICY.md), "Time in tests".
+
+### INV-6 Code with a deadline takes an injected clock
+
+- **level:** SHOULD
+- **statement:** SHOULD: code that has a deadline, expiry, poll, backoff or wait takes an injectable clock so its tests can step time.
+- **scope:** paths `src/beadhive/**/*.py`; changes `add`, `modify`
+- **enforcement:** review-attestation item
+- **evidence:** `bh-zy8cwr`
+- **note:** The wall-clock guard in INV-5 sees only tests. Product code that reads
+  `time.time()`, `time.monotonic()` or sleeps directly forces a test to wait or to patch the
+  process clock, and no script can tell whether a seam was possible. A reviewer bounces direct
+  clock reads in code paths that tests exercise when an injected clock (the `StateClock` seam, or
+  a sleep callable as in `SessionRenewer.run`) is possible. Level is SHOULD because some code has
+  no seam yet.
+
+### INV-7 Commit work in progress; never use git stash
+
+- **level:** MUST
+- **statement:** MUST: in a bh worktree commit work in progress or use bh work refine; never run git stash, and never pop or drop a stash entry you did not create.
+- **scope:** paths `**`; changes `any`
+- **enforcement:** reminder
+- **evidence:** `feef65196`
+- **note:** On 2026-12-07 the developer of `bh-vx6qni.4` ran `git stash pop` and popped the entry
+  of another worktree (the `wt/bead/issue/bh-ohzms` branch), because every linked worktree shares
+  one `refs/stash`. The pop conflicted, so git kept the entry and nothing was lost. The sha is the
+  merge commit of that bead; the incident itself is recorded in the operator memory note
+  `no-git-stash-in-worktrees`, not in a bead. Nothing blocks the command: `src/beadhive/safety.py`
+  only reports stash entries when it scans a repo, and no test forbids the call. So this is a
+  reminder, carried by developer and dispatcher briefs.
+
+### INV-8 Probes and tests use planted dummy secrets, names only
+
+- **level:** MUST
+- **statement:** MUST: a test or probe that checks environment scrubbing, subprocess environment or leak detection uses planted dummy variables and reports variable names only; never dump or write a real environment.
+- **scope:** paths `tests/**/*.py`, `scripts/**`; changes `add`, `modify`
+- **enforcement:** reminder
+- **evidence:** `none`
+- **note:** On 2026-12-02 reviewer probes twice wrote real session secrets to disk or output: an
+  environment dump from a plugin's version probe, and a `pytest -l` reproduction whose frame held
+  real values. `scripts/hermetic.sh` passes the host environment through, so the fence is not a
+  secrets boundary. No bead or commit records the incident; the source is the operator memory
+  note `probe-secrets-planted-only`. Tests that check leak handling already plant values (for
+  example `tests/test_fence_data.py` and `tests/test_config_leak_guard_int.py`), but no test
+  forbids a new probe from reading the real environment, so this is a reminder. Every developer
+  and reviewer brief that touches env, subprocess or leak checks carries the rule.
+
+## Decision
+
+Adopt the Policies format above as the shared format, and adopt INV-1 to INV-8 as policies. The
+four sibling ADRs follow the format with their own id prefixes. A policy is only as strong as its
+enforcement field: the registry treats the four deterministic policies as candidates for the
+repo-policy key and the four judgment policies as review-attestation items or reminders.
+
+## Counts
+
+| Class | Enforcement | Policies | Count |
+|---|---|---|---|
+| Deterministic | repo-policy test | INV-1, INV-2, INV-3, INV-5 | 4 |
+| Judgment | review-attestation item | INV-4, INV-6 | 2 |
+| Judgment | reminder | INV-7, INV-8 | 2 |
+| **Total** | | | **8** |
+
+Deterministic: 4. Judgment: 4 (2 review-attestation items, 2 reminders). MUST: 7. SHOULD: 1.
+
+## Consequences
+
+- A loader can read the eight entries and pass each statement to `actual adr new --policy`.
+- INV-7 and INV-8 stay reminders until something can block them (a hook on `git stash` in a bh
+  worktree; a probe linter). Moving one to a repo-policy test is an amendment to this ADR.
+- INV-1 is enforced late: the data-read guard runs in `enforce` mode only in the stateful lane.
+  The static backstop catches only modules that anchor on the repo root.
