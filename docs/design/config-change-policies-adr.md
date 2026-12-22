@@ -60,7 +60,7 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   `tests/test_fleet_reader_guard.py::test_every_widened_value_and_new_key_has_a_floor`;
   backstop `tests/stateful_probe.toml`
 - **evidence:** `bh-qxzifj.4`
-- **note:** The test folds the checked config schema
+- **note:** CFG-1 shares this test with CFG-2 (one test, two rules). The test folds the checked config schema
   (`src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json`, a hard-coded path)
   and a pinned v0.44.4 schema copy (`tests/fixtures/config-schema-v0.44.4.json`), and fails
   for any key absent from the old copy that has no floor (a floored ancestor prefix counts, by
@@ -82,7 +82,7 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   changes `add`, `modify`
 - **enforcement:** repo-policy test
   `tests/test_fleet_reader_guard.py::test_every_widened_value_and_new_key_has_a_floor`
-- **evidence:** `bh-q2tud6`
+- **evidence:** `bh-q2tud6` (a review finding, not a production incident)
 - **note:** The same test covers both rules: it also fails when an existing key accepts an enum
   member, a null, or an unconstrained value that the pinned v0.44.4 copy did not, and no
   `VALUE_MIN_READER` entry exists, where the unconstrained case means the key lost its
@@ -157,9 +157,11 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   fleet unless someone adds the host prefix; CFG-11 covers that. Overlap is not caught by
   `test_every_current_schema_leaf_is_classified_exactly_one_side` (it only asserts the
   result is fleet or host, and `partition_of` always resolves a tie to one side). It is caught
-  by `test_host_and_fleet_prefixes_never_overlap`, the import-time `assert` in
-  `partition.py`, and
-  `test_fleet_keys_and_host_keys_exactly_partition_the_schema_leaves`. A host key is not read
+  only by `test_host_and_fleet_prefixes_never_overlap` and the import-time `assert` in
+  `partition.py`. `test_fleet_keys_and_host_keys_exactly_partition_the_schema_leaves` does not
+  catch it: `FLEET_KEYS` and `HOST_KEYS` are both built by filtering the schema leaves through
+  `partition_of`, so they are disjoint by construction and that test fails only on unclassified
+  leaves. A host key is not read
   from the fleet document, so CFG-1 skips it. No bead records an incident of this rule; the
   test docstring states its purpose.
 
@@ -183,7 +185,8 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   host), so the reviewer attests that the choice is stated, that the resolver matches, and
   that a global-only key has a refusal like the trust one. `config_consumer_ports.py` is the
   adapter that hands narrow settings to consumers, so a resolver that is not routed through it
-  is a review finding.
+  is a review finding. That routing is a reviewer practice, not an established rule stated in
+  a source.
 
 ### CFG-7 Set a new key only after every reader runs the floor release
 
@@ -201,7 +204,9 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   switch is unconfirmed (default mode `refuse`; the unit tests are in
   `tests/test_fleet_reader_guard.py`). It does not catch: a reader whose version is unknown
   (never a refusal); `BH_FLEET_READER_GUARD=warn` or `off`; a fleet writer that bypasses
-  `bh config set` (those are listed in `docs/HOST-RUNTIME.md`); readers it does not enumerate
+  the guard (any new fleet writer that does not call it; the section "Fleet config writers" in
+  `docs/HOST-RUNTIME.md`, bh-q2tud6, is the audit of today's writers, which are guarded or
+  write no fleet keys); readers it does not enumerate
   (it reads this host's live processes and installed units and each frame's attested release,
   not checkouts, see CFG-8); and another frame's switch (`rollout_switches` returns an empty
   list until a Python reader lands). The review of `bh-vlre2x` stated the same rule for its
