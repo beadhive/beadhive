@@ -129,13 +129,32 @@ _OPS = st.lists(
 _EXAMPLES = itertools.count()
 
 
+@pytest.fixture
+def no_source_constants(monkeypatch):
+    """Keep Hypothesis's source-literal mining out of the test (the data-read guard).
+
+    Hypothesis mines literals from the source of every loaded non-site-packages module
+    (``providers._get_local_constants``, cached under ``.hypothesis/constants/`` in the cwd).
+    Its pytest plugin mines once at collection; the provider re-mines on the first draw for any
+    module imported since, so this test would read the ``src/beadhive`` files the work module
+    imports lazily. No setting switches that off: the test draws from the literals mined at
+    collection only, and ``database=None`` keeps the example database out of the checkout too.
+    """
+    from hypothesis.internal.conjecture import providers
+
+    monkeypatch.setattr(providers, "_get_local_constants", lambda: providers._local_constants)
+
+
 @settings(
     max_examples=100,
     deadline=None,
+    database=None,
     suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow],
 )
 @given(ops=_OPS)
-def test_every_lookup_equals_the_filesystem_adapter_under_interleaved_writers(tmp_path, ops):
+def test_every_lookup_equals_the_filesystem_adapter_under_interleaved_writers(
+    tmp_path, no_source_constants, ops
+):
     """Two index writers and an older bh (no index) interleave writes, claims, releases and
     unreadable manifests; every lookup, after every step and at the end, is the scan's answer.
 
