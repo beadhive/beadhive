@@ -1432,6 +1432,11 @@
             "conflict": {
               "union_globs": []
             },
+            "container_probe": {
+              "auto_refresh": false,
+              "enabled": false,
+              "generated_globs": []
+            },
             "demo_cmd": "",
             "dispatch": {
               "auto_budget": 8,

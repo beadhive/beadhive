@@ -89,6 +89,8 @@ KEY_MIN_READER: dict[str, str] = {
     "work.gate.check_subset": "0.54.6",
     # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
     "work.agent_admission": "0.54.6",
+    # The post-landing container probe (bh-bqx9k2): enabled, auto_refresh and generated_globs.
+    "work.container_probe": "0.54.6",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key

@@ -319,6 +319,10 @@ work:
     enabled: false
     floor: "10%"                  # refuse when MemAvailable is below this; 0/none disables
     tmpfs_max: "none"             # refuse when Shmem (tmpfs scratch) exceeds this; none disables
+  container_probe:                # opt-in: merge-tree probe every active container after a landing
+    enabled: false
+    auto_refresh: false           # refresh clean containers through the lifecycle refresh
+    generated_globs: []           # fnmatch globs; a conflict on only these is "generated-only"
   validation_disk:                # refuse to start when a filesystem a run writes is short of space
     enabled: true
     floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR
@@ -1252,6 +1256,17 @@ with "first-parent spine leaves the review range" and name the next step. Run
 absorbed, it merges as usual. If the container already contains the base tip through that child's
 merge, it records the canonical refresh bubble directly: first parent the current container tip,
 second parent the base tip, and the container's own tree, so it adds no content.
+
+To hear about a conflict when `main` moves rather than at finish, turn on the opt-in container
+probe (`work.container_probe`, [CONFIGURATION.md](CONFIGURATION.md#work-container-probe)). After
+every landing on the integration branch (`bh work merge`, `bh work merge --group`,
+`bh work finish`), it runs `git merge-tree --write-tree` of the new tip against every active
+top-level container and prints one line per container with the landing's output: already current,
+merges cleanly, or conflicts, naming the files and whether they are generated-only or code. When a
+container's verdict changes, it also records the verdict as the epic's `refresh-probe` state
+(`current`, `clean`, `generated` or `code`) and adds a comment naming the files for its dispatcher.
+With `auto_refresh: true`, a container that merges cleanly is refreshed through this same
+lifecycle refresh; a conflicting one is never merged. The probe never fails the landing.
 
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:
