@@ -510,7 +510,10 @@ class GhActionsBackend:
                 refused[name] = (f"{name.label}: verdict refused: {problem}",)
                 continue
             assert body is not None
-            fetched[name] = RemoteVerdict(shard=name, verdict=body)
+            signed = artifact / f"verdict-v2-{name.label}.json"
+            fetched[name] = RemoteVerdict(
+                shard=name, verdict=body, verdict_v2=signed if signed.is_file() else None
+            )
         named = [name for name, verdict in fetched.items() if verdict.verdict.get("junit")]
         if named:
             self._download(ref, folder, [name.sibling("junit").name for name in named])

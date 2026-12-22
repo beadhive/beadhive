@@ -170,6 +170,10 @@ class AttestedStore:
             body["ledger"] = report.ledger.to_json()
         if report.shadow is not None:
             body["shadow"] = report.shadow.to_json()
+        if report.remote_red_policy is not None:
+            # Amendment RR.2: additive, written only on a decided red refused under fail; the
+            # record's schema stays 1 and an older reader ignores the field.
+            body["remote_red_policy"] = report.remote_red_policy
         _atomic_write(path, _json(body))
         return path
 

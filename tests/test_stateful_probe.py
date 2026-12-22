@@ -401,7 +401,7 @@ class _RemoteGate:
         self.results = {key.name: 0 for key in keys}
         self.local: list[str] = []
 
-    def finish(self, _run_local, stopped):  # noqa: ARG002
+    def finish(self, _run_local, stopped, on_red=None):  # noqa: ARG002
         return {}
 
     def retry_local(self, _name, rc, _rerun):

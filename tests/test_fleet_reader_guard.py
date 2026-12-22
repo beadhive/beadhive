@@ -427,7 +427,8 @@ def test_cli_preflight_value_floor_reads_the_current_value(monkeypatch, capsys):
 def _accepted(schema: dict, root: dict, path: str, seen: frozenset, out: dict, info=None) -> None:
     """Fold every property path of ``schema`` into ``out[path] = {"types", "values"}``: the JSON
     types it accepts and its const/enum values (``None`` when unconstrained), through $ref and
-    anyOf. ``managed_repos[]`` entry keys are reported without the list prefix, like the guard."""
+    anyOf. ``managed_repos[]`` entry keys are reported without the list prefix, like the guard,
+    and a mapping's ``additionalProperties`` under the name ``*``."""
     if "$ref" in schema:
         name = schema["$ref"].split("/")[-1]
         if (path, name) in seen:
@@ -446,6 +447,11 @@ def _accepted(schema: dict, root: dict, path: str, seen: frozenset, out: dict, i
             here["values"] = (here["values"] or set()) | vals
     for name, child in (schema.get("properties") or {}).items():
         _accepted(child, root, f"{path}.{name}" if path else name, seen, out, info)
+    extra = schema.get("additionalProperties")
+    if isinstance(extra, dict) and extra and path:
+        # A mapping keyed by a user-chosen name (``work.validation_trust.<entry-name>``): its
+        # fields are reported under the generic segment ``*`` the guard reads names as (RR.7).
+        _accepted(extra, root, f"{path}.*", seen, out, info)
     if isinstance(schema.get("items"), dict) and path == "managed_repos":
         _accepted(schema["items"], root, "", seen, out, info)
 
@@ -505,6 +511,41 @@ def test_every_widened_value_and_new_key_has_a_floor():
             elif guard.value_minimum_for(path, value) is None:
                 missing.append(f"widened value {path}: {value!r}")
     assert not missing, f"no minimum-reader floor recorded for: {missing}"
+
+
+#: The last release's fleet config keys, folded by :func:`_fold` from the v0.54.5 config schema
+#: (``git show v0.54.5:src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json``).
+LAST_RELEASE = "0.54.5"
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/artifacts/config-v1.schema.json"])
+def test_every_key_new_since_the_last_release_has_a_floor_after_it():
+    """A floored ancestor hides a missing floor from the v0.44.4 diff above: every field of a
+    ``work.validation_trust`` entry resolves to the section's 0.49.0 (trust ADR Amendment RR,
+    RR.7). Each key the last release's schema did not have must be floored past that release."""
+    import json
+    from pathlib import Path
+
+    from beadhive import config_partition
+    from beadhive.process_versions import older
+
+    root = Path(__file__).parent
+    before = set(json.loads((root / f"fixtures/config-keys-v{LAST_RELEASE}.json").read_text()))
+    new = _fold(
+        json.loads(
+            (
+                root.parent
+                / "src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json"
+            ).read_text()
+        )
+    )
+    missing = [
+        f"{path} (floor {guard.minimum_for(path)})"
+        for path in sorted(set(new) - before)
+        if config_partition.partition_of(path) != config_partition.HOST
+        and not older(LAST_RELEASE, guard.minimum_for(path))
+    ]
+    assert not missing, f"keys new since v{LAST_RELEASE} with no floor past it: {missing}"
 
 
 def test_value_floor_covers_null_and_the_mapping_form(monkeypatch):
@@ -619,3 +660,57 @@ def test_regenerate_entry_keys_are_floored_by_the_list_spelling(monkeypatch):
 def test_regenerate_is_published_once_every_reader_is_at_the_floor(monkeypatch):
     _value_env(monkeypatch, lambda: [("frame f1", "0.54.6"), ("frame f2", "0.55.0")])
     assert guard.preflight("hives.bh.work.conflict.regenerate", [_REGENERATE_ENTRY]) == (None, [])
+
+
+# ---- trust ADR Amendment RR, RR.7: a trust field's path carries its entry's name ----------------
+
+
+def test_a_trust_entry_name_is_read_as_the_generic_segment():
+    assert guard.generic_key("work.validation_trust.gh-actions.on_remote_red") == (
+        "work.validation_trust.*.on_remote_red"
+    )
+    assert guard.generic_key("work.validation_trust.x.on_remote_red_keys.stateful") == (
+        "work.validation_trust.*.on_remote_red_keys.stateful"
+    )
+    assert guard.generic_key("work.validation_trust") == "work.validation_trust"
+    assert guard.generic_key("work.validation_trusted.x") == "work.validation_trusted.x"
+    assert guard.generic_key("work.state_push") == "work.state_push"
+    assert guard._schema_key("work.validation_trust.gh-actions.on_remote_red") == (
+        "work.validation_trust.*.on_remote_red"
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "work.validation_trust.gh-actions.on_remote_red",
+        "work.validation_trust.other-entry.on_remote_red_keys",
+        "work.validation_trust.gh-actions.on_remote_red_keys.stateful",
+    ],
+)
+def test_the_remote_red_fields_have_their_floor_under_any_entry_name(key):
+    assert guard.minimum_for(key) == "0.54.6"
+    # The entry's older fields keep the section's floor.
+    assert guard.minimum_for("work.validation_trust.gh-actions.mode") == "0.49.0"
+
+
+@pytest.mark.parametrize(
+    ("dotted", "value"),
+    [
+        ("work.validation_trust.gh-actions.on_remote_red", "fail"),
+        ("work.validation_trust.gh-actions.on_remote_red_keys", {"stateful": "fail"}),
+        ("work.validation_trust.gh-actions", {"on_remote_red": "local"}),
+    ],
+)
+def test_a_reader_below_the_remote_red_floor_is_refused(monkeypatch, dotted, value):
+    """Without the generic segment the longest match was ``work.validation_trust`` (0.49.0),
+    so a reader on 0.49.0-0.54.5 passed the guard and then rejected the document (RR.7)."""
+    monkeypatch.delenv(MODE, raising=False)
+    monkeypatch.setattr(guard, "switches", lambda: [])
+    monkeypatch.setattr(guard, "fleet_readers", lambda: [("frame f1", "0.54.5")])
+    monkeypatch.setattr(guard, "local_readers", lambda: [])
+    refusal, _warnings = guard.preflight(dotted, value)
+    assert refusal is not None and "needs readers on 0.54.6 or newer" in refusal
+    assert "frame f1 on 0.54.5" in refusal
+    monkeypatch.setattr(guard, "fleet_readers", lambda: [("frame f1", "0.54.6")])
+    assert guard.preflight(dotted, value) == (None, [])
