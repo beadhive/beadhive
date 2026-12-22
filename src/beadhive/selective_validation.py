@@ -1452,7 +1452,11 @@ def release_lane(*, echo: Callable[[str], None] | None = None, enabled_only: boo
 
     if enabled_only and not config_release.release_lane_enabled():
         return None
-    return ReleaseLane(root=config_release.release_lane_root(), echo=echo or typer.echo)
+    return ReleaseLane(
+        root=config_release.release_lane_root(),
+        echo=echo or typer.echo,
+        max_hold_s=float(config_release.release_lane_max_hold_seconds()),
+    )
 
 
 def _release_lane_admission() -> Callable[[str | None], object] | None:
@@ -1480,8 +1484,8 @@ def _release_lane_admission() -> Callable[[str | None], object] | None:
             return contextlib.nullcontext()
         return permit.released()
 
-    def admit(release: str | None):
-        wait = lane.admit(release, while_waiting=waiting)
+    def admit(commit: str | None):
+        wait = lane.admit(commit, while_waiting=waiting)
         if wait is not None:
             validation_records.note_release_lane_wait(wait.to_json())
         return wait

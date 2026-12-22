@@ -1491,12 +1491,14 @@ def lane_end(sha: str | None, *, why: str) -> bool:
 
 def lane_keep(sha: str) -> str:
     """The keeper (``scripts/release_lane.py keep``): own the lane for B until it is ended, or
-    for at most ``release.lane_max_hold_seconds``.  Returns why it stopped."""
+    for at most ``release.lane_max_hold_seconds``.  It adopts only the marker
+    :func:`_lane_take` writes naming it, and never writes one: a lane ended before the keeper
+    started stays ended.  Returns why it stopped."""
     from . import selective_validation
 
     lane = selective_validation.release_lane(enabled_only=False)
     assert lane is not None
-    return lane.keep(sha, max_hold_s=float(config.release_lane_max_hold_seconds()))
+    return lane.keep(sha)
 
 
 def _remote_run_path(main: Path, sha: str, suffix: str) -> Path | None:

@@ -9,19 +9,25 @@ the bump commit B queues behind it.  The lane keeps that from happening:
 
 * **Held.**  From the moment ``just bump`` dispatches B's ``release-exact`` run until the
   release push ends (success, failure or abandon), a marker in this host's state directory
-  names the release commit B and the owning pid (:class:`LaneHold`).  The owner is a small
-  keeper process (:meth:`ReleaseLane.keep`) that lives while the lane is held.
+  names the release commit B and the owning pid (:class:`LaneHold`).  ``just bump`` writes it
+  (:meth:`ReleaseLane.acquire`), naming as owner a small keeper process
+  (:meth:`ReleaseLane.keep`) it started first; the keeper lives while the lane is held.  The
+  keeper never writes the marker: it only adopts a marker that already names its pid, and
+  exits when none does within :attr:`ReleaseLane.adopt_within_s`, so a lane ended before the
+  keeper got going is never re-created.
 * **Waited on, never rerouted or dropped.**  :meth:`ReleaseLane.admit` is the remote-dispatch
   admission: while the lane is held, a gate that is not the release's own waits there, says
   it waits for the release lane (naming the release commit), and is admitted when the lane
   clears.  Waiters are released in arrival order: each takes a ticket in the queue directory
   and goes only when no older live ticket is left.  Nothing is run locally instead.
-* **The release's own runs are never held**: a gate whose release commit is the lane's B goes
-  at once.
+* **The release's own runs are never held**: a gate whose commit is the lane's B goes at once
+  -- B's release-exact run, and B's own local release gate (``bh release attest``) whose
+  routed keys or advisory shadows dispatch remote.
 * **Stale is cleared, with a message.**  A marker whose owner pid is gone (a crashed or
-  killed release, a keeper past its hold bound) is removed by whoever reads it next, and that
-  reader says so; it is never honoured.  A ticket whose owner pid is gone is dropped from the
-  queue the same way.
+  killed release) is removed by whoever reads it next, and that reader says so; it is never
+  honoured.  So is a marker held past :attr:`ReleaseLane.max_hold_s` since it was taken, even
+  when its owner pid is alive (a keeper that died and whose pid was reused).  A ticket whose
+  owner pid is gone is dropped from the queue the same way.
 * **Ended** by :meth:`ReleaseLane.release` (the push ended, the release refused or was
   abandoned): the marker is removed, the keeper sees it on its next poll and exits, and the
   waiters go in order.
@@ -58,6 +64,8 @@ LANE_FILE = "release-lane.json"
 QUEUE_DIR = "release-lane-queue"
 #: How often a waiter (and the keeper) re-reads the lane.
 DEFAULT_POLL_S = 5.0
+#: How long a starting keeper waits for ``just bump``'s marker naming it (it never writes one).
+DEFAULT_ADOPT_WITHIN_S = 60.0
 
 
 def pid_alive(pid: int) -> bool:
@@ -151,6 +159,11 @@ class ReleaseLane:
     pid: int = field(default_factory=os.getpid)
     host: str = ""
     poll_s: float = DEFAULT_POLL_S
+    #: The hold bound (``release.lane_max_hold_seconds``; ``0``: no bound): a marker taken
+    #: longer ago than this is stale whoever owns it, and the keeper ends its lane there.
+    max_hold_s: float = 0.0
+    #: How long a starting keeper looks for the marker naming it before it gives up.
+    adopt_within_s: float = DEFAULT_ADOPT_WITHIN_S
 
     @property
     def path(self) -> Path:
@@ -168,14 +181,23 @@ class ReleaseLane:
 
     def held(self) -> LaneHold | None:
         """The lane while it is honoured: ``None`` when it is not held.  A marker whose owner
-        is gone is stale: it is removed here, with a message, and not honoured.  A marker that
-        cannot be parsed is removed the same way (it can hold nothing)."""
+        is gone, or that was taken more than :attr:`max_hold_s` ago, is stale: it is removed
+        here, with a message, and not honoured.  A marker that cannot be parsed is removed the
+        same way (it can hold nothing)."""
         if not self.path.exists():
             return None
         hold = self.read()
         if hold is None:
             self._unlink(self.path)
             self.echo("  · release lane: an unreadable lane marker was cleared")
+            return None
+        if self._past_bound(hold):
+            if self._remove_if(hold):
+                self.echo(
+                    f"  · release lane: release {hold.short}'s lane was taken more than "
+                    f"{self.max_hold_s:.0f}s ago, past the lane's bound; the stale lane was "
+                    "cleared, not honoured"
+                )
             return None
         if self.alive(hold.pid):
             return hold
@@ -185,6 +207,11 @@ class ReleaseLane:
                 "the stale lane was cleared, not honoured"
             )
         return None
+
+    def _past_bound(self, hold: LaneHold) -> bool:
+        return (
+            self.max_hold_s > 0 and hold.since > 0 and self.clock() - hold.since >= self.max_hold_s
+        )
 
     def acquire(self, sha: str, *, owner: int | None = None) -> LaneHold:
         """Hold the lane for release ``sha``, owned by ``owner`` (default: this process).  A
@@ -259,23 +286,24 @@ class ReleaseLane:
 
     def admit(
         self,
-        release: str | None = None,
+        commit: str | None = None,
         *,
         while_waiting: Callable[[], AbstractContextManager[object]] = contextlib.nullcontext,
     ) -> LaneWait | None:
         """Return once this frame's release lane lets a remote dispatch go; ``None`` when it
         went at once, else what it waited for.
 
-        ``release`` is the gate's own release commit (``None``: not a release run).  The
-        lane's own release goes at once.  Any other dispatch goes at once only when the lane
+        ``commit`` is the gate's own commit (``None``: unknown).  A gate of the lane's release
+        commit B -- B's release-exact run or B's local release gate -- goes at once.  Any other
+        dispatch goes at once only when the lane
         is not held and no earlier dispatch is still waiting its turn; otherwise it takes a
         ticket, says it waits for the release lane (naming the release commit), and polls
         every :attr:`poll_s` on the injected ``sleep`` until the lane clears and its ticket is
         the oldest live one.  ``while_waiting`` is entered only around the wait (a caller
         gives its host slot back there).  The ticket is removed however the wait ends."""
         hold = self.held()
-        if hold is not None and release is not None and release == hold.sha:
-            return None  # the release's own run is never held
+        if hold is not None and commit and commit == hold.sha:
+            return None  # the release's own runs are never held
         if hold is None and not self._tickets():
             return None
         ticket = self._take_ticket(hold)
@@ -314,17 +342,34 @@ class ReleaseLane:
 
     # -- the keeper ------------------------------------------------------------------------
 
-    def keep(self, sha: str, *, max_hold_s: float = 0.0) -> str:
-        """Hold the lane for ``sha`` as its owner until it is ended (or taken over), or for at
-        most ``max_hold_s`` seconds (``0``: no bound).  Returns why the hold ended; a hold
-        past its bound ends the lane itself, so the frame is never held forever."""
-        self.acquire(sha)
+    def keep(self, sha: str, *, max_hold_s: float | None = None) -> str:
+        """Own the lane for ``sha`` until it is ended (or taken over), or for at most
+        ``max_hold_s`` seconds since it was taken (default :attr:`max_hold_s`; ``0``: no
+        bound).  Returns why the hold ended; a hold past its bound ends the lane itself, so the
+        frame is never held forever.
+
+        The keeper never takes the lane: it adopts only a marker for ``sha`` that names this
+        process as owner (``just bump`` writes it right after starting the keeper).  When none
+        does within :attr:`adopt_within_s` on the injected clock -- the lane was ended before
+        the keeper got going, or was never written -- it exits with ``"not adopted"``."""
+        bound = self.max_hold_s if max_hold_s is None else max_hold_s
         started = self.clock()
+        adopted: LaneHold | None = None
         while True:
             hold = self.read()
-            if hold is None or hold.sha != sha or hold.pid != self.pid:
+            mine = hold is not None and hold.sha == sha and hold.pid == self.pid
+            if adopted is None:
+                if mine:
+                    adopted = hold
+                elif self.clock() - started >= self.adopt_within_s:
+                    return "not adopted"
+                else:
+                    self.sleep(self.poll_s)
+                    continue
+            if not mine:
                 return "ended"
-            if max_hold_s > 0 and self.clock() - started >= max_hold_s:
-                self.release(sha, why=f"held {max_hold_s:.0f}s, the lane's bound")
+            since = adopted.since if adopted.since > 0 else started
+            if bound > 0 and self.clock() - since >= bound:
+                self.release(sha, why=f"held {bound:.0f}s, the lane's bound")
                 return "bound"
             self.sleep(self.poll_s)

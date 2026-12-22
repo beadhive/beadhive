@@ -356,7 +356,7 @@ def gate_router(
     code.  ``recipe_shardability(keys)`` answers which of the keys the enabled entries shard the
     candidate's recipes can shard (:func:`recipe_shardability`); without it no sharded key is
     shardable, so a ``shards`` entry above 1 is refused (fail closed).
-    ``admit_release(release)`` is this frame's release-lane admission (bh-7yqvzp), passed by
+    ``admit_release(commit)`` is this frame's release-lane admission (bh-7yqvzp), passed by
     ``selective_validation``; ``None`` admits every dispatch at once."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)

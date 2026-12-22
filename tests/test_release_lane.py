@@ -11,18 +11,29 @@ network, no real GitHub run, no sleeps, no retries.
 | hold | with a release lane held, a finish's remote dispatch waits at admission; it is not run
   locally and not dropped | ``test_a_held_lane_holds_a_finishs_remote_dispatch_until_it_clears``,
   ``test_a_held_lane_holds_an_advisory_shadow_too``, ``test_admit_waits_while_the_lane_is_held`` |
-| release | the release's own release-exact run dispatches immediately while the lane is held |
+| release | the release's own runs dispatch immediately while the lane is held: its
+  release-exact run and its own local release gate (no release commit) routing a gate job or
+  an advisory shadow; another commit's gate still waits |
   ``test_the_releases_own_run_dispatches_at_once_while_the_lane_is_held``,
-  ``test_the_releases_own_run_is_never_held`` |
+  ``test_the_releases_own_run_is_never_held``,
+  ``test_bs_own_local_release_gate_routing_a_gate_job_goes_at_once``,
+  ``test_bs_own_local_release_gate_sends_its_advisory_shadow_at_once``,
+  ``test_a_finishs_gate_of_another_commit_still_waits`` |
 | clear | the lane clears on push success, push failure and abandon; held dispatches then
   proceed in order | ``test_the_push_line_ends_the_lane_however_the_push_ends``,
   ``test_a_refused_release_push_ends_the_release_lane``,
   ``test_a_bump_whose_remote_run_does_not_start_ends_the_release_lane`` (test_release_push_step2),
   ``test_recover_apply_ends_the_lane``, ``test_the_script_ends_the_lane_by_hand``,
   ``test_waiters_are_released_in_arrival_order`` |
-| stale | a lane whose owner pid is gone is cleared with a message, not honoured |
-  ``test_a_lane_whose_owner_is_gone_is_cleared_with_a_message``,
+| stale | a lane whose owner pid is gone, or held past its bound, is cleared with a message,
+  not honoured | ``test_a_lane_whose_owner_is_gone_is_cleared_with_a_message``,
+  ``test_a_lane_held_past_its_bound_is_stale_even_if_its_owner_pid_is_alive``,
   ``test_a_waiter_whose_owner_is_gone_loses_its_turn`` |
+| keeper | the keeper never writes the lane: it adopts only the marker naming it, so a lane
+  ended before it starts is not re-taken and the bump's host label stays |
+  ``test_a_lane_ended_before_the_keeper_starts_is_not_re_taken``,
+  ``test_a_keeper_never_adopts_a_lane_naming_another_owner``,
+  ``test_the_keeper_never_writes_the_lane_and_keeps_the_bumps_host_label`` |
 | visible | a held dispatch says it waits for the release lane, naming the release sha |
   ``test_admit_waits_while_the_lane_is_held``,
   ``test_a_wait_is_stamped_on_the_run_manifests_the_gate_begins`` |
@@ -61,7 +72,9 @@ from beadhive.modules.work.application.release_lane import LaneHold, LaneWait, R
 from beadhive.modules.work.application.validation_router import Candidate
 
 ROOT = Path(__file__).resolve().parents[1]
-B = "b" * 40
+#: The lane's release commit -- not the routed-gate fixtures' ``COMMIT``, so ``CANDIDATE`` is
+#: another commit's gate (a finish, a check) unless a test says otherwise.
+B = "d" * 40
 OTHER = "c" * 40
 KEEPER = 4242
 
@@ -127,6 +140,14 @@ def test_admit_waits_while_the_lane_is_held(tmp_path):
     assert any(f"waited for release {B[:12]}" in line for line in lines)
     assert not list(waiter.queue.iterdir())  # its ticket is gone
     assert wait.to_json() == {"release": B, "waited_seconds": 10.0}
+
+
+def test_a_gate_of_unknown_commit_waits(tmp_path):
+    steps = Steps()
+    owner = lane(tmp_path, steps, pid=KEEPER)
+    owner.acquire(B)
+    steps.steps = [lambda: owner.release(B)]
+    assert lane(tmp_path, steps).admit("") == LaneWait(release=B, waited_s=5.0)
 
 
 def test_the_releases_own_run_is_never_held(tmp_path):
@@ -269,8 +290,17 @@ def test_the_while_waiting_context_wraps_only_a_wait(tmp_path):
     assert entered == ["in", "out"]
 
 
+def _bump(tmp_path, steps: Steps) -> ReleaseLane:
+    """``just bump``'s side: the lane it writes, naming the keeper as owner, with its host."""
+    bump = lane(tmp_path, steps, pid=8)
+    bump.host = "frame-host"
+    bump.acquire(B, owner=KEEPER)
+    return bump
+
+
 def test_the_keeper_holds_until_the_lane_is_ended(tmp_path):
     steps = Steps()
+    _bump(tmp_path, steps)
     keeper = lane(tmp_path, steps, pid=KEEPER)
     steps.steps = [lambda: None, lambda: keeper.release(B, why="the release push ended")]
     assert keeper.keep(B, max_hold_s=0) == "ended"
@@ -280,6 +310,7 @@ def test_the_keeper_holds_until_the_lane_is_ended(tmp_path):
 def test_the_keeper_ends_the_lane_at_its_bound(tmp_path):
     steps = Steps()
     lines: list[str] = []
+    _bump(tmp_path, steps)
     keeper = lane(tmp_path, steps, pid=KEEPER, lines=lines)
     assert keeper.keep(B, max_hold_s=12) == "bound"
     assert not keeper.path.exists()
@@ -287,11 +318,91 @@ def test_the_keeper_ends_the_lane_at_its_bound(tmp_path):
     assert any("the lane's bound" in line for line in lines)
 
 
+def test_the_keeper_bound_defaults_to_the_lanes_and_counts_from_when_the_lane_was_taken(
+    tmp_path,
+):
+    steps = Steps()
+    _bump(tmp_path, steps)  # taken at 1000.0
+    steps.now += 8.0  # the keeper's interpreter took 8s to start
+    keeper = lane(tmp_path, steps, pid=KEEPER)
+    keeper.max_hold_s = 12
+    assert keeper.keep(B) == "bound"
+    assert steps.slept == [5.0]  # 8 + 5 >= 12: one poll, not three
+
+
 def test_the_keeper_stops_when_another_release_takes_the_lane(tmp_path):
     steps = Steps()
+    _bump(tmp_path, steps)
     keeper = lane(tmp_path, steps, pid=KEEPER)
     steps.steps = [lambda: lane(tmp_path, steps, pid=9, live={9, KEEPER}).acquire(OTHER)]
     assert keeper.keep(B) == "ended"
+
+
+def test_the_keeper_never_writes_the_lane_and_keeps_the_bumps_host_label(tmp_path):
+    steps = Steps()
+    _bump(tmp_path, steps)
+    keeper = lane(tmp_path, steps, pid=KEEPER)  # its own host label is unset
+    seen: list = []
+    steps.steps = [lambda: seen.append(keeper.read()), lambda: keeper.release(B)]
+    assert keeper.keep(B) == "ended"
+    assert seen == [LaneHold(sha=B, pid=KEEPER, host="frame-host", since=1_000.0)]
+
+
+def test_a_lane_ended_before_the_keeper_starts_is_not_re_taken(tmp_path):
+    """The bump took the lane, then ended it (B's run did not start) before the keeper's
+    interpreter got going: the keeper finds no marker naming it and exits, re-taking nothing."""
+    steps = Steps()
+    bump = _bump(tmp_path, steps)
+    bump.release(B, why="B's release-exact run did not start")
+    keeper = lane(tmp_path, steps, pid=KEEPER)
+    keeper.adopt_within_s = 12
+
+    assert keeper.keep(B) == "not adopted"
+    assert not keeper.path.exists()  # never re-created
+    assert steps.slept == [5.0, 5.0, 5.0]  # the startup window, on the injected clock
+    assert lane(tmp_path, steps).admit(None) is None  # nothing is held
+
+
+def test_a_keeper_never_adopts_a_lane_naming_another_owner(tmp_path):
+    steps = Steps()
+    lane(tmp_path, steps, pid=8).acquire(B, owner=9)  # another keeper's lane
+    keeper = lane(tmp_path, steps, pid=KEEPER, live={KEEPER, 9})
+    keeper.adopt_within_s = 5
+    assert keeper.keep(B) == "not adopted"
+    assert keeper.read() == LaneHold(sha=B, pid=9, since=1_000.0)  # left as it was
+
+
+def test_a_keeper_adopts_the_lane_written_just_after_it_started(tmp_path):
+    steps = Steps()
+    keeper = lane(tmp_path, steps, pid=KEEPER)
+    steps.steps = [lambda: _bump(tmp_path, steps), lambda: keeper.release(B)]
+    assert keeper.keep(B) == "ended"
+    assert steps.slept == [5.0, 5.0]
+
+
+def test_a_lane_held_past_its_bound_is_stale_even_if_its_owner_pid_is_alive(tmp_path):
+    """The keeper died and its pid was reused: the live pid alone never holds the lane past
+    ``release.lane_max_hold_seconds`` since it was taken."""
+    steps = Steps()
+    lines: list[str] = []
+    lane(tmp_path, steps, pid=KEEPER).acquire(B)
+    reader = lane(tmp_path, steps, lines=lines)  # KEEPER reads alive
+    reader.max_hold_s = 60
+    steps.now += 59
+    assert reader.held() is not None  # within the bound: honoured
+    steps.now += 1
+    assert reader.held() is None and not reader.path.exists()
+    assert any(
+        f"release {B[:12]}'s lane was taken more than 60s ago" in line and "stale" in line
+        for line in lines
+    )
+
+
+def test_no_bound_keeps_a_live_owners_lane(tmp_path):
+    steps = Steps()
+    lane(tmp_path, steps, pid=KEEPER).acquire(B)
+    steps.now += 10**6
+    assert lane(tmp_path, steps).held() is not None  # max_hold_s 0: no bound
 
 
 def test_pid_alive_reads_this_process_and_refuses_a_non_pid():
@@ -386,6 +497,63 @@ def test_the_releases_own_run_dispatches_at_once_while_the_lane_is_held(tmp_path
     gate.close()
 
 
+#: B's own local release gate (``bh release attest`` of B): its commit is B, it carries no
+#: release commit (Candidate.release is ``None``).
+OWN_LOCAL_GATE = Candidate(tree=TREE, commit=B, bead="release-dddddddddddd")
+
+
+def test_bs_own_local_release_gate_routing_a_gate_job_goes_at_once(tmp_path):
+    fake = Recording(workdir=tmp_path / "gh", repository="example/example", name="gh-m")
+    steps = Steps()
+    lane(tmp_path, steps, pid=KEEPER).acquire(B)
+    lines: list[str] = []
+    tbl = table(gh("gh-m", dispatch="main-with-input"), local())
+    r, _clock, _out = router(tmp_path, tbl, Trust("gh-m"), fake, boundary="release")
+    r.io.admit_release = lane(tmp_path, steps, lines=lines).admit
+
+    gate = r.start([key("unit")], OWN_LOCAL_GATE)
+
+    assert steps.slept == [] and fake.events == ["submit release-dddddddddddd"]
+    assert not any("waiting for the release lane" in line for line in lines)
+    gate.close()
+
+
+def test_bs_own_local_release_gate_sends_its_advisory_shadow_at_once(tmp_path):
+    fake = Recording(workdir=tmp_path / "gh", repository="example/example", name="gh-s")
+    steps = Steps()
+    lane(tmp_path, steps, pid=KEEPER).acquire(B)
+    lines: list[str] = []
+    r, _clock, _out = router(tmp_path, table(gh("gh-s"), local()), Trust(), fake, boundary="finish")
+    r.io.admit_release = lane(tmp_path, steps, lines=lines).admit
+
+    gate = r.start([key("unit")], OWN_LOCAL_GATE)
+
+    assert gate.local == ["unit"] and len(gate.shadows) == 1
+    assert steps.slept == [] and fake.events == ["shadow release-dddddddddddd"]
+    assert not any("waiting for the release lane" in line for line in lines)
+    gate.close()
+
+
+def test_a_finishs_gate_of_another_commit_still_waits(tmp_path):
+    events: list[str] = []
+    fake = Recording(workdir=tmp_path / "gh", repository="example/example", name="gh-m")
+    fake.events = events
+    steps = Steps()
+    owner = lane(tmp_path, steps, pid=KEEPER)
+    owner.acquire(B)
+    steps.steps = [lambda: (events.append("lane cleared"), owner.release(B))]
+    lines: list[str] = []
+    tbl = table(gh("gh-m", dispatch="main-with-input"), local())
+    r, _out = _held_router(tmp_path, tbl, Trust("gh-m"), fake, steps, lines)
+    finish = Candidate(tree=TREE, commit=OTHER, bead="bh-epic")
+
+    gate = r.start([key("unit")], finish)
+
+    assert events == ["lane cleared", "submit bh-epic"]
+    assert any(f"waiting for the release lane: release {B[:12]}" in line for line in lines)
+    gate.close()
+
+
 def test_a_gate_that_places_nothing_remote_never_asks_the_lane(tmp_path):
     asked: list = []
     r, _clock, _out = router(tmp_path, table(local()), Trust())
@@ -403,7 +571,7 @@ def test_the_router_asks_the_lane_once_per_gate(tmp_path):
     )
     r.io.admit_release = asked.append
     gate = r.start([key("unit"), key("docs")], CANDIDATE)
-    assert asked == [None]
+    assert asked == [COMMIT]  # the gate's own commit
     gate.close()
 
 
@@ -630,7 +798,7 @@ def test_the_script_ends_the_lane_by_hand(monkeypatch, capsys):
     assert script.main(["end", "--rev", "nope"]) == 0
     assert seen == [(None, "ended by hand (abandon)"), (B, "the release push ended")]
     assert script.main(["keep", B]) == 0
-    assert "keeper for bbbbbbbbbbbb: ended" in capsys.readouterr().out
+    assert "keeper for dddddddddddd: ended" in capsys.readouterr().out
 
 
 @pytest.mark.reads_repo(paths=["scripts/release_bump_gate.py"])
