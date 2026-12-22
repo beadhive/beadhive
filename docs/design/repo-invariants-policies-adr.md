@@ -29,7 +29,8 @@ integration, review) use the format defined here.
 A policy ADR contains one section titled `## Policies` that holds one entry per rule. A loader
 matches the heading line exactly, `## Policies` (a level-2 heading with that whole text), and not
 a prefix: `## Policies format` or `## Policies (draft)` is not the section. The section ends at
-the next level-2 heading. The format is fixed so a loader can parse it and so a statement can be passed to `actual adr new --policy`
+the next level-2 heading. The format is fixed so a loader can parse it and so a statement can be
+passed to `actual adr new --policy`
 unchanged.
 
 ### Fields
@@ -126,7 +127,8 @@ escape it.
   - Two checks cover this rule, and they are not equivalent.
     - The **data-read guard** `tests/harness/data_read_guard.py` (tests in
       `tests/test_data_read_guard.py`) is the primary enforcement and the check that fails on a
-      violation. It catches unmarked and out-of-glob reads, including both incidents above. It runs in `enforce` mode in
+      violation. It catches unmarked and out-of-glob reads, including both incidents above. It runs
+      in `enforce` mode in
       the `stateful-native` recipe of the `justfile` and in the `stateful-probe` recipe (the
       selected subset run at check and submit), so a violation surfaces in the stateful lane or
       probe and not in the unit lane.
@@ -186,7 +188,8 @@ escape it.
   native impact map and daemon OpenAPI are checked by `--check` steps of
   `architecture-structural-check` in the `justfile`. The attest catalog snapshot is checked by
   `scripts/check_native_impact_map.py` (`snapshot_catalog_errors`), which that recipe runs, and
-  by `tests/test_native_impact_map.py` and `tests/test_generate_attest_catalog_snapshot.py`. The fast pre-check `scripts/check_generated_evidence.py` (recipe
+  by `tests/test_native_impact_map.py` and `tests/test_generate_attest_catalog_snapshot.py`. The
+  fast pre-check `scripts/check_generated_evidence.py` (recipe
   `generated-evidence-check`, about 20 seconds) runs all of these generators in one pass; it is an
   early warning, not a gate step, and its own tests are `tests/test_check_generated_evidence.py`.
   It names the generator to re-run. The commit-policy ADR linked above stops committing
@@ -260,8 +263,10 @@ escape it.
 - **evidence:** `bh-vx6qni.4`
 - **note:** On 2026-12-07 the developer of `bh-vx6qni.4` ran `git stash pop` and popped the entry
   of another worktree (the `wt/bead/issue/bh-ohzms` branch), because every linked worktree shares
-  one `refs/stash`. The pop conflicted, so git kept the entry and nothing was lost. The incident itself is recorded in the operator memory note
-  `no-git-stash-in-worktrees`, not in a bead. Nothing blocks the command: `src/beadhive/safety.py`
+  one `refs/stash`. The pop conflicted, so git kept the entry and nothing was lost. The incident
+  itself is recorded in the operator
+  memory note `no-git-stash-in-worktrees`, not in a bead. Nothing blocks the command:
+  `src/beadhive/safety.py`
   only reports stash entries when it scans a repo, and no test forbids the call. So this is a
   reminder. It is not yet carried by any brief or role skill in the repo or the bh plugin (a
   search finds no mention of `git stash` there); only the operator memory note carries it. Adding
@@ -302,7 +307,8 @@ repo-policy key and the four judgment policies as review-attestation items or re
 | Judgment | reminder | INV-7, INV-8 | 2 |
 | **Total** | | | **8** |
 
-Deterministic: 4. Judgment: 4 (2 review-attestation items, 2 reminders). MUST: 7. SHOULD: 1. Level is independent of enforcement: INV-7 and INV-8 are MUST with only a
+Deterministic: 4. Judgment: 4 (2 review-attestation items, 2 reminders). MUST: 7. SHOULD: 1. Level
+is independent of enforcement: INV-7 and INV-8 are MUST with only a
 reminder behind them.
 
 ## Consequences
