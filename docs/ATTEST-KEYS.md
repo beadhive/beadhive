@@ -98,6 +98,38 @@ through to the existing path unchanged: the aggregate `work.validate.push-main` 
 full gate in `scripts/main-push-gate.sh`. With the flag off, nothing here runs and the hook behaves
 as before. The hook file holds no logic; the decision lives in `prepush.check_push_main`.
 
+### Check-phase subset of a key routed remotely at submit
+
+When `work.validation_routing` sends a key to a remote entry for submit, `bh work check` need not
+run all of it locally: its full command runs at submit, before review and merge (bh-xx29pj). A
+hive opts a key in by defining the justfile recipe `check-subset-<key>` (the prefix is
+`work.gate.check_subset.recipe_prefix`). At `check`, and only there, `bh` then runs
+`just check-subset-<key> <base>` (the check's measuring base) in place of the key's command,
+locally and never routed, when all of these hold; otherwise it runs the full key as before:
+
+- `work.gate.check_subset.enabled` is not `false` (per hive over global, default `true`);
+- `work.gate.model` is `keys`;
+- the `submit` profile requires the key, so a full run follows;
+- an enabled remote entry of the effective `work.validation_routing` (the hive over the global
+  section, then this host's `enabled: false`) admits the key. Health, capacity and trust are the
+  submit gate's runtime facts: wherever submit then places the key, it runs the full command.
+
+Check prints one line per key with a subset recipe: the subset command and why, or
+`full key at check` and why. The subset's verdict is recorded under its own command, so it never
+stands in for the key: submit's exact-tree reuse looks up the key's full command and runs it. A
+change that breaks a case outside the subset therefore fails at submit, before review and merge.
+
+This repository's `check-subset-rust` runs what `attest-rust` runs, except that its test step
+(`scripts/rust-check-subset.py`) builds the workspace exactly as `cargo test --workspace` does and
+runs every unit and integration test binary but the payload parity binaries (`native_replay`,
+`native_config_write`, `native_config_parity`, `native_bd`) whose inputs (native operation
+sources, recordings, the parity fixture) no changed path touches; it leaves the `uv-download`
+feature build (its clippy pass and its tests) and the doctests to the full key. It prints which
+parity binaries run and the paths that chose them. Measured on the factory (bh-xx29pj, cold
+target directory, warm sccache, load 3 to 7): the full key 5.2 min; the subset 2.2 to 3.6 min
+with no parity binary, about 3.1 min with `native_replay` alone (one operation's source), and
+4.0 min with all four (shared native code).
+
 ### HQ is the single catalog source
 
 The key catalog (`work.attest.keys`) lives only in HQ, per hive. There is no repo manifest and no
@@ -119,6 +151,8 @@ them resolve per hive over the global value; `bh config validate` checks them.
 | `work.gate.carry.high_water` | unset: on under `keys`, off under `legacy` | Set `false` to restore single-hop carry sourcing. |
 | `work.gate.carry.max_roots` | `3` | Set `0` to disable the ledger scan for extra roots (the base's own root is still tried). |
 | `work.gate.push.accept_attested_green` | `false` | Set `false`. The push hook goes back to the aggregate lookup and the full gate. |
+| `work.gate.check_subset.enabled` | `true` | Set `false`. `check` runs every key's full command again. Only keys with a `check-subset-<key>` recipe are concerned. |
+| `work.gate.check_subset.recipe_prefix` | `check-subset-` | Remove the override. |
 | `work.attest.drift_check` | unset | Unset it. Under `model: keys` an unset command counts as drift (the phase's legacy command runs, no key proof is recorded), so set it before switching to `keys`. |
 | `work.attest.drift_check_timeout_seconds` | `60` (must be greater than 0) | Remove the override. A timeout counts as drift. |
 

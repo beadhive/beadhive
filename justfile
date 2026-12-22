@@ -261,6 +261,35 @@ attest-rust:
     just bd-api-v0-client-check
     just rust-deny
 
+# The rust key's check-phase subset (bh-xx29pj; work.gate.check_subset, docs/ATTEST-KEYS.md):
+# `bh work check` runs this instead of attest-rust when an enabled remote routing entry admits
+# the rust key at submit, where attest-rust runs in full before review and merge. Same steps,
+# except that the test step (scripts/rust-check-subset.py) runs the payload parity binaries
+# only when the change since `base` touches their inputs, and that the uv-download feature
+# build (its clippy pass and its tests) is left to the full key. Not an attest-* recipe: it is
+# no key, and records no key's proof.
+check-subset-rust base:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f scripts/render_module_inventory.py ]; then
+        uv run python scripts/render_module_inventory.py --check
+    fi
+    if [ ! -f Cargo.toml ]; then
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "check-subset-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
+        echo "check-subset-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
+        exit 0
+    fi
+    just rust-fmt-check
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    # rust-lint's workspace pass; its uv-download feature pass is the full key's.
+    cargo clippy --workspace --all-targets -- -D warnings
+    uv run python scripts/rust-check-subset.py "{{base}}"
+    just bd-api-v0-client-check
+    just rust-deny
+
 # Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
 # under the pinned nightly named by rustfmt-nightly.toml (`date = "..."`), never a bare `cargo fmt`
 # (stable rustfmt silently ignores the nightly-only import options).
