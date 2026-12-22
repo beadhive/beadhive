@@ -1531,7 +1531,9 @@ def _merge_refresh(
         return done()
     if merged.returncode == 0:
         try:
-            return done(*_tier_bubble(workdir, subject, _RegenerateRun(workdir, entries, {}, ())))
+            return done(
+                *_tier_bubble(workdir, head, subject, _RegenerateRun(workdir, entries, {}, ()))
+            )
         except Exception as exc:  # noqa: BLE001 - refresh never blocks dispatch (A1.4)
             reason = str(exc) or type(exc).__name__
             names = tuple(getattr(exc, "entries", ())) or tuple(e.name for e in entries)
@@ -1558,7 +1560,7 @@ def _merge_refresh(
     if head and stages and not found.ineligible:
         tier = _RegenerateRun(workdir, entries, dict(found.eligible), found.retired)
         try:
-            return done(*_tier_bubble(workdir, subject, tier))
+            return done(*_tier_bubble(workdir, head, subject, tier))
         except Exception as exc:  # noqa: BLE001 - refresh never blocks dispatch (A1.4)
             reason = str(exc) or type(exc).__name__
         if not _tier_cleanup(workdir, head):
@@ -1864,17 +1866,39 @@ def _regenerate_entries(entry) -> list:
         return []
 
 
-def _commit_bubble(workdir: Path, message: str) -> None:
-    _tier_git(workdir, "commit", "-q", "-F", "-", text_input=message)
+def _commit_bubble(workdir: Path, head: str, message: str) -> None:
+    """Commit the staged merge as the refresh bubble: first parent the recorded `head`, second
+    `MERGE_HEAD`, tree the index. Built with `git commit-tree` like
+    :func:`record_absorbed_refresh` (signed exactly when the seat signs its commits), so no
+    commit hook runs tree code outside the entries' own fence."""
+    tree = _tier_git(workdir, "write-tree").stdout.strip()
+    theirs = _tier_git(workdir, "rev-parse", "--verify", "MERGE_HEAD").stdout.strip()
+    signing = ["-S"] if _signs_commits(workdir) else []
+    made = _tier_git(
+        workdir,
+        "commit-tree",
+        *signing,
+        tree,
+        "-p",
+        head,
+        "-p",
+        theirs,
+        "-F",
+        "-",
+        text_input=message,
+    )
+    bubble = made.stdout.strip()
+    _tier_git(workdir, "update-ref", "-m", "refresh: regenerate tier", "HEAD", bubble, head)
+    _tier_git(workdir, "merge", "--quit")
 
 
 def _tier_bubble(
-    workdir: Path, subject: str, tier: _RegenerateRun
+    workdir: Path, head: str, subject: str, tier: _RegenerateRun
 ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
     """Run `tier`, stage and commit the bubble; returns ``(regenerated, retired)``."""
     regenerated = tier.run()
     tier.stage(regenerated)
-    _commit_bubble(workdir, refresh_message(subject, regenerated, tier.retired))
+    _commit_bubble(workdir, head, refresh_message(subject, regenerated, tier.retired))
     return regenerated, tier.retired
 
 
@@ -1886,6 +1910,64 @@ def _tier_summary(regenerated, retired) -> str:
     if retired:
         parts.append(f"retired {len(retired)} path(s)")
     return f"; {'; '.join(parts)}" if parts else ""
+
+
+@dataclass(frozen=True)
+class RefreshRemerge:
+    """What the refresh-bubble tree audit (A1.11 check 2) compares, read from the main clone.
+
+    ``differing``: paths where the bubble's tree differs (blob or mode) from
+    ``git merge-tree --write-tree <first> <second>``; ``conflicted``: the paths that re-merge
+    reports as conflicted; ``trailers``: the bubble's parsed trailer block; ``present``: the
+    :data:`RETIRED_GENERATED_PATHS` the bubble's tree still holds."""
+
+    differing: tuple[str, ...]
+    conflicted: tuple[str, ...]
+    trailers: str
+    present: frozenset[str]
+
+
+def refresh_remerge(entry, sha: str, first: str, second: str) -> RefreshRemerge | None:
+    """Re-merge a refresh bubble's two parents and diff the result against its tree.
+
+    Read-only on the hive: `git merge-tree --write-tree` writes the merged tree's new objects
+    into a throwaway object directory (the hive's own objects are an alternate), so a guard
+    never adds objects to the shared store. ``None`` when any step fails, which the audit
+    refuses (fail closed)."""
+    main = registry.hive_dir(entry)
+    common = _run_git(
+        ["git", "-C", str(main), "rev-parse", "--git-common-dir"], check=False, capture=True
+    )
+    if common.returncode != 0 or not (common.stdout or "").strip():
+        return None
+    objects = (Path(main) / common.stdout.strip()).resolve() / "objects"
+    with tempfile.TemporaryDirectory(prefix="bh-refresh-audit-") as scratch:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env |= {"GIT_OBJECT_DIRECTORY": scratch, "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+
+        def git(*args):
+            return run(["git", "-C", str(main), *args], check=False, capture=True, env=env)
+
+        merged = git(
+            "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", first, second
+        )
+        fields = (merged.stdout or "").split("\0")
+        if merged.returncode not in (0, 1) or not fields[0].strip():
+            return None
+        tree, conflicted = fields[0].strip(), tuple(sorted({p for p in fields[1:] if p}))
+        diff = git("diff-tree", "-r", "--no-renames", "--name-only", "-z", tree, sha)
+        trailers = git("log", "-1", "--format=%(trailers:only,unfold)", sha)
+        listed = git(
+            "ls-tree", "-r", "--name-only", "-z", sha, "--", *sorted(RETIRED_GENERATED_PATHS)
+        )
+        if diff.returncode != 0 or trailers.returncode != 0 or listed.returncode != 0:
+            return None
+        return RefreshRemerge(
+            differing=tuple(sorted({p for p in (diff.stdout or "").split("\0") if p})),
+            conflicted=conflicted,
+            trailers=trailers.stdout or "",
+            present=frozenset(p for p in (listed.stdout or "").split("\0") if p),
+        )
 
 
 def _signs_commits(workdir) -> bool:
