@@ -87,6 +87,8 @@ KEY_MIN_READER: dict[str, str] = {
     # Keys of the 0.54.6 cycle (absent from the v0.54.5 config schema): the check-phase subset of
     # a key routed remotely at submit (bh-xx29pj), covering enabled and recipe_prefix.
     "work.gate.check_subset": "0.54.6",
+    # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
+    "work.agent_admission": "0.54.6",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key

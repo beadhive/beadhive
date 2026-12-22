@@ -18,6 +18,7 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "work.validation_priority",
         "work.validation_memory",
         "work.validation_disk",
+        "work.agent_admission",
         "work.validation_uv_reclaim",
         # Which run-record store adapter THIS host reads validation runs through (bh-p65vt6):
         # the derived index is a host-local cache, so each frame opts in for itself.
