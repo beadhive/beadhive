@@ -398,6 +398,131 @@ class BeadsConfig(_Section):
     )
 
 
+#: A regenerate entry's name, named in warnings and trailers (generated-artifacts ADR A1.3).
+_REGENERATE_NAME = re.compile(r"[a-z0-9-]+")
+#: The placeholders only a ``resolver``'s ``run`` may use: the tier writes the three index stages
+#: to temporary files and substitutes them, and the resolver writes its result to ``{ours}``.
+REGENERATE_PLACEHOLDERS: tuple[str, ...] = ("{base}", "{ours}", "{theirs}", "{path}")
+REGENERATE_DEFAULT_TIMEOUT = 300
+REGENERATE_MAX_TIMEOUT = 1800
+
+
+def _tree_relative(field: str, value: str) -> str:
+    """A repo-relative path or glob: non-blank, not absolute and no ``..`` component."""
+    if not value.strip():
+        raise ValueError(f"{field} entries must not be blank")
+    if value.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", value):
+        raise ValueError(f"{field} entries must be repo-relative, not absolute: {value!r}")
+    if ".." in re.split(r"[\\/]", value):
+        raise ValueError(f"{field} entries must not contain '..': {value!r}")
+    return value
+
+
+class RegenerateEntry(_Section):
+    """One regenerate-tier entry (``hives.<id>.work.conflict.regenerate[]``, generated-artifacts
+    ADR Amendment 1, A1.3). Per hive only: a global entry is ignored (A1.7).
+
+    A ``generator`` rewrites whole files from the merged tree and runs with no arguments, so it
+    can also regenerate a file that merged cleanly but is stale. A ``resolver`` merges one
+    conflicted file from its three index stages, once per conflicted path its globs match."""
+
+    name: str = Field(
+        ...,
+        description=(
+            "Unique in the list, [a-z0-9-]+. Named in the tier's warnings and bubble trailers."
+        ),
+    )
+    kind: Literal["generator", "resolver"] = Field(
+        ...,
+        description=(
+            "generator: rewrites whole files from the merged tree, run with no arguments. "
+            "resolver: merges one conflicted path from its base/ours/theirs stages."
+        ),
+    )
+    paths: list[str] = Field(
+        ...,
+        description=(
+            "Non-empty fnmatch globs, repo-relative, naming the files this entry owns. A glob "
+            "that matches the whole tree (`*`, `**`), is absolute or contains `..` is refused."
+        ),
+    )
+    run: list[str] = Field(
+        ...,
+        description=(
+            "argv list (never a shell string) that rewrites the paths. Only a resolver's run may "
+            "use {base}, {ours}, {theirs} and {path}; it writes its result to {ours}."
+        ),
+    )
+    check: list[str] = Field(
+        ...,
+        description=(
+            "argv list that exits 0 only when the paths are current. Required: an entry with no "
+            "check cannot fail closed."
+        ),
+    )
+    timeout: int = Field(
+        REGENERATE_DEFAULT_TIMEOUT,
+        ge=1,
+        le=REGENERATE_MAX_TIMEOUT,
+        description="Seconds per command (run and check each), 1-1800.",
+    )
+    pythonpath: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Tree-relative directories prepended to PYTHONPATH for the commands, e.g. [src]."
+        ),
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _slug_name(cls, v: str) -> str:
+        if not _REGENERATE_NAME.fullmatch(v):
+            raise ValueError(f"regenerate entry name must match [a-z0-9-]+: {v!r}")
+        return v
+
+    @field_validator("paths")
+    @classmethod
+    def _bounded_globs(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("regenerate entry paths must not be empty")
+        for glob in v:
+            _tree_relative("regenerate entry paths", glob)
+            if not glob.replace("*", "").replace("/", ""):
+                raise ValueError(f"regenerate entry paths must not match the whole tree: {glob!r}")
+        return v
+
+    @field_validator("run", "check")
+    @classmethod
+    def _argv(cls, v: list[str], info) -> list[str]:
+        if not v or not v[0].strip():
+            raise ValueError(
+                f"regenerate entry {info.field_name} must be a non-empty argv list whose first "
+                "element names the program"
+            )
+        return v
+
+    @field_validator("pythonpath")
+    @classmethod
+    def _relative_pythonpath(cls, v: list[str]) -> list[str]:
+        for item in v:
+            _tree_relative("regenerate entry pythonpath", item)
+        return v
+
+    @model_validator(mode="after")
+    def _placeholders_only_in_a_resolver_run(self) -> RegenerateEntry:
+        commands = [("check", self.check)]
+        if self.kind == "generator":
+            commands.insert(0, ("run", self.run))
+        for field, argv in commands:
+            used = sorted({p for p in REGENERATE_PLACEHOLDERS for arg in argv if p in arg})
+            if used:
+                raise ValueError(
+                    f"regenerate entry {self.name!r}: only a resolver's run may use "
+                    f"{', '.join(REGENERATE_PLACEHOLDERS)}; its {field} uses {', '.join(used)}"
+                )
+        return self
+
+
 class ConflictConfig(_Section):
     """Merge-conflict resolution policy (``work.conflict``)."""
 
@@ -405,6 +530,25 @@ class ConflictConfig(_Section):
         default_factory=list,
         description="Globs naming append-only files eligible for union conflict resolution.",
     )
+    regenerate: list[RegenerateEntry] = Field(
+        default_factory=list,
+        description=(
+            "PER HIVE ONLY (hives.<id>.work.conflict.regenerate): the opt-in regenerate tier of a "
+            "container refresh, generators and resolvers for generated files (generated-artifacts "
+            "ADR A1.3). A global value is ignored and `bh config validate` warns. Set it only "
+            "after every reader runs the release that ships the key. Default [] is today's "
+            "refresh."
+        ),
+    )
+
+    @field_validator("regenerate")
+    @classmethod
+    def _unique_names(cls, v: list[RegenerateEntry]) -> list[RegenerateEntry]:
+        names = [entry.name for entry in v]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"regenerate entry names must be unique: {repeated}")
+        return v
 
 
 class DevIdentity(_Section):
@@ -7697,6 +7841,8 @@ __all__ = (
     "PassthroughConfig",
     "PluginKernelSection",
     "PluginsConfig",
+    "REGENERATE_PLACEHOLDERS",
+    "RegenerateEntry",
     "ReleaseConfig",
     "GhActionsRoutingBackend",
     "GhActionsTrustPins",
