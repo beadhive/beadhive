@@ -370,6 +370,7 @@ def test_every_crate_source_and_build_input_is_attributed_or_runs_every_parity_b
             assert selection.unattributed == (path,), path
 
 
+@pytest.mark.reads_repo(paths=["tests/**"])
 def test_every_watched_test_file_is_attributed_inert_or_runs_every_parity_binary() -> None:
     for path in _files(_CRATE / "tests", ROOT / "tests/harness", ROOT / "tests/oracle"):
         assert subset.watched(path), path
