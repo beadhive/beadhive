@@ -1862,7 +1862,7 @@ def _render_mcp(d: dict) -> None:
         # Same seam as the stale-snapshot hint below (bh-jmw0). Two call sites emitting a
         # hand-written command is precisely how bh-tccp became the fifth instance of its shape:
         # one got fixed, the other kept the old wording. Fix the seam, not the string.
-        for line in install_plane.describe(install_plane.detect()):
+        for line in install_plane.advice():
             typer.echo(f"  {line}")
         typer.echo("  hint: fastmcp is a core dependency — a broken install makes the")
         typer.echo("        bundled ws server silently fail to register")
@@ -2171,7 +2171,7 @@ def _render_install(d: dict) -> None:
         # right — bh comes from uv on every plane — but the advice was not: it dropped the version
         # pin `local-install` derives from the tag, and named one step of the TWO a provisioned
         # host needs, where flake.lock pins the toolchain independently of the release pin.
-        for line in install_plane.describe(install_plane.detect(), pin=d["pin"]):
+        for line in install_plane.advice(pin=d["pin"], package_dir=Path(d["running_from"])):
             typer.echo(f"    {line}")
     else:
         typer.echo("  ✓ installed snapshot matches source")

@@ -114,7 +114,7 @@ def install_hint() -> str:
     """
     from . import install_plane  # lazy: keeps `bh-mcp`'s import path thin
 
-    lines = install_plane.describe(install_plane.detect())
+    lines = install_plane.advice()
     return "\n".join(
         [
             "the bh MCP server needs 'fastmcp', a core dependency of bh that isn't importable —",
