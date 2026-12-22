@@ -57,13 +57,22 @@ _INSTALL_HINT = (
 # (a) ``fastmcp`` (the MCP client library, a core dependency of ws) can't be imported, so the ws
 # install is broken — observaloop may well be installed; the gap is on the ws side. Do NOT blame
 # observaloop here.
+# The diagnosis only: the repair is plane-derived (`_mcp_extra_hint`). It used to end in a fixed
+# `uv tool install --force` — wrong on an adopted host, whose bh runs from the release pointer
+# (bh-h530od), and inside the image, where the next `docker compose up` discards it (bh-jmw0).
 _MCP_EXTRA_HINT = (
     f"{config.BINARY_ALIAS} can't import 'fastmcp', a core dependency needed to talk to "
-    "observaloop — your install looks broken and telemetry routing is OFF. "
-    f"Reinstall {config.BINARY_ALIAS}: "
-    f"`uv tool install --force '{config.BINARY_NAME}[otel]'` "
-    f"(or `pip install --force-reinstall '{config.BINARY_NAME}[otel]')`."
+    "observaloop — your install looks broken and telemetry routing is OFF."
 )
+
+
+def _mcp_extra_hint() -> str:
+    """`_MCP_EXTRA_HINT` plus how to repair THIS install, from `install_plane.advice`."""
+    from . import install_plane  # lazy: detection is only needed on this failure path
+
+    repair = " ".join(line.strip() for line in install_plane.advice())
+    return f"{_MCP_EXTRA_HINT} {repair}" if repair else _MCP_EXTRA_HINT
+
 
 # (c) A command resolves and ``fastmcp`` is importable, but the stdio server can't be reached
 # (uv/observaloop/docker absent, or the MCP handshake/ping failed) — both ws and the plugin are
@@ -264,7 +273,7 @@ def is_available(cfg=None) -> bool:
         _warn_once(_INSTALL_HINT)
         return False
     if not _fastmcp_importable():
-        _warn_once(_MCP_EXTRA_HINT)
+        _warn_once(_mcp_extra_hint())
         return False
     try:
         reachable = bool(_run(_ping(command)))
