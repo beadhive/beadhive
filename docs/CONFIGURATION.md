@@ -1767,6 +1767,13 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.gate.check_subset` — the check-phase subset of a remotely routed key
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.gate.check_subset.enabled` | `true` | bool, per hive or global | At `check`, run `just <recipe_prefix><key> <base>` instead of a key's command when the candidate's justfile defines that recipe, `work.gate.model` is `keys`, the `submit` profile requires the key and the entry submit's router would try first for it (in priority order, after its `accepts.keys` and `max_expected_s` skips) is remote. The full key still runs at submit, before review and merge; the subset's verdict never stands in for it. Check prints the choice and why for each such key. `false` runs the full key at check. See [ATTEST-KEYS.md](ATTEST-KEYS.md#check-phase-subset-of-a-key-routed-remotely-at-submit). |
+| `work.gate.check_subset.recipe_prefix` | `check-subset-` | recipe-name characters | The subset recipe's name prefix: key `rust` uses `check-subset-rust`. |
+
 ## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
 
 Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
