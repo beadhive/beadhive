@@ -24,9 +24,14 @@ gate.
   they are not held against the verdict.  A clean report is a **verified green**: ``green``
   holds, so the signed outcome is ``pass``, exit 0, with no problems.
 * The remote result of a report is ``green`` (clean), ``red`` (not clean, and a shard record
-  of the same tree, key and entry name has outcome ``fail``) or ``unverified`` (anything else:
-  an unsigned run, a failed pin, an unfenced run, an ``error`` or ``vacuous`` outcome).  An
-  ``unverified`` result never counts for or against anything.
+  of the same tree, key, entry name AND run -- the record's ``run_url`` is the report binding's
+  -- has outcome ``fail``) or ``unverified`` (anything else: an unsigned run, a failed pin, an
+  unfenced run, an ``error`` or ``vacuous`` outcome).  An ``unverified`` result never counts for
+  or against anything.  The match is by run (trust ADR Amendment RR, delta 3): an earlier run's
+  ``fail`` record of the same tree never makes a later run's report red.  The advisory store
+  keeps one record per (tree, key, shard), so a later run's records replace an earlier run's,
+  and that earlier report is then ``unverified``: the loss errs toward ``unverified``, and no
+  red is ever invented.
 * The local result of (tree, ``cmd_hash``) is the newest EXECUTED completed run: ``green`` when
   it is a qualifying green, ``red`` when its verdict is red and its reason is not an
   infrastructure one, else none.  A carried verdict is not a run and is never read; an imported
@@ -44,6 +49,12 @@ gate.
   ``pending``                 the remote result is green or red and no executed local verdict
                               exists yet for (tree, ``cmd_hash``) -- a carried or reused
                               verdict, a running run and a ``none`` run all leave it pending
+  ``refused_under_fail``      the remote result is red, its report was recorded when the gate
+                              refused it under ``on_remote_red: fail`` (the report's
+                              ``remote_red_policy``), and no executed local verdict exists for
+                              (tree, ``cmd_hash``): for a true red none ever follows, so it is
+                              never ``pending``.  Once one exists it pairs as any other report
+                              (Amendment RR.5)
   ==========================  ============================================================
 
 Files that do not parse, or whose own fields disagree with their path, are skipped and counted
@@ -67,6 +78,7 @@ from .trust_policy import expected_checks
 
 __all__ = [
     "POLICY_CHECKS",
+    "REFUSED_UNDER_FAIL",
     "STATUSES",
     "KeyTally",
     "LocalVerdict",
@@ -77,6 +89,7 @@ __all__ = [
     "read_attested_release_exact",
     "read_attested_submit_first",
     "read_finish_records",
+    "read_refused_runs",
     "read_remote_reds",
     "read_trust_reports",
 ]
@@ -86,6 +99,10 @@ POLICY_CHECKS: frozenset[str] = frozenset({"mode", "accept-at", "accept-keys"})
 
 #: The five pair statuses, in the order a report prints them.
 STATUSES: tuple[str, ...] = ("agree", "disagree", "contradicted_green", "unverified", "pending")
+#: Amendment RR, delta 3: a red the gate refused under ``fail`` with no local verdict on its tree
+#: yet.  Its own column, printed and serialised only when non-zero, so a hive with no key under
+#: ``fail`` reports exactly what it did before.
+REFUSED_UNDER_FAIL = "refused_under_fail"
 
 #: ``local_verdict(tree, cmd_hash)``: ``"green"``, ``"red"`` or ``None`` (no executed verdict).
 LocalVerdict = Callable[[str, str], str | None]
@@ -176,10 +193,12 @@ class KeyTally:
         return self.counts.get("contradicted_green", 0)
 
     def to_json(self) -> dict:
+        refused = self.counts.get(REFUSED_UNDER_FAIL, 0)
         return {
             "entry": self.entry,
             "key": self.key,
             **{s: self.counts.get(s, 0) for s in STATUSES},
+            **({REFUSED_UNDER_FAIL: refused} if refused else {}),
             "unverified_by": dict(sorted(self.unverified_by.items())),
         }
 
@@ -267,12 +286,16 @@ def _report_ok(report: dict | None, *, tree: str, cmd_hash: str) -> bool:
     )
 
 
-def read_remote_reds(validation_root: Path) -> set[tuple[str, str, str]]:
-    """``{(tree, key, entry name)}`` for every stored shard record whose outcome is ``fail``."""
+RedKey = tuple[str, str, str, str]
+
+
+def read_remote_reds(validation_root: Path) -> set[RedKey]:
+    """``{(tree, key, entry name, run url)}`` for every stored shard record whose outcome is
+    ``fail``: keyed by run as well (module docstring; Amendment RR, delta 3)."""
     base = Path(validation_root) / _ADVISORY_DIR
     if not base.is_dir():
         return set()
-    reds: set[tuple[str, str, str]] = set()
+    reds: set[RedKey] = set()
     for path in sorted(base.glob("*/*.json")):
         record = _load(path)
         if (
@@ -282,9 +305,36 @@ def read_remote_reds(validation_root: Path) -> set[tuple[str, str, str]]:
             and record.get("tree") == path.parent.name
             and is_name(record.get("key"))
             and is_name(record.get("backend_name"))
+            and isinstance(record.get("run_url"), str)
         ):
-            reds.add((record["tree"], record["key"], record["backend_name"]))
+            reds.add((record["tree"], record["key"], record["backend_name"], record["run_url"]))
     return reds
+
+
+def _run_url(report: Mapping) -> str | None:
+    """The run a trust report names: its binding's ``run_url`` (the route ledger's run)."""
+    binding = report.get("binding")
+    url = binding.get("run_url") if isinstance(binding, Mapping) else None
+    return url if isinstance(url, str) else None
+
+
+def read_refused_runs(validation_root: Path, tree: str | None = None) -> set[str]:
+    """The run URLs of every red a gate refused under ``on_remote_red: fail`` (the trust reports
+    that record ``remote_red_policy``), of ``tree`` only when given (Amendment RR.2)."""
+    base = Path(validation_root) / TRUST_REPORTS_DIR
+    if tree is not None and not is_object_id(tree):
+        return set()
+    found: set[str] = set()
+    for path in sorted(base.glob(f"{tree or '*'}/*/*.json")) if base.is_dir() else ():
+        report = _load(path)
+        if (
+            _report_ok(report, tree=path.parent.parent.name, cmd_hash=path.parent.name)
+            and report is not None
+            and report.get("remote_red_policy") == "fail"
+            and (url := _run_url(report)) is not None
+        ):
+            found.add(url)
+    return found
 
 
 def read_finish_records(validation_root: Path) -> list[dict]:
@@ -443,7 +493,7 @@ def _finish_exact_facts(report: dict, checks: list[dict]) -> dict:
 
 def build_report(
     reports: Iterable[dict],
-    reds: set[tuple[str, str, str]],
+    reds: set[RedKey],
     local_verdict: LocalVerdict,
     *,
     skipped: int = 0,
@@ -468,11 +518,14 @@ def build_report(
         name, tree, key = report["entry"]["name"], report["tree"], report["key"]
         if _clean(checks, str(report.get("boundary"))):
             remote = "green"
-        elif (tree, key, name) in reds:
+        elif (tree, key, name, _run_url(report)) in reds:
             remote = "red"
         else:
             remote = "unverified"
         local = local_verdict(tree, report["cmd_hash"]) if remote != "unverified" else None
+        status = classify(remote, local)
+        if status == "pending" and remote == "red" and report.get("remote_red_policy") == "fail":
+            status = REFUSED_UNDER_FAIL
         boundary = str(report.get("boundary"))
         pairs.append(
             ShadowPair(
@@ -484,7 +537,7 @@ def build_report(
                 boundary=boundary,
                 remote=remote,
                 local=local,
-                status=classify(remote, local),
+                status=status,
                 first_failed=_first_failed(checks, boundary) if remote == "unverified" else None,
                 recorded_at=report["recorded_at"],
                 **_finish_exact_facts(report, checks),

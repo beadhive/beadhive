@@ -76,15 +76,16 @@ The risk shrinks when concurrent beads touch different modules. Give every bead 
 - `component:<name>` labels for whole components.
 
 At claim time, under an effective `open` policy (the writer included), `bh work claim` maps those
-labels to modules through the [module inventory](design/module-inventory-v1.json) and prints a
-warning for every other frame's in-progress claim that shares a module: bead id, frame, shared
-module ids. A `path:` label is matched to the module that owns the path; a `component:<name>` is
-matched to the module with that id, else the first existing id of `modules/<name>`,
-`kernel/<name>`, `adapters/<name>`, `integrations/<name>`, `packages/<name>`,
-`packages/beadhive-<name>` or `crates/<name>`. The claim warns and never refuses.
+labels to modules through the module inventory (built in process from the hive's main clone,
+cached under `.bh/generated/` by its `HEAD^{tree}`; a hive without the `src/beadhive` layout
+skips the check with one line) and prints a warning for every other frame's in-progress claim
+that shares a module: bead id, frame, shared module ids. A `path:` label is matched to the
+module that owns the path; a `component:<name>` is matched to the module with that id, else the
+first existing id of `modules/<name>`, `kernel/<name>`, `adapters/<name>`, `integrations/<name>`,
+`packages/<name>`, `packages/beadhive-<name>` or `crates/<name>`. The claim warns and never refuses.
 
 The claim also prints one line when it cannot judge: no `path:` or `component:` label, labels that
-map to no module, an inventory that is missing, a hive-data refresh that failed, or claims that
+map to no module, an inventory that cannot be built, a hive-data refresh that failed, or claims that
 cannot be read. A frame that recorded no `claim-frame:` label is shown by assignee and is always
 warned about, even if it is this frame's own. So: label every bead, and when a warning names an
 overlap, pick another bead or sequence the two.

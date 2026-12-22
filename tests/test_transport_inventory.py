@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 from pathlib import Path
 
@@ -24,8 +25,16 @@ from beadhive import (
 from beadhive.transport_inventory import document, projections
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACT = ROOT / "docs" / "design" / "transport-projection-inventory-v1.json"
 SCHEMA = ROOT / "docs" / "design" / "transport-projection-inventory-v1.schema.json"
+RENDER = ROOT / "scripts" / "render_transport_inventory.py"
+
+
+def _render_script():
+    spec = importlib.util.spec_from_file_location("render_transport_inventory", RENDER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _route_inventory(routes) -> set[str]:
@@ -44,15 +53,19 @@ def _route_inventory(routes) -> set[str]:
 
 @pytest.mark.reads_repo(
     paths=[
-        "docs/design/transport-projection-inventory-v1.json",
         "docs/design/transport-projection-inventory-v1.schema.json",
+        "scripts/render_transport_inventory.py",
     ]
 )
-def test_checked_inventory_is_current_deterministic_and_schema_valid() -> None:
+def test_fresh_inventory_is_deterministic_and_schema_valid(tmp_path: Path) -> None:
+    """The inventory is not committed (generated-artifacts ADR, Amendment 1): a fresh render
+    must be deterministic and valid against the committed schema."""
     first = document()
     assert first == document()
     assert first["inventory_version"] == "1.5.0"
-    assert json.loads(ARTIFACT.read_text()) == first
+    output = tmp_path / "generated" / "transport-projection-inventory-v1.json"
+    assert _render_script().main(["--output", str(output)]) == 0
+    assert json.loads(output.read_text(encoding="utf-8")) == first
     schema = json.loads(SCHEMA.read_text())
     Draft202012Validator.check_schema(schema)
     Draft202012Validator(schema).validate(first)

@@ -17,6 +17,8 @@ import shlex
 
 import typer
 
+from beadhive_worktrees import audit_refresh_tree, parse_refresh_trailers
+
 from . import adopt, bd, bd_cli, git_linkage, identity, worktree
 from .config_consumer_ports import work_settings as config
 
@@ -528,7 +530,32 @@ def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> li
         errors.append(
             f"unsafe container refresh {short} must use an upstream-ancestral second parent"
         )
-    return errors
+    return errors + _refresh_tree_errors(entry, sha, short, parents)
+
+
+def _refresh_tree_errors(entry, sha: str, short: str, parents: list[str]) -> list[str]:
+    """The refresh-bubble trailer and tree audit (generated-artifacts ADR A1.11); both refuse.
+
+    The bubble's tree must equal ``git merge-tree --write-tree <parent1> <parent2>`` at every
+    path no trailer names, and every path that re-merge conflicts on must be named. A
+    ``Bh-Regenerated: <entry> <path>`` trailer is valid only inside that entry's globs in the
+    hive's CURRENT config; a ``Bh-Retired: <path>`` only for a retired generated path the tree no
+    longer holds. A hand resolution or hand edit committed under the canonical subject is
+    therefore refused: a reviewed reconcile child is the only way to resolve a hand-written
+    conflict."""
+    remerge = worktree.refresh_remerge(entry, sha, parents[0], parents[1])
+    if remerge is None:
+        return [f"unsafe container refresh {short}: cannot re-merge its parents to audit its tree"]
+    entries = config.regenerate_entries(None, entry)
+    return audit_refresh_tree(
+        short,
+        parse_refresh_trailers(remerge.trailers),
+        differing=remerge.differing,
+        conflicted=remerge.conflicted,
+        entry_globs={item.name: list(item.paths) for item in entries},
+        retired_paths=worktree.RETIRED_GENERATED_PATHS,
+        present=remerge.present,
+    )
 
 
 def _container_refresh_errors(entry, branch: str, upstream: str) -> list[str]:
