@@ -1685,7 +1685,7 @@ same nine data-read guard errors, in 70 s. Both reds used to surface only at `fi
 |---|---|---|---|
 | `work.gate.stateful_probe.enabled` | `true` | bool, per hive or global | Run the probe at the listed phases. A non-bool value keeps it on. Rollback: `false` (the phase profile only, as before). |
 | `work.gate.stateful_probe.phases` | `[check, submit]` | list of gate phases | Phases that run the probe. A phase whose profile already runs the stateful key skips it. |
-| `work.gate.stateful_probe.manifest` | `tests/stateful_probe.toml` | repo-relative path | The manifest read from the validated tree. A tree without one runs no probe. A manifest that does not parse fails the gate; it is never skipped. |
+| `work.gate.stateful_probe.manifest` | `tests/stateful_probe.toml` | repo-relative path | The manifest read from the validated tree. A tree without one runs no probe and prints a skip line saying so. A git error reading it, or a manifest that does not parse, fails the gate; neither is skipped. |
 
 The manifest (schema 1):
 
@@ -1697,8 +1697,16 @@ The manifest (schema 1):
 | `exclude` | fnmatch globs a changed path must not match (for example `tests/fixtures/*`). |
 | `[[policy]]` | Groups with `name`, `when` (globs over changed paths) and `tests` (modules added when any `when` glob matches; those missing at the tree are dropped). |
 
-Changes to a harness module or `conftest.py` are not expanded to their importers; only the
-declared groups add tests. The full stateful key still runs at `finish`.
+The probe never passes silently (bh-v8umvw):
+
+| Case | What the gate does |
+|---|---|
+| The validated tree has no manifest | Runs no probe and prints `· stateful-probe: not run — this tree declares no probe`. |
+| The base has the manifest, the tree does not (an old container, or the change deleted it) | Runs no probe and prints a skip line saying so and telling you to refresh the tree from its base. The base's manifest is not borrowed: its `cmd` names a recipe of the tree it was written for, and an older tree does not have it. bh-0c2k1i's container before its refresh had no `stateful-probe` recipe, so a borrowed manifest would have gone red on the missing recipe rather than on its two unmarked reads. |
+| Git cannot list or read the manifest | Red: `✗ stateful-probe: cannot read the probe manifest …`. |
+| A selected path is not safe as one shell word | Red, naming the path. Rename it. |
+| The selection collects no test (the command exits 5, pytest's "no tests collected") | Prints `· stateful-probe: nothing to run …`: a skip that neither passes nor blocks. The ledger keeps exit 5, so no green verdict is recorded and `submit` runs it again. An older bh reads exit 5 as red. |
+| A harness module, `conftest.py` or other non-test `.py` under a `tests` glob's directory changed | Not expanded to the tests that import it. The plan lists each one under `not expanded:`; only the declared policy groups add tests for it. The full stateful key still runs at `finish`. |
 
 ## Pants removal
 

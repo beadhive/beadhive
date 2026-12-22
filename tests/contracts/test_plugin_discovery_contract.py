@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from beadhive.kernel.lifecycle import Criticality, Idempotency
 from beadhive.kernel.plugins import (
     BuiltInManifestSource,
@@ -41,6 +43,7 @@ def _discover(payload: bytes):
     )
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/conformance.json"])
 def test_published_valid_manifest_is_discoverable():
     result = _discover(_case("plugin-manifest-valid"))
     assert [plugin.manifest.plugin_id for plugin in result.plugins] == ["repowise"]
@@ -57,6 +60,7 @@ def test_published_valid_manifest_is_discoverable():
     assert manifest.credentials[0].sources[0].name == "REPOWISE_API_TOKEN"
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/conformance.json"])
 def test_published_secret_value_case_is_an_exact_invalid_manifest():
     result = _discover(_case("plugin-manifest-secret-value-invalid"))
     assert result.plugins == ()
