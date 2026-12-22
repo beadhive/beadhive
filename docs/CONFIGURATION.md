@@ -1982,6 +1982,30 @@ when it loads the host config. The step-2 `just bump` then `just release` path, 
 recover path, and why trust rules R1 and R2 still hold are in
 [RELEASE-BUMP.md](RELEASE-BUMP.md#step-2-without-rs-proof-just-bump-then-just-release-bh-er64ua).
 
+### `release.lane` — the release lane (host) {#release-lane}
+
+| Key | Default | Effect |
+|---|---|---|
+| `release.lane` | `true` | HOST-only (bh-7yqvzp). While a release is in flight on this frame, from the moment `just bump` dispatches the bump commit B's `release-exact` run until the release push ends, every other remote validation dispatch from this frame (a molecule finish, a check routed remote, an advisory shadow) waits at admission and goes, in arrival order, when the lane clears. It is not run locally instead and not dropped. The release's own runs are never held: any gate of B itself (its `release-exact` run, or its own local release gate `bh release attest` routing a key or an advisory shadow remote) goes at once. `false` takes no lane and holds nothing, as before. |
+| `release.lane_max_hold_seconds` | `14400` | HOST-only. The longest the lane is held for a release that is neither pushed nor abandoned; past it the lane's keeper ends it, and any reader treats a lane taken longer ago than this as stale even if its owner pid is alive (a reused pid). `0` means no bound. |
+
+Why: a gate run on GitHub Actions fans out to about the account's concurrent-job limit, so a run
+dispatched beside B's run delays it (measured 2026-12-21: the last shard of a validate-dispatch run
+started a median 8.3 min after the run was created, worst 49 min; B's run alone needs under 2 min).
+
+A held dispatch prints `⏸ waiting for the release lane: release <sha> (pid <n>) ...` and, once
+admitted, how long it waited; the run manifests that gate then begins carry
+`release_lane: {release, waited_seconds}`. A gate running under a host slot gives the slot back
+while it waits. The lane lives in `<bh home>/state/release-lane.json`, owned by a keeper process
+`just bump` starts (`scripts/release_lane.py keep`, logged beside B's run log); `just bump` writes the
+lane naming the keeper, and the keeper only adopts that marker and never writes one, so a lane ended
+before the keeper starts stays ended (the keeper exits within a minute). The push line of
+`just release` ends it whether the push succeeds or fails; a refused step-2 push and
+`bh release recover --apply` end it too, and `scripts/release_lane.py end` ends it by hand (abandon).
+A lane whose keeper is gone is stale: the next reader clears it, says so, and does not honour it.
+`scripts/release_lane.py status` shows the lane. Set the keys with `--scope host`; `--scope fleet`
+is refused, and a value in `fleet.yaml` or a per-hive `release` override is ignored.
+
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
 | Key | Default | Values | Effect |
