@@ -133,6 +133,29 @@ def test_a_path_unsafe_for_a_shell_word_is_reported_not_run() -> None:
     assert selection.unsafe == ("tests/test_a b.py",)
 
 
+def test_test_support_modules_are_the_non_test_python_under_a_tests_glob_root() -> None:
+    manifest = stateful_probe.parse_manifest(_SMALL)
+    changed = [
+        "tests/conftest.py",
+        "tests/unit/modules/work/conftest.py",
+        "tests/harness/helper.py",
+        "tests/test_new.py",
+        "tests/fixtures/plugin/helper.py",
+        "tests/data.toml",
+        "src/beadhive/x.py",
+        "tests/conftest.py",
+    ]
+
+    assert stateful_probe.support_paths(manifest, changed) == (
+        "tests/conftest.py",
+        "tests/harness/helper.py",
+        "tests/unit/modules/work/conftest.py",
+    )
+    assert stateful_probe.select(manifest, changed, _present()).support == (
+        stateful_probe.support_paths(manifest, changed)
+    )
+
+
 # ---- planning -------------------------------------------------------------------------------
 
 
@@ -168,10 +191,41 @@ def test_a_phase_off_the_list_or_a_disabled_probe_reads_nothing() -> None:
         assert plan.key is None and plan.lines == () and reads == []
 
 
-def test_a_tree_without_a_manifest_runs_no_probe() -> None:
-    plan, reads = _plan(text=None)
+def test_a_tree_without_a_manifest_runs_no_probe_and_says_so() -> None:
+    for at_base in (False, None):
+        plan, reads = _plan(text=None, base_has_manifest=lambda at_base=at_base: at_base)
 
-    assert plan.key is None and plan.lines == () and reads == ["manifest"]
+        assert plan.key is None and reads == ["manifest"]
+        assert plan.lines == (
+            "  · stateful-probe: not run — this tree declares no probe "
+            "(tests/stateful_probe.toml is absent)",
+        )
+
+
+def test_a_manifest_the_base_has_and_the_tree_lacks_is_a_named_skip_not_borrowed() -> None:
+    plan, _reads = _plan(text=None, base_has_manifest=lambda: True)
+
+    assert plan.key is None and not plan.broken and len(plan.lines) == 1
+    line = plan.lines[0]
+    assert line.startswith("  · stateful-probe: not run — tests/stateful_probe.toml is at the base")
+    assert "the change deleted it, or the tree predates it" in line
+    assert "not borrowed; refresh the tree from its base" in line
+
+
+def test_a_git_error_reading_the_manifest_is_a_red_probe_not_a_skip() -> None:
+    def unreadable():
+        raise stateful_probe.ManifestUnreadable("git cannot list tree 0123456789ab")
+
+    asked: list[str] = []
+    plan, _reads = _plan(read_manifest=unreadable, base_has_manifest=lambda: asked.append("b"))
+
+    assert plan.key is not None and plan.key.name == "stateful-probe"
+    assert plan.broken == "tests/stateful_probe.toml: git cannot list tree 0123456789ab"
+    assert plan.lines == (
+        "  ✗ stateful-probe: cannot read the probe manifest tests/stateful_probe.toml: "
+        "git cannot list tree 0123456789ab",
+    )
+    assert asked == []
 
 
 def test_an_invalid_manifest_is_a_red_probe_not_a_skip() -> None:
@@ -202,6 +256,36 @@ def test_an_invalidated_key_with_nothing_selected_runs_nothing() -> None:
 
     assert plan.key is None
     assert "no changed test module or repo-policy trigger" in plan.lines[0]
+
+
+def test_an_unsafe_selected_path_is_a_red_probe_naming_it() -> None:
+    for changed in (("tests/test_a b.py",), ("tests/test_a b.py", "src/beadhive/x.py")):
+        plan, _reads = _plan(invalidated=(("stateful",), changed, ""))
+
+        assert plan.key is not None and plan.broken
+        assert "'tests/test_a b.py'" in plan.broken
+        assert plan.lines == (
+            "  ✗ stateful-probe: 1 selected path(s) cannot be passed as one shell word, so the "
+            "probe cannot run them (rename them): 'tests/test_a b.py'",
+        )
+
+
+def test_a_changed_test_support_module_is_reported_not_expanded() -> None:
+    changed = ("tests/conftest.py", "tests/harness/helper.py", "tests/test_new.py")
+    plan, _reads = _plan(invalidated=(("stateful",), changed, ""))
+
+    assert plan.key is not None
+    assert plan.lines[-3:] == (
+        "    not expanded: 2 changed test-support module(s); the probe does not run the tests "
+        "that import them (the full stateful key does)",
+        "      tests/conftest.py",
+        "      tests/harness/helper.py",
+    )
+
+    plan, _reads = _plan(invalidated=(("stateful",), ("tests/harness/helper.py",), ""))
+    assert plan.key is None
+    assert "no changed test module or repo-policy trigger" in plan.lines[0]
+    assert plan.lines[1].startswith("    not expanded: 1 changed test-support module(s)")
 
 
 def test_a_manifest_key_missing_from_the_catalog_runs_nothing() -> None:
@@ -255,7 +339,19 @@ class _Resolver:
         )
 
 
-def _gate(monkeypatch, *, invalidated, changed, results=None, phase="check", cfg=None, text=_SMALL):
+def _gate(
+    monkeypatch,
+    *,
+    invalidated,
+    changed,
+    results=None,
+    phase="check",
+    cfg=None,
+    text=_SMALL,
+    base_text=None,
+    git_fails=False,
+    present_extra=(),
+):
     attest = AttestConfig.model_validate(
         {
             "keys": [
@@ -285,14 +381,21 @@ def _gate(monkeypatch, *, invalidated, changed, results=None, phase="check", cfg
             key.name, rev, "h", ledger.KeyVerdictState.ABSENT
         ),
     )
-    files = {"head:tests/stateful_probe.toml": text}
-    present = {"tests/test_policy.py", "tests/test_new.py", *changed}
+    files = {
+        f"{rev}:tests/stateful_probe.toml": body
+        for rev, body in (("head", text), ("base", base_text))
+        if body is not None
+    }
+    present = {"tests/test_policy.py", "tests/test_new.py", *changed, *present_extra}
 
     def git_out(_repo, *args):
+        if git_fails:
+            return None
         if args[0] == "show":
             return files.get(args[1])
         if args[0] == "ls-tree":
-            return "\n".join(path for path in args[5:] if path in present)
+            rev, paths = args[3], args[5:]
+            return "\n".join(path for path in paths if path in present or f"{rev}:{path}" in files)
         raise AssertionError(args)
 
     monkeypatch.setattr(selective_validation, "_git_out", git_out)
@@ -377,6 +480,71 @@ def test_an_invalid_manifest_blocks_the_gate_without_running_a_probe(monkeypatch
 
     assert rc == 1 and ran == []
     assert "the probe manifest tests/stateful_probe.toml is invalid" in capsys.readouterr().out
+
+
+def test_a_tree_without_the_manifest_passes_with_a_visible_skip(monkeypatch, capsys):
+    rc, ran = _gate(monkeypatch, invalidated=("docs", "stateful"), changed=("src/x.py",), text=None)
+
+    assert rc == 0 and ran == ["just attest-docs"]
+    assert "· stateful-probe: not run — this tree declares no probe" in capsys.readouterr().out
+
+
+def test_a_git_error_reading_the_manifest_blocks_the_gate(monkeypatch, capsys):
+    rc, ran = _gate(
+        monkeypatch, invalidated=("docs", "stateful"), changed=("src/x.py",), git_fails=True
+    )
+
+    assert rc == 1 and ran == ["just attest-docs"]
+    out = capsys.readouterr().out
+    assert "✗ stateful-probe: cannot read the probe manifest tests/stateful_probe.toml" in out
+    assert "git cannot list tree head" in out
+
+
+def test_an_unsafe_selected_path_blocks_the_gate_without_running_a_probe(monkeypatch, capsys):
+    rc, ran = _gate(monkeypatch, invalidated=("docs", "stateful"), changed=("tests/test_a b.py",))
+
+    assert rc == 1 and ran == ["just attest-docs"]
+    assert "cannot be passed as one shell word" in capsys.readouterr().out
+
+
+def test_a_probe_that_collected_nothing_is_a_reported_skip_never_a_green(monkeypatch, capsys):
+    probe = "just stateful-probe tests/test_new.py tests/test_policy.py"
+    rc, ran = _gate(
+        monkeypatch,
+        invalidated=("docs", "stateful"),
+        changed=("src/beadhive/x.py", "tests/test_new.py"),
+        results={probe: stateful_probe.NOTHING_RAN},
+    )
+
+    assert rc == 0 and ran == ["just attest-docs", probe]
+    out = capsys.readouterr().out
+    assert "· stateful-probe: nothing to run — the selection collected no test (exit 5)" in out
+    assert "stateful-probe: ran green" not in out
+    assert "stateful-probe: ran red" not in out
+
+
+def test_nothing_ran_never_blocks_and_only_for_the_probe() -> None:
+    probe = AttestKey(name="stateful-probe", cmd="just stateful-probe x", policy="required")
+    other = AttestKey(name="docs", cmd="just attest-docs", policy="required")
+
+    assert selective_validation._blocks(probe, 5) is False
+    assert selective_validation._blocks(probe, 1) is True
+    assert selective_validation._blocks(other, 5) is True
+    assert stateful_probe.nothing_ran("stateful-probe", 5)
+    assert not stateful_probe.nothing_ran("stateful-probe", 0)
+    assert not stateful_probe.nothing_ran("docs", 5)
+
+
+def test_a_side_by_side_group_key_with_a_skip_exit_does_not_block() -> None:
+    from beadhive.validation_side_by_side import GroupKey
+
+    skip = GroupKey(
+        name="stateful-probe", command="c", reservation=None, expected_seconds=1.0, skip_rc=5
+    )
+    plain = GroupKey(name="docs", command="c", reservation=None, expected_seconds=1.0)
+
+    assert not skip.blocks(5) and skip.blocks(1) and not skip.blocks(0)
+    assert plain.blocks(5)
 
 
 def test_the_probe_is_never_routed(monkeypatch) -> None:
@@ -549,3 +717,85 @@ def test_incident_2_selects_both_modules_the_guard_rejected() -> None:
         path.startswith(("tests/fixtures/", "tests/harness/")) for path in selection.tests
     )
     assert "private-path-policy" in dict(selection.groups)
+
+
+# bh-0c2k1i's container before bh-0c2k1i.5: two tests it changed read the checkout without a
+# `reads_repo` marker, and the enforcing guard failed them at finish. Before its refresh from main
+# (4608f6425) the container had no manifest and no `stateful-probe` recipe:
+# `git diff --name-only f8b77bd83 4608f6425`.
+_REPLAY_OLD_CONTAINER = (
+    "crates/beadhive/tests/fixtures/config_parity.py",
+    "crates/beadhive/tests/native_config_write.rs",
+    "crates/beadhive/tests/native_replay.rs",
+    "docs/ATTEST-KEYS.md",
+    "docs/CONFIGURATION.md",
+    "docs/design/config-module-structural-metrics.json",
+    "justfile",
+    "scripts/rust-check-subset.py",
+    "scripts/sccache-pin.sh",
+    "src/beadhive/modules/config/contracts.py",
+    "src/beadhive/modules/work/application/check_subset.py",
+    "src/beadhive/modules/work/application/validation_routing.py",
+    "src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json",
+    "src/beadhive/schemas/contracts/v2.0.0/inventory.json",
+    "src/beadhive/selective_validation.py",
+    "tests/fixtures/config_store_binding_baseline.json",
+    "tests/harness/oracle_corpus.py",
+    "tests/harness/oracle_effects.py",
+    "tests/harness/oracle_runner.py",
+    "tests/oracle/README.md",
+    "tests/test_attest_rust_key.py",
+    "tests/test_oracle_corpus.py",
+    "tests/test_oracle_effects.py",
+    "tests/test_rust_check_subset.py",
+    "tests/test_validation_check_subset.py",
+)
+_REPLAY_UNMARKED = ("tests/test_attest_rust_key.py", "tests/test_rust_check_subset.py")
+
+
+def _replay_gate(monkeypatch, *, text, results=None):
+    return _gate(
+        monkeypatch,
+        invalidated=("docs", "stateful"),
+        changed=_REPLAY_OLD_CONTAINER,
+        text=text,
+        base_text=MANIFEST.read_text(encoding="utf-8"),
+        results=results,
+        present_extra=[test for group in _repo_manifest().policy for test in group.tests],
+    )
+
+
+@pytest.mark.reads_repo(paths=["tests/stateful_probe.toml"])
+def test_replay_bh_0c2k1i_old_container_is_a_visible_skip_never_a_silent_green(monkeypatch, capsys):
+    rc, ran = _replay_gate(monkeypatch, text=None)
+
+    # The base's manifest is not borrowed (its recipe is not in this tree): no probe runs, and the
+    # check says why and what to do, instead of passing as if the probe had nothing to say.
+    assert rc == 0 and ran == ["just attest-docs"]
+    out = capsys.readouterr().out
+    assert (
+        "· stateful-probe: not run — tests/stateful_probe.toml is at the base but not at this tree"
+        in out
+    )
+    assert "refresh the tree from its base to get the probe" in out
+    assert "stateful-probe: ran green" not in out
+
+
+@pytest.mark.reads_repo(paths=["tests/stateful_probe.toml"])
+def test_replay_bh_0c2k1i_refreshed_container_runs_the_two_unmarked_reads_red(monkeypatch, capsys):
+    manifest = MANIFEST.read_text(encoding="utf-8")
+    selection = stateful_probe.select(_repo_manifest(), _REPLAY_OLD_CONTAINER, lambda _p: True)
+    assert set(_REPLAY_UNMARKED) <= set(selection.changed_tests)
+    assert selection.support == (
+        "tests/harness/oracle_corpus.py",
+        "tests/harness/oracle_effects.py",
+        "tests/harness/oracle_runner.py",
+    )
+    probe = " ".join(["just stateful-probe", *selection.tests])
+
+    rc, ran = _replay_gate(monkeypatch, text=manifest, results={probe: 1})
+
+    assert rc == 1 and ran == ["just attest-docs", probe]
+    out = capsys.readouterr().out
+    assert "✗ stateful-probe: ran red (exit 1)" in out
+    assert "    not expanded: 3 changed test-support module(s)" in out
