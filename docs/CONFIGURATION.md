@@ -1780,8 +1780,8 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 
 The entries the container refresh's opt-in regenerate tier runs for generated files
 ([generated-artifacts ADR](design/generated-artifacts-commit-policy-adr.md), Amendment 1, A1.3
-and A1.7). The default `[]` is today's refresh. The tier that reads the key is `bh-eceyr0`; until
-it ships, a configured entry is validated and read but changes nothing.
+and A1.7). The default `[]` is today's refresh. The tier's behaviour, fail-closed rules and
+trailers are in [WORK.md](WORK.md#regenerate-tier).
 
 **Per hive only.** Only `hives.<id>.work.conflict.regenerate` (a hive's
 `managed_repos[*].work.conflict.regenerate`) is read. A global `work.conflict.regenerate` is
