@@ -100,7 +100,9 @@ Three incidents and one operator direction motivate the policies.
 - **evidence:** `bh-08gx1e`
 - **note:** In `bh-08gx1e` the fence proof was written by the candidate checkout's
   `scripts/isolation.py`, so candidate code could claim a fence it did not have; the fix moved
-  proof production to the validator and added the fence port and profiles to the set. The test
+  proof production to the validator and added the fence port and profiles to the set (the
+  explicit fence membership test below comes from that bead). The import-closure test came
+  earlier, with the original path-set commit `518c932e8`. The test
   walks the `beadhive.*` imports of three roots (`bootstrap.remote_attestation_writer`,
   `bootstrap.remote_validation`, `modules.work.application.validator_digest`) through `src/`,
   adds each package `__init__.py`, and fails for any file not in the set; it also fails when an
@@ -138,7 +140,10 @@ Three incidents and one operator direction motivate the policies.
   grew, and a set without the verdict workflow. With
   `_attested_validator` patched in a planted copy to digest the candidate's set, the primary test
   and 5 table rows failed. `test_an_attestation_without_a_path_set_is_refused_by_the_schema`
-  keeps a document without `validator.paths` refused (`attestation-schema`). These tests prove
+  keeps a document without `validator.paths` refused (`attestation-schema`). That is the legacy
+  case, handled as before per Amendment VP: the schema requires `paths`, so such a document is
+  refused before the digest check ever runs and the path-set rule in the statement does not
+  apply to it; the test and the `bh-x66bre` acceptance row agree. These tests prove
   the code in the tree; they say nothing about which release a host has installed (TRU-3). They
   run in the stateful key, with the same probe caveat as TRU-1. Amendment VP of the trust ADR,
   which states this rule and why a run cannot shrink its set, is Proposed; if the operator
@@ -313,7 +318,7 @@ Three incidents and one operator direction motivate the policies.
 
 - **level:** MUST
 - **statement:** MUST: treat a red remote verdict as a real failure: read the remote run, fix the
-  cause and resubmit; never re-dispatch the run or rerun the key in the hope of a green.
+  cause and resubmit; never re-dispatch the remote run, or rerun the key by hand, in the hope of a green.
 - **scope:** paths `**`; changes `any`
 - **enforcement:** reminder
 - **evidence:** `bh-hjx8bo`
