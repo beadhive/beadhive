@@ -1,0 +1,14 @@
+{
+  "bead": "bh-cdppxv",
+  "commit": "b5540502df8d008de89d4bc8fb467f05db1ffe46",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "bed16e97baeacc8c34c60226c318df7befe0d305"
+}
