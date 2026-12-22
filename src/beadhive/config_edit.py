@@ -320,6 +320,17 @@ def _set_in(api, dotted: str, raw: str, as_json: bool, cfg, *, persist: bool, sc
             )
         )
         return {"ok": False, "problems": problems, "old": None, "new": None}
+    if scope == api.SCOPE_FLEET and parts == ["work", "validation_run_store"]:
+        # The run-record store adapter is a host-local cache choice (bh-p65vt6): each frame opts
+        # in for itself, and the reader takes the HOST layer only.
+        problems.append(
+            api._problem(
+                "error",
+                "work.validation_run_store is host-owned (each frame chooses its own run-record "
+                "store adapter); set it with --scope host",
+            )
+        )
+        return {"ok": False, "problems": problems, "old": None, "new": None}
     if persist and scope == api.SCOPE_HOST:
         try:
             api._reject_fleet_override_for_key(parts, value)

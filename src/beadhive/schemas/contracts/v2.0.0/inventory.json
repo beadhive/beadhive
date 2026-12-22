@@ -74,7 +74,7 @@
       "id": "urn:beadhive:wire-schema:config:1",
       "kind": "json-schema",
       "path": "artifacts/config-v1.schema.json",
-      "sha256": "sha256:91316e3e64b599acbfcbd139c7da30d88e7a29142e3f1a527a2fc04c148d9ee4",
+      "sha256": "sha256:809d929d5a2b973d5e393afc87425bb3191ab5b7dffc3207fb33c3cdf9dc9377",
       "source_owner": "beadhive.modules.config.application.schema_artifacts.generate_config_json_schema",
       "version": 2
     },

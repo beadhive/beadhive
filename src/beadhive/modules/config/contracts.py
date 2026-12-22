@@ -2891,6 +2891,18 @@ class WorkConfig(_Section):
             "filesystem runs low (names derived from the uv workspace members)."
         ),
     )
+    validation_run_store: Literal["filesystem", "sqlite"] = Field(
+        "filesystem",
+        description=(
+            "HOST-scoped (bh-p65vt6). Which run-record store adapter answers this host's "
+            "validation run lookups. filesystem (the default) scans the directory of run "
+            "manifests, as before. sqlite adds a derived SQLite index beside the manifests "
+            "(<git-private>/validation/index/runs.sqlite3): writes go to the manifest first, "
+            "then the index; every answer is verified against the manifests, and a missing, "
+            "stale or corrupt index falls back to the scan and is rebuilt. Manifests stay the "
+            "truth and the audit trail either way. Read from the HOST config document only."
+        ),
+    )
     validation_broker: ValidationBrokerConfig = Field(
         default_factory=ValidationBrokerConfig,
         description=(

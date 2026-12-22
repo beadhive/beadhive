@@ -19,6 +19,9 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "work.validation_memory",
         "work.validation_disk",
         "work.validation_uv_reclaim",
+        # Which run-record store adapter THIS host reads validation runs through (bh-p65vt6):
+        # the derived index is a host-local cache, so each frame opts in for itself.
+        "work.validation_run_store",
         "work.validation_broker",
         # The host's fnox config path resolves every routing token_ref (routing ADR D1, D9); the
         # rest of `work.validation_routing` is fleet-owned and a host may only turn it off.
