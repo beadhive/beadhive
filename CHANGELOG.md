@@ -13,6 +13,23 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.5 (2026-12-22)
+
+### Feat
+
+- **validation**: rust legs restore the seed only after verifying its signed manifest, else run cold
+- **config**: seed_identity is the seed workflow's identity on refs/heads/main
+- **validation**: validate_runner content-digest and full cache digests for the seed manifest
+
+### Fix
+
+- **tests**: declare the checkout read of the spawned leg-seed CLI in the data-read guard
+- **validation**: floor work.gate.stateful_probe for fleet readers
+
+### Perf
+
+- **validation**: run impact-selected stateful tests at check/submit
+
 ## v0.54.4 (2026-12-22)
 
 ### Feat
