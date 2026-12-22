@@ -6,6 +6,8 @@ import ast
 import inspect
 from pathlib import Path
 
+import pytest
+
 import beadhive_worktrees
 from beadhive import (
     cli,
@@ -20,6 +22,12 @@ from beadhive import (
 from beadhive.modules import worktrees
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/modules/worktrees/__init__.py",
+        "docs/design/worktree-compatibility-removal-ledger.md",
+    ]
+)
 def test_legacy_module_path_is_a_documented_forwarding_only_facade() -> None:
     source = Path(worktrees.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -75,6 +83,7 @@ def test_facade_composes_adapters_over_dynamic_patch_points() -> None:
         assert not hasattr(worktree, retired)
 
 
+@pytest.mark.reads_repo(paths=["packages/beadhive-worktrees/src/beadhive_worktrees/**"])
 def test_cli_and_mcp_keep_rendering_and_payload_ownership() -> None:
     assert "worktree.add(" in inspect.getsource(cli.wt_add)
     assert "worktree.remove(" in inspect.getsource(cli.wt_rm)
@@ -120,6 +129,7 @@ def test_facade_imports_no_telemetry_observaloop_or_metadata_implementation() ->
     assert "otel,\n" not in worktree_source
 
 
+@pytest.mark.reads_repo(paths=["packages/beadhive-worktrees/src/beadhive_worktrees/**"])
 def test_init_rules_and_lifecycle_observers_compose_the_package_and_adapters() -> None:
     """bh-qdezo.6: init rules are injected DATA plus a command-runner PORT
     (``beadhive_worktrees.policy.init_rules``); telemetry/Observaloop/metadata invalidation are
@@ -238,6 +248,7 @@ def _port_backed_patches(path: Path) -> list[str]:
     return found
 
 
+@pytest.mark.reads_repo(paths=["tests/**"])
 def test_root_tests_substitute_state_ports_not_worktree_module_seams() -> None:
     """bh-qdezo.9: bead-state, claim, and merge-evidence reads are substituted at the composed
     port, never by patching `bd`/`ghpr`/`claim_authority` through a worktree module or the
