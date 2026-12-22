@@ -46,7 +46,7 @@ def _write(store: AttestedStore, *, tree=TREE, key="docs", run=1, cmd=CMD, **fai
     )
 
 
-def _advisory(root: Path, *, tree=TREE, key="docs", outcome="fail", name="gh-actions"):
+def _advisory(root: Path, *, tree=TREE, key="docs", outcome="fail", name="gh-actions", run=1):
     folder = root / "advisory" / tree
     folder.mkdir(parents=True, exist_ok=True)
     record = {
@@ -56,6 +56,7 @@ def _advisory(root: Path, *, tree=TREE, key="docs", outcome="fail", name="gh-act
         "outcome": outcome,
         "backend_name": name,
         "shard": {"index": 1, "count": 1},
+        "run_url": f"https://github.com/o/r/actions/runs/{run}",
     }
     (folder / f"{key}.shard-1-of-1.json").write_text(json.dumps(record))
 

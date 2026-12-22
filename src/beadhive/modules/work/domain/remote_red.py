@@ -54,8 +54,8 @@ __all__ = [
     "ShardMaterial",
     "clean_test_name",
     "decide",
-    "is_decided_exit",
     "failing_tests_line",
+    "is_decided_exit",
 ]
 
 #: The keys the validator splits into parallel legs and folds back into one verdict
