@@ -111,7 +111,9 @@ first and reports *already satisfied* rather than failing or redoing.
   binstall), proven on x86_64 Linux, aarch64 Linux and aarch64 macOS by the install matrix
   (`docs/spikes/bh-62jgil-install-matrix.md`, run 50202738215 on v0.51.0). Second: the Nix flake,
   with the `stable` and `latest` channels (`docs/design/release-channels-adr.md`). Best-effort
-  fallback: `uv tool install beadhive`. Step 020 carries the detail.
+  fallback: `uv tool install beadhive`. A long-running host (daemon, frame) installs a native
+  route once and then upgrades through the release pointer (`bh host runtime stage`, `switch`,
+  `confirm`), never by reinstalling. Step 020 carries the detail.
 - **There is exactly ONE real fork: the install route.** Native (the default),
   managed (nix) or PyPI. Everything
   after it is the same sequence.
