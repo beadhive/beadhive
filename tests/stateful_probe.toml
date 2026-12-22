@@ -25,6 +25,8 @@ tests = [
     "tests/test_capability_guard_boundary.py",
     "tests/test_epoch_fence_claim_currentness.py",
     "tests/test_source_compiles_clean.py",
+    # Diffs the fleet config schema against a pinned copy: a new key needs a reader floor.
+    "tests/test_fleet_reader_guard.py",
 ]
 
 # The private-path policy's own rules: the policy module and its tests.
