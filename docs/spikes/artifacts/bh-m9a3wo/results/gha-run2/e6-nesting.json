@@ -1,0 +1,18 @@
+[
+  {
+    "bwrap": "/usr/bin/bwrap",
+    "front_door_err": "bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\n",
+    "front_door_rc": 1,
+    "nested_bwrap_err": "bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\n",
+    "nested_bwrap_rc": 1,
+    "runtime": "docker"
+  },
+  {
+    "bwrap": "/usr/bin/bwrap",
+    "front_door_err": "bwrap: Can't mount proc on /newroot/proc: Operation not permitted\n",
+    "front_door_rc": 1,
+    "nested_bwrap_err": "bwrap: Can't mount proc on /newroot/proc: Operation not permitted\n",
+    "nested_bwrap_rc": 1,
+    "runtime": "podman"
+  }
+]

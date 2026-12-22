@@ -1,0 +1,16 @@
+{
+  "checks": {
+    "flag": true,
+    "git_readonly": true,
+    "home_hidden": true,
+    "network_closed": true
+  },
+  "dolt": "/opt/bh-validate/bin/dolt",
+  "greeting": "greeting_bytes 78 protocol 10 version 8.0.33",
+  "greeting_err": "",
+  "probe_err": "",
+  "probe_rc": 0,
+  "sidecar_logs": "time=\"2026-12-22T21:00:51Z\" level=info msg=\"Server ready. Accepting connections.\"\ntime=\"2026-12-22T21:00:51Z\" level=warning msg=\"secure_file_priv is set to \\\"\\\", which is insecure.\"\ntime=\"2026-12-22T21:00:51Z\" level=warning msg=\"Any user with GRANT FILE privileges will be able to read any file which the sql-server process can read.\"\ntime=\"2026-12-22T21:00:51Z\" level=warning msg=\"Please consider restarting the server with secure_file_priv set to a safe (or non-existent) directory.\"\ntime=\"2026-12-22T21:00:51Z\" level=info msg=ConnectionClosed connectionID=1\n",
+  "sidecar_start_err": "",
+  "sidecar_start_rc": 0
+}

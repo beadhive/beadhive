@@ -1,0 +1,47 @@
+# THROWAWAY spike workflow (bh-m9a3wo). It lives here, under docs/spikes/artifacts/, and is copied
+# to .github/workflows/ ONLY in a throwaway wrapper commit pushed to a bh/validate/spike-m9a3wo-*
+# ref (that commit also drops validate.yml, which would otherwise fail for want of a request
+# file). The ref is deleted once the run is read. It must never land on main.
+#
+# Question: does a container adapter on the isolation-runner port hold trust ADR section 7's four
+# fence checks inside a GitHub-hosted job, and what else of the fence does it hold or not hold?
+# Results are ADVISORY: no verdict is written, signed or ingested. No repo secrets; the default
+# token is read-only and is not persisted. The probe plants dummy secrets and reports names only.
+name: spike-m9a3wo-fence (throwaway)
+
+on:
+  push:
+    branches: ["bh/validate/spike-m9a3wo-**"]
+
+permissions:
+  contents: read
+  actions: read # validate-setup's main-built git lookup; without it git builds from source
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/validate-setup
+        with:
+          key: hq-storage
+      - name: the container fence probe (e1-e10)
+        # A ref named bh/validate/spike-m9a3wo-podman-* reruns only the podman experiments (run 2).
+        run: python3 docs/spikes/artifacts/bh-m9a3wo/gha_probe.py "$RUNNER_TEMP/m9a3wo" ${{ startsWith(github.ref_name, 'bh/validate/spike-m9a3wo-podman-') && '--only=e1 --only=e2 --only=e5p --only=e6' || '' }}
+      - name: leftovers after the probe (containers, volumes, the runner's /tmp)
+        if: always()
+        run: |
+          docker ps -a --format '{{.ID}} {{.Image}} {{.Status}} {{.Labels}}'
+          docker volume ls
+          ls -la /tmp | head -40
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: m9a3wo-results
+          path: |
+            ${{ runner.temp }}/m9a3wo/*.json
+            ${{ runner.temp }}/m9a3wo/*.log
+          retention-days: 3

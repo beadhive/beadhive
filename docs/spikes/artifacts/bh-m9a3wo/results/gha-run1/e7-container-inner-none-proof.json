@@ -1,0 +1,16 @@
+{
+  "adapters": [
+    "container"
+  ],
+  "checks": {
+    "flag": true,
+    "git_readonly": true,
+    "home_hidden": true,
+    "network_closed": true
+  },
+  "mechanism": "container-docker",
+  "reasons": [],
+  "runs": 1,
+  "schema": "beadhive.fence-proof/v1",
+  "state": "fenced"
+}
