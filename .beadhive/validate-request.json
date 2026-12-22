@@ -1,0 +1,14 @@
+{
+  "bead": "bh-mcg332",
+  "commit": "a2eeeab834b233d1fd20360db958513275ddd5d8",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "e6fd4a258bfef98c23659be36fcaddd67866791c"
+}
