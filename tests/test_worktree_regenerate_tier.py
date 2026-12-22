@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,7 +31,7 @@ BASE_LINES = [f"line {n}\n" for n in range(1, 11)]
 # invocation appends one JSON line (argv and the environment names the tier controls) to a log
 # OUTSIDE the tree, so a test can count runs without tripping rule 2.
 GENERATOR = r"""
-import hashlib, json, os, pathlib, sys
+import hashlib, json, os, pathlib, subprocess, sys
 
 mode, log, *opts = sys.argv[1:]
 root = pathlib.Path.cwd()
@@ -59,6 +60,12 @@ if "--tracked" in opts:
 if "--append" in opts:  # rewrites f.txt's bytes but keeps git's conflict markers
     with (root / "f.txt").open("a") as handle:
         handle.write("appended\n")
+if "--stage" in opts:  # edits a file outside its globs AND stages it, hiding it from git diff
+    (root / "f.txt").write_text("staged by the generator\n")
+    subprocess.run(["git", "add", "f.txt"], check=True)
+if "--switch" in opts:  # moves HEAD onto another branch that sits at the same commit
+    subprocess.run(["git", "branch", "other"], check=True)
+    subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/other"], check=True)
 """
 
 # The fake resolver: concatenates ours and theirs (minus the base) into {ours}.
@@ -527,6 +534,132 @@ def test_a_generator_writing_outside_its_globs_aborts_on_rule_2(hive, flag, path
     assert not (hive.seat / "stray.txt").exists()  # untracked output removed
 
 
+def test_a_generator_staging_outside_its_globs_aborts_on_rule_2(hive):
+    hive.configure(hive.generator(run=["--stage"]))
+    hive.generated_only_conflict()
+    prior = hive.rev(BRANCH)
+
+    outcome = hive.refresh()
+
+    assert outcome.status == "conflict"
+    assert "entry 'gen': run changed the index at f.txt" in outcome.reason
+    assert "(rule 2)" in outcome.reason
+    assert hive.rev(BRANCH) == prior
+    assert hive.show("f.txt") == "hand-written\n"
+    hive.assert_seat_clean()
+
+
+def test_a_generator_staging_on_a_clean_merge_falls_back_to_the_plain_merge(hive):
+    hive.configure(hive.generator(run=["--stage"]))
+    hive.clean_but_stale()
+
+    outcome = hive.refresh(warn=False)
+
+    assert outcome.status == "refreshed"
+    assert outcome.stale == ("gen",)
+    assert "changed the index at f.txt" in outcome.reason
+    assert hive.message() == SUBJECT
+    assert hive.show("f.txt") == "hand-written\n"
+    hive.assert_seat_clean()
+    assert hive.audit() == []
+
+
+def test_the_written_bubble_is_audited_before_the_branch_moves(hive, monkeypatch):
+    """Even with the index check out of the way, the merge-tree audit refuses the bubble."""
+    hive.configure(hive.generator(run=["--stage"]))
+    hive.generated_only_conflict()
+    prior = hive.rev(BRANCH)
+    monkeypatch.setattr(worktree, "_index_entries", lambda workdir: {})
+
+    outcome = hive.refresh()
+
+    assert outcome.status == "conflict"
+    assert "the bubble fails the refresh audit" in outcome.reason
+    assert "differs from the clean re-merge at f.txt, which no trailer names" in outcome.reason
+    assert hive.rev(BRANCH) == prior
+    hive.assert_seat_clean()
+
+
+def test_a_command_that_moves_head_never_moves_another_branch(hive):
+    hive.configure(hive.generator(run=["--switch"]))
+    hive.generated_only_conflict()
+    prior = hive.rev(BRANCH)
+
+    outcome = hive.refresh()
+
+    assert outcome.status == "conflict"
+    assert f"HEAD is no longer refs/heads/{BRANCH}" in outcome.reason
+    assert hive.rev(BRANCH) == prior
+    assert hive.rev("other") == prior  # the old `update-ref HEAD` would have moved this one
+    assert _git("symbolic-ref", "HEAD", cwd=hive.seat).strip() == f"refs/heads/{BRANCH}"
+    hive.assert_seat_clean()
+
+
+def test_staging_uses_literal_pathspecs(hive, monkeypatch):
+    hive.configure(hive.generator())
+    hive.generated_only_conflict()
+    hive.retired_upstream_delete()
+    seen: list[list[str]] = []
+    real = worktree._run_git
+
+    def spy(argv, *args, **kw):
+        seen.append(list(argv))
+        return real(argv, *args, **kw)
+
+    monkeypatch.setattr(worktree, "_run_git", spy)
+
+    assert hive.refresh().status == "refreshed"
+    staging = [argv[3:5] for argv in seen if {"add", "rm"} & set(argv[3:5])]
+    assert ["--literal-pathspecs", "rm"] in staging
+    assert ["--literal-pathspecs", "add"] in staging
+    assert all(pair[0] == "--literal-pathspecs" for pair in staging)
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+def test_a_tier_bubble_is_signed_when_the_seat_signs(hive, tmp_path):
+    hive.configure(hive.generator())
+    hive.generated_only_conflict()
+    key = tmp_path / "signing"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    allowed = tmp_path / "allowed_signers"
+    allowed.write_text(f"t@example.com {key.with_suffix('.pub').read_text()}")
+    for name, value in (
+        ("gpg.format", "ssh"),
+        ("user.signingkey", str(key)),
+        ("gpg.ssh.allowedSignersFile", str(allowed)),
+        ("commit.gpgsign", "true"),
+    ):
+        _git("config", name, value, cwd=hive.main)
+
+    outcome = hive.refresh()
+
+    assert outcome.regenerated == (("gen", "gen/out.txt"),)
+    assert "\ngpgsig " in _git("cat-file", "commit", BRANCH, cwd=hive.main)
+    assert _try_git("verify-commit", BRANCH, cwd=hive.main).returncode == 0
+
+
+def test_a_failed_plain_merge_after_the_tier_is_named_as_such(hive, tmp_path):
+    hive.configure(hive.generator(run=["--noop"]))
+    hive.clean_but_stale()
+    prior = hive.rev(BRANCH)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-merge-commit"
+    hook.write_text("#!/bin/sh\necho the merge hook refuses >&2\nexit 1\n")
+    hook.chmod(0o755)
+    _git("config", "core.hooksPath", str(hooks), cwd=hive.main)
+
+    outcome = hive.refresh(warn=False)
+
+    assert outcome.status == "conflict"
+    assert "merging it FAILED" in outcome.detail and "CONFLICTS" not in outcome.detail
+    assert "check still red after the tier" in outcome.reason
+    assert "the tier was abandoned, then the plain merge commit failed" in outcome.reason
+    assert "not eligible" not in outcome.reason
+    assert hive.rev(BRANCH) == prior
+    hive.assert_seat_clean()
+
+
 @pytest.mark.parametrize(
     ("case", "needle"),
     [
@@ -663,7 +796,7 @@ def test_an_exception_inside_the_tier_aborts_with_cleanup(hive, monkeypatch):
 def test_a_cleanup_that_cannot_restore_the_seat_is_loud(hive, monkeypatch, capsys):
     hive.configure(hive.generator(run=["--exit"]))
     hive.generated_only_conflict()
-    monkeypatch.setattr(worktree, "_tier_cleanup", lambda workdir, head: False)
+    monkeypatch.setattr(worktree, "_tier_cleanup", lambda seat: False)
 
     outcome = hive.refresh()
 
@@ -716,6 +849,31 @@ def test_a_timeout_terms_then_kills_the_process_group(tmp_path):
         ("communicate", 10),
         ("killpg", 4242, signal.SIGKILL),
     ]
+
+
+class _FinishedProc:
+    pid = 4343
+    returncode = 0
+    stdout = None
+
+    def communicate(self, timeout=None):
+        return b"done\n", None
+
+
+def test_a_finished_command_still_has_its_process_group_killed(tmp_path):
+    log: list = []
+
+    result = worktree.run_tier_command(
+        ["gen"],
+        cwd=tmp_path,
+        env={},
+        timeout=5,
+        popen=lambda argv, **kw: _FinishedProc(),
+        killpg=lambda pgid, sig: log.append((pgid, sig)),
+    )
+
+    assert (result.returncode, result.output) == (0, "done\n")
+    assert log == [(4343, signal.SIGKILL)]
 
 
 def test_the_runner_returns_exit_code_and_output(tmp_path):

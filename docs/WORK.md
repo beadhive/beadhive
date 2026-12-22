@@ -1520,15 +1520,19 @@ or a `resolver` (merges one conflicted file from its three index stages) with a 
 | conflict on any other path (hand-written, two entries, a missing stage) | aborts as today; the tier never starts |
 
 It fails closed. Every conflicted path must be rewritten and marker-free; nothing outside the
-globs of the entries that ran may change (tracked or untracked); only that exact path list is
-staged; every command must exit 0 within its `timeout` (its process group is killed after it).
-Any failure aborts the merge, resets the seat to its recorded `HEAD` and runs `git clean -fd`, so
-untracked output goes too. Commands run in the seat with `PYTHONPATH`, `PYTHONHOME`,
-`VIRTUAL_ENV`, `UV_PROJECT_ENVIRONMENT`, `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` removed,
-and `NO_COLOR=1`, `OTEL_SDK_DISABLED=true`, `UV_FROZEN=1` and the entry's `pythonpath` set. The
-tier adds no fence: wrap the argv in `./scripts/isolate --profile gate --`, as beadhive's own
-entries do. It takes no validation slot and records no verdict; the next gate validates the
-refreshed container as usual.
+globs of the entries that ran may change (tracked or untracked); no command may change the index
+itself (staging is the tier's, so a command's own `git add` aborts); only that exact path list is
+staged, as literal paths; every command must exit 0 within its `timeout`, and its process group is
+killed after it, whether it finished or timed out. Before the container branch moves, the written
+bubble must pass the same merge-tree audit every lifecycle guard runs (below), and the tier moves
+`refs/heads/<container>` itself, refusing if a command left `HEAD` on another branch. Any failure
+aborts the merge, re-attaches `HEAD` to the container branch, resets the seat to its recorded
+`HEAD` and runs `git clean -fd`, so untracked output goes too. Commands run in the seat with
+`PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `UV_PROJECT_ENVIRONMENT`, `GIT_DIR`, `GIT_WORK_TREE` and
+`GIT_INDEX_FILE` removed, and `NO_COLOR=1`, `OTEL_SDK_DISABLED=true`, `UV_FROZEN=1` and the
+entry's `pythonpath` set. The tier adds no fence: wrap the argv in `./scripts/isolate --profile
+gate --`, as beadhive's own entries do. It takes no validation slot and records no verdict; the
+next gate validates the refreshed container as usual.
 
 A bubble the tier changed carries one sorted trailer line per path, and the subject is
 unchanged:
