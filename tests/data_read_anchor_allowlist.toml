@@ -20,10 +20,6 @@
 bead = "bh-52i1pm"
 reason = "unmarked root-anchoring module that predates the data-read guard; declare reads_repo and delete the line"
 modules = [
-    "tests/contracts/test_agent_launch_compatibility.py",
-    "tests/contracts/test_hive_lifecycle_compatibility.py",
-    "tests/contracts/test_plugin_discovery_contract.py",
-    "tests/contracts/test_worktree_capability_compatibility.py",
     "tests/test_attestation_provider.py",
     "tests/test_backfill_bd.py",
     "tests/test_backfill_commit_linkage.py",
