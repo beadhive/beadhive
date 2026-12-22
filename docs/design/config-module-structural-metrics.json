@@ -1,13 +1,13 @@
 {
   "after": {
-    "classes": 175,
+    "classes": 176,
     "cyclomatic_max": 25,
-    "cyclomatic_mean": 4.21,
-    "cyclomatic_sum": 1566,
-    "functions": 372,
+    "cyclomatic_mean": 4.198,
+    "cyclomatic_sum": 1570,
+    "functions": 374,
     "functions_over_10": 21,
-    "nonblank_lines": 9474,
-    "physical_lines": 10864,
+    "nonblank_lines": 9521,
+    "physical_lines": 10918,
     "python_files": 20
   },
   "before": {
@@ -23,14 +23,14 @@
     "revision": "5e47c61107a67a26676fc5890a89f0fd0b715c78"
   },
   "delta": {
-    "classes": 111,
+    "classes": 112,
     "cyclomatic_max": 0,
-    "cyclomatic_mean": 0.556,
-    "cyclomatic_sum": 1270,
-    "functions": 291,
+    "cyclomatic_mean": 0.544,
+    "cyclomatic_sum": 1274,
+    "functions": 293,
     "functions_over_10": 19,
-    "nonblank_lines": 7132,
-    "physical_lines": 8074,
+    "nonblank_lines": 7179,
+    "physical_lines": 8128,
     "python_files": 6
   },
   "metric_definition": {

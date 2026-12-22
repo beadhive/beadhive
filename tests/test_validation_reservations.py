@@ -83,6 +83,14 @@ def test_integration_and_stateful_grants_fit_a_24_cpu_budget() -> None:
     assert max(DEFAULT_EXPECTED_SECONDS, key=DEFAULT_EXPECTED_SECONDS.__getitem__) == "integration"
 
 
+def test_the_stateful_probe_reserves_its_recipes_fixed_workers() -> None:
+    """bh-k4g7z0: the probe always runs 4 xdist workers, whatever the grant says."""
+    probe = resolve_reservation("stateful-probe")
+    assert (probe.cpu_min, probe.cpu_max) == (2, 4)
+    assert dict(probe.pools) == {"dolt-servers": 1}
+    assert expected_seconds("stateful-probe") < DEFAULT_EXPECTED_SECONDS["stateful"]
+
+
 def test_an_unknown_key_resolves_the_fallback() -> None:
     assert resolve_reservation("brand-new-key") is FALLBACK
     assert expected_seconds("brand-new-key") > 0

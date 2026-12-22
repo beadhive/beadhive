@@ -952,6 +952,33 @@ stateful-native: root-composition-validate
         -m "not integration and not pants_profile" \
         $(uv run python scripts/root_composition_tests.py --ignore-args)
 
+# The STATEFUL PROBE (bh-k4g7z0): a selected subset of stateful-native, run at check/submit when
+# the gate's profile leaves the stateful key out. bh appends the test modules it selected from
+# tests/stateful_probe.toml (the change's own test modules plus the repo-policy groups it
+# triggers). Same marker expression, data-read guard default and fence as stateful-native; the
+# registered root-composition tests are dropped as that lane `--ignore`s them, and on fewer workers
+# because the selection is small. Exit 5 (nothing collected, e.g. every selected test is
+# integration-marked) is green: the full lane would not have run them either.
+stateful_probe_workers := env_var_or_default("BH_STATEFUL_PROBE_WORKERS", "4")
+
+stateful-probe *paths: root-composition-validate
+    #!/usr/bin/env bash
+    set -euo pipefail
+    selected="$(uv run python scripts/root_composition_tests.py --stateful-only {{paths}})"
+    if [ -z "$selected" ]; then
+        echo "stateful-probe: every selected module is a root-composition test; nothing to run"
+        exit 0
+    fi
+    rc=0
+    BH_DATA_READ_GUARD=${BH_DATA_READ_GUARD:-enforce} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n {{stateful_probe_workers}} --dist {{test_dist}} \
+        -m "not integration and not pants_profile" $selected || rc=$?
+    if [ "$rc" -eq 5 ]; then
+        echo "stateful-probe: no selected test is in the stateful lane's marker selection"
+        exit 0
+    fi
+    exit "$rc"
+
 # The small root/package seam. Package-only impact selects this instead of the complete root,
 # integration and demo suites; the ordinary/full profiles still run both native partitions.
 # WORKSTEAL PACKING (bh-ju8vk), as on stateful-native and test-integration-land. The registered
