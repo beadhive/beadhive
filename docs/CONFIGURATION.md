@@ -1828,6 +1828,50 @@ bh config set hives.beadhive.work.conflict.regenerate '[{
 
 Rollback: `bh config unset hives.beadhive.work.conflict.regenerate --scope fleet`.
 
+## `work.agent_admission` — memory admission for claim and assign {#work-agent-admission}
+
+Host-owned (bh-1v6c71), **off by default**. With no swap, several dispatchers each running
+developers and tests, plus leaked tmpfs scratch, can exhaust RAM and bring the OOM killer in.
+When enabled, `bh work claim` and `bh work assign` refuse (exit `1`, before anything is
+provisioned) and print the numbers when memory is short. It reads the same `/proc/meminfo`
+reader and size grammar as `work.validation_memory`; a host without meminfo is never refused.
+Above the floor, behavior is unchanged.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.agent_admission.enabled` | `false` | `true` turns the check on. |
+| `work.agent_admission.floor` | `10%` | Refuse when `MemAvailable` is below this: bytes, `K`/`M`/`G`/`T`, or a percentage of RAM; `0` or `none` disables the floor. |
+| `work.agent_admission.tmpfs_max` | `none` | Refuse when `Shmem` (tmpfs scratch counts here) exceeds this: bytes, `K`/`M`/`G`/`T`, or a percentage of RAM; `none` disables the cap. |
+
+## `work.container_probe` — report container conflicts when main moves {#work-container-probe}
+
+Per hive or global, each key resolved per hive > global > default (bh-bqx9k2), **off by
+default**. Containers refresh only at assign, claim, `bh work refresh` and finish, so a conflict
+with a landing on main used to surface hours later. When enabled, every landing on the
+integration branch (`bh work merge`, `bh work merge --group`, `bh work finish`) ends, after the
+merge slot is released, with a `git merge-tree --write-tree` probe of the new tip against every
+active top-level epic container (a `wt/bead/epic/<epic>` branch whose epic is not closed and whose
+integration base is the integration branch; the molecule that just landed is skipped). Nothing is
+merged and no ref, index or worktree changes. The landing prints one line per container:
+
+- `already contains main`, or `merges main cleanly`;
+- `merging main CONFLICTS (generated-only): <files>` when every conflicted path matches a
+  `generated_globs` glob;
+- `merging main CONFLICTS (code): <files>` for any other conflict.
+
+When a container's verdict changes, the probe records it for the dispatcher as the epic's
+`refresh-probe` state (`current`, `clean`, `generated` or `code`; read it with
+`bd state <epic> refresh-probe`) and adds an epic comment naming the conflicted files and the next
+step (a reviewed reconcile child, then `bh work refresh <epic>`). A container that was always
+current is not recorded. The probe never fails the landing: a probe or recording problem is a
+warning line.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.container_probe.enabled` | `false` | `true` runs the probe after each landing on the integration branch. |
+| `work.container_probe.auto_refresh` | `false` | `true` refreshes a container whose probe merges cleanly through the lifecycle refresh (the `bh work refresh` path: its guards and the canonical `chore(merge): refresh <container> from <upstream>` bubble; a strictly-behind container fast-forwards). A refusal (dirty or absent seat, diverged upstream) is reported, never raised. Off: report only. A conflicting container is never merged. |
+| `work.container_probe.generated_globs` | `[]` | `fnmatch` globs naming generated files, matched with the same all-paths rule as `work.conflict.union_globs`. Empty reports every conflict as code. |
+
 ## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
 
 Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem

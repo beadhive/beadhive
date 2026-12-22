@@ -1159,6 +1159,66 @@ class ValidationMemoryConfig(_Section):
         return _memory_size(value, name=info.field_name, allow_zero=True)
 
 
+class AgentAdmissionConfig(_Section):
+    """Memory admission for ``bh work claim``/``assign`` (bh-1v6c71); off by default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Refuse `bh work claim` and `bh work assign` while the host is short of memory, so "
+            "parallel dispatchers cannot drive it into OOM. Off by default."
+        ),
+    )
+    floor: str = Field(
+        "10%",
+        description=(
+            "Refuse when MemAvailable is below this size (bytes, K/M/G/T, or a percentage of "
+            "RAM); 0 or none disables the check."
+        ),
+    )
+    tmpfs_max: str = Field(
+        "none",
+        description=(
+            "Refuse when RAM-backed shared memory (Shmem, which counts tmpfs scratch) exceeds "
+            "this size (bytes, K/M/G/T, or a percentage of RAM); none disables the check."
+        ),
+    )
+
+    @field_validator("floor", "tmpfs_max", mode="before")
+    @classmethod
+    def _bound(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
+class ContainerProbeConfig(_Section):
+    """Post-landing merge-tree probe of every active epic container (bh-bqx9k2); off by
+    default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "After each landing on the integration branch, probe every active top-level epic "
+            "container with `git merge-tree` and report clean, generated-only or code conflicts "
+            "in the landing output and to its dispatcher (epic comment and refresh-probe state). "
+            "Off by default."
+        ),
+    )
+    auto_refresh: bool = Field(
+        False,
+        description=(
+            "Refresh a container whose probe merges cleanly through the lifecycle refresh (the "
+            "`bh work refresh` path, canonical refresh bubble). Off by default: report only."
+        ),
+    )
+    generated_globs: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Globs (fnmatch) naming generated files: a conflict whose every path matches one is "
+            "reported as generated-only, any other conflict as code."
+        ),
+    )
+
+
 class ValidationDiskConfig(_Section):
     """Free-disk admission floor for validation runs (bh-0mif2a)."""
 
@@ -3153,6 +3213,21 @@ class WorkConfig(_Section):
         description=(
             "Host memory policy for validation children: MemoryHigh/MemoryMax in the user "
             "systemd scope and a MemAvailable admission floor."
+        ),
+    )
+    agent_admission: AgentAdmissionConfig = Field(
+        default_factory=AgentAdmissionConfig,
+        description=(
+            "Host memory admission for `bh work claim`/`assign`: refuse, with the numbers, when "
+            "MemAvailable is below the floor or tmpfs scratch exceeds its cap. Off by default."
+        ),
+    )
+    container_probe: ContainerProbeConfig = Field(
+        default_factory=ContainerProbeConfig,
+        description=(
+            "After each landing on the integration branch, merge-tree probe every active epic "
+            "container and report conflicts early; optionally refresh the clean ones. Off by "
+            "default."
         ),
     )
     validation_disk: ValidationDiskConfig = Field(

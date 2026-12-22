@@ -97,6 +97,11 @@ KEY_MIN_READER: dict[str, str] = {
     # entry segment ``*`` that :func:`generic_key` maps every name to.
     "work.validation_trust.*.on_remote_red": "0.54.6",
     "work.validation_trust.*.on_remote_red_keys": "0.54.6",
+    # Keys of the 0.54.7 cycle (absent from the v0.54.6 config schema).
+    # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
+    "work.agent_admission": "0.54.7",
+    # The post-landing container probe (bh-bqx9k2): enabled, auto_refresh and generated_globs.
+    "work.container_probe": "0.54.7",
 }
 
 #: Mappings whose next dotted segment is a user-chosen entry name (``work.validation_trust.
