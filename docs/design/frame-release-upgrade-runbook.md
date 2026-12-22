@@ -139,8 +139,8 @@ workflow's GitHub attestation, so a frame cannot claim a version it did not buil
    into the SQL HQ; on the api route hq-service holds the SQL access and the operator host needs
    none.
 3. **The catalog is provisioned and has a writer** (next section).
-4. **`beadhive[release-verify]` on the host that imports**
-   (`uv tool install 'beadhive[release-verify]'`). Frames never need it.
+4. **`beadhive[release-verify]` on the host that imports** (best-effort uv fallback:
+   `uv tool install --force 'beadhive[release-verify]'`). Frames never need it.
 
 ### Provision the catalog (once per HQ)
 
@@ -312,7 +312,7 @@ grant admits it, and continue only on exit 0
 
 ```sh
 bh host release-check 0.29.1         # add --digest sha256:<measured> to judge the exact artifact
-uv tool install 'beadhive==0.29.1'   # then restart the host daemon the way this host does
+bh host runtime stage 0.29.1   # then switch + confirm; frames: manual --rollout (adopt 8.3)
 bh host eligible <frame> --hive <hive>
 ```
 
@@ -387,7 +387,11 @@ minor, both built by the attested release workflow, with `A` at least 0.29.0.
    `proposed_spec`, `current_spec` (`null` on a frame with no range yet),
    `epoch_advanced: false`, `downgrade: false`; `apply` with the digest.
    Evidence: epoch unchanged in `release-upgrade check`, and the frame still `ELIGIBLE`.
-6. **Upgrade the factory to `B` in place.** `uv tool install 'beadhive==B'`, restart the daemon.
+6. **Upgrade the factory to `B` in place.** `bh host runtime stage B`, then `switch` and `confirm`
+   (on a frame, the manual `--rollout` path in [adopt runbook
+   8.3](../runbooks/adopt-release-pointer.md#83-a-later-switch-the-manual---rollout-path)); the old
+   `uv tool install --force 'beadhive==B'` is only the best-effort fallback for a host not on the
+   release pointer.
    Evidence: `bh host eligible <frame> --hive <hive>` is `ELIGIBLE` with measured release `B`;
    the grant revision and epoch are identical to step 5; no operator key was used.
 7. **Rollback proof (scratch only, not the factory).** Revoke `B`, observe ineligibility,

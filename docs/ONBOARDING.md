@@ -890,18 +890,19 @@ OS-specific install paths when those land; the gate contract (`setup==true` in
 
 ### PyPI wheel install
 
-The current install path (`uv tool install 'beadhive[otel]'`) pulls from the source tree or
-a git reference. A public PyPI wheel (`uv tool install beadhive` / `pipx install beadhive`) is
-planned as a separate release track (both install the `bh` binary — `bh` itself is not a
-reservable package name; see
-[limn-naming-strategy-adr.md](design/limn-naming-strategy-adr.md)). When it ships, Phase 2
-simplifies to:
+The public PyPI wheel is published, but it is the **best-effort fallback**, not the install path.
+Phase 2 leads with the native routes (the attested installer script, Homebrew, cargo binstall),
+then the Nix flake. The PyPI route is for a machine none of those suit, or for a Python extra the
+native routes cannot add:
 
 ```sh
-uv tool install beadhive
+uv tool install --force 'beadhive[otel]'
 ```
 
-No other steps change. This is a distribution change only.
+Both install the `bh` binary (`bh` itself is not a reservable package name; see
+[limn-naming-strategy-adr.md](design/limn-naming-strategy-adr.md)). A long-running host (daemon,
+frame) upgrades through the release pointer, not by reinstalling: see
+[HOST-RUNTIME.md](HOST-RUNTIME.md#bootstrap-a-host).
 
 ### Multi-backend beads selection
 
