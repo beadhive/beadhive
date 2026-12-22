@@ -23,7 +23,12 @@ order, with one :data:`~..domain.keyless_policy.REFUSAL_REASONS` code per check:
    reachable from the local integration branch (``validator-commit-unreachable``); the validator
    digest recomputed there equals the signed one (``validator-digest-mismatch``: the signer ran
    another workflow blob or tooling than that commit holds) and is in ``validator_digests``
-   (``validator-digest-unknown``).
+   (``validator-digest-unknown``).  The digest is recomputed over the path set the run attested
+   (``validator.paths``), not the candidate's own constant, because the run's validator is that
+   commit's, and a candidate that adds a validator file names one absent there (bh-x66bre, trust
+   ADR amendment VP).  Every attested path must be a blob at the commit, the set must name the
+   verdict workflow and cover every candidate validator directory present there.  A document
+   without ``paths`` is refused by the schema (``attestation-schema``), as before.
 
 Never ``--signer-workflow`` or ``--owner``: the identity is compared whole.  Git runs only
 against the local repository with lazy fetching, terminal prompts and replace refs off
@@ -66,9 +71,15 @@ from ..domain.keyless_policy import (
 from ..domain.landing_boundary import normalise_branch_ref
 from ..domain.remote_attestation import RemoteAttestationError, parse_remote_attestation
 from ..domain.remote_validation import is_object_id
-from ..domain.validator_digest import ValidatorDigest, ValidatorDigestError
+from ..domain.validator_digest import (
+    TreeEntry,
+    ValidatorDigest,
+    ValidatorDigestError,
+    select_validator_blobs,
+    validator_paths,
+)
 from .sigstore_offline import TrustedRoot, VerifiedBundle, parse_trusted_root, verify_bundle
-from .validator_digest import GitRunner, validator_digest
+from .validator_digest import GitRunner, read_tree
 
 __all__ = [
     "VERIFIER_NAME",
@@ -291,17 +302,20 @@ class KeylessVerifier:
                 "validator-commit-unreachable",
                 f"the validator commit {commit} is not reachable from {self.integration_ref}",
             )
+        signed = attestation["validator"]
+        # The schema requires ``paths``: a document without it is refused as
+        # ``attestation-schema`` before this check, as before.
+        attested = list(signed["paths"])
         try:
-            local = validator_digest(
-                commit, workflow=self.pins.workflow_path, repo=self.repo, git=self._git
-            )
+            entries = read_tree(commit, repo=self.repo, git=self._git)
+            candidate = validator_paths(self.pins.workflow_path)
+            local = self._attested_validator(commit, entries, attested, candidate)
         except ValidatorDigestError as exc:
             raise VerificationRefusal(
                 "validator-digest-mismatch",
                 f"the validator cannot be digested at {commit}: {exc}",
             ) from None
-        signed = attestation["validator"]
-        if signed["digest"] != local.digest or list(signed["paths"]) != list(local.paths):
+        if signed["digest"] != local.digest or attested != list(local.paths):
             raise VerificationRefusal(
                 "validator-digest-mismatch",
                 f"the signed validator digest {signed['digest']} is not the {local.digest} "
@@ -313,6 +327,51 @@ class KeylessVerifier:
                 f"the validator digest {local.digest} is not in validator_digests",
             )
         return local
+
+    def _attested_validator(
+        self,
+        commit: str,
+        entries: Sequence[TreeEntry],
+        attested: list[str],
+        candidate: Sequence[str],
+    ) -> ValidatorDigest:
+        """The validator digest at ``commit`` over the run's own ``attested`` path set (bh-x66bre).
+
+        The run's validator is ``commit`` (``workflow_sha``), whose path set can differ from the
+        candidate's constant: a release that adds a validator file names a file absent there.
+        The digest covers the paths and their blobs, so the caller's two checks (equal to the
+        signed digest, and on the allow-list) pin exactly the allow-listed path-to-blob set; a
+        shrunk set is a digest the operator never listed.  Two pins of the candidate's own rule
+        stay, because the allow-list alone does not hold them:
+
+        * every attested path must be a blob at ``commit`` (absent is
+          :class:`ValidatorDigestError`, from :func:`select_validator_blobs`), and the attested
+          set must name the pinned verdict workflow;
+        * a directory entry of the candidate's path set that exists at ``commit`` must be
+          covered whole: a blob under it the attested set omits refuses, so a file added to a
+          validator directory after the allow-listed digest was taken is not silently outside
+          the digest.  A directory wholly absent at ``commit`` is a new entry, the bootstrap
+          case, and has nothing to cover.
+        """
+        workflow = self.pins.workflow_path
+        if workflow not in attested:
+            raise ValidatorDigestError(
+                f"the attested validator path set does not name the verdict workflow {workflow}"
+            )
+        named = set(attested)
+        for entry in candidate:
+            if not entry.endswith("/"):
+                continue
+            omitted = sorted(
+                item.path
+                for item in entries
+                if item.path.startswith(entry) and item.path not in named
+            )
+            if omitted:
+                raise ValidatorDigestError(
+                    f"the attested validator path set omits {', '.join(omitted)} under {entry}"
+                )
+        return ValidatorDigest.of(commit, select_validator_blobs(entries, attested))
 
 
 def _raise(refusal: Refusal | None) -> None:
