@@ -158,8 +158,11 @@ def _attest_disable_problems(validated: BeadhiveConfig) -> list[dict]:
 def _per_hive_only_problems(validated: BeadhiveConfig) -> list[dict]:
     """A global ``work.conflict.regenerate`` is ignored (generated-artifacts ADR A1.7): its
     generator commands are specific to one tree, so only ``hives.<id>.work.conflict.regenerate``
-    is read. Accepted by the schema (the section is shared), so this is a warning, not an error."""
-    if "regenerate" not in validated.work.conflict.model_fields_set:
+    is read. Accepted by the schema (the section is shared), so this is a warning, not an error.
+
+    Only a non-empty value warns: an explicit empty list is the default (``model_dump()`` always
+    carries ``regenerate: []``), so it configures nothing and must validate clean."""
+    if not validated.work.conflict.regenerate:
         return []
     return [
         _problem(
