@@ -28,6 +28,9 @@ product module is touched):
 * ``acquire``: copies the template (without ``.tc-backup``), restores the backup into the chosen
   container (``put_archive`` + ``DOLT_BACKUP('restore')``), and points the copy's
   ``.beads/metadata.json`` at it (``dolt_server_port``, ``dolt_database``);
+* ``harness.hive._clone_beads_template``: the server-mode hive path (``server_hives`` /
+  ``make_hive(stores=...)``) copies only the template's ``.beads`` and adopts the hive's main
+  directory without calling ``acquire``; the patch does the same restore after that copy;
 * ``server_port`` / ``ServerStore.start``: the container's published port (no ``bd dolt start``:
   bd refuses it for an external server, "port N is busy but cannot identify the process");
 * ``stop_server``: ``DROP DATABASE`` (per-worker) or container removal (per-store).
@@ -195,9 +198,18 @@ def init_server(repo: Path, prefix: str) -> None:
     started = time.monotonic()
     subprocess.run(
         [
-            "bd", "init", "--server", "--external",
-            "--server-host", "127.0.0.1", "--server-port", str(builder.bh_port),
-            "--prefix", prefix, "--non-interactive", "--quiet",
+            "bd",
+            "init",
+            "--server",
+            "--external",
+            "--server-host",
+            "127.0.0.1",
+            "--server-port",
+            str(builder.bh_port),
+            "--prefix",
+            prefix,
+            "--non-interactive",
+            "--quiet",
         ],
         cwd=str(repo),
         check=True,
@@ -228,17 +240,14 @@ def seal(store: Path) -> None:
         (beads / name).unlink(missing_ok=True)
 
 
-def acquire(template: Path, target: Path) -> Path:
-    _require_docker()
+def _provision(store: Path, template_root: Path) -> None:
+    """Restore the template's backup (``template_root/.tc-backup``) into a container for the copy
+    at ``store`` (the directory holding ``.beads``) and point its metadata at it."""
     shape = _shape()
     started = time.monotonic()
-    shutil.copytree(
-        template, target, symlinks=True,
-        ignore=lambda d, names: [BACKUP_DIR] if Path(d) == Path(template) else [],
-    )
-    data = _metadata(target)
+    data = _metadata(store)
     source = data["dolt_database"]
-    backup = Path(template) / BACKUP_DIR / source
+    backup = Path(template_root) / BACKUP_DIR / source
     if shape == "per-worker":
         container = _worker()
         database = f"{source}_{os.getpid()}_{next(_counter)}"
@@ -246,7 +255,7 @@ def acquire(template: Path, target: Path) -> Path:
         container = _start_container()
         database = source
     loaded = (container.get_container_id(), str(backup))
-    remote = f"{CONTAINER_BACKUPS}/{Path(template).name}"
+    remote = f"{CONTAINER_BACKUPS}/{Path(template_root).name}"
     if loaded not in _loaded_backups:
         _copy_in(container, backup, remote)
         _loaded_backups.add(loaded)
@@ -256,10 +265,31 @@ def acquire(template: Path, target: Path) -> Path:
     )
     data["dolt_server_port"] = container.bh_port
     data["dolt_database"] = database
-    _write_metadata(target, data)
-    _held[_key(target)] = (shape, container, database)
+    _write_metadata(store, data)
+    _held[_key(store)] = (shape, container, database)
     _event("acquire", shape=shape, seconds=round(time.monotonic() - started, 3))
+
+
+def acquire(template: Path, target: Path) -> Path:
+    _require_docker()
+    shutil.copytree(
+        template,
+        target,
+        symlinks=True,
+        ignore=lambda d, names: [BACKUP_DIR] if Path(d) == Path(template) else [],
+    )
+    _provision(target, template)
     return target
+
+
+def clone_beads_template(template: Path, destination: Path) -> None:
+    """``harness.hive._clone_beads_template``: the server-mode hive path copies only a template's
+    ``.beads`` into ``<main>/.beads`` and then ``Stores.adopt``s ``<main>``, so it never calls
+    :func:`acquire`. Same copy, then the same restore; the backup sits beside the template's
+    ``.beads`` (``init_server`` wrote it to ``<template root>/.tc-backup``)."""
+    _require_docker()
+    shutil.copytree(template, destination, symlinks=True)
+    _provision(Path(destination).parent, Path(template).parent)
 
 
 def server_port(store: Path) -> int | None:
@@ -309,6 +339,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     server_store.server_port = server_port
     server_store.stop_server = stop_server
     server_store.ServerStore.start = _start
+    from harness import hive
+
+    _original["_clone_beads_template"] = hive._clone_beads_template
+    hive._clone_beads_template = clone_beads_template
     # a dead container must fail loudly, never fall back to a bd-started host server
     os.environ["BEADS_DOLT_AUTO_START"] = "0"
 
