@@ -1425,6 +1425,7 @@
               "route": "api"
             },
             "conflict": {
+              "regenerate": [],
               "union_globs": []
             },
             "demo_cmd": "",

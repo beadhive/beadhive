@@ -87,6 +87,11 @@ KEY_MIN_READER: dict[str, str] = {
     # Keys of the 0.54.6 cycle (absent from the v0.54.5 config schema): the check-phase subset of
     # a key routed remotely at submit (bh-xx29pj), covering enabled and recipe_prefix.
     "work.gate.check_subset": "0.54.6",
+    # The per-hive regenerate tier entries (bh-fyfgpg, generated-artifacts ADR A1.7). A list of
+    # mappings is walked as ``regenerate[]``, so its entry keys need their own prefix; the bare
+    # key covers an empty list and the key itself.
+    "work.conflict.regenerate": "0.54.6",
+    "work.conflict.regenerate[]": "0.54.6",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key

@@ -155,6 +155,22 @@ def _attest_disable_problems(validated: BeadhiveConfig) -> list[dict]:
     return problems
 
 
+def _per_hive_only_problems(validated: BeadhiveConfig) -> list[dict]:
+    """A global ``work.conflict.regenerate`` is ignored (generated-artifacts ADR A1.7): its
+    generator commands are specific to one tree, so only ``hives.<id>.work.conflict.regenerate``
+    is read. Accepted by the schema (the section is shared), so this is a warning, not an error."""
+    if "regenerate" not in validated.work.conflict.model_fields_set:
+        return []
+    return [
+        _problem(
+            "warning",
+            "`work.conflict.regenerate` is per-hive only and is ignored globally — set "
+            "`hives.<id>.work.conflict.regenerate` for the hive whose tree the commands belong "
+            "to, and remove the global value.",
+        )
+    ]
+
+
 def _schema_version_problem(cfg: Mapping) -> dict | None:
     """A ``schema_version`` staleness problem, or None when it matches the current schema.
 
@@ -359,6 +375,7 @@ def validate_config(cfg) -> list[dict]:
 
     if validated is not None:
         problems.extend(_attest_disable_problems(validated))
+        problems.extend(_per_hive_only_problems(validated))
         problems.extend(runtime_problems(validated))
 
     for dotted, value in _string_leaves(raw):
