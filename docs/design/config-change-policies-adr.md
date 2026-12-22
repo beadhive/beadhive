@@ -65,9 +65,11 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   and a pinned v0.44.4 schema copy (`tests/fixtures/config-schema-v0.44.4.json`), and fails
   for any key absent from the old copy that has no floor (a floored ancestor prefix counts, by
   longest-prefix match). It does not catch: a key whose path is host-partitioned (skipped on
-  purpose); a floor whose release number is wrong (see CFG-3). The backstop is the `repo-policy`
-  group of the stateful probe, which lists the test so `bh work check` and submit run it when
-  a change touches `src/*` or `tests/*`; before `bh-qxzifj.4` it ran only in the stateful lane
+  purpose); a floor whose release number is wrong (see CFG-3); a key that lives only inside a
+  free-form map or under `additionalProperties`, because the fold follows `properties` (and
+  `managed_repos` items) and nothing else, so such keys are invisible to it. The backstop is
+  the `repo-policy` group of the stateful probe, which lists the test so `bh work check` and
+  submit run it when a change touches `src/*` or `tests/*`; before `bh-qxzifj.4` it ran only in the stateful lane
   at finish.
 
 ### CFG-2 A widened value of an existing key gets a VALUE_MIN_READER floor
@@ -82,11 +84,14 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
 - **evidence:** `bh-q2tud6`
 - **note:** The same test covers both rules: it also fails when an existing key accepts an enum
   member, a null, or an unconstrained value that the pinned v0.44.4 copy did not, and no
-  `VALUE_MIN_READER` entry exists. The only entries today are `hq.admission_policy: open` and
+  `VALUE_MIN_READER` entry exists, where the unconstrained case means the key lost its
+  const or enum constraint. The only entries today are `hq.admission_policy: open` and
   null, both `0.45.0` (`docs/CONFIGURATION.md`, section Value floors). The test compares
-  against v0.44.4 only, so a widening introduced after 0.44.4 that stays inside the test's
-  comparison (types and const or enum values) is caught; a widened numeric range or string
-  pattern is not compared and is left to review.
+  against v0.44.4 only, and only three things: const or enum members, a lost const or enum
+  constraint, and a newly added `null` type. It does not catch widening to another non-null
+  type (a string key that now also accepts an integer, or a new `anyOf` branch), a widened
+  numeric range or string pattern, or a widened value inside a free-form map or under
+  `additionalProperties` (the fold follows `properties` only). Those are left to review.
 
 ### CFG-3 The floor names the first release that actually carries the key
 
@@ -117,8 +122,10 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   `tests/unit/modules/config/test_schema_artifacts.py::test_schema_generation_is_deterministic_and_matches_checked_artifact`;
   backstop `justfile`
 - **evidence:** `bh-2kodj`
-- **note:** The named test fails when the checked `config-v1.schema.json` differs from the
-  bytes the generator renders for the current contracts. The backstop is the
+- **note:** The named test covers the schema artifact only: it fails when the checked
+  `config-v1.schema.json` differs from the bytes the generator renders for the current
+  contracts. The evidence half (the contract release and its compatibility report) rests on
+  the backstop, not on that test. The backstop is the
   `architecture-structural-check` recipe, which runs `scripts/generate_contract_release.py
   --check` and `scripts/generate_contract_release_evidence.py --check`
   (`tests/test_contract_release.py::test_checked_release_is_current_and_install_lookup_is_path_safe`
@@ -132,18 +139,28 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
 
 - **level:** MUST
 - **statement:** MUST: a new config key is classified as fleet or host in the configuration
-  ownership policy before it ships.
+  ownership policy before it ships; a key outside every existing prefix cannot land
+  unclassified, and one under a broad fleet prefix is classified by that prefix unless a
+  longer host prefix says otherwise (see CFG-11).
 - **scope:** paths `src/beadhive/modules/config/application/partition.py`,
   `src/beadhive/modules/config/contracts.py`; changes `add`, `modify`
 - **enforcement:** repo-policy test
   `tests/test_config_partition.py::test_every_current_schema_leaf_is_classified`
 - **evidence:** `none`
-- **note:** The test fails for any schema leaf that `partition_of` returns None for, so a new
-  key cannot land without a deliberate fleet or host call; its siblings
-  (`test_every_current_schema_leaf_is_classified_exactly_one_side` and
-  `test_fleet_keys_and_host_keys_exactly_partition_the_schema_leaves`) fail for overlap. A host
-  key is not read from the fleet document, so CFG-1 skips it. No bead records an incident of
-  this rule; the test docstring states its purpose.
+- **note:** `partition_of` matches by longest prefix, and a leaf under no prefix at all
+  returns None; the test fails for exactly those leaves, so a new top-level or otherwise
+  unprefixed key cannot land without a deliberate fleet or host call. It does not force a call
+  for a key under a broad prefix: `FLEET_PREFIXES` holds `work`, `worktrees`, `release`,
+  `claude` and `host`, so a new `work.*` key is classified fleet automatically unless a longer
+  `HOST_PREFIXES` entry matches it. A host-local key under one of those prefixes lands as
+  fleet unless someone adds the host prefix; CFG-11 covers that. Overlap is not caught by
+  `test_every_current_schema_leaf_is_classified_exactly_one_side` (it only asserts the
+  result is fleet or host, and `partition_of` always resolves a tie to one side). It is caught
+  by `test_host_and_fleet_prefixes_never_overlap`, the import-time `assert` in
+  `partition.py`, and
+  `test_fleet_keys_and_host_keys_exactly_partition_the_schema_leaves`. A host key is not read
+  from the fleet document, so CFG-1 skips it. No bead records an incident of this rule; the
+  test docstring states its purpose.
 
 ### CFG-6 Decide per-hive or global scope for a fleet key before it ships
 
@@ -200,8 +217,9 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
 - **evidence:** `none`
 - **note:** Source is the operator memory note `new-fleet-key-breaks-stale-trees` (a new fleet
   key breaks stale branches; the note's stated cause is that `config.load` is not hermetic, and
-  its stated remedy is to refresh in-flight trees first). No bead is cited by the note, so none is cited
-  here. The guard in CFG-7 enumerates processes, units and frame releases, not checkouts, so a
+  its stated remedy is to refresh in-flight trees first). No bead is cited by the note, so
+  none is cited here. The guard in CFG-7 enumerates processes, units and frame releases, not
+  checkouts, so a
   stale branch is invisible to it; nothing mechanical blocks the publish. For an epic
   container the refresh is `bh work assign` or `claim`, never a hand merge of `main` (operator
   memory note `container-refresh-via-assign`); how a leaf branch is refreshed was not verified
@@ -220,9 +238,13 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
   no-ops a fleet set, so prefix the command with `BH_HQ_ROUTE=sql`, then rebind) and
   `fleet-json-no-prod-publication` (publication is operator-only). The repo carries the command
   form once, in `docs/runbooks/validate-seed.md` step 4 (`BH_HQ_ROUTE=sql bh config set --scope
-  fleet ...`, followed by `bh config validate`). The rebind step is not stated in that runbook
-  and what exactly is rebound is **not verified here**; it is recorded only as the note states
-  it. Nothing blocks a set on the `api` route.
+  fleet ...`, followed by `bh config validate`). The rebind step is **unverified**: that
+  runbook does not state it, and the only rebind command found in the docs,
+  `bh hq authority rebind`, is an HQ authority operation that this ADR did not tie to a fleet
+  set. What is rebound, and whether the step is needed, is recorded only as the operator note
+  states it, and the statement above therefore omits it. That the `api` route no-ops a fleet
+  set is likewise the note's claim; the `config_set` and `_set_in` code was read and shows no
+  route check, so the no-op was not reproduced here. Nothing blocks a set on the `api` route.
 
 ### CFG-10 Validate the config against the gate-time checks before handing it out
 
@@ -235,17 +257,38 @@ rollout incident behind the guard is bead `bh-3n5p1h` (launchd agents on 0.42.5 
 - **note:** Source is the operator memory note `validate-config-before-handing-out` (a shards
   config copy broke every bh gate on 2026-12-15; no bead is cited). `bh config validate` runs
   the schema check plus `validation_routing_problems` and `validation_routing_shard_problems`,
-  which are the checks the router and the trust seam repeat at use, so a config that passes
-  it is one the gate accepts. `bh config set` itself validates the written value through
-  `config_edit.validate`; whether that path also runs the routing and shard checks was **not
-  verified here**, and the runbook above runs `bh config validate` after the set, not before.
-  A before-publish check therefore stays a human step.
+  which are the checks the router and the trust seam repeat at use, so it runs the same
+  routing and shard checks the gate repeats; passing it does not prove the gate accepts the
+  config. `bh config set` was read: `config_set` runs the fleet reader preflight, then
+  `_set_in`, which calls `config_edit.validate` on the single value (types and a few literal
+  rules), a plugin-write check, the host runtime freeze, and saves. It does not call
+  `validation_routing_problems` or `validation_routing_shard_problems`; those are called only
+  from the `bh config validate` command (`cli.py`). That is the file-write path; the SQL and
+  `api` routes were not read here. The runbook above runs `bh config validate` after the set,
+  not before. A before-publish check therefore stays a human step.
+
+### CFG-11 A host-local key under a broad fleet prefix needs a host prefix
+
+- **level:** MUST
+- **statement:** MUST: a new key that is host-local but sits under a fleet prefix (`work`,
+  `worktrees`, `release`, `claude` or `host`) gets a longer `HOST_PREFIXES` entry in the same
+  change, or the reviewer attests that fleet ownership is intended.
+- **scope:** paths `src/beadhive/modules/config/application/partition.py`,
+  `src/beadhive/modules/config/contracts.py`; changes `add`, `modify`
+- **enforcement:** review-attestation item
+- **evidence:** `none`
+- **note:** No test forces this call (see CFG-5): `partition_of` classifies the key fleet by
+  the broad prefix and every partition test passes. Existing host entries under those
+  prefixes (for example `work.identity`, `release.lane`, `worktrees.max_live`) show the
+  pattern; the schema-wide partition tests would have passed without them. No bead records
+  an incident of this rule.
 
 ## Decision
 
-Adopt CFG-1 to CFG-10 as policies in the shared format. The four deterministic policies are
-candidates for the registry's repo-policy key; the six judgment policies are review-attestation
-items or reminders. CFG-1 and CFG-2 share one test, and that test compares only against the
+Adopt CFG-1 to CFG-11 as policies in the shared format. The four deterministic policies are
+candidates for the registry's repo-policy key; the seven judgment policies are
+review-attestation items or reminders. CFG-1 and CFG-2 share one test, and that test
+compares only against the
 pinned v0.44.4 schema.
 
 ## Counts
@@ -253,18 +296,18 @@ pinned v0.44.4 schema.
 | Class | Enforcement | Policies | Count |
 |---|---|---|---|
 | Deterministic | repo-policy test | CFG-1, CFG-2, CFG-4, CFG-5 | 4 |
-| Judgment | review-attestation item | CFG-3, CFG-6, CFG-7 | 3 |
+| Judgment | review-attestation item | CFG-3, CFG-6, CFG-7, CFG-11 | 4 |
 | Judgment | reminder | CFG-8, CFG-9, CFG-10 | 3 |
-| **Total** | | | **10** |
+| **Total** | | | **11** |
 
-Deterministic: 4. Judgment: 6 (3 review-attestation items, 3 reminders). MUST: 10. SHOULD: 0.
+Deterministic: 4. Judgment: 7 (4 review-attestation items, 3 reminders). MUST: 11. SHOULD: 0.
 
 ## Consequences
 
-- A loader reads ten entries and passes each statement to `actual adr new --policy`.
+- A loader reads eleven entries and passes each statement to `actual adr new --policy`.
 - CFG-8 to CFG-10 stay reminders until something blocks them. Candidates: a preflight that also
   lists in-flight bead branches below the floor, and a `bh config set` option that runs the
   full `bh config validate` before it writes.
 - The floor test is the only automatic defence against a missing floor, and it keys on schema
   diffs. A key added without a schema change (a plugin key, a value inside a free-form map)
-  is not seen by it.
+  is not seen by it, nor is a key inside a free-form map or under `additionalProperties`.
