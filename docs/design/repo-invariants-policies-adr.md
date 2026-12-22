@@ -3,7 +3,6 @@
 **Status:** Proposed 2026-12-22, for operator acceptance. Bead `bh-dzzefl`, under `bh-5og32i`
 (development-practice policy ADRs from the 2026-12-21 retro).
 
-
 > This ADR does two things. It **defines the shared Policies-section format** that the config,
 > trust, integration and review policy ADRs reuse, and it **encodes eight invariants** about
 > repo tests and code in that format. It changes no product code. Every enforcement path named
