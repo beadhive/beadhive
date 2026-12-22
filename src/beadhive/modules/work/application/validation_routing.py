@@ -52,6 +52,7 @@ __all__ = [
     "aggregate_key",
     "entry_for",
     "expand_recipe",
+    "first_eligible",
     "is_shardable",
     "jobs_for",
     "reachable_columns",
@@ -295,6 +296,23 @@ def _at_capacity(backend: RoutingEntry, obs: Observation, key: str) -> str | Non
     if backend.max_queued is not None and load >= backend.max_queued:
         return f"{AT_CAPACITY} {load}/{backend.max_queued}"
     return None
+
+
+def first_eligible(
+    job: RouteJob, table: ValidationRoutingConfig, durations: Durations
+) -> tuple[RoutingEntry | None, tuple[Skipped, ...]]:
+    """The entry :func:`route` would try first for ``job`` on static facts alone: the first
+    enabled entry, in priority order, that neither the static checks nor the expected-duration
+    limit skip, with every entry skipped before it (``None`` when every entry is).  Health,
+    capacity and trust are runtime facts it does not read.  Pure (bh-xx29pj)."""
+    expected = durations.expected(job)
+    skipped: list[Skipped] = []
+    for backend in table.enabled_backends():
+        reason = _static_skip(backend, job) or _duration_skip(backend, expected)
+        if reason is None:
+            return backend, tuple(skipped)
+        skipped.append(Skipped(backend.name, reason))
+    return None, tuple(skipped)
 
 
 def route(

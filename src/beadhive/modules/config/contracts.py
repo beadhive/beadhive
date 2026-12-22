@@ -2700,6 +2700,40 @@ class GatePushConfig(_Section):
     )
 
 
+#: The recipe-name prefix of a key's check-phase subset (`work.gate.check_subset`, bh-xx29pj).
+GATE_CHECK_SUBSET_RECIPE_PREFIX = "check-subset-"
+
+
+class GateCheckSubsetConfig(_Section):
+    """`work.gate.check_subset` — a cheaper `check` run of a key whose full run is remote at
+    submit (bh-xx29pj). Only a key whose candidate justfile defines the recipe
+    `<recipe_prefix><key>` is concerned; every other key, and every other phase, is unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        True,
+        description=(
+            "At `check`, run `just <recipe_prefix><key> <base>` instead of the key's command when "
+            "the work.validation_routing entry submit's router tries first for the key (in "
+            "priority order, after its accepts.keys and max_expected_s skips) is remote and the "
+            "submit profile requires the key, so its full command still runs at submit, before "
+            "review and merge. The subset's verdict is recorded under its own command and never "
+            "stands in for the key. On by default: the full rust key measured 5.2 min at check "
+            "on the factory (bh-xx29pj). false runs the full key at check."
+        ),
+    )
+    recipe_prefix: str = Field(
+        GATE_CHECK_SUBSET_RECIPE_PREFIX,
+        min_length=1,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description=(
+            "Prefix of the subset recipe name: key `rust` uses `<prefix>rust`. The recipe takes "
+            "one argument, the check's measuring base revision."
+        ),
+    )
+
+
 #: The closed lifecycle phase vocabulary a `work.gate.profiles` entry may name (attest-keys
 #: ADR 3.2). `default` is not a phase: it is the profile every unlisted phase uses.
 GATE_PHASES = (
@@ -2758,6 +2792,10 @@ class GateConfig(_Section):
         description="High-water carry source discovery.",
     )
     push: GatePushConfig = Field(default_factory=GatePushConfig)
+    check_subset: GateCheckSubsetConfig = Field(
+        default_factory=GateCheckSubsetConfig,
+        description="The check-phase subset of a key routed remotely at submit (bh-xx29pj).",
+    )
 
     @field_validator("profiles")
     @classmethod
