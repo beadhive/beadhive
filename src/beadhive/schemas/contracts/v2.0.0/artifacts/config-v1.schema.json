@@ -2299,6 +2299,10 @@
         "push": {
           "$ref": "#/$defs/GatePushConfig"
         },
+        "stateful_probe": {
+          "$ref": "#/$defs/GateStatefulProbeConfig",
+          "description": "Impact-selected stateful tests at check/submit (bh-k4g7z0)."
+        },
         "subsets": {
           "additionalProperties": {
             "items": {
@@ -2326,6 +2330,34 @@
         }
       },
       "title": "GatePushConfig",
+      "type": "object"
+    },
+    "GateStatefulProbeConfig": {
+      "additionalProperties": false,
+      "description": "`work.gate.stateful_probe` -- impact-selected stateful tests at check/submit (bh-k4g7z0).\n\nWhen a phase's profile leaves the stateful key out, a change that invalidates it still runs\nthe test modules it touched plus the hive's declared repo-policy tests, under the stateful\nlane's enforcing data-read guard. The hive declares what to run in an in-tree manifest; a tree\nwithout one runs nothing extra.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Run the stateful probe at the listed phases when the change invalidates the manifest's stateful key and the gate does not already run that key. false is the rollback (the phase's profile only, as before).",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "manifest": {
+          "default": "tests/stateful_probe.toml",
+          "description": "Repo-relative path of the probe manifest, read from the validated tree: the probe command, which changed test modules select themselves, and the repo-policy test groups with the paths that select them. Absent at that tree: no probe.",
+          "title": "Manifest",
+          "type": "string"
+        },
+        "phases": {
+          "description": "Lifecycle phases that run the probe (names from work.gate.profiles).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Phases",
+          "type": "array"
+        }
+      },
+      "title": "GateStatefulProbeConfig",
       "type": "object"
     },
     "GenaiConfig": {

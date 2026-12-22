@@ -1455,6 +1455,14 @@
               "push": {
                 "accept_attested_green": false
               },
+              "stateful_probe": {
+                "enabled": true,
+                "manifest": "tests/stateful_probe.toml",
+                "phases": [
+                  "check",
+                  "submit"
+                ]
+              },
               "subsets": {}
             },
             "identity": {

@@ -16,6 +16,11 @@ test carries it. Tests tagged `pants:proven` are ordinary tests and are all coll
 `just check-attest-catalog` rejects missing or partially
 wired steps and any recipe whose name contains `pants`.
 
+`stateful-probe` runs a selected subset of `stateful-native` (the same marker expression, fence
+and enforcing data-read guard, on four workers). bh runs it at `check` and `submit` when their
+profile leaves the stateful key out, from `tests/stateful_probe.toml`; see
+[`work.gate.stateful_probe`](CONFIGURATION.md#workgatestateful_probe--impact-selected-stateful-tests-at-check-and-submit).
+
 The native core test closure is split into `stateful-native` and `root-composition-native`.
 Together they cover the same root test files. The second recipe is the small package/API seam used
 by selective package gates and includes all compatibility contracts. No gate checks Pants ownership

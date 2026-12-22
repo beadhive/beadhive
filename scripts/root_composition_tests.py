@@ -119,15 +119,34 @@ def validate(root: Path = ROOT) -> tuple[str, ...]:
     return selected
 
 
+def stateful_only(paths: list[str], root: Path = ROOT) -> tuple[str, ...]:
+    """The given test paths the stateful lane collects: those not registered here.
+
+    ``stateful-native`` ``--ignore``s every registered root-composition test (they run in their
+    own lane, unguarded), but pytest never applies ``--ignore`` to a path named on its command
+    line, so a selected subset of the stateful lane (``just stateful-probe``) filters here."""
+    registered = set(selected_tests(root=root))
+    return _validate_safe_paths(tuple(path for path in paths if path not in registered))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", choices=sorted(PACKAGE_TESTS))
     parser.add_argument("--ignore-args", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument(
+        "--stateful-only",
+        nargs="*",
+        metavar="PATH",
+        help="print the given test paths that are not root-composition tests",
+    )
     args = parser.parse_args()
     validate()
     if args.validate_only:
+        return 0
+    if args.stateful_only is not None:
+        print(" ".join(stateful_only(args.stateful_only)))
         return 0
     paths = selected_tests(args.package)
     if args.json:

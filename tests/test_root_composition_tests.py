@@ -8,6 +8,7 @@ from scripts.root_composition_tests import (
     UnsafeRootCompositionPath,
     contract_tests,
     selected_tests,
+    stateful_only,
     validate,
 )
 
@@ -88,3 +89,14 @@ def test_discovered_contract_path_rejects_shell_unsafe_names(tmp_path: Path) -> 
 
     with pytest.raises(UnsafeRootCompositionPath, match="unsafe for shell expansion"):
         selected_tests(root=tmp_path)
+
+
+@pytest.mark.reads_repo(paths=["tests/contracts/**"])
+def test_stateful_only_drops_registered_root_composition_tests() -> None:
+    """`just stateful-probe` names its paths, which pytest never `--ignore`s (bh-k4g7z0)."""
+    registered = selected_tests()[0]
+    assert stateful_only([registered, "tests/test_private_path_policy.py"]) == (
+        "tests/test_private_path_policy.py",
+    )
+    with pytest.raises(UnsafeRootCompositionPath):
+        stateful_only(["tests/test_$(x).py"])
