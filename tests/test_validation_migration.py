@@ -17,6 +17,7 @@ from beadhive import (
     validation_ledger,
     validation_records,
 )
+from beadhive.modules.work.adapters import run_store_fs
 
 pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
 
@@ -377,7 +378,7 @@ def test_partial_best_effort_triage_import_retries_without_duplicates(tmp_path, 
         {"at": time.time(), "sha": "two", "cmd_hash": "command", "rc": 0},
     ]
     (source / "results.json").write_text(json.dumps({"tree": tree, "runs": rows}))
-    real_atomic = validation_records._atomic_json
+    real_atomic = run_store_fs.atomic_json
     failed = False
 
     def fail_second_manifest(path, value):
@@ -387,11 +388,11 @@ def test_partial_best_effort_triage_import_retries_without_duplicates(tmp_path, 
             raise OSError("simulated private-store interruption")
         real_atomic(path, value)
 
-    monkeypatch.setattr(validation_records, "_atomic_json", fail_second_manifest)
+    monkeypatch.setattr(run_store_fs, "atomic_json", fail_second_manifest)
     assert triage_store.migrate_legacy_tree(entry, tree) == 1
     assert not (repo / triage_store.STORE_REL / tree / "results.json").exists()
 
-    monkeypatch.setattr(validation_records, "_atomic_json", real_atomic)
+    monkeypatch.setattr(run_store_fs, "atomic_json", real_atomic)
     assert triage_store.migrate_legacy_tree(entry, tree) == 1
     imported = triage_store.runs(entry, tree)
     assert len(imported) == 2

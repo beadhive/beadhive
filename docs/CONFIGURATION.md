@@ -1756,6 +1756,49 @@ quiet admission. A free co-located cache is still reclaimed.
 | `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
 | `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
 
+## `work.validation_run_store` — run-record store adapter (host, opt-in) {#work-validation-run-store}
+
+Host-owned (bh-p65vt6). Chooses the adapter behind the run-record store port
+(`modules.work.contracts.run_store`) that every validation verdict read goes through: `bh work
+check`, `submit`, `merge`, `finish`, `bh release attest` and the release push's proof read.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.validation_run_store` | `filesystem` | `filesystem`, `sqlite` | `filesystem` lists and reads the directory of run manifests (`<git-private>/validation/runs/<run-id>/manifest.json`) on every lookup, as before. `sqlite` keeps a derived SQLite index of each manifest's lookup fields at `<git-private>/validation/index/runs.sqlite3` and answers run lookups from it. |
+
+What `sqlite` does, and what it never does:
+
+- **Manifests stay the truth and the audit trail.** Every write publishes the manifest first,
+  then the index row, in the same call. The adapter and its rebuild only read manifests: they
+  never delete, move, squash or rewrite one. An older bh (or a host on `filesystem`) keeps
+  reading and writing the same manifests.
+- **Every answer is verified.** Each lookup lists the `runs/` directory (names only) and compares
+  its fingerprint with the one the index last saw, so runs the index never saw (written by an
+  older bh, or while the key was off) are read in first. Unfinished runs are re-checked against
+  their manifest's identity (device, inode, mtime, ctime, size) on every lookup. Each manifest
+  returned is re-read and must still have the identity the index recorded; a mismatch repairs
+  the row and retries.
+- **It falls back, never fails.** A missing index is built from the manifests on the next
+  lookup; a truncated, corrupt or foreign one answers through the scan and is rebuilt. A query
+  the index cannot answer exactly (no constraint, a non-string value, or one that selects most of
+  the store) is answered by the scan.
+- **Concurrent processes** share the index in SQLite WAL mode with a busy timeout; upserts are
+  idempotent and re-read the manifest inside their write transaction, so the last writer always
+  records the current manifest.
+
+Opting in costs one build on the first lookup (about 3.5 s for the factory's 21.6k runs). On the
+factory store (December 2026) a read-only proof read of the v0.54.1 release keys (11 keys, 28
+lookups) took about 15 s through `filesystem` and about 2.3 s through `sqlite`. The index file
+can be deleted at any time; it is rebuilt on the next lookup.
+
+The key belongs to the host partition: set it with `bh config set work.validation_run_store
+sqlite --scope host` (the default scope). `--scope fleet` is refused, and only the host config
+document is read, so a fleet document or a per-hive override never switches a frame's store. The
+installed `bh` must include this change before the key is set: an older `bh` refuses the unknown
+key when it loads the host config. Rollback: `bh config unset work.validation_run_store`.
+Design: [run-record store port](design/run-record-store-port.md); operator steps (opt in, rebuild,
+roll back): [run-record index how-to](runbooks/run-record-index.md).
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
