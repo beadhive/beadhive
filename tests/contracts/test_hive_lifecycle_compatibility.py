@@ -6,6 +6,8 @@ import asyncio
 import inspect
 from pathlib import Path
 
+import pytest
+
 from beadhive import cli, hive_identity, hive_services, mcp
 from beadhive.modules.hives import HiveIdentity, OnboardHiveResult
 
@@ -62,6 +64,9 @@ def test_cli_and_mcp_hive_transports_enter_the_same_service_boundary() -> None:
     assert mcp_source.count("hive_lifecycle_service") >= 6
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/onboard.py", "src/beadhive/plugins.py", "src/beadhive/retire.py"]
+)
 def test_concrete_lifecycle_adapter_keeps_kernel_owned_plugin_delivery() -> None:
     onboard_source = (ROOT / "src/beadhive/onboard.py").read_text()
     retire_source = (ROOT / "src/beadhive/retire.py").read_text()

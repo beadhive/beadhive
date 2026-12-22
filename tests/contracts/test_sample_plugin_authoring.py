@@ -59,6 +59,7 @@ def _discover(*documents: ManifestDocument, config=None):
     )
 
 
+@pytest.mark.reads_repo(paths=["tests/harness/sample-plugin-v1.json"])
 def test_sample_discovers_and_binds_one_named_application_port():
     result = _discover()
     binding = ProviderBinding(ProviderKey("sample", CAPABILITY), GreetingProvider())
@@ -66,6 +67,7 @@ def test_sample_discovers_and_binds_one_named_application_port():
     assert port.greet("plugin author") == "hello plugin author"
 
 
+@pytest.mark.reads_repo(paths=["tests/harness/sample-plugin-v1.json"])
 def test_sample_config_validation_and_disablement_precede_composition():
     invalid = _discover(config={"allow_external_entry_points": "false"})
     assert invalid.plugins == ()
@@ -80,6 +82,7 @@ def test_sample_config_validation_and_disablement_precede_composition():
     ]
 
 
+@pytest.mark.reads_repo(paths=["tests/harness/sample-plugin-v1.json"])
 def test_invalid_optional_plugin_does_not_hide_valid_read_only_capabilities():
     result = _discover(_document(b"not-json"), _document())
     assert [plugin.manifest.plugin_id for plugin in result.plugins] == ["sample"]
@@ -135,6 +138,7 @@ def test_best_effort_crash_and_timeout_are_bounded_and_later_observer_runs():
     assert calls == ["after"]
 
 
+@pytest.mark.reads_repo(paths=["tests/harness/sample-plugin-v1.json"])
 def test_a_required_capability_without_a_provider_blocks_only_that_composition():
     result = _discover(config={"enabled": {"sample": False}})
     with pytest.raises(CapabilityBindingError, match="has no selected provider"):
