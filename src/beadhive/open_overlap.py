@@ -175,15 +175,23 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def _cache_ignored(root: Path) -> bool:
-    """Whether git ignores the cache in `root`: a main clone that does not is never written to,
-    so the cache cannot dirty it (a dirty main clone refuses ``bh work merge``)."""
-    probe = subprocess.run(
-        ["git", "-C", str(root), "check-ignore", "-q", CACHE],
-        capture_output=True,
-        check=False,
-        timeout=60,
-    )
-    return probe.returncode == 0
+    """Whether git ignores the cache and its key file in `root`: a main clone that does not is
+    never written to, so the cache cannot dirty it (a dirty main clone refuses ``bh work
+    merge``).  A probe that times out or cannot run counts as not ignored (A1.9: a failed cache
+    write is ignored), so the overlap check itself still runs."""
+    for name in (CACHE, CACHE_KEY):
+        try:
+            probe = subprocess.run(
+                ["git", "-C", str(root), "check-ignore", "-q", name],
+                capture_output=True,
+                check=False,
+                timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if probe.returncode != 0:
+            return False
+    return True
 
 
 def _write_cache(root: Path, tree: str, text: str) -> None:
@@ -232,6 +240,10 @@ def lines(
         return [
             f"overlap check skipped: hive-data pull failed ({refresh_failure}); the claim proceeds"
         ]
+    labels = list(labels)
+    paths, components = footprint(labels)
+    if not paths and not components:
+        return [f"{bead}: no footprint (no path: or component: label), overlap not checked"]
     try:
         inventory = load_inventory(root)
     except NoInventoryLayout:
@@ -241,10 +253,6 @@ def lines(
         ]
     except Exception as exc:  # noqa: BLE001 - the overlap check never fails a claim
         return [f"overlap check skipped: module inventory unavailable ({exc}); the claim proceeds"]
-    labels = list(labels)
-    paths, components = footprint(labels)
-    if not paths and not components:
-        return [f"{bead}: no footprint (no path: or component: label), overlap not checked"]
     mine, unmapped = modules_for(labels, inventory)
     if not mine:
         return [

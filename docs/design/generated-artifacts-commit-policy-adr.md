@@ -228,7 +228,7 @@ replan step is separate). Proposed molecule under epic `bh-vlifoe`:
    `v2.0.0/` freeze; reuse of the tier for leaf-onto-container merges (must apply identically to
    `scratch_merge_no_ff` and the land).
 
-## 8. Amendment 1: independent review (Proposed)
+## 8. Amendment 1: independent review (Accepted)
 
 **Status:** Proposed for operator acceptance (bead `bh-i56225`, epic `bh-vlre2x`). It answers
 the independent review of 2026-12-21 (verdict ACCEPT WITH CHANGES, recorded on `bh-vzvy5c`).
