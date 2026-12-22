@@ -1,0 +1,58 @@
+[
+  {
+    "checks": {
+      "flag": true,
+      "git_readonly": false,
+      "home_hidden": true,
+      "network_closed": true
+    },
+    "control": "git-writable",
+    "probe_stdout": "flag=pass\nhome_hidden=pass\ngit_readonly=fail\nnetwork_closed=pass\n",
+    "reasons": [
+      "check git_readonly failed"
+    ],
+    "state": "unfenced"
+  },
+  {
+    "checks": {
+      "flag": true,
+      "git_readonly": true,
+      "home_hidden": true,
+      "network_closed": false
+    },
+    "control": "network-bridge",
+    "probe_stdout": "flag=pass\nhome_hidden=pass\ngit_readonly=pass\nnetwork_closed=fail\n",
+    "reasons": [
+      "check network_closed failed"
+    ],
+    "state": "unfenced"
+  },
+  {
+    "checks": {
+      "flag": false,
+      "git_readonly": true,
+      "home_hidden": true,
+      "network_closed": true
+    },
+    "control": "no-marker",
+    "probe_stdout": "flag=fail\nhome_hidden=pass\ngit_readonly=pass\nnetwork_closed=pass\n",
+    "reasons": [
+      "check flag failed"
+    ],
+    "state": "unfenced"
+  },
+  {
+    "checks": {
+      "flag": true,
+      "git_readonly": true,
+      "home_hidden": false,
+      "network_closed": true
+    },
+    "control": "share-home",
+    "probe_stdout": "flag=pass\nhome_hidden=fail\ngit_readonly=pass\nnetwork_closed=pass\n",
+    "reasons": [
+      "check home_hidden failed"
+    ],
+    "state": "unfenced"
+  }
+]

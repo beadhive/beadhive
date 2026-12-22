@@ -1,0 +1,10 @@
+{
+  "docker": {
+    "left": 0,
+    "removed": 0
+  },
+  "podman": {
+    "left": 0,
+    "removed": 0
+  }
+}

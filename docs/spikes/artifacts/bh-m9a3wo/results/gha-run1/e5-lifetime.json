@@ -1,0 +1,27 @@
+{
+  "g12": {
+    "containers_left": [],
+    "exit": 0,
+    "host_processes_with_token": 0
+  },
+  "g13": {
+    "container_came_up": true,
+    "docker_wait_20s_rc": 124,
+    "running_after_20s": 1,
+    "running_right_after_sigkill": 1,
+    "volumes_after_rm_f_v": 0,
+    "volumes_while_running": 1
+  },
+  "g14": {
+    "adapter_exit": -15,
+    "container_came_up": true,
+    "containers_left": 0,
+    "volumes_after": 0
+  },
+  "g15": {
+    "exit": 0,
+    "host_tmp_bh_hermetic": 0,
+    "volumes_after": 0,
+    "volumes_before": 0
+  }
+}

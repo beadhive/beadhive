@@ -1,0 +1,37 @@
+{
+  "probe_stdout": "",
+  "proof": {
+    "adapters": [
+      "container"
+    ],
+    "checks": {
+      "flag": null,
+      "git_readonly": null,
+      "home_hidden": null,
+      "network_closed": null
+    },
+    "mechanism": "container-podman",
+    "reasons": [
+      "the fence probe exited 125: Error: unknown mount option \"uid=1001\": invalid mount option",
+      "check flag was not asserted",
+      "check home_hidden was not asserted",
+      "check git_readonly was not asserted",
+      "check network_closed was not asserted"
+    ],
+    "runs": 1,
+    "schema": "beadhive.fence-proof/v1",
+    "state": "unfenced"
+  },
+  "pull_rc": 0,
+  "runtime": "podman",
+  "verdict_fence": {
+    "checks": {
+      "flag": null,
+      "git_readonly": null,
+      "home_hidden": null,
+      "network_closed": null
+    },
+    "mechanism": "container-podman",
+    "state": "unfenced"
+  }
+}

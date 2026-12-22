@@ -1,0 +1,36 @@
+{
+  "apparmor_restrict_unprivileged_userns": "0",
+  "docker": {
+    "CgroupDriver": "systemd",
+    "CgroupVersion": "2",
+    "DefaultRuntime": "runc",
+    "DockerRootDir": "/var/lib/docker",
+    "Driver": "overlay2",
+    "InitBinary": "docker-init",
+    "Runtimes": [
+      "io.containerd.runc.v2",
+      "runc"
+    ],
+    "SecurityOptions": [
+      "name=apparmor",
+      "name=seccomp,profile=builtin",
+      "name=cgroupns"
+    ],
+    "ServerVersion": "28.0.4"
+  },
+  "docker_sock": "srw-rw---- 1 root docker 0 Dec 22 20:48 /var/run/docker.sock",
+  "id": "uid=1001(runner) gid=1001(runner) groups=1001(runner),4(adm),100(users),117(docker),999(systemd-journal)",
+  "image": "ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+  "image_os": "ubuntu24",
+  "image_version": "20261129.29.1",
+  "nproc": 4,
+  "podman": {
+    "cgroupVersion": "v2",
+    "ociRuntime": "crun",
+    "rootless": true,
+    "version": "4.9.3"
+  },
+  "pull": 0,
+  "runner_environment": "github-hosted",
+  "uname": "Linux 7.0.0-1020-azure x86_64"
+}
