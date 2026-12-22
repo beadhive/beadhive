@@ -92,6 +92,7 @@ from ..contracts.remote_backend import (
     RemoteBackendError,
     RemoteCancelUnsupported,
     RemoteRunUnobserved,
+    RemoteVerdict,
     RunRef,
 )
 from ..contracts.trust_seam import (
@@ -101,8 +102,16 @@ from ..contracts.trust_seam import (
     RemoteResult,
     TrustPolicy,
 )
+from ..domain import remote_red
 from ..domain.remote_validation import KeyRequest, RemoteRequest
-from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked, producer_problem
+from .route_ledger import (
+    CancelState,
+    LedgerEntry,
+    RouteLedger,
+    attest_checked,
+    gate_result_checked,
+    producer_problem,
+)
 from .validation_routing import (
     AT_CAPACITY,
     Durations,
@@ -194,6 +203,13 @@ class Dispatcher(Protocol):
 SignedMaterial = Callable[[RemoteBackend, RunRef, str], tuple[Mapping | None, Path | None]]
 
 
+def _read_file(path: Path) -> bytes | None:
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
+
+
 def _no_signed_material(
     backend: RemoteBackend, ref: RunRef, key: str
 ) -> tuple[Mapping | None, Path | None]:
@@ -230,8 +246,15 @@ class RouterIO:
     seed: Callable[[str], object | None] = lambda _name: None
     signed_material: SignedMaterial = _no_signed_material
     #: Keeps one shadow evaluation's report (a ``trust_policy.TrustReport``: an evidence key's,
-    #: Amendment S1B step 3); the default keeps nothing.
+    #: Amendment S1B step 3; or a decided red's refused under ``fail``, Amendment RR.2); the
+    #: default keeps nothing.
     record_report: Callable[[object], None] = lambda _report: None
+    #: ``store_shards(entry name, verdicts)``: a decided red's shard verdicts into the advisory
+    #: store, as reclaim's ingest stores a shadow's (Amendment RR, delta 3).  Default: nothing.
+    store_shards: Callable[[str, Sequence[RemoteVerdict]], None] = lambda _name, _verdicts: None
+    #: Reads one downloaded file (a shard's ``verdict-v2`` or JUnit report) for the decided-red
+    #: check (Amendment RR, items 4 and 7); ``None`` when it cannot be read.
+    read: Callable[[Path], bytes | None] = _read_file
     new_corr: Callable[[], str] = lambda: str(uuid.uuid4())
     pacing: Pacing = field(default_factory=Pacing)
     #: ``hold_identity(tree, cmd_hash)``: the admission port's remote placement of one key's
@@ -474,6 +497,9 @@ class RoutedGate:
         self.observing = False
         #: Whether the release lane has admitted this gate's remote dispatches (bh-7yqvzp).
         self.lane_admitted = False
+        #: Amendment RR: the caller's hook on a red decided under ``fail`` (``finish``'s
+        #: ``on_red``), so its fail-fast takes effect inside the wait.
+        self.on_red: Callable[[str, int], None] = lambda _name, _rc: None
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -839,10 +865,18 @@ class RoutedGate:
         run_local: Callable[[str], int],
         *,
         stopped: Callable[[], bool] = lambda: False,
+        on_red: Callable[[str, int], None] | None = None,
     ) -> dict[str, int | None]:
         """Wait for every remote gate request, re-routing to a local entry what does not end
         green-and-accepted.  Returns every remote or re-routed key's result (``None``: not run,
-        fail-fast).  ``run_local(name)`` runs one key on a local entry (and echoes it)."""
+        fail-fast).  ``run_local(name)`` runs one key on a local entry (and echoes it).
+
+        ``on_red(name, rc)`` is called, inside the wait, for each red decided under
+        ``on_remote_red: fail`` (Amendment RR.2): the caller sets its fail-fast there, so
+        ``stopped`` answers at once and no key re-routed to a local entry runs after the gate is
+        known red.  Under ``local`` it is never called."""
+        if on_red is not None:
+            self.on_red = on_red
         out: dict[str, int | None] = {}
         delay = self.io.pacing.first_delay
         while self.remote:
@@ -863,7 +897,7 @@ class RoutedGate:
                     else:
                         out[name] = rc
             self.remote = still
-            if self.remote:
+            if self.remote and not stopped():  # a red decided under fail stops at once
                 self.io.sleep(delay)
                 delay = min(delay * self.io.pacing.factor, self.io.pacing.max_delay)
         for name in self.rerouted:
@@ -995,12 +1029,7 @@ class RoutedGate:
             aggregate = aggregate_key(ref, KeyRequest(name, shards), verdicts)
             if aggregate.outcome == "red":
                 outcomes.append("red")
-                self.io.warn(
-                    f"  ✗ {name}: remote red on {remote.backend.name} "
-                    f"({'; '.join(aggregate.reasons)[:200]}); a remote red never blocks — "
-                    "running locally"
-                )
-                out[name] = None
+                out[name] = self._remote_red(remote, port, name, verdicts, aggregate.reasons)
                 continue
             if aggregate.outcome != "pass":
                 outcomes.append("unknown")
@@ -1047,6 +1076,137 @@ class RoutedGate:
         self.router.ledger.record_outcome(remote.backend.name, worst, self.table)  # type: ignore[arg-type]
         self.router.ledger.close(remote.entry)
         return out
+
+    # ---- a remote red (trust ADR Amendment RR) -------------------------------------------
+
+    def _red_policy(self, remote: _Remote, name: str) -> str:
+        """The resolved remote-red policy for (entry, key); ``local`` at ``release-exact``
+        (RR.4: never consulted there) and for a seam that cannot say."""
+        if self.router.boundary == _RELEASE_EXACT:
+            return "local"
+        policy = getattr(self.router.trust, "remote_red_policy", None)
+        if not callable(policy):
+            return "local"
+        answer = policy(remote.backend.name, name)
+        return answer if answer in ("local", "fail") else "local"
+
+    def _remote_red(
+        self,
+        remote: _Remote,
+        port: RemoteBackend,
+        name: str,
+        verdicts: tuple,
+        reasons: Sequence[str],
+    ) -> int | None:
+        """A remote red of gate key ``name``: ``None`` (re-route it with every remote excluded,
+        today's path) unless the policy is ``fail`` and the red is decided, when the result is
+        its signed exit code and the key runs nowhere else (Amendment RR.2)."""
+        backend = remote.backend.name
+        why = "; ".join(reasons)[:200]
+        policy = self._red_policy(remote, name)
+        if policy == "local":
+            self.io.warn(
+                f"  ✗ {name}: remote red on {backend} ({why}); a remote red never blocks — "
+                "running locally"
+            )
+            return None
+        try:
+            reading, report = self._read_red(remote, port, name, verdicts)
+        except Exception as exc:  # noqa: BLE001 -- an evaluation that fails decides nothing
+            reading = remote_red.RedReading.no(
+                "2", f"the red could not be evaluated ({type(exc).__name__})"
+            )
+            report = None
+        if not reading.decided or reading.exit_code is None:
+            self.io.warn(
+                f"  ✗ {name}: remote red on {backend} ({why}); not a decided red (item "
+                f"{reading.item}: {reading.why[:200]}), so on_remote_red {policy} does not apply "
+                "— running locally"
+            )
+            return None
+        ref = remote.entry.ref
+        self._record_red(remote, name, verdicts, report, policy)
+        shards = ", ".join(reading.failing_shards)
+        tests = (
+            f"; failing tests: {remote_red.failing_tests_line(reading.failing_tests)}"
+            if reading.failing_tests
+            else ""
+        )
+        self.io.warn(
+            f"  ✗ {name}: decided remote red on {backend}, run {ref.run_id} ({ref.run_url}): "
+            f"exit {reading.exit_code} in {shards}{tests}; on_remote_red {policy}: the gate "
+            "fails, no local run"
+        )
+        self.on_red(name, reading.exit_code)
+        return reading.exit_code
+
+    def _read_red(
+        self, remote: _Remote, port: RemoteBackend, name: str, verdicts: tuple
+    ) -> tuple[remote_red.RedReading, object | None]:
+        """The nine items of a decided red, in order (Amendment RR, "Terms added"), with the
+        trust report item 2 read (``None`` before it).  A leg-split key is not decided before
+        item 1; the seam's evaluation records nothing (``evaluate``, never ``attest``)."""
+        if name in remote_red.LEG_SPLIT_KEYS:
+            return remote_red.RedReading.no(
+                "leg-split", f"{name} is a leg-split key: its legs are folded into one verdict"
+            ), None
+        ref = remote.entry.ref
+        attestation, bundle = self.io.signed_material(port, ref, name)
+        result = RemoteResult(
+            ref=ref,
+            verdicts=verdicts,
+            attestation=attestation,
+            bundle=bundle if attestation is not None else None,
+            corr=remote.entry.corr,
+        )
+        entry = entry_for(remote.backend)
+        boundary = self.router.boundary
+        result, refused = gate_result_checked(
+            self.router.ledger, entry, boundary, result, require_entry=True
+        )
+        if refused is not None:
+            return remote_red.RedReading.no("1", refused.reason), None
+        evaluate = getattr(self.router.trust, "evaluate", None)
+        if not callable(evaluate):
+            return remote_red.RedReading.no("2", "the trust seam cannot evaluate a red"), None
+        report = evaluate(entry, name, boundary, ref.tree, self.keys[name].cmd_hash, result)
+        problem = _report_problem(report, name, ref, verdicts)
+        if problem is not None:
+            return remote_red.RedReading.no("2", problem), report
+        document = report.verified.attestation  # type: ignore[union-attr]
+        materials = [
+            remote_red.ShardMaterial(
+                label=verdict.shard.label,
+                index=verdict.shard.index,
+                count=verdict.shard.count,
+                verdict=verdict.verdict,
+                problems=tuple(verdict.problems),
+                verdict_v2=self.io.read(verdict.verdict_v2) if verdict.verdict_v2 else None,
+                reports={
+                    path.name: data
+                    for path in verdict.junit_paths
+                    if (data := self.io.read(path)) is not None
+                },
+            )
+            for verdict in verdicts
+            if verdict.shard.key == name
+        ]
+        return remote_red.decide(document, name, materials), report
+
+    def _record_red(
+        self, remote: _Remote, name: str, verdicts: tuple, report: object, policy: str
+    ) -> None:
+        """Keep a decided red refused under ``policy``: its trust report naming the policy, and
+        its shard verdicts in the advisory store, so the shadow report reads it as red
+        (Amendment RR, delta 3).  Best effort: a record that cannot be written never turns a
+        decided red green -- it is said, and the gate still fails."""
+        try:
+            self.io.record_report(replace(report, remote_red_policy=policy))  # type: ignore[type-var]
+            self.io.store_shards(remote.backend.name, [v for v in verdicts if v.shard.key == name])
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            self.io.warn(
+                f"  · {name}: the decided red's record was not written ({type(exc).__name__})"
+            )
 
     def _record_evidence(self, remote: _Remote, port: RemoteBackend, verdicts: tuple) -> None:
         """Record the evidence keys of a returned run through the seam's shadow evaluation
@@ -1174,6 +1334,39 @@ class RoutedGate:
             if self.identities is not None:
                 held, self.identities = self.identities, None
                 held.close()
+
+
+#: The checks a decided red's report may fail (Amendment RR, item 2): only the outcome's.
+_RED_CHECKS = frozenset({"green", "shard-verdicts"})
+
+
+def _report_problem(report: object, key: str, ref: RunRef, verdicts: tuple) -> str | None:
+    """Item 2 of a decided red: why the trust report fails on more than the outcome, or
+    ``None``.  Every expected return-time check must hold except ``green`` and
+    ``shard-verdicts``, and the latter only because the fetched shards aggregate to ``red``."""
+    if report is None:
+        return "the entry's trust mode is off: nothing was evaluated"
+    for check_name in report.expected_names:  # type: ignore[attr-defined]
+        check = report.check(check_name)  # type: ignore[attr-defined]
+        if check is None:
+            return f"check {check_name} was not evaluated"
+        if not check.ok and check_name not in _RED_CHECKS:
+            return f"condition {check.condition} ({check_name}): {check.detail}"
+    verified = report.verified  # type: ignore[attr-defined]
+    if verified is None:
+        return "the attestation was not verified"
+    try:
+        count = verified.attestation["shards"]["count"]
+    except (KeyError, TypeError):
+        return "the attestation is malformed"
+    mine = [verdict for verdict in verdicts if verdict.shard.key == key]
+    if not mine:
+        return "no shard verdict of the key was fetched"
+    if any(verdict.shard.count != count for verdict in mine):
+        return f"a fetched shard was planned for another count than {count}"
+    if aggregate_key(ref, KeyRequest(key, count), mine).outcome != "red":
+        return "the fetched shards do not aggregate to red"
+    return None
 
 
 def _route_one(job: RouteJob, router: ValidationRouter, obs: Observation) -> Route | NoRoute:

@@ -46,7 +46,7 @@ def _write(store: AttestedStore, *, tree=TREE, key="docs", run=1, cmd=CMD, **fai
     )
 
 
-def _advisory(root: Path, *, tree=TREE, key="docs", outcome="fail", name="gh-actions"):
+def _advisory(root: Path, *, tree=TREE, key="docs", outcome="fail", name="gh-actions", run=1):
     folder = root / "advisory" / tree
     folder.mkdir(parents=True, exist_ok=True)
     record = {
@@ -56,6 +56,7 @@ def _advisory(root: Path, *, tree=TREE, key="docs", outcome="fail", name="gh-act
         "outcome": outcome,
         "backend_name": name,
         "shard": {"index": 1, "count": 1},
+        "run_url": f"https://github.com/o/r/actions/runs/{run}",
     }
     (folder / f"{key}.shard-1-of-1.json").write_text(json.dumps(record))
 
@@ -261,3 +262,93 @@ def test_statuses_are_the_documented_five():
     assert sr.classify("green", "red") == "contradicted_green"
     assert sr.classify("green", None) == "pending"
     assert sr.classify("unverified", "green") == "unverified"
+
+
+# trust ADR Amendment RR, delta 3: a red matched by run; a red refused under fail ----------------
+
+
+def _refused(store: AttestedStore, *, run=1, tree=TREE, key="docs"):
+    """A decided red's report as the gate records it under ``on_remote_red: fail``."""
+    binding = Binding("o/r", run, 1, None, "bh-x", "c" * 40, "d" * 40, tree)
+    checks = _checks(green="outcome 'fail'", **{"shard-verdicts": "the fetched shards are red"})
+    report = TrustReport(ENTRY, key, "submit", tree, CMD, "accept", checks, binding=binding)
+    store.write_report(__import__("dataclasses").replace(report, remote_red_policy="fail"))
+
+
+def test_a_later_unclean_report_of_another_run_on_the_same_tree_is_unverified(root, store):
+    _write(store, run=2, signed="the run is not signed")
+    _advisory(root, outcome="fail", run=1)  # an earlier run's red of the same tree, key, entry
+    (pair,) = _report(root, {(TREE, CMD): "green"}).pairs
+    assert (pair.remote, pair.status) == ("unverified", "unverified")
+
+
+def test_an_earlier_runs_red_whose_records_a_later_run_replaced_is_unverified(root, store):
+    _write(store, run=1, green="outcome 'fail'")
+    _advisory(root, outcome="fail", run=1)
+    assert _report(root, {(TREE, CMD): "green"}).pairs[0].remote == "red"
+    _advisory(root, outcome="pass", run=2)  # one record per (tree, key, shard): run 2 replaces it
+    assert _report(root, {(TREE, CMD): "green"}).pairs[0].remote == "unverified"
+
+
+def test_a_red_refused_under_fail_is_its_own_column_until_a_local_run_pairs_it(root, store):
+    _refused(store)
+    _advisory(root, outcome="fail", run=1)
+    report = _report(root, {})
+    (pair,) = report.pairs
+    assert (pair.remote, pair.status) == ("red", sr.REFUSED_UNDER_FAIL)
+    assert report.keys[0].counts == {sr.REFUSED_UNDER_FAIL: 1}
+    row = report.to_json()["keys"][0]
+    assert row[sr.REFUSED_UNDER_FAIL] == 1 and row["pending"] == 0
+    # A green local run on T: the refused red was a false red, counted as disagree (S6).
+    assert _report(root, {(TREE, CMD): "green"}).pairs[0].status == "disagree"
+    assert _report(root, {(TREE, CMD): "red"}).pairs[0].status == "agree"
+
+
+def test_a_hive_with_no_key_under_fail_serialises_and_prints_as_before(root, store):
+    from beadhive.bootstrap.validation_routing_report import _render_shadow
+
+    _write(store, green="outcome 'fail'")
+    _advisory(root, outcome="fail")
+    row = _report(root, {}).to_json()["keys"][0]
+    assert sr.REFUSED_UNDER_FAIL not in row
+    lines: list[str] = []
+    _render_shadow(
+        lines.append,
+        {"hive": "h", "pairs": 1, "skipped": 0, "keys": [row], "contradicted_green": []},
+    )
+    assert lines[1].endswith(", pending 1") and "refused under fail" not in lines[1]
+    row[sr.REFUSED_UNDER_FAIL] = 2
+    lines.clear()
+    _render_shadow(
+        lines.append,
+        {"hive": "h", "pairs": 1, "skipped": 0, "keys": [row], "contradicted_green": []},
+    )
+    assert lines[1].endswith(", pending 1, refused under fail 2")
+
+
+def test_the_policy_field_is_written_only_on_a_red_refused_under_fail(root, store):
+    _write(store, run=1)
+    _refused(store, run=2)
+    folder = root / "trust-reports" / TREE / CMD
+    plain = json.loads((folder / "gh-actions-1.json").read_text())
+    refused = json.loads((folder / "gh-actions-2.json").read_text())
+    assert "remote_red_policy" not in plain
+    assert refused["remote_red_policy"] == "fail" and refused["schema"] == plain["schema"] == 1
+    # An older reader checks only the fields it names: the additive field is ignored.
+    assert sr._report_ok(refused, tree=TREE, cmd_hash=CMD)
+    assert sr.read_refused_runs(root) == {"https://github.com/o/r/actions/runs/2"}
+    assert sr.read_refused_runs(root, TREE_2) == set()
+
+
+def test_bh_work_show_names_a_red_refused_under_fail():
+    record = {
+        "key": "docs",
+        "shard": {"index": 1, "count": 1},
+        "junit": {"failed": 1, "errors": 0, "skipped": 0, "tests": 1},
+        "outcome": "fail",
+        "run_url": "https://github.com/o/r/actions/runs/2",
+    }
+    (plain,) = validation_records.advisory_warning_lines([record])
+    assert plain.endswith("(advisory only; gates ignore remote runs)")
+    (refused,) = validation_records.advisory_warning_lines([record], {record["run_url"]})
+    assert refused.endswith("(a decided red: the gate failed on it under on_remote_red fail)")
