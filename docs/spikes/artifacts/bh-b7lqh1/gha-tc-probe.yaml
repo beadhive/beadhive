@@ -1,0 +1,38 @@
+# THROWAWAY spike workflow (bh-b7lqh1). It lives here, under docs/spikes/artifacts/, and is copied
+# to .github/workflows/ ONLY in a throwaway wrapper commit pushed to a bh/validate/spike-b7lqh1-*
+# ref (that commit also drops validate.yml, which would otherwise fail for want of a request
+# file). The ref is deleted once the run is read. It must never land on main.
+#
+# Question: does the testcontainers prototype (tc_dolt_plugin.py) run the fixed sample of
+# server_store consumers on a GitHub-hosted ubuntu runner, and what are its wall time, peak memory
+# and leftovers there against today's per-store host sql-server (unfenced and fenced)?
+# Results are ADVISORY. No repo secrets; the default token is read-only and is not persisted.
+name: spike-b7lqh1-tc (throwaway)
+
+on:
+  push:
+    branches: ["bh/validate/spike-b7lqh1-**"]
+
+permissions:
+  contents: read
+  actions: read # validate-setup's main-built git lookup; without it git builds from source
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/validate-setup
+        with:
+          key: integration
+      - name: measure the fixed sample (baseline vs testcontainers)
+        run: python3 docs/spikes/artifacts/bh-b7lqh1/gha_run.py "$RUNNER_TEMP/b7lqh1" "${{ startsWith(github.ref_name, 'bh/validate/spike-b7lqh1-kills-') && 'kills' || '' }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: b7lqh1-measurements
+          path: ${{ runner.temp }}/b7lqh1/*.json
+          retention-days: 3

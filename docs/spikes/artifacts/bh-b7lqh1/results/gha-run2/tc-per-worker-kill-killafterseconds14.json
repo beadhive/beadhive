@@ -1,0 +1,38 @@
+{
+  "label": "tc-per-worker-kill-killafterseconds14",
+  "cmd": "uv run --frozen pytest -p tc_dolt_plugin -n 4 -m integration tests/test_intake_hold_int.py tests/test_intake_link_int.py tests/test_intake_milestones_int.py tests/test_intake_dimension_reset_int.py tests/test_intake_bead_store_int.py tests/test_store_target_scoping_int.py tests/test_backfill_bd_int.py tests/test_work_readiness_int.py -q -p no:cacheprovider",
+  "rc": -9,
+  "wall_s": 14.2,
+  "killed": true,
+  "peak": {
+    "host_rss_kb": 685928,
+    "host_pss_kb": 605534,
+    "container_bytes": 65560576,
+    "total_mb": 732.4,
+    "host_procs": 7,
+    "servers": 0,
+    "containers": 2
+  },
+  "peak_bd_dolt_processes": {
+    "bd init": 1
+  },
+  "left_at_kill": {
+    "processes": [],
+    "containers": 2
+  },
+  "containers_gone_after_s": 11.2,
+  "left_after": {
+    "processes": [],
+    "containers": [],
+    "tmpdir_kb": 532,
+    "tmpdir_top": [
+      "beads-circuit",
+      "bh-dolt-root-igg8ozry",
+      "bh-dolt-root-j7kl64z6",
+      "bh-dolt-root-lmvd9chm",
+      "bh-dolt-root-nypfjn9x",
+      "pytest-of-runner",
+      "uv-216a6e22c6a5787b.lock"
+    ]
+  }
+}
