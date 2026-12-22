@@ -163,6 +163,20 @@ dropped from the record. Re-observing reads one poll per run and never waits.
 The record is per R, so a new bump commit starts clean. Not done here: running heavy local
 fallback keys one at a time on a release. They still run side by side, as before.
 
+### The release lane: B's run is not queued behind this frame's other runs (bh-7yqvzp)
+
+When `just bump` fires B's `release-exact` run it also takes this frame's release lane
+(host key `release.lane`, default on; see
+[CONFIGURATION.md](CONFIGURATION.md#release-lane)). Until the release push ends, every other remote
+validation dispatch from this frame waits at admission, says it waits for the release lane (naming
+B), and goes in arrival order when the lane clears; nothing is run locally instead and nothing is
+dropped. B's own runs are never held: B's `release-exact` run and B's own local release gate
+(`bh release attest`, its routed keys and advisory shadows) go at once. The `just release` push
+line ends the lane whether the push succeeds or fails, a refused step 2 ends it,
+`bh release recover --apply` ends it, and `scripts/release_lane.py end` ends it by hand. If the
+lane's keeper process is gone the lane is stale and is cleared, with a message, by whichever
+dispatch reads it next. `scripts/release_lane.py status` shows who holds it.
+
 ## Step 2 without R's proof: `just bump` then `just release` (bh-er64ua)
 
 Under step 2, `just release` already proves every release key of B, the exact tree it publishes,
