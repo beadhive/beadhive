@@ -410,6 +410,9 @@ class TrustReport:
     expected: tuple[str, ...] | None = None
     ledger: LedgerFacts | None = None
     shadow: ShadowFacts | None = None
+    #: Amendment RR: the remote-red policy that was applied (``fail``), set only on the report
+    #: of a decided red the gate refused; never on a green's, never under ``local``.
+    remote_red_policy: str | None = None
 
     @property
     def expected_names(self) -> tuple[str, ...]:
@@ -547,6 +550,16 @@ class ConfiguredTrustPolicy:
         if self.problems or rule is None or rule.mode not in ("shadow", "accept"):
             return False
         return FINISH_EXACT in rule.shadow_at or FINISH_EXACT in rule.accept_at
+
+    def remote_red_policy(self, name: str, key: str) -> str:
+        """The resolved remote-red policy of ``key`` on entry ``name`` (Amendment RR.1): its
+        ``on_remote_red_keys`` override, else the entry's ``on_remote_red``; ``local`` whenever
+        the trust section has a problem or the entry has no trust config.  Whether the policy
+        can take effect (a gate placement, a decided red) is the router's."""
+        rule = self.trust.get(name)
+        if self.problems or rule is None:
+            return "local"
+        return rule.remote_red_policy(key)
 
     # ---- counts --------------------------------------------------------------------------
 
