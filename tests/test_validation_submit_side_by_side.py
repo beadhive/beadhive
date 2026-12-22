@@ -25,6 +25,7 @@ from beadhive import (
     worktree_verify,
 )
 from beadhive.modules.config.contracts import AttestConfig
+from beadhive.modules.work.application import stateful_probe
 from beadhive.validation_broker_engine import ENGINE_ENV
 from beadhive.validation_key_runner import CheckoutKeyRunner
 from beadhive_validation_broker import Capacity, GrantTimeout, InMemoryBroker
@@ -44,6 +45,18 @@ COSTS = {"fake-red": 300.0, "fake-long": 200.0, "fake-short": 100.0}
 BIG = Capacity(64, 1 << 40, {"dolt-servers": 28})
 #: Exactly one fallback-shaped key (cpu_min 2) at a time: the rest wait in the engine's queue.
 ONE_AT_A_TIME = Capacity(2, 1 << 40, {})
+
+
+@pytest.fixture(autouse=True)
+def _no_stateful_probe(monkeypatch):
+    """These gates validate a made-up repo or commit, where git cannot read the stateful probe's
+    manifest: a red probe since bh-v8umvw, not the silent skip it was. The probe has its own
+    tests (tests/test_stateful_probe.py); here it is planned away."""
+    monkeypatch.setattr(
+        selective_validation,
+        "_stateful_probe_plan",
+        lambda *_a, **_k: stateful_probe.Plan(key=None),
+    )
 
 
 class Exit(Exception):
