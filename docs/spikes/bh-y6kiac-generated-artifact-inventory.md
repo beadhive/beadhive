@@ -1,7 +1,8 @@
 # Spike `bh-y6kiac` — who reads each generated artifact, and does it need to be committed?
 
 **Bead:** `bh-y6kiac` · **Seat:** dev/inv · **Type:** research-only (no product code)
-**Feeds decision on:** `bh-vzvy5c` (which artifacts go, which become build-time, how the rest merge); epic `bh-vlifoe`. Companion: `bh-pragwl` (conflict-free refresh for whatever stays committed).
+**Feeds decision on:** `bh-vzvy5c` (which artifacts go, which become build-time, how the rest
+merge); epic `bh-vlifoe`. Companion: `bh-pragwl` (conflict-free refresh for what stays).
 
 > Operator decision (bead comment, 2026-12-22), applied as the starting rule and not re-opened:
 > an artifact with no runtime or release reader that needs a pinned, reviewed copy stops being
@@ -33,7 +34,8 @@ Not asked: how to merge what stays.
 
 ## Evidence
 
-1. The 13 checks guard 10 artifact files or families (the contract `inventory.json` is outside the list). Two checks are not artifacts:
+1. The 13 checks guard 10 artifact files or families (the contract `inventory.json` is outside
+   the list). Two checks are not artifacts:
    `config evidence assertions` runs three pytest files, and `root composition registry`
    validates the hand-written `PACKAGE_TESTS` table in `src/beadhive/adapters/impact_paths.py`.
    `native impact map` has no artifact of its own: it reads the attest catalog snapshot.
