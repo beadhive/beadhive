@@ -271,6 +271,14 @@ never blocks. The boundary treats K as having no remote verdict and runs it loca
 genuine red is still found, by the local run. Blocking on a remote red would let a host-coupled
 failure on the runner (`bh-q442v` E5) refuse a tree that is green on the factory.
 
+**Note 2026-12-22:**
+[Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red),
+**proposed and not accepted**, would let the operator choose, per trust entry and per key, what a
+gate does after a decided remote red: a red that passed every check a green would need
+(`on_remote_red: local | fail`, with `reproduce` reserved and refused by the schema until it is
+built, RR.6). Its default, `local`, is the rule above. Until the operator accepts it and its
+implementation lands, the paragraph above holds as written.
+
 ### 2. The acceptance table: backend type × landing boundary
 
 The table, like the trust config and condition 13, bounds **remote** types only. A `local`
@@ -845,6 +853,14 @@ work:
         runner_versions: []
 ```
 
+**Note 2026-12-22:**
+[Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red),
+**proposed and not accepted**, would add two fields to a trust entry, `on_remote_red` and
+`on_remote_red_keys` (RR.1), with a reader floor (RR.7). Until the operator accepts it and its
+implementation lands, an entry keeps the fields it has today, and any other field is refused.
+Those are the fields above plus two that later amendments added: `shadow_at` (Amendment S1B,
+1b.6) and `release_push` (Amendment RX, RX.6).
+
 The dispatch shape is not a trust field. It is the routing entry's `dispatch`, and `counts`
 reads it from the entry it is passed: only `main-with-input` can count (section 2).
 
@@ -963,7 +979,7 @@ trust it is **superseded** by the per-type roots of section 3.
 | The JUnit report is missing, vacuous, or its digest is wrong | advisory (1.7) |
 | Shards are missing, or do not reconcile or are not disjoint | `error`, advisory (`remote_backend.py`, `reconcile_shards`) |
 | A cosign-key verdict without a signed time, or an old one | advisory (section 5) |
-| A remote red | never blocks; the key runs locally (section 1) |
+| A remote red | never blocks; the key runs locally (section 1). [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed, not accepted) would make this the default `local` of an operator setting `on_remote_red` |
 | Trust config absent, invalid, or naming a refused column | off for that entry; a refused column is a config validation error, not a silent drop |
 | A `work.validation_trust` entry set in a per-hive or host layer, naming `local` as its `type`, or whose name matches a routed entry of a different `type` in a hive (checked per hive, on its effective config) | refused by `problems()`, loud (section 8; `bh-c93ba` failure row 25) |
 | A `work.validation_trust` entry whose name matches no routed entry in a hive | inert in that hive, never consulted and not refused; that hive's `bh doctor` notes it (section 8) |
@@ -1536,7 +1552,7 @@ finds the column no longer accepted, and falls back to today's local finish.
 | Step 2's tree differs from what `merge_no_ff` would write on the same inputs | prevented by building M with the land's own command; S5 measures it in shadow; a mismatch blocks `accept` |
 | Push or dispatch fails (step 3) | pre-execution `75` (routing ADR D7): the keys run locally on T_M; the land still uses M if nothing moved |
 | Run lost, timed out, cancelled or unreconciled (step 5) | post-execution `75`: re-routed to a `local` entry on T_M, every remote excluded |
-| A remote red | never blocks; the key runs locally on T_M (section 1, "Green only") |
+| A remote red | never blocks; the key runs locally on T_M (section 1, "Green only"). Under [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed, not accepted), `on_remote_red: fail` would stop the finish on a decided red, and M would not land |
 | `attest` answers advisory: signature, pins, validator digest not allow-listed, fence, TTL, identity, a key outside `accept_keys`, a column outside `accept_at` | the key runs locally on T_M before the land |
 | The attestation names another commit or tree than M and T_M, or came from a `submit` or `merge` dispatch | F1, F2: advisory; never counts at `finish-exact` |
 | The attestation expires between its return and the land | step 7 re-checks the TTL under the slot: advisory; fallback |
@@ -2126,7 +2142,7 @@ returns `bh release await` and the hook to local reads, so B's keys run locally 
 | The bump's attest of B when the config accepts `release-exact` but R was proven locally | the parent check passes exactly as today; nothing remote is read (RX.5) |
 | The bump's attest of B when the config does not accept `release-exact` | the refusal is exactly today's (RX.5) |
 | `release-exact` reaching the bump-parent check through its relaxation | impossible: the relaxation reads config only, never an attestation, a route ledger entry or the column (RX.5) |
-| A remote red, error or vacuous verdict | never blocks; the key needs local evidence (section 1, "Green only") |
+| A remote red, error or vacuous verdict | never blocks; the key needs local evidence (section 1, "Green only"). [Amendment RR](#amendment-rr-proposed-2026-12-22--the-remote-red-policy-on_remote_red) (proposed) leaves this unchanged: `release-exact` has no local rerun to replace (RR.4) |
 | A remote false green at R under step 1 | caught by B's local gate before `just release` pushes; recovered with `bh release recover` (RX.9) |
 | A remote false green under step 2 | published; recovered by a yank and a patch release (RX.9) |
 
@@ -2563,3 +2579,695 @@ the same digest.
   tag.
 - The writer. It already records `validator: {digest, paths}`, and it is unchanged, so the
   validator digest does not change with this amendment.
+
+## Amendment RR (proposed 2026-12-22) — the remote-red policy, `on_remote_red`
+
+**Date:** 2026-12-22 · **Status: Proposed.** Acceptance is the operator's. Nothing here is
+accepted, and until it is, section 1's "Green only" stands exactly as written. · **Bead:**
+`bh-s0nx4u` (epic `bh-cn0m6d`, seed `bh-hjx8bo`) · **Amends:** section 1, "Green only", at gate
+placements only; section 8 (two new fields on a trust entry); and the "A remote red" rows of
+section 11 and of Amendment S1B's failure modes; and the shadow report's definition of a red
+report (`read_remote_reds`, which S1B's S6 and RX's X5 count through; implementation delta 3).
+Above this amendment, each of the first four places gains only a pointer here, and so does
+Amendment RX's "A remote red" row, which this amendment leaves unchanged. No condition of section 1
+is narrowed or waived. Under the default `local`, no gate result changes, byte for byte. The shadow
+report does change under every policy: delta 3 matches a red report by run, so some reports
+classed red today are classed `unverified` (RR.5, open decision 6), and its new `refused under
+fail` column is new output, empty unless a key is under `fail`.
+
+### Why
+
+Section 1 says a remote red never blocks: the boundary treats the key as having no remote verdict
+and runs it locally, so that a host-coupled failure on the runner (`bh-q442v` E5) cannot refuse a
+tree that is green on the factory. In code, `RoutedGate.finish`
+(`modules/work/application/validation_router.py:837-880`) re-routes every key that does not end
+green and accepted to a local entry and runs the **whole** key there. A remote red takes that
+branch at `:996-1004`, before any signed material is read and before `attest_checked` (`:1022`),
+so it writes no trust report.
+
+That protects against false reds. It also charges a full local run of the key for every **true**
+red. On 2026-12-21/22 every genuine remote red did that, and epic `bh-cn0m6d` records that
+dispatchers killed those local runs by hand:
+
+| Molecule | The remote red | What the local rerun cost | The fix |
+|---|---|---|---|
+| `bh-ecvn5w` | Run 50960055011, the `finish-exact` candidate `19cc9f87fa34`, shard `stateful-4-of-6`: one teardown error from the data-read guard. `tests/test_release_lane.py::test_recover_apply_ends_the_lane` read `src/beadhive/release.py` with no `reads_repo` marker. 4065 tests passed (`bh-ecvn5w.5`) | The whole `stateful` key. After about 6 minutes it was 2% done, and memory was at 26 of 47 GB on a host with no swap. That host OOM-killed a session the same day. The dispatcher killed the rerun by pid (`bh-hjx8bo`) | `55763b83c`: one marker line |
+| `bh-qxzifj` | Run 50979697487, shard `stateful-4-of-6`: `tests/test_fleet_reader_guard.py::test_every_widened_value_and_new_key_has_a_floor` found no reader floor for `work.gate.stateful_probe` (`bh-qxzifj.4`) | The whole `stateful` key, killed by hand (`bh-cn0m6d`) | `c2b22958a`: one `KEY_MIN_READER` entry in `src/beadhive/fleet_reader_guard.py`, a source change, plus one line in the probe's test list |
+| `bh-0c2k1i` | A red of `stateful` (`bh-cn0m6d`). Its run id and failing tests are not recorded there | The whole `stateful` key, killed by hand (`bh-cn0m6d`) | `3664237d9`: two marker changes. The two tests were named by the molecule's **local** validation in `bh work finish`: `stateful` red with 24984 passed and two teardown errors from the data-read guard, in `tests/test_attest_rust_key.py` and `tests/test_rust_check_subset.py` (`bh-0c2k1i.5`) |
+
+The seed `bh-hjx8bo` records two such reds on 2026-12-21: `bh-ecvn5w`'s and one in the probe of
+`bh-00n4zk`, of which it records nothing more. Across these reds, epic `bh-cn0m6d` records a full
+local rerun of 8-16 minutes and up to 26 GB.
+
+Every one of them was a true red. Each whose failing tests are recorded named one or two. Each
+was fixed by a change of a few lines: a test marker for `bh-ecvn5w` and `bh-0c2k1i`, and for
+`bh-qxzifj` a reader-floor entry in source code. A local run of only the failing test file
+reproduced the `bh-0c2k1i` failures: `bh-0c2k1i.5` did so with `BH_DATA_READ_GUARD=enforce uv
+run python scripts/pytest_with_report.py -n 2 <file>`. The full local rerun could only confirm the
+red, and it held the validation lock and most of the host's memory while it did so.
+
+### Terms added
+
+- **Decided exit code.** An integer from 1 to 127, except 75, 124, 126 and 127. A decided red's
+  signed `exit_code`, and the `exit_code` of each of its failing shards, must be one. Every other
+  value has a cause that the verdict cannot tell apart from the host:
+  - `0` is a pass. A passing shard of a decided red has exit `0` (item 5 below). No failing shard
+    and no signed document of a decided red may.
+  - `75` is UNKNOWN (`validation_router.py:135`). A shard whose key command exits `75` is still
+    written as `outcome: fail` (`modules/work/domain/remote_validation.py:971`: any non-zero exit
+    is `fail`), with an empty `problems`. `scripts/osv-license-gate.sh` exits `75` when deps.dev
+    or osv.dev is unreachable, which a closed fence causes. The memory guard exits `75` when
+    admission times out (`src/beadhive/validation_memory_cli.py:84`). Both are host conditions,
+    not test results.
+  - A negative value, or 128 and above, is a death by signal. Nothing in the verdict tells a
+    signal the host sent from one the code caused. A shell reports a child killed by `SIGKILL`
+    as `137`. `validate_runner` returns `Popen.wait()` for the process it starts
+    (`scripts/validate_runner.py:519-534`), and that is negative when that process itself is
+    killed, for example `-9`. `--exit-code` takes any integer
+    (`bootstrap/remote_validation.py:417`), so `-9` reaches the verdict unchanged. A rule of "128
+    or more" alone would let it through.
+  - `124` is the test watchdog's timeout exit (`scripts/test-watchdog.py:60`). A slow runner
+    causes it as readily as a hung test does.
+  - `126` and `127` are the shell's "cannot execute" and "not found", which a tool missing from
+    the runner image causes. `scripts/osv-license-gate.sh` exits `127` when its scanner is
+    missing or rejects its input.
+
+- **Decided red.** A remote red of key K at tree T and boundary B, returned to a **gate**
+  placement (route ledger purpose `gate`) at `submit`, `merge` or `finish-exact` (RR.4). It is
+  decided only when K is not a leg-split key (below the items) and all nine items below hold. They
+  are checked in this order, and the first item that fails ends the check: the red is not decided,
+  it is handled as `local` (RR.2, RR.3),
+  and the gate line names that item. Every item can only send a red to `local`. None can make a
+  red decided.
+
+  1. **The run is the gate's own.** Every step that `attest_checked` takes before the seam holds
+     (`modules/work/application/route_ledger.py:919-960`). The route ledger has a `gate` entry
+     for the result's run. The producer cross-check finds no mismatch. The routed entry is the
+     one the ledger recorded. For a signed result, the ledger's run id and attempt are the
+     result's (`run_binding_problem`). At an exact column, the run was dispatched for B (S1B F2,
+     RX R2), and the ledger entry's facts ride on the result, which `finish-exact`'s `candidate`
+     check (F1) reads.
+  2. **The trust report fails only on the outcome.** `ConfiguredTrustPolicy.evaluate` returns a
+     report, so the entry's mode is not `off`. Every check in that report that
+     `trust_policy.expected_checks(B)` lists holds, except `green` and `shard-verdicts`. Those
+     are the return-time checks, with `finish-landing` and `candidate` only at the exact columns.
+     They are not all of `trust_policy.CHECKS`, which also lists the at-use checks
+     `stored-material` and `column` that are never evaluated at return time. `shard-verdicts`
+     may fail only because the fetched shards aggregate to `red`, never because no shard of K
+     was fetched or a shard was planned for another count (`_shard_verdicts_check`). So the
+     verdict is signed and verified under the entry's pins (conditions 4, 10 and 11). Its
+     validator digest is allow-listed (5). It names T and the local catalog's `cmd_hash` for K
+     (6). Its signed shard lists name every shard once (7, the `shards` check). Where JUnit is
+     expected, the merged report matches its signed digest and is not vacuous (7, the `junit`
+     check). It is fenced or exempt (8), restored no unverified cache (9), ran on a GitHub-hosted
+     runner, and is bound to the run the route ledger dispatched (3). `counts` is true for it (2,
+     12 and 13), which every gate placement already requires: the router places a gate job on a
+     remote entry only when `counts` holds
+     (`modules/work/application/validation_routing.py:350`).
+  3. **The signed document is a red with nothing missing.** It has `outcome: fail`, an empty
+     `problems`, and a decided exit code as its `exit_code`. An empty `problems` means that the
+     writer folded in every shard 1..N. A missing, refused, malformed or mismatched shard, or a
+     lost report, each adds a problem (`bootstrap/remote_attestation_writer.py:737-772`). So
+     `shards.verdict_sha256` lists N digests, in shard order. An empty `problems` does **not**
+     mean every shard passed or failed. The writer adds "a shard reported error" only when no
+     shard failed (the `elif` at `remote_attestation_writer.py:814-817`), so a shard with
+     `outcome: error` can sit beside a failing one with `problems` still empty. Item 5 reads it.
+  4. **The fetched shard set is complete, and it is the signed one.** `fetch` returned exactly
+     one verdict of K for each shard 1..N, each planned for N, and none carries `problems`, so
+     none was marked `unreconciled` (`modules/work/contracts/remote_backend.py:354-365`). A
+     refused shard is absent from `fetch`, so completeness also rules out a refusal. For each
+     shard i, the `verdict-v2-<label>.json` in the same downloaded `verdict-<label>` artifact
+     hashes to the i-th digest of the signed `shards.verdict_sha256`, and its `outcome` and
+     `exit_code` are those of the fetched verdict. Nothing on the client makes this comparison
+     today. `trust_policy` only counts the digests (`_shards`), and `aggregate_key` returns `red`
+     at the first fetched `fail`, before it checks that the set is complete
+     (`modules/work/application/validation_routing.py:544-545`). Without this item, items 5-9
+     would not see every shard. `fetch` leaves out a shard that has no acceptable verdict (the
+     module docstring of `remote_backend_gh.py`), and the signed `exit_code` is only the
+     lowest-index failed shard's (`remote_attestation_writer.py:812-813`). So a shard that
+     exited `75`, or died by signal, could sit beside a genuine failure and go unread.
+  5. **Every shard passed or failed, and nothing else.** Each fetched shard of K is either
+     `outcome: pass` with `exit_code` `0`, or `outcome: fail` with a decided exit code. At least
+     one shard is `fail`. Passing shards beside the failing ones are expected: a red of one shard
+     in six leaves five green. A shard with any other outcome makes the red not decided. That
+     includes `error`, with a null `exit_code`, which the shard job writes when the key could not
+     run (`--error`, `bootstrap/remote_validation.py:269`, `:418`) or its checkout does not name
+     the candidate (`modules/work/domain/remote_validation.py:959-971`). Item 3 shows that such a
+     shard can leave the signed `problems` empty. Item 4 does not always see it either: for a key
+     in `NON_PYTEST_KEYS`, a shard with no counts adds no reconciliation problem
+     (`modules/work/contracts/remote_backend.py:338-343`), and a key of one shard is not
+     reconciled at all. A `pass` with a non-zero exit, or a `fail` with exit `0`, null or outside
+     the decided range, also makes the red not decided. Item 3 already holds the signed
+     `exit_code` to the range. It is the lowest-index failing shard's, so once item 4 holds, the
+     two agree.
+  6. **A key without JUnit is a declared non-pytest key.** Where the signed `junit.expected` is
+     false, K is in the client's `NON_PYTEST_KEYS`
+     (`modules/work/domain/advisory_verdict.py:42`). Otherwise the red is not decided. A pytest
+     key whose verdicts say `junit_expected: false` would otherwise be decided on its exit codes
+     alone. `counts_problem` is what refuses a pytest key with no counts
+     (`advisory_verdict.py:182-197`). For a red, `aggregate_key` never calls it: it returns
+     `red` at `validation_routing.py:545`, before the call at `:556`, and the `shard-verdicts`
+     check is the one item 2 lets fail. `fetch` calls it only inside `reconcile_shards`, which
+     skips a key of one shard (`remote_backend_gh.py:523`). And `_junit` passes when no JUnit
+     report is expected (`modules/work/application/trust_policy.py:1126-1129`). So for a pytest
+     key of one shard, nothing else would stop it.
+  7. **Each shard's reports are its signed ones.** Where the signed `junit.expected` is true, the
+     reports read for shard i are exactly the files that its `verdict-v2` names in `junit`, and
+     each hashes to its `junit_sha256` entry. The writer checks the same thing
+     (`_shard_reports`, `remote_attestation_writer.py:636-650`). A named report that is missing
+     or does not match its digest makes the red not decided. `fetch`'s `junit_paths` are not
+     those files as they stand. They are every `pytest-*.xml` found in the shard's
+     `junit-<label>` artifact (`remote_backend_gh.py:514-520`), and `cross_check_junit` compares
+     only their names and counts with the verdict's, not their digests
+     (`advisory_verdict.py:200-221`).
+  8. **For a key that expects JUnit, every failing shard names a failing test case.** The signed
+     merged report has `junit.failed + junit.errors >= 1`. Each shard with `outcome: fail` has at
+     least one failed or errored test case in its own reports (item 7). A passing shard needs
+     none. A failing exit with no failing test case is a failure outside the tests (a plugin, a
+     session hook, a crash before a report was written), and nothing ties it to the tree. The
+     item is per failing shard so that every failing exit is explained by a failing test case of
+     its own shard, not by a count that another shard's reports make up.
+  9. **No failing test case is a crashed worker.** No failure or error in the reports of item 7
+     carries pytest-xdist's crash text, `worker '<id>' crashed while running '<node id>'`
+     (`xdist/dsession.py`, `handle_crashitem`). xdist reports a worker process that died as a
+     failing case of the test it was running, and pytest then exits `1`. Two host conditions end
+     a worker that way: the runner's out-of-memory killer, and pytest-timeout, whose `thread`
+     method ends the process when one test runs past 600 seconds (`pyproject.toml`,
+     `timeout = 600`). The text is written by candidate code, so this item, like every other,
+     can only turn a red into `local`.
+
+  Items 7-9 apply only where JUnit is expected. Where it is not, item 6 has required K to be in
+  `NON_PYTEST_KEYS`, and the red is decided on its exit codes alone. RR.5 states what that
+  leaves.
+
+  **A leg-split key is never decided.** Today that is `rust`, the one key in the workflow's
+  `LEG_KEYS` (`rust:5`, `.github/workflows/validate-dispatch.yml:202`). Its one verdict is folded
+  from its legs by `legs-combine`, and `legs_report` (`scripts/validate_runner.py:987-993`) takes
+  the first failed leg's `rc` and drops the leg-level problems whenever any leg failed: a missing,
+  malformed or foreign leg, or another leg's `75`, `124`, `137` or negative exit. The signed
+  document then shows one clean failing shard with an empty `problems`, so items 3-5 pass on a
+  result the gate has not seen whole. The client holds the leg-split keys in one list beside
+  `NON_PYTEST_KEYS`, pinned by a test to the workflow's `LEG_KEYS`. A red of a key in it is
+  handled as `local` before item 1 is checked, and the gate line names it as a leg-split key. This
+  holds until a leg condition is built: `legs.json` names every leg 1..N, has no problems, and each
+  leg's `rc` is `0` or a decided exit code. `fetch` would then have to download `legs.json` too,
+  which today it does not (`remote_backend_gh.py:514`). That condition is outside this amendment.
+
+- **Remote-red policy.** What a gate does with a decided red: `local`, `fail` or `reproduce`.
+
+**The worked case, `bh-ecvn5w`.** Run 50960055011 ran `stateful` in six shards for the
+`finish-exact` candidate `19cc9f87fa34`. Shard `stateful-4-of-6` failed, with one teardown error
+from the data-read guard in `test_recover_apply_ends_the_lane`. The other five passed. Had the
+entry accepted `stateful` at `finish-exact`, the nine items read as follows:
+
+| Item | What the record shows | Holds? |
+|---|---|---|
+| 1 | The run was dispatched for `finish-exact` by the gate | yes, if its ledger entry and binding check out, as for any gate run |
+| 2 | The record says nothing that fails any check but `green` and `shard-verdicts`, and the shards aggregate to `red` | yes, if the bundle verifies |
+| 3 | All six shards' verdicts were written, so `problems` is empty, and the signed `exit_code` is shard 4's `1` | yes |
+| 4 | Six verdicts, one per shard, each planned for six, with counts that sum to the collect document's | yes, if the `verdict-v2` digests match |
+| 5 | Shards 1-3, 5 and 6: `pass`, exit `0`. Shard 4: `fail`, exit `1`, a decided exit code | yes |
+| 6 | `stateful` runs pytest, and its verdicts expect JUnit | yes (trivially) |
+| 7 | Shard 4's `pytest-*.xml` reports are the ones its `verdict-v2` names | yes, if they hash to their digests |
+| 8 | The merged report has one error. Shard 4's own report has the errored case | yes |
+| 9 | The error is the data-read guard's, not xdist's crash text | yes |
+
+So that red is decided. Under `fail`, the gate would have stopped at once with exit `1`, naming
+run 50960055011, shard `stateful-4-of-6` and the test, and no local `stateful` run would have
+followed. This is why item 5 allows exit `0` on a passing shard. A rule that held every shard's
+exit code to the decided range would have made this red, with its five green shards, not decided.
+
+Item 3 matters. The writer reports `fail` when any shard genuinely failed, even when another shard
+is missing or a report was lost (`remote_attestation_writer.py`, the outcome rule; `bh-n9iils`).
+Such a red is not decided. It behaves as `local`.
+
+Items 4 and 5, and the decided exit code, matter as much. Without them, a `75` would be decided,
+and under `fail` the gate would get `75` as K's result. The local gate reads `75` as unknown
+(`selective_validation.py:121-123`, `:2452-2456`): a required key blocks, and an optional key
+passes silently with "not required (optional unknown)". Neither is today's behaviour, which
+reruns the key locally. A signal death, a missing tool, or a shard that never reached a result
+would be refused as a red of the tree. Every item is conservative. A genuine red that exits
+outside the range, that has an `error` shard beside it, that fails outside any test case, or
+whose shard set the gate cannot see whole, runs locally as today. That costs time and refuses
+nothing.
+
+### Decision (proposed)
+
+#### RR.1 The setting
+
+Two new fields on a `work.validation_trust.<entry-name>` entry, the model
+`ValidationTrustConfig` (`src/beadhive/modules/config/contracts.py:2473`):
+
+```yaml
+work:
+  validation_trust:                # global layer only, as every trust field (section 8)
+    gh-actions:                    # the routing entry's name
+      # ...the fields of section 8, unchanged...
+      on_remote_red: local         # local | fail; reproduce is reserved (RR.6)
+      on_remote_red_keys: {}       # per-key override, key name -> local | fail
+```
+
+- **The per-key override wins** over the entry's value, for that key only. A key that is not
+  listed takes the entry's value. An entry with neither field takes `local`.
+- **It is per entry and per key, not per column.** A key's policy applies at every column where
+  the entry accepts that key (RR.4 names the columns where it can take effect).
+- **Keys are attest-key names**, under the same name rule as `accept_keys` (`_check_names`). A
+  value outside the enum is refused by the schema.
+- **`reproduce` is refused by the schema until its implementation lands** (RR.6). No config may
+  name a policy that the reader cannot carry out. When it lands, the release that allows it
+  widens a value and records a `VALUE_MIN_READER` floor (RR.7).
+- **A policy only takes effect where a gate placement exists.** `on_remote_red: fail` on an
+  entry whose `mode` is not `accept`, or whose `accept_at` names none of `submit`, `merge` and
+  `finish-exact`, or an override for a key that is not in `accept_keys`, is **inert**. So is
+  `fail` for a leg-split key (`rust`), which is inert because its red is never decided ("Terms
+  added"). An inert policy is never refused, and `bh doctor` notes it. It is not refused because
+  the rollbacks of section 8 (`mode: off`, `accept_keys: []`) must stay valid config whatever
+  these fields say.
+- **There is no per-hive or per-host value**, as for every trust field: `trust_layer_problems`
+  refuses a `work.validation_trust` set in a per-hive layer, and the host partition has no trust
+  key (`modules/config/application/partition.py:157`). A hive that wants `local` for a remote
+  entry's keys can only leave that entry out of its routing `backends`.
+
+#### RR.2 What each policy does with a decided red
+
+| Policy | Outcome |
+|---|---|
+| `local` (the default) | Today's behaviour, byte for byte: the key is re-routed with every remote excluded, and its local run is its result (section 1, "Green only") |
+| `fail` | The gate fails at once for K, as a red of K fails it today. K's result is the signed `exit_code`, which a decided red guarantees is in the decided range (1-127, not 75, 124, 126 or 127), so it always reads as a red and never as unknown. That includes the gate's fail-fast, where it is set, and it takes effect at once, inside the wait (implementation delta 2). No local run of K follows. The gate's line names the remote run (URL, run id), the failing shards and, where the merged JUnit report has them, the failing test names, and says that the policy was `fail`. Test names are written by candidate code, so the line strips control characters and ANSI escape sequences from each name, cuts each to 200 characters, and prints at most 10, with a count of the rest |
+| `reproduce` (RR.6, outlined, not built) | Only the failing tests are rerun locally, under the key's own command and environment. Reproduced: the gate fails at once, naming the remote run and the local reproduction. Not reproduced: the key runs locally in full, as under `local`. No test names available: as `local` |
+
+Under `fail`, nothing is written to the local `runs/`, `verdicts/` or `carried/` records for K, as
+for an accepted green (the D4 invariant of the routing ADR). A remote red is never a verdict that
+exact-tree reuse can read. The decided red's trust report **is** recorded, together with its
+shard verdicts in the advisory store, so that the shadow report can count it once K runs locally
+on T (RR.5, implementation delta 3). Today a gate red records neither. The policy that was
+applied is one additive field of the trust report's record, written beside the fields it has today
+(`modules/work/application/attested_store.py:154-172`), as `ledger` and `shadow` already are, each
+only when it applies. It is written only on the report of a decided red under `fail`, which is the
+only report this amendment adds. It is never written under `local`, which records no gate red, and
+never on a green's report. The record's `schema` stays 1, and the shadow report's reader checks
+only the fields it names (`shadow_report.py`, `_report_ok`), so an older reader ignores the
+field.
+
+A red that `fail` evaluates and finds **not** decided (RR.3) is handled as `local` in full: it is
+re-routed and run locally, and neither its trust report nor its shard verdicts are recorded.
+Only its gate line differs, naming the first item of a decided red that failed ("Terms added").
+It is not recorded because `fail` would never have refused it, so it says nothing about `fail`'s
+false-red rate, and recording it would give `local` a record it does not have today (open
+decision 5).
+
+#### RR.3 What always behaves as `local`
+
+Whatever the setting, any remote result that is not a decided red takes today's path:
+
+| The result | Why it is not decided |
+|---|---|
+| `error` (a shard missing, unreconciled or foreign; an upload that failed; a timeout, cancel or lost run, which is the post-execution `75`) | infrastructure, not a test result (section 9; routing ADR D7) |
+| `vacuous` (JUnit expected, but no test ran or every test skipped) | condition 7 |
+| `fail` of a leg-split key (`rust`) | not decided before item 1: its legs are folded into one verdict that drops the other legs' problems and exits, so the gate cannot see them |
+| `fail` that does not come from the gate's own run: no `gate` ledger entry, a producer mismatch, another routed entry, another run or attempt, or a run dispatched for another column | item 1: the run is not the one the gate dispatched |
+| `fail` with non-empty `problems` | item 3: a shard's evidence is missing |
+| `fail` where a shard of K was not fetched, was fetched twice or for another count, carries `problems`, or has a `verdict-v2` that does not hash to its signed digest or does not match the fetched verdict | item 4: the gate cannot see the signed shard set whole, and an unseen shard can hide a `75` or a signal death |
+| `fail` beside a shard with outcome `error` (null exit), `vacuous` or any outcome but `pass` and `fail`, or beside a `pass` with a non-zero exit, even with the signed `problems` empty | item 5: that shard is neither a pass nor a decided failure, and the writer adds no problem for an `error` shard once another shard failed |
+| `fail` where the signed exit code, or a failing shard's, is `75` | items 3 and 5, the decided exit code: UNKNOWN, not a red. A network dependency the fence closed, or the memory guard's admission timeout |
+| `fail` where the signed exit code, or a failing shard's, is negative or `128` or more | items 3 and 5, the decided exit code: a death by signal, which the host can cause as easily as the code |
+| `fail` where the signed exit code, or a failing shard's, is `124`, `126` or `127` | items 3 and 5, the decided exit code: the watchdog's timeout, or a tool the runner cannot execute or find |
+| `fail` whose signed `junit.expected` is false, of a key that is not in `NON_PYTEST_KEYS` | item 6: a pytest key that claims no JUnit would be decided on exit codes alone |
+| `fail` of a JUnit key where a report that a shard's `verdict-v2` names is missing, or does not hash to its `junit_sha256` entry | item 7: the gate would read reports that no signature covers |
+| `fail` of a JUnit key where the merged report, or any failing shard, has no failed or errored test case | item 8: a failure outside the tests, which nothing ties to the tree |
+| `fail` where any failing test case is xdist's crashed-worker report | item 9: a worker death, which the host's memory or speed can cause |
+| Unfenced, `mixed`, an unknown fence mechanism, or a v1 verdict | section 7: advisory, always |
+| Unsigned (no attestation or bundle), or bytes that do not reproduce | condition 4 |
+| Not verified: signature, pins, trusted root, TTL, identity, run or request binding, a validator digest that is not allow-listed, an unverified cache, a runner that is not GitHub-hosted | conditions 3-6 and 9-11 |
+| Any red from a shadow or advisory run | it never gates (section 8) |
+
+The rule is the same as for a green: a red counts for anything only if it passed every check a
+green would need. It never counts on less. A leg-split key's red never counts, because no check
+yet reads its legs whole.
+
+#### RR.4 Where it applies
+
+- **At gate placements, in the router's wait.** These are `submit`, `merge` and `finish-exact`,
+  where `RoutedGate.finish` today re-routes a red to a local entry. A `finish-exact` that `fail`
+  stops lands nothing: M is not landed, as when a local finish run is red.
+- **Not at `release-exact`.** `bh release attest --remote` ingests and never reruns a red
+  locally (RX.3), and the preflight already refuses a key with no local evidence (R4). The
+  setting changes nothing there. That dispatch drives the same `RoutedGate.finish`, with a
+  `run_local` that runs nothing and reports that the key needs local evidence
+  (`selective_validation.py:1816-1854`), so the implementation leaves that path as it is.
+- **Local evidence is read first.** At an ordinary gate, a qualifying local green or a carried
+  verdict for (T, K, `cmd_hash`) is reused before anything is routed (`reuse_exact_tree`,
+  `selective_validation.py:2155-2169`), so K is never dispatched and no remote red can arise to
+  override it.
+
+#### RR.5 The trade for `fail`, and the rates on record
+
+**What `fail` gives up.** Under `local`, a host-coupled false red costs a local run. Under
+`fail`, it **refuses a tree that is green on the factory**. That is the exact case "Green only"
+was written to prevent (`bh-q442v` E5). At `submit` it bounces a bead. At `finish-exact` it stops
+a molecule from landing. Recovery is a fleet config change: set the key's override back to
+`local` and run the gate again. Publishing fleet config is the operator's, so an unattended run
+that hits a false red stalls until the operator acts. A runner image update can bring in a new
+host coupling with no change in the tree, so a key that was clean yesterday can produce one.
+
+**What the measurement sees today.** The shadow report counts a false red only as a pair: a
+trust report whose remote result is red, and an executed local run of the same (T, `cmd_hash`)
+that is green (status `disagree`, `modules/work/application/shadow_report.py`). It calls a report
+red only when a shard record of the same tree, key and entry in the advisory store has outcome
+`fail` (`read_remote_reds`, `shadow_report.py:270-287`). That match is not by run. Once any
+`fail` record exists for (T, K, entry), every report for T that is not clean is classed red
+as well, even one that failed on its signature and came from another run. Delta 3 keys the match
+by run, under every policy, `local` included: that is a change to the shadow report's definition of
+a red report, not to any gate (open decision 6). Keying by run has its own limit. The advisory store
+keeps one record per (T, K, shard), and a re-ingest of the same shard replaces it
+(`ingest_advisory`,
+`src/beadhive/validation_records.py:938-967`). So a later run whose shard records are stored for
+the same tree and key overwrites an earlier run's `fail` records, and the earlier run's report is
+then classed `unverified`, not red. The loss errs toward `unverified`: a red, true or false, can go
+uncounted, and no red is ever invented. Trust reports are written in three places only:
+
+- by `attest` (`trust_policy.py:651-668`), which the router calls for an aggregate `pass` only
+  (`validation_router.py:1022`);
+- by the shadow evaluation of the evidence keys that ride a gate request (Amendment S1B step 3;
+  `validation_router.py:1051-1116`);
+- by the reclaim pass's ingest of a `shadow` request, which also stores its shard records. The
+  records are stored at `bootstrap/validation_routing.py:221-228`, and the report is written by
+  `store.write_report` at `:287`.
+
+A gate red returns at `validation_router.py:996-1004`, before `attest_checked`. When the run
+completes, its ledger entry is closed (`route_ledger.py`, `close`), so reclaim never ingests its
+shard verdicts either. So once a key is accepted at a column, its false reds there are **not
+counted today, under `local`**. The local rerun runs, but nothing pairs with it. Moving a key to
+`fail` takes no measurement away from those columns, because there is none.
+
+**So the bar is read from shadow-era pairs.** These are the pairs of `shadow` requests, from the
+time the entry ran the key in `shadow` mode at that column. An evidence key's report is written,
+but its shard records ride the same closed gate entry, so the report of an evidence red shows
+`unverified`, not red. Shadow-era pairs age. A runner image update
+can bring in a host coupling after the last shadow pair, and nothing at the gate would show it
+under either policy.
+
+**`fail` records what `local` does not.** Under `fail` (RR.2, delta 3), a decided red writes its
+trust report, naming the policy, and stores its shard records, so the shadow report sees a red.
+In `bh doctor`'s shadow section, that report has no local verdict on T yet. Delta 3 counts it
+in its own column of the key's `entry/key` row, `refused under fail`, not as `pending`, because
+for a true red no local run on T ever follows: the fix makes a new tree. If K later runs
+locally on T, for example after the operator's recovery below, the report pairs as usual:
+`agree` if that run is red, and `disagree`, a false red, if it is green. That pair is counted
+against S6 at `finish-exact`, as any other. X5 is not affected: `release-exact` never reruns a
+red locally in any case (RR.4).
+
+**What a decided red still lets through.** The nine items of a decided red exclude the host
+conditions that leave a mark the gate can read: an exit code, a missing shard, a failure outside
+any test case, a crashed xdist worker. They cannot exclude a host condition that makes a test
+fail in the ordinary way. Two such cases are named here:
+
+- **A host kill that is not a worker's death.** The out-of-memory killer can end a process that a
+  test started rather than an xdist worker. The test then fails, or errors in teardown, as any
+  failing test does, pytest exits `1`, and every item holds. The same holds for a test that
+  needs the network and fails on an assertion under the closed fence. Item 9, the crashed-worker
+  item, catches only a death that the verdict shows, by an exit code or by xdist's crash text.
+  Where a key runs under the memory guard, a limit kill keeps the child's own positive exit
+  (`src/beadhive/validation_memory_cli.py:103-106`, `return rc if rc > 0 else 137`), so a guard
+  kill can surface as exit `1`, a decided exit code.
+- **A key that runs no pytest.** Its verdict has `junit.expected` false (the runner sets it
+  from the key's pytest lines, `scripts/validate_runner.py:584`), so it has exit codes only.
+  Only the keys in `NON_PYTEST_KEYS` can be decided that way
+  (`modules/work/domain/advisory_verdict.py:42`; item 6): `docs`, `demos`, `unit` and
+  `architecture-contracts`. `rust` is in the list too, but it
+  is a leg-split key and never decided. Any other key whose verdict claims no JUnit is `local`. A
+  tool in one of those keys that fails on a host condition with an ordinary exit code, rather than
+  `75`, is decided. Concretely, `unit`, `docs` and `architecture-contracts` run unfenced
+  (`FENCE_NOT_APPLICABLE_KEYS`, `validate-dispatch.yml:198`), and `unit` runs the license gate,
+  which reaches deps.dev and osv.dev: a network failure there that ends in an ordinary exit `1`
+  rather than `75` is decided. `rust` would add `cargo`'s exit `101` on a crates.io failure, but
+  it is never decided.
+
+Under `fail`, each of these refuses a tree that is green on the factory. Nothing in the verdict
+separates them from a true red. The bar below is the only bound on them.
+
+**So `fail` suits keys whose false-red rate is measured at or near 0.** S6 and X5 are bars for
+accepting **greens**: at most 1 in 20 per key at `finish-exact` (1 in 10 at `release-exact`), and
+at most 5% overall. Meeting them is not enough for `fail`. A key that meets S6 with false reds
+on record should stay `local`. *Recommended, for the operator to decide:* list a key as `fail`
+only when `bh doctor`'s shadow section shows `disagree 0` in that key's `entry/key` row, with at
+least S4's 100 agreeing pairs behind it, and with shadow-era pairs at each column where the
+entry accepts the key (the row sums the columns; each pair keeps its `boundary`). Even 0 in 100
+bounds the rate only at about 3% (95% upper bound, the rule of three; 1b.6, "What the numbers
+buy"). So one gate in about 30 refusing a green tree is not ruled out. That residual, and the
+ageing of the pairs above, is the trade the operator accepts per key.
+
+**The rates on record.** No per-key S6 or X5 count is written down in this ADR, in the runbooks
+(`docs/runbooks/finish-exact.md`, `docs/runbooks/release-exact.md`) or in `bh-q442v`. The counts
+are live, in `bh doctor`'s shadow section, and the operator reads them when choosing. What *is*
+on record:
+
+- `bh-q442v` E4, run 7 (before the fixes): `stateful` was red on GitHub with 8 host-coupled
+  tests and `root-composition` with 2. That was a false red on every run of those keys at the
+  time. Amendment C12 records the fixes (rows 6-12) and a green `stateful` on run 49425373032
+  (4 of 4 shards) that agrees with the local runs on the nearest trees. The `stateful` red
+  failed 8 test cases (`docs/spikes/bh-q442v-gh-runner-capability.md`, E4 and E5f). A red of
+  that shape, signed and verified under today's pipeline, passes every item of a decided red,
+  so under `fail` it would refuse the tree. It is the first case of "What a decided red still
+  lets through".
+- C12, "Caveat": `root-composition` went red under the closed fence on run 49423792509 (its
+  release smoke needs the network) while every one of its tests passed. That is a false red. It
+  holds the key out until `bh-l3b2y8`, and it is the reason `root-composition` must not be listed
+  `fail` before then. That red would not have been decided: `root-composition` runs pytest, so its
+  verdict expects JUnit (the runner sets `junit_expected` from the key's pytest lines,
+  `scripts/validate_runner.py:584`), and a report with no failing test case fails item 8.
+  Had its verdict claimed no JUnit, item 6 would have made it `local`, because the key is not in
+  `NON_PYTEST_KEYS`. A false red of the same key that fails a test would be decided, so the hold stands.
+- The reds of 2026-12-21/22 ("Why") were all true reds of `stateful`. This is anecdote, not a
+  rate. Reds that someone noticed by hand are a biased sample, and the absence of a recorded
+  false red for `stateful` since rows 8-12 were fixed is not a measured zero.
+
+#### RR.6 `reproduce`: outlined only, not in scope
+
+The epic `bh-cn0m6d` builds `local` and `fail` only. `reproduce` is outlined here so that its
+inputs are known, and it is refused by the schema until it is built and accepted.
+
+- **The failing test names already travel. Nothing new needs uploading for pytest keys.** Each
+  shard job of `validate-dispatch` uploads a `junit-<label>` artifact holding its
+  `reports/pytest-*.xml`, `run/junit-keys.txt.gz` (the `classname::name` of every test it ran)
+  and `run/key.log`. The shard job stages those files at
+  `.github/workflows/validate-dispatch.yml:430-440` and uploads them, with up to three attempts,
+  at `:502-545`. The client already
+  downloads it for every shard verdict that names JUnit reports (`remote_backend_gh.py`,
+  `fetch`). The attest job's merged report is retained beside the bundle as `junit-<key>.xml`,
+  and its digest is signed (`junit.sha256`, condition 7). A failing test is a `<testcase>` with a
+  `<failure>` or `<error>` child. Teardown errors such as the data-read guard's, which were the
+  `bh-ecvn5w` and `bh-0c2k1i` reds, are `<error>`.
+- **No test names means `local`.** That covers keys that run no pytest (`junit.expected` false),
+  a failure with no test case (a collection error at module level, a crash before any report was
+  written), and a name that maps to no locally collected test or to more than one. JUnit names a
+  test by `classname` and `name`, not by pytest node id, so the reproducer maps each name to a
+  node id against the key's own local collection.
+- **The names are hints, never evidence.** The report is signed, but candidate code wrote its
+  contents inside the fence. So the names only choose what runs first locally. A reproduced
+  failure is a local red, and it stands on its own. A name that does not reproduce falls back to
+  the full local key. A lying report can therefore only cost time. It can neither refuse a green
+  tree nor pass a red one.
+- **It runs under the key's own command and environment**, selecting only those tests: the
+  isolation wrapper, the key's pytest plugins and its guard settings (`stateful` runs
+  `BH_DATA_READ_GUARD=enforce`). A guard-only failure therefore reproduces. A bare `pytest <id>`
+  would miss both of the teardown reds above.
+- **Not reproduced** (a flake, or a host-coupled false red): the full key runs locally, which is
+  today's cost. Today's pairing would **not** count it: a gate red writes no trust report (RR.5).
+  `reproduce` has to evaluate the red before it reruns anything (delta 2), so it can record the
+  red's report and shard records as `fail` does (delta 3). The full local run on T then pairs
+  with that report, and a green run counts as a false red (`disagree`; S6 at `finish-exact`).
+  The record also says "not reproduced", so the report can show the two kinds apart.
+- **Open for its own amendment:** a cap on the number of named tests above which it behaves as
+  `local`; whether the local subset run is recorded as an executed run (it is never a verdict
+  of K, because a subset is not the key); and the slot the subset run takes under the
+  validation lock.
+- **Deferred acceptance rows.** Three rows of `bh-hjx8bo`'s acceptance table are `reproduce`
+  rows, and neither this amendment nor `bh-u5qrn2` meets them: "`reproduce`, remote red naming
+  N tests that also fail locally" (the gate fails in about the time of those N tests),
+  "`reproduce`, the named tests pass locally (false red)" (the full key runs locally, and the
+  false red is recorded for the S6/X5 budget), and "`reproduce` with no test ids, or an
+  error/vacuous verdict" (behaves as `local`). They are deferred to `reproduce`'s own amendment
+  and its implementation bead. The other rows of that table fall to this amendment and to
+  `bh-u5qrn2`.
+
+#### RR.7 Config placement and the reader floor
+
+- **Where the keys live.** `work.validation_trust.<entry-name>.on_remote_red` and
+  `work.validation_trust.<entry-name>.on_remote_red_keys` go in the fleet config document's
+  top-level `work:` mapping, which is the global layer (`global_trust`,
+  `modules/config/application/validation_routing.py:97`). They are never under
+  `hives.<id>.work`, which is refused, and never in a host's file, which has no trust key.
+  `<entry-name>` is the routing entry's name, as for every trust field. In section 8's example it
+  is `gh-actions`.
+- **The floor.** Every config section forbids unknown keys, so a reader older than the release
+  that adds these fields rejects the whole fleet document that carries them. `KEY_MIN_READER`
+  (`src/beadhive/fleet_reader_guard.py`) gets the release that ships the implementation
+  (`bh-u5qrn2`): **0.54.6** if it lands before that release is cut, otherwise **0.54.7**.
+  (`pyproject.toml` is at 0.54.5 today, and `work.gate.check_subset` already holds a 0.54.6
+  floor.)
+- **The guard cannot see this key as it stands.** `minimum_for` matches **literal** dotted
+  prefixes, and a trust field's dotted path carries the entry's name. For
+  `work.validation_trust.gh-actions.on_remote_red`, the longest match is `work.validation_trust`,
+  whose floor is **0.49.0** (checked on this tree, 2026-12-22). A plain entry
+  `work.validation_trust.on_remote_red` would never match. So a reader on 0.49.0-0.54.5 would
+  pass the guard and then reject the document. The implementation must make the entry name
+  generic before the lookup (for example, `_schema_key` maps `work.validation_trust.<name>.` to a
+  fixed placeholder such as `work.validation_trust.*.`), record both fields under that form, and
+  test that a reader below the floor is refused. The schema-diff test
+  `test_every_widened_value_and_new_key_has_a_floor` does not walk `additionalProperties`, so it
+  will not catch a missing floor here. The later `reproduce` value needs the same form in
+  `VALUE_MIN_READER`.
+- **The same gap already exists.** `shadow_at` (first in v0.49.4) and `release_push` (v0.50.0)
+  also resolve to the 0.49.0 floor. Fixing them is outside this amendment. The normalisation
+  above would let a follow-up record their real floors.
+
+#### RR.8 Rollback
+
+Remove both fields, or set `on_remote_red: local` with no overrides. That is today's gate
+result, byte for byte. The shadow report keeps delta 3's by-run match, which does not depend on
+the policy (open decision 6). Existing trust reports stay on disk. Section 8's rollbacks (`mode: off`,
+`accept_at: []`, `accept_keys: []`) also make every policy inert, because no gate placement is
+then remote.
+
+### Failure modes
+
+| Edge | Outcome |
+|---|---|
+| A decided red, policy `local` | today's path: the key runs locally (section 1). No trust report is written, so a false red here is not counted, as today (RR.5) |
+| A decided red, policy `fail` | the gate fails for K at once, with an exit code in the decided range (never `75`, never a signal), and names the remote run; fail-fast stops the keys still waiting; no local run; no local `runs/`, `verdicts/` or `carried/` record. Its trust report and shard records are written, and `bh doctor` counts it as `refused under fail` in the key's shadow row (RR.5) |
+| A false red under `fail` | the green tree is refused. Recovery is the operator's: override the key to `local` and run the gate again. If K then runs locally on T, the report recorded under `fail` pairs with that run as `disagree`, and the shadow report counts it (RR.5). The new red under `local` records nothing |
+| A red that is not decided (RR.3), including any exit code outside the decided range, an `error` shard beside a failing one, a pytest key that claims no JUnit, any shard the gate did not fetch whole, and any red of a leg-split key (`rust`) | `local`, whatever the setting. Under `fail` it is evaluated, and then handled exactly as `local`: no trust report or shard record is written, and only its gate line names the first item that failed (RR.2) |
+| One failing shard beside passing ones, every item holding (the `bh-ecvn5w` shape) | decided: under `fail` the gate fails at once with the failing shard's exit code; under `local` the key runs locally, as today |
+| A false red that a decided red's items cannot see: a host kill of a test's own process, a network-dependent assertion, a host failure in a key that runs no pytest | refused under `fail` as a true red would be. The bar of RR.5 is the only bound |
+| A red from a shadow or advisory run | never gates |
+| A red at `release-exact` | unchanged: the key needs local evidence (RR.4; RX R4). The policy is never consulted there, so no signed material is read for it and no report is written (delta 2) |
+| A qualifying local green or a carried verdict exists for (T, K, `cmd_hash`) at an ordinary gate | it is reused first and K is never routed, so no remote red arises (RR.4) |
+| A candidate poisons `main`'s cache scope so that a later candidate goes red | that red restored an unverified cache, so it is not decided: `local` (condition 9) |
+| A failing test name carries terminal escapes or is very long | the gate line strips control characters and ANSI escapes, cuts each name to 200 characters and prints at most 10 (RR.2) |
+| A third party tries to block a tree with a forged red | a decided red needs the pinned signer identity and the route ledger's run binding (conditions 3 and 4); a candidate can only make its own tree red, which is a true red |
+| `reproduce` in config before it is built | refused by the schema |
+| `fail` on an entry not in `mode: accept`, or an override for a key outside `accept_keys` | inert; `bh doctor` notes it; never refused (RR.1) |
+| Either field in a per-hive or host layer | refused, as every trust field (section 8) |
+| A fleet reader older than the floor | refused by the reader guard at publish time, once RR.7's normalisation lands. Without it, the guard passes the publish and that reader rejects the document |
+
+### Implementation deltas, for `bh-u5qrn2`
+
+1. **Config.** The two fields on `ValidationTrustConfig`, with `reproduce` refused. Regenerate the
+   schema. Add the client's list of leg-split keys beside `NON_PYTEST_KEYS`, with a test that pins
+   it to the workflow's `LEG_KEYS`. Add the `bh doctor` inert notes of RR.1, and the reader floor
+   with its normalisation and test (RR.7).
+2. **Router.** In `RoutedGate`'s per-key decision (`validation_router.py:996-1004`), a red under a
+   policy other than `local`, **at a column other than `release-exact`**, first reads the signed
+   material and checks the nine items of a decided red in order ("Terms added"), stopping at the
+   first that fails. A red of a leg-split key is handled as `local` before any of them.
+   - **Item 1 is every step that `attest_checked` takes before the seam**
+     (`route_ledger.py:919-960`): finding the `gate` ledger entry for the result's run, the
+     producer cross-check, the routed-entry match, the run binding, the S1B F2 / RX R2 column
+     refusal, and, at an exact column, replacing the result's `ledger` with the ledger entry's
+     facts, which the `candidate` check (F1) needs. The implementation factors those steps out of
+     `attest_checked` into one function that both paths call, so that the red path cannot drift
+     from the green one. On the red path it is stricter: item 1 requires a `gate` entry for the
+     run, which `attest_checked` does not require for an unsigned result. That is harmless, since
+     item 2 refuses an unsigned result in any case. Leaving out the facts would fail `candidate` at
+     `finish-exact` for every red, which item 2 would then read as not decided.
+   - **Item 2 is the seam's report of every check**, which the decision needs (an `Advisory` alone
+     does not say which checks failed). It uses the evaluation that records nothing
+     (`ConfiguredTrustPolicy.evaluate`, not `attest`), so that a red found not decided leaves no
+     record (RR.2).
+   - **Items 3-9 are read from material the report does not carry.** They need three things that
+     `fetch` does not hand over today: each shard's `verdict-v2-<label>.json` bytes from the
+     downloaded `verdict-<label>` artifact, to compare with the signed `shards.verdict_sha256`
+     (item 4); each shard's outcome and exit code, already on the fetched verdicts (item 5); and
+     each shard's own JUnit reports, checked against the digests its `verdict-v2` lists before any
+     is read (item 7). The reports are already downloaded, as `junit_paths`, but nothing checks
+     their digests. Item 6 reads the client's `NON_PYTEST_KEYS`.
+
+   If the red is decided and the resolved policy for (entry, K) is `fail`, K's result is the
+   signed exit code and K is not re-routed. Otherwise today's branch runs unchanged. Under
+   `local`, nothing new is read, so the path stays byte for byte. At `release-exact` the policy
+   is never consulted:
+   `dispatch_release`'s `run_local` records each key that is not accepted as needing local
+   evidence (`selective_validation.py:1839-1854`), and a red must still reach it there, so that
+   path stays as it is (RR.4).
+
+   **Fail-fast fires inside the wait.** The caller sets its fail-fast in two places today: in its
+   loop over the local keys (`selective_validation.py:2426-2427`), before the wait begins, and in
+   the `run_local` it passes to `finish` (`:2436-2437`). Inside the wait, only that `run_local` sets
+   it. `finish` reads it through `stopped()` at the top of each poll round
+   (`validation_router.py:849`) and before each re-routed key's local run (`:869-879`). A red that
+   `finish` decides under `fail` must set it at once, through a hook the caller passes in (for
+   example, a callback on each decided result), not after `finish` returns. Otherwise the keys
+   already re-routed to a local entry still run in full after the gate is known to be red, which is
+   the cost this amendment removes.
+3. **Output and record.** The gate line of RR.2, with its test names stripped of control characters
+   and ANSI escapes, each cut to 200 characters, and at most 10 shown. Under `fail`, a decided red's
+   trust report is recorded with the policy applied, as one additive field of the record (RR.2), and
+   its shard verdicts are stored in the advisory store (as reclaim's ingest does for a `shadow`
+   request, `bootstrap/validation_routing.py:221-228`), so that the shadow report reads the report
+   as red. A red that is evaluated and found not decided records neither (RR.2). Under every
+   policy, `local` included, `read_remote_reds` keys its set by run as well as by tree, key and
+   entry, which amends the shadow report's definition of a red report (open decision 6): a shard
+   record's `run_url` names its run, and a trust report's `binding` holds its `run_id`. Then a
+   report is red only when a `fail` record
+   of its own run exists, not one of an earlier run of the same tree (RR.5). The store still keeps
+   one record per (T, K, shard) (`validation_records.py:938-967`), so a later run's records
+   replace an earlier run's, and that earlier report is then classed `unverified`. This delta
+   accepts that loss, which errs toward `unverified` (RR.5). Keeping a record per run is outside
+   it. The shadow report and `bh doctor`'s shadow section count a red report recorded under `fail`
+   that has no local verdict on T as `refused under fail`, in its own column of the `entry/key`
+   row, never as `pending`. Once a local executed run on T exists, it pairs as any other report
+   (RR.5).
+4. **Tests.** Use the fake backend and injected clocks, with no real GitHub run.
+   - **Decided, the positive cases.** One failing shard, exit `1`, beside passing shards with exit
+     `0`, every item holding, is decided. Under `fail` the gate fails at once with exit `1`, and
+     under `local` the key runs locally. Use the `bh-ecvn5w` shape: six shards, shard 4 failing
+     on one errored teardown. Also: a single-shard key that fails; and a key in `NON_PYTEST_KEYS`
+     with `junit.expected` false that fails with exit `1`.
+   - **Not decided, each read as `local` under `fail`:** every row of RR.3. That includes exit
+     `75`; exits `-9`, `137`, `124`, `126` and `127`, both as a failing shard's and as the signed
+     exit code; a failing shard beside a shard that was not fetched, was refused, or was marked
+     `unreconciled`; a failing shard beside a shard with outcome `error` and a null exit, with the
+     signed `problems` empty, for a pytest key and for a key in `NON_PYTEST_KEYS`; a `pass` shard
+     with a non-zero exit; a `verdict-v2` whose digest is not the signed one; a pytest key, of one
+     shard and of several, whose verdicts claim `junit_expected: false`; a shard report that does
+     not hash to its `verdict-v2` digest, and one that is named but missing; a failing shard with
+     no failing case of its own beside one that has one; xdist's crashed-worker report; a run
+     that fails item 1, for example one dispatched for another column; and a red of `rust`, the
+     leg-split key, whose signed document is one clean failing shard with an empty `problems`.
+     The pin test fails when the workflow's `LEG_KEYS` names a key the client's list does not.
+   - **Cover also** the `release-exact` path unchanged under `fail`; a fail-fast that stops a
+     re-routed key before its local run; the policy field on a decided red's record under `fail`,
+     its absence under `local`, and an older reader reading it; a red found not decided leaving no
+     record; a later unclean report of another run on the same tree classed `unverified` and not
+     red; an earlier run's red whose shard records a later run of the same tree replaced, classed
+     `unverified`; a test name with ANSI escapes and one over 200 characters; and the `refused
+     under fail` count turning into `disagree` once a green local run on T exists.
+
+### Open decisions for the operator
+
+1. Accept, amend or reject this amendment. Until it is accepted, `bh-u5qrn2` may land only with
+   the default `local`, which changes no gate result.
+2. Which keys, if any, go under `fail`, and at which entry. The recommended bar is in RR.5.
+3. Whether `reproduce` is worth its own amendment once `fail` has run for a while.
+4. Whether a per-column policy is ever needed. This amendment offers per entry and per key only
+   (RR.1).
+5. Whether `local` should also record a gate red's trust report and shard records, so that false
+   reds at accepted columns are counted under `local` too (RR.5). That is a change to `local`'s
+   record, though not to its gate result, so it is not part of this amendment's default.
+6. Whether delta 3's by-run match lands with this amendment. It applies under every policy,
+   `local` included, and amends the shadow report's definition of a red report: a report whose
+   own run left no `fail` record is classed `unverified`, not red, even where an earlier run of
+   the same tree, key and entry left one. If it is rejected, the shadow report keeps today's
+   match, and the reds that `fail` records are still classed red by it.
+
+### What this amendment does not decide
+
+- Any value of `on_remote_red` or `on_remote_red_keys`. Both stay operator fleet config and
+  default to `local`.
+- The behaviour of a remote **green**, or of any condition of section 1.
+- `reproduce`'s cap, its record, and its slot (RR.6), or the three `reproduce` acceptance rows of
+  `bh-hjx8bo`, which are deferred (RR.6).
+- Whether a gate red under `local` is recorded (open decision 5).
+- The reader floors of `shadow_at` and `release_push` (RR.7).
+- The leg condition that would let a leg-split key's red be decided ("Terms added").

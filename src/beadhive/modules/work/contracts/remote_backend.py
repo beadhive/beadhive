@@ -218,13 +218,17 @@ class RemoteVerdict:
     ``validation_records.ingest_advisory(hive, v.verdict, v.junit_paths)`` stores it as
     bh-euyxw3's advisory record; ``build_advisory_record`` builds that record without storing.
     ``problems`` is empty unless ``fetch`` forced the outcome to ``error`` because the shard's
-    key did not reconcile (:func:`unreconciled`); it says why.
+    key did not reconcile (:func:`unreconciled`); it says why.  ``verdict_v2`` is the shard's
+    ``verdict-v2-<label>.json`` in the same downloaded verdict artifact, where the backend has
+    one (``None``: none), which a decided remote red compares with the signed shard digests
+    (trust ADR Amendment RR, item 4).
     """
 
     shard: ArtifactName
     verdict: Mapping
     junit_paths: tuple[Path, ...] = ()
     problems: tuple[str, ...] = ()
+    verdict_v2: Path | None = None
 
 
 def missing_shards(
