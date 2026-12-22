@@ -94,6 +94,7 @@ __all__ = [
     "RouteLedger",
     "attest_checked",
     "current_owner",
+    "gate_result_checked",
     "owner_alive",
     "owner_verifiable",
     "producer_problem",
@@ -916,6 +917,47 @@ def run_binding_problem(entry: LedgerEntry, ref: RunRef) -> str | None:
     return None
 
 
+def gate_result_checked(
+    ledger: RouteLedger,
+    entry: BackendEntry,
+    boundary: Column,
+    result: RemoteResult,
+    *,
+    require_entry: bool = False,
+) -> tuple[RemoteResult, Advisory | None]:
+    """Every step :func:`attest_checked` takes before the seam, shared with the remote-red path
+    (trust ADR Amendment RR, item 1) so the two cannot drift: ``(result, None)`` when the run is
+    the gate's own -- ``result`` carrying the ledger entry's facts at an exact column, which the
+    ``candidate`` check reads -- else ``(result, Advisory)`` naming the refusal.
+
+    ``require_entry`` (the red path) also refuses a result with no ``gate`` ledger entry, which
+    the green path leaves to the seam for an unsigned result (the seam refuses it anyway)."""
+    found = ledger.find(result.ref, purpose="gate")
+    if require_entry and found is None:
+        return result, Advisory("identity refused: no route ledger gate entry for this run")
+    problem = producer_problem(found, result.attestation)
+    if (
+        problem is None
+        and found is not None
+        and (found.name, found.type) != (entry.name, entry.type)
+    ):
+        problem = f"the ledger routed {found.name!r}, not {entry.name!r}"
+    if problem is None and found is not None and result.attestation is not None:
+        problem = run_binding_problem(found, result.ref)
+    if problem is not None:
+        return result, Advisory(f"identity refused: {problem}")
+    if found is not None and (found.boundary in _EXACT_COLUMNS or boundary in _EXACT_COLUMNS):
+        if found.boundary != boundary:
+            return result, Advisory(
+                f"S1B F2 / RX R2: a run dispatched for {found.boundary or 'no column'} never "
+                f"counts at {boundary}; no verdict moves into or out of {FINISH_EXACT} or "
+                f"{RELEASE_EXACT}"
+            )
+    if boundary in _EXACT_COLUMNS:
+        result = replace(result, ledger=found.facts if found is not None else None)
+    return result, None
+
+
 def attest_checked(
     ledger: RouteLedger,
     policy: TrustPolicy,
@@ -940,26 +982,9 @@ def attest_checked(
     at no other column, and a run dispatched for another column (or recorded with no column)
     is never attested at ``finish-exact`` -- is an ``Advisory`` here, before the seam.  At
     ``finish-exact`` the gate entry's :class:`LedgerFacts` ride on the result for F1.  At every
-    other column with a non-``finish-exact`` entry nothing here changes."""
-    found = ledger.find(result.ref, purpose="gate")
-    problem = producer_problem(found, result.attestation)
-    if (
-        problem is None
-        and found is not None
-        and (found.name, found.type) != (entry.name, entry.type)
-    ):
-        problem = f"the ledger routed {found.name!r}, not {entry.name!r}"
-    if problem is None and found is not None and result.attestation is not None:
-        problem = run_binding_problem(found, result.ref)
-    if problem is not None:
-        return Advisory(f"identity refused: {problem}")
-    if found is not None and (found.boundary in _EXACT_COLUMNS or boundary in _EXACT_COLUMNS):
-        if found.boundary != boundary:
-            return Advisory(
-                f"S1B F2 / RX R2: a run dispatched for {found.boundary or 'no column'} never "
-                f"counts at {boundary}; no verdict moves into or out of {FINISH_EXACT} or "
-                f"{RELEASE_EXACT}"
-            )
-    if boundary in _EXACT_COLUMNS:
-        result = replace(result, ledger=found.facts if found is not None else None)
+    other column with a non-``finish-exact`` entry nothing here changes.  These steps are
+    :func:`gate_result_checked`'s."""
+    result, refused = gate_result_checked(ledger, entry, boundary, result)
+    if refused is not None:
+        return refused
     return policy.attest(entry, key, boundary, tree, cmd_hash, result)

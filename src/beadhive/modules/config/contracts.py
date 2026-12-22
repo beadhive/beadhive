@@ -1690,6 +1690,9 @@ LANDING_COLUMNS: tuple[str, ...] = (
 TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact", "release-exact")
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
 _TrustMode = Literal["off", "shadow", "accept"]
+#: Trust ADR Amendment RR: what a gate does with a decided remote red; ``reproduce`` is reserved
+#: (RR.6) and refused by the schema until it is built.
+_RemoteRedPolicy = Literal["local", "fail"]
 TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
 #: The dispatch shape a ``local`` entry hands the trust seam (routing ADR D2, D10).
 LOCAL_DISPATCH_SHAPE = "in-process"
@@ -2550,6 +2553,23 @@ class ValidationTrustConfig(_Section):
         default_factory=GhActionsTrustPins,
         description="The verifier's identity pins for this entry (trust ADR section 5).",
     )
+    on_remote_red: _RemoteRedPolicy = Field(
+        "local",
+        description=(
+            "What a gate (submit, merge, finish-exact) does with a decided remote red of a key "
+            "this entry accepts (trust ADR Amendment RR): local (the default; today's behaviour, "
+            "the key reruns locally) or fail (the gate fails at once, naming the remote run). "
+            "reproduce is reserved and refused until it is built. A red that is not decided "
+            "always reruns locally."
+        ),
+    )
+    on_remote_red_keys: dict[str, _RemoteRedPolicy] = Field(
+        default_factory=dict,
+        description=(
+            "Per-key override of on_remote_red, attest-key name -> local | fail; it wins over "
+            "on_remote_red for that key only. Empty (the default) overrides nothing."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -2592,6 +2612,17 @@ class ValidationTrustConfig(_Section):
     @classmethod
     def _names(cls, v: list[str], info) -> list[str]:
         return _check_names(f"{_TRUST_SECTION}.<name>.{info.field_name}", v)
+
+    @field_validator("on_remote_red_keys")
+    @classmethod
+    def _red_keys(cls, v: dict[str, str]) -> dict[str, str]:
+        _check_names(f"{_TRUST_SECTION}.<name>.on_remote_red_keys", list(v))
+        return v
+
+    def remote_red_policy(self, key: str) -> str:
+        """The resolved remote-red policy of ``key`` (Amendment RR.1): its per-key override,
+        else the entry's ``on_remote_red``.  Whether it can take effect is the caller's."""
+        return self.on_remote_red_keys.get(key, self.on_remote_red)
 
     @field_validator("fence_mechanisms")
     @classmethod

@@ -316,7 +316,7 @@ class _Gate:
         self.results = {key.name: results[key.name] for key in keys if key.name in results}
         self.local = [key.name for key in keys if key.name not in results]
 
-    def finish(self, _run_local, stopped):  # noqa: ARG002
+    def finish(self, _run_local, stopped, on_red=None):  # noqa: ARG002
         return {}
 
     def retry_local(self, _name, rc, _rerun):

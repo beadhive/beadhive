@@ -2437,7 +2437,16 @@ def _run_keys(
                 stopped_after = name
             return rc
 
-        for name, rc in gate.finish(run_local, stopped=lambda: bool(stopped_after)).items():
+        def on_red(name: str, rc: int) -> None:
+            # A red decided under on_remote_red: fail (trust ADR Amendment RR.2): the gate's
+            # fail-fast takes effect inside the wait, not after it.
+            nonlocal stopped_after
+            if fail_fast and not stopped_after and _blocks(by_name[name], rc):
+                stopped_after = name
+
+        for name, rc in gate.finish(
+            run_local, stopped=lambda: bool(stopped_after), on_red=on_red
+        ).items():
             outcomes[name] = rc
             if rc is None:
                 typer.echo(
