@@ -42,6 +42,7 @@ from . import (
     worktree_init_adapters,
 )
 from .config_consumer_ports import work_settings as config
+from .modules.work.adapters import run_store_fs
 from .validation_admission_port import admission, hold_identities
 
 VERIFY_LEAF_PREFIX = "verify-"
@@ -451,7 +452,7 @@ def impl__read_verify_marker(d: Path, marker_root: Path | None = None):
             if not isinstance(run_id, str):
                 continue
             manifest = _read_marker_file(
-                Path(marker_root).parent / "runs" / run_id / "manifest.json"
+                run_store_fs.manifest_path(Path(marker_root).parent, run_id)
             )
             if not isinstance(manifest, dict) or manifest.get("lifecycle") != "running":
                 continue

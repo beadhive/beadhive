@@ -1590,6 +1590,7 @@
               "retry_unknown": 1,
               "unhealthy_after": 3
             },
+            "validation_run_store": "filesystem",
             "validation_slots": 1,
             "validation_trust": {},
             "validation_uv_reclaim": {

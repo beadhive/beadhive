@@ -11,6 +11,7 @@ import builtins
 import dataclasses
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -555,6 +556,82 @@ def test_reads_host_is_disclosure_only_and_never_fails_a_test_in_enforce(tmp_pat
     # Disclosure still works: only the unmarked and wrong-kind readers carry a host entry.
     disclosed = {n.split("::")[-1] for n, t in data["tests"].items() if t.get("host")}
     assert disclosed == {"test_unmarked_host_read", "test_host_read_of_an_undisclosed_kind"}
+
+
+SQLITE_MODULE = (
+    HEADER
+    + "import sqlite3, urllib.parse\n"
+    + "CHECKOUT_DB = ROOT / 'docs' / 'a.sqlite3'\n"
+    + "def test_uri_under_the_tmp_dir_is_not_a_checkout_read(tmp_path):\n"
+    + "    db = tmp_path / 'validation' / 'runs.sqlite3'\n"
+    + "    db.parent.mkdir()\n"
+    + "    sqlite3.connect(db).close()\n"
+    + "    sqlite3.connect(f'file:{db}?mode=ro', uri=True).close()\n"
+    + "    sqlite3.connect(f'file://localhost{db}?mode=ro#f', uri=True).close()\n"
+    + "def test_memory_uris_name_no_file():\n"
+    + "    sqlite3.connect('file::memory:?cache=shared', uri=True).close()\n"
+    + "    sqlite3.connect('file:scratch?mode=memory&cache=shared', uri=True).close()\n"
+    + "def test_absolute_uri_into_the_checkout_counts():\n"
+    + "    sqlite3.connect(f'file:{CHECKOUT_DB}?mode=ro', uri=True).close()\n"
+    + "def test_relative_uri_into_the_checkout_counts():\n"
+    + "    sqlite3.connect('file:docs/a.sqlite3?mode=ro', uri=True).close()\n"
+    + "def test_escaped_localhost_uri_into_the_checkout_counts():\n"
+    + "    path = urllib.parse.quote(str(ROOT / 'docs' / 'a b.sqlite3'))\n"
+    + "    sqlite3.connect(f'file://localhost{path}?mode=ro', uri=True).close()\n"
+    + "@pytest.mark.reads_repo(paths=['docs/**'])\n"
+    + "def test_declared_uri_read_passes():\n"
+    + "    sqlite3.connect(f'file:{CHECKOUT_DB}?mode=ro', uri=True).close()\n"
+)
+
+
+def test_a_sqlite_file_uri_is_classified_by_the_path_it_names(tmp_path: Path) -> None:
+    """``sqlite3.connect(f"file:{path}?mode=ro", uri=True)`` is a read of ``path``: under the
+    pytest tmp dir it is not the checkout, while a URI naming a checkout file (absolute,
+    relative or ``%``-escaped with a ``localhost`` authority) still fails an unmarked test."""
+    root = _project(tmp_path, {"tests/test_s.py": SQLITE_MODULE})
+    for name in ("a.sqlite3", "a b.sqlite3"):
+        sqlite3.connect(root / "docs" / name).close()
+    result = _run(root, "enforce")
+    errors = _errors(result.stdout)
+    assert result.returncode == 1, result.stdout + result.stderr
+    expected = {
+        "test_absolute_uri_into_the_checkout_counts": ("docs/a.sqlite3", "file:{CHECKOUT_DB}"),
+        "test_relative_uri_into_the_checkout_counts": ("docs/a.sqlite3", "'file:docs/a.sqlite3"),
+        "test_escaped_localhost_uri_into_the_checkout_counts": (
+            "docs/a b.sqlite3",
+            "localhost{path}",
+        ),
+    }
+    assert set(errors) == set(expected), result.stdout
+    for test, (path, needle) in expected.items():
+        assert errors[test] == (
+            f"data-read guard: tests/test_s.py::{test} read {path} "
+            f"(tests/test_s.py:{_line(SQLITE_MODULE, needle)}) without @pytest.mark.reads_repo; "
+            "declare the paths or stop reading the checkout"
+        )
+    assert "3 errors" in result.stdout and "failed" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("database", "path"),
+    [
+        ("/abs/x.db", "/abs/x.db"),
+        ("rel.db", "rel.db"),
+        (":memory:", ":memory:"),
+        ("file:/abs/x.db?mode=ro", "/abs/x.db"),
+        ("file:/abs/x.db#frag", "/abs/x.db"),
+        ("file:///abs/x.db?mode=ro&cache=private", "/abs/x.db"),
+        ("file://localhost/abs/a%20b.db?mode=ro", "/abs/a b.db"),
+        ("file:rel/x.db?mode=ro", "rel/x.db"),
+        ("file::memory:?cache=shared", ":memory:"),
+        ("file:scratch?mode=memory&cache=shared", None),
+        ("file:", None),
+        ("file://elsewhere/abs/x.db", "file://elsewhere/abs/x.db"),
+        (None, None),
+    ],
+)
+def test_sqlite_database_path_decodes_file_uris(database: str | None, path: str | None) -> None:
+    assert guard.sqlite_database_path(database) == path
 
 
 def test_enforce_fails_an_unmarked_import_time_read_at_collection(tmp_path: Path) -> None:
