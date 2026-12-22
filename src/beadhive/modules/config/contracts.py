@@ -1046,6 +1046,35 @@ class AgentAdmissionConfig(_Section):
         return _memory_size(value, name=info.field_name, allow_zero=True)
 
 
+class ContainerProbeConfig(_Section):
+    """Post-landing merge-tree probe of every active epic container (bh-bqx9k2); off by
+    default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "After each landing on the integration branch, probe every active top-level epic "
+            "container with `git merge-tree` and report clean, generated-only or code conflicts "
+            "in the landing output and to its dispatcher (epic comment and refresh-probe state). "
+            "Off by default."
+        ),
+    )
+    auto_refresh: bool = Field(
+        False,
+        description=(
+            "Refresh a container whose probe merges cleanly through the lifecycle refresh (the "
+            "`bh work refresh` path, canonical refresh bubble). Off by default: report only."
+        ),
+    )
+    generated_globs: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Globs (fnmatch) naming generated files: a conflict whose every path matches one is "
+            "reported as generated-only, any other conflict as code."
+        ),
+    )
+
+
 class ValidationDiskConfig(_Section):
     """Free-disk admission floor for validation runs (bh-0mif2a)."""
 
@@ -3016,6 +3045,14 @@ class WorkConfig(_Section):
         description=(
             "Host memory admission for `bh work claim`/`assign`: refuse, with the numbers, when "
             "MemAvailable is below the floor or tmpfs scratch exceeds its cap. Off by default."
+        ),
+    )
+    container_probe: ContainerProbeConfig = Field(
+        default_factory=ContainerProbeConfig,
+        description=(
+            "After each landing on the integration branch, merge-tree probe every active epic "
+            "container and report conflicts early; optionally refresh the clean ones. Off by "
+            "default."
         ),
     )
     validation_disk: ValidationDiskConfig = Field(

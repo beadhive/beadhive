@@ -1351,6 +1351,34 @@
       "title": "ConflictConfig",
       "type": "object"
     },
+    "ContainerProbeConfig": {
+      "additionalProperties": false,
+      "description": "Post-landing merge-tree probe of every active epic container (bh-bqx9k2); off by\ndefault.",
+      "properties": {
+        "auto_refresh": {
+          "default": false,
+          "description": "Refresh a container whose probe merges cleanly through the lifecycle refresh (the `bh work refresh` path, canonical refresh bubble). Off by default: report only.",
+          "title": "Auto Refresh",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "description": "After each landing on the integration branch, probe every active top-level epic container with `git merge-tree` and report clean, generated-only or code conflicts in the landing output and to its dispatcher (epic comment and refresh-probe state). Off by default.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "generated_globs": {
+          "description": "Globs (fnmatch) naming generated files: a conflict whose every path matches one is reported as generated-only, any other conflict as code.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Generated Globs",
+          "type": "array"
+        }
+      },
+      "title": "ContainerProbeConfig",
+      "type": "object"
+    },
     "DaemonActivityConfig": {
       "additionalProperties": false,
       "properties": {
@@ -6780,6 +6808,10 @@
         },
         "conflict": {
           "$ref": "#/$defs/ConflictConfig"
+        },
+        "container_probe": {
+          "$ref": "#/$defs/ContainerProbeConfig",
+          "description": "After each landing on the integration branch, merge-tree probe every active epic container and report conflicts early; optionally refresh the clean ones. Off by default."
         },
         "demo_cmd": {
           "default": "",

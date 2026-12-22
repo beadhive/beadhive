@@ -908,6 +908,19 @@ def merge_group(cfg, group_arg, hive, rm):
             home=config.home,
             echo=lambda line: typer.echo(line, err=True),
         )
+        # The container probe (opt-in, bh-bqx9k2): report every active container's merge-tree
+        # verdict against the new tip; never fails the merge.
+        work_merge.post_land_container_probe(
+            cfg,
+            entry,
+            main,
+            base,
+            base,
+            [],
+            hive,
+            echo=lambda line: typer.echo(line, err=True),
+            binary=config.BINARY_ALIAS,
+        )
     for m, blockers in kept_open.items():
         typer.echo(work_logic.kept_open_line(m, blockers))
     failed_close = [m for m in failed_close if m not in kept_open]
