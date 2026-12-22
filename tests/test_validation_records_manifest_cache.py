@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from beadhive import host, selective_validation, validation_records
+from beadhive.modules.work.adapters import run_store_fs
 
 
 @pytest.fixture
@@ -29,13 +30,13 @@ def repo(tmp_path, monkeypatch):
 def reads(monkeypatch):
     """Count real manifest parses."""
     seen: list[str] = []
-    original = validation_records._read_run_manifest
+    original = run_store_fs.read_manifest
 
     def counted(path, expected_run_id):
         seen.append(expected_run_id)
         return original(path, expected_run_id)
 
-    monkeypatch.setattr(validation_records, "_read_run_manifest", counted)
+    monkeypatch.setattr(run_store_fs, "read_manifest", counted)
     return seen
 
 
@@ -63,27 +64,27 @@ def test_outside_a_scope_every_scan_parses_every_manifest(repo, reads):
     _begin(repo, 1)
     reads.clear()
 
-    validation_records._read_run_directory(_runs_dir(repo))
-    validation_records._read_run_directory(_runs_dir(repo))
+    run_store_fs.read_run_directory(_runs_dir(repo))
+    run_store_fs.read_run_directory(_runs_dir(repo))
 
     assert len(reads) == 4
-    assert validation_records._MANIFEST_CACHE is None
+    assert run_store_fs._MANIFEST_CACHE is None
 
 
 def test_inside_a_scope_unchanged_manifests_are_parsed_once(repo, reads):
     _begin(repo, 0)
     _begin(repo, 1)
     reads.clear()
-    uncached = validation_records._read_run_directory(_runs_dir(repo))
+    uncached = run_store_fs.read_run_directory(_runs_dir(repo))
     reads.clear()
 
     with validation_records.manifest_cache():
-        first = validation_records._read_run_directory(_runs_dir(repo))
-        second = validation_records._read_run_directory(_runs_dir(repo))
+        first = run_store_fs.read_run_directory(_runs_dir(repo))
+        second = run_store_fs.read_run_directory(_runs_dir(repo))
 
     assert first == second == uncached
     assert len(reads) == 2
-    assert validation_records._MANIFEST_CACHE is None
+    assert run_store_fs._MANIFEST_CACHE is None
 
 
 def test_a_rewritten_manifest_is_re_read_inside_the_scope(repo):
@@ -111,10 +112,10 @@ def test_a_new_run_directory_is_seen_inside_the_scope(repo):
 def test_callers_get_copies_they_may_mutate(repo):
     _begin(repo)
     with validation_records.manifest_cache():
-        [first] = validation_records._read_run_directory(_runs_dir(repo))
+        [first] = run_store_fs.read_run_directory(_runs_dir(repo))
         first["artifacts"] = {"pruned_at": "never written"}
         first["lifecycle"] = "abandoned"
-        [second] = validation_records._read_run_directory(_runs_dir(repo))
+        [second] = run_store_fs.read_run_directory(_runs_dir(repo))
 
     assert second["lifecycle"] == "running"
     assert second["artifacts"] != {"pruned_at": "never written"}
@@ -131,8 +132,8 @@ def test_corrupt_and_mismatched_manifests_stay_excluded_inside_the_scope(repo):
     (_runs_dir(repo) / "run-no-manifest").mkdir()
 
     with validation_records.manifest_cache():
-        scanned = validation_records._read_run_directory(_runs_dir(repo))
-        rescanned = validation_records._read_run_directory(_runs_dir(repo))
+        scanned = run_store_fs.read_run_directory(_runs_dir(repo))
+        rescanned = run_store_fs.read_run_directory(_runs_dir(repo))
 
     assert [r["run_id"] for r in scanned] == [good["run_id"]]
     assert rescanned == scanned
@@ -142,14 +143,14 @@ def test_nested_scopes_share_the_outer_cache_and_it_ends_with_the_outer(repo, re
     _begin(repo)
     reads.clear()
     with validation_records.manifest_cache():
-        validation_records._read_run_directory(_runs_dir(repo))
+        run_store_fs.read_run_directory(_runs_dir(repo))
         with validation_records.manifest_cache():
-            validation_records._read_run_directory(_runs_dir(repo))
-        assert validation_records._MANIFEST_CACHE is not None
-        validation_records._read_run_directory(_runs_dir(repo))
+            run_store_fs.read_run_directory(_runs_dir(repo))
+        assert run_store_fs._MANIFEST_CACHE is not None
+        run_store_fs.read_run_directory(_runs_dir(repo))
 
     assert len(reads) == 1
-    assert validation_records._MANIFEST_CACHE is None
+    assert run_store_fs._MANIFEST_CACHE is None
 
 
 def test_selective_validation_runs_inside_a_manifest_cache_scope(monkeypatch):
@@ -157,11 +158,11 @@ def test_selective_validation_runs_inside_a_manifest_cache_scope(monkeypatch):
     monkeypatch.setattr(
         selective_validation,
         "_run",
-        lambda *a, **k: seen.append(validation_records._MANIFEST_CACHE is not None) or 0,
+        lambda *a, **k: seen.append(run_store_fs._MANIFEST_CACHE is not None) or 0,
     )
 
     rc = selective_validation.run({}, {}, base_rev="a", head_rev="b", runner=None)
 
     assert rc == 0
     assert seen == [True]
-    assert validation_records._MANIFEST_CACHE is None
+    assert run_store_fs._MANIFEST_CACHE is None

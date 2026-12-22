@@ -41,6 +41,8 @@ from . import (
     validation_ledger,
     validation_records,
 )
+from .modules.work.contracts.run_store import RunQuery
+from .modules.work.domain.run_records import run_order_key
 from .run import run
 
 #: The explicit opt-in. An env var, not a `--post-fix` flag: a new `work check` option would cut a
@@ -81,16 +83,10 @@ def requested() -> bool:
 
 
 def _completed_checks(main: Path, bead: str, branch: str) -> list[dict]:
-    root = validation_records._validation_root(main)
-    directory = root / "runs" if root else None
-    return [
-        value
-        for value in validation_records._read_run_directory(directory)
-        if value.get("phase") == "check"
-        and value.get("lifecycle") == "completed"
-        and value.get("bead") == bead
-        and value.get("branch") == branch
-    ]
+    store = validation_records.run_store(main)
+    if store is None:
+        return []
+    return store.runs(RunQuery(phase="check", lifecycle="completed", bead=bead, branch=branch))
 
 
 def select(
@@ -110,7 +106,7 @@ def _select(entry, main, bead, branch, current_tree, command) -> Selection | Fal
     runs = _completed_checks(main, bead, branch)
     if not runs:
         return Fallback("no completed full check recorded for this bead and branch")
-    latest = max(runs, key=validation_records._run_order_key)
+    latest = max(runs, key=run_order_key)
     if latest.get("verdict") != "red" or type(latest.get("exit_code")) is not int:
         return Fallback("the latest full check for this bead and branch was not a red run")
     if (

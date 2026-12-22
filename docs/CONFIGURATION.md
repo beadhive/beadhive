@@ -1814,6 +1814,49 @@ quiet admission. A free co-located cache is still reclaimed.
 | `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
 | `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
 
+## `work.validation_run_store` — run-record store adapter (host, opt-in) {#work-validation-run-store}
+
+Host-owned (bh-p65vt6). Chooses the adapter behind the run-record store port
+(`modules.work.contracts.run_store`) that every validation verdict read goes through: `bh work
+check`, `submit`, `merge`, `finish`, `bh release attest` and the release push's proof read.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.validation_run_store` | `filesystem` | `filesystem`, `sqlite` | `filesystem` lists and reads the directory of run manifests (`<git-private>/validation/runs/<run-id>/manifest.json`) on every lookup, as before. `sqlite` keeps a derived SQLite index of each manifest's lookup fields at `<git-private>/validation/index/runs.sqlite3` and answers run lookups from it. |
+
+What `sqlite` does, and what it never does:
+
+- **Manifests stay the truth and the audit trail.** Every write publishes the manifest first,
+  then the index row, in the same call. The adapter and its rebuild only read manifests: they
+  never delete, move, squash or rewrite one. An older bh (or a host on `filesystem`) keeps
+  reading and writing the same manifests.
+- **Every answer is verified.** Each lookup lists the `runs/` directory (names only) and compares
+  its fingerprint with the one the index last saw, so runs the index never saw (written by an
+  older bh, or while the key was off) are read in first. Unfinished runs are re-checked against
+  their manifest's identity (device, inode, mtime, ctime, size) on every lookup. Each manifest
+  returned is re-read and must still have the identity the index recorded; a mismatch repairs
+  the row and retries.
+- **It falls back, never fails.** A missing index is built from the manifests on the next
+  lookup; a truncated, corrupt or foreign one answers through the scan and is rebuilt. A query
+  the index cannot answer exactly (no constraint, a non-string value, or one that selects most of
+  the store) is answered by the scan.
+- **Concurrent processes** share the index in SQLite WAL mode with a busy timeout; upserts are
+  idempotent and re-read the manifest inside their write transaction, so the last writer always
+  records the current manifest.
+
+Opting in costs one build on the first lookup (about 3.5 s for the factory's 21.6k runs). On the
+factory store (December 2026) a read-only proof read of the v0.54.1 release keys (11 keys, 28
+lookups) took about 15 s through `filesystem` and about 2.3 s through `sqlite`. The index file
+can be deleted at any time; it is rebuilt on the next lookup.
+
+The key belongs to the host partition: set it with `bh config set work.validation_run_store
+sqlite --scope host` (the default scope). `--scope fleet` is refused, and only the host config
+document is read, so a fleet document or a per-hive override never switches a frame's store. The
+installed `bh` must include this change before the key is set: an older `bh` refuses the unknown
+key when it loads the host config. Rollback: `bh config unset work.validation_run_store`.
+Design: [run-record store port](design/run-record-store-port.md); operator steps (opt in, rebuild,
+roll back): [run-record index how-to](runbooks/run-record-index.md).
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
@@ -1996,6 +2039,30 @@ are ignored. The installed `bh` that `just bump` runs
 when it loads the host config. The step-2 `just bump` then `just release` path, the failure and
 recover path, and why trust rules R1 and R2 still hold are in
 [RELEASE-BUMP.md](RELEASE-BUMP.md#step-2-without-rs-proof-just-bump-then-just-release-bh-er64ua).
+
+### `release.lane` — the release lane (host) {#release-lane}
+
+| Key | Default | Effect |
+|---|---|---|
+| `release.lane` | `true` | HOST-only (bh-7yqvzp). While a release is in flight on this frame, from the moment `just bump` dispatches the bump commit B's `release-exact` run until the release push ends, every other remote validation dispatch from this frame (a molecule finish, a check routed remote, an advisory shadow) waits at admission and goes, in arrival order, when the lane clears. It is not run locally instead and not dropped. The release's own runs are never held: any gate of B itself (its `release-exact` run, or its own local release gate `bh release attest` routing a key or an advisory shadow remote) goes at once. `false` takes no lane and holds nothing, as before. |
+| `release.lane_max_hold_seconds` | `14400` | HOST-only. The longest the lane is held for a release that is neither pushed nor abandoned; past it the lane's keeper ends it, and any reader treats a lane taken longer ago than this as stale even if its owner pid is alive (a reused pid). `0` means no bound. |
+
+Why: a gate run on GitHub Actions fans out to about the account's concurrent-job limit, so a run
+dispatched beside B's run delays it (measured 2026-12-21: the last shard of a validate-dispatch run
+started a median 8.3 min after the run was created, worst 49 min; B's run alone needs under 2 min).
+
+A held dispatch prints `⏸ waiting for the release lane: release <sha> (pid <n>) ...` and, once
+admitted, how long it waited; the run manifests that gate then begins carry
+`release_lane: {release, waited_seconds}`. A gate running under a host slot gives the slot back
+while it waits. The lane lives in `<bh home>/state/release-lane.json`, owned by a keeper process
+`just bump` starts (`scripts/release_lane.py keep`, logged beside B's run log); `just bump` writes the
+lane naming the keeper, and the keeper only adopts that marker and never writes one, so a lane ended
+before the keeper starts stays ended (the keeper exits within a minute). The push line of
+`just release` ends it whether the push succeeds or fails; a refused step-2 push and
+`bh release recover --apply` end it too, and `scripts/release_lane.py end` ends it by hand (abandon).
+A lane whose keeper is gone is stale: the next reader clears it, says so, and does not honour it.
+`scripts/release_lane.py status` shows the lane. Set the keys with `--scope host`; `--scope fleet`
+is refused, and a value in `fleet.yaml` or a per-hive `release` override is ignored.
 
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 

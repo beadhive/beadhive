@@ -73,6 +73,43 @@ def release_preflight_defers_to_push(host=None) -> bool:
     return isinstance(section, dict) and section.get("preflight_defers_to_push") is True
 
 
+def _host_release(host=None) -> dict:
+    """The HOST document's ``release`` section (``{}`` when absent or unreadable)."""
+    try:
+        host = host if host is not None else _config.load_host()
+    except Exception:  # noqa: BLE001 -- an unreadable host layer reads as the defaults
+        return {}
+    section = host.get("release") if isinstance(host, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+#: ``release.lane_max_hold_seconds``'s default: four hours, past any release seen so far.
+RELEASE_LANE_MAX_HOLD_DEFAULT = 14400
+
+
+def release_lane_root() -> Path:
+    """Where this host keeps its release lane (bh-7yqvzp): ``<bh home>/state``."""
+    return Path(_config.home()) / "state"
+
+
+def release_lane_enabled(host=None) -> bool:
+    """``release.lane`` (bh-7yqvzp; default **true**): does THIS frame hold its release lane
+    while a release is in flight, so its other remote dispatches wait for the release's own
+    run?  HOST layer only, as :func:`release_preflight_defers_to_push`: only ``False`` itself
+    turns it off; an absent key or an unreadable host document reads on (the default)."""
+    return _host_release(host).get("lane") is not False
+
+
+def release_lane_max_hold_seconds(host=None) -> int:
+    """``release.lane_max_hold_seconds`` (bh-7yqvzp; default 14400, ``0`` no bound): the
+    longest the lane is held for a release that is neither pushed nor abandoned.  HOST layer
+    only; a value that is not a non-negative integer reads as the default."""
+    value = _host_release(host).get("lane_max_hold_seconds", RELEASE_LANE_MAX_HOLD_DEFAULT)
+    if type(value) is not int or value < 0:
+        return RELEASE_LANE_MAX_HOLD_DEFAULT
+    return value
+
+
 # ---- release channel staleness (bh-7daa6.6) ---------------------------------
 # How long `stable` may trail `latest` before `bh doctor` says so. Per-hive-overridable like the
 # rest of `release.*`, because the right number is a function of the hive's own release cadence.
@@ -236,6 +273,10 @@ __all__ = [
     "release_channel_stale_days",
     "release_channel_stale_releases",
     "release_preflight_defers_to_push",
+    "RELEASE_LANE_MAX_HOLD_DEFAULT",
+    "release_lane_enabled",
+    "release_lane_root",
+    "release_lane_max_hold_seconds",
     "claude_cfg",
     "claude_value",
     "claude_source",

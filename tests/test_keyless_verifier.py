@@ -13,7 +13,9 @@ Three layers of evidence, all offline:
   real cryptography end to end, and one broken property at a time (the leaf's validity, usage,
   SCT and SANs, the payload type) with every other signature still valid.
 * **The validator** in throwaway git repositories: another tree, another workflow blob, an
-  unknown validator digest, an unreachable commit and a missing commit each fail closed.
+  unknown validator digest, an unreachable commit and a missing commit each fail closed; the
+  digest is recomputed over the run's attested path set, and an outcome table pins what that
+  accepts (the v0.54.3 bootstrap) and what still refuses (bh-x66bre).
 
 No test opens a network connection: an autouse guard makes any socket use raise, and the
 adapter modules import no network module.  Keys are planted per test and never written.
@@ -43,7 +45,7 @@ from beadhive.modules.work.application.keyless_verifier import (
     keyless_pins,
 )
 from beadhive.modules.work.application.sigstore_offline import parse_trusted_root, verify_bundle
-from beadhive.modules.work.application.validator_digest import validator_digest
+from beadhive.modules.work.application.validator_digest import read_tree, validator_digest
 from beadhive.modules.work.contracts import attestation_verifier as port
 from beadhive.modules.work.contracts.attestation_verifier import (
     AttestationVerifier,
@@ -53,6 +55,7 @@ from beadhive.modules.work.contracts.attestation_verifier import (
 )
 from beadhive.modules.work.domain import keyless_policy
 from beadhive.modules.work.domain import remote_attestation as signed
+from beadhive.modules.work.domain import validator_digest as validator_domain
 from beadhive.modules.work.domain.keyless_policy import (
     REFUSAL_REASONS,
     CertificateClaims,
@@ -60,7 +63,11 @@ from beadhive.modules.work.domain.keyless_policy import (
     PinsError,
     Refusal,
 )
-from beadhive.modules.work.domain.validator_digest import validator_paths
+from beadhive.modules.work.domain.validator_digest import (
+    ValidatorDigest,
+    select_validator_blobs,
+    validator_paths,
+)
 from harness.synthetic_sigstore import SIGNED_AT, LeafShape, Sigstore, production_claims
 
 E12 = Path(__file__).resolve().parent / "fixtures" / "remote_attestation_e12"
@@ -903,6 +910,216 @@ def test_missing_validator_commit_is_a_failure_not_a_skip(sigstore, repo):
         sigstore, path, attestation, signer_commit=absent, digests=[_digest(path, commits["v1"])]
     )
     assert _reason(result) == "validator-commit-missing"
+
+
+# ---- the attested path set (bh-x66bre, trust ADR amendment VP) -------------------------------
+#
+# A run's validator is ``workflow_sha``, so its path set is that commit's constant, which can be
+# older than the candidate's: v0.54.3 added ``validate-git.yml`` to the candidate's set, absent
+# at the v0.54.2 ``workflow_sha``, and every remote key was refused.  The verifier recomputes
+# over the attested set; the table pins what that accepts and what still refuses.
+
+NEW_PATH = ".github/workflows/validate-git.yml"
+NEW_TOOLING = tuple(validator_domain.VALIDATOR_TOOLING_PATHS)
+OLD_TOOLING = tuple(entry for entry in NEW_TOOLING if entry != NEW_PATH)
+SETUP_DIR = ".github/actions/validate-setup/"
+DROPPED = "scripts/toolchain.toml"
+
+
+def _set_of(tooling) -> tuple[str, ...]:
+    return tuple(sorted({WORKFLOW, *tooling}))
+
+
+def _write_set(repo: Path, tooling, marker: str) -> None:
+    for entry in _set_of(tooling):
+        path = entry + "action.yml" if entry.endswith("/") else entry
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"planted {path} {marker}\n")
+
+
+def _honest(repo: Path, commit: str, paths) -> dict:
+    """The ``validator`` object an honest writer at ``commit`` records for path set ``paths``."""
+    blobs = select_validator_blobs(read_tree(commit, repo=repo), paths)
+    return ValidatorDigest.of(commit, blobs).to_json()
+
+
+@pytest.fixture
+def path_set_repo(tmp_path, git_env):
+    """``main``: ``old`` holds the old path set, ``new`` adds ``NEW_PATH`` (the candidate's
+    set), ``grown`` adds a file under the setup directory that no attested set names."""
+    path = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    _write_set(path, OLD_TOOLING, "v1")
+    old = _commit(path, "validator: the old path set")
+    _write_set(path, NEW_TOOLING, "v1")
+    new = _commit(path, "validator: the new path set")
+    (path / SETUP_DIR / "extra.sh").write_text("planted extra\n")
+    grown = _commit(path, "validator: a file added under the setup directory")
+    commits = {"old": old, "new": new, "grown": grown}
+    sets = {
+        "old": _honest(path, old, _set_of(OLD_TOOLING)),
+        "new": _honest(path, new, _set_of(NEW_TOOLING)),
+        "shrunk": _honest(path, new, tuple(p for p in _set_of(NEW_TOOLING) if p != DROPPED)),
+        "no-workflow": _honest(path, new, tuple(p for p in _set_of(NEW_TOOLING) if p != WORKFLOW)),
+    }
+    return path, commits, sets
+
+
+def _attested(sets, row: str) -> dict:
+    """The ``validator`` object of each row's attestation."""
+    return {
+        "old": sets["old"],
+        "new": sets["new"],
+        "absent": sets["new"],
+        "shrunk": sets["shrunk"],
+        "no-workflow": sets["no-workflow"],
+        "mismatch": {"digest": sets["old"]["digest"], "paths": sets["new"]["paths"]},
+        # The honest digest, but its paths out of order: the signed set must be the sorted one.
+        "unsorted": {"digest": sets["new"]["digest"], "paths": sets["new"]["paths"][::-1]},
+        # The honest digest, but the setup directory as one entry rather than its blobs: it
+        # selects the same blobs, yet the coverage check names blobs, so it refuses.
+        "directory-entry": {
+            "digest": sets["new"]["digest"],
+            "paths": sorted(
+                {SETUP_DIR, *(p for p in sets["new"]["paths"] if not p.startswith(SETUP_DIR))},
+                key=str.encode,
+            ),
+        },
+    }[row]
+
+
+#: (id, candidate tooling, validator commit, attested object, allow-listed sets, outcome, detail)
+PATH_SET_TABLE = [
+    ("matches-candidate", NEW_TOOLING, "new", "new", ("new",), "accept", None),
+    # v0.54.3: the candidate's constant has a path absent at workflow_sha; the run attested the
+    # older set, which is allow-listed.  Today this refuses (validator-digest-mismatch).
+    ("bootstrap-v0543", NEW_TOOLING, "old", "old", ("old",), "accept", None),
+    (
+        "absent-at-workflow-sha",
+        NEW_TOOLING,
+        "old",
+        "absent",
+        ("new",),
+        "validator-digest-mismatch",
+        "absent at the commit",
+    ),
+    (
+        "shrunk-not-allow-listed",
+        NEW_TOOLING,
+        "new",
+        "shrunk",
+        ("new",),
+        "validator-digest-unknown",
+        None,
+    ),
+    (
+        "unsorted",
+        NEW_TOOLING,
+        "new",
+        "unsorted",
+        ("new",),
+        "validator-digest-mismatch",
+        "is not the",
+    ),
+    (
+        "directory-entry",
+        NEW_TOOLING,
+        "new",
+        "directory-entry",
+        ("new",),
+        "validator-digest-mismatch",
+        "omits .github/actions/validate-setup/action.yml",
+    ),
+    (
+        "recomputed-not-attested",
+        NEW_TOOLING,
+        "new",
+        "mismatch",
+        ("old", "new"),
+        "validator-digest-mismatch",
+        "is not the",
+    ),
+    (
+        "directory-grown",
+        NEW_TOOLING,
+        "grown",
+        "new",
+        ("new",),
+        "validator-digest-mismatch",
+        "omits .github/actions/validate-setup/extra.sh",
+    ),
+    (
+        "no-verdict-workflow",
+        NEW_TOOLING,
+        "new",
+        "no-workflow",
+        ("new", "no-workflow"),
+        "validator-digest-mismatch",
+        "does not name the verdict workflow",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("candidate", "at", "row", "allowed", "outcome", "detail"),
+    [row[1:] for row in PATH_SET_TABLE],
+    ids=[row[0] for row in PATH_SET_TABLE],
+)
+def test_the_validator_is_verified_over_the_attested_path_set(
+    monkeypatch, path_set_repo, candidate, at, row, allowed, outcome, detail
+):
+    path, commits, sets = path_set_repo
+    monkeypatch.setattr(validator_domain, "VALIDATOR_TOOLING_PATHS", candidate)
+    verifier = KeylessVerifier(
+        backend=BACKEND,
+        pins=keyless_pins(_config(path, b"", [])),
+        trusted_root=b"",
+        validator_digests=[sets[name]["digest"] for name in allowed],
+        repo=path,
+        integration_branch="main",
+    )
+    attested = _attested(sets, row)
+    if outcome == "accept":
+        local = verifier._check_validator(commits[at], {"validator": attested})
+        assert local.commit == commits[at]
+        assert local.digest == attested["digest"]
+        return
+    with pytest.raises(keyless_policy.VerificationRefusal) as refused:
+        verifier._check_validator(commits[at], {"validator": attested})
+    assert refused.value.refusal.reason == outcome
+    if detail is not None:
+        assert detail in refused.value.refusal.detail
+
+
+def test_the_v0543_bootstrap_verifies_end_to_end(monkeypatch, sigstore, path_set_repo):
+    # The attestation is written by the old validator (its own constant), then verified by a
+    # candidate whose constant names NEW_PATH, absent at workflow_sha: the case v0.54.3 refused.
+    path, commits, sets = path_set_repo
+    monkeypatch.setattr(validator_domain, "VALIDATOR_TOOLING_PATHS", OLD_TOOLING)
+    attestation = _attestation(path, commits["old"])
+    assert attestation["validator"] == sets["old"]
+    monkeypatch.setattr(validator_domain, "VALIDATOR_TOOLING_PATHS", NEW_TOOLING)
+    with pytest.raises(validator_domain.ValidatorDigestError, match="absent at the commit"):
+        validator_digest(commits["old"], workflow=WORKFLOW, repo=path)  # today's recomputation
+    result = _run(
+        sigstore, path, attestation, signer_commit=commits["old"], digests=[sets["old"]["digest"]]
+    )
+    assert isinstance(result, VerifiedAttestation), result
+    assert result.validator.digest == sets["old"]["digest"]
+    assert list(result.validator.paths) == sets["old"]["paths"]
+
+
+def test_an_attestation_without_a_path_set_is_refused_by_the_schema(sigstore, path_set_repo):
+    # The schema requires validator.paths: a document without it never reaches the validator
+    # check, so it is refused as attestation-schema, as before the attested path set.
+    path, commits, sets = path_set_repo
+    attestation = _attestation(path, commits["new"])
+    del attestation["validator"]["paths"]
+    result = _run(
+        sigstore, path, attestation, signer_commit=commits["new"], digests=[sets["new"]["digest"]]
+    )
+    assert _reason(result) == "attestation-schema"
 
 
 # ---- the rest of the fail-closed edges ------------------------------------------------------
