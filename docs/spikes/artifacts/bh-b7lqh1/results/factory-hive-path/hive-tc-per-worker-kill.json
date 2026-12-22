@@ -1,0 +1,93 @@
+{
+  "label": "hive-tc-per-worker-kill",
+  "cmd": "uv run --frozen pytest -p tc_dolt_plugin -n 3 -m integration tests/test_work_container_refresh_int.py tests/test_plan_repair.py -q -p no:cacheprovider",
+  "rc": -9,
+  "wall_s": 24.3,
+  "killed": true,
+  "peak": {
+    "host_rss_kb": 710216,
+    "host_pss_kb": 516380,
+    "container_bytes": 132816896,
+    "total_mb": 820.2,
+    "host_procs": 7,
+    "servers": 0,
+    "containers": 6,
+    "dolt_containers": 3
+  },
+  "peak_bd_dolt_processes": {
+    "bd -C": 1,
+    "bd db-proxy-child": 1,
+    "bd init": 1
+  },
+  "left_at_kill": {
+    "processes": [
+      {
+        "pid": 2919751,
+        "argv": [
+          "bd",
+          "-C",
+          "/home/bees/scratch/bh-b7lqh1/tmp-hive-tc-per-worker-kill/pytest-of-bees/pytest-0/popen-gw2/test_claim_group_of_hash_id_ch0/workspace/github/myorg/myrepo"
+        ]
+      },
+      {
+        "pid": 2919795,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      }
+    ],
+    "containers": 6
+  },
+  "containers_gone_after_s": 12.2,
+  "left_after_linger": {
+    "seconds_after_kill": 72.2,
+    "processes": [
+      {
+        "pid": 2919751,
+        "argv": [
+          "bd",
+          "-C",
+          "/home/bees/scratch/bh-b7lqh1/tmp-hive-tc-per-worker-kill/pytest-of-bees/pytest-0/popen-gw2/test_claim_group_of_hash_id_ch0/workspace/github/myorg/myrepo"
+        ]
+      },
+      {
+        "pid": 2919795,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      }
+    ]
+  },
+  "left_after": {
+    "processes": [
+      {
+        "pid": 2919751,
+        "argv": [
+          "bd",
+          "-C",
+          "/home/bees/scratch/bh-b7lqh1/tmp-hive-tc-per-worker-kill/pytest-of-bees/pytest-0/popen-gw2/test_claim_group_of_hash_id_ch0/workspace/github/myorg/myrepo"
+        ]
+      },
+      {
+        "pid": 2919795,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      }
+    ],
+    "containers": [],
+    "tmpdir_kb": 2268,
+    "tmpdir_top": [
+      "beads-circuit",
+      "bh-dolt-root-fhdmwlm2",
+      "pytest-of-bees",
+      "uv-51157a09074e2a40.lock"
+    ]
+  }
+}
