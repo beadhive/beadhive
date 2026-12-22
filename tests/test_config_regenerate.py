@@ -178,7 +178,10 @@ def test_validate_warns_about_a_global_value_and_accepts_a_hive_value():
     hive_only = {"schema_version": SCHEMA_VERSION, "managed_repos": [_hive([GENERATOR])]}
     assert validate_config(hive_only) == []
 
-    global_value = {"schema_version": SCHEMA_VERSION, "work": {"conflict": {"regenerate": []}}}
+    global_value = {
+        "schema_version": SCHEMA_VERSION,
+        "work": {"conflict": {"regenerate": [GENERATOR]}},
+    }
     problems = validate_config(global_value)
     assert [p["level"] for p in problems] == ["warning"]
     assert "per-hive only" in problems[0]["message"]
@@ -186,6 +189,28 @@ def test_validate_warns_about_a_global_value_and_accepts_a_hive_value():
 
     unset = {"schema_version": SCHEMA_VERSION, "work": {"conflict": {"union_globs": ["*.jsonl"]}}}
     assert validate_config(unset) == []
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        pytest.param({"conflict": {"regenerate": []}}, id="explicit-empty"),
+        pytest.param({"conflict": {}}, id="absent"),
+        pytest.param(None, id="no-work-section"),
+    ],
+)
+def test_an_empty_or_absent_global_value_validates_clean(work):
+    cfg = {"schema_version": SCHEMA_VERSION}
+    if work is not None:
+        cfg["work"] = work
+    assert validate_config(cfg) == []
+
+
+def test_a_default_model_dump_validates_clean():
+    # model_dump() always carries the default ``regenerate: []``; that is not a global value.
+    dump = BeadhiveConfig.model_validate({"schema_version": SCHEMA_VERSION}).model_dump()
+    assert dump["work"]["conflict"]["regenerate"] == []
+    assert validate_config(dump) == []
 
 
 def test_validate_reports_an_invalid_hive_entry_as_an_error():
