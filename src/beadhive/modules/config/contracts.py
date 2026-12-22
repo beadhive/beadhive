@@ -2708,6 +2708,56 @@ GATE_PROFILE_ALL = "all"
 GATE_PROFILE_DEFAULT = "default"
 
 
+class GateStatefulProbeConfig(_Section):
+    """`work.gate.stateful_probe` -- impact-selected stateful tests at check/submit (bh-k4g7z0).
+
+    When a phase's profile leaves the stateful key out, a change that invalidates it still runs
+    the test modules it touched plus the hive's declared repo-policy tests, under the stateful
+    lane's enforcing data-read guard. The hive declares what to run in an in-tree manifest; a tree
+    without one runs nothing extra."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        True,
+        description=(
+            "Run the stateful probe at the listed phases when the change invalidates the "
+            "manifest's stateful key and the gate does not already run that key. false is the "
+            "rollback (the phase's profile only, as before)."
+        ),
+    )
+    phases: list[str] = Field(
+        default_factory=lambda: ["check", "submit"],
+        description="Lifecycle phases that run the probe (names from work.gate.profiles).",
+    )
+    manifest: str = Field(
+        "tests/stateful_probe.toml",
+        description=(
+            "Repo-relative path of the probe manifest, read from the validated tree: the probe "
+            "command, which changed test modules select themselves, and the repo-policy test "
+            "groups with the paths that select them. Absent at that tree: no probe."
+        ),
+    )
+
+    @field_validator("phases")
+    @classmethod
+    def _known_phases(cls, v):
+        unknown = sorted(set(v) - set(GATE_PHASES))
+        if unknown:
+            raise ValueError(
+                f"unknown work.gate.stateful_probe phase(s) {unknown}: "
+                f"name one of {list(GATE_PHASES)}"
+            )
+        return v
+
+    @field_validator("manifest")
+    @classmethod
+    def _manifest_not_blank(cls, v):
+        if not v.strip():
+            raise ValueError("work.gate.stateful_probe.manifest must not be blank")
+        return v
+
+
 def _gate_profile_names(value: str | list[str]) -> list[str]:
     return [value] if isinstance(value, str) else list(value)
 
@@ -2747,6 +2797,10 @@ class GateConfig(_Section):
         description="High-water carry source discovery.",
     )
     push: GatePushConfig = Field(default_factory=GatePushConfig)
+    stateful_probe: GateStatefulProbeConfig = Field(
+        default_factory=GateStatefulProbeConfig,
+        description="Impact-selected stateful tests at check/submit (bh-k4g7z0).",
+    )
 
     @field_validator("profiles")
     @classmethod

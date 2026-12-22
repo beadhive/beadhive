@@ -10,7 +10,9 @@ import pytest
 ROOT = Path(__file__).parents[1]
 JUSTFILE = ROOT / "justfile"
 AUTO_WORKER_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
-MEASURED_WORKER_BOUNDS = frozenset({"{{integration_workers}}", "{{stateful_workers}}"})
+MEASURED_WORKER_BOUNDS = frozenset(
+    {"{{integration_workers}}", "{{stateful_workers}}", "{{stateful_probe_workers}}"}
+)
 GRANT_WORKERS = re.compile(r"^\$\{BH_GRANT_CPUS:-(?P<default>\{\{\w+\}\}|[^{}$]+)\}$")
 WORKER_ARG = re.compile(r"(?:^|\s)(?:-n\s*|--numprocesses(?:=|\s+))(?P<workers>[^\s\\]+)")
 
@@ -189,3 +191,11 @@ def test_marker_coverage_and_serial_debugging_contracts_remain() -> None:
     assert '--deselect "tests/test_host_fence_int.py::' not in text
     assert "-m 'not integration' --cov=src/beadhive --cov-report=term-missing" in text
     assert "`uv run pytest -n0 ...` forces serial" in text
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_stateful_probe_recipe_runs_a_small_fixed_worker_bound() -> None:
+    """The check/submit probe (bh-k4g7z0) runs a few modules: 4 workers, never the lane's 16."""
+    text = JUSTFILE.read_text()
+    assert 'stateful_probe_workers := env_var_or_default("BH_STATEFUL_PROBE_WORKERS", "4")' in text
+    assert "pytest_with_report.py -n {{stateful_probe_workers}} --dist {{test_dist}}" in text

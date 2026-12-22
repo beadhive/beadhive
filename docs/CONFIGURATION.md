@@ -1640,6 +1640,64 @@ routing rule bh uses instead is in
 Worked example (the operator-approved bh profiles) and the per-field rollback table:
 [ATTEST-KEYS.md](ATTEST-KEYS.md#gate-settings-reference).
 
+## `work.gate.stateful_probe` — impact-selected stateful tests at check and submit
+
+When the `check` or `submit` profile leaves the `stateful` key out (the bh `fast` profile does), a
+test the stateful lane's enforcing data-read guard rejects, or a whole-repo policy test such as the
+private-path policy, used to go red only at `bh work finish`. The probe (bh-k4g7z0) runs a small
+part of that lane at check and submit instead:
+
+- It runs only when the gate's own impact selection (the configured resolver, over the whole
+  catalog) invalidates the stateful key, and only when this phase does not already run that key.
+  A change the stateful key would not run for, such as a docs-only change, adds no stateful tests.
+- It runs the test modules the change added or modified, plus each repo-policy group whose `when`
+  globs match a changed path. The hive declares both in an in-tree manifest, read from the
+  validated tree. In this repo that is `tests/stateful_probe.toml`, which lists the private-path
+  policy and its siblings, the private-path rules and the data-read guard's own tests.
+- It runs through the manifest's `cmd` with the selected paths appended. Here that is
+  `just stateful-probe`: the stateful lane's marker expression, fence and
+  `BH_DATA_READ_GUARD=enforce`, on `BH_STATEFUL_PROBE_WORKERS` workers (default 4), with the
+  registered root-composition tests dropped as that lane drops them.
+- It is one more required key of the gate, named `stateful-probe`, and it always runs locally.
+  Its command names the exact selection, so its ledger verdict is keyed by the tree and that
+  selection, and `submit` reuses a green `check` of the same tree.
+
+Before any key runs, the check output prints the selection and the full key's measured cost:
+
+```text
+  → stateful-probe: 10 test module(s) in place of the full stateful key (the full stateful key's median is 477s)
+    changed test modules: 3
+    policy group repo-policy: 7 module(s)
+      tests/test_bd_invocation_seam.py
+      ...
+      tests/test_private_path_policy.py
+      ...
+  ✗ stateful-probe: ran red (exit 1) (68.016s)
+```
+
+That is the replay of bh-5ctrpz's tree, whose new `.lock` literal the private-path policy rejects.
+The replay of bh-jur4jg's container before bh-jur4jg.4 selects 22 modules and fails on the
+same nine data-read guard errors, in 70 s. Both reds used to surface only at `finish`.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.gate.stateful_probe.enabled` | `true` | bool, per hive or global | Run the probe at the listed phases. A non-bool value keeps it on. Rollback: `false` (the phase profile only, as before). |
+| `work.gate.stateful_probe.phases` | `[check, submit]` | list of gate phases | Phases that run the probe. A phase whose profile already runs the stateful key skips it. |
+| `work.gate.stateful_probe.manifest` | `tests/stateful_probe.toml` | repo-relative path | The manifest read from the validated tree. A tree without one runs no probe. A manifest that does not parse fails the gate; it is never skipped. |
+
+The manifest (schema 1):
+
+| Field | Meaning |
+|---|---|
+| `key` | The catalog key the probe stands in for (default `stateful`). The probe runs only when the change invalidates it. |
+| `cmd` | The probe command. bh appends the selected repo-relative test paths. |
+| `tests` | fnmatch globs (`*` also crosses `/`): a changed path matching one, and still present, selects itself. |
+| `exclude` | fnmatch globs a changed path must not match (for example `tests/fixtures/*`). |
+| `[[policy]]` | Groups with `name`, `when` (globs over changed paths) and `tests` (modules added when any `when` glob matches; those missing at the tree are dropped). |
+
+Changes to a harness module or `conftest.py` are not expanded to their importers; only the
+declared groups add tests. The full stateful key still runs at `finish`.
+
 ## Pants removal
 
 The Pants impact backend and the `beadhive-pants` plugin were **removed** (bh-l9c12c, epic
