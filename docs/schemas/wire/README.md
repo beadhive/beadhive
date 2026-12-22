@@ -38,8 +38,9 @@ Adding a verb therefore publishes the next minor release:
 2. Run `just wire-publish`. It cuts the next minor release (for example 1.5.0 → 1.6.0) by copying
    the latest release directory, rendering the live catalog into it, bumping `release_version` in
    its `release.json` and `conformance.json`, and appending it to `index.json` as `latest`. It
-   then regenerates everything derived from the catalog: the transport projection inventory, the
-   package contract bundle, the contract compatibility report, and the closeout digests.
+   then regenerates everything derived from the catalog: the package contract bundle, the
+   contract compatibility report, and the closeout digests. The transport projection inventory
+   is not committed; `tests/test_transport_inventory.py` renders and validates it fresh.
 3. Regenerate the Typer tree dump the Rust tree diff reads,
    `uv run python scripts/render_typer_tree.py` (`crates/beadhive/tests/fixtures/typer-tree.json`).
    It is not derived from the catalog, so `just wire-publish` does not write it.

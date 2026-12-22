@@ -167,10 +167,6 @@ def _artifact_check_commands(python: Path) -> tuple[tuple[str, list[str]], ...]:
             [str(python), "scripts/config_dependency_ledger.py", "--check"],
         ),
         (
-            "architectureConfigMetrics",
-            [str(python), "scripts/config_module_metrics.py", "--check"],
-        ),
-        (
             "configurationSchema",
             [str(python), "scripts/generate_config_schema.py", "--check"],
         ),

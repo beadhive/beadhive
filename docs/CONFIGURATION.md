@@ -2094,9 +2094,10 @@ Opting in accepts a merge risk: textual and semantic conflicts, lost push races 
 claims between frames. Nothing prevents them; validation, the secret scan and the lease on the
 push catch what would break the integration branch, and the warnings and reports make the rest
 visible. Keep concurrent beads on separate modules with `path:` and `component:` labels (the
-claim-time overlap warning reads them through `docs/design/module-inventory-v1.json`). The
-operator guide and the rollout runbook, with rollback and how to read the double-claim counts
-after a week, are in [MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
+claim-time overlap warning maps them to modules through the module inventory, built in process
+from the main clone and cached under `.bh/generated/`). The operator guide and the rollout
+runbook, with rollback and how to read the double-claim counts after a week, are in
+[MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
 `work.integration.max_retries` (below), `work.integration_branch` (default `main`),
 `work.push_remote` (default `origin`; `upstream` is refused in shared mode) and, for review,
 [`work.beads.route`](#work-beads).

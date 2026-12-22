@@ -97,3 +97,9 @@ bom.json
 # Cargo build output (the Rust workspace, crates/). Kept per checkout and on disk; scripts/rust-env.sh
 # moves it off a memory-backed checkout root.
 /target/
+
+# Generated local outputs that are not committed (generated-artifacts ADR, Amendment 1, step A):
+# the config structural metrics, the transport projection inventory and the module inventory
+# cache. `.bh/` is otherwise ignored only through .git/info/exclude, which a fresh clone or a
+# CI checkout does not have.
+/.bh/generated/
