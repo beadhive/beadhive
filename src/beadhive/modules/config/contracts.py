@@ -1015,6 +1015,37 @@ class ValidationMemoryConfig(_Section):
         return _memory_size(value, name=info.field_name, allow_zero=True)
 
 
+class AgentAdmissionConfig(_Section):
+    """Memory admission for ``bh work claim``/``assign`` (bh-1v6c71); off by default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Refuse `bh work claim` and `bh work assign` while the host is short of memory, so "
+            "parallel dispatchers cannot drive it into OOM. Off by default."
+        ),
+    )
+    floor: str = Field(
+        "10%",
+        description=(
+            "Refuse when MemAvailable is below this size (bytes, K/M/G/T, or a percentage of "
+            "RAM); 0 or none disables the check."
+        ),
+    )
+    tmpfs_max: str = Field(
+        "none",
+        description=(
+            "Refuse when RAM-backed shared memory (Shmem, which counts tmpfs scratch) exceeds "
+            "this size (bytes, K/M/G/T, or a percentage of RAM); none disables the check."
+        ),
+    )
+
+    @field_validator("floor", "tmpfs_max", mode="before")
+    @classmethod
+    def _bound(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
 class ValidationDiskConfig(_Section):
     """Free-disk admission floor for validation runs (bh-0mif2a)."""
 
@@ -2978,6 +3009,13 @@ class WorkConfig(_Section):
         description=(
             "Host memory policy for validation children: MemoryHigh/MemoryMax in the user "
             "systemd scope and a MemAvailable admission floor."
+        ),
+    )
+    agent_admission: AgentAdmissionConfig = Field(
+        default_factory=AgentAdmissionConfig,
+        description=(
+            "Host memory admission for `bh work claim`/`assign`: refuse, with the numbers, when "
+            "MemAvailable is below the floor or tmpfs scratch exceeds its cap. Off by default."
         ),
     )
     validation_disk: ValidationDiskConfig = Field(

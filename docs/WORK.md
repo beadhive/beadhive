@@ -315,6 +315,10 @@ work:
     admission_floor: "10%"        # wait until MemAvailable >= this; 0/none disables
     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits indefinitely
     admission_poll_seconds: 5
+  agent_admission:                # opt-in: refuse claim/assign when the host is short of memory
+    enabled: false
+    floor: "10%"                  # refuse when MemAvailable is below this; 0/none disables
+    tmpfs_max: "none"             # refuse when Shmem (tmpfs scratch) exceeds this; none disables
   validation_disk:                # refuse to start when a filesystem a run writes is short of space
     enabled: true
     floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR

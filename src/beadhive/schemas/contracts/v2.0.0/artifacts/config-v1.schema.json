@@ -1,5 +1,31 @@
 {
   "$defs": {
+    "AgentAdmissionConfig": {
+      "additionalProperties": false,
+      "description": "Memory admission for ``bh work claim``/``assign`` (bh-1v6c71); off by default.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Refuse `bh work claim` and `bh work assign` while the host is short of memory, so parallel dispatchers cannot drive it into OOM. Off by default.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "floor": {
+          "default": "10%",
+          "description": "Refuse when MemAvailable is below this size (bytes, K/M/G/T, or a percentage of RAM); 0 or none disables the check.",
+          "title": "Floor",
+          "type": "string"
+        },
+        "tmpfs_max": {
+          "default": "none",
+          "description": "Refuse when RAM-backed shared memory (Shmem, which counts tmpfs scratch) exceeds this size (bytes, K/M/G/T, or a percentage of RAM); none disables the check.",
+          "title": "Tmpfs Max",
+          "type": "string"
+        }
+      },
+      "title": "AgentAdmissionConfig",
+      "type": "object"
+    },
     "AlertsConfig": {
       "additionalProperties": false,
       "description": "Host-local disk-pressure policy for the agent-steering alert surface.",
@@ -6729,6 +6755,10 @@
       "additionalProperties": false,
       "description": "Integration-plane driver (`bh work`) settings — drives a bead assigned -> merged.",
       "properties": {
+        "agent_admission": {
+          "$ref": "#/$defs/AgentAdmissionConfig",
+          "description": "Host memory admission for `bh work claim`/`assign`: refuse, with the numbers, when MemAvailable is below the floor or tmpfs scratch exceeds its cap. Off by default."
+        },
         "always_run": {
           "default": "",
           "description": "OPTIONAL command run before any recorded validation verdict is honored — the small set a TREE hash cannot vouch for, because it reads git METADATA rather than file content (`git describe`, commit counts, tag-derived versions). E.g. `./scripts/isolate --profile gate -- uv run pytest -m always_run`. Spawned opaquely in the hive's own clone; bh never learns what it selects. Absent (the default) is fully supported: a hit is honored whole, exactly as before. A non-zero exit REFUSES the hit and seals the ledger for the rest of the process, so that failure can never become an attestation (attested-green ADR, git-metadata asterisk; bh-ehmd8). It is paid on every HIT, so keep it seconds, not minutes.",
