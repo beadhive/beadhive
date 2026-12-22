@@ -4,7 +4,8 @@ The 2026-12-21 retrospective counted by hand how many of a molecule's leaves wer
 repairs (a reconcile after main moved, a fix for a failure seen only at finish) instead of planned
 work, and how long each molecule took from kickoff to landed. This module is that count as a
 repeatable, pure computation over bead rows (``bd list --parent`` / ``bd show`` JSON) plus, when
-available, the integration branch's molecule merge commits. ``bh release measures`` is the CLI.
+available, the integration branch's molecule merge commits. The report is
+``scripts/molecule_measures.py`` (not a ``bh`` subcommand; see ``docs/MOLECULE-MEASURES.md``).
 
 The classification rule is documented in ``docs/MOLECULE-MEASURES.md``; the short form:
 
