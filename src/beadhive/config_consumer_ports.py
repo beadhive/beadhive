@@ -106,6 +106,7 @@ work_settings = CapabilitySettings(
         "validate_cmd",
         "validation_bypass_enabled",
         "validation_mode",
+        "validation_run_store",
         "work_identity",
         "work_landing",
         "work_runtime",

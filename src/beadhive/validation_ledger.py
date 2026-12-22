@@ -101,6 +101,7 @@ import typer
 
 from . import otel, private_paths, registry, test_report, validation_records
 from .config_consumer_ports import work_settings as config
+from .modules.work.domain.run_records import run_order_key
 from .run import missing_binary, run
 
 if TYPE_CHECKING:
@@ -505,6 +506,7 @@ def _migrate_legacy_ledger(entry) -> int:
     if not isinstance(value, list):
         return 0
 
+    store = validation_records.run_store_at(root / "validation")
     imported = 0
     failed = False
     keys: set[tuple[str, str]] = set()
@@ -542,7 +544,6 @@ def _migrate_legacy_ledger(entry) -> int:
         sha = row.get("sha") if isinstance(row.get("sha"), str) and row.get("sha") else None
         if sha is not None and sha not in observed:
             observed.append(sha)
-        directory = root / "validation" / "runs" / run_id
         manifest = {
             "schema": 1,
             "run_id": run_id,
@@ -577,10 +578,7 @@ def _migrate_legacy_ledger(entry) -> int:
         if isinstance(row.get("report"), dict):
             manifest["summary"] = {"counts": row["report"], "tree": tree}
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / "manifest.json"
-            if not path.exists():
-                validation_records._write_manifest(path, manifest)
+            if store.import_manifest(manifest):
                 imported += 1
             keys.add((tree, key))
         except OSError:
@@ -630,13 +628,13 @@ def _pointer_from_runs(tree: str, key: str, runs: list[dict]) -> tuple[dict | No
     writer's :func:`_sync_index` and the operator's :func:`reindex` all derive the same bytes.
     """
     runs = [run for run in runs if run.get("tree") == tree and run.get("command_hash") == key]
-    latest = max(runs, key=validation_records._run_order_key, default=None)
+    latest = max(runs, key=run_order_key, default=None)
     if latest is None or not validation_records.is_qualifying_green(latest):
         return None, _refusal(latest)
     at = _run_timestamp(latest)
     if at is None:
         return None, "newest green run has no valid completion time"
-    runs = sorted(runs, key=validation_records._run_order_key)
+    runs = sorted(runs, key=run_order_key)
     shas = []
     for run_record in runs:
         if not validation_records.is_qualifying_green(run_record):
@@ -693,10 +691,11 @@ def _sync_index(entry, tree: str, key: str) -> bool:
     root = git_root / "validation" if git_root else None
     if root is None:
         return False
-    with validation_records._verdict_transaction(root) as locked:
+    store = validation_records.run_store_at(root)
+    with store.transaction() as locked:
         if not locked:
             return False
-        runs = validation_records._read_run_directory(root / "runs")
+        runs = store.runs()
         return _sync_index_from_runs(tree, key, runs, root)
 
 
@@ -705,15 +704,15 @@ def rebuild_verdict_index(entry) -> int:
     hive = registry.hive_dir(entry)
     git_root = private_paths.git_private_root(hive)
     root = git_root / "validation" if git_root else None
-    runs_dir = root / "runs" if root else None
-    if runs_dir is None or not runs_dir.is_dir():
+    store = validation_records.run_store_at(root) if root is not None else None
+    if store is None or not store.has_runs():
         return 0
-    with validation_records._verdict_transaction(root) as locked:
+    with store.transaction() as locked:
         if not locked:
             return 0
         # The snapshot and every pointer commit share the transaction held by production
         # manifest writers, so none can become stale between this read and its atomic replace.
-        retained_runs = validation_records._read_run_directory(runs_dir)
+        retained_runs = store.runs()
         keys = {
             (run["tree"], run["command_hash"])
             for run in retained_runs
@@ -769,13 +768,13 @@ def reindex(entry, *, tree: str | None = None, dry_run: bool = False) -> list[Re
     hive = registry.hive_dir(entry)
     git_root = private_paths.git_private_root(hive)
     root = git_root / "validation" if git_root else None
-    runs_dir = root / "runs" if root else None
-    if root is None or runs_dir is None or not runs_dir.is_dir():
+    store = validation_records.run_store_at(root) if root is not None else None
+    if root is None or store is None or not store.has_runs():
         return []
-    with validation_records._verdict_transaction(root) as locked:
+    with store.transaction() as locked:
         if not locked:
             return None
-        retained_runs = validation_records._read_run_directory(runs_dir)
+        retained_runs = store.runs()
         keys = sorted(
             {
                 (run["tree"], run["command_hash"])
@@ -1053,7 +1052,7 @@ def _crash_left_pointer(
         and older.get("tree") == tree
         and older.get("command_hash") == key
         and validation_records.is_qualifying_green(older)
-        and validation_records._run_order_key(older) < validation_records._run_order_key(source)
+        and run_order_key(older) < run_order_key(source)
     )
 
 

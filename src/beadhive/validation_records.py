@@ -3,6 +3,12 @@
 Runs are execution facts; uses are gate decisions.  They deliberately have different
 identities so concurrent executions and repeated/reused decisions never overwrite one another.
 All state lives below the shared git-private root, never in a verification checkout.
+
+The records themselves sit behind the run-record store port
+(``modules.work.contracts.run_store.RunRecordStore``); :func:`run_store` is where a hive's store
+is composed (today the filesystem adapter, ``modules.work.adapters.run_store_fs``). This module
+keeps the lifecycle policy -- what a run, a verdict and a use mean -- and reaches the store only
+through the port.
 """
 
 from __future__ import annotations
@@ -11,19 +17,19 @@ import datetime as dt
 import json
 import os
 import re
-import secrets
 import shutil
 import signal
-import stat
 import statistics
-import threading
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal
 
 from . import host, private_paths, state_services
+from .config_consumer_ports import work_settings as config
 from .modules.state import ValidationQuery, ValidationRecord
+from .modules.work.adapters import run_store_fs, run_store_index
+from .modules.work.adapters.run_store_fs import manifest_cache as manifest_cache
+from .modules.work.contracts.run_store import RunQuery, RunRecordStore
 from .modules.work.domain import remote_validation as remote_contract
 from .modules.work.domain.advisory_verdict import (
     ADVISORY_MAX_JUNIT_BYTES as ADVISORY_MAX_JUNIT_BYTES,  # re-exported (bh-euyxw3 name)
@@ -34,6 +40,7 @@ from .modules.work.domain.advisory_verdict import (
     parse_advisory_verdict,
     summarize_junit,
 )
+from .modules.work.domain.run_records import run_order_key
 
 Lifecycle = Literal["running", "completed", "abandoned"]
 Verdict = Literal["green", "red", "none"]
@@ -44,15 +51,6 @@ PROTOCOL_RESULT_ENV = "BH_VALIDATION_RESULT_PATH"
 INFRASTRUCTURE_REASONS = frozenset(
     {"missing_binary", "checkout_failure", "setup_failure", "interrupted", "owner_dead"}
 )
-
-_VERDICT_LOCKS_GUARD = threading.Lock()
-_VERDICT_LOCKS: dict[str, threading.RLock] = {}
-
-#: Parsed run manifests, keyed by path and validated against the file's identity, while a
-#: :func:`manifest_cache` scope is open; ``None`` (the default) re-reads every manifest.
-_MANIFEST_CACHE: dict[str, tuple[tuple[int, int, int, int, int], dict]] | None = None
-_MANIFEST_CACHE_GUARD = threading.Lock()
-_MANIFEST_CACHE_DEPTH = 0
 
 
 def _now() -> str:
@@ -110,83 +108,9 @@ def admission_line(run: dict | None) -> str | None:
     )
 
 
-def _atomic_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(json.dumps(value, sort_keys=True) + "\n")
-    os.replace(tmp, path)
-
-
-def _thread_verdict_lock(root: Path) -> threading.RLock:
-    key = os.path.abspath(root)
-    with _VERDICT_LOCKS_GUARD:
-        return _VERDICT_LOCKS.setdefault(key, threading.RLock())
-
-
-@contextmanager
-def _verdict_transaction(root: Path | None) -> Iterator[bool]:
-    """Serialize manifest publication with reconstruction of the derived verdict index.
-
-    The manifest directory is authoritative, but an atomic pointer replace alone cannot stop a
-    rebuild from publishing a stale snapshot over a concurrently completed run.  Every
-    production manifest writer and both pointer writers therefore share this validation-root
-    transaction lock.  The in-process lock is required in addition to ``flock`` because
-    same-process flock semantics vary across supported kernels.
-
-    Lock failure remains best-effort ledger failure: callers withhold the record/pointer and run
-    validation normally.  The persistent lock file contains no decision data and is not an
-    additional index.
-    """
-    if root is None:
-        yield False
-        return
-    lock_path = root / ".verdict-transaction.lock"
-    thread_lock = _thread_verdict_lock(root)
-    with thread_lock:
-        try:
-            root.mkdir(parents=True, exist_ok=True)
-            stream = lock_path.open("a+")
-        except OSError:
-            yield False
-            return
-        try:
-            import fcntl
-
-            try:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-            except OSError:
-                yield False
-                return
-            try:
-                yield True
-            finally:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-        finally:
-            stream.close()
-
-
-def _write_manifest(path: Path, value: dict) -> None:
-    """Persist one typed run fact through the state port and verdict transaction."""
-
-    def write(record: ValidationRecord) -> ValidationRecord:
-        # <validation>/runs/<run-id>/manifest.json -> <validation>
-        try:
-            root = path.parents[2]
-        except IndexError:
-            raise OSError("validation manifest path has no validation root") from None
-        with _verdict_transaction(root) as locked:
-            if not locked:
-                raise OSError("validation verdict transaction lock is unavailable")
-            _atomic_json(path, record.to_mapping())
-        return record
-
-    state_services.validation_record_service(write=write).write(
-        ValidationRecord.from_mapping(value)
-    )
-
-
-def _new_id(prefix: str) -> str:
-    return f"{prefix}-{secrets.token_hex(16)}"
+#: Atomic sorted-JSON replace; the store's own primitive, also used for this module's advisory
+#: records and the triage store's results file.
+_atomic_json = run_store_fs.atomic_json
 
 
 def _validation_root(hive: str | Path, *, create: bool = False) -> Path | None:
@@ -197,6 +121,87 @@ def _validation_root(hive: str | Path, *, create: bool = False) -> Path | None:
         else private_paths.git_private_root(hive)
     )
     return root / "validation" if root is not None else None
+
+
+def run_store_adapter() -> str:
+    """This host's run-record store adapter: ``work.validation_run_store`` from the HOST config
+    document (``filesystem``, the default, or ``sqlite``; bh-p65vt6)."""
+    return config.validation_run_store()
+
+
+def run_store_at(validation_root: Path, *, adapter: str | None = None) -> RunRecordStore:
+    """The run-record store for an already-resolved ``validation`` root.
+
+    The one adapter-selection point: every reader and writer of validation runs obtains its
+    store here or through :func:`run_store`. ``adapter`` (default: :func:`run_store_adapter`)
+    picks the filesystem store or, for ``sqlite``, the filesystem store wrapped by its verified
+    SQLite index (``modules.work.adapters.run_store_index``); manifests are the same either way.
+    """
+    store = run_store_fs.FilesystemRunStore(validation_root)
+    if (adapter or run_store_adapter()) == "sqlite":
+        return run_store_index.SqliteIndexRunStore(store, validation_root=validation_root)
+    return store
+
+
+def rebuild_run_index(hive: str | Path) -> int | None:
+    """Recreate the hive's run index from its manifests (read only); runs indexed, or ``None``
+    when the hive's private root cannot be resolved. Works whichever adapter is configured."""
+    root = _validation_root(hive)
+    if root is None:
+        return None
+    store = run_store_at(root, adapter="sqlite")
+    assert isinstance(store, run_store_index.SqliteIndexRunStore)
+    return store.rebuild()
+
+
+def run_index_drift(
+    hive: str | Path,
+    *,
+    limit: int = 64,
+    pick=run_store_index.stride_sample,
+    adapter: str | None = None,
+) -> run_store_index.DriftSample | None:
+    """Bounded read-only drift check of the hive's run index (``bh doctor``); ``None`` (nothing
+    to check) when the host uses the filesystem adapter, the private root cannot be resolved, or
+    no index exists. Never creates the index and never writes a manifest."""
+    if (adapter or run_store_adapter()) != "sqlite":
+        return None
+    root = _validation_root(hive)
+    if root is None:
+        return None
+    store = run_store_at(root, adapter="sqlite")
+    assert isinstance(store, run_store_index.SqliteIndexRunStore)
+    return store.sample_drift(limit=limit, pick=pick)
+
+
+#: The command ``bh doctor`` names to rebuild a drifted index (read only over the manifests).
+REBUILD_COMMAND = "uv run python -m beadhive.validation_records rebuild-index {hive}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m beadhive.validation_records rebuild-index <hive-path>``."""
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 2 or args[0] != "rebuild-index":
+        print("usage: python -m beadhive.validation_records rebuild-index <hive-path>")
+        return 2
+    count = rebuild_run_index(args[1])
+    if count is None:
+        print(f"cannot resolve the private root of {args[1]}")
+        return 1
+    print(f"rebuilt the run index: {count} runs indexed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+def run_store(hive: str | Path, *, create: bool = False) -> RunRecordStore | None:
+    """The hive's run-record store, or ``None`` when its private root cannot be resolved."""
+    root = _validation_root(hive, create=create)
+    return run_store_at(root) if root is not None else None
 
 
 def artifact_root(hive: str | Path, configured: object = None) -> Path | None:
@@ -213,7 +218,7 @@ def artifact_root(hive: str | Path, configured: object = None) -> Path | None:
             raise ValueError("validation artifact root must be absolute")
         return root
     root = private_paths.ensure_repo_private_root(hive)
-    return root / "validation" / "runs" if root is not None else None
+    return run_store_fs.artifact_runs_dir(root) if root is not None else None
 
 
 def artifact_paths(hive: str | Path, run_id: str, configured: object = None) -> dict | None:
@@ -221,11 +226,8 @@ def artifact_paths(hive: str | Path, run_id: str, configured: object = None) -> 
     root = artifact_root(hive, configured)
     if root is None:
         return None
-    directory = root / run_id
-    reports = directory / "reports"
-    try:
-        reports.mkdir(parents=True, exist_ok=False)
-    except (FileExistsError, OSError):
+    allocated = run_store_fs.allocate_artifacts(root, run_id)
+    if allocated is None:
         return None
     # The default lives in the primary checkout so artifact retention survives
     # verify-worktree removal; keep that private root out of ordinary git status.
@@ -237,11 +239,7 @@ def artifact_paths(hive: str | Path, run_id: str, configured: object = None) -> 
         from . import observaloop_env
 
         observaloop_env._git_exclude(Path(hive), ".bh/")
-    return {
-        "directory": str(directory),
-        "reports": str(reports),
-        "gate_log": str(directory / "gate.log"),
-    }
+    return allocated
 
 
 def begin_run(
@@ -263,34 +261,26 @@ def begin_run(
     memory: dict | None = None,
     load_provider: LoadProvider | None = None,
 ) -> dict | None:
-    """Allocate an independent running record using mkdir as the atomic claim."""
-    root = _validation_root(hive, create=True)
-    if root is None:
+    """Allocate an independent running record using the store's atomic claim."""
+    store = run_store(hive, create=True)
+    if store is None:
         return None
     for _ in range(16):
-        run_id = _new_id("run")
-        directory = root / "runs" / run_id
-        try:
-            directory.mkdir(parents=True, exist_ok=False)
-        except FileExistsError:
+        run_id = run_store_fs.new_id("run")
+        claimed = store.claim_run(run_id)
+        if claimed is False:
             continue
-        except OSError:
+        if claimed is None:
             return None
         try:
             artifacts = artifact_paths(hive, run_id, artifact_root_config)
         except ValueError:
             # A relative configured root is explicitly invalid; leave no partial
             # control directory that could be mistaken for a live run.
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
+            store.release_run(run_id)
             return None
         if artifacts is None:
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
+            store.release_run(run_id)
             return None
         pid = os.getpid() if owner_pid is None else owner_pid
         manifest = {
@@ -336,121 +326,38 @@ def begin_run(
             "artifacts": artifacts,
         }
         try:
-            _write_manifest(directory / "manifest.json", manifest)
-            # Derived, reconstructable pointer.  It contains identity only, never lifecycle truth.
-            _atomic_json(root / "active" / f"{run_id}.json", {"schema": 1, "run_id": run_id})
+            store.write_manifest(manifest)
+            store.mark_active(run_id)
         except OSError:
             return None
         return manifest
     return None
 
 
-def _read_run_manifest(path: Path | None, expected_run_id: str) -> dict | None:
-    """Read one already-resolved manifest while preserving identity validation.
-
-    Directory queries resolve the canonical Git-private root once and call this helper for each
-    child.  Keeping path resolution out of this loop avoids two Git subprocesses per manifest;
-    requiring the directory's run id here preserves the public reader's fail-closed semantics.
-    """
-    if path is None or not path.is_file():
-        return None
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) and value.get("run_id") == expected_run_id else None
-
-
-@contextmanager
-def manifest_cache() -> Iterator[None]:
-    """Reuse parsed run manifests across directory scans for the duration of the block.
-
-    One selective validation looks up a verdict per key, and each lookup scans every retained
-    manifest (12,712 of them on the factory, December 2026: about 1.5 s a scan and 17 scans
-    per `bh work check`, bh-ez4hp4). Inside this scope a manifest is parsed once and reused
-    while its file identity (device, inode, mtime, ctime, size) is unchanged. Manifests are
-    only ever replaced atomically (`_atomic_json`), so a rewrite always presents a new identity
-    and is re-read; new run directories are always seen because the listing itself is never
-    cached. Scoped rather than global so a long-lived process does not keep every manifest
-    resident. Nested scopes share the outermost cache."""
-    global _MANIFEST_CACHE, _MANIFEST_CACHE_DEPTH
-    with _MANIFEST_CACHE_GUARD:
-        _MANIFEST_CACHE_DEPTH += 1
-        if _MANIFEST_CACHE is None:
-            _MANIFEST_CACHE = {}
-    try:
-        yield
-    finally:
-        with _MANIFEST_CACHE_GUARD:
-            _MANIFEST_CACHE_DEPTH -= 1
-            if _MANIFEST_CACHE_DEPTH == 0:
-                _MANIFEST_CACHE = None
-
-
-def _read_cached_manifest(
-    path: str, expected_run_id: str, cache: dict[str, tuple[tuple[int, int, int, int, int], dict]]
-) -> dict | None:
-    """`_read_run_manifest` through the scope cache; a fresh top-level copy on every call."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    if not stat.S_ISREG(st.st_mode):
-        return None
-    identity = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-    hit = cache.get(path)
-    if hit is None or hit[0] != identity:
-        value = _read_run_manifest(Path(path), expected_run_id)
-        if value is None:
-            cache.pop(path, None)
-            return None
-        hit = cache[path] = (identity, value)
-    value = hit[1]
-    return dict(value) if value.get("run_id") == expected_run_id else None
-
-
-def _read_run_directory(directory: Path | None) -> list[dict]:
-    """Read every authoritative manifest below an already-resolved runs directory."""
-    if directory is None or not directory.is_dir():
-        return []
-    cache = _MANIFEST_CACHE
-    if cache is None:
-        return [
-            value
-            for child in sorted(directory.iterdir(), key=lambda path: path.name)
-            if child.is_dir()
-            and (value := _read_run_manifest(child / "manifest.json", child.name)) is not None
-        ]
-    return [
-        value
-        for child in sorted(os.scandir(directory), key=lambda entry: entry.name)
-        if child.is_dir()
-        and (
-            value := _read_cached_manifest(
-                os.path.join(child.path, "manifest.json"), child.name, cache
-            )
-        )
-        is not None
-    ]
-
-
 def read_run(hive: str | Path, run_id: str) -> dict | None:
     """Read one run after independently resolving its canonical private root."""
-    root = _validation_root(hive)
-    path = root / "runs" / run_id / "manifest.json" if root else None
-    return _read_run_manifest(path, run_id)
+    store = run_store(hive)
+    return store.read_run(run_id) if store is not None else None
+
+
+def _rewrite(hive: str | Path, run_id: str, change: Callable[[dict], None]) -> dict | None:
+    """Re-read one run, apply ``change`` and publish the whole manifest again."""
+    store = run_store(hive)
+    current = store.read_run(run_id) if store is not None else None
+    if store is None or current is None:
+        return None
+    change(current)
+    try:
+        store.write_manifest(current)
+    except OSError:
+        return None
+    return current
 
 
 def mark_artifacts_uploaded(hive: str | Path, run_id: str) -> dict | None:
     """Record CI handoff, then retain only the newest raw artifact set per tree."""
-    current = read_run(hive, run_id)
+    current = _rewrite(hive, run_id, lambda run: run.update(artifacts_uploaded_at=_now()))
     if current is None:
-        return None
-    current["artifacts_uploaded_at"] = _now()
-    root = _validation_root(hive)
-    try:
-        _write_manifest(root / "runs" / run_id / "manifest.json", current)
-    except OSError:
         return None
     prune_artifacts(hive)
     return current
@@ -458,44 +365,17 @@ def mark_artifacts_uploaded(hive: str | Path, run_id: str) -> dict | None:
 
 def attach_summary(hive: str | Path, run_id: str, summary: dict) -> dict | None:
     """Attach bounded report metadata to a run without copying raw artifacts."""
-    current = read_run(hive, run_id)
-    root = _validation_root(hive)
-    if current is None or root is None:
-        return None
-    current["summary"] = summary
-    try:
-        _write_manifest(root / "runs" / run_id / "manifest.json", current)
-    except OSError:
-        return None
-    return current
+    return _rewrite(hive, run_id, lambda run: run.update(summary=summary))
 
 
 def attach_priority(hive: str | Path, run_id: str, priority: dict) -> dict | None:
     """Replace the planned scheduling policy with the policy used at the execution boundary."""
-    current = read_run(hive, run_id)
-    root = _validation_root(hive)
-    if current is None or root is None:
-        return None
-    current["priority"] = dict(priority)
-    try:
-        _write_manifest(root / "runs" / run_id / "manifest.json", current)
-    except OSError:
-        return None
-    return current
+    return _rewrite(hive, run_id, lambda run: run.update(priority=dict(priority)))
 
 
 def attach_memory(hive: str | Path, run_id: str, memory: dict) -> dict | None:
     """Record the memory bounds actually applied and the run's measured peak (bh-jg7fy)."""
-    current = read_run(hive, run_id)
-    root = _validation_root(hive)
-    if current is None or root is None:
-        return None
-    current["memory"] = dict(memory)
-    try:
-        _write_manifest(root / "runs" / run_id / "manifest.json", current)
-    except OSError:
-        return None
-    return current
+    return _rewrite(hive, run_id, lambda run: run.update(memory=dict(memory)))
 
 
 def prune_artifacts(hive: str | Path) -> int:
@@ -506,17 +386,18 @@ def prune_artifacts(hive: str | Path) -> int:
     handoff, superseded raw reports/logs are removable; manifests remain as the
     small durable execution history.
     """
-    root = _validation_root(hive)
-    runs_dir = root / "runs" if root else None
-    if runs_dir is None or not runs_dir.is_dir():
+    store = run_store(hive)
+    if store is None:
         return 0
-    runs = _read_run_directory(runs_dir)
+    runs = store.runs()
+    if not runs:
+        return 0
     # Uses are an audit trail, not a raw-artifact retention lease: every ordinary
     # completed execution creates one, so treating them as permanent references
     # makes cleanup a no-op. The bounded verdict index is the actual live decision
     # index and (when it names a run) is the only decision reference that protects
     # raw artifacts after CI has acknowledged upload.
-    referenced = _verdict_run_ids(root)
+    referenced = store.verdict_run_ids()
     if referenced is None:
         return 0
     by_tree: dict[str, list[dict]] = {}
@@ -524,7 +405,7 @@ def prune_artifacts(hive: str | Path) -> int:
         by_tree.setdefault(str(run.get("tree") or ""), []).append(run)
     keep: set[str] = set(referenced)
     for group in by_tree.values():
-        group.sort(key=_run_order_key)
+        group.sort(key=run_order_key)
         if any(r.get("lifecycle") == "running" for r in group):
             keep.update(r["run_id"] for r in group if r.get("lifecycle") == "running")
         # Red or repeated same-tree history earns the newest uploadable raw set.
@@ -546,7 +427,7 @@ def prune_artifacts(hive: str | Path) -> int:
         ):
             run["artifacts"] = {"pruned_at": _now()}
             try:
-                _write_manifest(runs_dir / run["run_id"] / "manifest.json", run)
+                store.write_manifest(run)
             except OSError:
                 continue
             shutil.rmtree(directory, ignore_errors=True)
@@ -554,24 +435,11 @@ def prune_artifacts(hive: str | Path) -> int:
     return removed
 
 
-def _verdict_run_ids(root: Path) -> set[str] | None:
-    """Read canonical verdict pointers; malformed pointers fail retention closed."""
-    verdicts = root / "verdicts"
-    if not verdicts.is_dir():
-        return set()
-    referenced: set[str] = set()
-    for path in verdicts.rglob("*.json"):
-        try:
-            value = json.loads(path.read_text())
-        except (OSError, ValueError):
-            return None
-        run_id = value.get("run_id") if isinstance(value, dict) else None
-        if not isinstance(run_id, str) or not run_id:
-            return None
-        referenced.add(run_id)
-    return referenced
-
-
+# Settled-row trust (bh-p65vt6): finish_run and abandon_run are the last writes that may change a
+# run's lookup fields (bead, phase, branch, tree, command_hash, lifecycle). The SQLite run index
+# (modules/work/adapters/run_store_index.py) trusts a completed/abandoned row for selection, so
+# any later rewrite of a settled manifest must only attach metadata (summary, priority, memory,
+# artifacts), never change those fields.
 def finish_run(
     hive: str | Path,
     run_id: str,
@@ -615,12 +483,17 @@ def finish_run(
     )
     if isinstance(current.get("admission"), dict):
         current["admission"]["load_at_completion"] = load_snapshot(load_provider)
-    root = _validation_root(hive)
-    if root is None:
+    return _publish_ended(hive, current)
+
+
+def _publish_ended(hive: str | Path, current: dict) -> dict | None:
+    """Publish a run's terminal manifest and drop its liveness pointer."""
+    store = run_store(hive)
+    if store is None:
         return None
     try:
-        _write_manifest(root / "runs" / run_id / "manifest.json", current)
-        (root / "active" / f"{run_id}.json").unlink(missing_ok=True)
+        store.write_manifest(current)
+        store.clear_active(current["run_id"])
     except OSError:
         return None
     return current
@@ -667,19 +540,12 @@ def read_protocol(path: Path | None) -> dict | None:
 
 
 def abandon_run(hive: str | Path, run_id: str, *, reason: str = "owner_dead") -> dict | None:
+    # Settles the run like finish_run: see the settled-row trust note above finish_run.
     current = read_run(hive, run_id)
     if current is None or current.get("lifecycle") != "running":
         return None
     current.update(lifecycle="abandoned", verdict="none", reason=reason, finished_at=_now())
-    root = _validation_root(hive)
-    if root is None:
-        return None
-    try:
-        _write_manifest(root / "runs" / run_id / "manifest.json", current)
-        (root / "active" / f"{run_id}.json").unlink(missing_ok=True)
-    except OSError:
-        return None
-    return current
+    return _publish_ended(hive, current)
 
 
 def record_use(
@@ -697,17 +563,12 @@ def record_use(
     coalesced: bool = False,
 ) -> dict | None:
     """Record one gate decision; reuse points at the original run without creating a run."""
-    root = _validation_root(hive, create=True)
-    if root is None or _read_run_manifest(root / "runs" / run_id / "manifest.json", run_id) is None:
+    store = run_store(hive, create=True)
+    if store is None or store.read_run(run_id) is None:
         return None
-    for _ in range(16):
-        use_id = _new_id("use")
-        path = root / "uses" / f"{use_id}.json"
-        if path.exists():
-            continue
-        value = {
+    return store.record_use(
+        {
             "schema": 1,
-            "use_id": use_id,
             "run_id": run_id,
             "reused": bool(reused),
             "coalesced": bool(coalesced),
@@ -720,18 +581,7 @@ def record_use(
             "command_hash": command_hash,
             "created_at": _now(),
         }
-        try:
-            # Exclusive create prevents the vanishingly unlikely id collision from overwriting.
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("x") as stream:
-                json.dump(value, stream, sort_keys=True)
-                stream.write("\n")
-        except FileExistsError:
-            continue
-        except OSError:
-            return None
-        return value
-    return None
+    )
 
 
 def record_bypass(hive: str | Path, value: dict) -> dict | None:
@@ -741,29 +591,8 @@ def record_bypass(hive: str | Path, value: dict) -> dict | None:
     structural: readers looking for reusable runs never see these records, while operators retain
     a durable audit trail even though no command or checkout was started.
     """
-    root = _validation_root(hive, create=True)
-    if root is None:
-        return None
-    for _ in range(16):
-        bypass_id = _new_id("bypass")
-        path = root / "bypasses" / f"{bypass_id}.json"
-        record = {
-            "schema": 1,
-            "bypass_id": bypass_id,
-            "status": "BYPASSED",
-            **value,
-        }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("x") as stream:
-                json.dump(record, stream, sort_keys=True)
-                stream.write("\n")
-        except FileExistsError:
-            continue
-        except OSError:
-            return None
-        return record
-    return None
+    store = run_store(hive, create=True)
+    return store.record_bypass(value) if store is not None else None
 
 
 def signal_name(number: int) -> str:
@@ -813,18 +642,10 @@ def is_qualifying_green(value: object) -> bool:
 
 def completed_run(hive: str | Path, *, tree: str, command_hash: str) -> dict | None:
     """Newest completed run for an exact tree/command identity, or ``None``."""
-    root = _validation_root(hive)
-    directory = root / "runs" if root else None
-    if directory is None or not directory.is_dir():
+    store = run_store(hive)
+    if store is None:
         return None
-    matches = [
-        value
-        for value in _read_run_directory(directory)
-        if value.get("lifecycle") == "completed"
-        and value.get("tree") == tree
-        and value.get("command_hash") == command_hash
-    ]
-    return max(matches, key=_run_order_key, default=None)
+    return store.latest_run(RunQuery(command_hash=command_hash, tree=tree, lifecycle="completed"))
 
 
 def matching_runs(hive: str | Path, *, tree: str, command_hash: str) -> list[dict]:
@@ -833,15 +654,8 @@ def matching_runs(hive: str | Path, *, tree: str, command_hash: str) -> list[dic
     The verdict index is derived state, so reconstruction must see red, none, and abandoned
     executions too: a later non-green execution revokes an earlier green pointer.
     """
-    root = _validation_root(hive)
-    directory = root / "runs" if root else None
-    if directory is None or not directory.is_dir():
-        return []
-    return [
-        value
-        for value in _read_run_directory(directory)
-        if value.get("tree") == tree and value.get("command_hash") == command_hash
-    ]
+    store = run_store(hive)
+    return store.runs(RunQuery(command_hash=command_hash, tree=tree)) if store is not None else []
 
 
 def latest_run(hive: str | Path, *, tree: str, command_hash: str) -> dict | None:
@@ -849,10 +663,11 @@ def latest_run(hive: str | Path, *, tree: str, command_hash: str) -> dict | None
     query = ValidationQuery(tree, command_hash)
 
     def latest(selected: ValidationQuery) -> ValidationRecord | None:
-        value = max(
-            matching_runs(hive, tree=selected.tree, command_hash=selected.command_hash),
-            key=_run_order_key,
-            default=None,
+        store = run_store(hive)
+        value = (
+            store.latest_run(RunQuery(command_hash=selected.command_hash, tree=selected.tree))
+            if store is not None
+            else None
         )
         return ValidationRecord.from_mapping(value) if value is not None else None
 
@@ -867,19 +682,16 @@ def green_trees(hive: str | Path, *, command_hash: str) -> list[str]:
     caller must still re-read it through the verdict path, which applies TTL, the
     newest-execution-wins rule (a later red revokes) and the derived pointer check.
     """
-    root = _validation_root(hive)
-    directory = root / "runs" if root else None
-    if directory is None or not directory.is_dir():
+    store = run_store(hive)
+    if store is None:
         return []
     greens = sorted(
         (
             value
-            for value in _read_run_directory(directory)
-            if value.get("command_hash") == command_hash
-            and isinstance(value.get("tree"), str)
-            and is_qualifying_green(value)
+            for value in store.runs(RunQuery(command_hash=command_hash))
+            if isinstance(value.get("tree"), str) and is_qualifying_green(value)
         ),
-        key=_run_order_key,
+        key=run_order_key,
         reverse=True,
     )
     return list(dict.fromkeys(value["tree"] for value in greens))
@@ -907,22 +719,20 @@ def command_durations(
     evidence.
     """
     wanted = set(command_hashes)
-    root = _validation_root(hive)
-    directory = root / "runs" if root else None
-    if not wanted or directory is None or not directory.is_dir():
+    store = run_store(hive) if wanted else None
+    if store is None:
         return {}
     by_command: dict[str, list[dict]] = {}
-    for value in _read_run_directory(directory):
+    for value in store.runs(RunQuery(lifecycle="completed")):
         if (
             value.get("command_hash") in wanted
-            and value.get("lifecycle") == "completed"
             and value.get("reason") not in INFRASTRUCTURE_REASONS
-            and _run_order_key(value)[0] == 1
+            and run_order_key(value)[0] == 1
         ):
             by_command.setdefault(str(value["command_hash"]), []).append(value)
     durations: dict[str, float] = {}
     for command_hash, runs in by_command.items():
-        newest = sorted(runs, key=_run_order_key, reverse=True)[: max(1, sample)]
+        newest = sorted(runs, key=run_order_key, reverse=True)[: max(1, sample)]
         seconds = [s for s in map(_wall_seconds, newest) if s is not None]
         if seconds:
             durations[command_hash] = statistics.median(seconds)
@@ -933,40 +743,11 @@ def running_runs(
     hive: str | Path, *, bead: str | None = None, tree: str | None = None
 ) -> list[dict]:
     """Readable active executions, optionally narrowed to one submit subject."""
-    root = _validation_root(hive)
-    directory = root / "runs" if root else None
-    if directory is None or not directory.is_dir():
+    store = run_store(hive)
+    if store is None:
         return []
-    result = []
-    for value in _read_run_directory(directory):
-        if value.get("lifecycle") != "running":
-            continue
-        if bead is not None and value.get("bead") != bead:
-            continue
-        if tree is not None and value.get("tree") != tree:
-            continue
-        result.append(value)
-    return sorted(result, key=_run_order_key)
-
-
-def _run_order_key(item: dict) -> tuple[int, str, str]:
-    """Stable authority-aware execution ordering, including deterministic ties.
-
-    Imported compatibility history is retained and orders normally against other imported
-    history, but it can never outrank an actual canonical execution for the same identity.  This
-    second fence complements import-time clock normalization and also repairs stores migrated by
-    an older build that retained a future source timestamp.
-    """
-    provenance = item.get("provenance")
-    legacy = (
-        isinstance(provenance, dict)
-        and provenance.get("kind") == "legacy_import"
-        or item.get("phase") in {"legacy-ledger-import", "legacy-triage-import"}
-    )
-    return (
-        0 if legacy else 1,
-        str(item.get("finished_at") or item.get("started_at") or ""),
-        str(item.get("run_id") or ""),
+    return sorted(
+        store.runs(RunQuery(lifecycle="running", bead=bead, tree=tree)), key=run_order_key
     )
 
 
@@ -977,39 +758,8 @@ def migrate_legacy_active(hive: str | Path) -> int:
     ownership.  Otherwise it is ignored: active pointers can never manufacture or contradict
     authoritative lifecycle state.
     """
-    root = _validation_root(hive, create=True)
-    if root is None:
-        return 0
-    active = root / "active"
-    if not active.is_dir():
-        return 0
-    migrated = 0
-    for path in list(active.iterdir()):
-        if not path.is_file():
-            continue
-        try:
-            value = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        run_id = value.get("run_id") if isinstance(value, dict) else None
-        if not isinstance(run_id, str) or path.name == f"{run_id}.json":
-            continue
-        manifest = read_run(hive, run_id)
-        if manifest is None or manifest.get("lifecycle") != "running":
-            continue
-        owner = manifest.get("owner", {})
-        if any(
-            value.get(k) != owner.get(target)
-            for k, target in (("host", "host"), ("pid", "pid"), ("pid_start", "start_token"))
-        ):
-            continue
-        try:
-            _atomic_json(active / f"{run_id}.json", {"schema": 1, "run_id": run_id})
-            path.unlink()
-        except OSError:
-            continue
-        migrated += 1
-    return migrated
+    store = run_store(hive, create=True)
+    return store.migrate_legacy_active() if store is not None else 0
 
 
 # ---- advisory remote-run records (bh-euyxw3) -------------------------------------------------

@@ -5,7 +5,8 @@ tmpfs) when HQ SQL or the verified runtime configuration is unavailable — the 
 where memory/tmpfs pressure takes HQ down and the HQ-backed ``rm``/``prune`` then cannot free
 the space needed to bring it back.
 
-This module is deliberately **stdlib-only** and never imports :mod:`beadhive.config`, the
+This module is deliberately **stdlib-only** (apart from the run-record store's layout helpers,
+themselves stdlib plus pure typed records) and never imports :mod:`beadhive.config`, the
 registry, HQ SQL, or the Typer CLI tree: :mod:`beadhive.cli_entrypoint` dispatches here before
 any of that is loaded, so neither ``--help`` nor a real run can block on HQ.
 
@@ -45,6 +46,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
+
+from .modules.work.adapters import run_store_fs
 
 SCHEMA = "bh.worktree.local-reclaim/v1"
 GIT_TIMEOUT_SECONDS = 5
@@ -707,7 +710,7 @@ class LocalReclaimer:
                     ):
                         raise ValueError("invalid validation run identity")
                     manifest = _read_local_json(
-                        os.path.join(common, "bh", "validation", "runs", run_id, "manifest.json")
+                        str(run_store_fs.manifest_path(Path(common, "bh", "validation"), run_id))
                     )
                     if manifest.get("run_id") != run_id or manifest.get("lifecycle") not in {
                         "running",

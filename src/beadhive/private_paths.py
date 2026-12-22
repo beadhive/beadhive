@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from .modules.work.adapters import run_store_fs
 from .run import run
 
 GIT_PRIVATE_DIRNAME = "bh"
@@ -498,10 +499,10 @@ def inventory_private_state(hive: str | Path) -> tuple[PrivateStateFinding, ...]
 
     manifests: dict[str, dict] = {}
     protected_raw_ids: set[str] = set()
-    runs = git_root / "validation" / "runs"
-    artifacts_root = repo_root / "validation" / "runs"
-    runs_kind = _descendant_kind(git_root, "validation", "runs")
-    run_children = _descendant_children(git_root, "validation", "runs")
+    runs = run_store_fs.control_runs_dir(git_root / "validation")
+    artifacts_root = run_store_fs.artifact_runs_dir(repo_root)
+    runs_kind = _descendant_kind(git_root, "validation", run_store_fs.RUNS_DIRNAME)
+    run_children = _descendant_children(git_root, "validation", run_store_fs.RUNS_DIRNAME)
     validation_control_unmeasurable = runs_kind not in {"missing", "directory"} or (
         runs_kind == "directory" and run_children is None
     )
@@ -514,7 +515,7 @@ def inventory_private_state(hive: str | Path) -> tuple[PrivateStateFinding, ...]
     if run_children is not None:
         for directory in sorted(run_children, key=lambda path: path.name):
             run_id = directory.name
-            manifest_path = directory / "manifest.json"
+            manifest_path = directory / run_store_fs.MANIFEST_NAME
             if _path_kind(directory) != "directory":
                 protected_raw_ids.add(run_id)
                 protected(
@@ -546,7 +547,7 @@ def inventory_private_state(hive: str | Path) -> tuple[PrivateStateFinding, ...]
             artifacts = manifest.get("artifacts")
             raw = artifacts.get("directory") if isinstance(artifacts, dict) else None
             expected = artifacts_root / run_id
-            raw_kind = _descendant_kind(repo_root, "validation", "runs", run_id)
+            raw_kind = _descendant_kind(repo_root, "validation", run_store_fs.RUNS_DIRNAME, run_id)
             raw_matches = isinstance(raw, str) and Path(os.path.abspath(raw)) == Path(
                 os.path.abspath(expected)
             )
@@ -576,8 +577,8 @@ def inventory_private_state(hive: str | Path) -> tuple[PrivateStateFinding, ...]
                     expected,
                     f"raw artifacts for abandoned validation run {run_id}",
                 )
-    artifacts_root_kind = _descendant_kind(repo_root, "validation", "runs")
-    artifact_children = _descendant_children(repo_root, "validation", "runs")
+    artifacts_root_kind = _descendant_kind(repo_root, "validation", run_store_fs.RUNS_DIRNAME)
+    artifact_children = _descendant_children(repo_root, "validation", run_store_fs.RUNS_DIRNAME)
     if artifacts_root_kind not in {"missing", "directory"} or (
         artifacts_root_kind == "directory" and artifact_children is None
     ):
