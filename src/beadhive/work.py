@@ -1707,7 +1707,9 @@ def refresh(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     `assign` / `claim` perform (the hand-made-refresh guard, the shared-integration source, the
     local-vs-tracking divergence check, the canonical `chore(merge): refresh <container> from
     <upstream>` bubble). Unlike assign/claim it never proceeds stale: a conflicting merge is
-    aborted (seat left clean) and refused with the conflicted paths. A container that already
+    aborted (seat left clean) and refused with the conflicted paths, plus the regenerate tier's
+    reason when the hive configures one; a clean merge the tier left `stale` exits 0 with the
+    warning. A container that already
     holds the base tip only through a reviewed child's merge gets the canonical bubble finish
     needs, built over the container's own tree."""
     otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
@@ -1720,12 +1722,20 @@ def refresh(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
         cfg, hive, epic, action="refresh the container", warn=False
     )
     if outcome.status == "refreshed":
+        if outcome.stale:  # the regenerate tier fell back to the plain merge commit (A1.4)
+            typer.echo(f"WARNING: {outcome.detail}", err=True)
         return
     if outcome.status == "conflict":
         paths = "".join(f"\n    {path}" for path in outcome.conflicts) or "\n    (none reported)"
+        tier = f"\n  Regenerate tier: {outcome.reason}" if outcome.reason else ""
+        seat = (
+            "seat left clean"
+            if outcome.workdir is None or worktree.is_clean(outcome.workdir)
+            else "seat NOT clean (see the regenerate tier line)"
+        )
         typer.echo(
-            f"✗ refreshing {container} from {upstream} CONFLICTS — merge aborted, seat left "
-            f"clean, container unchanged. Conflicted paths:{paths}\n"
+            f"✗ refreshing {container} from {upstream} CONFLICTS — merge aborted, {seat}, "
+            f"container unchanged. Conflicted paths:{paths}{tier}\n"
             "  Resolve them in a reviewed reconcile child that absorbs the integration base "
             "(regenerate generated files with their scripts), land it, then run "
             f"`{config.BINARY_ALIAS} work refresh {epic}`; do not merge upstream into the "

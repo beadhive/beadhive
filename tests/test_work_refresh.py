@@ -7,15 +7,18 @@ from ``test_work``; nothing touches a real container, config, remote or HQ.
 from __future__ import annotations
 
 import shutil
+import sys
 
 import pytest
 import typer
+import yaml
 
 from beadhive import work_logic, worktree
 from beadhive.run import run as real_run
 from test_work import (
     _CLEAN_ENV,
     _TEMPLATE_EPIC,
+    CONFIG_YAML,
     _commit,
     _git,
     _minted_host_identity,
@@ -271,3 +274,77 @@ def test_refresh_refuses_like_start(hive, fakebd, capsys, case, message):
 
     assert message in err
     assert not _git("branch", "--list", f"wt/bead/epic/{epic}", cwd=hive.main).stdout.strip()
+
+
+# ---- the regenerate tier through the verb (generated-artifacts ADR A1.4, A1.11; bh-eceyr0) -----
+
+
+def _regenerate(hive, **overrides) -> None:
+    """Give the hive one per-hive regenerate entry (the global value is never read, A1.7)."""
+    entry = {
+        "name": "gen",
+        "kind": "generator",
+        "paths": ["gen/*"],
+        "run": [sys.executable, "-c", "pass"],
+        "check": [sys.executable, "-c", "pass"],
+        **overrides,
+    }
+    cfg = yaml.safe_load(CONFIG_YAML)
+    cfg["managed_repos"][0]["work"] = {"conflict": {"regenerate": [entry]}}
+    hive.cfg_path.write_text(yaml.safe_dump(cfg))
+
+
+def test_refresh_refuses_a_conflict_the_tier_cannot_take_and_prints_its_reason(
+    hive, fakebd, capsys
+):
+    seat = _restored_landed_children(hive, fakebd, EPIC, count=1)
+    _regenerate(hive)
+    prior = _rev(hive, BRANCH)
+    _conflicting_main(hive)
+
+    err = _refused(capsys)
+
+    assert f"refreshing {BRANCH} from main CONFLICTS — merge aborted, seat left clean" in err
+    assert (
+        "Regenerate tier: not eligible (child-1.txt: no regenerate entry covers it (hand-written))"
+        in err
+    )
+    assert _rev(hive, BRANCH) == prior
+    assert worktree.is_clean(seat)
+
+
+def test_refresh_exits_zero_with_a_warning_when_the_tier_leaves_a_stale_entry(hive, fakebd, capsys):
+    _restored_landed_children(hive, fakebd, EPIC, count=1)
+    _regenerate(hive, check=[sys.executable, "-c", "raise SystemExit(1)"])
+    prior = _rev(hive, BRANCH)
+    _commit(hive.main, "fix: integration advanced", fname="main-advance.txt")
+
+    captured = _refresh(capsys)
+
+    assert f"✓ refreshed container {BRANCH} from main (1 commit(s))" in captured.out
+    assert "WARNING: refreshed" in captured.err
+    assert "regenerate entry gen is STALE" in captured.err
+    assert _subject(hive, BRANCH) == SUBJECT  # today's plain merge commit
+    assert _parents(hive, BRANCH) == [prior, _rev(hive, "main")]
+    _finish(hive, fakebd)
+
+
+def test_refresh_refuses_a_hand_resolved_conflict_under_the_canonical_subject(hive, fakebd, capsys):
+    """A1.11: the subject and parents are canonical, but the bubble resolves a conflict no
+    trailer names, so the tree audit refuses it; only a reviewed reconcile child may."""
+    seat = _restored_landed_children(hive, fakebd, EPIC, count=1)
+    _conflicting_main(hive)
+    assert _try_git("merge", "--no-ff", "main", "-m", SUBJECT, cwd=seat).returncode != 0
+    (seat / "child-1.txt").write_text("resolved by hand\n")
+    _git("add", "-A", cwd=seat)
+    _git("commit", "-q", "-m", SUBJECT, cwd=seat)
+    hand_resolved = _rev(hive, BRANCH)
+    _commit(hive.main, "fix(up): later advance", fname="later-advance.txt")
+
+    err = _refused(capsys)
+
+    assert "refusing to refresh the container with an unsafe container refresh" in err
+    short = _git("rev-parse", "--short", hand_resolved, cwd=hive.main).stdout.strip()
+    assert f"unsafe container refresh {short} differs from the clean re-merge" in err
+    assert "child-1.txt, which no trailer names" in err
+    assert _rev(hive, BRANCH) == hand_resolved

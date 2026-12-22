@@ -1068,13 +1068,21 @@ def advisory_line(record: dict) -> str:
     return f"advisory {record['key']}{where}: {outcome} ({counts}) — {record['run_url']}"
 
 
-def advisory_warning_lines(records: Iterable[dict]) -> list[str]:
+def advisory_warning_lines(records: Iterable[dict], refused_runs: Iterable[str] = ()) -> list[str]:
     """Warning lines for every advisory record that is not a pass; empty when all passed.
 
-    Advisory runs never satisfy or refuse a gate, so callers print these and carry on.
+    Advisory runs never satisfy or refuse a gate, so callers print these and carry on.  The one
+    exception is a red a gate refused under ``on_remote_red: fail`` (trust ADR Amendment RR.2):
+    a record of a run in ``refused_runs`` (run URLs) says so instead.
     """
+    refused = set(refused_runs)
     return [
-        f"⚠ {advisory_line(record)} (advisory only; gates ignore remote runs)"
+        f"⚠ {advisory_line(record)} "
+        + (
+            "(a decided red: the gate failed on it under on_remote_red fail)"
+            if record.get("run_url") in refused
+            else "(advisory only; gates ignore remote runs)"
+        )
         for record in records
         if record.get("outcome") != "pass"
     ]

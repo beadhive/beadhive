@@ -76,10 +76,10 @@ beads-client-check:
     ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
     ./scripts/isolate --profile gate -- uv build --package beadhive-beads-client --no-build-isolation
 
-# Every checked transport declaration: catalog, projection inventory, OpenAPI, gateway and roots.
+# Every checked transport declaration: catalog, OpenAPI, gateway and roots. The projection
+# inventory is not committed; tests/test_transport_inventory.py renders and validates it fresh.
 transport-artifact-check:
     uv run python scripts/render_operation_catalog.py --check
-    uv run python scripts/render_transport_inventory.py --check
     uv run python -m beadhive.daemon_openapi --check
     uv run python -m beadhive.gateway_contract --check
     uv run python scripts/render_transport_composition_evidence.py --check
@@ -414,7 +414,7 @@ architecture-check:
     uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_data_read_anchors.py
 
-# regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
+# write the module inventory to .bh/generated/ (gitignored, not committed); --check is the totality check
 module-inventory:
     uv run python scripts/render_module_inventory.py
 
@@ -439,7 +439,6 @@ architecture-structural-check:
         "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/check_data_read_anchors.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
-        "uv run python scripts/render_transport_inventory.py --check" \
         "uv run python scripts/render_module_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
         "uv run python -m beadhive.gateway_contract --check" \
@@ -463,7 +462,6 @@ generated-evidence-check:
 # publish the live operation catalog as the next wire release and regenerate derived artifacts
 wire-publish:
     uv run python scripts/publish_wire_release.py
-    uv run python scripts/render_transport_inventory.py
     uv run python scripts/generate_contract_release.py --write
     uv run python scripts/generate_contract_release_evidence.py --write
 

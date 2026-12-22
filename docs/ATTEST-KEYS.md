@@ -259,13 +259,13 @@ attestation without interpreting key evidence as aggregate proof.
 | `docs` | `just attest-docs` | `attest:docs` | Markdown lint |
 | `unit` | `just attest-unit` | `attest:unit` | Ruff and licence policy |
 | `stateful` | `just attest-stateful` | `attest:stateful` | Native stateful suite (hermetic fence) |
-| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory drift check |
+| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory totality check |
 | `integration` | `just attest-integration` | `attest:integration` | Landing integration tests |
 | `architecture-contracts` | `just attest-architecture-contracts` | `attest:architecture-contracts` | Architecture, transport, wire, and proof contracts |
-| `packages` | `just attest-packages` | `attest:packages` | Ruff and tests for every other `packages/*` distribution; also runs the module-inventory drift check |
+| `packages` | `just attest-packages` | `attest:packages` | Ruff and tests for every other `packages/*` distribution; also runs the module-inventory totality check |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and tests for `packages/beadhive-bd-cli` only |
 | `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
-| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, the generated bd `/v0` client's drift check, cargo-deny; also runs the module-inventory drift check |
+| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, the generated bd `/v0` client's drift check, cargo-deny; also runs the module-inventory totality check |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
 
 The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
@@ -625,8 +625,8 @@ whenever at least one key must execute. This repository's command is
 took 33 to 38 s as a command and 40 to 46 s inside `bh`, including checkout setup (measured for
 bh-c23lc). A green verdict is reused for the same tree, so a `submit` right after a green `check`
 paid about 5 s. It checks that checked-in generated evidence is current (the config
-dependency ledger's ceilings, structural metrics, module evidence counts, native impact owners,
-operation catalog, transport inventory, daemon OpenAPI and gateway contract) and runs the config
+dependency ledger's ceilings, module evidence counts, native impact owners, operation catalog,
+daemon OpenAPI and gateway contract), that the module inventory is total, and runs the config
 evidence tests themselves. On a red result it names the artifact and the fix. A red precheck
 blocks the boundary. Unset, nothing extra runs.
 
