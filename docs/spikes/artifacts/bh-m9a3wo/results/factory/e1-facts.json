@@ -1,0 +1,33 @@
+{
+  "apparmor_restrict_unprivileged_userns": "",
+  "docker": {
+    "CgroupDriver": "systemd",
+    "CgroupVersion": "2",
+    "DefaultRuntime": "runc",
+    "DockerRootDir": "/var/lib/docker",
+    "Driver": "overlayfs",
+    "InitBinary": "docker-init",
+    "Runtimes": [
+      "io.containerd.runc.v2",
+      "runc"
+    ],
+    "SecurityOptions": [
+      "name=apparmor",
+      "name=seccomp,profile=builtin",
+      "name=cgroupns"
+    ],
+    "ServerVersion": "29.7.1"
+  },
+  "docker_sock": "srw-rw---- 1 root docker 0 Oct  5 03:39 /var/run/docker.sock",
+  "id": "uid=8335(bees) gid=8335(bees) groups=8335(bees),989(docker)",
+  "image": "ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+  "image_os": null,
+  "image_version": null,
+  "nproc": 32,
+  "podman": {
+    "error": "time=\"2026-12-22T20:56:37Z\" level=error msg=\"running `/home/bees/.nix-profile/bin/newuidmap 3280337 0 8335 1 1 100000 65536`: newuidmap: write to uid_map failed: Operation not permitted\\n\"\nError: cannot set up namespace using \"/home/bees/.nix-profile/bin/newuidmap\": should have setuid or have filecaps setuid: exit status 1\n"
+  },
+  "pull": 0,
+  "runner_environment": null,
+  "uname": "Linux 6.12.111+deb13-cloud-amd64 x86_64"
+}
