@@ -380,7 +380,7 @@ def test_rust_env_moves_target_off_a_memory_backed_root(tmp_path: Path) -> None:
     assert on_disk["CARGO_TARGET_DIR"] is None
 
 
-@pytest.mark.reads_repo(paths=["scripts/sccache-pin.sh"])
+@pytest.mark.reads_repo(paths=["**"])
 @needs_bash
 def test_sccache_pin_writes_the_cap_once_and_never_rewrites_a_file(tmp_path: Path) -> None:
     """bh-rn5oyv: the config pin gives a server started outside rust-env.sh the 30G cap."""
