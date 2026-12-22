@@ -1,0 +1,22 @@
+{
+  "bead": "bh-h5t13r",
+  "commit": "fd5326b756af4d2a8f3204921262b3f4c64ce757",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "fc82e3349bc65ac06a6b78e6047da0b63f771a02"
+}
