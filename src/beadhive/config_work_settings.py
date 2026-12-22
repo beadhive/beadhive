@@ -292,6 +292,28 @@ def gate_profile(cfg, entry, phase, main_gate=False):
     return tuple(dict.fromkeys(value))
 
 
+#: `work.gate.stateful_probe` defaults (bh-k4g7z0): on, at the two pre-review phases, reading the
+#: hive's own in-tree manifest.
+STATEFUL_PROBE_PHASES = ("check", "submit")
+STATEFUL_PROBE_MANIFEST = "tests/stateful_probe.toml"
+
+
+def gate_stateful_probe(cfg, entry) -> tuple[bool, tuple[str, ...], str]:
+    """`work.gate.stateful_probe` as ``(enabled, phases, manifest)``, per-hive over global.
+
+    Default on at `check` and `submit`, reading `tests/stateful_probe.toml` from the validated
+    tree. Doubt runs more, never less: a non-bool `enabled` stays on, and a malformed `phases`
+    or `manifest` keeps its default. Only an explicit `enabled: false` turns the probe off."""
+    enabled = layered(cfg, entry, "work.gate.stateful_probe", "enabled", True) is not False
+    phases = layered(cfg, entry, "work.gate.stateful_probe", "phases", None)
+    if not isinstance(phases, list) or not all(isinstance(p, str) and p for p in phases):
+        phases = list(STATEFUL_PROBE_PHASES)
+    manifest = layered(cfg, entry, "work.gate.stateful_probe", "manifest", None)
+    if not isinstance(manifest, str) or not manifest.strip():
+        manifest = STATEFUL_PROBE_MANIFEST
+    return enabled, tuple(dict.fromkeys(phases)), manifest.strip()
+
+
 def enforce_signing(cfg, entry) -> bool:
     """Whether the merge path refuses a branch carrying any commit git cannot verify as TRUSTED
     (default False). See `config_schema.WorkConfig.enforce_signing` for what it gates, why it is
@@ -735,6 +757,7 @@ __all__ = [
     "validate_cmd_is_configured",
     "gate_model",
     "gate_profile",
+    "gate_stateful_probe",
     "validation_bypass_enabled",
     "validation_mode",
     "demo_cmd",

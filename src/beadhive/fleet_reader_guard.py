@@ -81,6 +81,12 @@ KEY_MIN_READER: dict[str, str] = {
     "hq.sync.enabled": "0.54.0",
     "hq.sync.interval": "0.54.0",
     "hq.sync.retry_backoff": "0.54.0",
+    # Keys of the 0.54.5 cycle (absent from the v0.54.4 config schema): the stateful probe
+    # (bh-k4g7z0), covering enabled, manifest and phases.
+    "work.gate.stateful_probe": "0.54.5",
+    # Keys of the 0.54.6 cycle (absent from the v0.54.5 config schema): the check-phase subset of
+    # a key routed remotely at submit (bh-xx29pj), covering enabled and recipe_prefix.
+    "work.gate.check_subset": "0.54.6",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
