@@ -1,6 +1,6 @@
 # Release cut at a chosen commit ADR: land when ready, scope a release by its cut point
 
-**Status:** proposed · **Date:** 2026-12-22 · **Decision bead:** `bh-7ik4ca` ·
+**Status:** accepted · **Date:** 2026-12-22 · **Decision bead:** `bh-7ik4ca` ·
 **Supersedes:** nothing · **Would amend, if accepted:**
 [remote-verdict-trust-adr.md](remote-verdict-trust-adr.md) Amendment RX (the "R is the
 integration branch's tip" clause of R1, and the release push's tip check under RX.6),
@@ -388,6 +388,8 @@ later option and not built.** Reasons:
 
 ## 8. Open questions for the operator
 
+**Open: to be answered before implementation.** The nine questions below remain open.
+
 1. **Origin `main` after a cut:** B (recommended, keeps hold-push) or T?
 2. **Back-merge timing:** after the tag is verified (recommended) or before the push?
 3. **The release ref:** local only (recommended) or pushed? What is it named?
@@ -405,7 +407,7 @@ later option and not built.** Reasons:
 
 ## 9. Operator verdict
 
-**Pending operator verdict.**
+Accepted 2026-12-22 (operator): GO on B; D's hotfix branch recorded as a later option.
 
 <!-- Record here: GO / NO-GO / GO with changes, the date, the options chosen, and the answers
 to section 8. No implementation bead is filed before this section is filled in. -->
