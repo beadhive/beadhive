@@ -1,0 +1,22 @@
+{
+  "bead": "bh-vlifoe",
+  "commit": "7f0058cc2463079bb820fd130aa463be5cddc020",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "7b45cf63e66fb4c6cbe6e8e67ed0e49cd0609dc9"
+}
