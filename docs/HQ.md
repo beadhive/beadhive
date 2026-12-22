@@ -1152,7 +1152,8 @@ bh hive frames resolve <hive> --frame <id> --bead <bead> --take main|frame
 semantic merge conflicts, lost push races and double claims between frames (a double claim is
 warned at claim time where visible and reported by the frame-ref merge, never refused). Keep
 concurrent beads on separate modules with `path:` and `component:` labels; the claim-time overlap
-warning reads them through `docs/design/module-inventory-v1.json`. See
+warning maps them to modules through the module inventory, built in process from the main clone
+and cached under `.bh/generated/`. See
 [MULTI-WRITER.md](MULTI-WRITER.md#the-accepted-risk).
 
 **Readiness warning.** Every non-primary write under `open` prints exactly one warning per

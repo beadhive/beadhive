@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Generate deterministic structural metrics for the configuration module."""
+"""Generate deterministic structural metrics for the configuration module.
+
+The output is a gitignored local file (generated-artifacts ADR, Amendment 1): nothing commits or
+reads it, and the evidence tests build the metrics fresh with :func:`build_metrics`.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 BASE_REVISION = "5e47c61107a67a26676fc5890a89f0fd0b715c78"
 MODULE_ROOT = "src/beadhive/modules/config"
-DEFAULT_OUTPUT = ROOT / "docs/design/config-module-structural-metrics.json"
+DEFAULT_OUTPUT = ROOT / ".bh/generated/config-module-structural-metrics.json"
 
 
 def _git(*args: str) -> str:
@@ -120,16 +124,10 @@ def _render(value: dict[str, Any]) -> str:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
     rendered = _render(build_metrics())
-    if args.check:
-        if not args.output.exists() or args.output.read_text(encoding="utf-8") != rendered:
-            print(f"config structural metrics drifted: {args.output}")
-            return 1
-        print(f"config structural metrics: OK ({args.output})")
-        return 0
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(rendered, encoding="utf-8")
     print(args.output)
     return 0
