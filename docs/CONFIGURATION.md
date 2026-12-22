@@ -717,9 +717,10 @@ boolean is strict (`"false"` is invalid, not truthy). There is no `repo` key: ow
 repository come from the bound hive's `provider`/`org`/`repo`. No key holds a credential, a
 command or an approval; credentials stay ambient. The adapter's import package ships inside the
 `beadhive` wheel; the optional `beadhive[github]` extra adds its one third-party dependency,
-`githubkit` (`uv tool install 'beadhive[otel,github]'`, or `uv sync --extra github` in a
-checkout). Installing the extra enables nothing, `import beadhive` never imports `githubkit`, and
-enabling the plugin without the extra refuses naming `beadhive[github]`.
+`githubkit` (best-effort uv fallback, since the native routes install no extras:
+`uv tool install --force 'beadhive[otel,github]'`, or `uv sync --extra github` in a checkout).
+Installing the extra enables nothing, `import beadhive` never imports `githubkit`,
+and enabling the plugin without the extra refuses naming `beadhive[github]`.
 
 | Key (under `plugins.tracker-github`) | Default | Meaning |
 |---|---|---|
@@ -834,7 +835,8 @@ by default. bh never starts, stops or upgrades the node. No key holds the passwo
 node's `XTDB_PASSWORD`, resolved from the host's fnox secret broker through `credential`, and a
 `dsn` that embeds one is refused. The plugin's import packages ship inside the `beadhive` wheel;
 the optional `beadhive[xtdb]` extra adds its one third-party dependency, `psycopg` (LGPL-3.0;
-`uv tool install 'beadhive[xtdb]'`, or `uv sync --extra xtdb` in a checkout). Installing the
+best-effort uv fallback, since the native routes install no extras:
+`uv tool install --force 'beadhive[xtdb]'`, or `uv sync --extra xtdb` in a checkout). Installing the
 extra enables nothing, `import beadhive` never imports psycopg, and enabling the plugin without
 the extra refuses naming `beadhive[xtdb]`.
 
