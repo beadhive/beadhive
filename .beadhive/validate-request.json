@@ -1,0 +1,22 @@
+{
+  "bead": "bh-vlre2x",
+  "commit": "8da180d31de83b2a9961b2951fcf23cb955e371a",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "1b52a8fb873d9e7b26df31dcace7a574efa4f21e"
+}
