@@ -23,6 +23,7 @@ import typer
 from . import config_work_settings as config
 from . import identity, validation_ledger, validation_records
 from .bootstrap.impact import attest_keys, impact_resolver
+from .modules.work.application import check_subset
 
 Runner = Callable[[str], int]
 
@@ -1362,6 +1363,97 @@ def _route_durations(entry, cfg, keys: Sequence):
     return Durations(history=dict(history), declared=declared)
 
 
+def _remote_entry_for(cfg, entry, keys: Sequence = ()) -> Callable[[str], tuple[str | None, str]]:
+    """``key -> (remote entry name, "")`` when the entry submit's router would try first for
+    the key is remote, else ``(None, why)`` (bh-xx29pj).  The routing table is this hive's
+    ``work.validation_routing`` (its section over the global one, then this host's one-way
+    ``enabled: false``), walked in priority order with the router's static and duration skips
+    (``first_eligible``: ``accepts.keys``, ``max_expected_s`` against the key's measured or
+    declared duration), so a local entry listed first, or a remote whose ``max_expected_s``
+    excludes the key, runs the full key at check.  Health, capacity and trust are the submit
+    gate's runtime facts, and whichever placement it then takes runs the key's full command.
+    ``keys`` are the keys the gate runs, for their command hashes and durations.  Routing off
+    reads nothing beyond :func:`_routing_requested`."""
+    if not _routing_requested(cfg, entry):
+        return lambda key: (None, f"{key} is routed local only (validation routing is off)")
+    from .bootstrap import validation_routing as routing
+    from .modules.work.application.validation_routing import RouteJob, first_eligible
+
+    try:
+        table = routing.routing_table(cfg, entry, host_work=_host_work())
+    except ValueError:
+        return lambda _key: (None, "work.validation_routing does not validate")
+    if not table.enabled:
+        return lambda key: (None, f"{key} is routed local only (routing is off on this host)")
+    hashes = {key.name: validation_ledger.cmd_hash(key.cmd) for key in keys}
+    read: list = []  # the durations, read on the first lookup only
+
+    def remote_for(key: str) -> tuple[str | None, str]:
+        if not read:
+            read.append(_route_durations(entry, cfg, keys))
+        job = RouteJob(key=key, boundary="submit", cmd_hash=hashes.get(key))
+        backend, skipped = first_eligible(job, table, read[0])
+        if backend is not None and backend.is_remote:
+            return backend.name, ""
+        passed = "; ".join(f"{skip.name}: {skip.reason}" for skip in skipped)
+        passed = f"; passed over {passed}" if passed else ""
+        if backend is None:
+            return None, f"{key} is routed local only (no enabled routing entry takes it{passed})"
+        return None, (
+            f"{key} is routed local only (local entry {backend.name!r} takes it first at "
+            f"submit{passed})"
+        )
+
+    return remote_for
+
+
+def _justfile_at(repo: str, rev: str) -> str | None:
+    """``git show <rev>:justfile`` in ``repo``, or ``None`` when it cannot be read."""
+    try:
+        shown = subprocess.run(  # noqa: S603
+            ["git", "-C", repo, "show", f"{rev}:justfile"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def _check_subset(
+    entry, cfg, phase, keys: Sequence, repo: str, base_rev: str, head_rev: str
+) -> dict[str, check_subset.Decision]:
+    """The check-phase subset decisions for the keys this gate must run (bh-xx29pj), printed.
+    Nothing is read, and nothing printed, at any other phase or for a hive whose justfile
+    defines no subset recipe."""
+    if phase != check_subset.CHECK_PHASE or not keys:
+        return {}
+    text = _justfile_at(repo, head_rev)
+    if not text:
+        return {}
+    settings = check_subset.Settings(
+        enabled=config.layered(cfg, entry, check_subset.SECTION, "enabled", True) is not False,
+        recipe_prefix=check_subset.recipe_prefix(
+            config.layered(cfg, entry, check_subset.SECTION, "recipe_prefix", None)
+        ),
+        keys_model=config.gate_model(cfg, entry) == "keys",
+        submit_keys=config.gate_profile(cfg, entry, check_subset.SUBMIT_PHASE),
+    )
+    decisions = check_subset.plan(
+        settings,
+        phase=phase,
+        keys=keys,
+        base_rev=base_rev,
+        has_recipe=lambda recipe: check_subset.justfile_defines(text, recipe),
+        remote_for=_remote_entry_for(cfg, entry, keys),
+    )
+    for line in check_subset.lines(decisions, {key.name: key.cmd for key in keys}):
+        typer.echo(line)
+    return decisions
+
+
 def _gate_router(
     entry,
     cfg,
@@ -2054,6 +2146,15 @@ def _run(
         if not reuse_exact_tree(by_name[name]):
             pending.append((name, False))
 
+    # The check-phase subset (bh-xx29pj): a key routed remotely at submit may run a cheaper
+    # recipe here, locally and never routed; its verdict is under its own command, so submit
+    # still runs the full key.  Every other phase and key is unchanged.
+    subset_local = _check_subset(
+        entry, cfg, phase, [by_name[name] for name, _ in pending], repo, base_rev, head_rev
+    )
+    if subset_local:
+        by_name = check_subset.apply(by_name, subset_local)
+
     def dispatch(pending: list[tuple[str, bool]]) -> int:
         """Route, precheck and run the pending keys (the gate's routing snapshot); a wait for
         the release lane is stamped on the run manifests it begins (bh-7yqvzp)."""
@@ -2061,12 +2162,15 @@ def _run(
             return _dispatch(pending)
 
     def _dispatch(pending: list[tuple[str, bool]]) -> int:
+        # A check-subset key runs here, never routed (its full command is what routes).
+        local_only = {name for name, decision in subset_local.items() if decision.subset}
+        routable = [name for name, _ in pending if name not in local_only]
         router = (
             _gate_router(
                 entry,
                 cfg,
                 keys=keys,
-                pending=[by_name[name] for name, _ in pending],
+                pending=[by_name[name] for name in routable],
                 phase=phase,
                 target_ref=target_ref,
                 candidate=candidate,
@@ -2074,7 +2178,7 @@ def _run(
                 head_rev=head_rev,
                 **release,
             )
-            if pending and routed
+            if routable and routed
             else None
         )
         if isinstance(router, int):
@@ -2112,7 +2216,7 @@ def _run(
                     head_rev,
                     bead,
                     runner,
-                    [by_name[n] for n in names],
+                    [by_name[n] for n in routable],
                     candidate,
                     release_commit,
                 )
@@ -2124,7 +2228,8 @@ def _run(
                 )
             if gate is not None:
                 outcomes.update(gate.results)
-                names = [name for name in names if name in set(gate.local)]
+                placed_local = set(gate.local) | local_only
+                names = [name for name in names if name in placed_local]
         try:
             return _run_keys(
                 entry,

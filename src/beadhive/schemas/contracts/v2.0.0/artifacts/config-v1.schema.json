@@ -2260,6 +2260,28 @@
       "title": "GateCarryConfig",
       "type": "object"
     },
+    "GateCheckSubsetConfig": {
+      "additionalProperties": false,
+      "description": "`work.gate.check_subset` — a cheaper `check` run of a key whose full run is remote at\nsubmit (bh-xx29pj). Only a key whose candidate justfile defines the recipe\n`<recipe_prefix><key>` is concerned; every other key, and every other phase, is unchanged.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "At `check`, run `just <recipe_prefix><key> <base>` instead of the key's command when the work.validation_routing entry submit's router tries first for the key (in priority order, after its accepts.keys and max_expected_s skips) is remote and the submit profile requires the key, so its full command still runs at submit, before review and merge. The subset's verdict is recorded under its own command and never stands in for the key. On by default: the full rust key measured 5.2 min at check on the factory (bh-xx29pj). false runs the full key at check.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "recipe_prefix": {
+          "default": "check-subset-",
+          "description": "Prefix of the subset recipe name: key `rust` uses `<prefix>rust`. The recipe takes one argument, the check's measuring base revision.",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "title": "Recipe Prefix",
+          "type": "string"
+        }
+      },
+      "title": "GateCheckSubsetConfig",
+      "type": "object"
+    },
     "GateConfig": {
       "additionalProperties": false,
       "description": "`work.gate` — gate-model settings (attest-keys single-gate ADR, 3.2, 3.5 and 3.8).",
@@ -2267,6 +2289,10 @@
         "carry": {
           "$ref": "#/$defs/GateCarryConfig",
           "description": "High-water carry source discovery."
+        },
+        "check_subset": {
+          "$ref": "#/$defs/GateCheckSubsetConfig",
+          "description": "The check-phase subset of a key routed remotely at submit (bh-xx29pj)."
         },
         "model": {
           "default": "legacy",
