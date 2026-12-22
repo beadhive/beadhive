@@ -1,0 +1,14 @@
+{
+  "bead": "bh-fyfgpg",
+  "commit": "398a6899ddd05ffc6e18c49fd4127c2adcef152f",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "2549269b5ca783895affbb8f7d2ff5c4fd1e92b0"
+}
