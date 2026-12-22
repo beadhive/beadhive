@@ -183,9 +183,12 @@ class Pacing:
 
 class Dispatcher(Protocol):
     """A backend that can dispatch a ``main-with-input`` run of a pushed request; ``purpose``
-    (``gate`` or ``shadow``) keys the run's concurrency group."""
+    (``gate`` or ``shadow``) keys the run's concurrency group, and ``seed=`` (passed only when
+    the entry pins one) is its seed pins."""
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef: ...
+    def dispatch(
+        self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate", **seed: object
+    ) -> RunRef: ...
 
 
 SignedMaterial = Callable[[RemoteBackend, RunRef, str], tuple[Mapping | None, Path | None]]
@@ -210,7 +213,9 @@ class RouterIO:
     ``backends`` maps each enabled REMOTE entry name to its backend; ``health`` maps an entry
     name to a value-free probe reason (``None``/absent: healthy); ``local_queued`` an entry
     name to the engine's queued count; ``signs(name)`` whether a request on that entry asks
-    the workflow to sign (its trust mode is ``shadow`` or ``accept``); ``signed_material``
+    the workflow to sign (its trust mode is ``shadow`` or ``accept``); ``seed(name)`` the
+    entry's seed pins for the dispatch (``remote_backend_gh.SeedPins``), or ``None`` when it
+    pins no ``seed_identity`` (trust ADR Amendment LC); ``signed_material``
     fetches a run's key attestation and bundle; ``new_corr`` mints a correlation id.
     """
 
@@ -222,6 +227,7 @@ class RouterIO:
     health: Mapping[str, str | None] = field(default_factory=dict)
     local_queued: Mapping[str, int] = field(default_factory=dict)
     signs: Callable[[str], bool] = lambda _name: False
+    seed: Callable[[str], object | None] = lambda _name: None
     signed_material: SignedMaterial = _no_signed_material
     #: Keeps one shadow evaluation's report (a ``trust_policy.TrustReport``: an evidence key's,
     #: Amendment S1B step 3); the default keeps nothing.
@@ -670,9 +676,14 @@ class RoutedGate:
                     raise RemoteBackendError(
                         f"{backend.name} cannot dispatch a main-with-input run"
                     )
+                seed = self.io.seed(backend.name)
                 try:
                     found = dispatch(
-                        ref, corr=corr, sign=bool(self.io.signs(backend.name)), purpose=purpose
+                        ref,
+                        corr=corr,
+                        sign=bool(self.io.signs(backend.name)),
+                        purpose=purpose,
+                        **({"seed": seed} if seed is not None else {}),
                     )
                 except RemoteRunUnobserved as exc:
                     why = f"dispatched, but its run is unobserved: {exc}"[:300]

@@ -71,6 +71,11 @@ NOW = SIGNED_AT + dt.timedelta(minutes=30)
 REPOSITORY = "example/example"
 WORKFLOW = ".github/workflows/validate-dispatch.yml"
 IDENTITY = f"https://github.com/{REPOSITORY}/{WORKFLOW}@refs/heads/main"
+SEED_IDENTITY = (
+    f"https://github.com/{REPOSITORY}/.github/workflows/validate-seed.yml@refs/heads/main"
+)
+#: A seed manifest's sha256, as a restore-verified leg records it (Amendment LC, LC.2).
+MANIFEST = "5" * 64
 BACKEND = "gh-phase2"
 ENTRY = BackendEntry(BACKEND, "gh-actions", "main-with-input")
 LOCAL = BackendEntry.local("factory-local-any")
@@ -675,6 +680,19 @@ CONDITIONS = {
         {"run": {"cache__shards": [{"index": 1, "mode": "restore-unverified", "manifests": []}]}},
         "cache",
     ),
+    "1.9 shard saved": (
+        {"run": {"cache__shards": [{"index": 1, "mode": "save", "manifests": []}]}},
+        "cache",
+    ),
+    # Amendment LC: restore-verified counts only while the entry pins a seed_identity (LC.5)
+    "1.9 shard restored a seed, no seed_identity pinned": (
+        {
+            "run": {
+                "cache__shards": [{"index": 1, "mode": "restore-verified", "manifests": [MANIFEST]}]
+            }
+        },
+        "cache",
+    ),
     # 1.10 fresh
     "1.10 too old": ({"policy": {"clock": SIGNED_AT + 2 * DAY}}, "verified"),
     "1.10 max_age shortens the TTL": ({"rule": {"max_age": "PT10M"}}, "verified"),
@@ -753,6 +771,49 @@ def test_condition_broken(world, case):
 def test_the_baseline_of_the_condition_table_is_accepted(world):
     # Guard: every case above differs from an accepted run by its one change only.
     assert isinstance(_attest(world.policy(), world.run()), Accepted)
+
+
+def _seeded_rule(world):
+    pins = world.rule().pins.model_dump() | {"seed_identity": SEED_IDENTITY}
+    return world.rule(pins=pins)
+
+
+def test_a_restore_verified_run_is_accepted_while_a_seed_identity_is_pinned(world):
+    """Condition 9 with Amendment LC, LC.3: ``none`` and ``restore-verified`` (with its seed
+    manifest digests) count; the report says which."""
+    rule = _seeded_rule(world)
+    shards = [{"index": 1, "mode": "restore-verified", "manifests": [MANIFEST, "6" * 64]}]
+    recorded = Recorded()
+    decision = _attest(world.policy(rule, recorder=recorded), world.run(cache__shards=shards))
+    assert isinstance(decision, Accepted)
+    (report,) = recorded.reports
+    (cache,) = [check for check in report.checks if check.name == "cache"]
+    assert cache.ok and "signed seed manifest" in cache.detail
+
+
+@pytest.mark.parametrize(
+    ("shards", "detail"),
+    [
+        ([{"index": 1, "mode": "restore-verified", "manifests": []}], "no seed manifest"),
+        ([{"index": 1, "mode": "restore-unverified", "manifests": []}], "LC.3"),
+        ([{"index": 1, "mode": "save", "manifests": []}], "LC.3"),
+        (
+            [
+                {"index": 1, "mode": "restore-verified", "manifests": [MANIFEST]},
+                {"index": 2, "mode": "restore-unverified", "manifests": []},
+            ],
+            "LC.3",
+        ),
+    ],
+)
+def test_with_a_seed_identity_save_and_unverified_restores_stay_advisory(world, shards, detail):
+    rule = _seeded_rule(world)
+    recorded = Recorded()
+    result = world.run(shards=len(shards), cache__shards=shards)
+    assert isinstance(_attest(world.policy(rule, recorder=recorded), result), Advisory)
+    (report,) = recorded.reports
+    (cache,) = [check for check in report.checks if check.name == "cache"]
+    assert not cache.ok and detail in cache.detail
 
 
 # ---- re-verification at use -----------------------------------------------------------------

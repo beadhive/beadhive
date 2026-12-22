@@ -62,7 +62,24 @@ def test_dispatch_only_with_the_candidate_and_a_sign_flag_defaulting_to_false():
     triggers = _workflow()[True]  # YAML 1.1 reads the key `on` as True
     assert set(triggers) == {"workflow_dispatch"}  # never push, never a PR
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"sha", "wrapper", "bead", "corr", "backend", "sign", "purpose"}
+    assert set(inputs) == {
+        "sha",
+        "wrapper",
+        "bead",
+        "corr",
+        "backend",
+        "sign",
+        "purpose",
+        "seed_identity",
+        "seed_trusted_root_sha256",
+    }
+    for name in ("seed_identity", "seed_trusted_root_sha256"):  # empty: no seed (LC.5)
+        assert inputs[name] == {
+            "description": inputs[name]["description"],
+            "required": False,
+            "default": "",
+            "type": "string",
+        }
     assert inputs["purpose"] == {
         "description": inputs["purpose"]["description"],
         "required": False,
@@ -87,9 +104,11 @@ def test_only_the_signing_job_can_mint_an_oidc_token_or_write_attestations():
     with_permissions = {
         name: job["permissions"] for name, job in document["jobs"].items() if "permissions" in job
     }
-    # The full-profile setup jobs add `actions: read` (the main-built git, bh-atzrge): a read,
-    # never a write, so the signer stays the only job that can mint a token or write anything.
-    reads = {name: READS_GIT_ARTIFACT for name in ("shard", "shard-unfenced", "leg")}
+    # The full-profile setup jobs add `actions: read` (the main-built git, bh-atzrge); the legs
+    # also read the seed's attestation (bh-envkyx).  Reads only, never a write, so the signer
+    # stays the only job that can mint a token or write anything.
+    reads = {name: READS_GIT_ARTIFACT for name in ("shard", "shard-unfenced")}
+    reads["leg"] = READS_GIT_ARTIFACT | {"attestations": "read"}
     assert with_permissions == {"attest": SIGNING} | reads
     for name, grants in with_permissions.items():
         if name != "attest":
@@ -183,13 +202,14 @@ def test_run_blocks_never_interpolate_contexts_and_use_no_secrets():
     assert not re.search(r"\$\{\{\s*secrets\b", text)
     assert "GITHUB_TOKEN" not in text and "self-hosted" not in text
     # Phase 2 runs cold until a signed seed manifest exists: the only cache is the legs' opt-in
-    # compile cache, which never counts (test_the_legs_compile_cache_is_opt_in_exact_and_advisory).
+    # compile cache, restore only, which never counts
+    # (test_the_legs_compile_cache_is_opt_in_exact_and_advisory).
     cached = [
         name
         for name, step in _steps(_workflow())
         if str(step.get("uses", "")).startswith("actions/cache")
     ]
-    assert cached == ["leg", "leg"]
+    assert cached == ["leg"]
     assert "actions/cache" not in ACTION.read_text(encoding="utf-8")
     for _, step in _steps(_workflow()):
         assert "${{" not in step.get("run", "")  # inputs reach scripts through env: only
@@ -990,6 +1010,7 @@ def test_the_leg_job_runs_the_validators_leg_runner_from_the_candidates_tree():
     assert script == (
         'python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" leg --key "$KEY"'
         ' --leg "$LEG" --legs "$LEGS" --tree "$TREE" --sha "$SHA" --cache-mode "$CACHE_MODE"'
+        ' ${CACHE_ENTRY:+--cache-entry "$CACHE_ENTRY"}'
         ' --out "$RUNNER_TEMP/bh-validate/leg" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS"'
         ' --github-output "$GITHUB_OUTPUT"'
     )
@@ -1066,32 +1087,29 @@ def test_the_legs_compile_cache_is_opt_in_exact_and_advisory(tmp_path):
     """Acceptance row 3: the cache is keyed on the lockfile and the toolchain (the validator's
     cache-key), restored by that exact key with no prefix fallback, off unless the operator
     turns it on, and whatever a leg did with it is recorded so the verifier counts only a cold
-    run (``none``)."""
+    run (``none``).  A leg never saves (bh-jai6x3, LC.2): there is no save step, and a clean miss
+    is a cold run."""
     assert _env("LEG_CACHE") == "${{ vars.BH_VALIDATE_LEG_CACHE == 'on' && 'on' || 'off' }}"
     steps = _workflow()["jobs"]["leg"]["steps"]
     by_id = {step.get("id"): step for step in steps if step.get("id")}
     key = by_id["cache-key"]
-    assert key["if"] == "${{ env.LEG_CACHE == 'on' }}"
+    assert key["if"] == "${{ inputs.seed_identity != '' || env.LEG_CACHE == 'on' }}"
     assert 'validate_runner.py" cache-key' in key["run"] and "--checkout candidate" in key["run"]
     caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
-    assert [s["uses"].split("@")[0] for s in caches] == [
-        "actions/cache/restore",
-        "actions/cache/save",
-    ]
-    restore, save = caches
-    for step in caches:
-        assert PINNED.fullmatch(step["uses"].split(" ")[0])
-        assert step["continue-on-error"] is True  # a cache problem is never a red or green key
-        assert step["with"]["key"] == "${{ steps.cache-key.outputs.cache_key }}"
-        assert set(step["with"]) == {"key", "path"}  # no restore-keys: exact keys only
-    assert restore["with"]["path"] == save["with"]["path"]
+    assert [s["uses"].split("@")[0] for s in caches] == ["actions/cache/restore"]
+    (restore,) = caches
+    assert PINNED.fullmatch(restore["uses"].split(" ")[0])
+    assert restore["continue-on-error"] is True  # a cache problem is never a red or green key
+    assert restore["with"]["key"] == "${{ steps.cache-key.outputs.cache_key }}"
+    assert set(restore["with"]) == {"key", "path"}  # no restore-keys: exact keys only
     assert "candidate/target" in restore["with"]["path"].split()
     assert restore["if"] == (
-        "${{ env.LEG_CACHE == 'on' && steps.cache-key.outputs.enabled == 'true' }}"
+        "${{ steps.cache-key.outputs.enabled == 'true'"
+        " && ((inputs.seed_identity != '' && steps.seed.outputs.restore == 'true')"
+        " || (inputs.seed_identity == '' && env.LEG_CACHE == 'on')) }}"
     )
-    assert "steps.cache-mode.outputs.mode == 'save'" in save["if"]
     ids = [step.get("id") for step in steps]
-    assert ids.index("restore") < ids.index("cache-mode") < ids.index("run")
+    assert ids.index("seed") < ids.index("restore") < ids.index("cache-mode") < ids.index("run")
     assert by_id["run"]["env"]["CACHE_MODE"] == "${{ steps.cache-mode.outputs.mode }}"
     for name in ("legs-verdict", "attest", "plan", "partition"):
         assert "actions/cache" not in yaml.safe_dump(_workflow()["jobs"][name]), name
@@ -1105,6 +1123,73 @@ def test_the_legs_compile_cache_is_opt_in_exact_and_advisory(tmp_path):
         return out.read_text().strip()
 
     assert mode("false", "", "") == "mode=none"  # off (the default): a cold run, it counts
-    assert mode("true", "success", "") == "mode=save"  # a miss: built cold, then saved
+    assert mode("true", "success", "") == "mode=none"  # a miss: built cold, never saved
     assert mode("true", "success", "true") == "mode=restore-unverified"
     assert mode("true", "failure", "") == "mode=restore-unverified"  # partway: never none
+
+
+@reads_workflow
+def test_the_seeded_cache_is_verified_before_the_restore_and_settled_straight_after(tmp_path):
+    """bh-envkyx (Amendment LC, LC.2): with a seed_identity the leg runs the validator's seed
+    verifier from the tooling checkout BEFORE the restore (which runs only on its say-so) and
+    settles the mode straight after it; the job's token is passed only to the verifier step and
+    the validator's own setup action (its git download, amendment GP), every failure is a cold
+    ``none`` and never red, and a crashed verifier still wipes the paths."""
+    steps = _workflow()["jobs"]["leg"]["steps"]
+    by_id = {step.get("id"): step for step in steps if step.get("id")}
+    ids = [step.get("id") for step in steps]
+    seed = by_id["seed"]
+    assert seed["if"] == (
+        "${{ inputs.seed_identity != '' && steps.cache-key.outputs.enabled == 'true' }}"
+    )
+    assert 'tooling/scripts/validate_leg_seed.py" prepare' in seed["run"]
+    assert 'echo "restore=false" >>"$GITHUB_OUTPUT"' in seed["run"]  # a crash is a cold run
+    assert seed["env"]["SEED_IDENTITY"] == "${{ inputs.seed_identity }}"
+    assert seed["env"]["TRUSTED_ROOT_SHA256"] == "${{ inputs.seed_trusted_root_sha256 }}"
+    assert "continue-on-error" not in seed  # it never fails: the shell catches the script
+    holders = [step.get("id") or step.get("name") for step in steps if "github.token" in str(step)]
+    assert holders == ["seed"]  # the token is passed to no step that runs candidate code
+    setups = [step["uses"] for step in steps if "validate-setup" in str(step.get("uses", ""))]
+    assert setups == ["./tooling/.github/actions/validate-setup"]  # the validator's, not C's
+    assert ids.index("cache-key") < ids.index("seed") < ids.index("restore")
+    assert ids.index("restore") + 1 == ids.index("cache-mode")  # nothing writes in between
+    assert by_id["run"]["env"]["CACHE_ENTRY"] == "${{ steps.cache-mode.outputs.cache_entry }}"
+    settle = by_id["cache-mode"]
+    assert settle["env"]["SEEDED"] == (
+        "${{ inputs.seed_identity != '' && steps.cache-key.outputs.enabled == 'true' }}"
+    )
+    assert 'tooling/scripts/validate_leg_seed.py" settle' in settle["run"]
+
+    workspace = tmp_path / "ws"
+    home = tmp_path / "home"
+    for root in ("ws/candidate/target", "home/.cargo/registry/index", "home/.cargo/git/db"):
+        (tmp_path / root).mkdir(parents=True)
+        (tmp_path / root / "planted").write_text("left by a partial extraction")
+
+    def settled(tooling: Path, **env: str) -> dict[str, str]:
+        (workspace / "tooling").unlink(missing_ok=True)
+        (workspace / "tooling").symlink_to(tooling)
+        out = tmp_path / "out"
+        out.write_text("")
+        base = {"PATH": os.environ["PATH"], "HOME": str(home), "GITHUB_OUTPUT": str(out)}
+        base |= {"GITHUB_WORKSPACE": str(workspace), "SEEDED": "true", "CACHE_KEY": "k"}
+        subprocess.run(
+            ["bash", "-e", "-c", settle["run"]], env=base | env, cwd=workspace, check=True
+        )
+        lines = [line.split("=", 1) for line in out.read_text().splitlines()]
+        return dict(lines)
+
+    # The real verifier: a hit nobody verified is wiped and runs cold.
+    got = settled(ROOT, PLANNED="", OUTCOME="success", HIT="true")
+    assert got["mode"] == "none" and got["cache_entry"] == ""
+    assert not (workspace / "candidate/target").exists()
+    assert not (home / ".cargo/registry/index").exists() and not (home / ".cargo/git/db").exists()
+    # A verifier that cannot even run: the shell wipes the paths itself and records none.
+    (workspace / "candidate/target").mkdir(parents=True)
+    (workspace / "candidate/target/planted").write_text("x")
+    broken = tmp_path / "broken"
+    (broken / "scripts").mkdir(parents=True)
+    (broken / "scripts/validate_leg_seed.py").write_text("raise SystemExit(3)\n")
+    got = settled(broken, PLANNED="true", OUTCOME="success", HIT="true")
+    assert got == {"mode": "none", "cache_entry": ""}
+    assert not (workspace / "candidate/target").exists()

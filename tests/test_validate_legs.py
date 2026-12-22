@@ -17,6 +17,7 @@ import stat
 import subprocess
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from scripts import validate_runner as runner
@@ -40,6 +41,9 @@ CALLS = {
     "rust-deny": ["deny --version", "deny check"],
 }
 UNFENCED = "architecture-contracts docs rust unit"
+SEED_IDENTITY = (
+    "https://github.com/beadhive/beadhive/.github/workflows/validate-seed.yml@refs/heads/main"
+)
 TREE, SHA = "f" * 40, "e" * 40
 WORKFLOW_PATH = ".github/workflows/validate-dispatch.yml"
 REPOSITORY, RUN_ID = "example/example", 77
@@ -315,7 +319,9 @@ def test_green_legs_combine_to_one_green_result_with_the_slowest_wall(tmp_path):
         ({"leg2": {"leaves": ["rust-lint"], "assigned": []}}, "disagree on the recipe's leaves"),
         ({"leg2": {"assigned": ["rust-deny"]}}, "not the index rule's"),
         ({"leg1": {"junit_expected": True}}, "never expects JUnit"),
-        ({"leg1": {"cache_mode": "restore-verified"}}, "cache_mode"),
+        ({"leg1": {"cache_mode": "restored"}}, "cache_mode"),
+        # a restore-verified leg must name its one verified seed entry (bh-envkyx)
+        ({"leg1": {"cache_mode": "restore-verified"}}, "names no exact entry"),
         ({"leg1": {"rc": "0"}}, "not an exit code"),
         ({"leg1": {"schema": 2}}, "not a leg document"),
     ],
@@ -374,33 +380,165 @@ def test_the_cache_key_cli_reports_the_key_or_disabled(tmp_path, capsys):
     assert "enabled=true" in out and "cache_key=bh-validate-rust-leg-1-of-5-" in out
 
 
+#: A verified seed entry of a leg (``validate_leg_seed.py settle``'s ``cache_entry``).
+MANIFEST = "e" * 64
+
+
+def _entry(leg: int, legs: int = 2, manifest: str = MANIFEST) -> dict:
+    key = f"bh-validate-{runner.leg_label('rust', leg, legs)}-linux-x64-toolchain-{'1' * 24}"
+    return {"key": f"{key}-lock-{'2' * 24}", "exact": True, "manifest_sha256": manifest}
+
+
+def _rule(seed_identity: str = SEED_IDENTITY):
+    """What ``_cache`` reads of a trust entry: its ``pins.seed_identity``."""
+    return SimpleNamespace(pins=SimpleNamespace(seed_identity=seed_identity))
+
+
+def _leg_cache(mode: str, leg: int) -> dict:
+    return {
+        "cache_mode": mode,
+        "cache_entries": [_entry(leg)] if mode == "restore-verified" else [],
+    }
+
+
 @pytest.mark.parametrize(
-    ("modes", "combined"),
+    ("modes", "combined", "counts"),
     [
-        (("none", "none"), "none"),
-        (("none", "save"), "save"),
-        (("save", "restore-unverified"), "restore-unverified"),
+        (("none", "none"), "none", True),
+        (("none", "save"), "save", False),
+        (("save", "restore-unverified"), "restore-unverified", False),
+        # Amendment LC, LC.3: a restore verified against a signed seed counts, beside a cold leg
+        (("restore-verified", "none"), "restore-verified", True),
+        (("restore-verified", "restore-verified"), "restore-verified", True),
+        # ...but never beside a leg that restored unverified or saved
+        (("restore-verified", "restore-unverified"), "restore-unverified", False),
+        (("save", "restore-verified"), "save", False),
     ],
 )
-def test_any_leg_that_touched_the_cache_makes_the_key_advisory(tmp_path, modes, combined):
-    """A cold cache (``none``) is the verdict the verifier counts; a restored or saving leg is
-    recorded as such and the verifier's cache check refuses it, so a cache restore can make a
-    run faster but never decides whether a verdict counts (trust ADR 1, condition 9)."""
-    _plant(tmp_path, 2, leg1={"cache_mode": modes[0]}, leg2={"cache_mode": modes[1]})
+def test_only_none_and_restore_verified_legs_count(tmp_path, modes, combined, counts):
+    """A cold cache (``none``) and a restore verified against a signed seed manifest
+    (``restore-verified``) are what the verifier counts; a leg that restored unverified or
+    saved is recorded as such and the verifier's cache check refuses it, so a cache can make a
+    run faster but never decides whether a verdict counts (trust ADR 1, condition 9; LC.3)."""
+    _plant(tmp_path, 2, leg1=_leg_cache(modes[0], 1), leg2=_leg_cache(modes[1], 2))
     report = _combine(tmp_path, 2)
     assert report["ok"] and report["rc"] == 0  # the outcome itself never depends on the cache
     assert report["cache_mode"] == combined
-    attestation = _key_attestation(tmp_path, rc=0, log=None, cache_mode=combined)
+    verified = [_entry(i + 1) for i, mode in enumerate(modes) if mode == "restore-verified"]
+    assert report["cache_entries"] == (verified if combined == "restore-verified" else [])
+    attestation = _key_attestation(
+        tmp_path, rc=0, log=None, cache_mode=combined, cache_entries=report["cache_entries"]
+    )
     assert attestation["outcome"] == "pass"
-    check = trust_policy._cache(attestation)
-    assert check.ok is (combined == "none"), check.detail
+    (shard,) = attestation["cache"]["shards"]
+    assert shard["mode"] == combined
+    assert shard["manifests"] == [e["manifest_sha256"] for e in report["cache_entries"]]
+    check = trust_policy._cache(attestation, _rule())
+    assert check.ok is counts, check.detail
+
+
+def test_restore_verified_stops_counting_when_seed_identity_is_removed(tmp_path):
+    """LC.5 rollback: with no ``seed_identity`` pinned only ``none`` counts, so a stored
+    ``restore-verified`` record stops counting at its next re-verification."""
+    _plant(tmp_path, 2, leg1=_leg_cache("restore-verified", 1))
+    report = _combine(tmp_path, 2)
+    attestation = _key_attestation(
+        tmp_path,
+        rc=0,
+        log=None,
+        cache_mode="restore-verified",
+        cache_entries=report["cache_entries"],
+    )
+    assert trust_policy._cache(attestation, _rule()).ok
+    refused = trust_policy._cache(attestation, _rule(""))
+    assert not refused.ok and "seed_identity" in refused.detail
+
+
+def test_a_restore_verified_shard_without_a_manifest_never_counts():
+    document = {
+        "cache": {
+            "signer": "none",
+            "shards": [{"index": 1, "mode": "restore-verified", "manifests": []}],
+        }
+    }
+    check = trust_policy._cache(document, _rule())
+    assert not check.ok and "no seed manifest" in check.detail
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"cache_mode": "restore-verified", "cache_entries": []}, "names no exact entry"),
+        (
+            {"cache_mode": "restore-verified", "cache_entries": [_entry(2)]},
+            "names no exact entry",
+        ),  # leg 1 naming leg 2's key
+        (
+            {"cache_mode": "restore-verified", "cache_entries": [_entry(1) | {"exact": False}]},
+            "names no exact entry",
+        ),
+        (
+            {"cache_mode": "restore-verified", "cache_entries": [_entry(1, manifest="E" * 64)]},
+            "names no exact entry",
+        ),
+        ({"cache_mode": "none", "cache_entries": [_entry(1)]}, "only a restore-verified leg"),
+        ({"cache_mode": "restore-unverified", "cache_entries": [_entry(1)]}, "only a restore"),
+    ],
+)
+def test_a_leg_documents_cache_entries_must_match_its_mode(tmp_path, change, problem):
+    _plant(tmp_path, 2, leg1=change)
+    report = _combine(tmp_path, 2)
+    assert not report["ok"] and report["rc"] is None  # inconsistent: an error, never a pass
+    assert any(problem in p for p in report["problems"]), report["problems"]
+
+
+def test_a_leg_document_without_cache_entries_reads_as_none(tmp_path):
+    """Leg documents written before the field existed carry no ``cache_entries``."""
+    _plant(tmp_path, 2)
+    for path in (tmp_path / "legs").glob("*/leg.json"):
+        document = json.loads(path.read_text())
+        document.pop("cache_entries", None)
+        path.write_text(json.dumps(document))
+    report = _combine(tmp_path, 2)
+    assert report["ok"] and report["cache_mode"] == "none" and report["cache_entries"] == []
+
+
+def test_the_leg_records_its_one_verified_entry_and_refuses_a_mismatch():
+    key = _entry(1)["key"]
+    assert runner.leg_cache_entries("restore-verified", f"{key}={MANIFEST}") == [_entry(1)]
+    assert runner.leg_cache_entries("none", None) == []
+    assert runner.leg_cache_entries("none", "") == []
+    for mode, entry in [
+        ("restore-verified", None),
+        ("restore-verified", key),
+        ("restore-verified", f"{key}={'z' * 64}"),
+        ("restore-verified", f"other-key={MANIFEST}"),
+        ("none", f"{key}={MANIFEST}"),
+    ]:
+        with pytest.raises(runner.RunnerError):
+            runner.leg_cache_entries(mode, entry)
+
+
+def test_legs_combine_writes_the_keys_cache_file(tmp_path):
+    _plant(tmp_path, 2, leg2=_leg_cache("restore-verified", 2))
+    out = tmp_path / "run"
+    argv = ["legs-combine", "--key", "rust", "--legs", "2", "--legs-dir", str(tmp_path / "legs")]
+    argv += ["--tree", TREE, "--sha", SHA, "--out", str(out), "--not-applicable-keys", UNFENCED]
+    assert runner.main(argv) == 0
+    cache = json.loads((out / runner.LEGS_CACHE_FILE).read_text())
+    assert cache == {"mode": "restore-verified", "entries": [_entry(2)]}
 
 
 # ---- the one verdict and the one attestation -------------------------------------------------
 
 
 def _key_attestation(
-    tmp_path: Path, *, rc: int, log: Path | None, cache_mode: str = "none"
+    tmp_path: Path,
+    *,
+    rc: int,
+    log: Path | None,
+    cache_mode: str = "none",
+    cache_entries: list | None = None,
 ) -> dict:
     """The combine job's verdict (the validator's verdict CLI) folded into the rust key's one
     attestation by the attestation writer, as the attest job would."""
@@ -426,6 +564,10 @@ def _key_attestation(
     argv += ["--exit-code", str(rc), "--no-junit", "--out", str(out), "--backend", "gh-fast"]
     argv += ["--v2", "--producer-backend", "gh-fast", "--fence-proof", str(proof)]
     argv += ["--not-applicable-keys", UNFENCED, "--cache-mode", cache_mode]
+    if cache_entries is not None:
+        cache_file = tmp_path / "cache.json"
+        cache_file.write_text(json.dumps({"mode": cache_mode, "entries": cache_entries}))
+        argv += ["--cache-entries", str(cache_file)]
     if log is not None:
         argv += ["--key-log", str(log)]
     assert cli.main(argv) == 0
