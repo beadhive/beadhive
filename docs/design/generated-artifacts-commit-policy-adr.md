@@ -237,6 +237,8 @@ open item is decided here, except the ledger `--merge` resolver, which is deferr
 evidence bar (A1.10). Each claim below was checked against the code and the history at `main`
 `7f0058cc2`, not taken from the review; where the check differs from the review, it says so.
 
+Accepted: 2026-12-22 (operator).
+
 ### A1.0 Findings and where each is addressed
 
 | # | Finding (review severity) | Checked against the code | Addressed in |
