@@ -236,6 +236,22 @@ def _ingest(
     return ingest
 
 
+def _store_shards(
+    store_advisory: AdvisoryStore, warn: Callable[[str], None]
+) -> Callable[[str, Sequence[RemoteVerdict]], None]:
+    """``RouterIO.store_shards``: a decided red's shard verdicts into the advisory store under
+    ``fail`` (trust ADR Amendment RR, delta 3), as reclaim's ingest stores a shadow's."""
+
+    def store(name: str, verdicts: Sequence[RemoteVerdict]) -> None:
+        for verdict in verdicts:
+            try:
+                store_advisory(dict(verdict.verdict), list(verdict.junit_paths), name)
+            except Exception as exc:  # noqa: BLE001 -- one bad verdict never hides the rest
+                warn(f"  · {name}: advisory verdict not stored: {type(exc).__name__}")
+
+    return store
+
+
 def _shadow_reports(
     policy: ConfiguredTrustPolicy,
     store: AttestedStore,
@@ -413,6 +429,7 @@ def gate_router(
         seed=_seed(policy),
         pacing=pacing or Pacing(),
         record_report=AttestedStore(hive.validation_root).write_report,
+        store_shards=_store_shards(store_advisory, warn),
         **({"hold_identity": hold_identity} if hold_identity is not None else {}),
         **({"admit_release": admit_release} if admit_release is not None else {}),
     )

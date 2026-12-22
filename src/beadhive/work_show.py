@@ -148,9 +148,18 @@ def advisory_warnings(entry, rev: str) -> list[str]:
         if not tree:
             return []
         records = validation_records.advisory_records(registry.hive_dir(entry), tree=tree)
-        return validation_records.advisory_warning_lines(records)
+        return validation_records.advisory_warning_lines(records, _refused_runs(entry, tree))
     except Exception:  # noqa: BLE001 — advisory evidence is informational, never a failure
         return []
+
+
+def _refused_runs(entry, tree: str) -> set[str]:
+    """The runs whose red a gate refused under ``on_remote_red: fail`` at ``tree`` (trust ADR
+    Amendment RR.2), from the trust reports it recorded; empty when there are none."""
+    from .modules.work.application import shadow_report
+
+    root = validation_records._validation_root(registry.hive_dir(entry))
+    return shadow_report.read_refused_runs(root, tree) if root is not None else set()
 
 
 # ---- the advisory remote lane at submit, show and finish (bh-8uqmq8) ----------------------

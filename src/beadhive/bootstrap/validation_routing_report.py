@@ -37,6 +37,7 @@ from ..modules.config.contracts import (
 )
 from ..modules.work.application import shadow_report
 from ..modules.work.application.route_ledger import read_capacity_skips
+from ..modules.work.application.trust_policy import inert_remote_red_notes
 from .attested_validation import trusted_root_path
 
 __all__ = [
@@ -80,7 +81,7 @@ def _trust_row(rule: ValidationTrustConfig | None, entry, home: Path | None) -> 
         return None  # a local entry counts at every column with no trust entry
     if rule is None:
         return {"mode": "off", "configured": False}
-    return {
+    row = {
         "configured": True,
         "type_matches": rule.type == entry.type,
         "mode": rule.mode,
@@ -89,6 +90,11 @@ def _trust_row(rule: ValidationTrustConfig | None, entry, home: Path | None) -> 
         "validator_digests": len(rule.validator_digests),
         "trusted_root": _trusted_root_state(rule, home),
     }
+    if rule.on_remote_red != "local" or rule.on_remote_red_keys:
+        # Amendment RR.1: shown only when set, so the default row is what it was.
+        row["on_remote_red"] = rule.on_remote_red
+        row["on_remote_red_keys"] = dict(sorted(rule.on_remote_red_keys.items()))
+    return row
 
 
 def _row(entry, trust: Mapping[str, ValidationTrustConfig] | None, home: Path | None) -> dict:
@@ -189,6 +195,7 @@ def routing_report(
             )
         )
     problems, notes = list(problems), list(notes)
+    notes.extend(note for note in inert_remote_red_notes(trust or {}) if note not in notes)
     configured = bool(
         problems
         or notes
@@ -321,6 +328,10 @@ def _trust_text(trust: dict | None) -> str:
             f", accept_at {at}, accept_keys {keys}, {trust['validator_digests']} validator "
             f"digest(s), trusted root {trust['trusted_root']}"
         )
+    if "on_remote_red" in trust:
+        overrides = ", ".join(f"{k} {v}" for k, v in trust["on_remote_red_keys"].items())
+        text += f", on_remote_red {trust['on_remote_red']}"
+        text += f" (per key: {overrides})" if overrides else ""
     if not trust["type_matches"]:
         text += " (TYPE MISMATCH)"
     return text
@@ -374,10 +385,12 @@ def _render_shadow(echo, shadow: dict) -> None:
         first = (
             f" (first failed check: {', '.join(f'{k} {n}' for k, n in by.items())})" if by else ""
         )
+        refused = row.get(shadow_report.REFUSED_UNDER_FAIL)
         echo(
             f"    {row['entry']}/{row['key']}: agree {row['agree']}, disagree {row['disagree']}, "
             f"contradicted green {row['contradicted_green']}, unverified {row['unverified']}"
             f"{first}, pending {row['pending']}"
+            + (f", refused under fail {refused}" if refused else "")
         )
     for pair in shadow["contradicted_green"]:
         echo(

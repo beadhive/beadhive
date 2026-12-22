@@ -1339,6 +1339,14 @@
       "additionalProperties": false,
       "description": "Merge-conflict resolution policy (``work.conflict``).",
       "properties": {
+        "regenerate": {
+          "description": "PER HIVE ONLY (hives.<id>.work.conflict.regenerate): the opt-in regenerate tier of a container refresh, generators and resolvers for generated files (generated-artifacts ADR A1.3). A global value is ignored and `bh config validate` warns. Set it only after every reader runs the release that ships the key. Default [] is today's refresh.",
+          "items": {
+            "$ref": "#/$defs/RegenerateEntry"
+          },
+          "title": "Regenerate",
+          "type": "array"
+        },
         "union_globs": {
           "description": "Globs naming append-only files eligible for union conflict resolution.",
           "items": {
@@ -5584,6 +5592,75 @@
       "title": "PluginsConfig",
       "type": "object"
     },
+    "RegenerateEntry": {
+      "additionalProperties": false,
+      "description": "One regenerate-tier entry (``hives.<id>.work.conflict.regenerate[]``, generated-artifacts\nADR Amendment 1, A1.3). Per hive only: a global entry is ignored (A1.7).\n\nA ``generator`` rewrites whole files from the merged tree and runs with no arguments, so it\ncan also regenerate a file that merged cleanly but is stale. A ``resolver`` merges one\nconflicted file from its three index stages, once per conflicted path its globs match.",
+      "properties": {
+        "check": {
+          "description": "argv list that exits 0 only when the paths are current. Required: an entry with no check cannot fail closed.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Check",
+          "type": "array"
+        },
+        "kind": {
+          "description": "generator: rewrites whole files from the merged tree, run with no arguments. resolver: merges one conflicted path from its base/ours/theirs stages.",
+          "enum": [
+            "generator",
+            "resolver"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "description": "Unique in the list, [a-z0-9-]+. Named in the tier's warnings and bubble trailers.",
+          "title": "Name",
+          "type": "string"
+        },
+        "paths": {
+          "description": "Non-empty fnmatch globs, repo-relative, naming the files this entry owns. A glob that matches the whole tree (`*`, `**`), is absolute or contains `..` is refused.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "pythonpath": {
+          "description": "Tree-relative directories prepended to PYTHONPATH for the commands, e.g. [src].",
+          "items": {
+            "type": "string"
+          },
+          "title": "Pythonpath",
+          "type": "array"
+        },
+        "run": {
+          "description": "argv list (never a shell string) that rewrites the paths. Only a resolver's run may use {base}, {ours}, {theirs} and {path}; it writes its result to {ours}.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Run",
+          "type": "array"
+        },
+        "timeout": {
+          "default": 300,
+          "description": "Seconds per command (run and check each), 1-1800.",
+          "maximum": 1800,
+          "minimum": 1,
+          "title": "Timeout",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "paths",
+        "run",
+        "check"
+      ],
+      "title": "RegenerateEntry",
+      "type": "object"
+    },
     "ReleaseConfig": {
       "additionalProperties": false,
       "description": "Release-order planning policy (``release``) — advisory: consulted by the\ndispatcher's start-verdict and the merger's merge-order, never obeyed blindly.\nUnset (all default) falls back to today's FCFS behavior.",
@@ -6696,6 +6773,28 @@
           ],
           "title": "Mode",
           "type": "string"
+        },
+        "on_remote_red": {
+          "default": "local",
+          "description": "What a gate (submit, merge, finish-exact) does with a decided remote red of a key this entry accepts (trust ADR Amendment RR): local (the default; today's behaviour, the key reruns locally) or fail (the gate fails at once, naming the remote run). reproduce is reserved and refused until it is built. A red that is not decided always reruns locally.",
+          "enum": [
+            "local",
+            "fail"
+          ],
+          "title": "On Remote Red",
+          "type": "string"
+        },
+        "on_remote_red_keys": {
+          "additionalProperties": {
+            "enum": [
+              "local",
+              "fail"
+            ],
+            "type": "string"
+          },
+          "description": "Per-key override of on_remote_red, attest-key name -> local | fail; it wins over on_remote_red for that key only. Empty (the default) overrides nothing.",
+          "title": "On Remote Red Keys",
+          "type": "object"
         },
         "pins": {
           "$ref": "#/$defs/GhActionsTrustPins",

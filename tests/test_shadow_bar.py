@@ -402,15 +402,13 @@ def test_s6_false_reds_per_key(root):
     for n in range(20):
         _finish(root, n, keys=("a", "b"))
     # key a: one red remote against green local = 1 in 20 (met); key b: two = 2 in 20 (not met)
-    store_reds = {
-        (_oid(2000), "a", "gh-actions"),
-        (_oid(2000), "b", "gh-actions"),
-        (_oid(2001), "b", "gh-actions"),
-    }
+    red = {(_oid(2000), "a"), (_oid(2000), "b"), (_oid(2001), "b")}
     reports, _ = sr.read_trust_reports(root)
-    for r in reports:  # make those reports not clean so the shard red decides them
-        if (r["tree"], r["key"], "gh-actions") in store_reds:
+    store_reds = set()
+    for r in reports:  # make those reports not clean so the shard red (of their run) decides them
+        if (r["tree"], r["key"]) in red:
             r["checks"] = [{**c, "ok": False} if c["name"] == "green" else c for c in r["checks"]]
+            store_reds.add((r["tree"], r["key"], "gh-actions", r["binding"]["run_url"]))
     rep = sr.build_report(reports, store_reds, lambda t, c: "green", finishes=[], now=NOW)
     keys = {k["key"]: k for k in _row(rep, "S6")["keys"]}
     assert (keys["a"]["count"], keys["a"]["met"]) == (1, True)

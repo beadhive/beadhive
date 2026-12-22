@@ -7,11 +7,21 @@ Every row of the bead's two outcome tables is one test below, named for its row.
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from beadhive import double_claims, frame_merge, guard, open_overlap, work, write_policy
+from beadhive import (
+    double_claims,
+    frame_merge,
+    guard,
+    module_inventory,
+    open_overlap,
+    work,
+    write_policy,
+)
 from beadhive.failover_reclaim import Claim
 from beadhive.frame_merge import ConflictRow, FrameMergeOutcome, Status
 from test_work import fakebd, hive
@@ -31,11 +41,17 @@ INVENTORY = {
 
 
 @pytest.fixture
-def root(tmp_path):
-    target = tmp_path / "hive" / open_overlap.INVENTORY
-    target.parent.mkdir(parents=True)
-    target.write_text(json.dumps(INVENTORY))
-    return tmp_path / "hive"
+def root(tmp_path, monkeypatch):
+    """A hive main clone whose in-process inventory build yields :data:`INVENTORY`."""
+    hive_root = tmp_path / "hive"
+    hive_root.mkdir()
+    real = open_overlap.load_inventory
+
+    def load(path):
+        return INVENTORY if Path(path) == hive_root else real(path)
+
+    monkeypatch.setattr(open_overlap, "load_inventory", load)
+    return hive_root
 
 
 def _claim(bead, frame, *labels, via_label=True):
@@ -142,15 +158,22 @@ def test_open_pull_timeout_is_one_skip_line(root):
     assert len(out) == 1 and "skipped" in out[0] and "timed out" in out[0]
 
 
-def test_open_inventory_missing_is_one_skip_line(tmp_path):
+def test_open_inventory_unbuildable_without_a_git_tree_is_one_skip_line(tmp_path):
+    (tmp_path / "nowhere").mkdir()
     out = _run(tmp_path / "nowhere", ["component:work"])
     assert len(out) == 1 and "skipped" in out[0] and "inventory unavailable" in out[0]
 
 
-def test_open_inventory_unreadable_is_one_skip_line(root):
-    (root / open_overlap.INVENTORY).write_text("{not json")
+def test_open_inventory_build_error_is_one_skip_line(root, monkeypatch):
+    def fail(_root):
+        raise module_inventory.InventoryError("the inventory is not total")
+
+    monkeypatch.setattr(open_overlap, "load_inventory", fail)
     out = _run(root, ["component:work"])
-    assert len(out) == 1 and "skipped" in out[0] and "inventory unavailable" in out[0]
+    assert out == [
+        "overlap check skipped: module inventory unavailable (the inventory is not total); "
+        "the claim proceeds"
+    ]
 
 
 def test_the_claim_hook_prints_through_echo_and_never_raises(root):
@@ -189,6 +212,140 @@ def test_the_claim_hook_prints_through_echo_and_never_raises(root):
 )
 def test_component_labels_map_to_modules_by_id_or_layer(name, module):
     assert open_overlap.modules_for([f"component:{name}"], INVENTORY) == ({module}, [])
+
+
+# ---- the in-process inventory build and its tree-keyed cache (ADR Amendment 1, A1.9) ---------
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _commit(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c")
+
+
+@pytest.fixture
+def beadhive_tree(tmp_path):
+    """A tiny main clone with the beadhive layout: one capability module and the flat root."""
+    repo = tmp_path / "main"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _commit(
+        repo,
+        {
+            ".gitignore": "/.bh/generated/\n",
+            "src/beadhive/__init__.py": "",
+            "src/beadhive/work.py": "x = 1\n",
+            "src/beadhive/modules/work/__init__.py": "",
+        },
+    )
+    return repo
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    """Counts real ``build_inventory`` calls."""
+    calls = []
+    real = module_inventory.build_inventory
+
+    def counted(root, tracked):
+        calls.append(root)
+        return real(root, tracked)
+
+    monkeypatch.setattr(module_inventory, "build_inventory", counted)
+    return calls
+
+
+def test_inventory_is_built_in_process_and_maps_the_labels(beadhive_tree, builds):
+    out = _run(
+        beadhive_tree,
+        ["path:src/beadhive/modules/work/a.py"],
+        [
+            _claim("fm-7", "frame-x", "component:work"),
+        ],
+    )
+    assert len(builds) == 1
+    assert len(out) == 1 and "fm-7" in out[0] and "modules/work" in out[0]
+
+
+def test_inventory_cache_is_reused_for_the_same_tree(beadhive_tree, builds):
+    first = open_overlap.load_inventory(beadhive_tree)
+    key = json.loads((beadhive_tree / open_overlap.CACHE_KEY).read_text())
+    assert key["tree"] == _git(beadhive_tree, "rev-parse", "HEAD^{tree}").strip()
+    assert open_overlap.load_inventory(beadhive_tree) == first
+    assert len(builds) == 1
+    assert _git(beadhive_tree, "status", "--porcelain") == ""
+
+
+def test_inventory_cache_is_not_written_where_git_does_not_ignore_it(beadhive_tree, builds):
+    _git(beadhive_tree, "rm", "-q", ".gitignore")
+    _git(
+        beadhive_tree,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "c",
+    )
+    first = open_overlap.load_inventory(beadhive_tree)
+    assert open_overlap.load_inventory(beadhive_tree) == first
+    assert len(builds) == 2
+    assert not (beadhive_tree / ".bh").exists()
+    assert _git(beadhive_tree, "status", "--porcelain") == ""
+
+
+def test_inventory_cache_is_rebuilt_when_the_tree_moves(beadhive_tree, builds):
+    open_overlap.load_inventory(beadhive_tree)
+    _commit(beadhive_tree, {"src/beadhive/modules/plan/__init__.py": ""})
+    rebuilt = open_overlap.load_inventory(beadhive_tree)
+    assert len(builds) == 2
+    assert "modules/plan" in {module["id"] for module in rebuilt["modules"]}
+
+
+@pytest.mark.parametrize("damage", ["key", "cache", "missing"])
+def test_inventory_cache_damaged_or_missing_is_rebuilt(beadhive_tree, builds, damage):
+    first = open_overlap.load_inventory(beadhive_tree)
+    if damage == "key":
+        (beadhive_tree / open_overlap.CACHE_KEY).write_text("{not json")
+    elif damage == "cache":
+        (beadhive_tree / open_overlap.CACHE).write_text('{"modules": []}\n')
+    else:
+        (beadhive_tree / open_overlap.CACHE).unlink()
+    assert open_overlap.load_inventory(beadhive_tree) == first
+    assert len(builds) == 2
+
+
+def test_inventory_cache_write_failure_is_ignored(beadhive_tree, builds, monkeypatch):
+    def full(_path, _data):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(open_overlap, "_write_atomic", full)
+    first = open_overlap.load_inventory(beadhive_tree)
+    assert open_overlap.load_inventory(beadhive_tree) == first
+    assert len(builds) == 2
+
+
+def test_hive_without_the_beadhive_layout_is_skipped_without_a_build(tmp_path, builds):
+    repo = tmp_path / "other"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _commit(repo, {"README.md": "other hive\n", "lib/tool.py": "x = 1\n"})
+    out = _run(repo, ["path:lib/tool.py"])
+    assert out == [
+        "overlap check skipped: no module inventory for this hive (no src/beadhive layout); "
+        "the claim proceeds"
+    ]
+    assert builds == [] and not (repo / ".bh").exists()
 
 
 # ---- table 2: double claims found by the writer's frame-ref merge ----------------------------

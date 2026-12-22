@@ -1291,10 +1291,16 @@ through its own refresh history is a no-op.
 
 If the lifecycle refresh conflicts, `assign` / `claim` warn, abort the merge, and leave the
 container stale; dispatch continues from the stale base. `bh work refresh` instead refuses
-(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths. Either
-way, resolve the conflict in a reviewed child that absorbs the integration base, regenerating
-generated files with their scripts rather than hand-editing them. That child's absorb merge is not
-a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
+(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths (and,
+when the hive configures the [regenerate tier](#regenerate-tier), why the tier could not take the
+conflict). Either way, resolve the conflict **only** in a reviewed reconcile child that absorbs
+the integration base, regenerating generated files with their scripts rather than hand-editing
+them. Never resolve a refresh conflict by hand on the container, whichever seat you are: every
+lifecycle guard (assign, claim, refresh, merge, finish) re-merges each refresh bubble's two
+parents with `git merge-tree` and refuses a bubble whose tree differs from that re-merge at any
+path its `Bh-Regenerated` / `Bh-Retired` trailers do not name, naming the bubble. A hand
+resolution committed with the canonical subject is therefore refused. That child's absorb merge
+is not a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
 with "first-parent spine leaves the review range" and name the next step. Run
 `bh work refresh <epic>` once the child has landed. If the base has moved past the tip the child
 absorbed, it merges as usual. If the container already contains the base tip through that child's
@@ -1556,6 +1562,61 @@ surface for a human.
    re-run from a clean checkout. On failure, the integration branch is hard-reset to its
    pre-union tip and the bead branch is restored from its backup ref before bouncing —
    the broken result is never committed.
+
+### Regenerate tier
+
+Not a `bh work merge` tier: the container refresh (`bh work refresh`, and the refresh `assign` /
+`claim` run) has an opt-in tier for generated files that a reader needs committed, such as the
+contract `inventory.json` ([generated-artifacts ADR](design/generated-artifacts-commit-policy-adr.md),
+Amendment 1). It is configured per hive only, as `hives.<id>.work.conflict.regenerate` (see
+[CONFIGURATION.md](CONFIGURATION.md#work-conflict-regenerate)); the default `[]` is today's
+refresh, byte for byte. Each entry is a `generator` (rewrites whole files from the merged tree)
+or a `resolver` (merges one conflicted file from its three index stages) with a required `check`.
+
+| Refresh | What the tier does |
+|---|---|
+| fast-forward | nothing: the result is upstream's own tree |
+| clean merge, every check green | `git merge --no-ff --no-commit`, checks, the same bubble with no trailer |
+| clean merge, a generator's check red | runs that generator once, stages its paths into the bubble with trailers |
+| clean merge, still red (or a command fails, times out or writes outside its globs) | abandons the tier and records today's plain merge commit; `stale` warning naming the entry (`bh work refresh` exits 0) |
+| conflict, every unmerged path covered by exactly one entry with all three stages | resolvers, then generators, then every check; a bubble with trailers |
+| conflict on any other path (hand-written, two entries, a missing stage) | aborts as today; the tier never starts |
+
+It fails closed. Every conflicted path must be rewritten and marker-free; nothing outside the
+globs of the entries that ran may change (tracked or untracked); no command may change the index
+itself (staging is the tier's, so a command's own `git add` aborts); only that exact path list is
+staged, as literal paths; every command must exit 0 within its `timeout`, and its process group is
+killed after it, whether it finished or timed out. Before the container branch moves, the written
+bubble must pass the same merge-tree audit every lifecycle guard runs (below), and the tier moves
+`refs/heads/<container>` itself, refusing if a command left `HEAD` on another branch. Any failure
+aborts the merge, re-attaches `HEAD` to the container branch, resets the seat to its recorded
+`HEAD` and runs `git clean -fd`, so untracked output goes too. Commands run in the seat with
+`PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `UV_PROJECT_ENVIRONMENT`, `GIT_DIR`, `GIT_WORK_TREE` and
+`GIT_INDEX_FILE` removed, and `NO_COLOR=1`, `OTEL_SDK_DISABLED=true`, `UV_FROZEN=1` and the
+entry's `pythonpath` set. The tier adds no fence: wrap the argv in `./scripts/isolate --profile
+gate --`, as beadhive's own entries do. It takes no validation slot and records no verdict; the
+next gate validates the refreshed container as usual.
+
+A bubble the tier changed carries one sorted trailer line per path, and the subject is
+unchanged:
+
+```text
+chore(merge): refresh wt/bead/epic/<epic> from main
+
+Bh-Regenerated: contract-release src/beadhive/schemas/contracts/v2.0.0/inventory.json
+Bh-Retired: docs/design/module-inventory-v1.json
+```
+
+**Retired paths.** The three generated files that left every reader are a code constant
+(`RETIRED_GENERATED_PATHS`): `docs/design/config-module-structural-metrics.json`,
+`docs/design/module-inventory-v1.json` and `docs/design/transport-projection-inventory-v1.json`.
+When upstream deletes one and the container still modifies it, the refresh deletes it with
+`git rm` and records `Bh-Retired`, even with no entry configured. Any other shape on those paths
+aborts as today.
+
+`finish` never runs the tier. If main moved after the container's last refresh and the land
+conflicts, or its gate is red on a stale generated file, run `bh work refresh <epic>` and then
+`finish` again; running `bh work refresh` right before `finish` is the practice.
 
 ## Batch groups — when not to batch
 
