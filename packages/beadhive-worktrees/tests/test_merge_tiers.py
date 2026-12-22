@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from beadhive_worktrees import (
+    ALL_STAGES,
     REGENERATED_TRAILER,
     RETIRED_TRAILER,
     RefreshTrailers,
@@ -139,13 +140,16 @@ def test_classify_sorts_every_path_into_one_bucket() -> None:
     assert "lacks an index stage" in reasons["ledger/a.json"]
 
 
-def test_a_retired_path_in_any_other_shape_is_ineligible() -> None:
+def test_a_retired_path_in_any_other_shape_is_classified_like_any_path() -> None:
+    path = "docs/design/module-inventory-v1.json"
     for shape in ({1, 3}, {1, 2, 3}, {2, 3}):
-        found = classify_unmerged(
-            {"docs/design/module-inventory-v1.json": frozenset(shape)}, [], RETIRED
-        )
+        found = classify_unmerged({path: frozenset(shape)}, [], RETIRED)
         assert not found.retired and not found.eligible
-        assert "other than an upstream delete" in found.ineligible[0][1]
+        assert found.ineligible[0][1].startswith("a retired path, not an upstream delete, and ")
+    covered = classify_unmerged(
+        {path: ALL_STAGES}, [_Spec("old", paths=["docs/design/*"])], RETIRED
+    )
+    assert covered.eligible == ((path, "old"),)
 
 
 def test_conflict_markers_are_the_seven_character_lines() -> None:

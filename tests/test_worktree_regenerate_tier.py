@@ -640,7 +640,7 @@ def test_a_retired_path_in_any_other_shape_aborts(hive, no_commands):
     outcome = hive.refresh()
 
     assert outcome.status == "conflict"
-    assert "shape other than an upstream delete" in outcome.reason
+    assert f"{RETIRED}: a retired path, not an upstream delete, and no regenerate" in outcome.reason
     hive.assert_seat_clean()
 
 

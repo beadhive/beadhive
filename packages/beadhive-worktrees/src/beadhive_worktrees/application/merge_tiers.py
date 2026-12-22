@@ -181,8 +181,9 @@ def classify_unmerged(
     """Sort every unmerged path into retired, entry-eligible or ineligible (A1.3, A1.4, A1.8).
 
     * A path in `retired` is retired only in the modify/delete shape with upstream deleting
-      (stages ``:1:`` and ``:2:``, no ``:3:``); any other shape on it is ineligible.
-    * Any other path must match exactly one entry and carry all three stages. No match is a
+      (stages ``:1:`` and ``:2:``, no ``:3:``). In any other shape the retired-path rule does not
+      apply and the path is classified like every other one.
+    * Every other path must match exactly one entry and carry all three stages. No match is a
       hand-written path; two matches, or a missing stage (add/add, modify/delete, most rename
       shapes), are ineligible for either kind.
     """
@@ -191,23 +192,23 @@ def classify_unmerged(
     ineligible: list[tuple[str, str]] = []
     for path in sorted(stages):
         found = stages[path]
-        if path in retired:
-            if found == UPSTREAM_DELETED:
-                retired_paths.append(path)
-            else:
-                ineligible.append(
-                    (path, "a retired path conflicts in a shape other than an upstream delete")
-                )
+        if path in retired and found == UPSTREAM_DELETED:
+            retired_paths.append(path)
             continue
+        note = "a retired path, not an upstream delete, and " if path in retired else ""
         matches = entries_matching(path, entries)
         if not matches:
-            ineligible.append((path, "no regenerate entry covers it (hand-written)"))
+            ineligible.append((path, f"{note}no regenerate entry covers it (hand-written)"))
         elif len(matches) > 1:
             names = ", ".join(entry.name for entry in matches)
-            ineligible.append((path, f"more than one regenerate entry covers it ({names})"))
+            ineligible.append((path, f"{note}more than one regenerate entry covers it ({names})"))
         elif found != ALL_STAGES:
             ineligible.append(
-                (path, f"it lacks an index stage (has {sorted(found)}; add/add, rename or delete)")
+                (
+                    path,
+                    f"{note}it lacks an index stage (has {sorted(found)}; add/add, rename or "
+                    "delete)",
+                )
             )
         else:
             eligible.append((path, matches[0].name))
