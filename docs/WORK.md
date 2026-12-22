@@ -32,7 +32,7 @@ brief → claim → (work in worktree) → show → refine → check → submit 
 | `bh work next [--as <name>] [--epic <id>] [--json]` | **Unattended driver.** Take the next ready bead atomically: pick from ready order, claim, then **re-verify the holder**, retrying the next candidate when another worker won the race. `--epic` restricts candidates to one molecule (what `bh work loop` passes); unscoped the candidate set is the whole hive. Declines cleanly (exit 3) when nothing is takeable. See [work next](#work-next--the-safe-inbound-transition). |
 | `bh work show <id> [--view V]… [--json]` | Render the bead branch's local history (`base..wt/bead/<id>`) from several angles to judge noise before submit. Read-only. See [Self-refine](#self-refine-show--refine). |
 | `bh work refine <id> (--plan F \| --autosquash \| --since REF) [--dry-run]` | Squash local checkpoint noise into conventional digests behind a backup branch + a byte-identical gate, retaining per-digest author dates. See [Self-refine](#self-refine-show--refine). |
-| `bh work check <id>` | Run the hive's `validate_cmd` against the worktree; propagate its exit code. |
+| `bh work check <id>` | Run the hive's `validate_cmd` against the worktree; propagate its exit code. Refused (exit 77) while the host is quiet, as `submit`, `merge` and `finish` are; see [Quiet mode](#quiet-mode). |
 | `bh work submit <id>` | Verify clean conventional-digest history, validate the proposed hash from a **clean checkout**, (push for out-of-process review,) set `review:pending` + open a `bd gate`. Handoff, **not** "done" — leaves the worktree intact. |
 | `bh work bounce <id> -m "<reason>"` | **Reviewer.** Send a submitted bead back for changes: resolve every open review gate (no orphan left blocking a later merge) then set `review:changes-requested`. With no open gate it warns and still records the bounce. Points the developer at `resume`. |
 | `bh work resume <id> [--as …]` | After review returns `changes-requested`: re-attach a fresh worktree on the bead branch, print the feedback, re-assert the claim (GCs any review gate a raw bounce left open). Address it and `submit` again. |
@@ -295,6 +295,50 @@ a staleness/reconcile rule that derivation does not.
 Known limit: the event record is incomplete today (of 453 `issue_type='gate'` rows only 406 carry
 a created event), so a derived count can **under**-count and the loop-breaker fires late rather
 than early — the safe direction. `bh-gj0v9.2` owns classifying that as defect or by design.
+
+## Quiet mode — `bh host quiesce` {#quiet-mode}
+
+Installing a release, or moving a host onto the release pointer, needs every agent on the host
+to stop starting new validation while the runs already going finish. A message asking agents to
+pause is not enough: on 2026-12-21 a new `bh work submit` started anyway. Quiet mode is the
+machine-enforced pause (`bh-d1d87j`).
+
+```sh
+bh host quiesce on --reason "installing 0.55"   # [--as <who>] [--json]
+bh host quiesce status                         # quiet or not, and the runs still in flight
+bh host quiesce off                            # [--as <who>] [--json]
+```
+
+While the host is quiet, `bh work check`, `submit`, `merge` and `finish` (with `--group` and
+`--molecule` too) refuse **before they start anything**: no worktree, no merge slot, no
+validation run, no bead write. The refusal names the reason, who set quiet and when, and exits
+`77`. `just attest` and `just remote-attest` run the same guard as their first line
+(`uv run --locked python -m beadhive.modules.work.application.host_quiesce guard`, this tree's
+code, so it works whatever `bh` is installed). `--override-validation` does not get past it:
+quiet is a pause, not a failed gate.
+
+Runs already in flight are never interrupted. The guard is read once, when a verb starts; a run
+that started before quiet went on finishes as it would have. `bh host quiesce status` lists them
+from each registered hive's validation run ledger (runs whose owner is this host and still
+`running`) and says **draining** while any is left, **drained** when none is. A run whose owner
+process is gone is shown but not counted: it is a crashed run the next `submit` abandons.
+
+The state is one file, `$BH_HOME/quiesce.json` (`$BH_HOME`, else `~/.beadhive`): `quiet`,
+`reason`, `set_by`, `set_at`, and after `off` the `cleared_by` / `cleared_at` with the last quiet
+kept for `status`. There is no config key: an absent file is quiet off, which is exactly the
+behavior before quiet mode existed. A file that exists but cannot be read counts as quiet (fail
+closed); the refusal says so and `bh host quiesce off` rewrites it. `set_by` is `--as`, else
+`$BH_DEV`, else `user@hostname`. A second `on` replaces the reason and becomes the owner.
+
+`bh host runtime adopt` and `switch` hold quiet for their own duration and put the file back
+afterwards; see [HOST-RUNTIME.md](HOST-RUNTIME.md#quiet-mode-during-adopt-and-switch).
+
+| Exit | Verb | Meaning |
+|---|---|---|
+| `77` | `bh work check` / `submit` / `merge` / `finish`, `just attest`, `just remote-attest` | Refused: this host is quiet. Nothing started; retry after `bh host quiesce off`. |
+| `0` | `bh host quiesce on` / `off` / `status` | Done (an `off` that found quiet already off, too). |
+| `1` | `bh host quiesce on` / `off` | The state file could not be written. |
+| `2` | `bh host quiesce on` | Usage: `--reason` is required. |
 
 ## Configuration
 

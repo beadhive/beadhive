@@ -139,6 +139,12 @@ bh host release-check <version|digest> [--digest D] [--json]
                               read-only: would this frame's grant admit that release; exit
                               0 admitted, 1 refused, 2 usage, 3 undetermined
                               (FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)
+bh host quiesce on --reason R | off | status   [--as WHO] [--json]
+                              host quiet mode: while on, new `bh work check|submit|merge|
+                              finish` and `just attest`/`remote-attest` refuse (exit 77) with
+                              the reason and who set it; runs in flight finish and status
+                              shows them draining; state in $BH_HOME/quiesce.json, no config
+                              key; runtime adopt/switch hold it while they run (WORK.md#quiet-mode)
 bh host runtime stage <version> [--extra E]... [--wheel W] [--json]
                               build $BH_HOME/releases/<version> in place with uv, verify it
                               against the catalog and seal it; exit 0 staged (or already
