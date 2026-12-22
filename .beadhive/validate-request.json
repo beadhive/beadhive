@@ -1,0 +1,22 @@
+{
+  "bead": "bh-0c2k1i",
+  "commit": "de63c045c7314d88037b6f7e8948898d79f26e84",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "06b4a1811f765c202c2011ad41bb3c6273b98f09"
+}
