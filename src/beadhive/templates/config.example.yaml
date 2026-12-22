@@ -318,6 +318,10 @@ worktrees:
 #                                  # false = single-hop: carry only from a run on the base tree.
 #                                  # A root keeps its own run time and TTL; nothing is refreshed.
 #       max_roots: 3               # newest same-command green roots tried per key (0 = none)
+#     stateful_probe:              # impact-selected stateful tests at check/submit (bh-k4g7z0)
+#       enabled: true              # default on; false = the phase profile only, as before
+#       phases: [check, submit]    # where it runs when the profile leaves `stateful` out
+#       manifest: tests/stateful_probe.toml  # in-tree: probe cmd, test globs, policy groups
 #   demo_cmd: "just demo"          # how `bh work review --demo` exercises the feature (default none)
 #   review_gate: "human"           # bd gate opened at submit: human | timer | gh:run | gh:pr
 #   routing:

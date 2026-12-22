@@ -23,6 +23,7 @@ import typer
 from . import config_work_settings as config
 from . import identity, validation_ledger, validation_records
 from .bootstrap.impact import attest_keys, impact_resolver
+from .modules.work.application import stateful_probe
 
 Runner = Callable[[str], int]
 
@@ -1756,6 +1757,55 @@ def reobserve_release(
     return ReleaseDispatch(keys=names, accepted=frozenset(accepted), left=tuple(left))
 
 
+def _stateful_probe_plan(
+    entry,
+    cfg,
+    *,
+    phase: str | None,
+    keys: Sequence,
+    active_keys: Sequence,
+    resolver,
+    repo: str,
+    base_rev: str,
+    head_rev: str,
+) -> stateful_probe.Plan:
+    """This gate's stateful probe (bh-k4g7z0), or a :class:`stateful_probe.Plan` with no key.
+
+    ``work.gate.stateful_probe`` decides whether the phase runs it; the gate's own impact
+    ``resolver`` (over the whole active catalog, so an unowned path still expands fail-closed)
+    decides whether the change invalidates the stateful key; the validated tree's manifest decides
+    what to run. Any git doubt about which selected paths exist runs them all."""
+    enabled, phases, manifest_path = config.gate_stateful_probe(cfg, entry)
+    if not enabled or phase not in phases:
+        return stateful_probe.Plan(key=None)
+
+    def invalidated(catalog):
+        receipt = resolver.resolve(repo, base_rev, head_rev, tuple(catalog))
+        return receipt.invalidated_keys, receipt.changed_paths, receipt.fallback_reason
+
+    def present(paths):
+        if not paths:
+            return set()
+        out = _git_out(repo, "ls-tree", "-r", "--name-only", head_rev, "--", *paths)
+        return set(paths) if out is None else set(out.splitlines())
+
+    def full_key_seconds(key):
+        return historical_costs(entry, [key]).get(key.name)
+
+    return stateful_probe.plan(
+        enabled=enabled,
+        phases=phases,
+        manifest_path=manifest_path,
+        phase=phase,
+        catalog=tuple(keys),
+        active=tuple(active_keys),
+        read_manifest=lambda: _git_out(repo, "show", f"{head_rev}:{manifest_path}"),
+        invalidated=invalidated,
+        present=present,
+        full_key_seconds=full_key_seconds,
+    )
+
+
 def _profile_keys(entry, cfg, keys: Sequence, phase: str | None, main_gate: bool):
     """The phase profile's key names under ``model: keys``, or ``None`` for every active key.
 
@@ -1931,7 +1981,26 @@ def _run(
             return UNRESOLVED_IMPACT_EXIT
         warn_impact_fallback(receipt.fallback_reason)
 
-    by_name = {key.name: key for key in active_keys}
+    probe = (
+        _stateful_probe_plan(
+            entry,
+            cfg,
+            phase=phase,
+            keys=keys,
+            active_keys=active_keys,
+            resolver=resolver,
+            repo=repo,
+            base_rev=base_rev,
+            head_rev=head_rev,
+        )
+        if only_keys is None
+        else stateful_probe.Plan(key=None)
+    )
+    for line in probe.lines:
+        typer.echo(line)
+    gate_keys = active_keys if probe.key is None else (*active_keys, probe.key)
+
+    by_name = {key.name: key for key in gate_keys}
     outcomes: dict[str, int | None] = {}
     validation_started = time.perf_counter()
 
@@ -1998,15 +2067,20 @@ def _run(
     for name in receipt.invalidated_keys:
         if not reuse_exact_tree(by_name[name]):
             pending.append((name, False))
+    if probe.broken:
+        outcomes[stateful_probe.PROBE_KEY] = 1  # a manifest that does not parse is red
+    elif probe.key is not None and not reuse_exact_tree(probe.key):
+        pending.append((probe.key.name, False))
 
     def dispatch(pending: list[tuple[str, bool]]) -> int:
         """Route, precheck and run the pending keys (the gate's routing snapshot)."""
+        routable = [name for name, _ in pending if name != stateful_probe.PROBE_KEY]
         router = (
             _gate_router(
                 entry,
                 cfg,
                 keys=keys,
-                pending=[by_name[name] for name, _ in pending],
+                pending=[by_name[name] for name in routable],
                 phase=phase,
                 target_ref=target_ref,
                 candidate=candidate,
@@ -2014,7 +2088,7 @@ def _run(
                 head_rev=head_rev,
                 **release,
             )
-            if pending and routed
+            if routable and routed
             else None
         )
         if isinstance(router, int):
@@ -2052,7 +2126,7 @@ def _run(
                     head_rev,
                     bead,
                     runner,
-                    [by_name[n] for n in names],
+                    [by_name[n] for n in routable],
                     candidate,
                     release_commit,
                 )
@@ -2064,7 +2138,8 @@ def _run(
                 )
             if gate is not None:
                 outcomes.update(gate.results)
-                names = [name for name in names if name in set(gate.local)]
+                local = set(gate.local) | {stateful_probe.PROBE_KEY}  # the probe stays here
+                names = [name for name in names if name in local]
         try:
             return _run_keys(
                 entry,
@@ -2072,7 +2147,7 @@ def _run(
                 runner,
                 by_name=by_name,
                 names=names,
-                active_keys=active_keys,
+                active_keys=gate_keys,
                 outcomes=outcomes,
                 unaffected_run=unaffected_run,
                 fail_fast=fail_fast,
