@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, TypeVar
@@ -43,7 +43,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "host_daemon" / "v1" / "live-contract.json"
 DOC = ROOT / "docs" / "HOST-DAEMON.md"
 HIVE = "github/beadhive/live-contract"
-LIVE_HARNESS_DEADLINE_SECONDS = 20.0
+# A daemon closes a connection that has been idle for its keep-alive period, and a request already
+# being written to that connection then dies with ReadError before the daemon sees it (bh-zvpc8).
+# The live clients idle for seconds between requests, so none of them reuses an idle connection.
+NO_IDLE_REUSE = httpx.Limits(max_keepalive_connections=0)
 LIVE_SCENARIO_HEARTBEAT_SECONDS = 2.0
 LIVE_SCENARIO_LIVENESS_SECONDS = 30.0
 LIVE_SCENARIO_WATCHDOG_SECONDS = 90.0
@@ -72,30 +75,54 @@ EVIDENCE_CELLS = {
 ResultT = TypeVar("ResultT")
 
 
-async def _wait_for_rendezvous(event: threading.Event, *, label: str) -> None:
-    """Poll an in-process rendezvous without occupying the scenario event loop."""
+def _raise_if_ended(peers: Mapping[str, asyncio.Task[Any]], *, label: str) -> None:
+    """Fail with the real outcome of a task whose end makes the awaited step impossible."""
 
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + LIVE_HARNESS_DEADLINE_SECONDS
+    for name, task in peers.items():
+        if not task.done():
+            continue
+        if task.cancelled():
+            raise AssertionError(f"{name} was cancelled before: {label}")
+        cause = task.exception()
+        outcome = repr(task.result()) if cause is None else repr(cause)
+        raise AssertionError(f"{name} ended before: {label}: {outcome}") from cause
+
+
+async def _wait_for_rendezvous(
+    event: threading.Event, *, label: str, peers: Mapping[str, asyncio.Task[Any]]
+) -> None:
+    """Wait for ``event``, or fail as soon as a task that must still be running has ended.
+
+    There is no deadline of its own: a slow host only makes the rendezvous late. A scenario
+    where neither happens is a hang, and the parent process watchdog ends it.
+    """
+
     while not event.is_set():
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            raise AssertionError(f"timed out waiting for live-contract rendezvous: {label}")
-        await asyncio.sleep(min(0.02, remaining))
+        _raise_if_ended(peers, label=label)
+        await asyncio.sleep(0.02)
 
 
 async def _await_harness(
     awaitable: Awaitable[ResultT],
     *,
     label: str,
-    timeout_seconds: float = LIVE_HARNESS_DEADLINE_SECONDS,
+    peers: Mapping[str, asyncio.Task[Any]] | None = None,
 ) -> ResultT:
-    """Apply one finite contention-tolerant deadline to an async harness operation."""
+    """Await one harness operation under the same rule as :func:`_wait_for_rendezvous`."""
 
+    peers = peers or {}
+    operation = asyncio.ensure_future(awaitable)
     try:
-        return await asyncio.wait_for(awaitable, timeout=timeout_seconds)
-    except TimeoutError as exc:
-        raise AssertionError(f"live-contract harness deadline expired: {label}") from exc
+        await asyncio.wait({operation, *peers.values()}, return_when=asyncio.FIRST_COMPLETED)
+        if not operation.done():
+            _raise_if_ended(peers, label=label)
+        return await operation
+    finally:
+        operation.cancel()
+
+
+def _connection_per_request_client(**kwargs: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(limits=NO_IDLE_REUSE, **kwargs)
 
 
 def _snapshot_cursor(snapshot: httpx.Response) -> dict[str, Any]:
@@ -563,6 +590,108 @@ def test_parent_watchdog_keeps_absolute_deadline_despite_fresh_heartbeats() -> N
     }
 
 
+async def _ended_task(result: Any = None, error: BaseException | None = None) -> asyncio.Task[Any]:
+    async def finish() -> Any:
+        if error is not None:
+            raise error
+        return result
+
+    task = asyncio.ensure_future(finish())
+    await asyncio.wait({task})
+    return task
+
+
+def test_rendezvous_waits_have_no_deadline_on_a_stalled_host() -> None:
+    async def scenario() -> str:
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        stalled = 0.0
+
+        def stalled_time() -> float:
+            # Every look at the clock finds that the host lost another two hours.
+            nonlocal stalled
+            stalled += 7_200.0
+            return real_time() + stalled
+
+        async def hours_late() -> str:
+            for _ in range(5):
+                hour = loop.create_future()
+                loop.call_later(3_600, hour.set_result, None)
+                await hour
+            entered.set()
+            return "late result"
+
+        loop.time = stalled_time  # type: ignore[method-assign]
+        alive = {"daemon": asyncio.ensure_future(loop.create_future())}
+        entered = threading.Event()
+        late = asyncio.ensure_future(hours_late())
+        await _wait_for_rendezvous(entered, label="late", peers=alive)
+        assert await late == "late result"
+        return await _await_harness(hours_late(), label="late", peers=alive)
+
+    assert asyncio.run(scenario()) == "late result"
+
+
+async def _ends_promptly(wait: Awaitable[Any]) -> Any:
+    """Return the outcome of ``wait``, or fail if some event-loop passes leave it pending.
+
+    The bound counts passes, not time, so a wait that ignores its ended peer fails, not hangs.
+    """
+
+    task = asyncio.ensure_future(wait)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    if not task.done():
+        task.cancel()
+        pytest.fail("still waiting although a task it depends on has ended")
+    return await task
+
+
+def test_rendezvous_reports_the_real_outcome_of_a_task_that_ended_first() -> None:
+    async def scenario() -> None:
+        label = "durable append entered"
+        never = threading.Event()
+        dead = {"activity-publication": await _ended_task(error=httpx.ReadError("closed"))}
+        with pytest.raises(AssertionError, match=r"publication ended before: .*ReadError") as died:
+            await _ends_promptly(_wait_for_rendezvous(never, label=label, peers=dead))
+        assert isinstance(died.value.__cause__, httpx.ReadError)
+
+        refused = {"activity-publication": await _ended_task(httpx.Response(503))}
+        with pytest.raises(AssertionError, match=r"ended before: .*503"):
+            await _ends_promptly(_wait_for_rendezvous(never, label=label, peers=refused))
+
+        operation = asyncio.get_running_loop().create_future()
+        with pytest.raises(AssertionError, match=r"ended before: overlap.*ReadError"):
+            await _ends_promptly(_await_harness(operation, label="overlap", peers=dead))
+        assert operation.cancelled()
+
+    asyncio.run(scenario())
+
+
+def test_live_clients_open_one_connection_per_request() -> None:
+    connections = 0
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        with suppress(asyncio.IncompleteReadError):
+            while await reader.readuntil(b"\r\n\r\n"):
+                writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+        writer.close()
+
+    async def scenario() -> None:
+        async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with _connection_per_request_client(
+                base_url=f"http://127.0.0.1:{port}"
+            ) as client:
+                for _ in range(3):
+                    assert (await client.get("/")).status_code == 200
+
+    asyncio.run(scenario())
+    assert connections == 3
+
+
 def test_checked_handoff_pins_the_exact_ui_endpoint_recipe_and_release_boundary() -> None:
     contract = json.loads(FIXTURE.read_text())
 
@@ -871,8 +1000,8 @@ async def _run_live_contract_scenario_body(
 
     def gated_append(*args, **kwargs):
         append_entered.set()
-        if not allow_append.wait(timeout=LIVE_HARNESS_DEADLINE_SECONDS):
-            raise AssertionError("live proof did not release the durable append barrier")
+        # Released by the scenario on every path, including its failure path.
+        allow_append.wait()
         result = actual_append(*args, **kwargs)
         proof_order.append("durable-ack")
         durable_ack.set()
@@ -912,6 +1041,7 @@ async def _run_live_contract_scenario_body(
         http_mcp = StreamableHttpTransport(
             f"{base_url}/mcp",
             headers=auth,
+            httpx_client_factory=_connection_per_request_client,
         )
 
         stdio_mcp = stdio_transport("stdio-concurrent.log")
@@ -926,8 +1056,11 @@ async def _run_live_contract_scenario_body(
             "payload": {"phase": "running", "seat": "developer", "writer": "baml.provider"},
         }
         set_phase("transport-connect")
-        async with httpx.AsyncClient(base_url=base_url, timeout=5) as client:
-            await _wait_for_rendezvous(daemon_ready, label="daemon readiness published")
+        daemon = {"uvicorn": server_task}
+        async with _connection_per_request_client(base_url=base_url, timeout=5) as client:
+            await _wait_for_rendezvous(
+                daemon_ready, label="daemon readiness published", peers=daemon
+            )
             health = await client.get("/health")
             assert health.status_code == 200
             snapshot = await client.get(
@@ -939,7 +1072,7 @@ async def _run_live_contract_scenario_body(
             async with (
                 Client(stdio_mcp, timeout=20) as stdio_client,
                 Client(http_mcp, timeout=20) as http_client,
-                httpx.AsyncClient(
+                _connection_per_request_client(
                     base_url=base_url,
                     timeout=httpx.Timeout(5, read=None),
                 ) as sse_client,
@@ -970,15 +1103,23 @@ async def _run_live_contract_scenario_body(
                             f"/api/v1/runs/{journal.run_id}/activity",
                             headers=auth,
                             json=activity,
-                            # The append is deliberately held below. The finite test-harness
-                            # deadline owns this wait instead of httpx's unrelated 5s default.
+                            # The append is deliberately held below, so httpx's unrelated 5s
+                            # default must not end this wait.
                             timeout=None,
                         ),
                         name="live-contract-activity-publication",
                     )
                     publication = tasks["activity-publication"]
                     sse_delivery = tasks["sse-delivery"]
-                    await _wait_for_rendezvous(append_entered, label="durable append entered")
+                    # Until the append is released, none of these may end.
+                    held = {
+                        **daemon,
+                        "activity-publication": publication,
+                        "sse-delivery": sse_delivery,
+                    }
+                    await _wait_for_rendezvous(
+                        append_entered, label="durable append entered", peers=held
+                    )
                     assert not durable_ack.is_set()
                     assert not publication.done()
                     assert not sse_delivery.done()
@@ -986,7 +1127,7 @@ async def _run_live_contract_scenario_body(
                     heartbeat_after = await _await_harness(
                         _wait_for_child_heartbeat(diagnostics, after=heartbeat_before),
                         label="child heartbeat while activity publication is blocked",
-                        timeout_seconds=LIVE_SCENARIO_HEARTBEAT_SECONDS * 3,
+                        peers=held,
                     )
                     diagnostics["blocked_publication_heartbeats"] = (
                         heartbeat_after - heartbeat_before
@@ -1043,6 +1184,7 @@ async def _run_live_contract_scenario_body(
                         ) = await _await_harness(
                             asyncio.gather(*overlap_tasks.values()),
                             label="concurrent overlap operations",
+                            peers=held,
                         )
                         assert not publication.done()
                         assert not sse_delivery.done()
@@ -1053,11 +1195,13 @@ async def _run_live_contract_scenario_body(
                     published = await _await_harness(
                         publication,
                         label="activity publication after append release",
+                        peers=daemon,
                     )
                     set_phase("sse-delivery")
                     sse_events = await _await_harness(
                         sse_delivery,
                         label="SSE delivery after durable acknowledgement",
+                        peers=daemon,
                     )
                     proof_order.append("sse-delivery")
                     assert durable_ack.is_set()
@@ -1145,19 +1289,17 @@ async def _run_live_contract_scenario_body(
     server_task = tasks["uvicorn"]
     try:
         set_phase("server-startup")
-        loop = asyncio.get_running_loop()
-        startup_deadline = loop.time() + LIVE_HARNESS_DEADLINE_SECONDS
         while not server.started:
             if server_task.done():
                 await server_task
                 raise AssertionError("real product daemon stopped before becoming ready")
-            if loop.time() >= startup_deadline:
-                raise AssertionError("real product daemon did not become ready")
             await asyncio.sleep(0.02)
         stdio_names = await exercise_live()
     except BaseException as exc:
         primary_error = exc
         diagnostics["failure_phase"] = diagnostics["phase"]
+        # Published with the next phase, so a shutdown that then hangs cannot hide this failure.
+        diagnostics["primary_error"] = repr(exc)
         diagnostics["task_states_at_failure"] = _task_states(tasks)
     finally:
         allow_append.set()
