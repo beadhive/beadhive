@@ -58,6 +58,7 @@ from beadhive import (
     work_queue,
     worktree,
 )
+from harness import bd_contain
 from harness.bd_binary import bd_executable
 from harness.writer_fencing import BD_SERVER, Cluster, Frame
 
@@ -183,7 +184,8 @@ def _serve(frame: Frame, runtime: Path):
         repo_root=hive,
         project_id=store_locator.project_id(hive),
         database=store_locator.server_database(hive),
-        bd_executable=Path(bd_executable() or "bd").resolve(),
+        # under the containment supervisor (Linux): a killed run leaves no service or proxy
+        bd_executable=bd_contain.wrap(Path(bd_executable() or "bd").resolve(), runtime),
         paths=beads_service.ServicePaths(runtime),
         start_command="tests/test_bd_read_wake_int.py",
     )
