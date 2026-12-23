@@ -13,6 +13,23 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.7 (2026-12-23)
+
+### Feat
+
+- **wire**: publish wire release 2.47.0 with bh host quiesce on, off and status
+- **host**: bh host quiesce on|off|status, a quiet mode check, submit, merge, finish and attest refuse under
+- **work**: probe every active epic container with merge-tree after a landing on main
+- **work**: memory-aware claim and assign admission
+- **controller**: integration-repair ratio and kickoff-to-landed time per molecule
+
+### Fix
+
+- **validation**: open_overlap cache honours ADR A1.9 and the bh-cdppxv review nits
+- **tests**: drop the data-read anchor allowlist entries for the declared contracts
+- **tests**: declare the checkout reads of tests/contracts for the data-read guard
+- **validation**: the stateful probe never passes silently
+
 ## v0.54.6 (2026-12-22)
 
 ### Feat
