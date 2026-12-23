@@ -351,7 +351,7 @@ def test_the_shim_matrix_is_the_three_release_targets_on_native_runners() -> Non
     runners = {
         "x86_64-unknown-linux-gnu": "ubuntu-24.04",
         "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
-        "aarch64-apple-darwin": "macos-15",
+        "aarch64-apple-darwin": "macos-26",
     }
     assert set(runners) == _targets()
     for matrix in (builds, smokes):

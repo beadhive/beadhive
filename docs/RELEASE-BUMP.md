@@ -352,7 +352,7 @@ receipt and every key runs.
 
 - `build`: `sync-mcp-version.py --check` and `sync-shim-version.py --check`, then the pure
   wheel and the sdist (hatchling, once), `twine check --strict` and the existing smokes.
-- `shim-build` on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: `dist build` of the Rust
+- `shim-build` on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-26`: `dist build` of the Rust
   `bh` (Linux inside `quay.io/pypa/manylinux_2_34_<arch>` pinned by digest, through
   `scripts/manylinux-run.sh`, because a glibc 2.39 host build needs `GLIBC_2.39`), the pure wheel
   repacked into that target's platform wheel (`scripts/platform-wheel.py`), `auditwheel show`
