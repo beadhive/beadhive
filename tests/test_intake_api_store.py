@@ -410,6 +410,30 @@ def test_the_moved_writes_leave_the_same_bead_state_as_the_cli_route() -> None:
     assert _normalised(api_bd) == _normalised(cli_bd)
 
 
+def test_clear_state_is_a_matrix_label_patch_and_leaves_the_cli_routes_bead_state() -> None:
+    cli_store = BdReportStore(CliRoutes(cli_bd := FakeBd(), "/hive"), SCOPE, error_line=err_line)
+    api_store, api_bd, service = _rig()
+    stores = {"cli": (cli_store, cli_bd), "api": (api_store, api_bd)}
+
+    for store, _bd in stores.values():
+        report, _work = _bound_report(store)
+        store.set_state(report, "delivery", "queued", reason="r", actor=ACTOR)
+    api_bd.calls.clear()
+    service.requests.clear()
+    for store, _bd in stores.values():
+        store.clear_state(sorted(_bd.issues)[0], "delivery", reason="r", actor=ACTOR)
+
+    assert _normalised(api_bd) == _normalised(cli_bd)
+    assert not any(
+        label.startswith("delivery:")
+        for row in api_bd.issues.values()
+        for label in row.get("labels", [])
+    )
+    assert [op for op in service.operations() if op.startswith("PATCH")]  # over the service...
+    assert not [c for c in api_bd.calls if c["args"][0] == "label"]  # ...not `bd label remove`
+    assert [c for c in cli_bd.calls if c["args"][:2] == ["label", "remove"]]
+
+
 # -- the route decision -------------------------------------------------------------------------
 
 ENTRY = {"provider": "github", "org": "acme", "repo": "widget", "prefix": "wid"}

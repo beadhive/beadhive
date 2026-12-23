@@ -6,6 +6,7 @@ Fixture configs only: no hive, network or git.  Every credential-shaped value is
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -245,12 +246,57 @@ def test_render_prints_the_table_every_note_and_the_shadow_summary():
 def test_the_doctor_payload_builder_carries_the_section(monkeypatch):
     monkeypatch.setattr(config, "load_host", lambda: {})
     data = doctor._data_validation_routing(_cfg(FULL))
-    assert data["configured"] is True and data["shadow"] == []
+    assert data["configured"] is True and data["shadow"] == [] and data["capacity_skips"] == []
     assert len(data["notes"]) == 1
     lines: list[str] = []
     monkeypatch.setattr(doctor.typer, "echo", lambda text="": lines.append(text))
     doctor._render_validation_routing(data)
     assert any("Validation routing" in line for line in lines)
+
+
+def test_the_doctor_section_shows_a_hives_last_capacity_skip(tmp_path, monkeypatch):
+    """bh-g4rj8t: a capacity skip the router recorded in a hive's route ledger is one line of
+    ``bh doctor --section validation_routing`` (a fake hive under ``tmp_path``; no real ledger)."""
+    from beadhive import private_paths, registry
+    from beadhive.modules.work.application.route_ledger import RouteLedger
+
+    hive = tmp_path / "hive"
+    hive.mkdir()
+    monkeypatch.setattr(private_paths, "git_private_root", lambda h: Path(h) / ".git" / "bh")
+    monkeypatch.setattr(registry, "hive_dir", lambda entry: hive)
+    ledger = RouteLedger(hive / ".git" / "bh" / "validation" / "routes", now=lambda: 0.0)
+    ledger.record_capacity_skip(
+        "gh-actions", "gh-actions: at capacity 17/17 (the key needs 3)", key="unit"
+    )
+    cfg = _cfg(FULL, {"provider": "github", "org": "acme", "repo": "widget", "prefix": "wid"})
+    # The section's data is the routing report plus these (``_data_validation_routing``).
+    data = {**_routing_report(cfg, {}), "shadow": [], "capacity_skips": None}
+    data["capacity_skips"] = doctor._data_capacity_skips(cfg)
+    assert data["capacity_skips"] == [
+        {
+            "hive": "github/acme/widget",
+            "skips": [
+                {
+                    "entry": "gh-actions",
+                    "reason": "gh-actions: at capacity 17/17 (the key needs 3)",
+                    "key": "unit",
+                    "at": "1970-01-01T00:00:00+00:00",
+                }
+            ],
+        }
+    ]
+    lines: list[str] = []
+    monkeypatch.setattr(doctor.typer, "echo", lambda text="": lines.append(text))
+    doctor._render_validation_routing(data)
+    assert (
+        "  last capacity skip, github/acme/widget: gh-actions: at capacity 17/17 "
+        "(the key needs 3) (key unit, 1970-01-01T00:00:00+00:00)"
+    ) in lines
+
+
+def test_a_hive_with_no_capacity_skip_adds_nothing(tmp_path):
+    assert report.capacity_skips_for_root(tmp_path / "validation") == []
+    assert report.capacity_skips_for_root(None) == []
 
 
 @pytest.mark.parametrize("cfg", [_cfg({}), {}])
@@ -291,3 +337,30 @@ def test_doctor_flags_a_hive_whose_validate_trigger_misses_the_ref_base(
     # The doctor section lists it with the config checks' own problems.
     data = report.routing_report(cfg, {}, problems=found)
     assert data["configured"] is True and data["problems"] == found
+
+
+# ---- trust ADR Amendment RR: the remote-red policy in the doctor section -------------------------
+
+
+def test_the_remote_red_policy_is_shown_only_when_set_and_an_inert_one_is_noted(capsys):
+    cfg = _cfg(FULL)
+    cfg["work"]["validation_trust"]["gh-actions"].update(
+        on_remote_red="local", on_remote_red_keys={"docs": "fail", "stateful": "fail"}
+    )
+    cfg["work"]["validation_trust"]["ghost"].update(on_remote_red="fail")
+    data = _routing_report(cfg, {})
+    (scope,) = data["scopes"]
+    trust = scope["backends"][0]["trust"]
+    assert trust["on_remote_red"] == "local"
+    assert trust["on_remote_red_keys"] == {"docs": "fail", "stateful": "fail"}
+    notes = "\n".join(data["notes"])
+    # gh-actions is in mode shadow and ghost is off: neither accepts at a gate column.
+    assert "work.validation_trust.gh-actions sets on_remote_red fail but accepts" in notes
+    assert "work.validation_trust.ghost sets on_remote_red fail but accepts" in notes
+    report.render(print, {**data, "shadow": []})
+    out = capsys.readouterr().out
+    assert "on_remote_red local (per key: docs fail, stateful fail)" in out
+    assert "• inert: work.validation_trust.ghost sets on_remote_red fail" in out
+    # The default row is what it was.
+    (plain,) = _routing_report(_cfg(FULL), {})["scopes"]
+    assert "on_remote_red" not in plain["backends"][0]["trust"]

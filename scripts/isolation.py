@@ -271,6 +271,8 @@ _FENCE_SIGNALS = (
 # hermetic.sh's bounded escalation: up to 20 x 50 ms for cooperative shutdown, then SIGKILL.
 _TEARDOWN_POLLS = 20
 _TEARDOWN_POLL_SECONDS = 0.05
+#: ``prctl`` option (linux/prctl.h): orphaned descendants re-parent to this process, not init.
+_PR_SET_CHILD_SUBREAPER = 36
 
 USAGE = "usage: scripts/isolate --profile <name> -- <command> [args...]"
 
@@ -1191,7 +1193,7 @@ class BwrapRunner:
 
     def run(self, spec: IsolationSpec) -> int:
         scratch = create_scratch(spec.tmpdir)
-        fence = _FenceLifecycle(scratch)
+        fence = _FenceLifecycle(scratch, reap_namespace=True)
         fence.install()
         try:
             plan = self.plan(spec, scratch)
@@ -1217,13 +1219,25 @@ class _FenceLifecycle:
 
     A signal ignored when the front door started stays ignored and untrapped, as it did for
     bash ("signals ignored upon entry cannot be trapped"), so the fence inherits it.
+
+    ``reap_namespace`` (the bwrap adapter, G12): the front door returns only once the fence's PID
+    namespace is gone. bwrap reports the command's exit status as soon as its pid 2 exits, before
+    the namespace's pid 1 has exited, and the kernel kills everything left in a PID namespace only
+    while that pid 1 exits. So the front door becomes a child subreaper before it starts bwrap:
+    when bwrap exits first, the still-running pid 1 is re-parented here, and :meth:`_reap_orphans`
+    blocks in ``waitpid`` until it is reaped. The kernel does not let a namespace's pid 1 finish
+    exiting until every other process in it has been released, so that reap is the handshake that
+    the namespace is empty: no poll, no sleep. The ``none`` adapter has no namespace to wait for,
+    and a server it leaves behind would block that wait forever, so it never reaps.
     """
 
-    def __init__(self, scratch: str) -> None:
+    def __init__(self, scratch: str, *, reap_namespace: bool = False) -> None:
         self.scratch = scratch
         self.pid: int | None = None
         self.cleaned = False
         self.trapped: list[int] = []
+        self.reap_namespace = reap_namespace
+        self.subreaper = False
 
     def install(self) -> None:
         for signum, number in _FENCE_SIGNALS:
@@ -1254,11 +1268,28 @@ class _FenceLifecycle:
         # fenced descendant, so teardown can signal all of them at once. SIGPIPE/SIGXFSZ go back
         # to their defaults (Python ignores both); handlers reset on exec by themselves.
         defaults = [getattr(signal, n) for n in ("SIGPIPE", "SIGXFSZ") if hasattr(signal, n)]
+        if self.reap_namespace:
+            self.subreaper = _become_subreaper()
         self.pid = os.posix_spawn(path, argv, dict(env), setpgroup=0, setsigdef=defaults)
         _, status = os.waitpid(self.pid, 0)
         self.pid = None
+        self._reap_orphans()
         code = os.waitstatus_to_exitcode(status)
         return 128 - code if code < 0 else code
+
+    def _reap_orphans(self) -> None:
+        """Block until every process re-parented to this subreaper has exited and been reaped.
+
+        Only the fence's namespace pid 1 can arrive here (everything else in the namespace
+        re-parents to that pid 1), and bwrap's ``--die-with-parent`` has already sent it SIGKILL,
+        so the wait ends with the kernel's namespace teardown."""
+        if not self.subreaper:
+            return
+        while True:
+            try:
+                os.waitpid(-1, 0)
+            except ChildProcessError:
+                return
 
     def _reaped(self, pid: int) -> bool:
         try:
@@ -1303,6 +1334,7 @@ class _FenceLifecycle:
             except ChildProcessError:
                 pass
         self.pid = None
+        self._reap_orphans()
 
     def _on_signal(self, signum: int, number: int) -> Callable[[int, object], None]:
         def handler(_signum: int, _frame: object) -> None:
@@ -1323,6 +1355,19 @@ class _FenceLifecycle:
         self._ignore()
         self.terminate(signal.SIGTERM)
         self.cleanup_once()
+
+
+def _become_subreaper() -> bool:
+    """Make orphaned descendants re-parent to this process instead of init (Linux only)."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        return bool(libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0)
+    except (OSError, AttributeError):
+        return False
 
 
 # ---- selection and the front door -------------------------------------------------------------

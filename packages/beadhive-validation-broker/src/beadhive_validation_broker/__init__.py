@@ -10,7 +10,9 @@ another engine loudly. The reusable conformance scenarios live in
 :mod:`beadhive_validation_broker.contract`. The slots engine that reproduces today's host
 admission is root-side (``beadhive.validation_broker_slots``), as is the engine selection that
 reads configuration (``beadhive.validation_broker_engine``) and the run directory that
-materialises a run inside its execution root (``beadhive.validation_run_root``).
+materialises a run inside its execution root (``beadhive.validation_run_root``). The read-only
+queue view (:class:`QueueSnapshot`, ``bh-1473w0``) is published per process by
+:class:`QueuePublisher` and rendered by :func:`wait_lines` and :func:`queue_lines`.
 """
 
 from __future__ import annotations
@@ -21,6 +23,20 @@ from ._fake import FakeAvailability, FakeDiskSpace, InMemoryBroker, RecordedRepo
 from ._host import MeminfoAvailability, current_owner, host_cpu_count, pid_alive, statvfs_free
 from ._local import LocalEngine, PackerPolicy
 from ._ports import Availability, BrakeControl, BrokerPort, Clock, ProcessLiveness
+from ._queue import (
+    PublishedQueue,
+    QueuedJob,
+    QueuePublisher,
+    QueueSnapshot,
+    RunningGrant,
+    format_bytes,
+    format_capacity,
+    format_duration,
+    queue_lines,
+    read_published,
+    shortfall,
+    wait_lines,
+)
 from ._roots import ROOT_POOL_PREFIX, DiskSpace, ExecutionRoot, RootKind, validate_roots
 from ._types import (
     LEASE_ENV,
@@ -76,13 +92,25 @@ __all__ = [
     "PackerPolicy",
     "PriorityClass",
     "ProcessLiveness",
+    "PublishedQueue",
+    "QueuePublisher",
+    "QueueSnapshot",
+    "QueuedJob",
     "RecordedReport",
     "Reservation",
     "RootKind",
+    "RunningGrant",
     "Usage",
     "current_owner",
+    "format_bytes",
+    "format_capacity",
+    "format_duration",
     "host_cpu_count",
     "pid_alive",
+    "queue_lines",
+    "read_published",
+    "shortfall",
     "statvfs_free",
     "validate_roots",
+    "wait_lines",
 ]

@@ -20,7 +20,7 @@ ROOT = Path(__file__).parents[1]
 JUSTFILE = ROOT / "justfile"
 RUST_ENV = ROOT / "scripts" / "rust-env.sh"
 MIB = 1024 * 1024
-LEAVES = ("rust-fmt-check", "rust-lint", "rust-test", "rust-deny")
+LEAVES = ("rust-fmt-check", "rust-lint", "rust-test", "bd-api-v0-client-check", "rust-deny")
 
 needs_just = pytest.mark.skipif(shutil.which("just") is None, reason="just is not installed")
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
@@ -68,7 +68,7 @@ def test_attest_rust_passes_with_a_clear_line_without_a_workspace(tmp_path: Path
 @pytest.mark.reads_repo(paths=["justfile", "scripts/rust-env.sh"])
 @needs_just
 @needs_bash
-def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Path) -> None:
+def test_attest_rust_runs_the_five_leaves_in_a_throwaway_workspace(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     (workspace / "Cargo.toml").write_text("[workspace]\nmembers = []\n")
@@ -95,6 +95,7 @@ def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Pat
         "+nightly-2026-08-01 fmt --all -- --check",
         "clippy --workspace --all-targets -- -D warnings",
         "test --workspace",
+        "run --locked -q -p bd-api-v0-client-gen",
         "deny --version",
         "deny check",
     ]
@@ -170,6 +171,7 @@ WIRED = (
     "CARGO_BUILD_JOBS",
     "SCCACHE_CACHE_SIZE",
     "SCCACHE_BASEDIRS",
+    "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS",
     "CARGO_TARGET_DIR",
     "PATH",
 )
@@ -265,6 +267,11 @@ def test_rust_env_honours_the_grant_and_an_inherited_basedirs(tmp_path: Path) ->
 
     assert granted["CARGO_BUILD_JOBS"] == "3"
     assert granted["SCCACHE_BASEDIRS"] == "/keep/me"
+    assert granted["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] == "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
+    assert granted["SCCACHE_CACHE_SIZE"] == "30G"
+    overridden = _wiring(bin_dir, SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS="X", SCCACHE_CACHE_SIZE="2G")
+    assert overridden["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] == "X"
+    assert overridden["SCCACHE_CACHE_SIZE"] == "2G"
     # The grant comes first: a shell's own CARGO_BUILD_JOBS cannot oversubscribe it.
     assert inherited["CARGO_BUILD_JOBS"] == "3"
     # With no grant (a manual run), an inherited value still applies.
@@ -371,3 +378,28 @@ def test_rust_env_moves_target_off_a_memory_backed_root(tmp_path: Path) -> None:
     )
     assert kept["CARGO_TARGET_DIR"] == "/keep/target"
     assert on_disk["CARGO_TARGET_DIR"] is None
+
+
+@pytest.mark.reads_repo(paths=["**"])
+@needs_bash
+def test_sccache_pin_writes_the_cap_once_and_never_rewrites_a_file(tmp_path: Path) -> None:
+    """bh-rn5oyv: the config pin gives a server started outside rust-env.sh the 30G cap."""
+    script = Path(__file__).resolve().parent.parent / "scripts" / "sccache-pin.sh"
+    conf = tmp_path / "cfg" / "sccache" / "config.toml"
+    env = {"PATH": os.environ["PATH"], "SCCACHE_CONF": str(conf)}
+
+    def run() -> str:
+        done = subprocess.run(
+            ["bash", str(script)], env=env, capture_output=True, text=True, check=True
+        )
+        return done.stdout
+
+    assert "wrote" in run()
+    assert conf.read_text() == "[cache.disk]\nsize = 32212254720\n"  # 30 GiB
+    assert "already pins a size" in run()
+    conf.write_text("[cache.disk]\nsize = 1\n")
+    run()
+    assert conf.read_text() == "[cache.disk]\nsize = 1\n"
+    conf.write_text('basedirs = ["/x"]\n')
+    assert "[cache.disk]" in run()
+    assert conf.read_text() == 'basedirs = ["/x"]\n'

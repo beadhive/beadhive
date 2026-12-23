@@ -1,0 +1,31 @@
+{
+  "probe_stdout": "flag=pass\nhome_hidden=pass\ngit_readonly=pass\nnetwork_closed=pass\n",
+  "proof": {
+    "adapters": [
+      "container"
+    ],
+    "checks": {
+      "flag": true,
+      "git_readonly": true,
+      "home_hidden": true,
+      "network_closed": true
+    },
+    "mechanism": "container-podman",
+    "reasons": [],
+    "runs": 1,
+    "schema": "beadhive.fence-proof/v1",
+    "state": "fenced"
+  },
+  "pull_rc": 0,
+  "runtime": "podman",
+  "verdict_fence": {
+    "checks": {
+      "flag": true,
+      "git_readonly": true,
+      "home_hidden": true,
+      "network_closed": true
+    },
+    "mechanism": "container-podman",
+    "state": "fenced"
+  }
+}

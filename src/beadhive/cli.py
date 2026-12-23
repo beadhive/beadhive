@@ -3061,13 +3061,13 @@ def hive_check_push_fence(
 # Decision 3); hidden from `bh --help`, `bh hive --help` and the CLI reference, and removed (E1)
 # once every hive is cut over. Operator-invoked on the current holder; nothing auto-cuts-over.
 
-_FENCE_ACTIONS = ("cutover", "status", "rollback", "orphans", "orphan-merge")
+_FENCE_ACTIONS = ("cutover", "status", "repair", "rollback", "orphans", "orphan-merge")
 
 
 @hive_app.command("fence", hidden=True)
 def hive_fence(
     action: str = typer.Argument(
-        ..., metavar="ACTION", help="cutover | status | rollback | orphans | orphan-merge"
+        ..., metavar="ACTION", help="cutover | status | repair | rollback | orphans | orphan-merge"
     ),
     hive_id: str = typer.Argument(..., metavar="HIVE_ID", help="the hive to act on"),
     others_published: bool = typer.Option(
@@ -3088,6 +3088,10 @@ def hive_fence(
     (C1-C6).
 
     status: read-only — epoch, cutover commit, refs/bh/epoch, fence_audit, trigger count.
+
+    repair: on the writer of a cut-over hive, re-run the idempotent fence install so the node
+    carries every trigger its schema calls for (a store bd 1.4 migrated: 44 -> 56). Never
+    resets, seeds or pushes; refuses a replica and a hive that is not cut over.
 
     rollback: roll HIVE_ID back to the legacy fence (R1-R5); on a replica of a rolled-back
     hive, drop its identity (R5).
@@ -3117,6 +3121,8 @@ def hive_fence(
         )
     elif action == "status":
         hive_fence_cli.impl_status(prefix, hive_dir, as_json=as_json)
+    elif action == "repair":
+        hive_fence_cli.impl_repair(prefix, hive_dir, as_json=as_json)
     elif action == "orphans":
         hive_fence_cli.impl_orphans(prefix, hive_dir, as_json=as_json)
     elif action == "orphan-merge":
@@ -4780,6 +4786,13 @@ def harness_install(
 # ---- top-level --------------------------------------------------------------
 
 
+_DOCTOR_SECTION_OPT = typer.Option(
+    [],
+    "--section",
+    help="run only this doctor section (repeatable); overrides doctor.skip_sections",
+)
+
+
 @app.command(
     "doctor",
     rich_help_panel=ADMIN_PANEL,
@@ -4800,15 +4813,29 @@ def doctor_cmd(
             "default report only checks that hitch itself is usable and says so (bh-gqfrm)"
         ),
     ),
+    section: list[str] = _DOCTOR_SECTION_OPT,
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="run every section, including those in doctor.skip_sections (default: none)",
+    ),
 ):
     """`--json` (bh-0olv9.2) emits `doctor.doctor_payload` — the same section-keyed object the
     text render is built from, and the same one the `beadhive://doctor` MCP resource serves.
     `--verbose` prints the per-section wall-clock timings under the text report; the JSON
     payload always carries them regardless of this flag. `--seats` opts into the full 7-seat
-    hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so."""
+    hitch preflight fanout (bh-gqfrm) — the default Seats section skips it and says so.
+    Sections listed in `doctor.skip_sections` (default: none) are skipped and reported as
+    skipped; `--full` runs everything, `--section NAME` only NAME."""
     from . import doctor
 
-    doctor.doctor(as_json=as_json, verbose=verbose, seats=seats)
+    try:
+        doctor.doctor(
+            as_json=as_json, verbose=verbose, seats=seats, sections=list(section) or None, full=full
+        )
+    except doctor.UnknownSectionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
 
 
 @alerts_app.command("show", help="render active agent-steering alerts.")

@@ -29,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import threading
@@ -41,6 +40,7 @@ from typing import Any
 from beadhive import store_locator
 from beadhive.runtime.conformance.bdhive import ACTOR, BdHive, scrubbed_env
 from beadhive.runtime.conformance.hive import OUTCOME_PREFIX
+from harness.bd_binary import bd_executable
 
 #: The operations :class:`ApiBdHive` sends over its session; the service must offer all of them.
 CAPABILITIES = frozenset({"issues.get", "issues.create", "issues.claim", "issues.update"})
@@ -137,7 +137,7 @@ class BdServe:
         self.store = Path(store).resolve()
         if store_locator.dolt_mode(self.store) != "server":
             raise ValueError(f"{self.store} is not a server-mode store; bd serve cannot serve it")
-        executable = shutil.which("bd")
+        executable = bd_executable()  # BH_TEST_BD (the test lane), else bd on PATH
         if executable is None:
             raise FileNotFoundError("bd is not on PATH")
         self._service = beads_service
@@ -223,7 +223,7 @@ class ApiBdHive(BdHive):
         return self.serve.session
 
     def _update(self, bead_id: str, **patch: Any) -> None:
-        from beads_v1_3.models import IssuePatchBody, UpdateIssueRequest
+        from bd_api_v0_client.models import IssuePatchBody, UpdateIssueRequest
 
         self.session.update_issue(
             bead_id, UpdateIssueRequest(actor=ACTOR, patch=IssuePatchBody(**patch))
@@ -232,7 +232,7 @@ class ApiBdHive(BdHive):
     @staticmethod
     def _merge(values: dict[str, Any]) -> Any:
         """``bd update --metadata <json>``: merged into the bead's document, never replacing it."""
-        from beads_v1_3.models import ApplyMetadataPatch
+        from bd_api_v0_client.models import ApplyMetadataPatch
 
         return ApplyMetadataPatch(merge=values)
 
@@ -242,7 +242,7 @@ class ApiBdHive(BdHive):
         return spelled_as_bd(self.session.get_issue(bead_id).to_dict())
 
     def create_bead(self) -> str:
-        from beads_v1_3.models import ClaimRequest, CreateIssueRequest
+        from bd_api_v0_client.models import ClaimRequest, CreateIssueRequest
 
         created = self.session.create_issue(
             CreateIssueRequest(

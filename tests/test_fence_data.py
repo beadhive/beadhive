@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,8 +23,12 @@ from beadhive import fence_schema as fs
 class FakeEngine:
     """Just enough of a Dolt node to drive :class:`fd.FenceNode` without an engine."""
 
-    def __init__(self, *, triggers=None, procedure=False, writer=None, ignore=(False, False)):
+    def __init__(
+        self, *, triggers=None, procedure=False, writer=None, ignore=(False, False), tables=()
+    ):
         self.triggers = set(triggers or ())
+        #: the fs.GUARDED_IF_PRESENT tables the store has (none: a schema v66 store)
+        self.tables = set(tables)
         self.procedure = procedure
         self.writer = writer
         self.ignore_head, self.ignore_work = ignore
@@ -38,6 +43,10 @@ class FakeEngine:
 
     def query(self, sql):
         s = sql.lower()
+        if "information_schema.tables" in s and "table_name in (" in s:
+            # fs.PRESENT_TABLES_QUERY, or the Dolt adapter's table_guards read
+            asked = set(re.findall(r"'(\w+)'", s.split("table_name in (", 1)[1]))
+            return [{"TABLE_NAME": t} for t in sorted(self.tables & asked)]
         if "information_schema.tables" in s:
             return [{"n": int(self.writer is not None)}]
         if "information_schema.triggers" in s:
@@ -69,7 +78,7 @@ class FakeEngine:
             self.writer = (frame, epoch)
         if "create procedure" in joined and self.complete_on_install:
             self.procedure = True
-            self.triggers |= set(fs.trigger_names())
+            self.triggers |= set(re.findall(r"create trigger (\w+)", joined))
         if "replace into dolt_ignore" in joined:
             self.ignore_work = True
 
@@ -112,6 +121,34 @@ def test_a_node_short_of_44_refuses_to_act_as_writer():
         node.require_writer_ready()
 
 
+def test_a_v74_node_expects_the_v74_tables_triggers_too():
+    """bh-h4a82k.6: the expected set follows the node's own tables. A v66 node that bd 1.4
+    migrated keeps its 44 but is now short of the 12 on the v74 tables: it refuses to act as
+    writer, through the port's conformance and the node's own report alike."""
+    v74 = fs.GUARDED_IF_PRESENT
+    engine = FakeEngine(triggers=fs.trigger_names(), procedure=True, writer=("a", 1), tables=v74)
+    node = fd.FenceNode(engine)
+    report = node.guard_report()
+    assert report.tables == frozenset(v74) and report.expected_count == 56
+    assert (report.count, report.total, len(report.missing), report.complete) == (44, 44, 12, False)
+    assert "44 of 56" in report.describe()
+    port = node.guard_conformance()
+    assert (port.expected, port.present, port.missing) == (56, 44, report.missing)
+    with pytest.raises(fd.GuardIncomplete, match="44 of 56.*bh_guard_epoch_minted_addresses_ins"):
+        node.require_writer_ready()
+    engine.triggers = set(fs.trigger_names(v74))
+    assert node.guard_report().complete and node.guard_conformance().missing == ()
+
+
+def test_a_v66_node_is_unchanged():
+    engine = FakeEngine(triggers=fs.trigger_names(), procedure=True, writer=("a", 1))
+    node = fd.FenceNode(engine)
+    report = node.require_writer_ready()
+    assert (report.tables, report.expected_count, report.count) == (frozenset(), 44, 44)
+    assert report.expected == tuple(fs.trigger_names())
+    assert node.guard_conformance().expected == 44
+
+
 # ---- install -----------------------------------------------------------------------------
 
 
@@ -127,6 +164,25 @@ def test_first_install_seeds_then_reinstall_only_rebuilds_the_guard():
     again = node.install("z", 99)
     assert not again.seeded and again.writer.frame == "a" and again.writer.epoch == 7
     assert engine.executed[1] == fs.install_statements(None)
+
+
+def test_install_reads_the_store_and_guards_the_v74_tables_it_has():
+    """A first install on a v74 store and a re-install on a migrated one both guard the v74
+    tables, because the install reads the store's tables first."""
+    v74 = fs.GUARDED_IF_PRESENT
+    engine = FakeEngine(tables=v74)
+    first = fd.FenceNode(engine).install("a", 7, revision="r7")
+    assert engine.executed[0] == fs.install_statements(("a", 7, "r7"), v74)
+    assert first.guard.complete and first.guard.total == 56
+
+    migrated = FakeEngine()
+    node = fd.FenceNode(migrated)
+    assert node.install("a", 7).guard.total == 44
+    migrated.tables = set(v74)  # bd 1.4 migrates the store: v74 tables, no triggers on them
+    assert not node.guard_report().complete
+    again = node.install("z", 99)
+    assert migrated.executed[-1] == fs.install_statements(None, v74)
+    assert again.guard.complete and again.guard.total == 56 and not again.seeded
 
 
 def test_install_that_leaves_the_guard_short_raises():
@@ -409,6 +465,86 @@ def test_a_batched_install_that_ran_past_a_failure_is_caught_by_the_guard_report
 
     with pytest.raises(fd.GuardIncomplete, match="43 of 44"):
         fd.FenceNode(LostTrigger()).install("a", 1)
+
+
+# ---- read-only reads for a caller that only reads (bh-6kjvwd) -------------------------------
+
+_Q = "SELECT frame FROM bh_writer WHERE id = 1"
+_RO = ["bd", "-C", "{hive}", "--readonly", "sql", "--json", _Q]
+_RW = ["bd", "-C", "{hive}", "sql", "--json", _Q]
+
+
+@pytest.mark.parametrize(
+    ("read_only", "outcomes", "sent", "answer"),
+    [
+        (False, [(0, '[{"frame": "rw"}]')], [_RW], [{"frame": "rw"}]),
+        (True, [(0, '[{"frame": "ro"}]')], [_RO], [{"frame": "ro"}]),
+        (True, [(1, "refused"), (0, '[{"frame": "rw"}]')], [_RO, _RW], [{"frame": "rw"}]),
+        (True, [(1, "refused"), (1, "Error 1146: table not found")], [_RO, _RW], "table not found"),
+    ],
+    ids=["plain", "read-only", "read-only-refused-falls-back", "both-fail-raises-plain-error"],
+)
+def test_a_read_only_query_falls_back_to_the_plain_call(
+    monkeypatch, tmp_path, read_only, outcomes, sent, answer
+):
+    calls: list[list[str]] = []
+    replies = iter(outcomes)
+
+    def fake_run(cmd, **_):
+        calls.append(list(cmd))
+        rc, out = next(replies)
+        return subprocess.CompletedProcess(cmd, rc, out if rc == 0 else "", "" if rc == 0 else out)
+
+    monkeypatch.setattr(fd, "run", fake_run)
+    node = fd.FenceNode(fd.BdServerEngine(tmp_path))
+    node = fd.read_only(node) if read_only else node
+    if isinstance(answer, str):
+        with pytest.raises(fd.SqlFailed, match=answer):
+            node.query(_Q)
+    else:
+        assert node.query(_Q) == answer
+    assert calls == [[str(tmp_path) if a == "{hive}" else a for a in c] for c in sent]
+
+
+def test_a_read_only_node_keeps_its_engine_settings_and_fetches_read_write(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    db = tmp_path / "db"
+    plain = fd.FenceNode(
+        fd.BdServerEngine(tmp_path, remote="up", env={"K": "v"}, timeout=7.0, db_dir=db),
+        remote="up",
+        branch="trunk",
+    )
+    node = fd.read_only(plain)
+    engine = node.engine
+    assert isinstance(engine, fd.BdServerEngine) and engine.readonly_reads
+    assert not plain.engine.readonly_reads  # the caller's node is untouched
+    assert (engine.hive_dir, engine.remote, engine.env, engine.timeout, engine.store) == (
+        tmp_path,
+        "up",
+        {"K": "v"},
+        7.0,
+        db,
+    )
+    assert (node.remote, node.branch) == ("up", "trunk")
+    assert fd.read_only(node) is node
+    node.fetch()  # a CALL: never through --readonly
+    assert calls == [["bd", "-C", str(tmp_path), "sql", "CALL DOLT_FETCH('up')"]]
+
+
+@pytest.mark.parametrize("engine", [None, fd.DoltCliEngine(Path("/nowhere"))], ids=["fake", "cli"])
+def test_only_a_server_mode_node_gets_read_only_reads(engine):
+    node = fd.FenceNode(engine)  # type: ignore[arg-type]
+    assert fd.read_only(node) is node
+
+
+def test_a_timed_out_read_only_query_never_echoes_its_statement(monkeypatch, tmp_path):
+    def slow(cmd, **_):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(fd, "run", slow)
+    with pytest.raises(fd.SqlFailed, match=r"^bd sql timed out") as failed:
+        fd.read_only(fd.FenceNode(fd.BdServerEngine(tmp_path))).query("SELECT 'secret'")
+    assert "secret" not in str(failed.value)
 
 
 # ---- the data switch ---------------------------------------------------------------------

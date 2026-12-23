@@ -53,6 +53,9 @@ def _drift(manifest: dict) -> list[str]:
     return problems
 
 
+@pytest.mark.reads_repo(
+    paths=["packages/beadhive-beadlog-xtdb/src/beadhive_beadlog_xtdb/plugin.json"]
+)
 def test_the_packaged_manifest_is_byte_identical_to_the_builtin_copy() -> None:
     assert _packaged_bytes() == _builtin_bytes()
 

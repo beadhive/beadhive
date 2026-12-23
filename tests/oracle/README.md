@@ -53,14 +53,20 @@ the root callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
 ## Native replay
 
 A port is done when its operation's cases replay at 100% against the built shim (ADR Decision 9
-rule 1). `crates/beadhive/tests/native_replay.rs` runs, from `cargo test` (the rust key), for each
-operation in `native-owned.json`:
+rule 1). `crates/beadhive/tests/native_replay.rs` runs, from `cargo test` (the rust key), ONE
+fenced replay of every operation in `native-owned.json` (one `--only` each):
 
 ```sh
 PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py replay \
   --corpus tests/oracle/corpus --templates tests/oracle/templates \
-  --bh target/debug/bh --bh-env BH_SHIM_DEV_CHECKOUT=$PWD --only <operation>
+  --bh target/debug/bh --bh-env BH_SHIM_DEV_CHECKOUT=$PWD --only <operation>... -j <jobs>
 ```
+
+After the verdict the runner prints `replayed <operation>: N` for each operation, and the test
+holds every operation to its own recorded count as well as the total. One run builds each fixture
+template once (concurrently, before the cases start) and spreads the cases of all operations over
+the workers (`BH_GRANT_CPUS`, else the host's CPUs, 2 to 8); per-operation runs built the
+templates and started the fence once per operation (bh-pxwg1m: 219 s became 37 s on the factory).
 
 `--bh` replaces this environment's console script with the shim; `--bh-env` adds a variable to
 each case's from-scratch environment (a debug shim delegates to the checkout named by

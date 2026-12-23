@@ -458,6 +458,17 @@ a **deprecated alias** that prints a deprecation line. `rebind` is a value of th
 `action` argument of the `hq.authority` operation, so the operation catalog and wire contract
 are unchanged.
 
+**The operator client certificate (`hq.route: api`, `bh-vu6vpc`).** Over the api route the
+Gateway binds the rebind routes (and every other operator mutation: `release-policy`,
+`publish-manifest`, the release-catalog import, the join's `POST /incarnations`) to the
+`operator` kind, so the `--operator-key` signature alone is not enough: the call must also present
+the operator's mTLS client certificate. Set `hq.api.operator_cert` and `hq.api.operator_key`
+(absolute PEM paths, host-scoped) on the operator host; bh presents that pair on the operator
+routes only and keeps `hq.api.client_cert` for everything else. Without it the host presents its
+own certificate and the Gateway answers 403 "principal is not bound to this route". The fence
+notice a fleet-config publish prints names this requirement next to the rebind command. See
+[`hq.api`](CONFIGURATION.md).
+
 **Re-binding a frame grant (`--frame`, SQL HQ, `bh-2chzr`).** A plain rebind keeps every frame
 grant's `config_revision`, so it never re-admits a frame to a changed hive policy. A grant whose
 revision differs from the hive's signed `frame_policy.config_revision` cannot take that hive's
@@ -1141,7 +1152,8 @@ bh hive frames resolve <hive> --frame <id> --bead <bead> --take main|frame
 semantic merge conflicts, lost push races and double claims between frames (a double claim is
 warned at claim time where visible and reported by the frame-ref merge, never refused). Keep
 concurrent beads on separate modules with `path:` and `component:` labels; the claim-time overlap
-warning reads them through `docs/design/module-inventory-v1.json`. See
+warning maps them to modules through the module inventory, built in process from the main clone
+and cached under `.bh/generated/`. See
 [MULTI-WRITER.md](MULTI-WRITER.md#the-accepted-risk).
 
 **Readiness warning.** Every non-primary write under `open` prints exactly one warning per
@@ -1802,8 +1814,9 @@ without the table behaves exactly as before.
   `verify [<version>|--all]` re-checks stored bundles with no fetch; `revoke <version> --reason
   "..."` appends a tombstone. A PyPI yank never revokes. `--bundle`/`--wheel` import local files (air-gapped)
   and `--trusted-root` verifies offline against a pinned `trusted_root.json`.
-- **Verification is an optional extra**: `uv tool install 'beadhive[release-verify]'` (sigstore,
-  Apache-2.0). Core, frames and every other command import without it.
+- **Verification is an optional extra**: `uv tool install --force 'beadhive[release-verify]'` (sigstore,
+  Apache-2.0). The native routes install no extras, so this one needs the best-effort uv fallback.
+  Core, frames and every other command import without it.
 - **Identity policy**: issuer `https://token.actions.githubusercontent.com`; SAN
   `https://github.com/beadhive/beadhive/.github/workflows/release.yml@refs/tags/v<version>`; a
   `refs/tags/v*` ref only; the certificate's source digest equal to the predicate's `commit`;

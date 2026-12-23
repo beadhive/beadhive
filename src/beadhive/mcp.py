@@ -114,7 +114,7 @@ def install_hint() -> str:
     """
     from . import install_plane  # lazy: keeps `bh-mcp`'s import path thin
 
-    lines = install_plane.describe(install_plane.detect())
+    lines = install_plane.advice()
     return "\n".join(
         [
             "the bh MCP server needs 'fastmcp', a core dependency of bh that isn't importable —",
@@ -728,6 +728,8 @@ def _register_config_probes(_mcp, tool, resource):
         Returns doctor.doctor_payload() as JSON — the config/providers/orgs/hives overview plus
         the inventory, disk_usage, fleet_health, worktrees, molecules, mcp, seats (hitch seat
         runnability — null when hitch is disabled/absent), observability, and warnings sections.
+        Every section runs by default; a section listed in `doctor.skip_sections` is empty and
+        the payload's ``skipped_sections`` map says it was NOT checked; it is not a clean result.
         Read-only; `bh doctor` renders from the same data builders, so this payload never drifts
         from the human output. Zero mutation.
 

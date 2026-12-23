@@ -10,12 +10,12 @@ import the root `beadhive` application, `bd` argv helpers, Dolt, Pants, or state
 `beadhive_core.RoutingTable` (`beadhive_core/routing.py`) turns the bh-97fo0.3 operation matrix
 (`beadhive_beads_client.load_operation_matrix`) into one named route per operation — never a
 generic storage-provider abstraction, and never an automatic HTTP-to-CLI fallback. Every one of
-the matrix's 64 operations is exactly one of four kinds, taken verbatim from its classification:
+the matrix's operations is exactly one of four kinds, taken verbatim from its classification:
 
 | Kind | Type | Selector | Carries |
 |---|---|---|---|
 | `api-ready` | `ApiRoute` | `select_api(name, capabilities)` | `capability`, `session_method`, `evidence` |
-| `cli-compatibility` | `CompatibilityRoute` | `select_cli(name)` | `reason` |
+| `cli-compatibility` | `CompatibilityRoute` | `select_cli(name)` | `reason`, optional `api` (capability gate) |
 | `administrative` | `CompatibilityRoute` | `select_administrative(name)` | `reason` |
 | `denied` | `DeniedRoute` | unroutable — every selector raises `OperationDenied` | `reason` |
 
@@ -32,11 +32,51 @@ route and its reason; the compatibility shell still owns the actual `bd` invocat
 Every selector accepts an optional `RoutingObserver` so the chosen route can be attributed in
 telemetry.
 
+### Capability-gated rows (bh-ubbsc9)
+
+A `cli-compatibility` row may carry `api_ready_when` in the matrix: the capability token, the
+`BeadsSession` method that serves it, `since` and real-service `evidence`. Its baseline route is
+still the CLI path on every supported release (`route(name)` / `select_cli(name)` answer the
+`CompatibilityRoute`, whose `api` holds the gated `ApiRoute`); against a negotiated session the
+route is chosen per server, before anything is sent:
+
+| Row | Server | Capability | `select(name, caps)` | `select_api` / `call_api` | Session method |
+|---|---|---|---|---|---|
+| `work.blocked.list` | 1.4.0 / 1.3.x | `blocked.list` | `ApiRoute` / `CompatibilityRoute` | API call / `CliCompatibilityRequired` | `list_blocked` |
+| `work.issue.batch-get` | 1.4.0 / 1.3.x | `issues.batchGet` | same | same | `batch_get_issues` |
+| `work.lease.heartbeat` | 1.4.0 / 1.3.x | `issues.heartbeat` | same | same | `heartbeat_issue` |
+| `work.lease.reclaim` | 1.4.0 / 1.3.x | `issues.reclaim` | same | same | `reclaim_issues` |
+| `work.molecule.advance` | 1.4.0 / 1.3.x | `issues.advanceMolecule` | same | same | `advance_molecule` |
+
+`CliCompatibilityRequired` (with `.capability`) is deliberately not `CapabilityMissing`: the
+session is capable, only that operation takes its named `bd` route on that server, so a caller
+selects the route for the operation instead of reporting the session unavailable (which, under
+`work.beads.route: api`, would fail the command closed). Two caller shapes are equivalent:
+
+```python
+route = default_table().select("work.lease.heartbeat", session.context.capabilities)
+if isinstance(route, ApiRoute):
+    default_table().call_api(session, route.name, bead, HeartbeatIssueRequest(actor=actor))
+else:
+    ...  # the existing bd heartbeat path
+
+try:
+    default_table().call_api(session, "work.lease.heartbeat", bead, HeartbeatIssueRequest(actor=actor))
+except CliCompatibilityRequired:
+    ...  # the existing bd heartbeat path; nothing was sent
+```
+
+Once the API call is sent, a failure is reported, never replayed through `bd`
+(`IndeterminateWrite` for a lost write response, as for every session write).
+
 `COORDINATION_OPERATIONS` names every lease, heartbeat, reclaim, merge-slot and gate operation
 that must stay `cli-compatibility`: their exclusivity and staleness guarantees come from the real
 service or the real `bd` binary (`packages/beadhive-bd-cli/tests/test_coordination_int.py`, `tests/test_merge_slot.py`),
 never from an in-memory stand-in, and a policy test fails the day the installed matrix moves one
-of them to `api-ready` without a deliberate, evidenced bead.
+of them to `api-ready` without a deliberate, evidenced bead. `CAPABILITY_GATED_COORDINATION`
+(`work.lease.heartbeat`, `work.lease.reclaim`) are that bead's (bh-ubbsc9) exceptions: still
+`cli-compatibility`, capability-gated to the service's own holder-fenced heartbeat and
+one-transaction reclaim on bd 1.4.0.
 
 `beadhive_core.review`'s `GATE_ROUTES` / `STATE_ROUTES` are now resolved through this table
 (`select_cli` at import time) instead of as bare literals, so the same "the matrix is the only

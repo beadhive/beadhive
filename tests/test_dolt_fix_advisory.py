@@ -178,17 +178,25 @@ def test_setup_check_surfaces_the_advisory(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.reads_repo(paths=["flake.nix"])
-def test_the_released_bd_advice_covers_the_toolchain_pin_and_the_claim_floor():
-    """One phrase tells users which bd to install. It must name the claim floor's own minor
-    line, and the toolchain pin must sit inside it, or the advice and the flake disagree."""
-    major, minor, patch = bd_floor.MIN_ATOMIC_CLAIM_BD
+def test_the_released_bd_advice_covers_the_stable_pin_the_claim_floor_and_the_migrated_store():
+    """One phrase tells users which bd to install, and it is channel-neutral (the store decides,
+    bh-evydg6): it names a released 1.3.x (the claim floor's own minor line, 1.3.4 or newer as the
+    stable toolchain pins) AND says a store migrated to schema v74 needs bd 1.4.0 or newer. Each
+    figure is tied to the constant or pin it states."""
+    major, minor, _patch = bd_floor.MIN_ATOMIC_CLAIM_BD
+    schema = bd_floor.MIGRATED_STORE_SCHEMA
+    needed = ".".join(str(n) for n in bd_floor.MIN_BD_FOR_MIGRATED_STORE)
     flake = (ROOT / "flake.nix").read_text()
+    advice = bd_version.RELEASED_BD_ADVICE
 
-    assert bd_version.RELEASED_BD_ADVICE == (
-        f"a released bd {major}.{minor}.x, {major}.{minor}.{patch} or newer"
+    assert advice == (
+        f"a released bd {major}.{minor}.x, {major}.{minor}.4 or newer; "
+        f"a store migrated to schema v{schema} needs bd {needed} or newer"
     )
-    assert f"download/v{major}.{minor}." in flake
-    assert dolt_fix_advisory(f"bd version {major}.{minor}.{patch}") is None
+    # the stable toolchain ships the 1.3 line the advice names, and the latest ships the 1.4.0
+    assert f'stable = "{major}.{minor}.4";' in flake
+    assert f'latest = "{needed}";' in flake
+    assert dolt_fix_advisory(f"bd version {major}.{minor}.4") is None
 
 
 @pytest.mark.parametrize(

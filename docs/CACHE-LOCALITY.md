@@ -26,6 +26,36 @@ owner, mode, path type, target device, available bytes, and available inodes pas
 512 MiB and 10,000 inodes free; `BH_CACHE_MIN_FREE_BYTES` and `BH_CACHE_MIN_FREE_INODES` are
 host overrides.
 
+### Co-located durable root
+
+When the default XDG durable root sits on another filesystem than the dependency target (a
+factory whose home is on `/` and whose worktrees and verify checkouts are on `/data`), a uv or
+pnpm import from it can only copy. Unless `BH_DURABLE_CACHE_DIR` is set (an explicit durable
+root is honoured exactly as before, copy mode included), the resolver then tries a managed root
+beside BH_HOME data: `$BH_HOME/framework-cache/<application>`, with BH_HOME's symlinks resolved
+(`~/.beadhive` is often a link onto the data volume). It is admitted, as tier `durable` with
+hardlink mode, only when it is on the target's device and placing this workspace's cache keeps
+that filesystem above its `work.validation_disk` floor (the stricter of the `worktree` and
+`uv_cache` floors; a disabled policy sets no floor).
+
+The need is measured, not guessed: the allocated size of a populated dependency directory of the
+same workspace (the checkout's own `.venv`/`node_modules`, else the main working tree's), hard
+links counted once. Without one, a uv workspace falls back to the largest locked artifact of each
+`uv.lock` package; otherwise the need is reported as unmeasured. The whole need is charged even
+when the root is already warm. A refusal keeps the native cache with explicit copy mode, and the
+visible reason names the free space, the need and the floor, for example:
+
+```text
+⚠ cache locality: durable cache and dependency target are on different devices; co-located
+durable cache /data/bees/beadhive/framework-cache refused: its filesystem has 10.2G free and
+this workspace's cache needs 0.3G (measured from /data/.../main/.venv), which would leave it
+below the 10.0G work.validation_disk floor; using native cache with explicit copy mode
+```
+
+There is no new config key. Admission's uv reclaim (`work.validation_uv_reclaim`) also cleans an
+existing co-located uv cache when that cache's filesystem falls below `trigger_free`, so
+per-tree workspace builds there cannot grow without bound.
+
 Every provisioning run reports the tier, cache and target devices, free bytes/inodes, and link
 method. Unsafe ownership, a symlink, low capacity, separate mounts, or no supported adapter
 produces a visible durable or native-copy fallback. Beadhive never turns those cases into uv's

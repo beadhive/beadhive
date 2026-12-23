@@ -42,6 +42,7 @@ daemon_settings = CapabilitySettings(
     {
         "BINARY_ALIAS",
         "home",
+        "hq_dir",
         "load",
         "load_host",
         "otel_flush_timeout",
@@ -95,6 +96,7 @@ work_settings = CapabilitySettings(
         "precious_globs",
         "junk_globs",
         "precious_min_bytes",
+        "regenerate_entries",
         "release_conflict_estimator",
         "release_fix_churn_budget",
         "release_value",
@@ -105,6 +107,7 @@ work_settings = CapabilitySettings(
         "validate_cmd",
         "validation_bypass_enabled",
         "validation_mode",
+        "validation_run_store",
         "work_identity",
         "work_landing",
         "work_runtime",

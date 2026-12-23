@@ -274,6 +274,42 @@ def test_an_unrouted_method_fails_naming_it_and_never_reaches_sql(api_host, no_s
     assert no_sql == []
 
 
+@pytest.mark.parametrize("verb", ["emergency-admit", "emergency-revoke"])
+@pytest.mark.parametrize("action", ["plan", "apply", "check"])
+def test_emergency_lifecycle_on_an_api_host_names_the_sql_route_opt_in(
+    api_host, no_sql, verb, action
+):
+    """bh-4y946b: hq-service has no emergency-admission route, so the api plane refuses it with
+    the explicit way out instead of the generic unrouted error, and never reaches SQL."""
+    plane = hq_control_plane.control_plane()
+    with pytest.raises(HqUnavailable, match="BH_HQ_ROUTE=sql") as raised:
+        plane.lifecycle(verb, "frame-1", action, expected="x", emergency_prefix="bh")
+    assert isinstance(raised.value, hq_control_plane.ControlPlaneError)
+    assert f"host {verb}" in str(raised.value)
+    assert no_sql == []
+
+
+def test_emergency_admit_cli_on_an_api_host_refuses_naming_the_sql_route(api_host, no_sql):
+    from beadhive.cli import app
+
+    result = CliRunner().invoke(
+        app,
+        ["host", "emergency-admit", "plan", "frame-1", "--hive", "bh", "--reason", "repair"],
+    )
+    assert result.exit_code == 1, result.output
+    assert "emergency-admit refused:" in result.output
+    assert "no emergency-admission route" in result.output
+    assert "BH_HQ_ROUTE=sql" in result.output
+    assert no_sql == []
+
+
+def test_other_lifecycle_verbs_on_an_api_host_keep_the_unrouted_error(api_host, no_sql):
+    plane = hq_control_plane.control_plane()
+    with pytest.raises(HqUnavailable, match="lifecycle: no hq-service route") as raised:
+        plane.lifecycle("admit", "frame-1", "plan")
+    assert "BH_HQ_ROUTE" not in str(raised.value)
+
+
 def test_an_unrouted_store_method_fails_naming_it(api_host):
     store = hq_control_plane.control_plane().config_store()
     with pytest.raises(HqUnavailable, match="config_store.publish_snapshot"):

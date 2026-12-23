@@ -21,9 +21,17 @@ install. Add the `[otel]` extra so the server can also export OpenTelemetry sign
 makes `bh mcp serve` and `bh-mcp` print a friendly error and exit 1; the observaloop
 integration then reports unavailable.
 
+The native routes ([INSTALL.md](../INSTALL.md): the installer script, Homebrew or cargo binstall)
+put the core `bh` on the host, and the MCP server is part of it. The `[otel]` extra is a Python
+extra and **needs the best-effort uv fallback** today, because the native routes install the
+core payload only and give you no way to add an extra to it:
+
 ```sh
-uv tool install 'beadhive[otel]'   # or: pip install 'beadhive[otel]'
+uv tool install --force 'beadhive[otel]'   # best-effort fallback; or: pip install --upgrade 'beadhive[otel]'
 ```
+
+A long-running host (daemon, frame) on the release pointer does not use this command to upgrade;
+see [HOST-RUNTIME.md](HOST-RUNTIME.md#bootstrap-a-host).
 
 `just install` (the development recipe) installs the `[otel]` extra automatically.
 
@@ -150,7 +158,7 @@ Resources expose read-only state over MCP's resource subscription model. All res
 | `beadhive://probe/health` | Service health probe; confirms MCP registration. |
 | `beadhive://config` | Resolved config dict (full workspace config state). |
 | `beadhive://config/{key}` | Single config value by dotted key path. |
-| `beadhive://doctor` | Structured workspace diagnostics (config/providers/orgs/hives overview + inventory, disk_usage, fleet_health, worktrees, molecules, mcp, observability, warnings). |
+| `beadhive://doctor` | Structured workspace diagnostics (config/providers/orgs/hives overview + inventory, disk_usage, fleet_health, worktrees, molecules, mcp, observability, warnings, writer_fence). Every section runs by default; a section listed in `doctor.skip_sections` is empty and a `skipped_sections` map names it as not checked. |
 | `beadhive://alerts` | Normalized active agent-steering alerts: severity, code, message, and remediation. |
 | `beadhive://hive/status` | Richer workspace status view: candidates (unregistered repos), collisions, violations, and all registered hives. |
 | `beadhive://hive/list` | Discoverable-but-unregistered repos; diffs git-workspace's tracked repos against registered hives. |

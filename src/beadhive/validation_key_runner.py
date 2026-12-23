@@ -313,13 +313,15 @@ class CheckoutKeyRunner:
             engine,
             keys,
             group=group,
-            priority=validation_side_by_side.group_priority(phase),
+            priority=validation_side_by_side.group_priority(phase, os.environ),
             owner=current_owner(),
             workspace=workspace,
             report=report,
             fail_fast=fail_fast,
             warn=warn,
             laggard_first=settings.packer.laggard_first,
+            progress=validation_broker_engine.wait_progress(engine),
+            subject=validation_broker_engine.subject_of(self.ref),
         )
 
     @contextmanager

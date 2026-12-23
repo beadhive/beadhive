@@ -20,7 +20,8 @@ nothing itself.  This module is where it meets the world (routing ADR D1-D9, bh-
   never counts).  That is the evidence the shadow agreement report (bh-dc5ova) reads.  A
   ``finish-exact`` shadow request (trust ADR Amendment S1B) goes through the seam's shadow
   evaluation instead: F1 against the entry's own M, P and C with purpose ``shadow``, the TTL as
-  of the run's completion and the ingest lag recorded.
+  of the run's completion and the ingest lag recorded.  A ``release-exact`` shadow request
+  (Amendment RX) takes the same path, with R1 against the entry's own R and release label.
 * **Backends** are built per remote entry by :data:`backend_for` (tests swap it for
   ``FakeRemoteBackend``); health is each backend's local ``probe()``.
 * **Shardability is the candidate's recipe** (bh-ep351k): every key an enabled entry shards is
@@ -48,6 +49,7 @@ from ..modules.config.application.resolution import deep_merge
 from ..modules.config.contracts import GhActionsRoutingBackend, ValidationRoutingConfig
 from ..modules.work.application.advisory_lane import prune_if_due
 from ..modules.work.application.attested_store import AttestedStore
+from ..modules.work.application.remote_backend_gh import SeedPins
 from ..modules.work.application.remote_backend_routed import EntryPushConfig, routed_gh_backend
 from ..modules.work.application.route_ledger import (
     LedgerEntry,
@@ -55,7 +57,7 @@ from ..modules.work.application.route_ledger import (
     RouteLedger,
     producer_problem,
 )
-from ..modules.work.application.trust_policy import FINISH_EXACT, ConfiguredTrustPolicy
+from ..modules.work.application.trust_policy import EXACT_COLUMNS, ConfiguredTrustPolicy
 from ..modules.work.application.validation_router import (
     Candidate,
     GateKey,
@@ -184,6 +186,23 @@ def _signs(policy: ConfiguredTrustPolicy) -> Callable[[str], bool]:
     return signs
 
 
+def _seed(policy: ConfiguredTrustPolicy) -> Callable[[str], SeedPins | None]:
+    """The seed pins a dispatch on entry ``name`` sends (trust ADR Amendment LC): its
+    ``pins.seed_identity`` and ``pins.trusted_root_sha256`` when it pins both and the trust
+    section has no problem; ``None`` otherwise, so the workflow's legs run cold (LC.5)."""
+
+    def seed(name: str) -> SeedPins | None:
+        rule = policy.trust.get(name)
+        if policy.problems or rule is None:
+            return None
+        pins = rule.pins
+        if not pins.seed_identity or not pins.trusted_root_sha256:
+            return None
+        return SeedPins(pins.seed_identity, pins.trusted_root_sha256)
+
+    return seed
+
+
 def _max_age(table: ValidationRoutingConfig) -> float:
     days = [b.prune_after_days for b in _remote_entries(table)]
     return (max(days) if days else 7) * _DAY
@@ -217,6 +236,22 @@ def _ingest(
     return ingest
 
 
+def _store_shards(
+    store_advisory: AdvisoryStore, warn: Callable[[str], None]
+) -> Callable[[str, Sequence[RemoteVerdict]], None]:
+    """``RouterIO.store_shards``: a decided red's shard verdicts into the advisory store under
+    ``fail`` (trust ADR Amendment RR, delta 3), as reclaim's ingest stores a shadow's."""
+
+    def store(name: str, verdicts: Sequence[RemoteVerdict]) -> None:
+        for verdict in verdicts:
+            try:
+                store_advisory(dict(verdict.verdict), list(verdict.junit_paths), name)
+            except Exception as exc:  # noqa: BLE001 -- one bad verdict never hides the rest
+                warn(f"  · {name}: advisory verdict not stored: {type(exc).__name__}")
+
+    return store
+
+
 def _shadow_reports(
     policy: ConfiguredTrustPolicy,
     store: AttestedStore,
@@ -248,7 +283,9 @@ def _shadow_reports(
         if problem is not None:
             echo(f"  · shadow {key} on {entry.name}: identity refused: {problem}")
             continue
-        exact = entry.boundary == FINISH_EXACT
+        # Both exact columns keep the ledger facts their candidate check reads: a release-exact
+        # shadow run (Amendment RX) is evaluated against its own R, as a finish-exact one is.
+        exact = entry.boundary in EXACT_COLUMNS
         result = RemoteResult(
             ref=entry.ref,
             verdicts=tuple(verdicts),
@@ -337,17 +374,24 @@ def gate_router(
     candidate: FinishCandidate | None = None,
     hold_identity: Callable[[str, str], AbstractContextManager[object]] | None = None,
     recipe_shardability: Callable[[Collection[str]], frozenset[str]] | None = None,
+    release_commit: str | None = None,
+    admit_release: Callable[[str | None], object] | None = None,
 ) -> ValidationRouter | RoutingRefused | None:
     """This gate's router, a refusal, or ``None`` (routing off: nothing built, nothing read
     beyond the routing section).  ``keys`` are the keys the gate may run (for the static
     check); ``catalog`` maps every active key to its command.  ``candidate`` is a top-level
     finish's M, P and C (trust ADR Amendment S1B): it sets the gate's column
     (``landing_boundary``'s rows 1a and 1b); ``None`` is every other gate, unchanged.
+    ``release_commit`` is a release run's R (trust ADR Amendment RX): with phase ``release``
+    onto the integration branch it sets the column ``release-exact`` (row 1c).  A gate has one
+    candidate: passing both is refused.
     ``hold_identity(tree, cmd_hash)`` is the admission port's remote placement for this hive
     (routing ADR item 8), passed by ``selective_validation`` since this module imports no root
     code.  ``recipe_shardability(keys)`` answers which of the keys the enabled entries shard the
     candidate's recipes can shard (:func:`recipe_shardability`); without it no sharded key is
-    shardable, so a ``shards`` entry above 1 is refused (fail closed)."""
+    shardable, so a ``shards`` entry above 1 is refused (fail closed).
+    ``admit_release(commit)`` is this frame's release-lane admission (bh-7yqvzp), passed by
+    ``selective_validation``; ``None`` admits every dispatch at once."""
     try:
         table = routing_table(cfg, entry, host_work=host_work)
     except ValueError:
@@ -356,6 +400,8 @@ def gate_router(
         )
     if not table.enabled:
         return None
+    if candidate is not None and release_commit is not None:
+        return RoutingRefused(("a gate has one candidate: a finish's M or a release's R",))
     remote = deep_merge(
         dict(_work(cfg).get(routing_config.REMOTE_KEY) or {}),
         dict(_work(entry).get(routing_config.REMOTE_KEY) or {}),
@@ -380,15 +426,18 @@ def gate_router(
         warn=warn,
         health=health,
         signs=_signs(policy),
+        seed=_seed(policy),
         pacing=pacing or Pacing(),
         record_report=AttestedStore(hive.validation_root).write_report,
+        store_shards=_store_shards(store_advisory, warn),
         **({"hold_identity": hold_identity} if hold_identity is not None else {}),
+        **({"admit_release": admit_release} if admit_release is not None else {}),
     )
     boundary = landing_boundary(
         phase,
         target_ref,
         hive.integration_branch,
-        candidate=candidate.merge if candidate is not None else None,
+        candidate=candidate.merge if candidate is not None else release_commit,
     )
     sharded = sharded_keys(table)
     shardable = recipe_shardability(sharded) if sharded and recipe_shardability else frozenset()

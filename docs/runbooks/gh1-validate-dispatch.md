@@ -237,6 +237,12 @@ every `finish-exact` pair is `unverified`.
   the attest job's `bound` step: its `ids=` must list one id per fenced shard, and the
   `--bound` download must take that many artifacts. Then check that no fenced attestation lists
   a problem saying it was not uploaded by its fenced job.
+- A sharded key's collect document counts only as the artifact its partition job bound
+  (bh-f0r49c). Each partition leg writes the document's id to its own `collect_id_<slot>`
+  output, and the attest job downloads the collect documents by those ids, never by the
+  `collect-*` name. On the first GH1 rerun after the land, check that the `bound` step's `ids=`
+  also lists one id per sharded key, and that no attestation lists a problem saying no collect
+  document is bound to its partition job.
 - The `attest` and `plan` jobs fetch C and W anonymously (`persist-credentials: false`). That
   works for this public repository. A private one needs an authenticated fetch.
 - Phase 2 runs cold: no cache step until a signed seed manifest exists (section 1,

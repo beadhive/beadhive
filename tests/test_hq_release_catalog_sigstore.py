@@ -284,3 +284,14 @@ def test_the_run_invocation_claim_is_read_when_the_certificate_carries_it(stand_
     assert _verify().run_invocation == run
     state.certificate = _certificate()
     assert _verify().run_invocation == ""
+
+
+def test_a_missing_sigstore_names_both_the_nix_and_the_uv_remedy(monkeypatch):
+    from beadhive.hq_release_catalog_sigstore import SigstoreBundleVerifier
+
+    monkeypatch.setitem(sys.modules, "sigstore", None)
+    with pytest.raises(CatalogError) as raised:
+        SigstoreBundleVerifier()
+    message = str(raised.value)
+    assert "Nix bundle includes it" in message
+    assert "uv tool install 'beadhive[release-verify]'" in message

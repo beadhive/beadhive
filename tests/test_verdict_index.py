@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import pytest
 
 from beadhive import host, private_paths, validation_ledger, validation_records
+from beadhive.modules.work.adapters import run_store_fs
 
 
 def _entry(tmp_path, monkeypatch):
@@ -181,7 +182,7 @@ def test_index_rebuild_serializes_later_manifest_publication_at_commit_point(
     failures = []
     results = {}
     original_sync = validation_ledger._sync_index_from_runs
-    original_transaction = validation_records._verdict_transaction
+    original_transaction = run_store_fs.verdict_transaction
     paused = False
 
     def pause_after_snapshot(*args, **kwargs):
@@ -207,7 +208,7 @@ def test_index_rebuild_serializes_later_manifest_publication_at_commit_point(
         return original_metadata(hive)
 
     monkeypatch.setattr(validation_ledger, "_sync_index_from_runs", pause_after_snapshot)
-    monkeypatch.setattr(validation_records, "_verdict_transaction", observe_writer_wait)
+    monkeypatch.setattr(run_store_fs, "verdict_transaction", observe_writer_wait)
     monkeypatch.setattr(private_paths, "_metadata", counted_metadata)
 
     def rebuild():
@@ -218,7 +219,7 @@ def test_index_rebuild_serializes_later_manifest_publication_at_commit_point(
 
     def publish_later():
         try:
-            validation_records._write_manifest(later_path, later)
+            run_store_fs.write_manifest_file(later_path, later)
             validation_ledger._sync_index(entry, "tree", key)
         except BaseException as exc:  # pragma: no cover - surfaced by the assertion below
             failures.append(exc)

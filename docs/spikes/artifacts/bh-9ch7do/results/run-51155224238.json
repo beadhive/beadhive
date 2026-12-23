@@ -1,0 +1,1013 @@
+{
+ "createdAt": "2026-12-22T19:56:56Z",
+ "updatedAt": "2026-12-22T19:59:56Z",
+ "jobs": [
+  {
+   "name": "plan",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:57:01Z",
+   "completedAt": "2026-12-22T19:57:12Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157985927269",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:02Z",
+     "completedAt": "2026-12-22T19:57:02Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit), never the candidate",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:02Z",
+     "completedAt": "2026-12-22T19:57:07Z"
+    },
+    {
+     "name": "fetch W and C as objects only, then check the inputs against W's request file",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:07Z",
+     "completedAt": "2026-12-22T19:57:10Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit), never the candidate",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:10Z",
+     "completedAt": "2026-12-22T19:57:10Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:10Z",
+     "completedAt": "2026-12-22T19:57:10Z"
+    }
+   ]
+  },
+  {
+   "name": "hq-storage-1-of-1",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:57:15Z",
+   "completedAt": "2026-12-22T19:58:18Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986109373",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:16Z",
+     "completedAt": "2026-12-22T19:57:16Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:16Z",
+     "completedAt": "2026-12-22T19:57:20Z"
+    },
+    {
+     "name": "check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:20Z",
+     "completedAt": "2026-12-22T19:57:24Z"
+    },
+    {
+     "name": "Run set -euo pipefail",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:24Z",
+     "completedAt": "2026-12-22T19:57:24Z"
+    },
+    {
+     "name": "Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:24Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "Run # The validator's fence wraps the key and writes the proof under fence/, never in the",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:13Z"
+    },
+    {
+     "name": "write the verdicts (the validator's CLI, with the MEASURED tree and sha)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:13Z",
+     "completedAt": "2026-12-22T19:58:13Z"
+    },
+    {
+     "name": "stage the JUnit artifact (reports, test list, log)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:13Z",
+     "completedAt": "2026-12-22T19:58:13Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:13Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "bind the verdict artifact to this job (its id, a job output no other job can write)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:14Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:14Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "the job fails when the key failed",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "Post Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "Post check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    }
+   ]
+  },
+  {
+   "name": "bd-cli-1-of-1",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:57:15Z",
+   "completedAt": "2026-12-22T19:58:57Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986109450",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:16Z",
+     "completedAt": "2026-12-22T19:57:18Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:18Z",
+     "completedAt": "2026-12-22T19:57:22Z"
+    },
+    {
+     "name": "check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:22Z",
+     "completedAt": "2026-12-22T19:57:25Z"
+    },
+    {
+     "name": "Run set -euo pipefail",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:25Z",
+     "completedAt": "2026-12-22T19:57:26Z"
+    },
+    {
+     "name": "Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:26Z",
+     "completedAt": "2026-12-22T19:58:15Z"
+    },
+    {
+     "name": "Run # The validator's fence wraps the key and writes the proof under fence/, never in the",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:15Z",
+     "completedAt": "2026-12-22T19:58:53Z"
+    },
+    {
+     "name": "write the verdicts (the validator's CLI, with the MEASURED tree and sha)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:53Z",
+     "completedAt": "2026-12-22T19:58:53Z"
+    },
+    {
+     "name": "stage the JUnit artifact (reports, test list, log)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:53Z",
+     "completedAt": "2026-12-22T19:58:53Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:53Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "bind the verdict artifact to this job (its id, a job output no other job can write)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:54Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:54Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "the job fails when the key failed",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "Post Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "Post check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:55Z",
+     "completedAt": "2026-12-22T19:58:55Z"
+    }
+   ]
+  },
+  {
+   "name": "packages-1-of-1",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:57:15Z",
+   "completedAt": "2026-12-22T19:58:52Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986109542",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:16Z",
+     "completedAt": "2026-12-22T19:57:17Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:17Z",
+     "completedAt": "2026-12-22T19:57:20Z"
+    },
+    {
+     "name": "check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:20Z",
+     "completedAt": "2026-12-22T19:57:25Z"
+    },
+    {
+     "name": "Run set -euo pipefail",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:25Z",
+     "completedAt": "2026-12-22T19:57:25Z"
+    },
+    {
+     "name": "Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:25Z",
+     "completedAt": "2026-12-22T19:57:52Z"
+    },
+    {
+     "name": "Run # The validator's fence wraps the key and writes the proof under fence/, never in the",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:52Z",
+     "completedAt": "2026-12-22T19:58:47Z"
+    },
+    {
+     "name": "write the verdicts (the validator's CLI, with the MEASURED tree and sha)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:47Z",
+     "completedAt": "2026-12-22T19:58:47Z"
+    },
+    {
+     "name": "stage the JUnit artifact (reports, test list, log)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:47Z",
+     "completedAt": "2026-12-22T19:58:47Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:47Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "bind the verdict artifact to this job (its id, a job output no other job can write)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:48Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:48Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "the job fails when the key failed",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "Post Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:49Z"
+    },
+    {
+     "name": "Post check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:49Z",
+     "completedAt": "2026-12-22T19:58:50Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:50Z",
+     "completedAt": "2026-12-22T19:58:50Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:50Z",
+     "completedAt": "2026-12-22T19:58:50Z"
+    }
+   ]
+  },
+  {
+   "name": "docs-1-of-1",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:57:15Z",
+   "completedAt": "2026-12-22T19:58:03Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986109595",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:15Z",
+     "completedAt": "2026-12-22T19:57:16Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:16Z",
+     "completedAt": "2026-12-22T19:57:20Z"
+    },
+    {
+     "name": "check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:20Z",
+     "completedAt": "2026-12-22T19:57:24Z"
+    },
+    {
+     "name": "Run set -euo pipefail",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:24Z",
+     "completedAt": "2026-12-22T19:57:24Z"
+    },
+    {
+     "name": "Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:24Z",
+     "completedAt": "2026-12-22T19:57:50Z"
+    },
+    {
+     "name": "Run # The validator's fence wraps the key and writes the proof under fence/, never in the",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:50Z",
+     "completedAt": "2026-12-22T19:57:59Z"
+    },
+    {
+     "name": "write the verdicts (the validator's CLI, with the MEASURED tree and sha)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:59Z",
+     "completedAt": "2026-12-22T19:57:59Z"
+    },
+    {
+     "name": "stage the JUnit artifact (reports, test list, log)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:59Z",
+     "completedAt": "2026-12-22T19:57:59Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:59Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:00Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:00Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "the job fails when the key failed",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "Post Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:01Z"
+    },
+    {
+     "name": "Post check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:01Z",
+     "completedAt": "2026-12-22T19:58:02Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:02Z",
+     "completedAt": "2026-12-22T19:58:02Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:58:02Z",
+     "completedAt": "2026-12-22T19:58:02Z"
+    }
+   ]
+  },
+  {
+   "name": "demos-1-of-1",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:57:15Z",
+   "completedAt": "2026-12-22T19:59:35Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986109631",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:16Z",
+     "completedAt": "2026-12-22T19:57:17Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:17Z",
+     "completedAt": "2026-12-22T19:57:20Z"
+    },
+    {
+     "name": "check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:20Z",
+     "completedAt": "2026-12-22T19:57:25Z"
+    },
+    {
+     "name": "Run set -euo pipefail",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:25Z",
+     "completedAt": "2026-12-22T19:57:25Z"
+    },
+    {
+     "name": "Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:25Z",
+     "completedAt": "2026-12-22T19:57:57Z"
+    },
+    {
+     "name": "Run # The validator's fence wraps the key and writes the proof under fence/, never in the",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:57:57Z",
+     "completedAt": "2026-12-22T19:59:29Z"
+    },
+    {
+     "name": "write the verdicts (the validator's CLI, with the MEASURED tree and sha)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:29Z",
+     "completedAt": "2026-12-22T19:59:29Z"
+    },
+    {
+     "name": "stage the JUnit artifact (reports, test list, log)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:29Z",
+     "completedAt": "2026-12-22T19:59:29Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:29Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "bind the verdict artifact to this job (its id, a job output no other job can write)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:30Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:30Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "the job fails when the key failed",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "Post Run ./tooling/.github/actions/validate-setup",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "Post check out the candidate C by sha into candidate/ (tested, never run as tooling)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:31Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:31Z",
+     "completedAt": "2026-12-22T19:59:32Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:32Z",
+     "completedAt": "2026-12-22T19:59:32Z"
+    }
+   ]
+  },
+  {
+   "name": "collect ${{ matrix.label }}",
+   "conclusion": "skipped",
+   "startedAt": "2026-12-22T19:57:13Z",
+   "completedAt": "2026-12-22T19:57:12Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986113223",
+   "steps": []
+  },
+  {
+   "name": "matrix.label",
+   "conclusion": "skipped",
+   "startedAt": "2026-12-22T19:57:13Z",
+   "completedAt": "2026-12-22T19:57:12Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986113570",
+   "steps": []
+  },
+  {
+   "name": "legs ${{ matrix.label }} (never runs candidate code)",
+   "conclusion": "skipped",
+   "startedAt": "2026-12-22T19:57:13Z",
+   "completedAt": "2026-12-22T19:57:12Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157986113811",
+   "steps": []
+  },
+  {
+   "name": "attest (never runs candidate code)",
+   "conclusion": "success",
+   "startedAt": "2026-12-22T19:59:38Z",
+   "completedAt": "2026-12-22T19:59:55Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157987855273",
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:39Z",
+     "completedAt": "2026-12-22T19:59:42Z"
+    },
+    {
+     "name": "check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:42Z",
+     "completedAt": "2026-12-22T19:59:44Z"
+    },
+    {
+     "name": "fetch the candidate's objects only (nothing checked out, nothing executed)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:44Z",
+     "completedAt": "2026-12-22T19:59:47Z"
+    },
+    {
+     "name": "Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:47Z",
+     "completedAt": "2026-12-22T19:59:48Z"
+    },
+    {
+     "name": "Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:48Z",
+     "completedAt": "2026-12-22T19:59:49Z"
+    },
+    {
+     "name": "the artifact ids the fenced shard and partition jobs bound (their own job outputs)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:49Z",
+     "completedAt": "2026-12-22T19:59:49Z"
+    },
+    {
+     "name": "download the bound fenced verdicts and collect documents BY ID, never by name",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:49Z",
+     "completedAt": "2026-12-22T19:59:50Z"
+    },
+    {
+     "name": "write the key attestations (validator digest, first-hand candidate and workflow)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:50Z",
+     "completedAt": "2026-12-22T19:59:50Z"
+    },
+    {
+     "name": "sign the key attestations (Sigstore keyless, this job's OIDC token), only on request",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:50Z",
+     "completedAt": "2026-12-22T19:59:52Z"
+    },
+    {
+     "name": "keep the bundle beside the attestations for offline verification",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:52Z",
+     "completedAt": "2026-12-22T19:59:52Z"
+    },
+    {
+     "name": "upload artifact (attempt 1/3)",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:52Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "upload artifact (attempt 2/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "wait before the upload retry",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "upload artifact (attempt 3/3, the upload only, never the tests)",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "an upload that still failed is infrastructure, not a red key",
+     "conclusion": "skipped",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "Post check out the validator (this workflow's own commit) into tooling/",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    },
+    {
+     "name": "Complete job",
+     "conclusion": "success",
+     "startedAt": "2026-12-22T19:59:54Z",
+     "completedAt": "2026-12-22T19:59:54Z"
+    }
+   ]
+  },
+  {
+   "name": "partition ${{ matrix.label }} (never runs candidate code)",
+   "conclusion": "skipped",
+   "startedAt": "2026-12-22T19:59:35Z",
+   "completedAt": "2026-12-22T19:59:35Z",
+   "url": "https://github.com/beadhive/beadhive/actions/runs/51155224238/job/157987856652",
+   "steps": []
+  }
+ ]
+}

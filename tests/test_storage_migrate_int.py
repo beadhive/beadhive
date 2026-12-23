@@ -50,6 +50,21 @@ pytestmark = [pytest.mark.integration, pytest.mark.dolt_server, skip_if_no_bd]
 _TIMEOUT = 60
 
 
+def _refused_on_this_bd(result) -> bool:
+    """bh-h4a82k.7: on bd >= 1.4.0 the verb refuses by name (the 1.4 mechanism is not built),
+    so the 1.4 lane asserts that refusal, and nothing was touched, instead of the 1.3 round
+    trip. Returns True when the caller should stop; on bd 1.3.x returns False and asserts
+    nothing, so the existing assertions run unchanged."""
+    expected = storage_migrate.unsupported_bd_refusal()
+    if expected is None:
+        return False
+    assert result.status == "blocked", (result.status, result.detail)
+    assert result.detail == expected
+    assert "1.4" in result.detail and "not built yet" in result.detail
+    assert result.mechanism == ""  # refused before a mechanism was even selected
+    return True
+
+
 def _init_embedded(path, prefix, *, database=""):
     from beadhive.run import run
 
@@ -141,6 +156,8 @@ def test_bd_reinit_local_shared_server_leaves_metadata_stale_by_itself(
     init --shared-server --reinit-local` activates the shared server for this project WITHOUT
     updating `dolt_mode` in metadata.json — bd's own `warnSharedServerEmbeddedMismatch` warns
     about exactly this and recommends persisting it by hand, but does not do so itself."""
+    if storage_migrate.unsupported_bd_refusal() is not None:
+        pytest.skip("asserts bd 1.3.x's --reinit-local behaviour; the verb refuses on bd >= 1.4")
     hive_dir = world.ws_root / "github" / "acme" / "drift"
     _init_embedded(hive_dir, "drft")
     _create(hive_dir, "an issue")
@@ -172,6 +189,8 @@ def test_embedded_to_shared_server_real_round_trip(world, isolated_shared_server
     cfg = {"managed_repos": [entry]}
 
     result = storage_migrate.migrate_hive(entry, cfg, dry_run=False, actor="test")
+    if _refused_on_this_bd(result):
+        return
 
     assert result.status == "migrated", (result.detail, result.backup_plan)
     assert result.pre_issue_count == 2
@@ -209,6 +228,8 @@ def test_dry_run_against_a_real_embedded_store_changes_nothing(world, isolated_s
     cfg = {"managed_repos": [entry]}
 
     result = storage_migrate.migrate_hive(entry, cfg, dry_run=True)
+    if _refused_on_this_bd(result):
+        return
 
     assert result.status == "would-migrate"
     assert result.mechanism == "reinit"  # no remote configured at all — nothing to bootstrap from
@@ -281,6 +302,8 @@ def test_migrated_furnished_hive_does_not_untrack_the_moved_aside_store(
     cfg = {"managed_repos": [entry]}
 
     result = storage_migrate.migrate_hive(entry, cfg, dry_run=False, actor="test")
+    if _refused_on_this_bd(result):
+        return
 
     assert result.status == "migrated", (result.detail, result.backup_plan)
     # The ONE finding expected now: bh-aef0f's own gitignore edit, reported (never committed —
@@ -340,6 +363,8 @@ def test_dry_run_selects_bootstrap_when_origin_already_has_dolt_data(world, isol
     cfg = {"managed_repos": [entry]}
 
     result = storage_migrate.migrate_hive(entry, cfg, dry_run=True)
+    if _refused_on_this_bd(result):
+        return
 
     assert result.status == "would-migrate"
     assert result.mechanism == "bootstrap"
@@ -386,6 +411,8 @@ def test_bootstrap_migration_survives_a_live_embedded_store_with_unpushed_change
     cfg = {"managed_repos": [entry]}
 
     result = storage_migrate.migrate_hive(entry, cfg, dry_run=False, actor="test")
+    if _refused_on_this_bd(result):
+        return
 
     assert result.status == "migrated", (result.detail, result.backup_plan)
     assert result.mechanism == "bootstrap"
@@ -474,6 +501,8 @@ def test_bootstrap_migration_survives_a_dolt_database_collision_with_another_hiv
     cfg = {"managed_repos": [entry]}
 
     result = storage_migrate.migrate_hive(entry, cfg, dry_run=False, actor="test")
+    if _refused_on_this_bd(result):
+        return
 
     assert result.status == "migrated", (result.detail, result.backup_plan)
     assert result.mechanism == "bootstrap"

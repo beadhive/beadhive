@@ -81,6 +81,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -276,6 +277,32 @@ def _decode(path: object) -> str | None:
     if isinstance(path, bytes):
         path = path.decode("utf-8", "replace")
     return path or None
+
+
+def sqlite_database_path(database: str | None) -> str | None:
+    """The file a ``sqlite3.connect`` database argument names.
+
+    The ``sqlite3.connect`` audit event carries the database string but not ``uri=``, so a
+    SQLite ``file:`` URI (``file:/abs/x.db?mode=ro``) would otherwise be read as a cwd-relative
+    path spelled ``file:...`` and land in the checkout. The URI is decoded the way SQLite reads
+    it: the ``?query`` and ``#fragment`` are dropped, an empty or ``localhost`` authority is
+    removed and ``%XX`` escapes are decoded; a relative ``file:x.db`` stays relative, and an
+    in-memory database (``mode=memory``, ``file::memory:``) names no file. This only spells the
+    path; :meth:`Checkout.classify` still decides, so a URI naming a checkout file is a checkout
+    read. Anything else (no ``file:`` prefix, or a remote authority SQLite refuses) is returned
+    unchanged.
+    """
+    if database is None or not database.startswith("file:"):
+        return database
+    rest, _, query = database[len("file:") :].split("#", 1)[0].partition("?")
+    if ("mode", "memory") in urllib.parse.parse_qsl(query):
+        return None
+    if rest.startswith("//"):
+        authority, _, path = rest[2:].partition("/")
+        if authority not in ("", "localhost"):
+            return database
+        rest = "/" + path
+    return urllib.parse.unquote(rest) or None
 
 
 def _aliases_of(root: str) -> list[str]:
@@ -1067,7 +1094,7 @@ class Guard:
             raw = _decode(args[0])
             listing = True
         elif event == "sqlite3.connect":
-            raw = _decode(args[0])
+            raw = sqlite_database_path(_decode(args[0]))
         else:  # os.listdir / os.scandir: None means the cwd, an int is an fd
             target = args[0] if args else None
             if isinstance(target, int):

@@ -41,8 +41,9 @@
 //!   Python environment the shim installs and checks itself (per-version environments
 //!   under `$BH_HOME/payload/`, the `.bh-stamp`, the four lockstep refusals with exit
 //!   codes 70 to 73, and a first-run lock). There is no variable that skips that check,
-//!   and no `PATH` search for the payload. uv is a prerequisite: `BH_UV`, or a `PATH` uv
-//!   at or above the floor.
+//!   and no `PATH` search for the payload. uv comes from `BH_UV`, else a `PATH` uv at or
+//!   above the floor, else (release builds, the `uv-download` feature) a one-time
+//!   sha256-verified download of the pinned uv into `$BH_HOME/tools/uv`.
 //!
 //! A debug build (never a release build) honours `BH_SHIM_DEV_CHECKOUT`: the path of an
 //! editable payload checkout whose `.venv` it runs instead of either channel. It changes
@@ -59,6 +60,7 @@ include!(concat!(env!("OUT_DIR"), "/static_share.rs"));
 
 #[cfg(feature = "uv-download")]
 mod acquire;
+pub mod bd_api_v0;
 pub mod catalog;
 mod guard;
 mod home;
@@ -91,6 +93,12 @@ pub const UV_BASE_URL_VAR: &str = "BH_UV_BASE_URL";
 #[cfg(feature = "uv-download")]
 pub const UV_DOWNLOAD_TIMEOUT_VAR: &str = "BH_UV_DOWNLOAD_TIMEOUT_SECS";
 
+/// `0` (or `off`, `false`, `no`) turns the first-run uv download off: with no `BH_UV` and
+/// no `PATH` uv at the floor, the shim then exits 69 instead of fetching one. Unset,
+/// empty, `1`, `on`, `true` or `yes` leaves it on. `uv-download` only.
+#[cfg(feature = "uv-download")]
+pub const UV_DOWNLOAD_VAR: &str = "BH_UV_DOWNLOAD";
+
 /// Seconds a first run waits for another's install lock before exiting 69 (default 600;
 /// 0 waits without limit).
 pub const LOCK_WAIT_VAR: &str = "BH_INSTALL_LOCK_WAIT_SECS";
@@ -117,6 +125,23 @@ fn seconds(
                     v.to_string_lossy()
                 ))
             }),
+    }
+}
+
+/// An on/off switch from `name` (unset or empty is on); anything unrecognised is an error
+/// naming the variable, never a silent fallback.
+#[cfg(feature = "uv-download")]
+fn switch(var: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Result<bool, PayloadError> {
+    let Some(v) = var(name).filter(|v| !v.is_empty()) else {
+        return Ok(true);
+    };
+    match v.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Ok(true),
+        "0" | "off" | "false" | "no" => Ok(false),
+        _ => Err(PayloadError::Unavailable(format!(
+            "{name} must be 0/off/false/no or 1/on/true/yes, not {}",
+            v.to_string_lossy()
+        ))),
     }
 }
 
@@ -400,6 +425,74 @@ fn release_inuse(_own: &Path) -> Result<InUse, PayloadError> {
     Ok(())
 }
 
+/// The uv resolution of this run: `BH_UV`, a `PATH` uv at the floor, the pinned uv under
+/// `$BH_HOME/tools/uv`, else (with `uv-download`) a verified download. Shared by the
+/// first-run payload install and by `host runtime stage`.
+fn uv_installer<'a>(
+    entry: &'static str,
+    #[cfg_attr(not(feature = "uv-download"), allow(unused_variables))] home: &Path,
+    var: &dyn Fn(&str) -> Option<OsString>,
+    #[cfg(feature = "uv-download")] fetch: &'a dyn acquire::Fetch,
+    #[cfg(feature = "uv-download")] download_enabled: bool,
+) -> uv::UvInstaller<'a> {
+    uv::UvInstaller {
+        entry,
+        uv_var: var(UV_VAR),
+        path: var("PATH"),
+        floor: UV_VERSION,
+        #[cfg(feature = "uv-download")]
+        download: uv::Download {
+            tools: home::uv_dir(home),
+            pin: acquire::pin_for(TARGET),
+            target: TARGET,
+            enabled: download_enabled,
+            base_url: var(UV_BASE_URL_VAR)
+                .and_then(|u| u.into_string().ok())
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| UV_BASE_URL.to_string()),
+            fetch,
+        },
+    }
+}
+
+/// True for `host runtime stage ...`: the one subcommand that runs uv itself.
+fn is_stage(args: &[OsString]) -> bool {
+    let mut words = args
+        .iter()
+        .filter(|a| !a.to_string_lossy().starts_with('-'));
+    ["host", "runtime", "stage"]
+        .iter()
+        .all(|w| words.next().is_some_and(|a| a == *w))
+}
+
+/// The uv `host runtime stage` should run, handed to the payload as `BH_UV`: resolved the
+/// way the first-run install resolves it.
+fn stage_uv_env(entry: &'static str) -> Result<Vec<(OsString, OsString)>, PayloadError> {
+    let home = home::bh_home(&|name| env::var_os(name)).ok_or_else(|| {
+        PayloadError::Unavailable("cannot find a home directory for uv (set BH_HOME)".to_string())
+    })?;
+    let var = |name: &str| env::var_os(name);
+    #[cfg(feature = "uv-download")]
+    let fetch = acquire::HttpFetch {
+        timeout: Duration::from_secs(seconds(
+            &var,
+            UV_DOWNLOAD_TIMEOUT_VAR,
+            DEFAULT_DOWNLOAD_SECS,
+        )?),
+    };
+    let installer = uv_installer(
+        entry,
+        &home,
+        &var,
+        #[cfg(feature = "uv-download")]
+        &fetch,
+        #[cfg(feature = "uv-download")]
+        switch(&var, UV_DOWNLOAD_VAR)?,
+    );
+    let uv = installer.resolve_uv()?;
+    Ok(vec![(OsString::from(UV_VAR), uv.into_os_string())])
+}
+
 /// The standalone payload environment for this run, verified: the installed one
 /// (installing it on first run), or a debug build's checkout.
 fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
@@ -420,23 +513,15 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
     let lock_wait = Some(seconds(&var, LOCK_WAIT_VAR, DEFAULT_LOCK_WAIT_SECS)?)
         .filter(|secs| *secs > 0)
         .map(Duration::from_secs);
-    let installer = uv::UvInstaller {
+    let installer = uv_installer(
         entry,
-        uv_var: env::var_os(UV_VAR),
-        path: env::var_os("PATH"),
-        floor: UV_VERSION,
+        &home,
+        &var,
         #[cfg(feature = "uv-download")]
-        download: uv::Download {
-            tools: home::uv_dir(&home),
-            pin: acquire::pin_for(TARGET),
-            target: TARGET,
-            base_url: env::var(UV_BASE_URL_VAR)
-                .ok()
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| UV_BASE_URL.to_string()),
-            fetch: &fetch,
-        },
-    };
+        &fetch,
+        #[cfg(feature = "uv-download")]
+        switch(&var, UV_DOWNLOAD_VAR)?,
+    );
     let on_wait = |lock: &Path| {
         eprintln!(
             "{entry}: waiting for another bh to finish installing the payload (lock {})",
@@ -518,12 +603,28 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
     let invoked = invoked_path(&argv0, env::var_os("PATH").as_deref(), own_exe.as_deref());
+    let args: Vec<OsString> = args.collect();
+    // `stage` runs uv itself: hand it the uv this shim resolves (BH_UV, PATH, pinned,
+    // download).
+    let extra = if entry == "bh" && is_stage(&args) {
+        match stage_uv_env(entry) {
+            Ok(extra) => extra,
+            Err(err) => {
+                eprintln!("{entry}: {err}");
+                return ExitCode::from(err.exit_code());
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let mut extra = extra;
+    extra.push((OsString::from(ARGV0_VAR), invoked));
     let args = payload_args(entry, args);
     forward(
         entry,
         &payload,
         &args,
-        &invoked,
+        &extra,
         &pid,
         guard.as_deref(),
         own_id.as_deref(),
@@ -546,39 +647,34 @@ fn launcher(_args: Vec<OsString>) -> ExitCode {
     ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE)
 }
 
-/// Hands over to the payload: `exec` on Unix by default (identical pid, signals and exit
-/// status), spawn and wait where there is no `exec` or when [`process::SPAWN_VAR`] asks
-/// for it.
+/// Hands over to the payload, with `extra` added to its environment: `exec` on Unix by
+/// default (identical pid, signals and exit status), spawn and wait where there is no
+/// `exec` or when [`process::SPAWN_VAR`] asks for it.
 fn forward(
     entry: &str,
     payload: &Path,
     args: &[OsString],
-    invoked: &OsStr,
+    extra: &[(OsString, OsString)],
     pid: &str,
     guard: Option<&str>,
     own_id: Option<&str>,
 ) -> ExitCode {
-    let argv0 = (OsString::from(ARGV0_VAR), invoked.to_os_string());
     #[cfg(unix)]
     if !process::spawn_requested(env::var_os(process::SPAWN_VAR).as_deref()) {
         // `exec` only returns on failure.
-        let env = [
-            (OsString::from(LOOP_GUARD_VAR), OsString::from(pid)),
-            argv0.clone(),
-        ];
+        let mut env = vec![(OsString::from(LOOP_GUARD_VAR), OsString::from(pid))];
+        env.extend_from_slice(extra);
         let err = process::exec(payload, args, &env);
         eprintln!("{entry}: cannot run {}: {err}", payload.display());
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
     // The pid changes across a spawn, so the guard carries file identities instead.
     let _ = pid;
-    let env = [
-        (
-            OsString::from(LOOP_GUARD_VAR),
-            OsString::from(guard::spawn_value(guard, own_id)),
-        ),
-        argv0,
-    ];
+    let mut env = vec![(
+        OsString::from(LOOP_GUARD_VAR),
+        OsString::from(guard::spawn_value(guard, own_id)),
+    )];
+    env.extend_from_slice(extra);
     match process::spawn_and_wait(payload, args, &env) {
         Ok(outcome) => process::finish(outcome),
         Err(err) => {
@@ -742,6 +838,40 @@ mod tests {
             assert_eq!(row.2.len(), 64);
         }
         assert!(UV_PINS.iter().all(|(t, _, _)| *t != "x86_64-apple-darwin"));
+    }
+
+    #[cfg(feature = "uv-download")]
+    #[test]
+    fn the_download_switch_is_on_unless_turned_off_and_rejects_garbage() {
+        for (value, want) in [
+            (None, true),
+            (Some(""), true),
+            (Some("1"), true),
+            (Some(" ON "), true),
+            (Some("yes"), true),
+            (Some("0"), false),
+            (Some("off"), false),
+            (Some("False"), false),
+            (Some("no"), false),
+        ] {
+            let var = |name: &str| (name == "S").then_some(value).flatten().map(OsString::from);
+            assert_eq!(switch(&var, "S").unwrap(), want, "{value:?}");
+        }
+        let bad = |_: &str| Some(OsString::from("later"));
+        let err = switch(&bad, "S").unwrap_err();
+        assert_eq!(err.exit_code(), EXIT_PAYLOAD_UNAVAILABLE);
+        let text = err.to_string();
+        assert!(text.contains('S') && text.contains("later"), "{text}");
+    }
+
+    #[test]
+    fn only_host_runtime_stage_is_stage() {
+        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(is_stage(&words(&["host", "runtime", "stage", "0.50.0"])));
+        assert!(is_stage(&words(&["--json", "host", "runtime", "stage"])));
+        assert!(!is_stage(&words(&["host", "runtime", "adopt"])));
+        assert!(!is_stage(&words(&["host", "runtime"])));
+        assert!(!is_stage(&words(&["work", "stage"])));
     }
 
     #[test]

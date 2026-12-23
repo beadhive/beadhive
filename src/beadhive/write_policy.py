@@ -349,18 +349,20 @@ class OffPrimary:
         return bool(self.writer) and self.writer != self.this_frame
 
 
-def off_primary(*, cfg=None, hive_dir=None, hive: str = "") -> OffPrimary | None:
+def off_primary(*, cfg=None, hive_dir=None, hive: str = "", entry=None) -> OffPrimary | None:
     """``None`` when this host is the hive's writer, or no writer is configured at all (a
     single-host factory). Raises :class:`beadhive.guard.WriterUnreadable` when the in-data
-    fence cannot be read, so callers fail closed exactly as the guard does."""
+    fence cannot be read, so callers fail closed exactly as the guard does. `entry` is an
+    already-resolved registry entry (the guard's own escape hatch), for a store whose directory
+    does not resolve to its entry, as HQ's ``kind=hq`` checkout does not."""
     guard = importlib.import_module("beadhive.guard")
-    state = guard.writer_state(hive, cfg=cfg, hive_dir=hive_dir)
+    state = guard.writer_state(hive, cfg=cfg, hive_dir=hive_dir, entry=entry)
     if state is not None:
         prefix, this_frame, writer = state
         if this_frame and writer.frame == this_frame:
             return None
         return OffPrimary(prefix, str(writer.frame or ""), this_frame, True)
-    lease_state = guard.primary_state(hive, cfg=cfg, hive_dir=hive_dir)
+    lease_state = guard.primary_state(hive, cfg=cfg, hive_dir=hive_dir, entry=entry)
     if lease_state is None:
         return None
     prefix, this_host, lease = lease_state

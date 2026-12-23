@@ -13,6 +13,348 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.7 (2026-12-23)
+
+### Feat
+
+- **wire**: publish wire release 2.47.0 with bh host quiesce on, off and status
+- **host**: bh host quiesce on|off|status, a quiet mode check, submit, merge, finish and attest refuse under
+- **work**: probe every active epic container with merge-tree after a landing on main
+- **work**: memory-aware claim and assign admission
+- **controller**: integration-repair ratio and kickoff-to-landed time per molecule
+
+### Fix
+
+- **validation**: open_overlap cache honours ADR A1.9 and the bh-cdppxv review nits
+- **tests**: drop the data-read anchor allowlist entries for the declared contracts
+- **tests**: declare the checkout reads of tests/contracts for the data-read guard
+- **validation**: the stateful probe never passes silently
+
+## v0.54.6 (2026-12-22)
+
+### Feat
+
+- **validation**: record a red refused under fail and match shadow reds by run
+- **validation**: on_remote_red fail decides a remote red and fails the gate at once
+- **config**: on_remote_red and on_remote_red_keys on a trust entry, with their reader floor
+- **work**: refresh-bubble trailer and tree audit; refresh verb tier messages
+- **worktree**: regenerate tier and retired-path rule in the container refresh
+- **config**: per-hive work.conflict.regenerate entries with a reader floor
+- **install**: advise stage/switch/confirm on a host adopted onto the release pointer
+
+### Fix
+
+- **config**: warn about the global work.conflict.regenerate only when non-empty
+- **worktree**: tier index, HEAD, literal staging and bubble-audit guards
+- **tests**: declare the checkout reads of the sccache-pin and rust-check-subset tests
+- **validation**: floor work.gate.check_subset for fleet readers
+- **docs**: wrap long lines in the artifact inventory spike
+
+### Refactor
+
+- **validation**: stop reading and guarding three generated design artifacts
+
+### Perf
+
+- **validation**: run a check-phase subset of a key routed remotely at submit
+- **tests**: cut native replay to 38 s and config write parity to 17 s
+
+## v0.54.5 (2026-12-22)
+
+### Feat
+
+- **validation**: rust legs restore the seed only after verifying its signed manifest, else run cold
+- **config**: seed_identity is the seed workflow's identity on refs/heads/main
+- **validation**: validate_runner content-digest and full cache digests for the seed manifest
+
+### Fix
+
+- **tests**: declare the checkout read of the spawned leg-seed CLI in the data-read guard
+- **validation**: floor work.gate.stateful_probe for fleet readers
+
+### Perf
+
+- **validation**: run impact-selected stateful tests at check/submit
+
+## v0.54.4 (2026-12-22)
+
+### Feat
+
+- **doctor**: run-record index drift section, rebuild command and docs for the store port
+
+### Fix
+
+- **tests**: declare the release.py read in test_recover_apply_ends_the_lane
+- **validation**: verify the validator digest over the run's attested path set
+- **tests**: keep Hypothesis source mining out of the run-store index property test
+- **tests**: classify a sqlite file: URI by the path it names in the data-read guard
+- **validation**: store run-index identity as text so 64-bit inodes cannot overflow
+- **release**: let B's own gates through the release lane; the keeper only adopts its marker
+
+### Refactor
+
+- **validation**: put the run-record store behind a port with a filesystem adapter
+
+### Perf
+
+- **validation**: opt-in SQLite index adapter for the run-record store
+- **release**: hold this frame's other remote dispatches while a release is in flight
+
+## v0.54.3 (2026-12-21)
+
+### Fix
+
+- **tests**: exempt uv's cache lock probe in the private-path policy
+- **release**: derive the prepare wait from queue_timeout + timeout
+- **validation**: keep a left run when a re-observe poll or fetch fails
+- **validation**: give a run started under the default title a bounded title grace
+- **frame-bridge**: deliver a demo invalidation on the daemon event alone
+- **isolation**: reap the fence's namespace pid 1 before the front door returns
+- **validation**: skip a uv cache a running uv holds instead of waiting on it
+
+### Refactor
+
+- **config**: turn the config dependency ledger into a one-way ratchet
+
+### Perf
+
+- **release**: carry docs through a bump whose changelog only gained its section
+- **ci**: restore a main-built git in validate-setup instead of building it
+- **rust**: bump sccache pin to 0.22.0 and key manifest-dir env deps per checkout
+
+## v0.54.2 (2026-12-21)
+
+### Feat
+
+- **hq**: operator-bound hq.api calls present an opt-in operator client cert
+
+### Fix
+
+- **doctor**: isolate the bd schema scratch probe from shared-server env/config
+- **test**: doctor tests are hermetic against a checkout local .mcp.json
+- **test**: local integration key watchdog uses the full-gate bound
+- **release**: recover measures a non-commit remote ref as unable to carry the bump
+- **nix**: installed beadhive files are the wheel's; release-measurement parity check
+- **nix**: bundle env includes release-verify; error names the Nix and uv remedies
+- **hq**: rebind notices and operator hints name the operator client cert
+- **release**: re-observe a release-exact run left queued by its run id
+- **validation**: wait out a queued gh-actions run on a wall-clock budget
+
+## v0.54.1 (2026-12-20)
+
+> 0.54.1 was never published; its changes ship in 0.54.2.
+
+### Fix
+
+- **release**: the bump preflight may stand on the release push proof of B (opt-in host key)
+
+### Perf
+
+- **release**: read B's release proofs once per scan and time the push tail
+
+## v0.54.0 (2026-12-20)
+
+### Feat
+
+- **validation**: plan leg-split keys into parallel legs and one combine entry
+- **doctor**: warn when a hive or HQ store remote is behind local by commits or age
+- **sync**: the host daemon publishes HQ Beads state on a timer (hq.sync)
+
+### Fix
+
+- **test**: gate the replica-kept expectations on the measured bd version
+- **fence-orphan**: recognise bd 1.3.4's pull merge as bd's own on a replica
+- **release**: bound the overlap's git reads without the stdlib's sleep-polling reap
+- **fence-orphan**: route synthesized pull argv through a named program constant
+- **sync**: the hq.sync timer honours HQ's writer fence
+- **config**: classify hq.sync as host-local, floor its keys, own the .beads exceptions
+- **doctor**: own remote_behind in the root module manifest
+- **beads**: a replica keeps bd's post-pull is_blocked recompute instead of refusing
+- **beads**: a fenced replica levels with the remote instead of merging on pull
+- **beads**: run the real-store floor test in the core test-bd-next scope
+- **beads**: v74 refusal names bd 1.4.0, real-store test runs in the bd lane, bd-test pin drift-checked
+
+## v0.53.2 (2026-12-20)
+
+### Fix
+
+- **validation**: link verify checkouts from a durable uv cache on their own filesystem
+- **host**: admit and hive lease adoption judge the running release, not the registration's
+- **host**: emergency admission accepts a SQL frame live by its session row
+
+### Perf
+
+- **release**: run B's local-only release keys while waiting for its remote run
+
+## v0.53.1 (2026-12-20)
+
+### Fix
+
+- **host**: emergency admission checks the running release and names the SQL opt-in on api
+- **hive**: bh hive ready fails a Dolt remote that differs from HQ's descriptor
+- **heartbeat**: hives-ready reads frame caps through the HQ control plane
+- **ci**: capture the PyPI index page before grepping; distinguish unreachable from absent
+- **ci**: install-matrix resolve waits for the PyPI simple index before legs start
+
+## v0.53.0 (2026-12-19)
+
+### Fix
+
+- **test**: gate the bh-clqa5 skip repro to bd < 1.4.0 and pin bd 1.4.0's fix (bh-qw7ks6)
+- **test**: declare the spawned channel-toolchain script read as ** (bh-or9z8t.5)
+- **test**: hold the devshell flake probe and the replica refusal contract to the two toolchains
+
+## v0.52.0 (2026-12-18)
+
+### Feat
+
+- **nix**: stable and latest flake bundles with bh-native, stamped, verified per bundle
+- **install**: read the release_channel build stamp in bh --version --json and doctor
+- **beads-client**: raise the client bd floor to 1.3.4 in Python and Rust
+
+### Fix
+
+- **host**: stage resolves uv as BH_UV, PATH at the pin, the pinned copy, then a download
+- **work**: keep a merged bead open instead of force-closing past an open blocker
+- **native**: name the Nix repair for a version mismatch in a store environment
+
+## v0.51.0 (2026-12-17)
+
+### Feat
+
+- **nix**: flake packages.bh-native, the Rust bh repacked into the platform wheel in the uv2nix venv
+- **release**: operator-gated, soaked stable promotion and per-channel bd floors
+- **bd**: raise the global bd floor from 1.3.0 to 1.3.4
+- **validation**: release gates take the broker's critical-path class so they are admitted ahead of queued heavy work
+- **validation**: configurable post-dispatch run lookup budget on the gh-actions routing entry
+
+### Fix
+
+- **validation**: pass the process env to the key-group priority class so BH_VALIDATION_RELEASE lifts finish, attest and push-main gates
+- **validation**: bind each collect document to its partition job by artifact id
+- **validation**: format precheck registration test
+- **validation**: run the PACKAGE_TESTS registration check in the always-on precheck
+
+## v0.50.0 (2026-12-17)
+
+### Feat
+
+- **native**: ship the pinned uv download in release archives
+- **install**: cargo binstall metadata for the cargo-dist release archives
+- **fence**: guard the four bd 1.4 schema v74 versioned tables where present
+- **native**: answer bd json reads over the Beads API when the hive routes to it
+- **rust**: bd-api-v0-client session layer: negotiation, capabilities, auth and endpoint discovery
+- **beads**: serve the api-ready shell writes over the held Beads session through the operation matrix
+- **rust**: add crates/bd-api-v0-client generated by progenitor from the pinned /v0 spec, with a drift check
+- **work**: route lease heartbeat and reclaim over the API when the server has the capability
+- **beads**: capability-gated matrix rows and session methods for the 1.4.0 operations
+- **beads-client**: pin the bd 1.4.0 /v0 spec and regenerate the client as bd_api_v0_client
+- **release**: the release push reads B's release-exact proof under step 2 (RX.6)
+- **validation**: release_push, step 2's own trust switch for the release push (RX.6)
+- **validation**: release-exact shadow bar, doctor note and runbook
+- **release**: release-exact remote attest and the bump preflight's release-exact read
+- **validation**: add the release-exact column and its trust-seam cell (R1-R3)
+
+### Fix
+
+- **build**: guard the uv-download rust leaves on the beadhive crate; INSTALL.md prose agrees on --force
+- **tests**: pin intake report store kit case count at 40
+- **tests**: hq backup round trip runs in the store-owning env; CLI route subset lists _remove_labels with a clear_state contract case
+- **tests**: register validation recipe signals tests for the broker package
+- **validation**: re-read a not-found post-dispatch run within the lookup budget
+- **tests**: cover test_bd_read_wake_int in beadhive-beads-client PACKAGE_TESTS
+- **fence**: bh hive fence repair re-installs the write guard on the writer of a cut-over hive
+- **tests**: the session-reads store fixture drops the sandbox shared-server variables for product bd calls
+- **tests**: every bd call after init in the real_service tests uses the store-owning env
+- **tests**: declare the guard's repo read and format the helper edits
+- **tests**: store-creating bd init --server helpers pass a store-owning env, with a guard test
+- **hive**: refuse migrate-storage by name on bd >= 1.4.0
+- **validation**: register the container's lease and session-write tests as root dependents
+- **bd-api-v0-client**: parse the endpoint URL, never follow redirects, keep reads and writes off the CLI fallback
+- **bd-api-v0-client**: keep progenitor's 15s connect and request timeouts, and test the jiff timestamp decode
+- **release**: accept every inheriting workspace member moving in a version-only Cargo.lock bump
+- **dispatch-state**: send the CLI default grace on the lease reclaim API path
+- **work**: keep the lease API seam in the dispatch-state module
+- **validation**: forward SIGTERM/SIGINT to recipe process groups and reap them
+- **test**: name the call stack that reaches the real clock in the step-2 wait guard
+- **release**: bound the catalog drift check without the stdlib's sleep-polling reap
+- **test**: scope the no-real-clock guard to the waiting thread
+- **release**: run the release-push remote-run wait on an injected time provider
+- **validation**: refuse release-exact in accept_at without submit (RX decision 5)
+
+### Refactor
+
+- **native**: fold the generated bd_api_v0 client into crates/beadhive
+
+### Perf
+
+- **work**: serve states_for from one batchGet when the bound session has issues.batchGet
+- **validation**: collect a sharded key's selection beside its shards; check the partition in a data-only job
+
+## v0.49.8 (2026-12-16)
+
+### Fix
+
+- **tests**: the non-pytest drift test declares reads_repo for its just spawn
+- **validation**: a declared non-pytest key (docs, rust, demos, unit, architecture-contracts) yields a verdict without JUnit counts
+- **tests**: a timed-out or aborted gate run kills its whole process tree, and worker daemons stop at worker exit
+- **validation**: document the local engine's queue view in the broker package
+- **validation**: a key waiting for a local broker grant says so in the gate output, doctor and a queue view
+- **validation**: the local broker engine answers a read-only queue snapshot and can publish it
+
+## v0.49.7 (2026-12-16)
+
+### Fix
+
+- **host**: on a frame with no current, adopt stages the running version, then checks its seal and measured digest
+- **runtime**: admit a frame's first pointer from a verified seal and accept --rollout
+- **host**: refuse adopt and warn in doctor on a later systemd drop-in override or a vendor unit
+- **tests**: declare the repo-script spawn in the apt drop-script test
+- **ci**: drop the Microsoft apt source before every apt-get update
+- **tests**: wait on the daemon ready listener
+- **tests**: live-contract asserts snapshot status and waits on daemon readiness
+- **doctor**: share the writer-fence probe with warnings and run every section by default
+
+### Perf
+
+- **doctor**: fan out the writer_fence section over read-only bd reads
+
+## v0.49.6 (2026-12-16)
+
+### Fix
+
+- **validation**: re-read a just-dispatched run and name the observed fields on refusal
+- **validation**: never-observed route entries stop filling gh-actions capacity
+- **host**: adopt drives a system daemon unit through a root drop-in
+
+## v0.49.5 (2026-12-16)
+
+### Fix
+
+- **tests**: wait for the stray child's ready handshake before scanning in test_cluster_rewind_pool
+
+## v0.49.4 (2026-12-15)
+
+### Feat
+
+- **validation**: finish-exact shadow bar S1-S8, F5 doctor note and operator runbooks
+- **work**: exact-tree finish — build M, dispatch, compare-and-swap land, skip postland
+- **validation**: router evidence keys, finish-exact shadow suppression, candidate threading
+- **validation**: trust seam for finish-exact (F1/F2/F5, shadow evaluation, ledger M/P/C)
+- **validation**: finish-exact column, landing_boundary candidate rows, shadow_at config field
+- **doctor**: skip warnings and writer_fence by default; add --section and --full
+
+### Fix
+
+- **wire**: move PLUGIN_WIRE_RELEASE and conformance fixtures to wire 2.46.0
+- **tests**: give each finish-exact merge its own commit date
+- **validation**: merge main so a finish-exact gate shards by recipe and holds identity first
+- **tests**: stop the role-apply cwd leak and guard against cwd leaks
+- **validation**: merge main so a finish-exact gate holds identity through hold_identity
+- **validation**: count only verified finishes in S2 and keep every boundary's report
+- **doctor**: keep the bd schema refresh on plain doctor and point hints at the skipped sections
+- **wire**: approve doctor --section and --full as appended optional parameters
+
 ## v0.49.3 (2026-12-15)
 
 ### Feat

@@ -16,22 +16,33 @@ candidate's tree:
     request's) and that the request names the same commit and bead as the inputs: the runner
     refuses inputs that disagree with the request file (routing ADR, ``bh-uf4cd`` Rec. 1).
     Prints the job outputs: the contract's plan lines (:func:`remote_validation.github_output`),
-    the matrices split from its one matrix (:func:`split_matrix`: the fenced shards, each with
-    its binding slot, the unfenced shards and the collect jobs), the request JSON, and the
-    echoed ``wrapper``, ``corr`` and ``backend``.  Exit 2 with a named error otherwise.
+    the matrices split from its one matrix (:func:`split_matrix`: the fenced shards and the
+    collect jobs, each with its binding slot, the unfenced shards, and the legs of the
+    ``--leg-keys`` keys with their one combine entry each), the request JSON, and the echoed
+    ``wrapper``, ``corr`` and ``backend``.  Exit 2 with a named error otherwise.
+
+    ``--leg-keys`` (the workflow's ``LEG_KEYS``, ``<key>:<legs>`` items, bh-b0sb1d) names the
+    keys whose recipe leaves run as parallel legs instead of one job: ``rust:5`` runs the rust
+    key's leaves in five ``leg`` jobs, and its one ``legs-verdict`` job folds them into the
+    key's single ``verdict-rust-1-of-1``, so the key still has one verdict and one attestation.
+    Only an unsharded key the validator runs unfenced can be leg-split; any other is refused.
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer bind --slot <n> --name <artifact>
 --artifact-id <id> --first-attempt <outcome> --github-output <file>``
-    A fenced shard job's step, after its verdict upload (bh-m0ze1f).  Appends
-    ``verdict_id_<nn>=<id>`` to the job's outputs: the id of the verdict artifact this job
-    uploaded.  Job outputs are the one channel no other job of the run can write, so the attest
-    job knows which artifact each fenced job produced.  Binds nothing when the upload failed,
-    and warns when the upload needed a retry (the retry overwrites whatever held the name).
+    A fenced shard job's step after its verdict upload (bh-m0ze1f), and the partition job's
+    step after its collect document upload (bh-f0r49c).  Appends ``verdict_id_<nn>=<id>`` (a
+    ``verdict-*`` name) or ``collect_id_<nn>=<id>`` (a ``collect-*`` name) to the job's
+    outputs: the id of the artifact this job uploaded.  Job outputs are the one channel no other
+    job of the run can write, so the attest job knows which artifact each of these jobs
+    produced.  Binds nothing when the upload failed, and warns when the upload needed a retry
+    (the retry overwrites whatever held the name).
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer bound-ids --matrix <fenced matrix>
---outputs <shard job outputs JSON>``
+--outputs <shard job outputs JSON> [--collect-matrix <collect matrix> --collect-outputs
+<partition job outputs JSON>]``
     The attest job's step before the bound download: prints ``ids=<id>,...``, the artifact ids
-    the fenced shard jobs bound, for ``actions/download-artifact``'s ``artifact-ids``.
+    the fenced shard jobs and the partition jobs bound, for ``actions/download-artifact``'s
+    ``artifact-ids``.
 
 ``python -P -m beadhive.bootstrap.remote_attestation_writer attestation --request <file>
 --artifacts <dir> --bound <dir> --repo <tooling checkout> --commit <C> --corr <uuid>
@@ -51,7 +62,10 @@ candidate's tree:
     ``--bound``, the artifacts downloaded by the ids its own shard jobs bound, and it must be
     the artifact that now holds its name in ``--artifacts`` too (:func:`bound_verdict`): an
     unfenced job of the run can upload under any name, so a verdict no fenced job bound is
-    refused (bh-m0ze1f).  Anything that does not hold is a problem, and a problem is never a
+    refused (bh-m0ze1f).  A sharded key's collect document is read only from ``--bound`` too,
+    the artifact its partition job bound (bh-f0r49c): the collect job runs candidate code and
+    could upload under the ``collect-*`` name first, so a collect document no partition job
+    bound is never read.  Anything that does not hold is a problem, and a problem is never a
     pass.  Signing is the workflow's
     (``actions/attest-build-provenance``, only when the ``sign`` input is true); the signer signs
     whatever the run produced (trust ADR section 7).
@@ -81,14 +95,20 @@ from .remote_validation import runner_from_env
 
 __all__ = [
     "BIND_SLOTS",
+    "COLLECT_BIND_SLOTS",
     "DispatchPlanError",
+    "MAX_LEGS",
     "bind_output",
+    "bound_collect",
     "bound_ids",
     "bound_verdict",
     "build_key_attestation",
     "dispatch_plan",
+    "leg_label",
     "main",
     "merge_junit",
+    "parse_leg_keys",
+    "split_legs",
     "split_matrix",
     "split_parallel",
     "workflow_from_env",
@@ -102,8 +122,16 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 #: ``verdict_id_63`` (``tests/test_validate_dispatch_workflow.py`` pins the two together); a
 #: request with more fenced shards is refused at plan time rather than left unbound.
 BIND_SLOTS = 64
+#: Most collect documents (sharded keys) one run can bind (bh-f0r49c): the partition job declares
+#: one output per slot, ``collect_id_00`` .. ``collect_id_31``, and the plan refuses more.
+COLLECT_BIND_SLOTS = 32
+#: The binding output's prefix and slot count for each kind of bound artifact.
+_BINDINGS = {"verdict": ("verdict_id", BIND_SLOTS), "collect": ("collect_id", COLLECT_BIND_SLOTS)}
 #: An artifact id as ``actions/upload-artifact`` reports it: a positive decimal.
 _ARTIFACT_ID = re.compile(r"[1-9][0-9]{0,18}")
+#: Most legs one leg-split key may run (bh-b0sb1d): a key's recipe has a handful of leaves.
+MAX_LEGS = 16
+_LEG_ITEM = re.compile(r"(?P<key>[A-Za-z0-9][A-Za-z0-9._-]{0,127}):(?P<legs>[1-9][0-9]?)")
 
 
 class DispatchPlanError(ValueError):
@@ -142,11 +170,80 @@ def _check_inputs(*, wrapper: str, sha: str, bead: str, corr: str, backend: str)
             raise DispatchPlanError(f"dispatch input {name} is malformed: {value!r}")
 
 
-def bind_output(slot: int) -> str:
-    """The fenced shard job's output that carries slot ``slot``'s verdict artifact id."""
-    if isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot < BIND_SLOTS:
-        raise ValueError(f"a binding slot is an integer 0..{BIND_SLOTS - 1}: {slot!r}")
-    return f"verdict_id_{slot:02d}"
+def bind_output(slot: int, kind: str = "verdict") -> str:
+    """The job output that carries slot ``slot``'s artifact id: ``verdict_id_<nn>`` on the fenced
+    shard job, ``collect_id_<nn>`` on the partition job (``kind`` ``collect``)."""
+    if kind not in _BINDINGS:
+        raise ValueError(f"only a verdict or a collect artifact is bound: {kind!r}")
+    prefix, slots = _BINDINGS[kind]
+    if isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot < slots:
+        raise ValueError(f"a {kind} binding slot is an integer 0..{slots - 1}: {slot!r}")
+    return f"{prefix}_{slot:02d}"
+
+
+def parse_leg_keys(text: str | None) -> dict[str, int]:
+    """The validator's leg-split keys (``LEG_KEYS``): ``<key>:<legs>`` items, comma or space
+    separated, ``legs`` 2..:data:`MAX_LEGS`.  :class:`DispatchPlanError` on anything else."""
+    legs: dict[str, int] = {}
+    for item in (part for part in re.split(r"[\s,]+", text or "") if part):
+        match = _LEG_ITEM.fullmatch(item)
+        if match is None or not 2 <= int(match["legs"]) <= MAX_LEGS:
+            raise DispatchPlanError(f"a leg key is <key>:<legs> with legs 2..{MAX_LEGS}: {item!r}")
+        if match["key"] in legs:
+            raise DispatchPlanError(f"leg key {match['key']!r} is listed twice")
+        legs[match["key"]] = int(match["legs"])
+    return legs
+
+
+def leg_label(key: str, leg: int, legs: int) -> str:
+    """``<key>-leg-<leg>-of-<legs>``: a leg job's name and its ``leg-`` artifact's suffix."""
+    return f"{key}-leg-{leg}-of-{legs}"
+
+
+def split_legs(
+    shards: Sequence[Mapping], legs: Mapping[str, int], not_applicable: Iterable[str]
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """``(other shards, leg entries, combine entries)``: the leg-split keys' shards taken out.
+
+    Each leg-split key's one shard entry becomes ``legs`` leg entries (``key``, ``leg``,
+    ``legs``, ``label``, ``leg_artifact``) and one combine entry: the shard entry itself plus
+    ``legs``, so the combine job uploads exactly the verdict and JUnit artifacts the shard job
+    would have.  A leg-split key must be unsharded and run unfenced (its legs run candidate code
+    on the bare runner and its verdict is read by name): :class:`DispatchPlanError` otherwise.
+    """
+    unfenced_keys = frozenset(not_applicable)
+    others: list[dict] = []
+    leg_entries: list[dict] = []
+    combine: list[dict] = []
+    for entry in shards:
+        key = entry["key"]
+        if key not in legs:
+            others.append(dict(entry))
+            continue
+        if entry["count"] != 1:
+            raise DispatchPlanError(
+                f"leg key {key!r} is requested in {entry['count']} shards; a leg-split key "
+                "runs its recipe's leaves in parallel and is never sharded by tests"
+            )
+        if key not in unfenced_keys:
+            raise DispatchPlanError(
+                f"leg key {key!r} is not in the validator's not-applicable list; only a key "
+                "the validator runs unfenced can be split into legs"
+            )
+        count = legs[key]
+        for leg in range(1, count + 1):
+            label = leg_label(key, leg, count)
+            leg_entries.append(
+                {
+                    "key": key,
+                    "leg": leg,
+                    "legs": count,
+                    "label": label,
+                    "leg_artifact": f"leg-{label}",
+                }
+            )
+        combine.append({**entry, "legs": count})
+    return others, leg_entries, combine
 
 
 def split_parallel(total: int, fenced: int, unfenced: int) -> tuple[int, int]:
@@ -164,21 +261,32 @@ def split_parallel(total: int, fenced: int, unfenced: int) -> tuple[int, int]:
     return max(1, total - share), share
 
 
-def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[str, str]:
-    """The plan's one matrix split: fenced shards (each gains ``slot``), unfenced shards, collects.
+def split_matrix(
+    planned: Mapping, not_applicable: Iterable[str] = (), legs: Mapping[str, int] | None = None
+) -> dict[str, str]:
+    """The plan's one matrix split: fenced shards and collects (each with a ``slot``), the rest.
 
-    The collect jobs need every shard's test list, so they run as a later job after the shard
-    jobs (the same split ``validate.yml`` makes).  The shards of the keys the validator runs
-    unfenced (``not_applicable``, the workflow's ``FENCE_NOT_APPLICABLE_KEYS``) run in a job of
-    their own, apart from the fenced shards (bh-m0ze1f): job outputs are per job, so the fenced
-    job's outputs -- where each fenced shard binds its verdict artifact's id -- are written by
-    fenced shards only.  Each fenced entry gains ``slot``, the index of its binding output
-    (:func:`bind_output`), in plan order.  Raises :class:`DispatchPlanError` when there are
-    more fenced shards than :data:`BIND_SLOTS`.
+    The collect jobs run beside the shard jobs (bh-kw7p2o); the workflow's partition job, after
+    both, compares each collected selection with the shards' test lists.  The shards of the keys
+    the validator runs unfenced (``not_applicable``, the workflow's
+    ``FENCE_NOT_APPLICABLE_KEYS``) run in a job of their own, apart from the fenced shards
+    (bh-m0ze1f): job outputs are per job, so the fenced job's outputs -- where each fenced shard
+    binds its verdict artifact's id -- are written by fenced shards only.  Each fenced entry
+    gains ``slot``, the index of its binding output (:func:`bind_output`), in plan order.
+    Each collect entry gains ``slot`` too, the index of the partition job's binding output for
+    the key's collect document (bh-f0r49c).  Raises :class:`DispatchPlanError` when there are
+    more fenced shards than :data:`BIND_SLOTS`, or more sharded keys than
+    :data:`COLLECT_BIND_SLOTS`.
+
+    The shards of the leg-split keys (``legs``, the workflow's ``LEG_KEYS``; bh-b0sb1d) run in
+    neither shard job: :func:`split_legs` turns each into its legs (``leg_matrix``, all at
+    once: they are the long pole) and one combine entry (``legs_matrix``).
     """
     unfenced_keys = frozenset(not_applicable)
     include = planned["matrix"]["include"]
-    shards = [entry for entry in include if entry["job"] == "shard"]
+    shards, leg_entries, combine = split_legs(
+        [entry for entry in include if entry["job"] == "shard"], legs or {}, unfenced_keys
+    )
     fenced = [entry for entry in shards if entry["key"] not in unfenced_keys]
     unfenced = [entry for entry in shards if entry["key"] in unfenced_keys]
     collects = [entry for entry in include if entry["job"] == "collect"]
@@ -186,6 +294,11 @@ def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[s
         raise DispatchPlanError(
             f"the request has {len(fenced)} fenced shard jobs; at most {BIND_SLOTS} can bind "
             "their verdict artifacts"
+        )
+    if len(collects) > COLLECT_BIND_SLOTS:
+        raise DispatchPlanError(
+            f"the request has {len(collects)} sharded keys; at most {COLLECT_BIND_SLOTS} can bind "
+            "their collect documents"
         )
     fenced_parallel, unfenced_parallel = split_parallel(
         int(planned["max_parallel"]), len(fenced), len(unfenced)
@@ -199,8 +312,14 @@ def split_matrix(planned: Mapping, not_applicable: Iterable[str] = ()) -> dict[s
         "has_unfenced": "true" if unfenced else "false",
         "fenced_max_parallel": str(fenced_parallel),
         "unfenced_max_parallel": str(unfenced_parallel),
-        "collect_matrix": _compact({"include": collects}),
+        "collect_matrix": _compact(
+            {"include": [{**entry, "slot": slot} for slot, entry in enumerate(collects)]}
+        ),
         "has_collect": "true" if collects else "false",
+        "leg_matrix": _compact({"include": leg_entries}),
+        "has_legs": "true" if leg_entries else "false",
+        "leg_max_parallel": str(max(1, len(leg_entries))),
+        "legs_matrix": _compact({"include": combine}),
     }
 
 
@@ -255,9 +374,10 @@ def _cmd_dispatch_plan(args: argparse.Namespace) -> int:
         backend=args.backend,
     )
     not_applicable = remote_attestation.parse_fence_not_applicable_keys(args.not_applicable_keys)
+    split = split_matrix(planned, not_applicable, parse_leg_keys(args.leg_keys))
     lines = [
         contract.github_output(planned),
-        *(f"{name}={value}\n" for name, value in split_matrix(planned, not_applicable).items()),
+        *(f"{name}={value}\n" for name, value in split.items()),
         f"request={_compact(request.to_json())}\n",
         f"wrapper={args.wrapper}\n",
         f"corr={args.corr}\n",
@@ -267,14 +387,14 @@ def _cmd_dispatch_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-# ---- binding each fenced verdict artifact to its job (bh-m0ze1f) ------------------------------
+# ---- binding each fenced verdict and each collect document to its job (bh-m0ze1f, bh-f0r49c) ---
 
 
 def _cmd_bind(args: argparse.Namespace) -> int:
     name = contract.parse_artifact_name(args.name)
-    if name.kind != "verdict":
-        raise ValueError(f"--name is not a verdict artifact: {args.name!r}")
-    output = bind_output(args.slot)
+    if name.kind not in _BINDINGS:
+        raise ValueError(f"--name is not a verdict or collect artifact: {args.name!r}")
+    output = bind_output(args.slot, name.kind)
     if not args.artifact_id:
         sys.stdout.write(
             f"::warning title=infra::{name} was not uploaded, so nothing is bound: the attest "
@@ -285,7 +405,7 @@ def _cmd_bind(args: argparse.Namespace) -> int:
         raise ValueError(f"--artifact-id is not an artifact id: {args.artifact_id!r}")
     if args.first_attempt != "success":
         sys.stdout.write(
-            f"::warning title=verdict upload retried::{name} was uploaded on a retry that "
+            f"::warning title={name.kind} upload retried::{name} was uploaded on a retry that "
             "overwrites whatever held the name. If the first attempt was refused because the "
             "name was taken, another job of this run had squatted it and was replaced; the "
             f"attest job counts only artifact {args.artifact_id}, bound here to this job\n"
@@ -296,18 +416,20 @@ def _cmd_bind(args: argparse.Namespace) -> int:
     return 0
 
 
-def bound_ids(matrix: Mapping, outputs: Mapping) -> list[int]:
-    """The artifact ids the fenced shard jobs bound, one per planned slot, in slot order.
+def bound_ids(matrix: Mapping, outputs: Mapping, kind: str = "verdict") -> list[int]:
+    """The artifact ids the binding jobs bound, one per planned slot, in slot order.
 
     ``matrix`` is the plan's fenced matrix and ``outputs`` the fenced shard job's outputs
-    (``toJSON(needs.shard.outputs)``).  A slot with no id (its upload failed, or the job never
-    ran) or a malformed one binds nothing; an id two slots claim binds neither.  Names that are
-    not a planned slot's output are ignored: only the fenced job declares outputs at all.
+    (``toJSON(needs.shard.outputs)``); with ``kind`` ``collect``, the plan's collect matrix and
+    the partition job's outputs (``toJSON(needs.partition.outputs)``).  A slot with no id (its
+    upload failed, or the job never ran) or a malformed one binds nothing; an id two slots claim
+    binds neither.  Names that are not a planned slot's output are ignored: only the binding
+    jobs declare those outputs at all.
     """
     slots = [entry["slot"] for entry in matrix.get("include", [])]
     claimed: dict[int, list[int]] = {}
     for slot in slots:
-        value = outputs.get(bind_output(slot))
+        value = outputs.get(bind_output(slot, kind))
         if isinstance(value, str) and _ARTIFACT_ID.fullmatch(value):
             claimed.setdefault(int(value), []).append(slot)
     return sorted(
@@ -316,17 +438,34 @@ def bound_ids(matrix: Mapping, outputs: Mapping) -> list[int]:
     )
 
 
-def _cmd_bound_ids(args: argparse.Namespace) -> int:
+def _json_objects(*pairs: tuple[str, str]) -> list[dict]:
     try:
-        matrix, outputs = json.loads(args.matrix), json.loads(args.outputs or "{}")
+        values = [json.loads(text or "{}") for _, text in pairs]
     except ValueError as exc:
-        raise ValueError(f"--matrix and --outputs must be JSON: {exc}") from None
-    if not isinstance(matrix, dict) or not isinstance(outputs, dict):
-        raise ValueError("--matrix and --outputs must be JSON objects")
-    ids = bound_ids(matrix, outputs)
-    planned = len(matrix.get("include", []))
-    if len(ids) != planned:
-        sys.stderr.write(f"{planned - len(ids)} of {planned} fenced verdicts are not bound\n")
+        raise ValueError(f"{' and '.join(f for f, _ in pairs)} must be JSON: {exc}") from None
+    if not all(isinstance(value, dict) for value in values):
+        raise ValueError(f"{' and '.join(f for f, _ in pairs)} must be JSON objects")
+    return values
+
+
+def _cmd_bound_ids(args: argparse.Namespace) -> int:
+    matrix, outputs = _json_objects(("--matrix", args.matrix), ("--outputs", args.outputs))
+    collect_matrix, collect_outputs = _json_objects(
+        ("--collect-matrix", args.collect_matrix), ("--collect-outputs", args.collect_outputs)
+    )
+    verdicts = bound_ids(matrix, outputs)
+    collects = bound_ids(collect_matrix, collect_outputs, "collect")
+    # A verdict and a collect document are never the same upload: an id both claim binds neither.
+    shared = set(verdicts) & set(collects)
+    ids = [ident for ident in (*verdicts, *collects) if ident not in shared]
+    for what, found, entries in (
+        ("fenced verdicts", verdicts, matrix),
+        ("collect documents", collects, collect_matrix),
+    ):
+        planned = len(entries.get("include", []))
+        unbound = planned - len([ident for ident in found if ident not in shared])
+        if unbound:
+            sys.stderr.write(f"{unbound} of {planned} {what} are not bound\n")
     sys.stdout.write(f"ids={','.join(str(ident) for ident in ids)}\n")
     return 0
 
@@ -358,6 +497,21 @@ def bound_verdict(
             "overwritten by another job of the run, refused"
         )
     return own, None
+
+
+def bound_collect(bound: Path, name: contract.ArtifactName) -> dict | None:
+    """A sharded key's collect document, read only as the artifact its partition job bound.
+
+    ``bound`` holds the artifacts downloaded by the ids the binding jobs published; the
+    ``collect-*`` name is never read (bh-f0r49c).  The collect job runs candidate code with the
+    job's runtime token and finishes before the partition job, so it can upload under the name
+    first: the partition job's retry overwrites it and binds its own upload, and when every
+    partition upload fails nothing is bound and the squat is never read.  ``None`` when no
+    collect document is bound (refused by :func:`build_key_attestation`: error, never a pass).
+    """
+    if name.kind != "collect":
+        raise ValueError(f"not a collect artifact: {name}")
+    return _read_object(bound / name.name / name.collect_file)
 
 
 # ---- the workflow identity ------------------------------------------------------------------
@@ -507,7 +661,10 @@ def _collect_problems(
     """``(selected, problems)`` for a sharded key's collect document."""
     name = f"{key} ({count} shards)"
     if document is None:
-        return None, [f"{name}: no collect document (collect-{key}-of-{count})"]
+        return None, [
+            f"{name}: no collect document bound to its partition job (collect-{key}-of-{count}): "
+            "never uploaded, or squatted or overwritten by another job of the run; refused"
+        ]
     try:
         parsed = contract.parse_collect(dict(document))
     except ValueError as exc:
@@ -800,7 +957,7 @@ def _cmd_attestation(args: argparse.Namespace) -> int:
         collect = None
         if item.shards > 1:
             name = contract.ArtifactName("collect", item.key, 0, item.shards)
-            collect = _read_object(artifacts / name.name / name.collect_file)
+            collect = bound_collect(bound, name)
         merged = out / f"junit-{item.key}.xml"
         attestation = build_key_attestation(
             request,
@@ -846,29 +1003,38 @@ def _parser() -> argparse.ArgumentParser:
         default="",
         help="the validator's keys run unfenced: their shards go to the unfenced shard job",
     )
+    p.add_argument(
+        "--leg-keys",
+        default="",
+        help="the validator's leg-split keys (<key>:<legs>): their leaves run as parallel legs",
+    )
     p.add_argument("--github-output", action="store_true", help="(the only output format)")
     p.set_defaults(run=_cmd_dispatch_plan)
 
-    b = sub.add_parser("bind", help="bind a fenced shard job's verdict artifact id (job output)")
-    b.add_argument("--slot", required=True, type=int, help="the shard's binding slot")
-    b.add_argument("--name", required=True, help="the verdict artifact's name")
+    b = sub.add_parser(
+        "bind", help="bind a fenced verdict's or a collect document's artifact id (job output)"
+    )
+    b.add_argument("--slot", required=True, type=int, help="the matrix entry's binding slot")
+    b.add_argument("--name", required=True, help="the verdict or collect artifact's name")
     b.add_argument("--artifact-id", default="", help="the id the upload reported (empty: none)")
     b.add_argument("--first-attempt", default="success", help="the first upload's outcome")
     b.add_argument("--github-output", required=True, help="the step's $GITHUB_OUTPUT file")
     b.set_defaults(run=_cmd_bind)
 
-    i = sub.add_parser("bound-ids", help="the artifact ids the fenced shard jobs bound")
+    i = sub.add_parser("bound-ids", help="the artifact ids the shard and partition jobs bound")
     i.add_argument("--matrix", required=True, help="the plan's fenced matrix (JSON)")
     i.add_argument("--outputs", required=True, help="the fenced shard job's outputs (JSON)")
+    i.add_argument("--collect-matrix", default="", help="the plan's collect matrix (JSON)")
+    i.add_argument("--collect-outputs", default="", help="the partition job's outputs (JSON)")
     i.set_defaults(run=_cmd_bound_ids)
 
     a = sub.add_parser("attestation", help="write one key attestation per requested key")
     a.add_argument("--request", required=True, help="the request file the plan job checked")
-    a.add_argument("--artifacts", required=True, help="the downloaded verdict/junit/collect dirs")
+    a.add_argument("--artifacts", required=True, help="the verdict/junit dirs downloaded by name")
     a.add_argument(
         "--bound",
         required=True,
-        help="the verdict artifacts downloaded by the ids the fenced shard jobs bound",
+        help="the fenced verdicts and collect documents downloaded by the ids their jobs bound",
     )
     a.add_argument("--repo", required=True, help="the tooling checkout, with C fetched into it")
     a.add_argument("--commit", required=True, help="the candidate commit C")

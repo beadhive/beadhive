@@ -106,8 +106,9 @@ def test_assembled_tree_is_entirely_catalog_derived_and_idempotent() -> None:
     # `work close`, `hq why` and `hive frames` (bh-sfp9o, wire 2.42.0), then
     # `host runtime launcher-restore` (bh-luz16s) and `host runtime adopt` and `unadopt`
     # (bh-2x5kma, wire 2.43.0), then `work refresh` (bh-d7bncq, wire 2.44.0), then
-    # `hive flush` (bh-kptl2v, wire 2.45.0)
-    assert len(declarations) == 325
+    # `hive flush` (bh-kptl2v, wire 2.45.0), then `host quiesce on`, `off` and `status`
+    # (bh-d1d87j, wire 2.47.0)
+    assert len(declarations) == 328
     assert {
         "hq.beadyard",
         "hq.beadyard-adopt",
@@ -118,8 +119,8 @@ def test_assembled_tree_is_entirely_catalog_derived_and_idempotent() -> None:
         == "host eligible"
     )
     # + work thread (bh-o9rep), work labels and work triage (bh-v3fe7), work validation (bh-0qazu),
-    # backfill view (bh-cyqgr), host runtime (bh-vukgy5)
-    assert len(parents) == 48
+    # backfill view (bh-cyqgr), host runtime (bh-vukgy5), host quiesce (bh-d1d87j)
+    assert len(parents) == 49
     assert cli.CLI_PROJECTION.paths == tuple(row.path for row in declarations)
     assert cli.CLI_PROJECTION.operations == tuple(row.operation for row in declarations)
     assert cli.CLI_PROJECTION.parents == tuple(row.path for row in parents)
@@ -205,8 +206,10 @@ def test_generated_projection_preserves_help_and_every_migrated_flag() -> None:
         # `labels` and `triage` groups (bh-v3fe7), then the `validation` group (bh-0qazu), then
         # `close` (hive.sync, bh-midl0; merged with main in bh-sfp9o.6), then `refresh`
         # (bh-d7bncq). The `show` help line now names the advisory lane (bh-lzr6j6.3; previous
-        # digest b565f7a223d873717db14dac2143f327377cc91be0abdaac2fb397e09b5bc886).
-        ("work",): "cea3ae0cf450ad8d7449aa7aa57ec804011c4feb5800cc056059b1d6133da273",
+        # digest b565f7a223d873717db14dac2143f327377cc91be0abdaac2fb397e09b5bc886). The `refresh`
+        # help now names the regenerate tier's conflict reason and stale warning (bh-eceyr0;
+        # previous digest cea3ae0cf450ad8d7449aa7aa57ec804011c4feb5800cc056059b1d6133da273).
+        ("work",): "cd6b8de0630a249839b4de22915bcc7d9fdd26c62822a65e8e6a627bb8f8d927",
         ("plan",): "fbc6d3a66870dbee5175f04e6228acaf4a2c3f80c1e4164649207e5edaf3a0c7",
     }
     for path, digest in expected_help.items():

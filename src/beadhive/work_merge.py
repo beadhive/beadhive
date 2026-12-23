@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import re
 
-from . import validation_bypass, work_backup, work_local_lock, work_shared_land
+from . import (
+    validation_bypass,
+    work_backup,
+    work_local_lock,
+    work_shared_land,
+)
+from .modules.work.application import container_probe as work_container_probe
 from .modules.work.application import finish_exact as work_finish_exact
 
 
@@ -523,7 +529,9 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
         main, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}, cfg=cfg, entry=entry
     ):
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
-        closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
+        closed, kept = api.work_logic.close_merged_outcome(
+            epic, main, "molecule landed", data=epic_data
+        )
         if closed:
             _milestone_merged(
                 api,
@@ -536,10 +544,14 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
                 hive,
                 molecule=epic,
             )
-        api._close_molecule_origin_reports(origin_reports, epic, main)
-        api._close_swarm_bead(epic, main)
-        api._teardown_coordinator_seat(cfg, hive, epic)
-        api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+        if not kept:
+            api._close_molecule_origin_reports(origin_reports, epic, main)
+            api._close_swarm_bead(epic, main)
+            api._teardown_coordinator_seat(cfg, hive, epic)
+            api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+    if kept:
+        api.typer.echo(api.work_logic.kept_open_line(epic, kept))
+        return
     if not closed:
         assignee = str(epic_data.get("assignee") or "").strip()
         api.typer.echo(
@@ -905,19 +917,27 @@ def _land_molecule(
         api._record_merge_commit(epic, main, base)
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "no_ff"})
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
-        closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
+        closed, kept = api.work_logic.close_merged_outcome(
+            epic, main, "molecule landed", data=epic_data
+        )
         if closed:
             _milestone_merged(api, cfg, entry, main, base, integration, [epic], hive, molecule=epic)
-        api._close_molecule_origin_reports(origin_reports, epic, main)
-        api._close_swarm_bead(epic, main)
-        api._teardown_coordinator_seat(cfg, hive, epic)
-        api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+        if not kept:
+            api._close_molecule_origin_reports(origin_reports, epic, main)
+            api._close_swarm_bead(epic, main)
+            api._teardown_coordinator_seat(cfg, hive, epic)
+            api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
     api.otel.record_merge_duration(api.time.perf_counter() - started, {"bh.merge.kind": "molecule"})
     try:
         api._emit_cycle(epic_data, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)})
     except Exception:
         pass
     api.otel.count_bead_transition("molecule_landed")
+    _post_land_probe(api, cfg, entry, main, base, integration, [epic], hive)
+    if kept:
+        api.typer.echo(f"landed molecule {epic} ({mol_branch} --no-ff → {base})")
+        api.typer.echo(api.work_logic.kept_open_line(epic, kept))
+        return
     if not closed:
         assignee = str(epic_data.get("assignee") or "").strip()
         api.typer.echo(
@@ -997,7 +1017,11 @@ def impl_land(api, bead, hive):
     ref = api._pr_ref(pr)
     api._resolve_land_pr_merge_gates(bead, main, ref)
     reason = "molecule landed" if api._is_epic(data) else "merged"
-    if not api.work_logic.close_merged(bead, main, reason, data=data):
+    closed, kept = api.work_logic.close_merged_outcome(bead, main, reason, data=data)
+    if kept:
+        api.typer.echo(api.work_logic.kept_open_line(bead, kept))
+        return
+    if not closed:
         api.typer.echo(
             f"✗ PR merged but failed to close {bead} — run "
             f"`{api.config.BINARY_ALIAS} worktree mark-landed {bead}`",
@@ -1367,7 +1391,7 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
             )
             raise api.typer.Exit(1)
         _pair_container_or_exit(api, cfg, entry, main, bead, base)
-        closed = api.work_logic.close_merged(bead, main, "merged", data=fresh)
+        closed, kept = api.work_logic.close_merged_outcome(bead, main, "merged", data=fresh)
         api._clear_review_label(bead, fresh, main)
         if closed:
             _milestone_merged(
@@ -1375,6 +1399,9 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
             )
     if rm:
         api.worktree.reclaim_merged(hive, bead)
+    if kept:
+        api.typer.echo(api.work_logic.kept_open_line(bead, kept))
+        return
     if not closed:
         assignee = str(bead_data.get("assignee") or "").strip()
         api.typer.echo(
@@ -1870,7 +1897,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": how})
         _pair_container_or_exit(api, cfg, entry, main, bead, base)
         try:
-            closed = api.work_logic.close_merged(bead, main, "merged", data=bead_data)
+            closed, kept = api.work_logic.close_merged_outcome(bead, main, "merged", data=bead_data)
             api._clear_review_label(bead, bead_data, main)
         except Exception:
             assignee = str(bead_data.get("assignee") or "").strip()
@@ -1902,6 +1929,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         pass
     api.otel.count_bead_transition("merged")
     _publish_nonwriter_merge(api, cfg, entry, main, bead)
+    _post_land_probe(api, cfg, entry, main, base, integration, [], hive)
     note = ""
     if how == "rebased":
         note = " (rebased onto a newer base first)"
@@ -1909,7 +1937,10 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         note = " (landed via union conflict resolution)"
     if rm:
         api.worktree.reclaim_merged(hive, bead)
-    if not closed:
+    if kept:
+        api.typer.echo(f"merged {bead} ({branch} --no-ff → {base}){note}")
+        api.typer.echo(api.work_logic.kept_open_line(bead, kept))
+    elif not closed:
         assignee = str(bead_data.get("assignee") or "").strip()
         api.typer.echo(
             f"✗ merged {bead} ({branch} --no-ff → {base}){note} but FAILED to close it"
@@ -1925,7 +1956,8 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             err=True,
         )
         raise api.typer.Exit(postland_rc)
-    api.typer.echo(f"✓ merged {bead} ({branch} --no-ff → {base}){note} and closed it")
+    if not kept:
+        api.typer.echo(f"✓ merged {bead} ({branch} --no-ff → {base}){note} and closed it")
 
 
 def _milestone_merged(api, cfg, entry, main, base, integration, beads, hive, *, molecule=""):
@@ -1988,6 +2020,79 @@ def _post_merge_backfill(api, cfg, entry, main, base, integration, beads, since)
         since,
         home=lambda: api.config.home(),  # noqa: PLW0108 - read inside the hook's try
         echo=lambda line: api.typer.echo(line, err=True),
+    )
+
+
+def _container_probe_seams(cfg, entry, main, integration, hive):
+    """The real seams of the container probe: git in the hive clone, bd reads, the epic comment
+    and ``refresh-probe`` state, and the lifecycle refresh (``refresh_epic_container``)."""
+    from . import bd, bd_cli, work_logic, worktree
+
+    dimension = work_container_probe.STATE_DIMENSION
+
+    def git(args):
+        return worktree._run_git(["git", "-C", str(main), *args], check=False, capture=True)
+
+    def record(epic, state, text):
+        result = bd_cli.routes(main).comment_add_authored(epic, text, author="bh", actor="")
+        if getattr(result, "returncode", 0) != 0:
+            raise RuntimeError(bd.err_line(result))
+        bd_cli.state_operations(main).set_state(
+            epic, dimension, state, reason="container probe", actor=""
+        )
+
+    def refresh(epic):
+        return work_logic.refresh_epic_container(
+            cfg, hive, epic, action="auto-refresh the container after a landing", warn=False
+        )[3]
+
+    return work_container_probe.Seams(
+        git=git,
+        show=lambda epic: bd.show(epic, main),
+        upstream=lambda epic: worktree.integration_base(entry, epic, integration),
+        read_state=lambda epic: bd.state(epic, dimension, main),
+        record=record,
+        refresh=refresh,
+    )
+
+
+def post_land_container_probe(
+    cfg, entry, main, base, integration, landed, hive, *, echo, binary="bh"
+):
+    """The opt-in container probe (``work.container_probe``, bh-bqx9k2) after a land on the
+    integration branch: report every active container's merge-tree verdict, optionally refresh
+    the clean ones through the lifecycle refresh. A no-op (no git or bd call) unless enabled and
+    ``base`` is the integration branch; runs after the merge slot and never fails the merge.
+    Shared by the bead, molecule and group merges."""
+    if base != integration:
+        return
+    policy = work_container_probe.settings(cfg, entry)
+    if not policy.enabled:
+        return
+    try:
+        work_container_probe.run(
+            policy,
+            _container_probe_seams(cfg, entry, main, integration, hive),
+            base=base,
+            landed=list(landed),
+            echo=echo,
+            binary=binary,
+        )
+    except Exception as exc:  # noqa: BLE001 - the merge has landed; this is a report
+        echo(f"⚠ container probe did not run (the landing is unaffected): {exc}")
+
+
+def _post_land_probe(api, cfg, entry, main, base, integration, landed, hive):
+    post_land_container_probe(
+        cfg,
+        entry,
+        main,
+        base,
+        integration,
+        landed,
+        hive,
+        echo=lambda line: api.typer.echo(line, err=True),
+        binary=api.config.BINARY_ALIAS,
     )
 
 

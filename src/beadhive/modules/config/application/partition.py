@@ -18,7 +18,11 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "work.validation_priority",
         "work.validation_memory",
         "work.validation_disk",
+        "work.agent_admission",
         "work.validation_uv_reclaim",
+        # Which run-record store adapter THIS host reads validation runs through (bh-p65vt6):
+        # the derived index is a host-local cache, so each frame opts in for itself.
+        "work.validation_run_store",
         "work.validation_broker",
         # The host's fnox config path resolves every routing token_ref (routing ADR D1, D9); the
         # rest of `work.validation_routing` is fleet-owned and a host may only turn it off.
@@ -43,6 +47,7 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "dolt",
         "git_workspace",
         "log",
+        "doctor",
         "observaloop",
         "harness",
         "archive",
@@ -98,6 +103,16 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         # Elected-tenure cache (bh-ofszz): host-local refresh interval and switch.
         "hq.tenure_refresh",
         "hq.tenure_cache",
+        # HQ's own host-local Beads publish timer (bh-8fdm2h): an opt-in on the host that holds
+        # HQ's store; a fleet push can never switch it on.
+        "hq.sync",
+        # Whether THIS frame's bump preflight may stand on the release push's proof of B instead
+        # of R's (bh-er64ua, RX.6): host-local so the factory opts in without a fleet publish.
+        "release.preflight_defers_to_push",
+        # This frame's release lane (bh-7yqvzp): a frame-local hold of its own remote dispatches
+        # while its release is in flight, so each frame opts out (or bounds it) on its own.
+        "release.lane",
+        "release.lane_max_hold_seconds",
     }
 )
 

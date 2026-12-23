@@ -183,7 +183,19 @@ def test_doctor_resolves_many_safety_refs_with_one_bead_snapshot(hive, fakebd): 
     warnings = doctor._orphan_safety_ref_warnings(config.load())
 
     bead_queries = [args for _actor, args in fakebd.calls if args[:1] in (["list"], ["show"])]
-    assert bead_queries == [["list", "--all", "--include-infra", "--limit", "0", "--json"]]
+    assert bead_queries == [
+        [
+            "list",
+            "--id",
+            "mr-gone,mr-live",
+            "--all",
+            "--include-infra",
+            "--limit",
+            "0",
+            "--brief",
+            "--json",
+        ]
+    ]
     assert len(warnings) == 3
     assert all("mr-gone" in warning for warning in warnings)
 
@@ -1345,6 +1357,7 @@ _DOCTOR_SECTIONS = {
     "beads_routing",
     "unpublished",
     "state_unpublished",
+    "remote_behind",
     "stores",
     "store_engine",
     "dispatch",
@@ -1366,8 +1379,11 @@ _DOCTOR_SECTIONS = {
     "writer_fence",
     "forward",
     "validation_routing",
+    "validation_broker",
+    "run_store_index",
     "warnings",
     "timings",
+    "skipped_sections",
 }
 
 
@@ -1546,10 +1562,11 @@ def test_render_mcp_both_healthy(monkeypatch, capsys):
     assert "plugin declares server: yes" in out
 
 
-def test_plugin_declares_server_reads_mcp_json(tmp_path):
+def test_plugin_declares_server_reads_mcp_json(tmp_path, monkeypatch):
     """_plugin_declares_server returns True when .mcp.json declares mcpServers.bh."""
     import json as _json
 
+    monkeypatch.delenv("BH_PLUGIN_DIR", raising=False)  # exercise the marketplace-root path
     manifest = tmp_path / ".claude-plugin" / "marketplace.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(_json.dumps({"plugins": [{"name": "bh", "source": "./bh"}]}))
@@ -1569,10 +1586,11 @@ def test_plugin_declares_server_reads_mcp_json(tmp_path):
     assert result is True
 
 
-def test_plugin_declares_server_false_when_absent(tmp_path):
+def test_plugin_declares_server_false_when_absent(tmp_path, monkeypatch):
     """_plugin_declares_server returns False when no .mcp.json exists at the root."""
     import beadhive.config as cfg_mod
 
+    monkeypatch.delenv("BH_PLUGIN_DIR", raising=False)
     original = cfg_mod._marketplace_root
     cfg_mod._marketplace_root = lambda cfg, plugin: tmp_path
     try:
@@ -1889,6 +1907,14 @@ def test_install_no_source_checkout_skips_check(tmp_path, monkeypatch):
     assert d["stale"] is False
 
 
+def _no_host_probe(tmp_path, monkeypatch):
+    """Keep `_section_install` off the real host: no ~/.nix-profile read, no tool probing."""
+    from beadhive import install_plane, setup
+
+    monkeypatch.setattr(install_plane, "_NIX_PROFILE_BIN", tmp_path / "absent-nix-profile" / "bin")
+    monkeypatch.setattr(setup, "probe_tools", lambda: {})
+
+
 def test_section_install_renders_stale_reinstall_command(tmp_path, monkeypatch, capsys):
     """The command is now PLANE-DERIVED (bh-jmw0), so this pins the shape rather than one literal:
     a stale snapshot still tells the operator how to repair it, via whichever plane it is on."""
@@ -1897,6 +1923,7 @@ def test_section_install_renders_stale_reinstall_command(tmp_path, monkeypatch, 
     monkeypatch.setattr(doctor, "_running_pkg_dir", lambda: installed.resolve())
     monkeypatch.setattr(doctor, "_source_pkg_dir", lambda cfg: source.resolve())
     monkeypatch.setattr(doctor.install_plane, "detect", lambda **k: doctor.install_plane.PYPI)
+    _no_host_probe(tmp_path, monkeypatch)
 
     doctor._section_install({})
 
@@ -1940,6 +1967,95 @@ def test_section_install_never_tells_a_container_to_reinstall(tmp_path, monkeypa
     out = capsys.readouterr().out
     assert "uv tool install" not in out
     assert "rebuild the image" in out
+
+
+def _adopted_release(tmp_path, version="0.54.5"):
+    """A fake adopted BH_HOME (factory layout: `current -> releases/<v>`, sealed release, the
+    package under its venv). Returns (home, running package dir)."""
+    import json
+
+    home = tmp_path / "beadhive"
+    release = home / "releases" / version
+    pkg = release / "lib" / "python3.12" / "site-packages" / "beadhive"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("OLD\n")
+    (release / ".bh-release").write_text(json.dumps({"format": 1, "version": version}))
+    (home / "current").symlink_to(f"releases/{version}")
+    return home, pkg.resolve()
+
+
+def test_section_install_on_an_adopted_host_says_stage_switch_confirm(
+    tmp_path, monkeypatch, capsys
+):
+    """bh-h530od: on a host whose bh runs from the release pointer, `uv tool upgrade` upgrades a
+    uv env nothing runs. Detection here is REAL, against a fixture BH_HOME — only the container
+    marker, the editable tell and the frame probe are pinned."""
+    from beadhive import install_plane
+
+    _home, running = _adopted_release(tmp_path)
+    source = _write_pkg(tmp_path / "hive" / "src" / "beadhive", "NEW")
+    (source.parents[1] / "pyproject.toml").write_text('[project]\nversion = "0.55.0"\n')
+    monkeypatch.delenv("BH_IN_CONTAINER", raising=False)
+    monkeypatch.setattr(install_plane, "_is_editable", lambda package_dir=None: False)
+    monkeypatch.setattr(install_plane, "_frame_enrolled", lambda: False)
+    monkeypatch.setattr(doctor, "_running_pkg_dir", lambda: running)
+    monkeypatch.setattr(doctor, "_source_pkg_dir", lambda cfg: source.resolve())
+    _no_host_probe(tmp_path, monkeypatch)
+
+    doctor._section_install({})
+
+    out = capsys.readouterr().out
+    assert "STALE" in out
+    assert "bh host runtime stage 0.55.0" in out
+    assert "bh host runtime switch 0.55.0" in out
+    assert "bh host runtime confirm" in out
+    assert "bh host runtime rollback" in out
+    assert "uv tool" not in out
+
+
+def test_section_install_on_an_adopted_frame_names_the_rollout_path(tmp_path, monkeypatch, capsys):
+    from beadhive import install_plane
+
+    home, running = _adopted_release(tmp_path)
+    source = _write_pkg(tmp_path / "hive" / "src" / "beadhive", "NEW")
+    (source.parents[1] / "pyproject.toml").write_text('[project]\nversion = "0.55.0"\n')
+    monkeypatch.delenv("BH_IN_CONTAINER", raising=False)
+    monkeypatch.setattr(install_plane, "_is_editable", lambda package_dir=None: False)
+    monkeypatch.setattr(install_plane, "_frame_enrolled", lambda: True)
+    monkeypatch.setattr(doctor, "_running_pkg_dir", lambda: running)
+    monkeypatch.setattr(doctor, "_source_pkg_dir", lambda cfg: source.resolve())
+    _no_host_probe(tmp_path, monkeypatch)
+
+    doctor._section_install({})
+
+    out = capsys.readouterr().out
+    assert f"{home.resolve()}/launcher/bh-host-launch switch 0.55.0 --rollout" in out
+    assert "adopt-release-pointer.md 8.3" in out
+    assert "uv tool" not in out
+
+
+def test_render_mcp_on_the_release_pointer_gives_its_repair(monkeypatch, capsys):
+    """The MCP section's broken-install repair goes through the same seam (bh-jmw0)."""
+    monkeypatch.setattr(
+        doctor.install_plane, "detect", lambda **k: doctor.install_plane.RELEASE_POINTER
+    )
+    monkeypatch.setattr(doctor.install_plane, "_frame_enrolled", lambda: False)
+    d = {"mcp_extra": False, "plugin_declares_server": False, "fastmcp_available": False}
+
+    doctor._render_mcp(d)
+
+    out = capsys.readouterr().out
+    assert "bh host runtime stage <version>" in out
+    assert "uv tool" not in out
+
+
+def test_legacy_plane_advice_stays_silent_on_the_release_pointer(monkeypatch):
+    """Posture-2 advice is PYPI-only; an adopted host is managed and must not be told otherwise."""
+    monkeypatch.setattr(
+        doctor.install_plane, "detect", lambda **k: doctor.install_plane.RELEASE_POINTER
+    )
+
+    assert doctor._legacy_plane() is None
 
 
 # ---- furnish drift (declared zero-footprint vs tracked .beads) ---------------

@@ -1,0 +1,78 @@
+# The main-only producer of the validator's git (bh-atzrge; trust ADR amendment GP).
+#
+# validate-setup (.github/actions/validate-setup) needs git at exactly scripts/toolchain.toml's
+# [tools.git] version (oracle-corpus parity) and used to build it from source on every job, about
+# 56 s each (bh-64mw8a E2).  This workflow builds it ONCE, from main's own tree, with the same
+# installer and the same pinned source tarball, into the same root (/opt/bh-validate/git), and
+# uploads that root as an artifact named by its exact key (git_prebuilt.py `key`: the version,
+# the runner image, the CPU architecture and a digest of the whole [tools.git] entry, the root,
+# the installer and this file).  Every validate job restores it read-only, verifies it before
+# any candidate code runs, and builds from source on any miss.
+#
+# Why candidate code cannot have produced what a validate job restores:
+# - this workflow runs only on refs/heads/main (the job's `if`), from push, schedule or a manual
+#   dispatch; the restore also accepts only successful runs of THIS file on main from those
+#   events in this repository, never a fork's;
+# - it checks out main's own commit and nothing else, takes no input, and runs no candidate code;
+# - a job's runtime token uploads only into its own run, and a validate job's token can neither
+#   dispatch this workflow nor push main, so no validate job can place an artifact in its runs.
+# Read-only token, no secrets, no cache of any kind.  This file is in the validator path set
+# (validator_digest.VALIDATOR_TOOLING_PATHS): changing it changes the validator digest.
+name: validate-git
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/toolchain.toml
+      - scripts/install_toolchain.py
+      - .github/actions/validate-setup/git_prebuilt.py
+      - .github/workflows/validate-git.yml
+  schedule:
+    # Weekly: a fresh artifact well inside the retention below, whatever main does.
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-git
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: check out main's own commit (the only tree this workflow ever builds)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: drop the Microsoft apt source (before the installer's apt steps, bh-5res9t)
+        run: bash .github/actions/validate-setup/drop-microsoft-apt-source.sh
+      - id: build
+        name: build git from the pinned source into its own root, then pack it under its key
+        run: |
+          set -euo pipefail
+          root=/opt/bh-validate/git
+          sudo mkdir -p /opt/bh-validate
+          sudo chown "$(id -u):$(id -g)" /opt/bh-validate
+          rm -rf "$root"
+          python3 -I scripts/install_toolchain.py --prefix "$root/bin" --tool git
+          out="$RUNNER_TEMP/git-prebuilt"
+          key="$(python3 -I .github/actions/validate-setup/git_prebuilt.py \
+            --manifest scripts/toolchain.toml --root "$root" pack --out "$out")"
+          echo "key=$key" >>"$GITHUB_OUTPUT"
+          echo "path=$out" >>"$GITHUB_OUTPUT"
+          echo "packed $key"
+      - name: upload the root under its exact key
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.build.outputs.key }}
+          path: ${{ steps.build.outputs.path }}
+          if-no-files-found: error
+          retention-days: 35
+          compression-level: 0 # already gzip

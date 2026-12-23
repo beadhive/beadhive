@@ -75,7 +75,39 @@ KEY_MIN_READER: dict[str, str] = {
     # validate-ref base (bh-am7yv4), on the advisory lane and on each gh-actions routing entry.
     "work.validation_remote.ref_base": "0.50.0",
     "work.validation_routing.backends[].ref_base": "0.50.0",
+    # Keys of the 0.54.0 cycle (absent from the v0.53.x config schema): HQ's host-local Beads
+    # publish timer (bh-8fdm2h), covering enabled, interval and retry_backoff.
+    "hq.sync": "0.54.0",
+    "hq.sync.enabled": "0.54.0",
+    "hq.sync.interval": "0.54.0",
+    "hq.sync.retry_backoff": "0.54.0",
+    # Keys of the 0.54.5 cycle (absent from the v0.54.4 config schema): the stateful probe
+    # (bh-k4g7z0), covering enabled, manifest and phases.
+    "work.gate.stateful_probe": "0.54.5",
+    # Keys of the 0.54.6 cycle (absent from the v0.54.5 config schema): the check-phase subset of
+    # a key routed remotely at submit (bh-xx29pj), covering enabled and recipe_prefix.
+    "work.gate.check_subset": "0.54.6",
+    # The per-hive regenerate tier entries (bh-fyfgpg, generated-artifacts ADR A1.7). A list of
+    # mappings is walked as ``regenerate[]``, so its entry keys need their own prefix; the bare
+    # key covers an empty list and the key itself.
+    "work.conflict.regenerate": "0.54.6",
+    "work.conflict.regenerate[]": "0.54.6",
+    # The remote-red policy of a trust entry (trust ADR Amendment RR, RR.7; bh-u5qrn2). A trust
+    # field's dotted path carries the routing entry's name, so it is recorded under the generic
+    # entry segment ``*`` that :func:`generic_key` maps every name to.
+    "work.validation_trust.*.on_remote_red": "0.54.6",
+    "work.validation_trust.*.on_remote_red_keys": "0.54.6",
+    # Keys of the 0.54.7 cycle (absent from the v0.54.6 config schema).
+    # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
+    "work.agent_admission": "0.54.7",
+    # The post-landing container probe (bh-bqx9k2): enabled, auto_refresh and generated_globs.
+    "work.container_probe": "0.54.7",
 }
+
+#: Mappings whose next dotted segment is a user-chosen entry name (``work.validation_trust.
+#: gh-actions.mode``), so a floor recorded for one of their fields cannot name it literally: the
+#: name is read as ``*`` before any lookup (:func:`generic_key`; trust ADR Amendment RR, RR.7).
+NAMED_ENTRY_MAPS: tuple[str, ...] = ("work.validation_trust",)
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
 #: then value (``None`` is the null value). Derived from the config schema: ``git diff v0.44.4
@@ -150,9 +182,22 @@ def mode(environ: Mapping[str, str] | None = None) -> str:
     return value if value in MODES else "refuse"
 
 
+def generic_key(key: str) -> str:
+    """Dotted ``key`` with the entry name under each :data:`NAMED_ENTRY_MAPS` mapping read as
+    ``*``: ``work.validation_trust.gh-actions.on_remote_red`` is
+    ``work.validation_trust.*.on_remote_red``. Any other key is returned unchanged."""
+    for prefix in NAMED_ENTRY_MAPS:
+        head = f"{prefix}."
+        if key.startswith(head):
+            _name, sep, rest = key[len(head) :].partition(".")
+            return f"{head}*{sep}{rest}"
+    return key
+
+
 def minimum_for(key: str) -> str | None:
-    """The recorded minimum reader release of dotted ``key`` (longest matching prefix)."""
-    parts = key.split(".")
+    """The recorded minimum reader release of dotted ``key`` (longest matching prefix), with an
+    entry name read as ``*`` first (:func:`generic_key`)."""
+    parts = generic_key(key).split(".")
     for end in range(len(parts), 0, -1):
         found = KEY_MIN_READER.get(".".join(parts[:end]))
         if found:
@@ -164,7 +209,7 @@ def value_minimum_for(key: str, value) -> str | None:
     """The recorded minimum reader of ``value`` for ``key`` (longest matching prefix), if any."""
     if value is not None and not isinstance(value, str):
         return None  # a list, mapping, number or bool: no recorded floor
-    parts = key.split(".")
+    parts = generic_key(key).split(".")
     for end in range(len(parts), 0, -1):
         found = VALUE_MIN_READER.get(".".join(parts[:end]), {}).get(value)
         if found:
@@ -173,7 +218,7 @@ def value_minimum_for(key: str, value) -> str | None:
 
 
 def _has_value_floor(key: str) -> bool:
-    parts = key.split(".")
+    parts = generic_key(key).split(".")
     return any(".".join(parts[:end]) in VALUE_MIN_READER for end in range(len(parts), 0, -1))
 
 
@@ -349,12 +394,12 @@ def _leaves(dotted: str, value) -> list[tuple[str, object]]:
 
 def _schema_key(dotted: str) -> str:
     """A per-hive override ``hives.<id>.<key>``, or a ``managed_repos[].<key>`` entry key, is read
-    as ``<key>``."""
+    as ``<key>``; an entry name under a :data:`NAMED_ENTRY_MAPS` mapping is read as ``*``."""
     head, sep, tail = dotted.partition("[].")
     if sep and "." not in head:
-        return tail
+        return generic_key(tail)
     parts = dotted.split(".")
-    return ".".join(parts[2:]) if len(parts) > 2 and parts[0] == "hives" else dotted
+    return generic_key(".".join(parts[2:]) if len(parts) > 2 and parts[0] == "hives" else dotted)
 
 
 def preflight(

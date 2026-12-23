@@ -216,8 +216,17 @@ def _read_one_sse_event(
     cursor: str,
     headers: dict[str, str],
     mutate: Callable[[], object],
+    diagnose: Callable[[], str],
 ) -> str:
+    """Open the stream, mutate, and return the first invalidation's id.
+
+    The invalidation is awaited on the stream itself: the mutation runs only after the bridge
+    has answered 200, which it does only once its daemon subscription is open, and nothing here
+    waits on time. A failure reports what the stream carried and the processes' log tails,
+    because the bridge's middleware turns an error inside the stream into a clean end.
+    """
     event_id: str | None = None
+    carried: list[str] = []
     with client.stream(
         "GET",
         "/v1/instances/dev/demo/events",
@@ -226,19 +235,32 @@ def _read_one_sse_event(
     ) as response:
         if response.status_code != 200:
             response.read()
-            raise AssertionError(f"unexpected SSE status {response.status_code}: {response.text}")
+            raise AssertionError(
+                f"unexpected SSE status {response.status_code}: {response.text}\n{diagnose()}"
+            )
         mutate()
         for line in response.iter_lines():
+            carried.append(line[:400])
             if line.startswith("id: "):
                 event_id = line.removeprefix("id: ")
                 break
     if event_id is None:
-        raise AssertionError("Frame Bridge SSE ended without an invalidation")
-    # The client context has sent its disconnect, but Uvicorn's ASGI disconnect task releases
-    # the per-subject stream slot asynchronously.  Model an ordinary client's reconnect backoff
-    # so the next request still gets exactly one attempt: a 503 remains a hard failure below.
-    time.sleep(0.2)
+        raise AssertionError(
+            f"Frame Bridge SSE ended without an invalidation; it carried {carried!r}\n{diagnose()}"
+        )
     return event_id
+
+
+def _log_tails(logs: Path, secrets: tuple[str, ...], *, lines: int = 80) -> str:
+    """The last *lines* of every process log, with the test's own credentials masked."""
+    parts = []
+    for path in sorted(logs.glob("*.log")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for secret in secrets:
+            text = text.replace(secret, "<redacted>")
+        tail = text.splitlines()[-lines:]
+        parts.append(f"--- {path.name} (last {len(tail)} lines) ---\n" + "\n".join(tail))
+    return "\n".join(parts)
 
 
 def _assert_port_released(port: int) -> None:
@@ -298,6 +320,9 @@ def main() -> None:
     bearer_file.chmod(0o600)
     _write_daemon_config(home, verifier)
     caller_token = _new_caller_credentials(credentials)
+
+    def diagnose() -> str:
+        return _log_tails(logs, (bearer, caller_token))
 
     daemon: subprocess.Popen[bytes] | None = None
     bridge: subprocess.Popen[bytes] | None = None
@@ -382,7 +407,25 @@ def main() -> None:
                 mutate=lambda: _run(
                     "bd", "create", "Frame Bridge event one", "--type", "task", cwd=hive, env=env
                 ),
+                diagnose=diagnose,
             )
+
+        # Reconnect across a bridge restart. The bridge admits one stream per subject and frees
+        # that slot only once it notices the disconnect, which Uvicorn reports asynchronously, so
+        # reconnecting to the same process raced that notice (a fixed 0.2 s pause modelled it).
+        # The old process's exit is the handshake instead: its slot dies with it, and the new
+        # process resumes the daemon's cursor exactly as a client reconnecting after a restart.
+        _stop(bridge)
+        bridge, bridge_log = _start(
+            executable_dir / "beadhive-frame-bridge",
+            cwd=hive,
+            env=bridge_env,
+            log_path=logs / "bridge-reconnect.log",
+        )
+        child_pids.append(bridge.pid)
+        handles.append(bridge_log)
+        _wait_for_http(f"{BRIDGE_ORIGIN}/healthz", headers={"Host": GATEWAY_HOST})
+        with httpx.Client(base_url=BRIDGE_ORIGIN, timeout=TIMEOUT, trust_env=False) as client:
             second_cursor = _read_one_sse_event(
                 client,
                 cursor=first_cursor,
@@ -390,6 +433,7 @@ def main() -> None:
                 mutate=lambda: _run(
                     "bd", "create", "Frame Bridge event two", "--type", "task", cwd=hive, env=env
                 ),
+                diagnose=diagnose,
             )
             assert second_cursor.rsplit(":", 1)[0] == first_cursor.rsplit(":", 1)[0]
             assert int(second_cursor.rsplit(":", 1)[1]) == int(first_cursor.rsplit(":", 1)[1]) + 1

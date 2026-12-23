@@ -104,7 +104,7 @@ class GcReleaseError(RuntimeError):
 
 
 def models_release(actor: str) -> Any:
-    models = importlib.import_module("beads_v1_3.models")
+    models = importlib.import_module("bd_api_v0_client.models")
     return models.ReleaseIssueRequest(actor=actor)
 
 

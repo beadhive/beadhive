@@ -201,7 +201,8 @@ def test_cutover_status_rerun_and_rollback(rewound_cluster, kind):
     assert tables["bh_local_ident"] is None  # the identity never reaches the remote
     assert "pre-cutover" in {r["title"] for r in tables["issues"]}
     assert not in_flight.is_stale(LIVE_EPOCH)  # in-flight claims survive the cutover
-    assert out.audit.ok and out.guard.count == fs.TRIGGER_COUNT == 44
+    assert out.audit.ok and out.guard.complete
+    assert out.guard.count == out.guard.expected_count == fs.trigger_count(out.guard.tables)
     assert cluster.remote.view(("bh_writer",))["main"] == out.record.commit
 
     node = _node(a)
@@ -209,7 +210,8 @@ def test_cutover_status_rerun_and_rollback(rewound_cluster, kind):
     d = st.as_dict()
     assert d["cut_over"] and d["epoch"] == LIVE_EPOCH and d["writer"] == "a"
     assert d["cutover"] == out.record.as_dict()
-    assert d["ref_sha"] == ref_sha and d["trigger_count"] == 44
+    assert d["ref_sha"] == ref_sha and d["trigger_count"] == d["trigger_expected"]
+    assert d["trigger_expected"] == out.guard.expected_count
     assert d["fence_audit"]["ok"] and d["findings"] == []
     assert d["ident"] == {"frame": "a", "role": "replica"}
 

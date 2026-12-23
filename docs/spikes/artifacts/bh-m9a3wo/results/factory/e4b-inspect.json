@@ -1,0 +1,171 @@
+{
+  "CapAdd": null,
+  "CapDrop": [
+    "ALL"
+  ],
+  "EnvNames": [
+    "BH_DURABLE_CACHE_DIR",
+    "BH_HERMETIC_FENCE",
+    "BH_SPIKE_FENCE_TMPDIR",
+    "BH_SPIKE_PLANTED_SECRET",
+    "GIT_EDITOR",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "NIX_SSL_CERT_FILE",
+    "PATH",
+    "PWD",
+    "SHELL",
+    "TERM",
+    "TMPDIR",
+    "USER",
+    "XDG_DATA_DIRS",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_CLASS",
+    "XDG_SESSION_ID",
+    "XDG_SESSION_TYPE"
+  ],
+  "Image": "sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+  "IpcMode": "private",
+  "Mounts": [
+    {
+      "Destination": "/tmp",
+      "RW": true,
+      "Type": "volume"
+    },
+    {
+      "Destination": "/nix",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ld.so.conf",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ca-certificates",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.local/lib",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.local/share/mise",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.local/share/uv/python",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.rustup",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/opt",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ld.so.cache",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/group",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/nsswitch.conf",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ssl",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.cargo/bin",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.cache/uv",
+      "RW": true,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ld.so.conf.d",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/alternatives",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/passwd",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/data/bees/beadhive/worktrees/github/beadhive/beadhive/bh-m9a3wo",
+      "RW": true,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/data/bees/beadhive/repos/github/beadhive/beadhive/.git",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.local/bin",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/bees/.nix-profile",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/usr",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/data/bees/beadhive/worktrees/github/beadhive/beadhive/bh-m9a3wo/.git",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/data/bees/beadhive/worktrees/github/beadhive/beadhive/bh-m9a3wo/.beads",
+      "RW": false,
+      "Type": "bind"
+    }
+  ],
+  "NetworkMode": "none",
+  "PidMode": "",
+  "Privileged": false,
+  "ReadonlyRootfs": true,
+  "SecurityOpt": [
+    "no-new-privileges"
+  ],
+  "Tmpfs": {
+    "/home/bees": "rw,uid=8335,gid=8335,mode=0700"
+  },
+  "User": "8335:8335",
+  "UsernsMode": "",
+  "create_err": "",
+  "create_rc": 0
+}

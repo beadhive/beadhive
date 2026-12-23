@@ -16,6 +16,12 @@
 #   content-addressable, so the cache would just miss). Otherwise it is left UNSET, never empty:
 #   an empty value is not unset and disables incremental builds (bh-app-6h0e).
 # - SCCACHE_CACHE_SIZE is always bounded so the cache cannot relocate the disk-exhaustion bug.
+# - SCCACHE_BASEDIRS (the checkout) lets sccache >= 0.21 hit across worktrees at different paths;
+#   SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS keeps CARGO_MANIFEST_DIR/PATH keyed per checkout. A running
+#   shared server reads BASEDIRS per compile from 0.21, so no restart is needed for those; the
+#   server binary itself is only replaced when it is restarted (`sccache --stop-server`, by the
+#   operator). The cache dir is unchanged: the existing ~/.cache/sccache is reused, and entries
+#   written by 0.17.0 stay valid but Rust keys now hash differently, so they miss once and refill.
 # - CARGO_TARGET_DIR moves OFF a memory-backed (tmpfs/ramfs) checkout root, so target/ never spends
 #   RAM (bh-k0z8wb recommendation 6). It goes to a per-checkout directory (the flattened path plus
 #   a short hash of it, so /a_b and /a/b differ) under
@@ -53,6 +59,9 @@ if [ -n "$_rust_wrapper" ]; then
         export SCCACHE_BASEDIRS="$_rust_here"
         unset _rust_here
     fi
+    # With basedirs a library that bakes env!("CARGO_MANIFEST_DIR") could hit from another checkout
+    # and carry that checkout's path, so key those two per checkout (sccache >= 0.21; bh-v0ztsf).
+    export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS="${SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS:-CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH}"
 else
     # An inherited EMPTY value must not survive as "set but empty".
     [ -n "${RUSTC_WRAPPER:-}" ] || unset RUSTC_WRAPPER

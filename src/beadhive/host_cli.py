@@ -60,6 +60,7 @@ import platform
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -164,6 +165,16 @@ runtime_app = typer.Typer(
     ),
 )
 app.add_typer(runtime_app, name="runtime")
+
+# `bh host quiesce on|off|status` (bh-d1d87j) — host quiet mode: one state file under the bh home
+# that `bh work check|submit|merge|finish` and the `just attest` recipes refuse to start under,
+# while runs already in flight finish. Implementation in
+# `beadhive.modules.work.application.host_quiesce`.
+quiesce_app = typer.Typer(
+    no_args_is_help=True,
+    help="host quiet mode: refuse new validation (check, submit, merge, finish, attest) here.",
+)
+app.add_typer(quiesce_app, name="quiesce")
 
 
 _cli_telemetry_initializer: Callable[[], None] | None = None
@@ -2225,11 +2236,19 @@ def _frame_lifecycle(
                 result["local_execution_release"] = installed_release()
             except (ImportError, OSError, ValueError, RuntimeError):
                 result["local_execution_release"] = None
-            result["waived_predicates"] = ["admission_review", "heartbeat_freshness", "conformance"]
+            session_row = result.get("liveness_carrier") == "session"
+            # A session-row frame has no signed beat: its liveness IS the server-stamped
+            # session row, so its freshness is checked, never waived (bh-r70zoy).
+            result["waived_predicates"] = (
+                ["admission_review", "conformance"]
+                if session_row
+                else ["admission_review", "heartbeat_freshness", "conformance"]
+            )
             result["mandatory_checks"] = [
                 "current_authority",
                 "exact_incarnation_and_signer",
-                "registered_release_and_caps",
+                "running_release_and_registered_caps",
+                *(["fresh_session_row_and_measured_release"] if session_row else []),
                 "canonical_hq",
                 "hive_scope_and_requirements",
                 "dispatch_policy",
@@ -2855,6 +2874,36 @@ def _runtime_delegate(subcommand: str, args: list[str], *, target: str | None = 
     raise typer.Exit(host_runtime_verbs.delegate(_runtime_home(), subcommand, args, target=target))
 
 
+@contextmanager
+def _runtime_quiet(verb: str, *, as_json: bool):
+    """Hold host quiet mode for an adopt or switch (bh-d1d87j; docs/HOST-RUNTIME.md,
+    "Quiet mode during adopt and switch"):
+    no new check, submit, merge, finish or attest starts while the release pointer moves. Runs
+    already in flight are not waited for and not interrupted. Quiet this verb set is cleared when
+    it ends, however it ends; quiet that was already on (the operator's) is left on. A state file
+    that cannot be written refuses the verb (exit 1) before it changes anything."""
+    from .modules.work.application import host_quiesce
+
+    stack = ExitStack()
+    try:
+        owned = stack.enter_context(host_quiesce.held(verb))
+    except OSError as exc:
+        reason = f"cannot set host quiet mode: {exc}"
+        if as_json:
+            jsonout.emit({"ok": False, "action": "refused", "reason": reason})
+        else:
+            typer.echo(f"{verb} refused: {reason}", err=True)
+        raise typer.Exit(1) from None
+    if owned is not None and not as_json:
+        typer.echo(
+            f"  quiet on for {verb}: no new check, submit, merge, finish or attest starts here "
+            "until it ends; runs in flight finish",
+            err=True,
+        )
+    with stack:
+        yield owned
+
+
 @runtime_app.command("status")
 def runtime_status_cmd(as_json: bool = _AS_JSON):
     """current, previous, the switch record and every release (runs bh-host-launch status).
@@ -2882,7 +2931,8 @@ def runtime_switch_cmd(
     from . import host_runtime_verbs
 
     args = host_runtime_verbs.switch_args(version, nonce=nonce, state=state, as_json=as_json)
-    _runtime_delegate("switch", args, target=version)
+    with _runtime_quiet("host runtime switch", as_json=as_json):
+        _runtime_delegate("switch", args, target=version)
 
 
 @runtime_app.command("confirm")
@@ -3059,10 +3109,11 @@ def runtime_adopt_cmd(
 
     home = _runtime_home()
     try:
-        seams = host_runtime_adopt.default_seams(home, wheel=wheel)
-        result = host_runtime_adopt.adopt(
-            home, seams, allow_unverified_launcher=allow_unverified_launcher
-        )
+        with _runtime_quiet("host runtime adopt", as_json=as_json):
+            seams = host_runtime_adopt.default_seams(home, wheel=wheel)
+            result = host_runtime_adopt.adopt(
+                home, seams, allow_unverified_launcher=allow_unverified_launcher
+            )
     except (
         host_runtime_adopt.AdoptRefused,
         daemon_supervisor.SupervisorError,
@@ -3113,3 +3164,101 @@ def runtime_unadopt_cmd(
         _runtime_adopt_refused("unadopt", exc, as_json=as_json)
         return
     _runtime_adopt_result(result, as_json=as_json)
+
+
+# ---------------------------------------------------------------- bh host quiesce (bh-d1d87j)
+
+_QUIESCE_AS = typer.Option(
+    None, "--as", help="who is setting quiet (default $BH_DEV, else user@hostname)"
+)
+
+
+def _quiesce_in_flight() -> list[dict]:
+    """In-flight validation runs on this host, from every registered hive's validation ledger."""
+    from . import validation_records
+    from .modules.work.application import host_quiesce
+
+    try:
+        cfg = config.load()
+        hives = [
+            (str(e.get("prefix") or registry.hive_key(e)), registry.hive_dir(e))
+            for e in registry.hives(cfg)
+        ]
+    except Exception:  # noqa: BLE001 - status still reports quiet without a readable config
+        return []
+    return host_quiesce.in_flight(
+        hives, host_id=host.host_id_or_none(), running=validation_records.running_runs
+    )
+
+
+def _quiesce_report(state, *, as_json: bool, note: str | None = None) -> None:
+    from .modules.work.application import host_quiesce
+
+    payload = host_quiesce.status_payload(state, _quiesce_in_flight())
+    if as_json:
+        jsonout.emit(payload)
+        return
+    if note:
+        typer.echo(note)
+    for line in host_quiesce.status_lines(payload):
+        typer.echo(line)
+
+
+@quiesce_app.command("on")
+def quiesce_on_cmd(
+    reason: str = typer.Option(..., "--reason", help="why, shown to every refused verb"),
+    as_: str | None = _QUIESCE_AS,
+    as_json: bool = _AS_JSON,
+):
+    """Make this host quiet: new `bh work check|submit|merge|finish` and `just attest` refuse.
+
+    Runs already in flight finish; `bh host quiesce status` shows them draining. A second `on`
+    replaces the reason and becomes the owner, so an adopt or switch that is holding quiet leaves
+    it on when it ends. Exit 0 quiet, 1 the state file could not be written.
+    """
+    from .modules.work.application import host_quiesce
+
+    path = host_quiesce.state_path()
+    try:
+        before, after = host_quiesce.set_quiet(
+            path, reason=reason, set_by=host_quiesce.default_actor(as_)
+        )
+    except OSError as exc:
+        typer.echo(f"✗ cannot write {path}: {exc}", err=True)
+        raise typer.Exit(1) from None
+    note = (
+        f"quiet was already on (set by {before.set_by}); now owned by {after.set_by}"
+        if before.quiet
+        else None
+    )
+    _quiesce_report(after, as_json=as_json, note=note)
+
+
+@quiesce_app.command("off")
+def quiesce_off_cmd(as_: str | None = _QUIESCE_AS, as_json: bool = _AS_JSON):
+    """End quiet mode on this host; check, submit, merge, finish and attest start again.
+
+    Clears whoever set it, an adopt or switch included. Off already is a no-op. Exit 0 off, 1 the
+    state file could not be written.
+    """
+    from .modules.work.application import host_quiesce
+
+    path = host_quiesce.state_path()
+    try:
+        before, _cleared = host_quiesce.clear(path, cleared_by=host_quiesce.default_actor(as_))
+    except OSError as exc:
+        typer.echo(f"✗ cannot write {path}: {exc}", err=True)
+        raise typer.Exit(1) from None
+    note = None if before.quiet else "quiet was already off"
+    _quiesce_report(host_quiesce.read_state(path), as_json=as_json, note=note)
+
+
+@quiesce_app.command("status")
+def quiesce_status_cmd(as_json: bool = _AS_JSON):
+    """Show whether this host is quiet (reason, who, when) and the validation runs in flight.
+
+    While quiet, runs in flight are reported as draining. Read-only; exit 0.
+    """
+    from .modules.work.application import host_quiesce
+
+    _quiesce_report(host_quiesce.read_state(host_quiesce.state_path()), as_json=as_json)

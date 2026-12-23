@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib  # noqa: F401 - compatibility patch seam
 import contextvars
 import datetime
+import fnmatch
 import importlib
 import json
 import os
@@ -45,7 +46,16 @@ from beadhive_plugins.contracts import CapabilitySelection, DiscoveryResult
 from beadhive_worktrees import (
     WORKTREE_MANAGER,
     WORKTREE_MANAGER_KEY,
+    audit_refresh_tree,
+    classify_unmerged,
+    has_conflict_markers,
     native_worktree_manager_provider_binding,
+    parse_refresh_trailers,
+    parse_unmerged_stages,
+    paths_outside_globs,
+    refresh_message,
+    regenerate_environment,
+    substitute_resolver_argv,
 )
 
 from . import (
@@ -1282,12 +1292,16 @@ def ensure(cfg, hive, bead="", branch="", base_bead="", kind=""):
 #: exactly where it was: ``diverged`` (local upstream behind/diverged from its tracking ref),
 #: ``not-checked-out`` (no seat holds the branch), ``dirty`` (the seat has local changes) and
 #: ``conflict`` (the merge conflicted on ``conflicts`` and was aborted, seat left clean).
+#: The regenerate tier (generated-artifacts ADR A1.4) adds no status: a ``refreshed`` outcome
+#: carries ``regenerated`` / ``retired`` when the tier wrote the bubble, or ``stale`` when it
+#: fell back to the plain merge commit; a ``conflict`` carries the tier's ``reason``.
 REFRESH_APPLIED = ("refreshed", "up-to-date")
 
 
 @dataclass(frozen=True)
 class ContainerRefresh:
-    """The outcome of :func:`refresh_container`; ``detail`` is the one-line reason it stopped."""
+    """The outcome of :func:`refresh_container`; ``detail`` is the one-line reason it stopped
+    (or, for a ``stale`` refresh, the warning)."""
 
     status: str
     behind: int = 0
@@ -1295,6 +1309,14 @@ class ContainerRefresh:
     workdir: Path | None = None
     conflicts: tuple[str, ...] = ()
     detail: str = ""
+    #: ``(entry, path)`` for each path the regenerate tier wrote into the bubble.
+    regenerated: tuple[tuple[str, str], ...] = ()
+    #: Regenerate entries whose check stayed red on a clean merge: plain merge commit instead.
+    stale: tuple[str, ...] = ()
+    #: Retired generated paths the bubble deleted (A1.8).
+    retired: tuple[str, ...] = ()
+    #: Why the regenerate tier did not apply (``conflict``) or fell back (``stale``).
+    reason: str = ""
 
 
 def refresh_subject(branch: str, upstream: str) -> str:
@@ -1332,7 +1354,15 @@ def refresh_container(
 
     Returns a :class:`ContainerRefresh`. `warn=False` (the explicit `bh work refresh` verb,
     bh-d7bncq) suppresses the dispatch-time warnings so the caller can refuse instead; the
-    refresh itself is the same code path either way."""
+    refresh itself is the same code path either way.
+
+    The regenerate tier (generated-artifacts ADR, Amendment 1, A1.4; bh-eceyr0) is opt-in per
+    hive (`work.conflict.regenerate`). With entries configured, a non-fast-forward refresh merges
+    `--no-commit`, runs the entries and their checks, and commits a bubble whose trailers name
+    every path the tier wrote; a conflict whose every unmerged path is eligible is resolved the
+    same way. Any failure aborts with the A1.5 cleanup (conflict) or falls back to the plain merge
+    commit with a `stale` warning (clean merge). The retired-path rule (A1.8) runs even with no
+    entry. With neither, the refresh is byte-for-byte the plain `git merge`."""
 
     def stopped(status: str, detail: str, advice: str = "", **extra) -> ContainerRefresh:
         if warn:
@@ -1404,44 +1434,654 @@ def refresh_container(
             behind=behind,
             workdir=workdir,
         )
-    merged = _run_git(
-        [
-            "git",
-            "-C",
-            str(workdir),
-            "-c",
-            "rerere.enabled=false",
-            "merge",
-            "-m",
-            refresh_subject(branch, upstream),
-            merge_ref,
-        ],
+    return _merge_refresh(
+        entry,
+        branch,
+        upstream,
+        merge_ref,
+        workdir,
+        behind=behind,
+        stale=stale,
+        stopped=stopped,
+        warn=warn,
+    )
+
+
+def _merge_refresh(
+    entry, branch, upstream, merge_ref, workdir: Path, *, behind: int, stale: str, stopped, warn
+) -> ContainerRefresh:
+    """The merge step of :func:`refresh_container`, with the regenerate tier (A1.4).
+
+    No regenerate entry and no retired-path conflict is exactly the plain `git merge`. A
+    fast-forward never runs the tier. Every failure inside the tier is caught: a conflict aborts
+    with the A1.5 cleanup, a clean merge falls back to the plain merge commit."""
+    subject = refresh_subject(branch, upstream)
+    entries = _regenerate_entries(entry)
+    head_res = _run_git(
+        ["git", "-C", str(workdir), "rev-parse", "--verify", "HEAD"], check=False, capture=True
+    )
+    head = (head_res.stdout or "").strip() if head_res.returncode == 0 else ""
+    theirs_res = _run_git(
+        ["git", "-C", str(workdir), "rev-parse", "--verify", f"{merge_ref}^{{commit}}"],
         check=False,
         capture=True,
     )
-    if merged.returncode != 0:
-        unmerged = _run_git(
-            ["git", "-C", str(workdir), "diff", "--name-only", "--diff-filter=U"],
+    theirs = (theirs_res.stdout or "").strip() if theirs_res.returncode == 0 else ""
+    seat = _TierSeat(entry, workdir, branch, head, theirs) if head and theirs else None
+    proceed = " — provisioning from the stale base"
+
+    def merge(*flags: str):
+        return _run_git(
+            [
+                "git",
+                "-C",
+                str(workdir),
+                "-c",
+                "rerere.enabled=false",
+                "merge",
+                *flags,
+                "-m",
+                subject,
+                merge_ref,
+            ],
             check=False,
             capture=True,
         )
-        conflicts = tuple(
-            line.strip() for line in (unmerged.stdout or "").splitlines() if line.strip()
+
+    def done(regenerated=(), retired=(), stale_entries=(), detail="", reason=""):
+        typer.echo(
+            f"✓ refreshed container {branch} from {upstream} ({behind} commit(s))"
+            f"{_tier_summary(regenerated, retired)}"
         )
-        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
+        return ContainerRefresh(
+            "refreshed",
+            behind=behind,
+            merge_ref=merge_ref,
+            workdir=workdir,
+            detail=detail,
+            regenerated=tuple(regenerated),
+            stale=tuple(stale_entries),
+            retired=tuple(retired),
+            reason=reason,
+        )
+
+    def conflicted(conflicts, reason="", outcome="CONFLICTS"):
         paths = f" ({', '.join(conflicts)})" if conflicts else ""
+        tier = f"; regenerate tier: {reason}" if reason else ""
         return stopped(
             "conflict",
-            f"{stale} and merging it CONFLICTS{paths}",
+            f"{stale} and merging it {outcome}{paths}{tier}",
             f"{proceed}; resolve the conflicting paths through a reviewed child or an upstream "
             f"forward fix, then run {refresh_verb(branch)} (or rerun `bh work assign` / "
             "`bh work claim`); do not merge upstream into the container by hand",
             behind=behind,
             workdir=workdir,
             conflicts=conflicts,
+            reason=reason,
         )
-    typer.echo(f"✓ refreshed container {branch} from {upstream} ({behind} commit(s))")
-    return ContainerRefresh("refreshed", behind=behind, merge_ref=merge_ref, workdir=workdir)
+
+    def unclean(conflicts, reason, outcome="CONFLICTS"):
+        dirty = ", ".join(dirty_paths(workdir)) or "(unknown)"
+        return conflicted(
+            conflicts, f"{reason}; cleanup could NOT restore a clean seat, dirty: {dirty}", outcome
+        )
+
+    # a fast-forward's result is upstream's own tree: the tier never runs on it (A1.4)
+    tiered = bool(entries and seat) and (
+        _run_git(
+            ["git", "-C", str(workdir), "merge-base", "--is-ancestor", head, merge_ref],
+            check=False,
+            capture=True,
+        ).returncode
+        != 0
+    )
+    merged = merge("--no-ff", "--no-commit") if tiered else merge()
+    if merged.returncode == 0 and not tiered:
+        return done()
+    if merged.returncode == 0:
+        try:
+            return done(*_tier_bubble(seat, subject, _RegenerateRun(workdir, entries, {}, ())))
+        except Exception as exc:  # noqa: BLE001 - refresh never blocks dispatch (A1.4)
+            reason = str(exc) or type(exc).__name__
+            names = tuple(getattr(exc, "entries", ())) or tuple(e.name for e in entries)
+        if not _tier_cleanup(seat):
+            return unclean((), reason)
+        merged = merge()
+        if merged.returncode == 0:
+            detail = (
+                f"refreshed {branch} from {upstream} with the plain merge commit, but regenerate "
+                f"entry {', '.join(names)} is STALE ({reason}); a later gate on the container "
+                "fails until its generated files are regenerated"
+            )
+            if warn:
+                typer.echo(f"WARNING: {detail}", err=True)
+            return done(stale_entries=names, detail=detail, reason=reason)
+        # the textual merge was clean, so this is not a conflict: say what actually failed
+        failed = (
+            f"{reason}; the tier was abandoned, then the plain merge commit failed"
+            f"{_last_line(merged.stderr or merged.stdout)}"
+        )
+        if not _tier_cleanup(seat):
+            return unclean((), failed, "FAILED")
+        return conflicted((), failed, "FAILED")
+    unmerged = _run_git(
+        ["git", "-C", str(workdir), "diff", "--name-only", "--diff-filter=U"],
+        check=False,
+        capture=True,
+    )
+    conflicts = tuple(line.strip() for line in (unmerged.stdout or "").splitlines() if line.strip())
+    stages = _unmerged_stages(workdir)
+    found = classify_unmerged(stages, entries, RETIRED_GENERATED_PATHS)
+    if seat and stages and not found.ineligible:
+        try:
+            tier = _RegenerateRun(workdir, entries, dict(found.eligible), found.retired)
+            return done(*_tier_bubble(seat, subject, tier))
+        except Exception as exc:  # noqa: BLE001 - refresh never blocks dispatch (A1.4)
+            reason = str(exc) or type(exc).__name__
+        if not _tier_cleanup(seat):
+            return unclean(conflicts, reason)
+        return conflicted(conflicts, reason)
+    if not entries or not seat:
+        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
+        return conflicted(conflicts)
+    reason = "; ".join(f"{path}: {why}" for path, why in found.ineligible) or "merge failed"
+    reason = f"not eligible ({reason})"
+    if not _tier_cleanup(seat):
+        return unclean(conflicts, reason)
+    return conflicted(conflicts, reason)
+
+
+# ---- regenerate tier (generated-artifacts ADR, Amendment 1, A1.3-A1.8; bh-eceyr0) -----------
+
+#: The three generated files `bh-cdppxv` stopped writing, reading and guarding (A1.8). A refresh
+#: whose upstream deleted one while the container still modified it resolves the modify/delete
+#: by deleting the path, with no config key and even when no regenerate entry is configured.
+RETIRED_GENERATED_PATHS = frozenset(
+    {
+        "docs/design/config-module-structural-metrics.json",
+        "docs/design/module-inventory-v1.json",
+        "docs/design/transport-projection-inventory-v1.json",
+    }
+)
+
+#: Seconds between SIGTERM and SIGKILL for a tier command past its timeout (A1.5 rule 4).
+TIER_KILL_GRACE_SECONDS = 10.0
+#: Where a resolver's three stage files live while it runs: inside the seat, because a fenced
+#: command (`scripts/isolate`) sees a private tmpfs `/tmp`. Removed before rule 2 reads the tree.
+_TIER_STAGE_DIR = Path(".bh") / "regenerate-stages"
+
+
+class _TierAbort(Exception):
+    """A regenerate-tier rule or command failed. ``str()`` names the entry and the rule;
+    ``entries`` names the entries the clean-merge fallback reports as stale."""
+
+    def __init__(self, reason: str, entries: tuple[str, ...] = ()):
+        super().__init__(reason)
+        self.entries = entries
+
+
+@dataclass(frozen=True)
+class TierCommandResult:
+    """One tier command's outcome; ``returncode`` is ``None`` when it timed out."""
+
+    returncode: int | None
+    output: str = ""
+
+    @property
+    def timed_out(self) -> bool:
+        return self.returncode is None
+
+
+def _signal_group(pgid: int, sig: int, killpg) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        killpg(pgid, sig)
+
+
+def run_tier_command(
+    argv,
+    *,
+    cwd: Path,
+    env: dict,
+    timeout: float,
+    popen=None,
+    killpg=None,
+    grace: float = TIER_KILL_GRACE_SECONDS,
+) -> TierCommandResult:
+    """Run one regenerate-tier command (A1.5 rule 4, A1.6) in a new session.
+
+    A missing executable is exit 127. Past `timeout` the whole process group gets SIGTERM, then
+    SIGKILL after `grace` seconds. A command that exits in time still has its process group
+    killed afterwards, so nothing it left running in the background outlives it and writes into
+    the seat while the tier stages. `popen` / `killpg` are seams for tests."""
+    import signal
+
+    popen = popen or subprocess.Popen
+    killpg = killpg or os.killpg
+    try:
+        proc = popen(
+            list(argv),
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as exc:  # missing executable, not executable: a non-zero exit (rule 4)
+        return TierCommandResult(127, f"{argv[0] if argv else '?'}: {exc.strerror or exc}")
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        _signal_group(proc.pid, signal.SIGKILL, killpg)  # leftovers of a finished command
+        return TierCommandResult(proc.returncode, (out or b"").decode("utf-8", "replace"))
+    _signal_group(proc.pid, signal.SIGTERM, killpg)
+    try:
+        proc.communicate(timeout=grace)
+    except subprocess.TimeoutExpired:
+        _signal_group(proc.pid, signal.SIGKILL, killpg)
+        proc.kill()
+        proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+    return TierCommandResult(None, f"timed out after {timeout:g}s; process group killed")
+
+
+def _tier_git(workdir: Path, *args, check: bool = True, text_input=None):
+    """git in the seat; a failure raises :class:`_TierAbort` unless ``check=False``."""
+    res = _run_git(
+        ["git", "-C", str(workdir), *args],
+        check=False,
+        capture=True,
+        **({"text_input": text_input} if text_input is not None else {}),
+    )
+    if check and res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip().splitlines()
+        verb = next((arg for arg in args if not arg.startswith("-")), "?")
+        raise _TierAbort(f"git {verb} failed: {detail[-1] if detail else res.returncode}")
+    return res
+
+
+#: ``git --literal-pathspecs``: rule 3 stages the exact path list, so no path is a pathspec glob.
+_LITERAL = "--literal-pathspecs"
+
+
+def _nul_paths(output: str) -> list[str]:
+    return [path for path in (output or "").split("\0") if path]
+
+
+def _unmerged_stages(workdir: Path) -> dict[str, frozenset[int]]:
+    res = _tier_git(workdir, "ls-files", "-u", "-z", check=False)
+    return parse_unmerged_stages(res.stdout or "") if res.returncode == 0 else {}
+
+
+def _changed_paths(workdir: Path) -> set[str]:
+    """A1.5 rule 2's changed set: the working tree against the merge's own index (so paths the
+    merge staged do not appear), plus untracked, non-ignored files."""
+    diff = _tier_git(workdir, "diff", "--name-only", "-z")
+    untracked = _tier_git(workdir, "ls-files", "--others", "--exclude-standard", "-z")
+    return set(_nul_paths(diff.stdout)) | set(_nul_paths(untracked.stdout))
+
+
+def _index_entries(workdir: Path) -> dict[str, tuple[str, ...]]:
+    """The seat's index, one ``ls-files -s -v`` record list per path (mode, blob, stage and the
+    assume-unchanged / skip-worktree tag), so any staging by a tier command shows."""
+    records: dict[str, list[str]] = {}
+    for record in _nul_paths(_tier_git(workdir, "ls-files", "-s", "-v", "-z").stdout):
+        meta, _tab, path = record.partition("\t")
+        records.setdefault(path, []).append(meta)
+    return {path: tuple(sorted(metas)) for path, metas in records.items()}
+
+
+def _symbolic_head(workdir: Path) -> str:
+    res = _tier_git(workdir, "symbolic-ref", "-q", "HEAD", check=False)
+    return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+
+@dataclass(frozen=True)
+class _TierSeat:
+    """The refresh the tier runs in: the seat on `branch` at the recorded `head`, merging the
+    upstream commit `theirs` (resolved before the merge, so no command can repoint it)."""
+
+    entry: dict
+    workdir: Path
+    branch: str
+    head: str
+    theirs: str
+
+    @property
+    def ref(self) -> str:
+        return f"refs/heads/{self.branch}"
+
+
+def _tier_cleanup(seat: _TierSeat) -> bool:
+    """A1.5 abort and cleanup: abort the merge, hard-reset to the recorded `head`, remove
+    untracked non-ignored output (`git clean -fd`, no `-x`), then assert the seat is clean, on
+    the container branch, at `head`. A command that switched or detached `HEAD` is undone first,
+    so the reset moves the container branch and no other ref."""
+    workdir = seat.workdir
+    with contextlib.suppress(OSError):
+        shutil.rmtree(workdir / _TIER_STAGE_DIR)
+    if _symbolic_head(workdir) != seat.ref:
+        _tier_git(workdir, "symbolic-ref", "HEAD", seat.ref, check=False)
+    _tier_git(workdir, "merge", "--abort", check=False)
+    _tier_git(workdir, "reset", "-q", "--hard", seat.head, check=False)
+    _tier_git(workdir, "clean", "-q", "-fd", check=False)
+    at = _tier_git(workdir, "rev-parse", "--verify", "HEAD", check=False)
+    return (
+        is_clean(workdir)
+        and _symbolic_head(workdir) == seat.ref
+        and (at.stdout or "").strip() == seat.head
+    )
+
+
+def _last_line(output: str) -> str:
+    lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
+    return f": {lines[-1][:200]}" if lines else ""
+
+
+class _RegenerateRun:
+    """One refresh's run of the tier over a merged, uncommitted seat (A1.4 order, A1.5 rules).
+
+    `conflicted` maps each entry-eligible conflicted path to its entry's name; `retired` holds
+    the retired paths chosen at classification, which nothing touches until staging."""
+
+    def __init__(self, workdir: Path, entries, conflicted: dict[str, str], retired):
+        self.workdir = workdir
+        self.entries = list(entries)
+        self.conflicted = dict(conflicted)
+        self.retired = tuple(sorted(retired))
+        self.ran: list = []
+        self.env_base = dict(os.environ)
+        # the merge's own index: only the rule 3 staging step may change it
+        self.index = _index_entries(workdir)
+
+    def _command(self, entry, what: str, argv) -> TierCommandResult:
+        env = regenerate_environment(self.env_base, str(self.workdir), list(entry.pythonpath))
+        # looked up per call so tests can substitute the module's `run_tier_command`
+        result = run_tier_command(argv, cwd=self.workdir, env=env, timeout=float(entry.timeout))
+        self._index_unchanged(entry, what)
+        return result
+
+    def _index_unchanged(self, entry, what: str) -> None:
+        """A1.5 rule 2 for the index: rule 2's diff reads the working tree against the CURRENT
+        index, so a command that stages a path itself would hide it; any index change aborts."""
+        now = _index_entries(self.workdir)
+        if now != self.index:
+            changed = sorted(
+                p for p in set(now) | set(self.index) if now.get(p) != self.index.get(p)
+            )
+            raise _TierAbort(
+                f"entry {entry.name!r}: {what} changed the index at {', '.join(changed)}; only the "
+                "tier stages, and only its exact path list (rule 2)",
+                (entry.name,),
+            )
+
+    def _require(self, entry, what: str, argv) -> None:
+        result = self._command(entry, what, argv)
+        if result.timed_out:
+            raise _TierAbort(
+                f"entry {entry.name!r}: {what} timed out after {entry.timeout}s (rule 4)",
+                (entry.name,),
+            )
+        if result.returncode != 0:
+            raise _TierAbort(
+                f"entry {entry.name!r}: {what} exited {result.returncode} (rule 4)"
+                f"{_last_line(result.output)}",
+                (entry.name,),
+            )
+
+    def _check_green(self, entry) -> bool:
+        result = self._command(entry, "check", entry.check)
+        return not result.timed_out and result.returncode == 0
+
+    def _ran_globs(self) -> list[str]:
+        return [glob for entry in self.ran for glob in entry.paths]
+
+    def _rule2(self, entry=None) -> set[str]:
+        changed = _changed_paths(self.workdir)
+        outside = paths_outside_globs(
+            changed, set(self.conflicted) | set(self.retired), self._ran_globs()
+        )
+        if outside:
+            who = f"entry {entry.name!r}" if entry is not None else "the tier"
+            raise _TierAbort(
+                f"{who} changed {', '.join(outside)}, outside the globs of the entries that ran "
+                "(rule 2)",
+                (entry.name,) if entry is not None else tuple(e.name for e in self.ran),
+            )
+        return changed
+
+    def _resolve(self, entry, path: str) -> None:
+        stage_root = self.workdir / _TIER_STAGE_DIR / secrets.token_hex(4)
+        files = {}
+        for stage, name in ((1, "base"), (2, "ours"), (3, "theirs")):
+            target = stage_root / name / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("wb") as handle:
+                res = subprocess.run(
+                    ["git", "-C", str(self.workdir), "cat-file", "blob", f":{stage}:{path}"],
+                    stdout=handle,
+                    stderr=subprocess.PIPE,
+                    env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                    check=False,
+                )
+            if res.returncode != 0:
+                raise _TierAbort(f"entry {entry.name!r}: cannot read stage :{stage}:{path}")
+            files[name] = str(target)
+        try:
+            argv = substitute_resolver_argv(entry.run, path=path, **files)
+            self._require(entry, f"resolver run on {path}", argv)
+            (self.workdir / path).write_bytes(Path(files["ours"]).read_bytes())
+        finally:
+            shutil.rmtree(self.workdir / _TIER_STAGE_DIR, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                (self.workdir / _TIER_STAGE_DIR).parent.rmdir()  # only if empty
+
+    def run(self) -> tuple[tuple[str, str], ...]:
+        """Resolvers, generators, every check, rules 1/2/4. Returns the ``(entry, path)`` pairs
+        to stage (rule 3 is :meth:`stage`); raises :class:`_TierAbort` on any failure."""
+        before = {path: (self.workdir / path).read_bytes() for path in self.conflicted}
+        by_name = {entry.name: entry for entry in self.entries}
+        for path, name in sorted(self.conflicted.items()):
+            entry = by_name[name]
+            if entry.kind == "resolver":
+                self._resolve(entry, path)
+                if entry not in self.ran:
+                    self.ran.append(entry)
+        for entry in self.entries:
+            if entry.kind != "generator":
+                continue
+            owns_conflict = entry.name in self.conflicted.values()
+            if owns_conflict or not self._check_green(entry):
+                self._require(entry, "run", entry.run)
+                self.ran.append(entry)
+                self._rule2(entry)
+        red = [entry.name for entry in self.entries if not self._check_green(entry)]
+        if red:
+            raise _TierAbort(
+                f"entry {', '.join(map(repr, red))}: check still red after the tier (rule 4)",
+                tuple(red),
+            )
+        for path, name in sorted(self.conflicted.items()):
+            target = self.workdir / path
+            owner = f"entry {name!r}: conflicted {path}"
+            if not target.is_file():
+                raise _TierAbort(f"{owner} was removed, not rewritten (rule 1)")
+            data = target.read_bytes()
+            if data == before[path]:
+                raise _TierAbort(f"{owner} was not rewritten (rule 1)")
+            if has_conflict_markers(data):
+                raise _TierAbort(f"{owner} still holds conflict markers (rule 1)")
+        changed = self._rule2()
+        out = []
+        for path in sorted(changed - set(self.retired)):
+            name = self.conflicted.get(path) or next(
+                entry.name
+                for entry in self.ran
+                if any(fnmatch.fnmatch(path, glob) for glob in entry.paths)
+            )
+            out.append((name, path))
+        return tuple(out)
+
+    def stage(self, regenerated) -> None:
+        """A1.5 rule 3: explicit paths only, then the post-check."""
+        for path in self.retired:
+            _tier_git(self.workdir, _LITERAL, "rm", "-q", "--", path)
+        paths = [path for _name, path in regenerated]
+        if paths:
+            _tier_git(self.workdir, _LITERAL, "add", "--", *paths)
+        left = _tier_git(self.workdir, "diff", "--name-only", "--diff-filter=U", "-z")
+        if _nul_paths(left.stdout):
+            raise _TierAbort(f"unmerged after staging: {', '.join(_nul_paths(left.stdout))}")
+        for path in self.retired:
+            indexed = _tier_git(self.workdir, _LITERAL, "ls-files", "-s", "--", path)
+            if (indexed.stdout or "").strip() or (self.workdir / path).exists():
+                raise _TierAbort(f"retired {path} is still in the index or tree (rule 3)")
+
+
+def _regenerate_entries(entry) -> list:
+    """The hive's regenerate entries (per hive only, A1.7); any read failure is no tier."""
+    try:
+        return list(config.regenerate_entries(None, entry))
+    except Exception:  # noqa: BLE001 - refresh never blocks dispatch
+        return []
+
+
+def _commit_bubble(seat: _TierSeat, message: str, entries) -> None:
+    """Commit the staged merge as the refresh bubble: first parent the recorded `head`, second
+    the upstream commit recorded before the merge, tree the index. Built with `git commit-tree`
+    like :func:`record_absorbed_refresh` (signed exactly when the seat signs its commits), so no
+    commit hook runs tree code outside the entries' own fence.
+
+    Before any ref moves, the commit must pass the same trailer and tree audit every lifecycle
+    guard runs on it (A1.11), and `refs/heads/<branch>` is moved explicitly, from `head` only,
+    with `HEAD` still attached to it."""
+    workdir = seat.workdir
+    if _symbolic_head(workdir) != seat.ref:
+        raise _TierAbort(f"HEAD is no longer {seat.ref} (a tier command switched branches)")
+    merging = _tier_git(workdir, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
+    if (merging.stdout or "").strip() != seat.theirs:
+        raise _TierAbort(f"MERGE_HEAD is no longer the refreshed upstream {seat.theirs[:12]}")
+    tree = _tier_git(workdir, "write-tree").stdout.strip()
+    signing = ["-S"] if _signs_commits(workdir) else []
+    made = _tier_git(
+        workdir,
+        "commit-tree",
+        *signing,
+        tree,
+        "-p",
+        seat.head,
+        "-p",
+        seat.theirs,
+        "-F",
+        "-",
+        text_input=message,
+    )
+    bubble = made.stdout.strip()
+    errors = _bubble_audit_errors(seat, bubble, entries)
+    if errors:
+        raise _TierAbort(f"the bubble fails the refresh audit: {'; '.join(errors)}")
+    _tier_git(workdir, "update-ref", "-m", "refresh: regenerate tier", seat.ref, bubble, seat.head)
+    _tier_git(workdir, "merge", "--quit")
+
+
+def _bubble_audit_errors(seat: _TierSeat, bubble: str, entries) -> list[str]:
+    """The A1.11 trailer and tree audit on a bubble the tier has written but not yet recorded:
+    its tree against ``git merge-tree`` of `head` and the upstream commit, its trailers against
+    the entries this refresh ran with."""
+    remerge = refresh_remerge(seat.entry, bubble, seat.head, seat.theirs)
+    if remerge is None:
+        return [f"cannot re-merge {seat.head[:12]} and {seat.theirs[:12]} to audit the bubble"]
+    return audit_refresh_tree(
+        bubble[:12],
+        parse_refresh_trailers(remerge.trailers),
+        differing=remerge.differing,
+        conflicted=remerge.conflicted,
+        entry_globs={item.name: list(item.paths) for item in entries},
+        retired_paths=RETIRED_GENERATED_PATHS,
+        present=remerge.present,
+    )
+
+
+def _tier_bubble(
+    seat: _TierSeat, subject: str, tier: _RegenerateRun
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """Run `tier`, stage and commit the bubble; returns ``(regenerated, retired)``."""
+    regenerated = tier.run()
+    tier.stage(regenerated)
+    message = refresh_message(subject, regenerated, tier.retired)
+    _commit_bubble(seat, message, tier.entries)
+    return regenerated, tier.retired
+
+
+def _tier_summary(regenerated, retired) -> str:
+    parts = []
+    if regenerated:
+        names = ", ".join(sorted({name for name, _path in regenerated}))
+        parts.append(f"regenerated {len(regenerated)} path(s) via {names}")
+    if retired:
+        parts.append(f"retired {len(retired)} path(s)")
+    return f"; {'; '.join(parts)}" if parts else ""
+
+
+@dataclass(frozen=True)
+class RefreshRemerge:
+    """What the refresh-bubble tree audit (A1.11 check 2) compares, read from the main clone.
+
+    ``differing``: paths where the bubble's tree differs (blob or mode) from
+    ``git merge-tree --write-tree <first> <second>``; ``conflicted``: the paths that re-merge
+    reports as conflicted; ``trailers``: the bubble's parsed trailer block; ``present``: the
+    :data:`RETIRED_GENERATED_PATHS` the bubble's tree still holds."""
+
+    differing: tuple[str, ...]
+    conflicted: tuple[str, ...]
+    trailers: str
+    present: frozenset[str]
+
+
+def refresh_remerge(entry, sha: str, first: str, second: str) -> RefreshRemerge | None:
+    """Re-merge a refresh bubble's two parents and diff the result against its tree.
+
+    Read-only on the hive: `git merge-tree --write-tree` writes the merged tree's new objects
+    into a throwaway object directory (the hive's own objects are an alternate), so a guard
+    never adds objects to the shared store. ``None`` when any step fails, which the audit
+    refuses (fail closed)."""
+    main = registry.hive_dir(entry)
+    common = _run_git(
+        ["git", "-C", str(main), "rev-parse", "--git-common-dir"], check=False, capture=True
+    )
+    if common.returncode != 0 or not (common.stdout or "").strip():
+        return None
+    objects = (Path(main) / common.stdout.strip()).resolve() / "objects"
+    with tempfile.TemporaryDirectory(prefix="bh-refresh-audit-") as scratch:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env |= {"GIT_OBJECT_DIRECTORY": scratch, "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+
+        def git(*args):
+            return run(["git", "-C", str(main), *args], check=False, capture=True, env=env)
+
+        merged = git(
+            "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", first, second
+        )
+        fields = (merged.stdout or "").split("\0")
+        if merged.returncode not in (0, 1) or not fields[0].strip():
+            return None
+        tree, conflicted = fields[0].strip(), tuple(sorted({p for p in fields[1:] if p}))
+        diff = git("diff-tree", "-r", "--no-renames", "--name-only", "-z", tree, sha)
+        trailers = git("log", "-1", "--format=%(trailers:only,unfold)", sha)
+        listed = git(
+            "ls-tree", "-r", "--name-only", "-z", sha, "--", *sorted(RETIRED_GENERATED_PATHS)
+        )
+        if diff.returncode != 0 or trailers.returncode != 0 or listed.returncode != 0:
+            return None
+        return RefreshRemerge(
+            differing=tuple(sorted({p for p in (diff.stdout or "").split("\0") if p})),
+            conflicted=conflicted,
+            trailers=trailers.stdout or "",
+            present=frozenset(p for p in (listed.stdout or "").split("\0") if p),
+        )
 
 
 def _signs_commits(workdir) -> bool:

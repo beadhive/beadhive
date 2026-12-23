@@ -314,3 +314,22 @@ def test_stale_no_skew_record_still_warns_not_a_silent_all_clear(tmp_path, monke
     assert "unverified" in warns[0]
     # The prior record itself is untouched (refresh never writes a placeholder on failure).
     assert hive_schema.load(hq_dir, "github", "acme", "zf") == old_but_clean_record
+
+
+def test_names_a_failed_local_probe_once(tmp_path, monkeypatch):
+    """bh-nzprm1: bd is installed but the isolated scratch probe failed — doctor says so (one
+    line, with the reason) instead of going silent."""
+    hq_dir = _hq(tmp_path)
+    _checkout(tmp_path)
+    monkeypatch.setattr(doctor.config, "hq_dir", lambda: hq_dir)
+    failed = dolt_health.SchemaProbeResult(
+        None,
+        "probe failed: bd init against the scratch directory failed: boom",
+        None,
+        dolt_health.REASON_PROBE_FAILED,
+    )
+    monkeypatch.setattr(dolt_health, "local_bd_schema_version", lambda **k: failed)
+    warns = doctor._bd_schema_skew_warnings({}, [_entry()], tmp_path)
+    assert len(warns) == 1
+    assert "probe failed" in warns[0]
+    assert "boom" in warns[0]

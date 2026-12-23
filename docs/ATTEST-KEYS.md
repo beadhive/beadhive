@@ -98,6 +98,59 @@ through to the existing path unchanged: the aggregate `work.validate.push-main` 
 full gate in `scripts/main-push-gate.sh`. With the flag off, nothing here runs and the hook behaves
 as before. The hook file holds no logic; the decision lives in `prepush.check_push_main`.
 
+### Check-phase subset of a key routed remotely at submit
+
+When `work.validation_routing` sends a key to a remote entry for submit, `bh work check` need not
+run all of it locally: its full command runs at submit, before review and merge (bh-xx29pj). A
+hive opts a key in by defining the justfile recipe `check-subset-<key>` (the prefix is
+`work.gate.check_subset.recipe_prefix`). At `check`, and only there, `bh` then runs
+`just check-subset-<key> <base>` (the check's measuring base) in place of the key's command,
+locally and never routed, when all of these hold; otherwise it runs the full key as before:
+
+- `work.gate.check_subset.enabled` is not `false` (per hive over global, default `true`);
+- `work.gate.model` is `keys`;
+- the `submit` profile requires the key, so a full run follows;
+- the entry submit's router would try first for the key is remote: the effective
+  `work.validation_routing` (the hive over the global section, then this host's `enabled: false`)
+  is walked in priority order with the router's static skips (`accepts.keys`) and duration skip
+  (`accepts.max_expected_s` against the key's measured or declared expected wall), so a local
+  entry listed first, or a remote whose `max_expected_s` excludes the key, runs the full key at
+  check. Health, capacity and trust are the submit gate's runtime facts: wherever submit then
+  places the key, it runs the full command.
+
+Check prints one line per key with a subset recipe: the subset command and why, or
+`full key at check` and why. The subset's verdict is recorded under its own command, so it never
+stands in for the key: submit's exact-tree reuse looks up the key's full command and runs it. A
+change that breaks a case outside the subset therefore fails at submit, before review and merge.
+
+This repository's `check-subset-rust` runs what `attest-rust` runs, except that its test step
+(`scripts/rust-check-subset.py`) builds the workspace exactly as `cargo test --workspace` does and
+runs every unit and integration test binary but the payload parity binaries (`native_replay`,
+`native_config_write`, `native_config_parity`, `native_bd`) that no changed path selects; it
+leaves the `uv-download` feature build (its clippy pass and its tests) and the doctests to the
+full key. The selection fails closed. Each parity binary's inputs are listed file by file: native
+operation sources (with the code each one uses, so `ops/work_read.rs` selects `native_bd` too),
+recordings and templates, the replay's harness import closure, the parity fixture and the
+payload's config side. A changed path under a watched tree (every crate, the workspace manifests,
+`Cargo.lock`, `rust-toolchain.toml`, `tests/oracle`, `tests/harness`, the fence,
+`pyproject.toml`, `uv.lock`) that no input attributes, and that is not on the justified inert list
+(non-parity test binaries, `#[cfg(test)]` modules, the generator crate, unread fixtures), runs all
+four parity binaries and is reported as an unattributed shim/build/harness change. Shim code
+outside the native operations, `build.rs`, `buildscript/`, `vendor/`, the manifests and any new
+file fall there. Guard tests require that every crate source and build input is attributed, inert
+or runs all four, and that no file runs fewer parity binaries than a file that uses it. The script
+prints which parity binaries run and the paths that chose them.
+
+Measured on the factory (bh-xx29pj, cold target directory, warm sccache, binaries one at a time):
+the full key 5.2 min. The fail-closed subset with all four parity binaries took 3.5 min (load 3 to
+5): fmt and clippy 47 s, the test build 43 s, the non-parity test binaries 24 s, the parity
+binaries 77 s (`native_replay` 39 s, `native_config_write` 18 s, `native_config_parity` 14 s,
+`native_bd` 7 s), `bd-api-v0-client-check` and `cargo deny` 19 s. Without them that is about
+2.2 min, and about 2.9 min with `native_replay` alone (one replay-only operation's source). The
+first table, which failed open, measured 2.2 to 3.6 min with no parity binary and 4.0 min with all
+four at load 3 to 7; the difference is which changes select them, not their cost. A change to
+`runtime/launch.rs` or `Cargo.lock` ran no parity binary there and runs all four now.
+
 ### HQ is the single catalog source
 
 The key catalog (`work.attest.keys`) lives only in HQ, per hive. There is no repo manifest and no
@@ -119,6 +172,8 @@ them resolve per hive over the global value; `bh config validate` checks them.
 | `work.gate.carry.high_water` | unset: on under `keys`, off under `legacy` | Set `false` to restore single-hop carry sourcing. |
 | `work.gate.carry.max_roots` | `3` | Set `0` to disable the ledger scan for extra roots (the base's own root is still tried). |
 | `work.gate.push.accept_attested_green` | `false` | Set `false`. The push hook goes back to the aggregate lookup and the full gate. |
+| `work.gate.check_subset.enabled` | `true` | Set `false`. `check` runs every key's full command again. Only keys with a `check-subset-<key>` recipe are concerned. |
+| `work.gate.check_subset.recipe_prefix` | `check-subset-` | Remove the override. |
 | `work.attest.drift_check` | unset | Unset it. Under `model: keys` an unset command counts as drift (the phase's legacy command runs, no key proof is recorded), so set it before switching to `keys`. |
 | `work.attest.drift_check_timeout_seconds` | `60` (must be greater than 0) | Remove the override. A timeout counts as drift. |
 
@@ -204,13 +259,13 @@ attestation without interpreting key evidence as aggregate proof.
 | `docs` | `just attest-docs` | `attest:docs` | Markdown lint |
 | `unit` | `just attest-unit` | `attest:unit` | Ruff and licence policy |
 | `stateful` | `just attest-stateful` | `attest:stateful` | Native stateful suite (hermetic fence) |
-| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory drift check |
+| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory totality check |
 | `integration` | `just attest-integration` | `attest:integration` | Landing integration tests |
 | `architecture-contracts` | `just attest-architecture-contracts` | `attest:architecture-contracts` | Architecture, transport, wire, and proof contracts |
-| `packages` | `just attest-packages` | `attest:packages` | Ruff and tests for every other `packages/*` distribution; also runs the module-inventory drift check |
+| `packages` | `just attest-packages` | `attest:packages` | Ruff and tests for every other `packages/*` distribution; also runs the module-inventory totality check |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and tests for `packages/beadhive-bd-cli` only |
 | `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
-| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny; also runs the module-inventory drift check |
+| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, the generated bd `/v0` client's drift check, cargo-deny; also runs the module-inventory totality check |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
 
 The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
@@ -218,8 +273,12 @@ The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Deci
 its members under `crates/` (bh-3aosny). With no root `Cargo.toml` the recipe prints
 `no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace; a `crates/`
 directory or `Cargo.lock` without a root `Cargo.toml` fails instead. With a root manifest it
-runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`
-and `rust-deny`, each sourcing `scripts/rust-env.sh`. That helper finds cargo on `PATH` or in
+runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`,
+`bd-api-v0-client-check` and `rust-deny`, each sourcing `scripts/rust-env.sh`.
+`bd-api-v0-client-check` (bh-euz8ao) is the Rust analogue of `beads-client-check`'s
+`regenerate.py`: it checks the pinned `/v0` spec's sha256, regenerates
+`crates/beadhive/src/bd_api_v0/generated.rs` in memory with progenitor and fails on any byte of
+difference; `just bd-api-v0-client-regen` rewrites it. That helper finds cargo on `PATH` or in
 rustup's proxy directory and cargo-deny on `PATH` or through `mise which`, and wires sccache
 lazily: `CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset.
 `CARGO_BUILD_JOBS` follows the broker grant (`BH_GRANT_CPUS`) first, then an inherited value,
@@ -236,6 +295,35 @@ needed. Wall time was 13 s cold and 10 s warm because this workspace is small. T
 reported by `just rust-cache-stats`. Caveat: the measurement used an isolated cache (its own
 `SCCACHE_DIR` and port), only `just rust-build` on a small workspace; clippy and test were not
 measured.
+
+Stray-server cap and basedirs (bh-rn5oyv, 2026-12-22): every cargo call in this repo (the `rust-*`
+recipes and `cargo build --release`) sources `scripts/rust-env.sh`, and nothing else sets
+`RUSTC_WRAPPER`, so the only paths that start a server without that env are a bare `sccache`
+command (such as `sccache --show-stats`) and an agent's own cargo with a wrapper exported. Such a
+server kept the 10 GiB default cap and no basedirs until it idled out. `just rust-cache-pin`
+(`scripts/sccache-pin.sh`) writes `[cache.disk] size` (30 GiB) to the per-user sccache config
+(`$SCCACHE_CONF`, else `${XDG_CONFIG_HOME:-~/.config}/sccache/config.toml`) without rewriting an
+existing file; sccache 0.22.0 reads it on any start, so the cap no longer depends on the env.
+Basedirs cannot be pinned portably: `basedirs = [...]` is a valid top-level config key, but sccache
+strips only the prefix, so the entry must be the checkout root and one static value cannot cover
+many worktrees. `rust-env.sh` keeps exporting it per checkout and a running server reads it per
+compile, so a stray server loses only its cap. Caveats: env `SCCACHE_DIR` replaces the whole file's
+disk section (the repo never sets it), and a running server keeps its cap until restarted.
+Measured with a private server (port 14599, fresh 195 MB cache, config-only start showing
+`Max cache size 30 GiB` and no basedirs), `cargo build -p bd-api-v0-client-gen` under
+`rust-env.sh`: worktree 1 cold 0 hits of 122 misses; worktree 2 at a different path 88 hits of 122
+(72.1%, 34 misses unexamined); a rebuilt worktree 2 then 122 of 122.
+
+sccache pin (bh-v0ztsf, 2026-12-21): `.mise.toml` pins sccache 0.22.0 (floor 0.21.0: Rust basedirs
+shipped in 0.20.0, and a shared server needs 0.21.0's per-compile `SCCACHE_BASEDIRS`), and
+`rust-env.sh` also sets `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`
+so a crate that bakes its manifest path is keyed per checkout. `SCCACHE_CACHE_SIZE` stays bounded
+(30G default). The cache directory is unchanged, so the existing cache is reused: 0.17.0 entries
+stay on disk but Rust keys hash differently under 0.22.0, so each crate misses once and refills.
+A running server keeps its old binary until restarted by the operator; the live server was not
+touched. Measured with a private server (port 4399, 2G cache, scratch dir, since deleted):
+`cargo build -p bd-api-v0-client-gen` cold in one checkout, 122 misses of 124 executed (70 s);
+the same tree at a different path then hit 122 of 124 executed with 0 new misses (15 s).
 
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
@@ -537,15 +625,17 @@ whenever at least one key must execute. This repository's command is
 took 33 to 38 s as a command and 40 to 46 s inside `bh`, including checkout setup (measured for
 bh-c23lc). A green verdict is reused for the same tree, so a `submit` right after a green `check`
 paid about 5 s. It checks that checked-in generated evidence is current (the config
-dependency ledger, structural metrics, module evidence counts, native impact owners, operation
-catalog, transport inventory, daemon OpenAPI and gateway contract) and runs the config evidence
-tests themselves. On a red result it names the artifact and the fix. A red precheck blocks the
-boundary. Unset, nothing extra runs.
+dependency ledger's ceilings, module evidence counts, native impact owners, operation catalog,
+daemon OpenAPI and gateway contract), that the module inventory is total, and runs the config
+evidence tests themselves. On a red result it names the artifact and the fix. A red precheck
+blocks the boundary. Unset, nothing extra runs.
 
 The tests are part of it because currency is not enough. Besides the generated files, they pin
-literal values that no generator writes: the config patch point count, the line numbers of some
-patches, and the ceiling on production config importers. A correctly regenerated tree can still
-fail them.
+literal values that no generator writes, such as the baseline ceiling on production config
+importers and the structural-metrics invariants. A correctly regenerated tree can still fail them.
+The config dependency ledger itself is a one-way ratchet (bh-j926ql): it commits per-file ceilings,
+not line numbers or counts, so it goes red only when a file gains a legacy config importer or
+patch point, never on a line shift.
 
 #### Where to set it
 

@@ -1,4 +1,6 @@
-"""Module inventory: byte-for-byte generation, total unique ownership, helper and drift check."""
+"""Module inventory: deterministic generation, total unique ownership, helper and the
+totality check. The inventory is not committed (generated-artifacts ADR, Amendment 1): every
+test here builds it fresh."""
 
 from __future__ import annotations
 
@@ -22,9 +24,9 @@ from beadhive.module_inventory import (
     render,
     unowned_paths,
 )
+from harness.data_read_guard import reads_repo_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACT = ROOT / "docs" / "design" / "module-inventory-v1.json"
 SCHEMA = ROOT / "docs" / "design" / "module-inventory-v1.schema.json"
 SCRIPT = ROOT / "scripts" / "render_module_inventory.py"
 _SPEC = importlib.util.spec_from_file_location("render_module_inventory", SCRIPT)
@@ -33,31 +35,35 @@ SCRIPT_MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(SCRIPT_MODULE)
 
 
+#: What a real build of this checkout's inventory reads.
+_BUILD_READS = [
+    "crates/*/Cargo.toml",
+    "docs/design/import-boundary-exceptions.toml",
+    "packages/**",
+    "src/beadhive/**",
+    "git:*",
+]
+
+
 def _tracked() -> list[str]:
     return SCRIPT_MODULE.tracked_files(ROOT)
 
 
-@pytest.mark.reads_repo(
-    paths=[
-        "crates/beadhive/Cargo.toml",
-        "docs/design/import-boundary-exceptions.toml",
-        "docs/design/module-inventory-v1.json",
-        "docs/design/module-inventory-v1.schema.json",
-        "packages/**",
-        "src/beadhive/**",
-        "git:*",
-    ]
-)
-def test_checked_inventory_is_reproduced_byte_for_byte_and_schema_valid() -> None:
-    text = render(build_inventory(ROOT, _tracked()))
+@pytest.fixture(scope="module")
+@reads_repo_fixture(paths=_BUILD_READS)
+def inventory() -> dict:
+    """One fresh build of this checkout's inventory, shared by the tests that read it."""
+    return build_inventory(ROOT, _tracked())
+
+
+@pytest.mark.reads_repo(paths=[*_BUILD_READS, "docs/design/module-inventory-v1.schema.json"])
+def test_fresh_inventory_is_deterministic_and_schema_valid(inventory: dict) -> None:
+    text = render(inventory)
     assert text == render(build_inventory(ROOT, _tracked()))
-    assert ARTIFACT.read_text(encoding="utf-8") == text
     Draft202012Validator(json.loads(SCHEMA.read_text())).validate(json.loads(text))
 
 
-@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.json", "git:*"])
-def test_every_tracked_source_file_maps_to_exactly_one_module() -> None:
-    inventory = json.loads(ARTIFACT.read_text(encoding="utf-8"))
+def test_every_tracked_source_file_maps_to_exactly_one_module(inventory: dict) -> None:
     tracked = _tracked()
     assert unowned_paths(tracked, inventory) == []
     assert ambiguous_paths(tracked, inventory) == []
@@ -66,16 +72,14 @@ def test_every_tracked_source_file_maps_to_exactly_one_module() -> None:
         assert module_for_path(path, inventory) is not None, path
 
 
-@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.json"])
-def test_inventory_covers_every_kind_but_ids_are_unique() -> None:
-    modules = json.loads(ARTIFACT.read_text(encoding="utf-8"))["modules"]
+def test_inventory_covers_every_kind_but_ids_are_unique(inventory: dict) -> None:
+    modules = inventory["modules"]
     assert len({m["id"] for m in modules}) == len(modules)
     assert {m["kind"] for m in modules} == set(KINDS)
     ids = {m["id"] for m in modules}
     assert all(set(m["allowed_dependencies"]) <= ids for m in modules)
 
 
-@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.json"])
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
@@ -88,11 +92,13 @@ def test_inventory_covers_every_kind_but_ids_are_unique() -> None:
         ("packages/beadhive-core/src/beadhive_core/__init__.py", "packages/beadhive-core"),
         ("crates/beadhive/src/main.rs", "crates/beadhive"),
         ("tests/test_cli.py", None),
-        ("docs/design/module-inventory-v1.json", None),
+        ("docs/design/module-inventory-v1.schema.json", None),
     ],
 )
-def test_module_for_path_on_the_checked_inventory(path: str, expected: str | None) -> None:
-    assert module_for_path(path, json.loads(ARTIFACT.read_text(encoding="utf-8"))) == expected
+def test_module_for_path_on_the_fresh_inventory(
+    inventory: dict, path: str, expected: str | None
+) -> None:
+    assert module_for_path(path, inventory) == expected
 
 
 def test_module_for_path_accepts_a_modules_list_and_rejects_overlap() -> None:
@@ -272,12 +278,12 @@ def test_build_fails_on_an_unowned_path(tmp_path: Path) -> None:
         build_inventory(tmp_path, tracked)
 
 
-def test_drift_check_fails_on_an_unowned_path(
+def test_totality_check_fails_on_an_unowned_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _git_tree(tmp_path, {**_FILES, "packages/orphan/src/orphan/x.py": ""})
     monkeypatch.setattr(SCRIPT_MODULE, "ROOT", tmp_path)
-    monkeypatch.setattr(SCRIPT_MODULE, "TARGET", tmp_path / "docs" / "design" / "m.json")
+    monkeypatch.setattr(SCRIPT_MODULE, "TARGET", tmp_path / ".bh" / "generated" / "m.json")
     for argv in (["--check"], []):
         with pytest.raises(SystemExit) as failed:
             SCRIPT_MODULE.main(argv)
@@ -337,33 +343,43 @@ def _git_tree(root: Path, files: dict[str, str]) -> None:
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
 
 
-def test_drift_check_fails_when_stale_and_passes_after_regeneration(
+@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.schema.json"])
+def test_totality_check_needs_no_written_file_and_the_render_writes_the_gitignored_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _git_tree(tmp_path, _FILES)
-    target = tmp_path / "docs" / "design" / "module-inventory-v1.json"
+    target = tmp_path / ".bh" / "generated" / "module-inventory-v1.json"
     monkeypatch.setattr(SCRIPT_MODULE, "ROOT", tmp_path)
     monkeypatch.setattr(SCRIPT_MODULE, "TARGET", target)
 
-    with pytest.raises(SystemExit) as missing:
-        SCRIPT_MODULE.main(["--check"])
-    assert missing.value.code == 2
-
-    assert SCRIPT_MODULE.main([]) == 0
     assert SCRIPT_MODULE.main(["--check"]) == 0
+    assert not target.exists()
 
     _write(tmp_path, {"src/beadhive/modules/another/__init__.py": ""})
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    with pytest.raises(SystemExit) as stale:
-        SCRIPT_MODULE.main(["--check"])
-    assert stale.value.code == 2
+    assert SCRIPT_MODULE.main(["--check"]) == 0
 
     assert SCRIPT_MODULE.main([]) == 0
-    assert SCRIPT_MODULE.main(["--check"]) == 0
+    assert target.read_text(encoding="utf-8") == SCRIPT_MODULE.rendered(tmp_path)
+    explicit = tmp_path / "elsewhere" / "inventory.json"
+    assert SCRIPT_MODULE.main(["--output", str(explicit)]) == 0
+    assert explicit.read_text(encoding="utf-8") == target.read_text(encoding="utf-8")
+
+
+@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.schema.json"])
+def test_totality_check_fails_on_a_schema_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git_tree(tmp_path, _FILES)
+    monkeypatch.setattr(SCRIPT_MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(SCRIPT_MODULE, "rendered", lambda: '{"format_version": 1}\n')
+    with pytest.raises(SystemExit) as invalid:
+        SCRIPT_MODULE.main(["--check"])
+    assert invalid.value.code == 2
 
 
 @pytest.mark.reads_repo(paths=["justfile"])
-def test_drift_check_is_wired_into_the_architecture_contracts_recipe() -> None:
+def test_totality_check_is_wired_into_the_architecture_contracts_recipe() -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     structural = justfile.split("architecture-structural-check:\n", 1)[1].split("\n\n", 1)[0]
     assert "scripts/render_module_inventory.py --check" in structural
@@ -372,7 +388,9 @@ def test_drift_check_is_wired_into_the_architecture_contracts_recipe() -> None:
 
 @pytest.mark.reads_repo(paths=["justfile"])
 @pytest.mark.parametrize("recipe", ["attest-packages", "attest-rust", "attest-root-composition"])
-def test_drift_check_also_guards_the_packages_rust_and_root_composition_keys(recipe: str) -> None:
+def test_totality_check_also_guards_the_packages_rust_and_root_composition_keys(
+    recipe: str,
+) -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     body = justfile.split(f"\n{recipe}:\n", 1)[1].split("\n\n", 1)[0]
     assert "uv run python scripts/render_module_inventory.py --check" in body

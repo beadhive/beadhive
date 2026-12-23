@@ -179,6 +179,13 @@ def caveat(route):
     return _caveat(route)
 
 
+def client_cert_note() -> str:
+    """The operator client-cert requirement every rebind instruction here carries (bh-vu6vpc)."""
+    from .hq_rebind_principal import OPERATOR_CLIENT_CERT
+
+    return OPERATOR_CLIENT_CERT
+
+
 def _tolerated(probe: AuthorityProbe, documents) -> bool:
     """Whether publishing `documents` keeps the authority bound (the shared frame check).
 
@@ -217,7 +224,7 @@ def announce_before(probe: AuthorityProbe | None, expected_head: str, documents=
             "then run: bh hq authority rebind --expected-revision <authority head> "
             "--operator-key <operator-key-path> --confirm "
             "(and one --frame <frame> rebind per frame `bh host eligible --hive <prefix>` "
-            "reports as failing hive_policy_bound)."
+            f"reports as failing hive_policy_bound); {client_cert_note()}."
         )
         return
     if expected_head in (probe.bound_head, probe.accepted_head or None) and not _tolerated(
@@ -249,6 +256,7 @@ def announce_after(probe: AuthorityProbe | None, new_head: str, documents=None) 
     ]
     commands = rebind_commands(probe.authority_head, frames)
     lines += [f"    {command}" for command in commands]
+    lines.append(f"  note: {client_cert_note()}.")
     if frames:
         lines.append(
             f"  {POLICY_BOUND}: the --frame lines above are those frames. Each rebind moves the "

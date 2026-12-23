@@ -111,8 +111,9 @@ CONDITION = "ADR condition 9 (bh-sieai R5, bh-jbb6r E6)"
 #: other, pass: not ``2.3.6`` or ``2.7.8`` (unrun patches), not ``2.3.5+local`` or ``2.3.5.0``
 #: (which ``==2.3.5`` would admit) and not ``v2.7.7`` (refused by :func:`version_in_range`).
 #: This matches :data:`DOLT_PROFILES`, which also selects by exact measured version only. bd keeps
-#: a band: a bd bump inside it needs no edit (bd versions have no per-version profile).
-DEFAULT_RANGES: dict[str, str] = {"dolt": "===2.3.5 || ===2.7.7", "bd": ">=1.3.0,<1.4"}
+#: a band plus the one 1.4 release proved (bh-2jtgy2, bh-evydg6): a bd bump inside it needs no
+#: edit (bd versions have no per-version profile).
+DEFAULT_RANGES: dict[str, str] = {"dolt": "===2.3.5 || ===2.7.7", "bd": ">=1.3.0,<1.4 || ===1.4.0"}
 RANGE_ENV: dict[str, str] = {
     "dolt": "BH_FENCE_CANARY_DOLT_RANGE",
     "bd": "BH_FENCE_CANARY_BD_RANGE",
@@ -215,8 +216,8 @@ def pin_mismatch(installed: Mapping[str, str | None], root: Path = REPO_ROOT) ->
 
 
 def proof_line(versions: Mapping[str, str | None], ranges: Mapping[str, CanaryRange]) -> str:
-    """``bd 1.3.4 (in <1.4,>=1.3.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)``: the exact versions
-    proved."""
+    """``bd 1.4.0 (in <1.4,>=1.3.0 || ===1.4.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)``: the
+    exact versions proved."""
     return ", ".join(f"{tool} {versions.get(tool)} (in {ranges[tool]})" for tool in sorted(ranges))
 
 
@@ -386,9 +387,11 @@ def expected_marks(profile: DoltProfile, rows: int) -> int:
     return 1 if profile.first_row_only else rows
 
 
-#: bh-sieai's 42 guard triggers (14 tables x 3 events) + bh-vje85's two monotonic fence triggers.
-#: Literal on purpose: adopt checks for exactly this number (condition 9), so a change to the
-#: table set must be a deliberate edit here too, not a silent consequence of ``GUARDED_TABLES``.
+#: bh-sieai's 42 guard triggers (14 tables x 3 events) + bh-vje85's two monotonic fence triggers:
+#: the composed prototype's script, which guards the v66 table set only. Literal on purpose: it
+#: pins the product's v66 count (``fence_schema.TRIGGER_COUNT``), so a change to that table set
+#: must be a deliberate edit here too. The product's count on a given store is schema-aware
+#: (``fence_schema.trigger_count``: 56 on bd 1.4's v74, ``tests/test_fence_v74_int.py``).
 COMPOSED_TRIGGER_COUNT = 44
 
 ISSUE_INSERT = (
@@ -425,18 +428,28 @@ def expect(ok: bool, assumption: str, detail: str = "") -> None:
 def pinned_versions(root: Path = REPO_ROOT) -> dict[str, dict[str, str | None]]:
     """The Dolt and bd versions each pin source names: ``{source: {"dolt": v, "bd": v}}``.
 
-    ``flake.nix`` is the source of truth (release archive URLs); ``docker/toolchain-metadata.json``
-    is generated from it and committed like a lockfile."""
+    ``flake.nix`` is the source of truth (the Dolt release archive URL and the per-channel bd
+    map: its ``bd`` is the latest toolchain's, ``flake.nix (stable)`` the stable one's);
+    ``docker/toolchain-metadata.json`` is generated from it and committed like a lockfile."""
     flake = (root / "flake.nix").read_text()
 
     def from_url(project: str) -> str | None:
         found = set(re.findall(rf"{project}/releases/download/v([0-9][^/\"]*)/", flake))
         return found.pop() if len(found) == 1 else None
 
+    def channel_bd(channel: str) -> str | None:
+        """The bd a channel's toolchain ships (flake.nix `beadsChannel`, bh-evydg6)."""
+        block = re.search(r"beadsChannel = \{(.*?)\};", flake, re.DOTALL)
+        found = re.search(rf'{channel} = "([0-9][^"]*)";', block.group(1)) if block else None
+        return found.group(1) if found else None
+
     metadata = json.loads((root / "docker" / "toolchain-metadata.json").read_text())
     by_name = {row["name"]: row["version"] for row in metadata}
+    dolt = from_url("dolthub/dolt")
     return {
-        "flake.nix": {"dolt": from_url("dolthub/dolt"), "bd": from_url("beads")},
+        "flake.nix": {"dolt": dolt, "bd": channel_bd("latest")},
+        # the stable toolchain's bd is a second pin the canary range must also cover
+        "flake.nix (stable)": {"dolt": dolt, "bd": channel_bd("stable")},
         "docker/toolchain-metadata.json": {"dolt": by_name.get("dolt"), "bd": by_name.get("bd")},
     }
 

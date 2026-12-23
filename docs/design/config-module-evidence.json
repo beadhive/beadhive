@@ -4,15 +4,15 @@
   "baseline_revision": "5e47c61107a67a26676fc5890a89f0fd0b715c78",
   "artifacts": {
     "dependency_ledger": "docs/design/config-consumer-migration-ledger.json",
-    "structural_metrics": "docs/design/config-module-structural-metrics.json",
+    "structural_metrics": "not committed (generated-artifacts ADR, Amendment 1): scripts/config_module_metrics.py writes .bh/generated/config-module-structural-metrics.json, and the evidence tests build the metrics fresh",
     "closure_registry": "tests/closures.toml"
   },
   "fan_in": {
     "production_config_importers_before": 95,
     "production_config_schema_importers_before": 8,
-    "current_counts": "Not committed (bh-q1xyzo): each current count is the length of its list under current in the dependency ledger (production_config_importers, production_config_schema_importers, test_config_importers), derived at check time so sibling changes never hand-merge a shared number.",
+    "current_counts": "Not committed (bh-q1xyzo): each current count is measured live by scripts/config_dependency_ledger.py --check, which prints it against its ceiling list under ceilings in the dependency ledger (production_config_importers, production_config_schema_importers, test_config_importers; bh-j926ql), so sibling changes never hand-merge a shared number.",
     "remaining_dependency_owner": "bh-18hud.5 compatibility migration ledger",
-    "remaining_dependency_rationale": "Every remaining path is enumerated in the dependency ledger with an owner and a separately bounded port plus reverse-dependent closure as its removal gate."
+    "remaining_dependency_rationale": "Every remaining path is enumerated in the dependency ledger's ceilings, under one owner with a separately bounded port plus reverse-dependent closure as its removal gate."
   },
   "static_test_blast_radius": {
     "historical_documented_files": 129,
@@ -165,6 +165,10 @@
   "outbox_batch_inventory_update": {
     "bead": "bh-pc9rf",
     "reason": "The live generated ledger now measures 178 test config importers and 339 patch sites after tests/test_config_process_load_memo.py proves the per-invocation config.process_load_memo (it imports the beadhive.config facade and patches its process_load_memo once, for the root callback). The CLI entrypoint enters the memo through beadhive.config_store, so production and schema importer counts are unchanged; the regenerated structural metrics carry the memo's few new config_store functions. Historical extraction evidence, the pinned baseline and earlier full-gate receipts are unchanged."
+  },
+  "dependency_ledger_ratchet_update": {
+    "bead": "bh-j926ql",
+    "reason": "The dependency ledger (schema 4) is now a one-way ratchet: it commits ceilings (importer path lists and per-test-file patch-point maxima) instead of the exact inventory with every patch point's line number, which any line shift in a patching test file staled. The ceilings were recorded from the schema 3 ledger and equal the live measurement (94 production config importers, 5 schema importers, 206 test config importers, 29 test schema importers, 404 patch points); later inventory notes need no regeneration unless a ceiling rises. Historical extraction counts, the pinned baseline and earlier full-gate receipts are unchanged."
   },
   "cli_root_inventory_update": {
     "bead": "bh-lwz8a",

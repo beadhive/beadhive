@@ -165,7 +165,8 @@ def product_world(root: Path, frames, *, holder: str):
             host_id=holder,
             others_published=True,
         )
-        assert out.audit.ok and out.guard.count == fs.TRIGGER_COUNT, out
+        assert out.audit.ok and out.guard.complete, out
+        assert out.guard.count == fs.trigger_count(out.guard.tables), out
         for name, frame in cluster.frames.items():
             if name == holder:
                 continue

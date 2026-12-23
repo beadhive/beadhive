@@ -100,14 +100,17 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     ),
     "beadhive-beads-client": (
         "tests/harness/bd_serve.py",  # the conformance bd_hive's disposable bd serve (bh-1q9kbi)
+        "tests/test_bd_read_wake_int.py",  # the bd read wake path (bh-h4a82k.8)
         "tests/test_bd_session_reads.py",
         "tests/test_bd_session_reads_real_service.py",
+        "tests/test_bd_session_writes.py",  # the api-ready shell writes over the session
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_dispatch_state.py",
         "tests/test_engine.py",  # the bd serve supervisor's auto-push override (bh-0j84u0)
         "tests/test_intake_api_store.py",
         "tests/test_intake_api_store_real_service.py",
+        "tests/test_lease_api.py",  # lease heartbeat and reclaim over the API
         "tests/test_plan.py",
         "tests/test_source_compiles_clean.py",
         "tests/test_work_lifecycle_shell.py",
@@ -121,6 +124,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_check_declared_dependencies.py",
         "tests/test_claim_fence.py",
         "tests/test_dispatch_state.py",
+        "tests/test_lease_api.py",  # DISPATCH_CAPABILITIES for the lease API seam
         "tests/test_source_compiles_clean.py",
         "tests/test_work_assignment_boundaries.py",
         "tests/test_work_lifecycle_shell.py",
@@ -196,7 +200,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     # Root tests that adapt today's host slots to the validation broker port (bh-uljpc), select
     # the broker engine (bh-qrixp), resolve per-key reservations (bh-9oc32), set up a run
     # inside its execution root (bh-mf1o4) and run a gate's keys side by side (bh-qhrl6), submit's
-    # included (bh-dub6mf).
+    # included (bh-dub6mf), and show what a waiting key needs and who holds the grants (bh-1473w0).
     # The GitHub tracker adapter plugin (bh-h8kab, bh-51fdo): the real built-in manifest, the lazy
     # provider row and the known-adapter table against the packaged manifest.
     "beadhive-tracker-github": (
@@ -210,8 +214,10 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_check_declared_dependencies.py",
         "tests/test_source_compiles_clean.py",
         "tests/test_validation_broker_engine.py",
+        "tests/test_validation_broker_queue.py",
         "tests/test_validation_broker_slots.py",
         "tests/test_validation_key_runner.py",
+        "tests/test_validation_recipe_signals.py",  # bh-s0j7va
         "tests/test_validation_recipes.py",
         "tests/test_validation_reservations.py",
         "tests/test_validation_routed_gate.py",

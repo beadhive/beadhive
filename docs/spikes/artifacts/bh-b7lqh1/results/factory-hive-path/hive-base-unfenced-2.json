@@ -1,0 +1,36 @@
+{
+  "label": "hive-base-unfenced-2",
+  "cmd": "uv run --frozen pytest -n 3 -m integration tests/test_work_container_refresh_int.py tests/test_plan_repair.py -q -p no:cacheprovider",
+  "rc": 0,
+  "wall_s": 66.3,
+  "killed": false,
+  "peak": {
+    "host_rss_kb": 1765876,
+    "host_pss_kb": 933004,
+    "container_bytes": 0,
+    "total_mb": 1724.5,
+    "host_procs": 17,
+    "servers": 3,
+    "containers": 0,
+    "dolt_containers": 0
+  },
+  "peak_bd_dolt_processes": {
+    "bd --version": 1,
+    "bd -C": 6,
+    "bd db-proxy-child": 3,
+    "bd init": 1,
+    "bd send-metrics": 2,
+    "dolt send-metrics": 1,
+    "dolt sql-server": 3
+  },
+  "left_after": {
+    "processes": [],
+    "containers": [],
+    "tmpdir_kb": 23652,
+    "tmpdir_top": [
+      "beads-circuit",
+      "pytest-of-bees",
+      "uv-51157a09074e2a40.lock"
+    ]
+  }
+}

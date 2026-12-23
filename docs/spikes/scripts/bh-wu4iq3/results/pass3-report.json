@@ -1,0 +1,249 @@
+{
+  "fence": {
+    "fence": "fence.sh (bwrap: own netns, ro root, tmpfs $HOME)",
+    "port_3308": "refused",
+    "live_writable": false,
+    "source_writable": false
+  },
+  "loadavg_start": [
+    "29.60",
+    "20.74",
+    "15.69"
+  ],
+  "started_utc": "2026-12-14T04:37:39Z",
+  "versions": {
+    "old": "bd version 1.3.4 (7ef2fd05e: HEAD@7ef2fd05eb0c)",
+    "new": "bd version 1.4.0 (98652e20e: HEAD@98652e20e06d)",
+    "dolt": "dolt version 2.7.7"
+  },
+  "first_start_s": 1.0,
+  "phase_check_total_s": 32.48,
+  "final_stop_s": 0.12,
+  "loadavg_end": [
+    "32.59",
+    "22.62",
+    "16.54"
+  ],
+  "databases": [
+    {
+      "db": "bh_frame",
+      "size_bytes": 52157481,
+      "free_before_copy_gb": 26.93,
+      "copy_s": 0.15,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "triggers_before": "44",
+      "dirty_tables_before": [
+        "bh_write_mark",
+        "issues",
+        "labels"
+      ],
+      "precommit_rc": 0,
+      "precommit_s": 0.36,
+      "count_before": 262,
+      "count_before_s": 0.17,
+      "ready_before": 1,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 3.1,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "triggers_after": "44",
+      "schema_commits": {
+        "first": "2026-12-14 04:37:48.682",
+        "last": "2026-12-14 04:37:50.059",
+        "n": "8"
+      },
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.27,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.58,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 262,
+      "count_after_s": 0.22,
+      "ready_after": 1,
+      "head_after_reads": [
+        "schema: apply migration 0074_create_id_tombstones.up.sql",
+        "schema: apply migration 0073_add_arrival_seq.up.sql",
+        "schema: apply migration 0072_add_epoch_minted_addresses.up.sql"
+      ],
+      "write_create_rc": 0,
+      "write_create_s": 1.02,
+      "write_close_rc": 0,
+      "write_close_s": 0.38,
+      "doctor_rc": 1,
+      "doctor_s": 2.07,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Dolt Locks",
+        "warning:Dolt Status",
+        "warning:Gitignore",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 60570520,
+      "free_after_gb": 26.25
+    },
+    {
+      "db": "bh_infra",
+      "size_bytes": 153742642,
+      "free_before_copy_gb": 26.88,
+      "copy_s": 0.47,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "triggers_before": "44",
+      "dirty_tables_before": [],
+      "count_before": 658,
+      "count_before_s": 0.17,
+      "ready_before": 40,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 2.81,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "triggers_after": "44",
+      "schema_commits": {
+        "first": "2026-12-14 04:37:59.066",
+        "last": "2026-12-14 04:38:00.181",
+        "n": "8"
+      },
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.28,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.88,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 658,
+      "count_after_s": 0.19,
+      "ready_after": 39,
+      "head_after_reads": [
+        "schema: apply migration 0074_create_id_tombstones.up.sql",
+        "schema: apply migration 0073_add_arrival_seq.up.sql",
+        "schema: apply migration 0072_add_epoch_minted_addresses.up.sql"
+      ],
+      "write_create_rc": 1,
+      "write_create_s": 0.34,
+      "write_create_msg": "insert issue into issues: Error 1644 (45000): bh-guard: this replica is not the bh_writer for main",
+      "doctor_rc": 1,
+      "doctor_s": 2.56,
+      "doctor_not_ok": [
+        "warning:Agent Documentation",
+        "warning:Clone-Local FKs",
+        "warning:Duplicate Issues",
+        "warning:Gitignore",
+        "warning:Project Gitignore",
+        "warning:Project Identity"
+      ],
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 157953709,
+      "free_after_gb": 26.24
+    },
+    {
+      "db": "hl",
+      "size_bytes": 519620716,
+      "free_before_copy_gb": 26.74,
+      "copy_s": 1.1,
+      "remotes": [
+        "origin(git+ssh)"
+      ],
+      "schema_before": "66",
+      "triggers_before": "44",
+      "dirty_tables_before": [
+        "bh_write_mark",
+        "dependencies",
+        "issues",
+        "labels"
+      ],
+      "precommit_rc": 0,
+      "precommit_s": 0.47,
+      "count_before": 1982,
+      "count_before_s": 0.21,
+      "ready_before": 120,
+      "migrate_first_rc": 1,
+      "migrate_first_msg": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)",
+      "migrate_rc": 0,
+      "migrate_s": 3.85,
+      "migrate_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "schema_after": "74",
+      "triggers_after": "44",
+      "schema_commits": {
+        "first": "2026-12-14 04:38:11.768",
+        "last": "2026-12-14 04:38:12.916",
+        "n": "8"
+      },
+      "migrate_again_rc": 0,
+      "migrate_again_s": 0.27,
+      "migrate_again_out": {
+        "applied": 0,
+        "latest_version": 74,
+        "schema_version": 1,
+        "status": "current"
+      },
+      "recompute_rc": 0,
+      "recompute_s": 0.87,
+      "recompute_out": {
+        "rows_corrected": 0,
+        "schema_version": 1
+      },
+      "count_after": 1982,
+      "count_after_s": 0.18,
+      "ready_after": 121,
+      "head_after_reads": [
+        "bd: wake 1 expired defer(s)",
+        "schema: apply migration 0074_create_id_tombstones.up.sql",
+        "schema: apply migration 0073_add_arrival_seq.up.sql"
+      ],
+      "write_create_rc": 0,
+      "write_create_s": 0.42,
+      "write_close_rc": 0,
+      "write_close_s": 0.43,
+      "old_bd_on_migrated_rc": 1,
+      "old_bd_on_migrated_msg": "schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)",
+      "size_after_bytes": 523869618,
+      "free_after_gb": 26.24
+    }
+  ],
+  "min_free_gb_seen": 26.25
+}

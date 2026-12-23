@@ -8,7 +8,13 @@ open remote request under ``<root>/<backend>/<job>.json`` (``<root>`` is
 * **Ledger.**  :meth:`RouteLedger.open` records a request's :class:`RunRef`, entry type,
   purpose, owner (pid + start token of the requesting ``bh``), keys and job count;
   :meth:`RouteLedger.close` deletes it.  :meth:`RouteLedger.in_flight` is the router's capacity
-  input (jobs of open requests per entry, shard and collect jobs included).
+  input: the jobs of the requests that still hold backend capacity, per entry, shard and collect
+  jobs included (:attr:`LedgerEntry.holds_capacity`).  A released request whose run was never
+  observed holds none, so it can never fill an entry for good.
+* **Capacity skips.**  :meth:`RouteLedger.record_capacity_skip` keeps the last ``at capacity
+  N/M`` reason per entry in ``<root>/.capacity-skips.json``, where ``bh doctor``'s
+  ``validation_routing`` section reads it (:func:`read_capacity_skips`); a gate's stderr is
+  otherwise the only place a skip shows.
 * **Circuit breaker.**  :meth:`RouteLedger.record_outcome` counts consecutive exit-75 results
   per remote entry; ``unhealthy_after`` of them mark the entry unhealthy for ``cooldown_s``.
   A pass, a genuine red and an advisory-only trust answer all show the backend worked, so they
@@ -22,7 +28,11 @@ open remote request under ``<root>/<backend>/<job>.json`` (``<root>`` is
   ``RemoteBackend.cancel`` (a backend that cannot cancel is recorded ``abandoned``); a shadow is
   left to finish.  Once a run is terminal its results go to the ``ingest`` callback (the
   advisory store, never the gate) and the entry is deleted, so nothing leaks across restarts.
-  An entry older than ``max_age_s`` whose run never became terminal is dropped.
+  An entry older than ``max_age_s`` whose run never became terminal is dropped.  A released
+  ``main-with-input`` entry whose run was never observed (no run id) is looked up by its
+  correlation id ONCE its dispatch window has passed: found, it carries on as above (ingested
+  once terminal); not found, it is ``retired`` with the reason recorded, instead of waiting for
+  ``max_age_s``.
 * **Producer cross-check.**  :func:`producer_problem` / :func:`attest_checked` compare a signed
   attestation's ``producer.backend`` / ``producer.type`` with the ledger entry BEFORE the trust
   seam's verifier runs; a mismatch is an ``Advisory`` (a post-execution 75, an identity failure).
@@ -73,6 +83,8 @@ from .validation_routing import Observation
 
 __all__ = [
     "BREAKER_FILE",
+    "CAPACITY_SKIPS_FILE",
+    "DISPATCH_WINDOW_S",
     "CancelState",
     "HealthCache",
     "LedgerEntry",
@@ -82,9 +94,11 @@ __all__ = [
     "RouteLedger",
     "attest_checked",
     "current_owner",
+    "gate_result_checked",
     "owner_alive",
     "owner_verifiable",
     "producer_problem",
+    "read_capacity_skips",
     "run_binding_problem",
 ]
 
@@ -95,9 +109,16 @@ Outcome = Literal["ok", "red", "advisory", "unknown"]
 CancelState = Literal["none", "cancelled", "abandoned"]
 
 BREAKER_FILE = ".breaker.json"
+#: The last capacity skip per routing entry, beside the per-entry directories.
+CAPACITY_SKIPS_FILE = ".capacity-skips.json"
+#: How long after it was opened a never-observed dispatch may still show up in a run lookup,
+#: for a backend that does not say (``dispatch_window_s``): reclaim looks it up only after this.
+DISPATCH_WINDOW_S = 900.0
 _LOCK_FILE = ".lock"
 #: The exact-tree finish column (trust ADR Amendment S1B, 1b.1).
 FINISH_EXACT = "finish-exact"
+RELEASE_EXACT = "release-exact"
+_EXACT_COLUMNS = (FINISH_EXACT, RELEASE_EXACT)
 #: The dispatch shape whose requests a ``finish-exact`` entry can be (Amendment S1B, F1).
 _MAIN_WITH_INPUT = "main-with-input"
 
@@ -230,6 +251,25 @@ class LedgerEntry:
         return self.ref.backend
 
     @property
+    def observed(self) -> bool:
+        """Whether the run behind this request was ever found (the ledger holds its run id)."""
+        return self.ref.run_id is not None
+
+    @property
+    def holds_capacity(self) -> bool:
+        """Whether this request still occupies its backend's capacity.
+
+        An ``open`` request does: its owner is waiting on it, whether or not its run has been
+        found yet (a ``candidate-ref`` run is found by polling).  A ``released`` one does only
+        while its run can still be running: the run was observed (it has a run id) and no cancel
+        was sent for it -- a released shadow keeps running until reclaim sees it terminal.  A
+        released request whose run was never observed holds nothing the ledger can account for:
+        counting it would fill the entry until the ``max_age_s`` prune."""
+        if self.state == "open":
+            return True
+        return self.observed and self.cancel != "cancelled"
+
+    @property
     def facts(self) -> LedgerFacts:
         """What the trust seam's F1 reads of this entry (:class:`LedgerFacts`)."""
         return LedgerFacts(
@@ -314,13 +354,15 @@ class Reclaimed:
 
     ``action``: ``ingested`` (terminal, results handed to ``ingest``, entry removed),
     ``closed`` (terminal with nothing to ingest, removed), ``pending`` (still running; kept),
-    ``expired`` (older than ``max_age_s``, removed), ``discarded`` (unreadable file, removed),
-    ``skipped`` (owner alive, nothing to do).  ``cancel`` is what the pass did to the run.
+    ``expired`` (older than ``max_age_s``, removed), ``retired`` (released, its run never
+    observed and not found by its correlation id after the dispatch window; removed, ``note``
+    says why), ``discarded`` (unreadable file, removed), ``skipped`` (owner alive, nothing to
+    do).  ``cancel`` is what the pass did to the run.
     """
 
     job: str
     name: str
-    action: Literal["ingested", "closed", "pending", "expired", "discarded", "skipped"]
+    action: Literal["ingested", "closed", "pending", "expired", "retired", "discarded", "skipped"]
     cancel: CancelState = "none"
     note: str = ""
 
@@ -534,16 +576,40 @@ class RouteLedger:
             self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
 
+    def restore(self, entry: LedgerEntry) -> LedgerEntry:
+        """Write ``entry`` back as this process's ``open`` request (bh-1ny163): a run an earlier
+        gate left, re-observed by its run id.  Its ref, keys, correlation id, column and cancel
+        record are kept (an ``abandoned`` run is never cancelled by reclaim); the owner, state
+        and reason are this process's.  Replaces whatever the ledger holds under its job."""
+        restored = replace(entry, owner=self._owner(), state="open", reason="")
+        with self._locked():
+            self._write(self._path(restored.name, restored.job), restored.to_json())
+        return restored
+
     def close(self, entry: LedgerEntry) -> None:
         with self._locked():
             self._path(entry.name, entry.job).unlink(missing_ok=True)
 
     def in_flight(self) -> dict[str, int]:
-        """Jobs of open requests per entry name (the router's capacity input)."""
+        """Jobs per entry name of the requests that still hold backend capacity (the router's
+        capacity input; :attr:`LedgerEntry.holds_capacity`).  A released request whose run was
+        never observed, or was cancelled, is not counted: it stays in the ledger only for
+        reclaim, never as load."""
         load: dict[str, int] = {}
         for entry in self.entries():
-            load[entry.name] = load.get(entry.name, 0) + entry.jobs
+            if entry.holds_capacity:
+                load[entry.name] = load.get(entry.name, 0) + entry.jobs
         return load
+
+    # -- capacity skips --------------------------------------------------------------------
+
+    def record_capacity_skip(self, name: str, reason: str, *, key: str) -> None:
+        """Keep ``reason`` (``at capacity N/M``) as entry ``name``'s last capacity skip, with
+        the key it turned away and when, for ``bh doctor`` (:func:`read_capacity_skips`)."""
+        with self._locked():
+            skips = read_capacity_skips(self.root)
+            skips[name] = {"reason": reason, "key": key, "at": self._now()}
+            self._write(self.root / CAPACITY_SKIPS_FILE, skips)
 
     # -- circuit breaker -------------------------------------------------------------------
 
@@ -624,7 +690,12 @@ class RouteLedger:
         cancelled), poll it, and once terminal fetch its verdicts, hand them to ``ingest`` (the
         advisory store) and delete the entry.  Never raises: a backend failure leaves the entry
         for the next pass.  An entry older than ``max_age_s`` whose backend is gone or whose
-        run never terminates is dropped, so the ledger cannot leak."""
+        run never terminates is dropped, so the ledger cannot leak.
+
+        A never-observed dispatch (no run id, a correlation id, a backend that can look a run
+        up by it: ``find_dispatched``) is left alone until its dispatch window has passed
+        (the backend's ``dispatch_window_s``, else :data:`DISPATCH_WINDOW_S`), then looked up
+        once: found, it carries on as an observed run; not found, it is ``retired``."""
         results: list[Reclaimed] = []
         if not self.root.is_dir():
             return results  # no ledger yet: nothing to reclaim, and nothing is created
@@ -703,6 +774,12 @@ class RouteLedger:
                     )
                 )
             )
+        lookup = getattr(backend, "find_dispatched", None)
+        if not entry.observed and entry.corr is not None and callable(lookup):
+            found = self._observe(entry, backend, lookup, expired)
+            if isinstance(found, Reclaimed):
+                return found
+            entry = found
         note = ""
         if entry.purpose == "gate" and entry.cancel == "none":
             try:
@@ -733,9 +810,64 @@ class RouteLedger:
         self.close(entry)
         return Reclaimed(entry.job, entry.name, "ingested" if verdicts else "closed", entry.cancel)
 
-    def _drop(self, entry: LedgerEntry, action: Literal["expired"], note: str) -> Reclaimed:
+    def _observe(
+        self,
+        entry: LedgerEntry,
+        backend: RemoteBackend,
+        lookup: Callable[..., RunRef | None],
+        expired: bool,
+    ) -> LedgerEntry | Reclaimed:
+        """The never-observed ``entry`` with the run its correlation id names, or what this
+        pass did instead: ``pending`` inside the dispatch window or on a failed lookup,
+        ``retired`` when the one lookup finds no run (``expired`` past ``max_age_s``)."""
+        window = getattr(backend, "dispatch_window_s", DISPATCH_WINDOW_S)
+        if self._now() - entry.opened_at <= window:
+            return Reclaimed(
+                entry.job, entry.name, "pending", entry.cancel, "inside its dispatch window"
+            )
+        try:
+            found = lookup(entry.ref, corr=entry.corr)
+        except RemoteBackendError as exc:
+            if expired:
+                return self._drop(entry, "expired", type(exc).__name__)
+            return Reclaimed(
+                entry.job, entry.name, "pending", entry.cancel, f"lookup: {type(exc).__name__}"
+            )
+        if found is None:
+            return self._drop(
+                entry,
+                "retired",
+                f"never observed: no run for correlation id {entry.corr} after its "
+                f"{window:.0f}s dispatch window ({entry.reason or 'released'})",
+            )
+        return self.update_ref(entry, found)
+
+    def _drop(
+        self, entry: LedgerEntry, action: Literal["expired", "retired"], note: str
+    ) -> Reclaimed:
         self.close(entry)
-        return Reclaimed(entry.job, entry.name, action, entry.cancel, note)
+        return Reclaimed(entry.job, entry.name, action, entry.cancel, note[:300])
+
+
+def read_capacity_skips(root: Path) -> dict[str, dict]:
+    """The last capacity skip per entry name under ledger ``root`` (``{name: {"reason", "key",
+    "at"}}``, ``at`` epoch seconds); empty when none was recorded or the file is unreadable.
+    Read-only: never creates the ledger."""
+    try:
+        data = json.loads((Path(root) / CAPACITY_SKIPS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(name): {
+            "reason": str(skip.get("reason", "")),
+            "key": str(skip.get("key", "")),
+            "at": float(skip["at"]) if isinstance(skip.get("at"), int | float) else 0.0,
+        }
+        for name, skip in data.items()
+        if isinstance(skip, dict)
+    }
 
 
 # --- producer cross-check (trust ADR; routing ADR D7 row 13) -------------------------------
@@ -785,6 +917,47 @@ def run_binding_problem(entry: LedgerEntry, ref: RunRef) -> str | None:
     return None
 
 
+def gate_result_checked(
+    ledger: RouteLedger,
+    entry: BackendEntry,
+    boundary: Column,
+    result: RemoteResult,
+    *,
+    require_entry: bool = False,
+) -> tuple[RemoteResult, Advisory | None]:
+    """Every step :func:`attest_checked` takes before the seam, shared with the remote-red path
+    (trust ADR Amendment RR, item 1) so the two cannot drift: ``(result, None)`` when the run is
+    the gate's own -- ``result`` carrying the ledger entry's facts at an exact column, which the
+    ``candidate`` check reads -- else ``(result, Advisory)`` naming the refusal.
+
+    ``require_entry`` (the red path) also refuses a result with no ``gate`` ledger entry, which
+    the green path leaves to the seam for an unsigned result (the seam refuses it anyway)."""
+    found = ledger.find(result.ref, purpose="gate")
+    if require_entry and found is None:
+        return result, Advisory("identity refused: no route ledger gate entry for this run")
+    problem = producer_problem(found, result.attestation)
+    if (
+        problem is None
+        and found is not None
+        and (found.name, found.type) != (entry.name, entry.type)
+    ):
+        problem = f"the ledger routed {found.name!r}, not {entry.name!r}"
+    if problem is None and found is not None and result.attestation is not None:
+        problem = run_binding_problem(found, result.ref)
+    if problem is not None:
+        return result, Advisory(f"identity refused: {problem}")
+    if found is not None and (found.boundary in _EXACT_COLUMNS or boundary in _EXACT_COLUMNS):
+        if found.boundary != boundary:
+            return result, Advisory(
+                f"S1B F2 / RX R2: a run dispatched for {found.boundary or 'no column'} never "
+                f"counts at {boundary}; no verdict moves into or out of {FINISH_EXACT} or "
+                f"{RELEASE_EXACT}"
+            )
+    if boundary in _EXACT_COLUMNS:
+        result = replace(result, ledger=found.facts if found is not None else None)
+    return result, None
+
+
 def attest_checked(
     ledger: RouteLedger,
     policy: TrustPolicy,
@@ -809,24 +982,9 @@ def attest_checked(
     at no other column, and a run dispatched for another column (or recorded with no column)
     is never attested at ``finish-exact`` -- is an ``Advisory`` here, before the seam.  At
     ``finish-exact`` the gate entry's :class:`LedgerFacts` ride on the result for F1.  At every
-    other column with a non-``finish-exact`` entry nothing here changes."""
-    found = ledger.find(result.ref, purpose="gate")
-    problem = producer_problem(found, result.attestation)
-    if (
-        problem is None
-        and found is not None
-        and (found.name, found.type) != (entry.name, entry.type)
-    ):
-        problem = f"the ledger routed {found.name!r}, not {entry.name!r}"
-    if problem is None and found is not None and result.attestation is not None:
-        problem = run_binding_problem(found, result.ref)
-    if problem is not None:
-        return Advisory(f"identity refused: {problem}")
-    if found is not None and (found.boundary == FINISH_EXACT) != (boundary == FINISH_EXACT):
-        return Advisory(
-            f"S1B F2: a run dispatched for {found.boundary or 'no column'} never counts at "
-            f"{boundary}; no verdict moves into or out of finish-exact"
-        )
-    if boundary == FINISH_EXACT:
-        result = replace(result, ledger=found.facts if found is not None else None)
+    other column with a non-``finish-exact`` entry nothing here changes.  These steps are
+    :func:`gate_result_checked`'s."""
+    result, refused = gate_result_checked(ledger, entry, boundary, result)
+    if refused is not None:
+        return refused
     return policy.attest(entry, key, boundary, tree, cmd_hash, result)

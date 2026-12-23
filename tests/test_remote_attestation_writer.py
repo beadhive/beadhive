@@ -140,7 +140,9 @@ def test_dispatch_plan_accepts_a_wrapper_of_the_candidate(wrapped):
     include = planned["matrix"]["include"]
     assert [{k: v for k, v in e.items() if k != "slot"} for e in fenced] == include[:2]
     assert unfenced == include[2:3]
-    assert [entry["label"] for entry in collects] == ["stateful-of-2"]
+    # Each collect entry gains the slot of the partition job's binding output (bh-f0r49c).
+    assert [(entry["label"], entry["slot"]) for entry in collects] == [("stateful-of-2", 0)]
+    assert [{k: v for k, v in e.items() if k != "slot"} for e in collects] == include[3:]
     assert (split["has_fenced"], split["has_unfenced"], split["has_collect"]) == ("true",) * 3
     assert (split["fenced_max_parallel"], split["unfenced_max_parallel"]) == ("3", "1")
 
@@ -174,6 +176,22 @@ def test_a_plan_with_more_fenced_shards_than_binding_slots_is_refused():
     assert slots == list(range(writer.BIND_SLOTS))
     with pytest.raises(writer.DispatchPlanError, match="at most 64 can bind"):
         writer.split_matrix(planned(("lint", 1)), UNFENCED)
+
+
+def test_a_plan_with_more_sharded_keys_than_collect_binding_slots_is_refused():
+    """bh-f0r49c: the partition job declares one collect binding output per slot."""
+
+    def split(sharded: int) -> dict[str, str]:
+        keys = tuple((f"k{n}", 2) for n in range(sharded))
+        request = contract.parse_request(_request("e" * 40, "f" * 40, keys=keys))
+        # Unfenced keys take no verdict slot, so only the collect slots can run out.
+        return writer.split_matrix(contract.plan(request), {key for key, _ in keys})
+
+    assert writer.COLLECT_BIND_SLOTS == 32
+    fits = json.loads(split(writer.COLLECT_BIND_SLOTS)["collect_matrix"])["include"]
+    assert [entry["slot"] for entry in fits] == list(range(writer.COLLECT_BIND_SLOTS))
+    with pytest.raises(writer.DispatchPlanError, match="at most 32 can bind their collect"):
+        split(writer.COLLECT_BIND_SLOTS + 1)
 
 
 @pytest.mark.parametrize(
@@ -250,6 +268,10 @@ def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
         "unfenced_max_parallel",
         "collect_matrix",
         "has_collect",
+        "leg_matrix",
+        "has_legs",
+        "leg_max_parallel",
+        "legs_matrix",
         "request",
         "wrapper",
         "corr",
@@ -262,6 +284,89 @@ def test_dispatch_plan_cli_prints_every_job_output(wrapped, capsys):
     assert contract.parse_request(json.loads(lines["request"])) == contract.parse_request(body)
     assert writer.main([*argv[:-7], "--corr", "x", "--backend", "gh"]) == 2
     assert "corr is malformed" in capsys.readouterr().err
+
+
+# ---- a leg-split key's legs (bh-b0sb1d) --------------------------------------------------------
+
+
+def _leg_plan(keys, legs="rust:5", unfenced=UNFENCED):
+    request = contract.parse_request(_request("e" * 40, "f" * 40, keys=keys))
+    return writer.split_matrix(contract.plan(request), unfenced, writer.parse_leg_keys(legs))
+
+
+def test_a_leg_key_leaves_the_shard_jobs_for_its_legs_and_one_combine_entry():
+    split = _leg_plan((("stateful", 2), ("rust", 1), ("docs", 1)))
+    unfenced = json.loads(split["unfenced_matrix"])["include"]
+    assert [entry["key"] for entry in unfenced] == ["docs"]
+    fenced = json.loads(split["fenced_matrix"])["include"]
+    assert {entry["key"] for entry in fenced} == {"stateful"}
+    legs = json.loads(split["leg_matrix"])["include"]
+    assert legs == [
+        {
+            "key": "rust",
+            "leg": leg,
+            "legs": 5,
+            "label": f"rust-leg-{leg}-of-5",
+            "leg_artifact": f"leg-rust-leg-{leg}-of-5",
+        }
+        for leg in range(1, 6)
+    ]
+    (combine,) = json.loads(split["legs_matrix"])["include"]
+    # The combine entry IS the key's planned shard: the same verdict and JUnit artifact names.
+    shard = next(
+        entry
+        for entry in contract.plan(
+            contract.parse_request(_request("e" * 40, "f" * 40, keys=(("rust", 1),)))
+        )["matrix"]["include"]
+    )
+    assert combine == shard | {"legs": 5}
+    assert combine["verdict_artifact"] == "verdict-rust-1-of-1"
+    assert (split["has_legs"], split["leg_max_parallel"]) == ("true", "5")
+
+
+def test_a_request_without_a_leg_key_plans_no_legs():
+    split = _leg_plan((("docs", 1),))
+    assert split["has_legs"] == "false" and json.loads(split["leg_matrix"]) == {"include": []}
+    assert json.loads(split["legs_matrix"]) == {"include": []}
+    assert writer.split_matrix(contract.plan(REQUEST), UNFENCED)["has_legs"] == "false"
+
+
+def test_a_sharded_or_fenced_leg_key_is_refused():
+    with pytest.raises(writer.DispatchPlanError, match="never sharded by tests"):
+        _leg_plan((("rust", 2),))
+    with pytest.raises(writer.DispatchPlanError, match="not-applicable list"):
+        _leg_plan((("stateful", 1),), legs="stateful:2")
+
+
+@pytest.mark.parametrize(
+    "text", ["rust", "rust:1", "rust:17", "rust:x", "rust:5 rust:4", "-x:2", "rust:05"]
+)
+def test_a_malformed_leg_list_is_refused(text):
+    with pytest.raises(writer.DispatchPlanError):
+        writer.parse_leg_keys(text)
+
+
+def test_the_leg_list_parses_comma_or_space_separated():
+    assert writer.parse_leg_keys("rust:5, docs:2") == {"rust": 5, "docs": 2}
+    assert writer.parse_leg_keys("") == {}
+
+
+def test_dispatch_plan_cli_plans_the_legs_of_the_validators_leg_keys(tmp_path, git_env, capsys):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    candidate = _commit(repo, {"src/thing.py": "planted = 1\n"}, "candidate")
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    body = _request(candidate, tree, keys=(("rust", 1), ("docs", 1)))
+    wrapper = _commit(repo, {contract.REQUEST_PATH: json.dumps(body)}, "wrapper")
+    argv = ["dispatch-plan", "--repo", str(repo), "--wrapper", wrapper, "--sha", candidate]
+    argv += ["--bead", "bh-x", "--corr", CORR, "--backend", "gh-fast"]
+    argv += ["--not-applicable-keys", "architecture-contracts docs rust unit", "--github-output"]
+    assert writer.main([*argv, "--leg-keys", "rust:5"]) == 0
+    lines = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert len(json.loads(lines["leg_matrix"])["include"]) == 5
+    assert [e["key"] for e in json.loads(lines["unfenced_matrix"])["include"]] == ["docs"]
+    assert writer.main([*argv, "--leg-keys", "rust:1"]) == 2
+    assert "legs 2.." in capsys.readouterr().err
 
 
 # ---- the workflow identity --------------------------------------------------------------------
@@ -587,9 +692,10 @@ def test_the_attestation_cli_writes_one_signed_subject_per_key(
         for folder in (artifacts, bound) if key == "stateful" else (artifacts,):
             (folder / name.name).mkdir(parents=True)
             (folder / name.name / f"verdict-v2-{name.label}.json").write_bytes(data)
+    # The collect document is read only as the partition job bound it (bh-f0r49c).
     collect = contract.ArtifactName("collect", "stateful", 0, 2)
-    (artifacts / collect.name).mkdir()
-    (artifacts / collect.name / collect.collect_file).write_text(
+    (bound / collect.name).mkdir()
+    (bound / collect.name / collect.collect_file).write_text(
         json.dumps(_collect(request, "stateful", 2, 6))
     )
     (tmp_path / "request.json").write_text(json.dumps(body))
@@ -780,9 +886,16 @@ def test_the_bound_ids_cli_prints_the_download_list(capsys):
     assert writer.main(["bound-ids", "--matrix", "{}", "--outputs", "[]"]) == 2
 
 
-def _bind(tmp_path, *, artifact_id: str, first: str = "success", slot: str = "7") -> str:
+def _bind(
+    tmp_path,
+    *,
+    artifact_id: str,
+    first: str = "success",
+    slot: str = "7",
+    name: str = "verdict-stateful-2-of-4",
+) -> str:
     output = tmp_path / "github-output"
-    argv = ["bind", "--slot", slot, "--name", "verdict-stateful-2-of-4"]
+    argv = ["bind", "--slot", slot, "--name", name]
     argv += ["--artifact-id", artifact_id, "--first-attempt", first]
     argv += ["--github-output", str(output)]
     code = writer.main(argv)
@@ -808,10 +921,92 @@ def test_bind_binds_nothing_when_the_upload_failed(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "changes",
-    [{"artifact_id": "12; echo x"}, {"artifact_id": "4242", "slot": "64"}],
+    [
+        {"artifact_id": "12; echo x"},
+        {"artifact_id": "4242", "slot": "64"},
+        {"artifact_id": "4242", "slot": "32", "name": "collect-stateful-of-4"},
+        {"artifact_id": "4242", "name": "junit-stateful-2-of-4"},  # never bound
+    ],
 )
 def test_bind_refuses_a_malformed_id_or_slot(tmp_path, changes):
     assert _bind(tmp_path, **changes) == "2|"
+
+
+# ---- each collect document is bound to its partition job (bh-f0r49c) ----------------------------
+
+
+def test_bind_publishes_a_collect_documents_id_under_the_partition_slot(tmp_path, capsys):
+    bound = _bind(tmp_path, artifact_id="5151", slot="3", name="collect-stateful-of-4")
+    assert bound == "0|collect_id_03=5151\n"
+    assert "::warning" not in capsys.readouterr().out
+
+
+def test_bind_warns_when_the_collect_upload_was_retried_over_a_squat(tmp_path, capsys):
+    name = "collect-stateful-of-4"
+    bound = _bind(tmp_path, artifact_id="5151", first="failure", slot="0", name=name)
+    assert bound == "0|collect_id_00=5151\n"
+    out = capsys.readouterr().out
+    assert out.startswith(f"::warning title=collect upload retried::{name}")
+    assert "squatted" in out and "5151" in out
+
+
+COLLECT_MATRIX = {
+    "include": [{"label": "stateful-of-2", "slot": 0}, {"label": "integration-of-4", "slot": 1}]
+}
+
+
+@pytest.mark.parametrize(
+    "outputs,ids",
+    [
+        ({"collect_id_00": "21", "collect_id_01": "22"}, [21, 22]),
+        ({"collect_id_01": "22"}, [22]),  # the stateful partition upload failed: unbound
+        ({"collect_id_00": "21", "collect_id_01": "21"}, []),  # shared
+        ({"verdict_id_00": "21", "collect_id_02": "23"}, []),  # another kind, an unplanned slot
+    ],
+)
+def test_collect_bound_ids_take_one_id_per_planned_partition_slot(outputs, ids):
+    assert writer.bound_ids(COLLECT_MATRIX, outputs, "collect") == ids
+
+
+def test_the_bound_ids_cli_adds_the_partition_jobs_collect_ids(capsys):
+    verdicts = json.dumps({"verdict_id_00": "11", "verdict_id_01": "12", "verdict_id_02": "13"})
+    collects = json.dumps({"collect_id_00": "21", "collect_id_01": "13"})
+    argv = ["bound-ids", "--matrix", json.dumps(FENCED_MATRIX), "--outputs", verdicts]
+    argv += ["--collect-matrix", json.dumps(COLLECT_MATRIX), "--collect-outputs", collects]
+    assert writer.main(argv) == 0
+    captured = capsys.readouterr()
+    # An id a verdict slot and a collect slot both claim binds neither.
+    assert captured.out == "ids=11,12,21\n"
+    assert "1 of 3 fenced verdicts are not bound" in captured.err
+    assert "1 of 2 collect documents are not bound" in captured.err
+    assert writer.main([*argv[:-1], "[]"]) == 2
+
+
+def test_a_collect_document_is_read_only_as_its_partition_job_bound_it(tmp_path):
+    """A squat under the ``collect-*`` name that no partition job bound is never read."""
+    name = contract.ArtifactName("collect", "stateful", 0, 2)
+    artifacts, bound = tmp_path / "artifacts", tmp_path / "bound"
+    (artifacts / name.name).mkdir(parents=True)
+    forged = _collect(REQUEST, "stateful", 2, 6)
+    (artifacts / name.name / name.collect_file).write_text(json.dumps(forged))
+    assert writer.bound_collect(bound, name) is None
+    (bound / name.name).mkdir(parents=True)
+    real = _collect(REQUEST, "stateful", 2, None)
+    (bound / name.name / name.collect_file).write_text(json.dumps(real))
+    assert writer.bound_collect(bound, name) == real
+    with pytest.raises(ValueError, match="not a collect artifact"):
+        writer.bound_collect(bound, contract.ArtifactName("verdict", "stateful", 1, 2))
+
+
+def test_an_unbound_collect_document_is_refused_never_a_pass(tmp_path):
+    shards = {i: _shard(tmp_path, REQUEST, "stateful", i, 2) for i in (1, 2)}
+    attestation = _attest(tmp_path, REQUEST, STATEFUL, shards, None)
+    assert attestation["outcome"] == "error"
+    assert attestation["shards"]["reconciled"] is False
+    assert any(
+        "no collect document bound to its partition job" in problem and "refused" in problem
+        for problem in attestation["problems"]
+    )
 
 
 # ---- a failing shard whose JUnit upload is lost stays a failure (bh-n9iils) --------------------

@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "latest": "2.45.0",
+  "latest": "2.47.0",
   "releases": [
     {
       "version": "1.0.0",
@@ -266,6 +266,16 @@
       "version": "2.45.0",
       "major": 2,
       "manifest": "v2.45.0/release.json"
+    },
+    {
+      "version": "2.46.0",
+      "major": 2,
+      "manifest": "v2.46.0/release.json"
+    },
+    {
+      "version": "2.47.0",
+      "major": 2,
+      "manifest": "v2.47.0/release.json"
     }
   ]
 }

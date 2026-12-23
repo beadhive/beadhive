@@ -17,7 +17,8 @@ Usage:
                         later step runs under scripts/isolate (it replaces $HOME).
     --tool NAME         install only NAME (repeatable). Default: every manifest tool marked
                         `default = true` (all but cargo-deny and the from-source git).
-    --all               install every tool, including the non-default ones.
+    --all               install every tool, including the non-default ones, but never a
+                        test binary (a tool with `own_prefix`; name it with --tool).
     --manifest FILE     manifest to read (default: scripts/toolchain.toml next to this file).
     --arch ARCH         override the detected CPU architecture (x86_64 or aarch64).
     --no-version-check  skip running each tool's `version_cmd` after installing it.
@@ -36,6 +37,9 @@ node or actions/setup-node; the installer does not install Node). The git build 
 `make -j$TOOLCHAIN_MAKE_JOBS` (default: the CPU count). npm tools and the from-source
 git build install into the root that PREFIX implies: `<root>/bin` when PREFIX ends in `bin` (so
 /usr/local/bin -> /usr/local), else PREFIX/bin.
+A tool with ``own_prefix = "<dir>"`` (the bd 1.4.0 test binary, bh-2jtgy2) installs into
+PREFIX/<dir>/ instead of PREFIX, so it never lands on PATH beside the pinned tool it would shadow,
+and only when named with --tool.
 Pins live in scripts/toolchain.toml; scripts/check_toolchain_manifest.py keeps them consistent with
 .mise.toml and flake.nix. There is deliberately no Pants entry.
 """
@@ -94,6 +98,23 @@ def backoff_seconds(attempt: int) -> float:
     return BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)
 
 
+#: The Microsoft apt source answers 403 ("is no longer signed") and fails every `apt-get update`
+#: that reads it; the toolchain needs nothing from it (bh-5res9t).
+APT_SOURCES_DIR = Path("/etc/apt/sources.list.d")
+MICROSOFT_APT_SOURCES = ("microsoft-prod.list", "microsoft-prod.sources")
+
+
+def drop_microsoft_apt_source(
+    sources_dir: Path = APT_SOURCES_DIR, *, sudo: Sequence[str] | None = None
+) -> None:
+    """Remove the Microsoft apt source files; idempotent, a missing file is fine."""
+    if sudo is None:
+        sudo = [] if os.geteuid() == 0 else ["sudo", "-E"]
+    subprocess.run(
+        [*sudo, "rm", "-f", *(str(sources_dir / n) for n in MICROSOFT_APT_SOURCES)], check=True
+    )
+
+
 def apt_with_retry(
     cmd: list[str],
     *,
@@ -145,7 +166,21 @@ def select_tools(manifest: dict, names: Sequence[str], every: bool) -> list[str]
         if unknown:
             raise ToolchainError(f"unknown tool(s): {', '.join(unknown)}")
         return list(dict.fromkeys(names))
-    return [n for n, t in tools.items() if every or t.get("default", False)]
+    return [
+        n
+        for n, t in tools.items()
+        if not t.get("own_prefix") and (every or t.get("default", False))
+    ]
+
+
+def tool_prefix(tool: dict, prefix: Path) -> Path:
+    """Where ``tool`` installs: ``prefix``, or ``prefix/<own_prefix>`` for a test binary."""
+    own = tool.get("own_prefix")
+    if not own:
+        return prefix
+    if Path(own).is_absolute() or len(Path(own).parts) != 1 or own in (".", ".."):
+        raise ToolchainError(f"own_prefix {own!r} must be one plain directory name")
+    return prefix / own
 
 
 def platform_entry(name: str, tool: dict, arch: str) -> dict:
@@ -232,6 +267,7 @@ def _install_git(
     if deps and shutil.which("apt-get"):
         env = {"DEBIAN_FRONTEND": "noninteractive", **os.environ}
         sudo = [] if os.geteuid() == 0 else ["sudo", "-E"]
+        drop_microsoft_apt_source(sudo=sudo)
         apt_with_retry([*sudo, "apt-get", "update", "-qq"], env=env, sleep=sleep)
         apt_with_retry([*sudo, "apt-get", "install", "-y", "-qq", *deps], env=env, sleep=sleep)
     with tarfile.open(tarball) as tar:
@@ -243,8 +279,8 @@ def _install_git(
             ) from None
     src = work / f"git-{tool['version']}"
     jobs = os.environ.get("TOOLCHAIN_MAKE_JOBS") or str(os.cpu_count() or 2)
-    # git >= 2.55 builds a Rust component by default; NO_RUST keeps the build to gcc + make.
-    flags = [f"prefix={root}", "NO_TCLTK=1", "NO_RUST=YesPlease"]
+    # The manifest's make_flags (NO_RUST among them); they also key the main-built artifact.
+    flags = [f"prefix={root}", *tool["make_flags"]]
     subprocess.run(["make", "-C", str(src), f"-j{jobs}", *flags, "all"], check=True)
     _run(["make", "-C", str(src), *flags, "install"], target=root)
 
@@ -262,7 +298,10 @@ def check_version(name: str, tool: dict, prefix: Path) -> str:
         "PATH": f"{prefix}{os.pathsep}{install_root(prefix) / 'bin'}"
         f"{os.pathsep}{os.environ.get('PATH', '')}",
     }
-    done = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+    # From the install directory, never the caller's cwd: a `bd` started inside a hive checkout
+    # reads that hive's .beads (bh-2jtgy2); `bd version` does not open the store, but nothing
+    # here should depend on that.
+    done = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, cwd=prefix)
     out = (done.stdout + done.stderr).strip()
     if not version_in(out, tool["version"]):
         raise ToolchainError(
@@ -284,6 +323,7 @@ def install_tool(
     download_attempts: int = DOWNLOAD_ATTEMPTS,
 ) -> str:
     entry = platform_entry(name, tool, arch)
+    prefix = tool_prefix(tool, prefix)
     artifact = work / f"{name}.download"
     what = f"{name} {tool['version']}"
     for attempt in range(1, download_attempts + 1):

@@ -44,6 +44,7 @@ from beadhive.modules.work.application.remote_backend_gh import GhResult
 from beadhive.modules.work.application.remote_backend_routed import (
     EntryPushConfig,
     RoutedGhActionsBackend,
+    routed_gh_backend,
 )
 from beadhive.modules.work.application.route_ledger import RouteLedger
 from beadhive.modules.work.application.validation_router import (
@@ -127,11 +128,13 @@ class DispatchFake(FakeRemoteBackend):
 
     dispatched: list = field(default_factory=list)
     purposes: list = field(default_factory=list)
+    seeds: list = field(default_factory=list)
     refuse_dispatch: bool = False
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate", **seed):
         self.dispatched.append((ref.bead, corr, sign))
         self.purposes.append((purpose, ref.ref))
+        self.seeds.append(seed)
         if self.refuse_dispatch:
             raise RemoteBackendError("dispatch refused (planted)")
         self.advance(ref)
@@ -181,11 +184,12 @@ class Clock:
                     fake.advance(run.ref)
 
 
-def router(tmp_path, tbl, trust, *fakes, auto=True, boundary="submit"):
+def router(tmp_path, tbl, trust, *fakes, auto=True, boundary="submit", seed=None):
     ledger = RouteLedger(tmp_path / "routes", now=lambda: 1000.0)
     clock = Clock(fakes, auto=auto)
     lines: list[str] = []
     io = RouterIO(
+        **({"seed": seed} if seed is not None else {}),
         backends={fake.name: fake for fake in fakes},
         clock=clock,
         sleep=clock.sleep,
@@ -276,6 +280,77 @@ def test_post_execution_75_of_an_accepted_but_unobserved_dispatch_never_moves_re
     (kept,) = r.ledger.entries()
     assert kept.state == "released" and "unobserved" in kept.reason
     assert any("post-execution exit 75 on gh-m" in line for line in lines)
+
+
+@dataclass
+class MismatchedViewFake(DispatchFake):
+    """GitHub took the dispatch and printed its run URL, but every read of the run still shows
+    the workflow's default title and no attempt: the real gh client's bounded re-read refuses.
+    ``dispatch`` is :class:`RoutedGhActionsBackend`'s own, against a scripted fake gh."""
+
+    views: list = field(default_factory=list)
+    sleeps: list = field(default_factory=list)
+
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
+        from beadhive.modules.config.contracts import GhActionsRoutingBackend
+        from beadhive.modules.work.application.remote_backend_gh import DispatchLookup
+
+        self.dispatched.append((ref.bead, corr, sign))
+        run_id = 49051879321  # a real-length run id, so the bounded reason is measured honestly
+        stuck = {
+            "databaseId": run_id,
+            "workflowName": "validate-dispatch",
+            "status": "queued",
+            "conclusion": "",
+            "attempt": None,
+            "headSha": "f" * 40,
+            "headBranch": "main",
+            "event": "workflow_dispatch",
+            "displayTitle": "validate-dispatch",
+        }
+
+        def gh_runner(args):
+            if args[:2] == ["workflow", "run"]:
+                return GhResult(0, f"https://github.com/{REPOSITORY}/actions/runs/{run_id}\n")
+            assert args[:2] == ["run", "view"], args
+            self.views.append(list(args))
+            return GhResult(0, json.dumps(stuck))
+
+        entry = GhActionsRoutingBackend(
+            name=self.name, type="gh-actions", repository=REPOSITORY, dispatch="main-with-input"
+        )
+        routed = RoutedGhActionsBackend(
+            config=EntryPushConfig(entry),
+            repo=self.workdir,
+            workdir=self.workdir / "dl",
+            gh=gh_runner,
+            lookup=DispatchLookup(attempts=3, delay=2.0),
+            sleep=self.sleeps.append,
+        )
+        return routed.dispatch(ref, corr=corr, sign=sign, purpose=purpose)
+
+
+def test_a_dispatched_run_that_never_reads_as_ours_persists_the_observed_fields(tmp_path):
+    """bh-mgia49: the bounded re-read refuses, and the ledger's released reason names what gh
+    answered (title, workflow, event, branch, attempt, short head sha), inside its bound."""
+    stuck = fake(tmp_path, "gh-m", MismatchedViewFake)
+    tbl = table(gh("gh-m", dispatch="main-with-input"), local(), retry_unknown=0)
+    r, _clock, _lines = router(tmp_path, tbl, Trust("gh-m"), stuck)
+    gate = r.start([key("unit")], CANDIDATE)
+    assert gate.local == ["unit"] and gate.remote == []
+    assert len(stuck.views) == 3 and stuck.sleeps == [2.0, 2.0]
+    (kept,) = r.ledger.entries()
+    assert kept.state == "released" and "unobserved" in kept.reason
+    assert "run 49051879321 refused after 3 reads" in kept.reason
+    for observed in (
+        "displayTitle='validate-dispatch'",
+        "workflowName='validate-dispatch'",
+        "event='workflow_dispatch'",
+        "headBranch='main'",
+        "attempt=None",
+        f"headSha='{'f' * 12}'",
+    ):
+        assert observed in kept.reason
 
 
 def _one_remote(tmp_path, remote, *, trust=None, auto=True, **top):
@@ -395,6 +470,21 @@ def test_a_key_no_entry_can_take_now_is_75_and_loud(tmp_path):
     assert any(
         "no routing entry can take it now" in line and "at capacity" in line for line in lines
     )
+
+
+def test_a_capacity_skip_is_persisted_in_the_route_ledger_for_the_doctor(tmp_path):
+    """bh-g4rj8t: the skip reason reached only the gate's stderr; it is now kept per entry."""
+    from beadhive.modules.work.application.route_ledger import read_capacity_skips
+
+    tbl = table(gh("gh-a", max_parallel=1), local())
+    r, _clock, _lines = router(tmp_path, tbl, Trust("gh-a"), fake(tmp_path, "gh-a"))
+    gate = r.start([key("unit"), key("docs")], CANDIDATE)
+    assert gate.local == ["docs"]  # unit took gh-a's one job
+    gate.finish(LocalRuns())
+    skips = read_capacity_skips(r.ledger.root)
+    assert skips == {
+        "gh-a": {"reason": "gh-a: at capacity 1/1 (the key needs 1)", "key": "docs", "at": 1000.0}
+    }
 
 
 # ---- a local 75 retries on the same entry -----------------------------------------------------
@@ -520,6 +610,52 @@ def test_a_main_with_input_gate_request_is_dispatched_with_its_corr(tmp_path):
     assert entry.corr == "0f8fad5b-d9cb-469f-a165-70867728950e" and entry.ref.run_id is not None
     assert gate.finish(LocalRuns()) == {"unit": 0}
     assert trust.attested[0][-1] == entry.corr  # RemoteResult.corr is the dispatch's
+
+
+@pytest.mark.parametrize("pins", [None, "planted-seed-pins"])
+def test_a_dispatch_carries_the_entrys_seed_pins_only_when_it_has_them(tmp_path, pins):
+    """bh-envkyx: the router hands the backend the entry's seed pins (``RouterIO.seed``) and
+    passes no ``seed`` at all when the entry pins none, so a backend that predates the
+    argument still dispatches exactly as before."""
+    phase2 = fake(tmp_path, "gh-m", DispatchFake)
+    asked: list[str] = []
+
+    def seed(name):
+        asked.append(name)
+        return pins
+
+    r, _clock, _lines = router(
+        tmp_path,
+        table(gh("gh-m", dispatch="main-with-input"), local()),
+        Trust("gh-m"),
+        phase2,
+        seed=seed,
+    )
+    gate = r.start([key("unit")], CANDIDATE)
+    assert gate.finish(LocalRuns()) == {"unit": 0}
+    assert asked == ["gh-m"]
+    assert phase2.seeds == ([{}] if pins is None else [{"seed": pins}])
+
+
+@pytest.mark.parametrize(
+    ("pins", "problems", "expected"),
+    [
+        ({"seed_identity": "S", "trusted_root_sha256": "R"}, (), ("S", "R")),
+        ({"seed_identity": "", "trusted_root_sha256": "R"}, (), None),  # LC.5: no seed
+        ({"seed_identity": "S", "trusted_root_sha256": ""}, (), None),  # no root, no verify
+        ({"seed_identity": "S", "trusted_root_sha256": "R"}, ("a trust problem",), None),
+    ],
+)
+def test_the_entrys_seed_pins_are_sent_only_when_it_pins_both(pins, problems, expected):
+    from types import SimpleNamespace
+
+    from beadhive.bootstrap.validation_routing import _seed
+
+    rule = SimpleNamespace(pins=SimpleNamespace(**pins))
+    seed = _seed(SimpleNamespace(trust={"gh-m": rule}, problems=problems))
+    found = seed("gh-m")
+    assert (None if found is None else (found.identity, found.trusted_root_sha256)) == expected
+    assert seed("another-entry") is None
 
 
 # ---- a gate start that fails part-way leaks no remote run (review S1) -------------------------
@@ -933,6 +1069,80 @@ def test_a_phase2_run_is_polled_as_the_dispatched_workflow_dispatch_run(tmp_path
         backend.poll(found)
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_never_observed_dispatch_is_looked_up_by_its_corr_with_one_run_list(tmp_path, listed):
+    """bh-g4rj8t: reclaim's one lookup of a never-observed dispatch -- one ``gh run list`` of
+    the dispatch workflow's runs on the integration branch, matched by the corr run name."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+
+    corr = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    entry = GhActionsRoutingBackend(
+        name="gh-actions", type="gh-actions", repository=REPOSITORY, dispatch="main-with-input"
+    )
+    run = {
+        "databaseId": 77,
+        "workflowName": "validate-dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "attempt": 2,
+        "headSha": "d" * 40,
+        "headBranch": "main",
+        "event": "workflow_dispatch",
+        "displayTitle": f"bh-validate {corr}",
+    }
+    other = {**run, "databaseId": 78, "displayTitle": "bh-validate another"}
+    calls: list[list[str]] = []
+
+    def gh_runner(args):
+        calls.append(list(args))
+        return GhResult(0, json.dumps([other, run] if listed else [other]))
+
+    backend = RoutedGhActionsBackend(
+        config=EntryPushConfig(entry), repo=tmp_path, workdir=tmp_path / "dl", gh=gh_runner
+    )
+    submitted = RunRef(
+        backend="gh-actions",
+        repository=REPOSITORY,
+        ref=validate_ref_name(BEAD, COMMIT),
+        head_sha="c" * 40,
+        commit=COMMIT,
+        tree=TREE,
+        bead=BEAD,
+    )
+    found = backend.find_dispatched(submitted, corr=corr)
+    assert len(calls) == 1 and calls[0][:2] == ["run", "list"]
+    assert "--event" in calls[0] and "workflow_dispatch" in calls[0]
+    assert calls[0][calls[0].index("--branch") + 1] == "main"
+    if listed:
+        assert found == submitted.with_run(77, 2)
+    else:
+        assert found is None
+    assert backend.dispatch_window_s == 40 * 3.0 + 600.0
+
+
+def test_a_candidate_ref_entry_has_no_corr_lookup(tmp_path):
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+
+    entry = GhActionsRoutingBackend(name="gh-actions", type="gh-actions", repository=REPOSITORY)
+    calls: list[list[str]] = []
+    backend = RoutedGhActionsBackend(
+        config=EntryPushConfig(entry),
+        repo=tmp_path,
+        workdir=tmp_path / "dl",
+        gh=lambda args: calls.append(list(args)) or GhResult(0, "[]"),
+    )
+    submitted = RunRef(
+        backend="gh-actions",
+        repository=REPOSITORY,
+        ref=validate_ref_name(BEAD, COMMIT),
+        head_sha="c" * 40,
+        commit=COMMIT,
+        tree=TREE,
+        bead=BEAD,
+    )
+    assert backend.find_dispatched(submitted, corr="x") is None and calls == []
+
+
 def test_the_production_routed_backend_bounds_git_and_a_hang_is_a_failed_result(
     tmp_path, monkeypatch
 ):
@@ -1050,6 +1260,48 @@ def test_a_phase2_dispatch_whose_run_is_not_found_is_unobserved_only_if_accepted
     with pytest.raises(RemoteBackendError) as raised:
         backend.dispatch(submitted, corr="0f8fad5b-d9cb-469f-a165-70867728950e", sign=False)
     assert isinstance(raised.value, RemoteRunUnobserved) is unobserved
+
+
+@pytest.mark.parametrize(
+    ("fields", "attempts", "delay"),
+    [
+        ({}, 40, 3.0),
+        ({"dispatch_lookup_attempts": 4, "dispatch_lookup_delay_seconds": 0.5}, 4, 0.5),
+    ],
+)
+def test_the_routed_backend_uses_the_entrys_dispatch_lookup_budget(
+    tmp_path, fields, attempts, delay
+):
+    """Unset: today's 40 x 3.0 s.  Configured: the entry's budget, slept through an injected
+    sleep (no wall clock) while a run that never appears is looked up."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+
+    entry = GhActionsRoutingBackend(
+        name="gh-actions",
+        type="gh-actions",
+        repository=REPOSITORY,
+        dispatch="main-with-input",
+        **fields,
+    )
+    backend = routed_gh_backend(
+        entry, repo=tmp_path, workdir=tmp_path / "dl", integration_branch="main"
+    )
+    assert (backend.lookup.attempts, backend.lookup.delay) == (attempts, delay)
+    sleeps: list[float] = []
+    backend.sleep = sleeps.append
+    backend.gh = lambda args: GhResult(0, "" if args[:2] == ["workflow", "run"] else "[]")
+    submitted = RunRef(
+        backend="gh-actions",
+        repository=REPOSITORY,
+        ref=validate_ref_name(BEAD, COMMIT),
+        head_sha="c" * 40,
+        commit=COMMIT,
+        tree=TREE,
+        bead=BEAD,
+    )
+    with pytest.raises(RemoteBackendError):
+        backend.dispatch(submitted, corr="0f8fad5b-d9cb-469f-a165-70867728950e", sign=False)
+    assert sleeps == [delay] * (attempts - 1)
 
 
 # ---- the gate in selective_validation (a real throwaway hive) ---------------------------------
