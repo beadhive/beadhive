@@ -1,0 +1,58 @@
+{
+  "err": "",
+  "rc": 0,
+  "rows": [
+    {
+      "mechanism": "container:docker",
+      "port_proof": {
+        "mechanism": null,
+        "state": "unfenced"
+      },
+      "schema_name_rule": false,
+      "trust_config_fence_mechanisms": "accepted",
+      "verdict_fence": {
+        "mechanism": null,
+        "state": "unfenced"
+      }
+    },
+    {
+      "mechanism": "container-docker",
+      "port_proof": {
+        "mechanism": "container-docker",
+        "state": "fenced"
+      },
+      "schema_name_rule": true,
+      "trust_config_fence_mechanisms": "accepted",
+      "verdict_fence": {
+        "mechanism": "container-docker",
+        "state": "fenced"
+      }
+    },
+    {
+      "mechanism": "container.docker",
+      "port_proof": {
+        "mechanism": "container.docker",
+        "state": "fenced"
+      },
+      "schema_name_rule": true,
+      "trust_config_fence_mechanisms": "accepted",
+      "verdict_fence": {
+        "mechanism": "container.docker",
+        "state": "fenced"
+      }
+    },
+    {
+      "mechanism": "sysctl",
+      "port_proof": {
+        "mechanism": "sysctl",
+        "state": "fenced"
+      },
+      "schema_name_rule": true,
+      "trust_config_fence_mechanisms": "accepted",
+      "verdict_fence": {
+        "mechanism": "sysctl",
+        "state": "fenced"
+      }
+    }
+  ]
+}

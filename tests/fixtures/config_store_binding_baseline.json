@@ -1389,6 +1389,11 @@
           "provider": "github",
           "repo": "workspace",
           "work": {
+            "agent_admission": {
+              "enabled": false,
+              "floor": "10%",
+              "tmpfs_max": "none"
+            },
             "always_run": "",
             "attest": {
               "drift_check_timeout_seconds": 60.0,
@@ -1425,7 +1430,13 @@
               "route": "api"
             },
             "conflict": {
+              "regenerate": [],
               "union_globs": []
+            },
+            "container_probe": {
+              "auto_refresh": false,
+              "enabled": false,
+              "generated_globs": []
             },
             "demo_cmd": "",
             "dispatch": {

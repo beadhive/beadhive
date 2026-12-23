@@ -120,10 +120,18 @@ def cheapest_first(names: Sequence[str], costs: Mapping[str, float]) -> tuple[st
 
 def _blocks(key, rc) -> bool:
     """Whether one key result blocks the aggregate (see the policy loop in :func:`run`)."""
+    if stateful_probe.nothing_ran(key.name, rc):
+        return False  # reported as a skip, never recorded green
     return rc != 0 and not (rc == 75 and key.policy != "required")
 
 
 def _echo_key(name: str, rc: int, elapsed: float, unaffected: bool) -> None:
+    if stateful_probe.nothing_ran(name, rc):
+        typer.echo(
+            f"  · {name}: nothing to run — the selection collected no test (exit {rc}); "
+            f"a skip, not a pass ({elapsed:.3f}s)"
+        )
+        return
     state = "ran green" if rc == 0 else "unknown" if rc == 75 else f"ran red (exit {rc})"
     mark = "✓" if rc == 0 else "?" if rc == 75 else "✗"
     if unaffected:
@@ -177,6 +185,7 @@ def _run_side_by_side(
             expected_seconds=costs.get(key.name)
             or validation_reservations.expected_seconds(key.name, cfg, entry),
             required=key.policy == "required",
+            skip_rc=stateful_probe.NOTHING_RAN if key.name == stateful_probe.PROBE_KEY else None,
         )
         for key in keys
     ]
@@ -1920,10 +1929,27 @@ def _stateful_probe_plan(
     ``work.gate.stateful_probe`` decides whether the phase runs it; the gate's own impact
     ``resolver`` (over the whole active catalog, so an unowned path still expands fail-closed)
     decides whether the change invalidates the stateful key; the validated tree's manifest decides
-    what to run. Any git doubt about which selected paths exist runs them all."""
+    what to run. Any git doubt about which selected paths exist runs them all; git doubt about
+    the manifest itself is a red probe, never a skip (bh-v8umvw)."""
     enabled, phases, manifest_path = config.gate_stateful_probe(cfg, entry)
     if not enabled or phase not in phases:
         return stateful_probe.Plan(key=None)
+
+    def listed(rev: str) -> bool | None:
+        """Whether ``rev`` has the manifest; ``None`` when git cannot say."""
+        out = _git_out(repo, "ls-tree", "--full-tree", "--name-only", rev, "--", manifest_path)
+        return None if out is None else manifest_path in out.splitlines()
+
+    def read_manifest() -> str | None:
+        text = _git_out(repo, "show", f"{head_rev}:{manifest_path}")
+        if text is not None:
+            return text
+        has = listed(head_rev)
+        if has is None:
+            raise stateful_probe.ManifestUnreadable(f"git cannot list tree {head_rev[:12]}")
+        if has:
+            raise stateful_probe.ManifestUnreadable(f"git cannot read it at {head_rev[:12]}")
+        return None  # the tree has no manifest
 
     def invalidated(catalog):
         receipt = resolver.resolve(repo, base_rev, head_rev, tuple(catalog))
@@ -1945,10 +1971,11 @@ def _stateful_probe_plan(
         phase=phase,
         catalog=tuple(keys),
         active=tuple(active_keys),
-        read_manifest=lambda: _git_out(repo, "show", f"{head_rev}:{manifest_path}"),
+        read_manifest=read_manifest,
         invalidated=invalidated,
         present=present,
         full_key_seconds=full_key_seconds,
+        base_has_manifest=lambda: listed(base_rev),
     )
 
 
@@ -2456,7 +2483,7 @@ def _run_keys(
     blocked = precheck_red
     for key in active_keys:
         outcome = outcomes.get(key.name)
-        if outcome == 0:
+        if outcome == 0 or stateful_probe.nothing_ran(key.name, outcome):
             continue
         if outcome is None or outcome == 75:
             if key.policy == "required":

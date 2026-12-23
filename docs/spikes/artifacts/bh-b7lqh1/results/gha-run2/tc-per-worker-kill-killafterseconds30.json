@@ -1,0 +1,107 @@
+{
+  "label": "tc-per-worker-kill-killafterseconds30",
+  "cmd": "uv run --frozen pytest -p tc_dolt_plugin -n 4 -m integration tests/test_intake_hold_int.py tests/test_intake_link_int.py tests/test_intake_milestones_int.py tests/test_intake_dimension_reset_int.py tests/test_intake_bead_store_int.py tests/test_store_target_scoping_int.py tests/test_backfill_bd_int.py tests/test_work_readiness_int.py -q -p no:cacheprovider",
+  "rc": -9,
+  "wall_s": 30.2,
+  "killed": true,
+  "peak": {
+    "host_rss_kb": 1445508,
+    "host_pss_kb": 768165,
+    "container_bytes": 235851776,
+    "total_mb": 1636.6,
+    "host_procs": 16,
+    "servers": 0,
+    "containers": 8
+  },
+  "peak_bd_dolt_processes": {
+    "bd -C": 6,
+    "bd db-proxy-child": 3,
+    "bd init": 1,
+    "bd send-metrics": 1
+  },
+  "left_at_kill": {
+    "processes": [
+      {
+        "pid": 7959,
+        "argv": [
+          "bd",
+          "-C",
+          "/tmp/bh-b7lqh1-tc-per-worker-kill-killafterseconds30/pytest-of-runner/pytest-0/popen-gw3/test_set_state_cannot_clear_a_0/store-0"
+        ]
+      },
+      {
+        "pid": 7989,
+        "argv": [
+          "bd",
+          "-C",
+          "/tmp/bh-b7lqh1-tc-per-worker-kill-killafterseconds30/pytest-of-runner/pytest-0/popen-gw1/test_the_sweep_finds_each_brok0/store"
+        ]
+      },
+      {
+        "pid": 7998,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      },
+      {
+        "pid": 8037,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      }
+    ],
+    "containers": 8
+  },
+  "containers_gone_after_s": 11.3,
+  "left_after": {
+    "processes": [
+      {
+        "pid": 7959,
+        "argv": [
+          "bd",
+          "-C",
+          "/tmp/bh-b7lqh1-tc-per-worker-kill-killafterseconds30/pytest-of-runner/pytest-0/popen-gw3/test_set_state_cannot_clear_a_0/store-0"
+        ]
+      },
+      {
+        "pid": 7989,
+        "argv": [
+          "bd",
+          "-C",
+          "/tmp/bh-b7lqh1-tc-per-worker-kill-killafterseconds30/pytest-of-runner/pytest-0/popen-gw1/test_the_sweep_finds_each_brok0/store"
+        ]
+      },
+      {
+        "pid": 7998,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      },
+      {
+        "pid": 8037,
+        "argv": [
+          "bd",
+          "db-proxy-child",
+          "--root"
+        ]
+      }
+    ],
+    "containers": [],
+    "tmpdir_kb": 6664,
+    "tmpdir_top": [
+      "beads-circuit",
+      "bh-dolt-root-17jlcxs8",
+      "bh-dolt-root-8g4stx_r",
+      "bh-dolt-root-ab4zpzpw",
+      "bh-dolt-root-vbefyo_l",
+      "pytest-of-runner",
+      "uv-216a6e22c6a5787b.lock"
+    ]
+  }
+}

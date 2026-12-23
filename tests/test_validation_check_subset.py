@@ -14,7 +14,7 @@ import pytest
 
 from beadhive import selective_validation
 from beadhive.modules.config.contracts import AttestConfig, GateConfig
-from beadhive.modules.work.application import check_subset
+from beadhive.modules.work.application import check_subset, stateful_probe
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 
 RUST = AttestKey(name="rust", cmd="just attest-rust")
@@ -28,6 +28,18 @@ _REMOTE = {
     "accepts": {"keys": ["rust"]},
 }
 _LOCAL = {"name": "factory-local", "type": "local"}
+
+
+@pytest.fixture(autouse=True)
+def _no_stateful_probe(monkeypatch):
+    """These gates validate a made-up repo or commit, where git cannot read the stateful probe's
+    manifest: a red probe since bh-v8umvw, not the silent skip it was. The probe has its own
+    tests (tests/test_stateful_probe.py); here it is planned away."""
+    monkeypatch.setattr(
+        selective_validation,
+        "_stateful_probe_plan",
+        lambda *_a, **_k: stateful_probe.Plan(key=None),
+    )
 
 
 def _cfg(*, enabled=None, submit=None, model="keys", backends=(_REMOTE, _LOCAL), routing=True):

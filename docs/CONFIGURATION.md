@@ -1685,7 +1685,7 @@ same nine data-read guard errors, in 70 s. Both reds used to surface only at `fi
 |---|---|---|---|
 | `work.gate.stateful_probe.enabled` | `true` | bool, per hive or global | Run the probe at the listed phases. A non-bool value keeps it on. Rollback: `false` (the phase profile only, as before). |
 | `work.gate.stateful_probe.phases` | `[check, submit]` | list of gate phases | Phases that run the probe. A phase whose profile already runs the stateful key skips it. |
-| `work.gate.stateful_probe.manifest` | `tests/stateful_probe.toml` | repo-relative path | The manifest read from the validated tree. A tree without one runs no probe. A manifest that does not parse fails the gate; it is never skipped. |
+| `work.gate.stateful_probe.manifest` | `tests/stateful_probe.toml` | repo-relative path | The manifest read from the validated tree. A tree without one runs no probe and prints a skip line saying so. A git error reading it, or a manifest that does not parse, fails the gate; neither is skipped. |
 
 The manifest (schema 1):
 
@@ -1697,8 +1697,16 @@ The manifest (schema 1):
 | `exclude` | fnmatch globs a changed path must not match (for example `tests/fixtures/*`). |
 | `[[policy]]` | Groups with `name`, `when` (globs over changed paths) and `tests` (modules added when any `when` glob matches; those missing at the tree are dropped). |
 
-Changes to a harness module or `conftest.py` are not expanded to their importers; only the
-declared groups add tests. The full stateful key still runs at `finish`.
+The probe never passes silently (bh-v8umvw):
+
+| Case | What the gate does |
+|---|---|
+| The validated tree has no manifest | Runs no probe and prints `· stateful-probe: not run — this tree declares no probe`. |
+| The base has the manifest, the tree does not (an old container, or the change deleted it) | Runs no probe and prints a skip line saying so and telling you to refresh the tree from its base. The base's manifest is not borrowed: its `cmd` names a recipe of the tree it was written for, and an older tree does not have it. bh-0c2k1i's container before its refresh had no `stateful-probe` recipe, so a borrowed manifest would have gone red on the missing recipe rather than on its two unmarked reads. |
+| Git cannot list or read the manifest | Red: `✗ stateful-probe: cannot read the probe manifest …`. |
+| A selected path is not safe as one shell word | Red, naming the path. Rename it. |
+| The selection collects no test (the command exits 5, pytest's "no tests collected") | Prints `· stateful-probe: nothing to run …`: a skip that neither passes nor blocks. The ledger keeps exit 5, so no green verdict is recorded and `submit` runs it again. An older bh reads exit 5 as red. |
+| A harness module, `conftest.py` or other non-test `.py` under a `tests` glob's directory changed | Not expanded to the tests that import it. The plan lists each one under `not expanded:`; only the declared policy groups add tests for it. The full stateful key still runs at `finish`. |
 
 ## Pants removal
 
@@ -1775,6 +1783,94 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.check_subset.enabled` | `true` | bool, per hive or global | At `check`, run `just <recipe_prefix><key> <base>` instead of a key's command when the candidate's justfile defines that recipe, `work.gate.model` is `keys`, the `submit` profile requires the key and the entry submit's router would try first for it (in priority order, after its `accepts.keys` and `max_expected_s` skips) is remote. The full key still runs at submit, before review and merge; the subset's verdict never stands in for it. Check prints the choice and why for each such key. `false` runs the full key at check. See [ATTEST-KEYS.md](ATTEST-KEYS.md#check-phase-subset-of-a-key-routed-remotely-at-submit). |
 | `work.gate.check_subset.recipe_prefix` | `check-subset-` | recipe-name characters | The subset recipe's name prefix: key `rust` uses `check-subset-rust`. |
+
+## `hives.<id>.work.conflict.regenerate` — regenerate tier entries (per hive only) {#work-conflict-regenerate}
+
+The entries the container refresh's opt-in regenerate tier runs for generated files
+([generated-artifacts ADR](design/generated-artifacts-commit-policy-adr.md), Amendment 1, A1.3
+and A1.7). The default `[]` is today's refresh. The tier's behaviour, fail-closed rules and
+trailers are in [WORK.md](WORK.md#regenerate-tier).
+
+**Per hive only.** Only `hives.<id>.work.conflict.regenerate` (a hive's
+`managed_repos[*].work.conflict.regenerate`) is read. A global `work.conflict.regenerate` is
+ignored, and `bh config validate` warns about it: the commands belong to one tree, so a global
+entry would run that tree's scripts in every hive. The precedent is `work.validation_bypass`. This
+differs from `work.conflict.union_globs`, where a global value is inherited.
+
+| Field | Default | Values | Effect |
+|---|---|---|---|
+| `name` | required | `[a-z0-9-]+`, unique in the list | Named in the tier's warnings and bubble trailers. |
+| `kind` | required | `generator` \| `resolver` | `generator` rewrites whole files from the merged tree and runs with no arguments, so it can also regenerate a file that merged cleanly but is stale. `resolver` merges one conflicted path from its three index stages, once per conflicted path its globs match; it never runs on a clean merge. |
+| `paths` | required | non-empty list of fnmatch globs, repo-relative | The files the entry owns. A glob that matches the whole tree (`*`, `**`, `**/*`), is absolute or has a `..` component is refused at load. Overlapping globs are allowed; a conflicted path that two entries match is not eligible, and the merge aborts as today. |
+| `run` | required | argv list, never a shell string | The command that rewrites the paths. Only a resolver's `run` may use `{base}`, `{ours}`, `{theirs}` and `{path}`; the resolver writes its result to `{ours}`. A placeholder anywhere else is refused. |
+| `check` | required | argv list | Exits 0 only when the paths are current. Required, because an entry with no check cannot fail closed. |
+| `timeout` | `300` | seconds, 1-1800 | Limit for each command, `run` and `check` separately. |
+| `pythonpath` | `[]` | tree-relative directories | Prepended to `PYTHONPATH` for the commands, resolved under the seat (`["src"]` imports the tree's own package even when the seat's `.venv` is stale). |
+
+**Rollout rule.** An older reader rejects the whole fleet document once it carries this key,
+because `work.conflict` forbids unknown keys. `KEY_MIN_READER` floors both
+`work.conflict.regenerate` and `work.conflict.regenerate[]` (the entry keys) at **0.54.6**, so the
+`bh config set` preflight refuses the write while any reader is below it. Set the key only after
+0.54.6 or newer is installed and running on every reader: each host that dispatches or refreshes
+for the hive, and every fleet frame whose attested release the guard reads. Never publish it
+with `BH_FLEET_READER_GUARD=warn` or `off`.
+
+```sh
+bh config set hives.beadhive.work.conflict.regenerate '[{
+  "name": "contract-release", "kind": "generator",
+  "paths": ["src/beadhive/schemas/contracts/v2.0.0/**"],
+  "run": ["./scripts/isolate", "--profile", "gate", "--", "uv", "run", "--frozen",
+          "python", "scripts/generate_contract_release.py", "--write"],
+  "check": ["./scripts/isolate", "--profile", "gate", "--", "uv", "run", "--frozen",
+            "python", "scripts/generate_contract_release.py", "--check"],
+  "timeout": 300, "pythonpath": ["src"]}]' --json --scope fleet
+```
+
+Rollback: `bh config unset hives.beadhive.work.conflict.regenerate --scope fleet`.
+
+## `work.agent_admission` — memory admission for claim and assign {#work-agent-admission}
+
+Host-owned (bh-1v6c71), **off by default**. With no swap, several dispatchers each running
+developers and tests, plus leaked tmpfs scratch, can exhaust RAM and bring the OOM killer in.
+When enabled, `bh work claim` and `bh work assign` refuse (exit `1`, before anything is
+provisioned) and print the numbers when memory is short. It reads the same `/proc/meminfo`
+reader and size grammar as `work.validation_memory`; a host without meminfo is never refused.
+Above the floor, behavior is unchanged.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.agent_admission.enabled` | `false` | `true` turns the check on. |
+| `work.agent_admission.floor` | `10%` | Refuse when `MemAvailable` is below this: bytes, `K`/`M`/`G`/`T`, or a percentage of RAM; `0` or `none` disables the floor. |
+| `work.agent_admission.tmpfs_max` | `none` | Refuse when `Shmem` (tmpfs scratch counts here) exceeds this: bytes, `K`/`M`/`G`/`T`, or a percentage of RAM; `none` disables the cap. |
+
+## `work.container_probe` — report container conflicts when main moves {#work-container-probe}
+
+Per hive or global, each key resolved per hive > global > default (bh-bqx9k2), **off by
+default**. Containers refresh only at assign, claim, `bh work refresh` and finish, so a conflict
+with a landing on main used to surface hours later. When enabled, every landing on the
+integration branch (`bh work merge`, `bh work merge --group`, `bh work finish`) ends, after the
+merge slot is released, with a `git merge-tree --write-tree` probe of the new tip against every
+active top-level epic container (a `wt/bead/epic/<epic>` branch whose epic is not closed and whose
+integration base is the integration branch; the molecule that just landed is skipped). Nothing is
+merged and no ref, index or worktree changes. The landing prints one line per container:
+
+- `already contains main`, or `merges main cleanly`;
+- `merging main CONFLICTS (generated-only): <files>` when every conflicted path matches a
+  `generated_globs` glob;
+- `merging main CONFLICTS (code): <files>` for any other conflict.
+
+When a container's verdict changes, the probe records it for the dispatcher as the epic's
+`refresh-probe` state (`current`, `clean`, `generated` or `code`; read it with
+`bd state <epic> refresh-probe`) and adds an epic comment naming the conflicted files and the next
+step (a reviewed reconcile child, then `bh work refresh <epic>`). A container that was always
+current is not recorded. The probe never fails the landing: a probe or recording problem is a
+warning line.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.container_probe.enabled` | `false` | `true` runs the probe after each landing on the integration branch. |
+| `work.container_probe.auto_refresh` | `false` | `true` refreshes a container whose probe merges cleanly through the lifecycle refresh (the `bh work refresh` path: its guards and the canonical `chore(merge): refresh <container> from <upstream>` bubble; a strictly-behind container fast-forwards). A refusal (dirty or absent seat, diverged upstream) is reported, never raised. Off: report only. A conflicting container is never merged. |
+| `work.container_probe.generated_globs` | `[]` | `fnmatch` globs naming generated files, matched with the same all-paths rule as `work.conflict.union_globs`. Empty reports every conflict as code. |
 
 ## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
 
@@ -2105,9 +2201,10 @@ Opting in accepts a merge risk: textual and semantic conflicts, lost push races 
 claims between frames. Nothing prevents them; validation, the secret scan and the lease on the
 push catch what would break the integration branch, and the warnings and reports make the rest
 visible. Keep concurrent beads on separate modules with `path:` and `component:` labels (the
-claim-time overlap warning reads them through `docs/design/module-inventory-v1.json`). The
-operator guide and the rollout runbook, with rollback and how to read the double-claim counts
-after a week, are in [MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
+claim-time overlap warning maps them to modules through the module inventory, built in process
+from the main clone and cached under `.bh/generated/`). The operator guide and the rollout
+runbook, with rollback and how to read the double-claim counts after a week, are in
+[MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
 `work.integration.max_retries` (below), `work.integration_branch` (default `main`),
 `work.push_remote` (default `origin`; `upstream` is refused in shared mode) and, for review,
 [`work.beads.route`](#work-beads).

@@ -115,10 +115,16 @@ def _manifest() -> dict:
 # ---- the packaged manifest and the built-in copy -----------------------------------------------
 
 
+@pytest.mark.reads_repo(
+    paths=["packages/beadhive-tracker-github/src/beadhive_tracker_github/plugin.json"]
+)
 def test_the_packaged_manifest_is_byte_identical_to_the_builtin_copy():
     assert _copy_drift(_packaged_bytes(), _builtin_bytes()) == []
 
 
+@pytest.mark.reads_repo(
+    paths=["packages/beadhive-tracker-github/src/beadhive_tracker_github/plugin.json"]
+)
 def test_negative_control_a_drifted_copy_is_detected():
     packaged = _packaged_bytes()
     reformatted = json.dumps(json.loads(packaged), indent=2).encode()

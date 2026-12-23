@@ -1,0 +1,875 @@
+{
+ "live": {
+  "config_validate": [],
+  "doctor_problems_extra": [],
+  "doctor_notes": [
+   "`managed_repos[26] (orca)`: work.validation_trust.gh-actions lists finish-exact and is inert here: its effective work.validation is 'conservative', not 'relaxed', so `work finish` builds no candidate and lands as today (trust ADR Amendment S1B, F5; inert, not refused)",
+   "`managed_repos[26] (orca)`: work.validation_trust.gh-actions lists release-exact and is inert here: its effective work.validation is 'conservative', not 'relaxed', so `bh release preflight` passes no candidate and reads the local ledger as today (trust ADR Amendment RX, R5; inert, not refused)"
+  ],
+  "table_problems": [],
+  "shardable": [
+   "integration",
+   "stateful"
+  ],
+  "phases": {
+   "check": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage"
+    ],
+    "columns": {
+     "submit": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "review": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "rust"
+    ],
+    "columns": {
+     "submit": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 1,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "submit": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "rust"
+    ],
+    "columns": {
+     "submit": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 1,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "merge": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "rust"
+    ],
+    "columns": {
+     "merge": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 1,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "merge-main": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "molecule": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "molecule": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish-exact": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "gh-actions",
+       "stateful": "gh-actions",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 9,
+      "over_capacity": []
+     }
+    }
+   },
+   "union": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "union": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "postland": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "postland": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "release": {
+    "keys": [
+     "docs",
+     "unit",
+     "stateful",
+     "root-composition",
+     "integration",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "demos",
+     "rust"
+    ],
+    "columns": {
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "stateful": "factory-local",
+       "root-composition": "factory-local",
+       "integration": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "demos": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "release-exact": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "stateful": "gh-actions",
+       "root-composition": "gh-actions",
+       "integration": "gh-actions",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "demos": "factory-local",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 18,
+      "over_capacity": []
+     }
+    }
+   },
+   "push-main": {
+    "keys": [
+     "docs",
+     "unit",
+     "stateful",
+     "root-composition",
+     "integration",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "demos",
+     "rust"
+    ],
+    "columns": {
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "stateful": "factory-local",
+       "root-composition": "factory-local",
+       "integration": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "demos": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   }
+  },
+  "static_problems": [],
+  "max_parallel": 20
+ },
+ "draft": {
+  "config_validate": [],
+  "doctor_problems_extra": [],
+  "doctor_notes": [
+   "`managed_repos[26] (orca)`: work.validation_trust.gh-actions lists finish-exact and is inert here: its effective work.validation is 'conservative', not 'relaxed', so `work finish` builds no candidate and lands as today (trust ADR Amendment S1B, F5; inert, not refused)",
+   "`managed_repos[26] (orca)`: work.validation_trust.gh-actions lists release-exact and is inert here: its effective work.validation is 'conservative', not 'relaxed', so `bh release preflight` passes no candidate and reads the local ledger as today (trust ADR Amendment RX, R5; inert, not refused)"
+  ],
+  "table_problems": [],
+  "shardable": [
+   "integration",
+   "stateful"
+  ],
+  "phases": {
+   "check": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage"
+    ],
+    "columns": {
+     "submit": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "gh-actions",
+       "bd-cli": "gh-actions",
+       "hq-storage": "gh-actions"
+      },
+      "gh_jobs": 3,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "review": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "rust"
+    ],
+    "columns": {
+     "submit": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "gh-actions",
+       "bd-cli": "gh-actions",
+       "hq-storage": "gh-actions",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 4,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "submit": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "rust"
+    ],
+    "columns": {
+     "submit": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "gh-actions",
+       "bd-cli": "gh-actions",
+       "hq-storage": "gh-actions",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 4,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "merge": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "rust"
+    ],
+    "columns": {
+     "merge": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "gh-actions",
+       "bd-cli": "gh-actions",
+       "hq-storage": "gh-actions",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 4,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "merge-main": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "molecule": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "molecule": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish-exact": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "gh-actions",
+       "bd-cli": "gh-actions",
+       "hq-storage": "gh-actions",
+       "root-composition": "gh-actions",
+       "stateful": "gh-actions",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 12,
+      "over_capacity": []
+     }
+    }
+   },
+   "union": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "union": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "postland": {
+    "keys": [
+     "docs",
+     "unit",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "root-composition",
+     "stateful",
+     "rust"
+    ],
+    "columns": {
+     "postland": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "root-composition": "factory-local",
+       "stateful": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   },
+   "release": {
+    "keys": [
+     "docs",
+     "unit",
+     "stateful",
+     "root-composition",
+     "integration",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "demos",
+     "rust"
+    ],
+    "columns": {
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "stateful": "factory-local",
+       "root-composition": "factory-local",
+       "integration": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "demos": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     },
+     "release-exact": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "stateful": "gh-actions",
+       "root-composition": "gh-actions",
+       "integration": "gh-actions",
+       "architecture-contracts": "factory-local",
+       "packages": "gh-actions",
+       "bd-cli": "gh-actions",
+       "hq-storage": "gh-actions",
+       "demos": "gh-actions",
+       "rust": "gh-actions"
+      },
+      "gh_jobs": 20,
+      "over_capacity": [
+       "demos",
+       "rust"
+      ]
+     }
+    }
+   },
+   "push-main": {
+    "keys": [
+     "docs",
+     "unit",
+     "stateful",
+     "root-composition",
+     "integration",
+     "architecture-contracts",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "demos",
+     "rust"
+    ],
+    "columns": {
+     "finish": {
+      "placed": {
+       "docs": "factory-local",
+       "unit": "factory-local",
+       "stateful": "factory-local",
+       "root-composition": "factory-local",
+       "integration": "factory-local",
+       "architecture-contracts": "factory-local",
+       "packages": "factory-local",
+       "bd-cli": "factory-local",
+       "hq-storage": "factory-local",
+       "demos": "factory-local",
+       "rust": "factory-local"
+      },
+      "gh_jobs": 0,
+      "over_capacity": []
+     }
+    }
+   }
+  },
+  "static_problems": [],
+  "max_parallel": 20
+ }
+}

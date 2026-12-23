@@ -13,7 +13,20 @@ import pytest
 
 from beadhive import selective_validation
 from beadhive.modules.config.contracts import AttestConfig
+from beadhive.modules.work.application import stateful_probe
 from beadhive.modules.work.domain.impact import ImpactReceipt, KeyEvidence
+
+
+@pytest.fixture(autouse=True)
+def _no_stateful_probe(monkeypatch):
+    """These gates validate a made-up repo or commit, where git cannot read the stateful probe's
+    manifest: a red probe since bh-v8umvw, not the silent skip it was. The probe has its own
+    tests (tests/test_stateful_probe.py); here it is planned away."""
+    monkeypatch.setattr(
+        selective_validation,
+        "_stateful_probe_plan",
+        lambda *_a, **_k: stateful_probe.Plan(key=None),
+    )
 
 
 def _without_durations(output: str) -> str:

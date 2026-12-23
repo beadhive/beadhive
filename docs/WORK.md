@@ -32,7 +32,7 @@ brief → claim → (work in worktree) → show → refine → check → submit 
 | `bh work next [--as <name>] [--epic <id>] [--json]` | **Unattended driver.** Take the next ready bead atomically: pick from ready order, claim, then **re-verify the holder**, retrying the next candidate when another worker won the race. `--epic` restricts candidates to one molecule (what `bh work loop` passes); unscoped the candidate set is the whole hive. Declines cleanly (exit 3) when nothing is takeable. See [work next](#work-next--the-safe-inbound-transition). |
 | `bh work show <id> [--view V]… [--json]` | Render the bead branch's local history (`base..wt/bead/<id>`) from several angles to judge noise before submit. Read-only. See [Self-refine](#self-refine-show--refine). |
 | `bh work refine <id> (--plan F \| --autosquash \| --since REF) [--dry-run]` | Squash local checkpoint noise into conventional digests behind a backup branch + a byte-identical gate, retaining per-digest author dates. See [Self-refine](#self-refine-show--refine). |
-| `bh work check <id>` | Run the hive's `validate_cmd` against the worktree; propagate its exit code. |
+| `bh work check <id>` | Run the hive's `validate_cmd` against the worktree; propagate its exit code. Refused (exit 77) while the host is quiet, as `submit`, `merge` and `finish` are; see [Quiet mode](#quiet-mode). |
 | `bh work submit <id>` | Verify clean conventional-digest history, validate the proposed hash from a **clean checkout**, (push for out-of-process review,) set `review:pending` + open a `bd gate`. Handoff, **not** "done" — leaves the worktree intact. |
 | `bh work bounce <id> -m "<reason>"` | **Reviewer.** Send a submitted bead back for changes: resolve every open review gate (no orphan left blocking a later merge) then set `review:changes-requested`. With no open gate it warns and still records the bounce. Points the developer at `resume`. |
 | `bh work resume <id> [--as …]` | After review returns `changes-requested`: re-attach a fresh worktree on the bead branch, print the feedback, re-assert the claim (GCs any review gate a raw bounce left open). Address it and `submit` again. |
@@ -296,6 +296,50 @@ Known limit: the event record is incomplete today (of 453 `issue_type='gate'` ro
 a created event), so a derived count can **under**-count and the loop-breaker fires late rather
 than early — the safe direction. `bh-gj0v9.2` owns classifying that as defect or by design.
 
+## Quiet mode — `bh host quiesce` {#quiet-mode}
+
+Installing a release, or moving a host onto the release pointer, needs every agent on the host
+to stop starting new validation while the runs already going finish. A message asking agents to
+pause is not enough: on 2026-12-21 a new `bh work submit` started anyway. Quiet mode is the
+machine-enforced pause (`bh-d1d87j`).
+
+```sh
+bh host quiesce on --reason "installing 0.55"   # [--as <who>] [--json]
+bh host quiesce status                         # quiet or not, and the runs still in flight
+bh host quiesce off                            # [--as <who>] [--json]
+```
+
+While the host is quiet, `bh work check`, `submit`, `merge` and `finish` (with `--group` and
+`--molecule` too) refuse **before they start anything**: no worktree, no merge slot, no
+validation run, no bead write. The refusal names the reason, who set quiet and when, and exits
+`77`. `just attest` and `just remote-attest` run the same guard as their first line
+(`uv run --locked python -m beadhive.modules.work.application.host_quiesce guard`, this tree's
+code, so it works whatever `bh` is installed). `--override-validation` does not get past it:
+quiet is a pause, not a failed gate.
+
+Runs already in flight are never interrupted. The guard is read once, when a verb starts; a run
+that started before quiet went on finishes as it would have. `bh host quiesce status` lists them
+from each registered hive's validation run ledger (runs whose owner is this host and still
+`running`) and says **draining** while any is left, **drained** when none is. A run whose owner
+process is gone is shown but not counted: it is a crashed run the next `submit` abandons.
+
+The state is one file, `$BH_HOME/quiesce.json` (`$BH_HOME`, else `~/.beadhive`): `quiet`,
+`reason`, `set_by`, `set_at`, and after `off` the `cleared_by` / `cleared_at` with the last quiet
+kept for `status`. There is no config key: an absent file is quiet off, which is exactly the
+behavior before quiet mode existed. A file that exists but cannot be read counts as quiet (fail
+closed); the refusal says so and `bh host quiesce off` rewrites it. `set_by` is `--as`, else
+`$BH_DEV`, else `user@hostname`. A second `on` replaces the reason and becomes the owner.
+
+`bh host runtime adopt` and `switch` hold quiet for their own duration and put the file back
+afterwards; see [HOST-RUNTIME.md](HOST-RUNTIME.md#quiet-mode-during-adopt-and-switch).
+
+| Exit | Verb | Meaning |
+|---|---|---|
+| `77` | `bh work check` / `submit` / `merge` / `finish`, `just attest`, `just remote-attest` | Refused: this host is quiet. Nothing started; retry after `bh host quiesce off`. |
+| `0` | `bh host quiesce on` / `off` / `status` | Done (an `off` that found quiet already off, too). |
+| `1` | `bh host quiesce on` / `off` | The state file could not be written. |
+| `2` | `bh host quiesce on` | Usage: `--reason` is required. |
+
 ## Configuration
 
 ```yaml
@@ -315,6 +359,14 @@ work:
     admission_floor: "10%"        # wait until MemAvailable >= this; 0/none disables
     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits indefinitely
     admission_poll_seconds: 5
+  agent_admission:                # opt-in: refuse claim/assign when the host is short of memory
+    enabled: false
+    floor: "10%"                  # refuse when MemAvailable is below this; 0/none disables
+    tmpfs_max: "none"             # refuse when Shmem (tmpfs scratch) exceeds this; none disables
+  container_probe:                # opt-in: merge-tree probe every active container after a landing
+    enabled: false
+    auto_refresh: false           # refresh clean containers through the lifecycle refresh
+    generated_globs: []           # fnmatch globs; a conflict on only these is "generated-only"
   validation_disk:                # refuse to start when a filesystem a run writes is short of space
     enabled: true
     floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR
@@ -1239,15 +1291,32 @@ through its own refresh history is a no-op.
 
 If the lifecycle refresh conflicts, `assign` / `claim` warn, abort the merge, and leave the
 container stale; dispatch continues from the stale base. `bh work refresh` instead refuses
-(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths. Either
-way, resolve the conflict in a reviewed child that absorbs the integration base, regenerating
-generated files with their scripts rather than hand-editing them. That child's absorb merge is not
-a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
+(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths (and,
+when the hive configures the [regenerate tier](#regenerate-tier), why the tier could not take the
+conflict). Either way, resolve the conflict **only** in a reviewed reconcile child that absorbs
+the integration base, regenerating generated files with their scripts rather than hand-editing
+them. Never resolve a refresh conflict by hand on the container, whichever seat you are: every
+lifecycle guard (assign, claim, refresh, merge, finish) re-merges each refresh bubble's two
+parents with `git merge-tree` and refuses a bubble whose tree differs from that re-merge at any
+path its `Bh-Regenerated` / `Bh-Retired` trailers do not name, naming the bubble. A hand
+resolution committed with the canonical subject is therefore refused. That child's absorb merge
+is not a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
 with "first-parent spine leaves the review range" and name the next step. Run
 `bh work refresh <epic>` once the child has landed. If the base has moved past the tip the child
 absorbed, it merges as usual. If the container already contains the base tip through that child's
 merge, it records the canonical refresh bubble directly: first parent the current container tip,
 second parent the base tip, and the container's own tree, so it adds no content.
+
+To hear about a conflict when `main` moves rather than at finish, turn on the opt-in container
+probe (`work.container_probe`, [CONFIGURATION.md](CONFIGURATION.md#work-container-probe)). After
+every landing on the integration branch (`bh work merge`, `bh work merge --group`,
+`bh work finish`), it runs `git merge-tree --write-tree` of the new tip against every active
+top-level container and prints one line per container with the landing's output: already current,
+merges cleanly, or conflicts, naming the files and whether they are generated-only or code. When a
+container's verdict changes, it also records the verdict as the epic's `refresh-probe` state
+(`current`, `clean`, `generated` or `code`) and adds a comment naming the files for its dispatcher.
+With `auto_refresh: true`, a container that merges cleanly is refreshed through this same
+lifecycle refresh; a conflicting one is never merged. The probe never fails the landing.
 
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:
@@ -1493,6 +1562,61 @@ surface for a human.
    re-run from a clean checkout. On failure, the integration branch is hard-reset to its
    pre-union tip and the bead branch is restored from its backup ref before bouncing —
    the broken result is never committed.
+
+### Regenerate tier
+
+Not a `bh work merge` tier: the container refresh (`bh work refresh`, and the refresh `assign` /
+`claim` run) has an opt-in tier for generated files that a reader needs committed, such as the
+contract `inventory.json` ([generated-artifacts ADR](design/generated-artifacts-commit-policy-adr.md),
+Amendment 1). It is configured per hive only, as `hives.<id>.work.conflict.regenerate` (see
+[CONFIGURATION.md](CONFIGURATION.md#work-conflict-regenerate)); the default `[]` is today's
+refresh, byte for byte. Each entry is a `generator` (rewrites whole files from the merged tree)
+or a `resolver` (merges one conflicted file from its three index stages) with a required `check`.
+
+| Refresh | What the tier does |
+|---|---|
+| fast-forward | nothing: the result is upstream's own tree |
+| clean merge, every check green | `git merge --no-ff --no-commit`, checks, the same bubble with no trailer |
+| clean merge, a generator's check red | runs that generator once, stages its paths into the bubble with trailers |
+| clean merge, still red (or a command fails, times out or writes outside its globs) | abandons the tier and records today's plain merge commit; `stale` warning naming the entry (`bh work refresh` exits 0) |
+| conflict, every unmerged path covered by exactly one entry with all three stages | resolvers, then generators, then every check; a bubble with trailers |
+| conflict on any other path (hand-written, two entries, a missing stage) | aborts as today; the tier never starts |
+
+It fails closed. Every conflicted path must be rewritten and marker-free; nothing outside the
+globs of the entries that ran may change (tracked or untracked); no command may change the index
+itself (staging is the tier's, so a command's own `git add` aborts); only that exact path list is
+staged, as literal paths; every command must exit 0 within its `timeout`, and its process group is
+killed after it, whether it finished or timed out. Before the container branch moves, the written
+bubble must pass the same merge-tree audit every lifecycle guard runs (below), and the tier moves
+`refs/heads/<container>` itself, refusing if a command left `HEAD` on another branch. Any failure
+aborts the merge, re-attaches `HEAD` to the container branch, resets the seat to its recorded
+`HEAD` and runs `git clean -fd`, so untracked output goes too. Commands run in the seat with
+`PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, `UV_PROJECT_ENVIRONMENT`, `GIT_DIR`, `GIT_WORK_TREE` and
+`GIT_INDEX_FILE` removed, and `NO_COLOR=1`, `OTEL_SDK_DISABLED=true`, `UV_FROZEN=1` and the
+entry's `pythonpath` set. The tier adds no fence: wrap the argv in `./scripts/isolate --profile
+gate --`, as beadhive's own entries do. It takes no validation slot and records no verdict; the
+next gate validates the refreshed container as usual.
+
+A bubble the tier changed carries one sorted trailer line per path, and the subject is
+unchanged:
+
+```text
+chore(merge): refresh wt/bead/epic/<epic> from main
+
+Bh-Regenerated: contract-release src/beadhive/schemas/contracts/v2.0.0/inventory.json
+Bh-Retired: docs/design/module-inventory-v1.json
+```
+
+**Retired paths.** The three generated files that left every reader are a code constant
+(`RETIRED_GENERATED_PATHS`): `docs/design/config-module-structural-metrics.json`,
+`docs/design/module-inventory-v1.json` and `docs/design/transport-projection-inventory-v1.json`.
+When upstream deletes one and the container still modifies it, the refresh deletes it with
+`git rm` and records `Bh-Retired`, even with no entry configured. Any other shape on those paths
+aborts as today.
+
+`finish` never runs the tier. If main moved after the container's last refresh and the land
+conflicts, or its gate is red on a stale generated file, run `bh work refresh <epic>` and then
+`finish` again; running `bh work refresh` right before `finish` is the practice.
 
 ## Batch groups — when not to batch
 

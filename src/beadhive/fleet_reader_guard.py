@@ -87,11 +87,21 @@ KEY_MIN_READER: dict[str, str] = {
     # Keys of the 0.54.6 cycle (absent from the v0.54.5 config schema): the check-phase subset of
     # a key routed remotely at submit (bh-xx29pj), covering enabled and recipe_prefix.
     "work.gate.check_subset": "0.54.6",
+    # The per-hive regenerate tier entries (bh-fyfgpg, generated-artifacts ADR A1.7). A list of
+    # mappings is walked as ``regenerate[]``, so its entry keys need their own prefix; the bare
+    # key covers an empty list and the key itself.
+    "work.conflict.regenerate": "0.54.6",
+    "work.conflict.regenerate[]": "0.54.6",
     # The remote-red policy of a trust entry (trust ADR Amendment RR, RR.7; bh-u5qrn2). A trust
     # field's dotted path carries the routing entry's name, so it is recorded under the generic
     # entry segment ``*`` that :func:`generic_key` maps every name to.
     "work.validation_trust.*.on_remote_red": "0.54.6",
     "work.validation_trust.*.on_remote_red_keys": "0.54.6",
+    # Keys of the 0.54.7 cycle (absent from the v0.54.6 config schema).
+    # Host-owned memory admission for claim/assign (bh-1v6c71): enabled, floor and tmpfs_max.
+    "work.agent_admission": "0.54.7",
+    # The post-landing container probe (bh-bqx9k2): enabled, auto_refresh and generated_globs.
+    "work.container_probe": "0.54.7",
 }
 
 #: Mappings whose next dotted segment is a user-chosen entry name (``work.validation_trust.

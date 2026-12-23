@@ -539,6 +539,33 @@ def union_globs(cfg, entry) -> list:
     return []
 
 
+def regenerate_entries(cfg, entry) -> list:
+    """The hive's regenerate-tier entries (``RegenerateEntry``; generated-artifacts ADR A1.3).
+
+    Per hive only: reads ``entry['work']['conflict']['regenerate']`` and never the global
+    ``work.conflict.regenerate``, which is ignored (``bh config validate`` warns). Generator
+    commands are specific to one tree, so a global entry would run one hive's scripts in every
+    hive. The precedent is ``work.validation_bypass``; contrast :func:`union_globs`, where a
+    global value is inherited.
+
+    Absent is ``[]``, today's refresh. A hand-edited invalid list degrades to ``[]`` too, so the
+    refresh falls back to today's plain merge and never runs a half-validated command;
+    ``bh config validate`` is the loud diagnostic.
+    """
+    del cfg
+    from .modules.config.contracts import ConflictConfig
+
+    work = (entry or {}).get("work") or {}
+    conflict = work.get("conflict") if isinstance(work, dict) else None
+    raw = conflict.get("regenerate") if isinstance(conflict, dict) else None
+    if not raw:
+        return []
+    try:
+        return list(ConflictConfig.model_validate({"regenerate": raw}).regenerate)
+    except ValueError:
+        return []
+
+
 def precious_globs(cfg, entry) -> list[str]:
     """Local-only content protected regardless of size, per-hive > global > defaults."""
     return list(work_value(cfg, entry, "precious_globs", DEFAULT_PRECIOUS_GLOBS))
@@ -797,6 +824,7 @@ __all__ = [
     "dispatch_seat_command",
     "dispatch_seat_bundle",
     "union_globs",
+    "regenerate_entries",
     "precious_globs",
     "junk_globs",
     "precious_min_bytes",

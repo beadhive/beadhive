@@ -17,7 +17,7 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
-def _documents(*, committed_count=False, revision="base"):
+def _documents(*, committed_count=False):
     evidence = {
         "baseline_revision": "base",
         "fan_in": {"production_config_importers_before": 95},
@@ -32,8 +32,7 @@ def _documents(*, committed_count=False, revision="base"):
             "test_config_importers": ["tests/test_a.py"],
         }
     }
-    metrics = {"before": {"revision": revision}}
-    return evidence, ledger, metrics
+    return evidence, ledger
 
 
 def test_module_evidence_matching_the_checked_ledger_is_current() -> None:
@@ -41,22 +40,20 @@ def test_module_evidence_matching_the_checked_ledger_is_current() -> None:
 
 
 def test_module_evidence_drift_names_the_exact_field_and_value() -> None:
-    errors = MODULE.module_evidence_errors(*_documents(committed_count=True, revision="other"))
+    errors = MODULE.module_evidence_errors(*_documents(committed_count=True))
 
     assert errors == [
         "docs/design/config-module-evidence.json: delete static_test_blast_radius."
         "exact_ast_files_after; the current count is measured live against "
         "ceilings.test_config_importers in docs/design/config-consumer-migration-ledger.json "
         "at check time",
-        "docs/design/config-module-structural-metrics.json: before.revision must equal "
-        "docs/design/config-module-evidence.json baseline_revision",
     ]
 
 
 def test_module_evidence_fails_closed_on_a_ledger_without_its_lists() -> None:
-    evidence, _ledger, metrics = _documents()
+    evidence, _ledger = _documents()
 
-    errors = MODULE.module_evidence_errors(evidence, {}, metrics)
+    errors = MODULE.module_evidence_errors(evidence, {})
 
     assert errors == [
         f"docs/design/config-consumer-migration-ledger.json: ceilings.{source} must be a list"
@@ -122,8 +119,18 @@ def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
         "config evidence assertions",
         "attest catalog snapshot",
         "native impact map",
+        "module inventory totality",
         "root composition registry",
     } <= set(names)
+    # Generated-artifacts ADR, Amendment 1: these files are no longer committed or guarded.
+    retired = (
+        "config-module-structural-metrics.json",
+        "transport-projection-inventory-v1.json",
+        "module-inventory-v1.json",
+    )
+    for check in MODULE.CHECKS:
+        assert not any(name in f"{check.artifact} {check.regenerate}" for name in retired)
+    assert not {"config structural metrics", "transport inventory"} & set(names)
     assert all(check.artifact and check.regenerate for check in MODULE.CHECKS)
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     assert "generated-evidence-check:\n    uv run python scripts/check_generated_evidence.py" in (

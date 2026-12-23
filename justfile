@@ -76,10 +76,10 @@ beads-client-check:
     ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
     ./scripts/isolate --profile gate -- uv build --package beadhive-beads-client --no-build-isolation
 
-# Every checked transport declaration: catalog, projection inventory, OpenAPI, gateway and roots.
+# Every checked transport declaration: catalog, OpenAPI, gateway and roots. The projection
+# inventory is not committed; tests/test_transport_inventory.py renders and validates it fresh.
 transport-artifact-check:
     uv run python scripts/render_operation_catalog.py --check
-    uv run python scripts/render_transport_inventory.py --check
     uv run python -m beadhive.daemon_openapi --check
     uv run python -m beadhive.gateway_contract --check
     uv run python scripts/render_transport_composition_evidence.py --check
@@ -414,7 +414,7 @@ architecture-check:
     uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_data_read_anchors.py
 
-# regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
+# write the module inventory to .bh/generated/ (gitignored, not committed); --check is the totality check
 module-inventory:
     uv run python scripts/render_module_inventory.py
 
@@ -439,7 +439,6 @@ architecture-structural-check:
         "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/check_data_read_anchors.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
-        "uv run python scripts/render_transport_inventory.py --check" \
         "uv run python scripts/render_module_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
         "uv run python -m beadhive.gateway_contract --check" \
@@ -463,7 +462,6 @@ generated-evidence-check:
 # publish the live operation catalog as the next wire release and regenerate derived artifacts
 wire-publish:
     uv run python scripts/publish_wire_release.py
-    uv run python scripts/render_transport_inventory.py
     uv run python scripts/generate_contract_release.py --write
     uv run python scripts/generate_contract_release_evidence.py --write
 
@@ -957,8 +955,10 @@ stateful-native: root-composition-validate
 # tests/stateful_probe.toml (the change's own test modules plus the repo-policy groups it
 # triggers). Same marker expression, data-read guard default and fence as stateful-native; the
 # registered root-composition tests are dropped as that lane `--ignore`s them, and on fewer workers
-# because the selection is small. Exit 5 (nothing collected, e.g. every selected test is
-# integration-marked) is green: the full lane would not have run them either.
+# because the selection is small. NOTHING TO RUN (bh-v8umvw) exits 5, pytest's "no tests
+# collected": every selected module is a root-composition test, or no selected test is in the
+# lane's marker selection (e.g. all integration-marked). bh reports exit 5 from this key as a
+# skip, neither green nor blocking, and records no green verdict for it; an older bh reads it red.
 stateful_probe_workers := env_var_or_default("BH_STATEFUL_PROBE_WORKERS", "4")
 
 stateful-probe *paths: root-composition-validate
@@ -967,15 +967,14 @@ stateful-probe *paths: root-composition-validate
     selected="$(uv run python scripts/root_composition_tests.py --stateful-only {{paths}})"
     if [ -z "$selected" ]; then
         echo "stateful-probe: every selected module is a root-composition test; nothing to run"
-        exit 0
+        exit 5
     fi
     rc=0
     BH_DATA_READ_GUARD=${BH_DATA_READ_GUARD:-enforce} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
         ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n {{stateful_probe_workers}} --dist {{test_dist}} \
         -m "not integration and not pants_profile" $selected || rc=$?
     if [ "$rc" -eq 5 ]; then
-        echo "stateful-probe: no selected test is in the stateful lane's marker selection"
-        exit 0
+        echo "stateful-probe: no selected test is in the stateful lane's marker selection; nothing to run"
     fi
     exit "$rc"
 
@@ -1281,8 +1280,13 @@ demo-live-ingress:
 #
 # It probes the FLAG, not the verb: `--if-needed` is what this line actually needs, and a bh old
 # enough to have `release attest` without it fails exactly as cryptically.
+#
+# QUIET MODE (bh-d1d87j): the first line refuses, exit 77, while `bh host quiesce on` holds this
+# host quiet, the same guard `bh work check|submit|merge|finish` run. It is this tree's code
+# (`uv run`), so it works whatever bh is installed; a run already in flight is not touched.
 # prove this tree green and stamp the verdict — idempotent, so it's cheap on an already-proven tree
 attest:
+    @uv run --locked python -m beadhive.modules.work.application.host_quiesce guard --verb "just attest"
     @export BH_VALIDATION_RELEASE=1; if ${BH_EXEC:-bh} release attest --help 2>/dev/null | grep -q -- --if-needed; then \
         ${BH_EXEC:-bh} release attest "$(git rev-parse HEAD)" --if-needed; \
     else \
@@ -1299,9 +1303,11 @@ attest:
 # NOT `attest-remote`: every `attest-*` recipe is an attest KEY (check-all-native runs them all,
 # check-attest-catalog matches them to the catalog). And a script rather than a `bh release
 # attest --remote` flag for now: a new flag changes the published operation catalog. It runs
-# this tree's own code (`uv run`), like `_release-origin`.
+# this tree's own code (`uv run`), like `_release-origin`. Refused, exit 77, while this host is
+# quiet (`bh host quiesce`, bh-d1d87j), as `just attest` is.
 # prove main's tip with a remote release-exact run, then run only what is still unproven locally
 remote-attest:
+    @uv run --locked python -m beadhive.modules.work.application.host_quiesce guard --verb "just remote-attest"
     BH_VALIDATION_RELEASE=1 uv run --locked python scripts/release_attest_remote.py "$(git rev-parse HEAD)"
 
 # `bump-preview` and `release-preview` are a SUPERSET, not siblings (bh-k5te9): to say what the

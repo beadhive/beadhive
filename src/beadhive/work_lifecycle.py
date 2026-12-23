@@ -43,6 +43,7 @@ import typer
 
 from . import bd_cli, beads_routing, log, otel
 from .config_consumer_ports import work_settings as config
+from .modules.work.domain import agent_admission
 
 _CORE_MODULE = "beadhive_core"
 
@@ -312,6 +313,21 @@ def batch_member_procedure(bead: str, group: str) -> str:
     return str(_core().batch_member_procedure(bead, group, config.BINARY_ALIAS))
 
 
+def admit_memory(cfg: Any) -> None:
+    """Refuse (exit 1, with the numbers) when ``work.agent_admission`` is on and memory is short."""
+    from . import validation_memory
+
+    message = agent_admission.refusal(
+        agent_admission.settings(cfg),
+        validation_memory.read_meminfo,
+        validation_memory.parse_size,
+        validation_memory._human,
+    )
+    if message:
+        typer.echo(f"✗ {message}", err=True)
+        raise typer.Exit(1)
+
+
 # ---- verbs -----------------------------------------------------------------------------------
 
 
@@ -323,6 +339,7 @@ def assign(bead: str, to: str, as_: str, hive: str, preview: bool, as_json: bool
         work._print_work_preview(cfg, hive, bead, to, op="assign", as_json=as_json)
         return
     work.guard.guard_capability("claim", hive, cfg=cfg, verb="work assign")
+    admit_memory(cfg)
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, as_)
     with _failing_closed(), commands(cfg, hive, main, entry) as lifecycle:
@@ -348,6 +365,7 @@ def claim(
         work._print_work_preview(cfg, hive, bead, actor, op="claim", as_json=as_json)
         return
     work.guard.guard_capability("claim", hive, cfg=cfg, verb="work claim")
+    admit_memory(cfg)
     if collapse:
         if bead or group:
             typer.echo("✗ pass either <id>, --group, or --collapse — not more than one", err=True)

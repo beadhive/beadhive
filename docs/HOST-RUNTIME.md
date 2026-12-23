@@ -1007,12 +1007,14 @@ invoking account's `$BH_HOME` and needs no `sudo`.
 | --- | --- |
 | `stage <v> [--extra E]... [--wheel W]` | Python. Builds and seals `releases/<v>` (below). |
 | `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`, which also shows how long a `held` switch has been held and the `held_max` alert ([Runtime alerts](#runtime-alerts)). |
-| `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
+| `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). `switch` holds host quiet mode while it runs ([below](#quiet-mode-during-adopt-and-switch)). |
 | `launcher-restore [--json]` | Python. Puts `launcher/bh-host-launch.previous` back ([above](#launcher-restore)); exit 0 restored, 1 refused. |
-| `adopt [--allow-unverified-launcher] [--wheel W] [--json]` | Python. Moves the host onto the pointer ([Adoption](#adoption)); exit 0 adopted (or repaired), 1 refused. |
+| `adopt [--allow-unverified-launcher] [--wheel W] [--json]` | Python. Moves the host onto the pointer ([Adoption](#adoption)) while holding host quiet mode ([below](#quiet-mode-during-adopt-and-switch)); exit 0 adopted (or repaired), 1 refused. |
 | `unadopt [--force] [--json]` | Python. Restores the pre-adopt unit and links exactly; refuses when the pre-adopt install is incomplete unless `--force`; exit 0 done or nothing to do, 1 refused. |
 
-The five wrappers decide nothing and write nothing: they find the program by the bootstrap rule
+The five wrappers decide nothing and write nothing (apart from the quiet-mode state file that
+`switch` holds for its duration, [below](#quiet-mode-during-adopt-and-switch)): they find the
+program by the bootstrap rule
 above (the launcher, else once the `bin/bh` of `current`'s release or of the switch target),
 run it with stdio inherited, and exit with its code. The fallback runs only a **sealed**
 release. With nothing to run, `switch`, `confirm`, `rollback` and `prune` refuse (exit 1);
@@ -1022,6 +1024,31 @@ the operator passes it with `--reference-release` and the native side refuses wi
 wrappers are deleted when the native-ownership table (`bh-fplzbl`) routes these operations to the
 native front door (Rust ADR A13); until then the catalog marks every `bh host runtime` operation
 `privileged`, so the native front door delegates them.
+
+### Quiet mode during adopt and switch
+
+Decision (`bh-d1d87j`): `adopt` and `switch` **set** host quiet mode
+([WORK.md](WORK.md#quiet-mode)) for their own duration rather than refusing while validation
+runs are in flight. While they run, a new `bh work check`, `submit`, `merge` or `finish`, and
+`just attest` / `just remote-attest`, refuse with exit 77 and the reason
+`host runtime adopt in progress` (or `switch`), set by the verb and its pid. Runs already in
+flight are neither waited for nor interrupted; `bh host quiesce status` shows them draining.
+
+- Quiet that was already on when the verb started (the operator's own `bh host quiesce on`) is
+  left exactly as it was.
+- Quiet the verb set is undone in a `finally`, however the verb ends (done, refused, an
+  exception, or the launcher's exit code for `switch`): `$BH_HOME/quiesce.json` is put back
+  byte-for-byte as it was, or removed if there was none, so the verb leaves no trace. Only while
+  the file still carries the token the verb wrote: an operator's `on` during the verb takes
+  ownership, and quiet stays on after it.
+- A state file that cannot be written refuses the verb (exit 1) before it changes anything.
+
+Why set rather than refuse: refusing while runs are in flight would make an adopt wait on the
+longest gate on the host, and a gate that keeps being started by agents could hold it off
+indefinitely, which is the failure that motivated quiet mode. Holding quiet stops new runs at
+once; an operator who wants the host drained before the pointer moves runs
+`bh host quiesce on`, waits for `status` to say drained, then adopts or switches, and turns
+quiet off afterwards.
 
 `stage <v>`, in order, refusing with nothing sealed:
 

@@ -1,0 +1,65 @@
+[
+  {
+    "junit_files": [],
+    "label": "container-as-is",
+    "log_tail": "just hq-storage-check\nuv run ruff check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt\nAll checks passed!\nuv run ruff format --check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt\n29 files already formatted\n./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-hq-storage --package beadhive-hq-storage-dolt\nbwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\nerror: recipe `hq-storage-check` failed on line 1052 with exit code 1\nerror: recipe `attest-hq-storage` failed on line 235 with exit code 1\n",
+    "proof_state": "fenced",
+    "rc": 1,
+    "unfenced_marker_in_log": [],
+    "verdict_fence": {
+      "checks": {
+        "flag": true,
+        "git_readonly": true,
+        "home_hidden": true,
+        "network_closed": true
+      },
+      "mechanism": "container-docker",
+      "state": "fenced"
+    },
+    "wall_s": 1.3
+  },
+  {
+    "junit_files": [
+      "pytest-53-lus_7syj.xml"
+    ],
+    "label": "container-inner-none",
+    "log_tail": "thon scripts/test-watchdog.py --timeout 900 -- ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} packages/beadhive-hq-storage/tests packages/beadhive-hq-storage-dolt/tests -m \"not dolt_machine_full\"\n\u26a0 hermetic: DISABLED by BH_ISOLATION=none \u2014 this run may write outside /home/runner/work/beadhive/beadhive\n============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/runner/work/beadhive/beadhive\nconfigfile: pyproject.toml\nplugins: hypothesis-6.169.0, timeout-2.4.0, anyio-4.14.1, xdist-3.8.0, time-machine-3.5.1, cov-7.1.0\ntimeout: 600.0s\ntimeout method: thread\ntimeout func_only: False\ncreated: 4/4 workers\n4 workers [274 items]\n\n........................................................................ [ 26%]\n........................................................................ [ 52%]\n........................................................................ [ 78%]\n...............s.s.s.s.s..................................               [100%]\n- generated xml file: /home/runner/work/_temp/m9a3wo/e7-reports/pytest-53-lus_7syj.xml -\n============================= slowest 25 durations =============================\n3.19s call     packages/beadhive-hq-storage-dolt/tests/test_dolt_semantics_int.py::test_merge_cherry_pick_and_revert_do_not_fire_the_guard_on_the_dolt_cli\n1.18s call     packages/beadhive-hq-storage-dolt/tests/test_hq_storage_dolt_contract.py::test_state_machine_fake_against_dolt_smoke\n\n(23 durations < 1s hidden.)\n======================== 269 passed, 5 skipped in 5.96s ========================\n./scripts/isolate --profile gate -- uv build --package beadhive-hq-storage --no-build-isolation\n\u26a0 hermetic: DISABLED by BH_ISOLATION=none \u2014 this run may write outside /home/runner/work/beadhive/beadhive\nBuilding source distribution...\nBuilding wheel from source distribution...\nSuccessfully built dist/beadhive_hq_storage-0.1.0.tar.gz\nSuccessfully built dist/beadhive_hq_storage-0.1.0-py3-none-any.whl\n./scripts/isolate --profile gate -- uv build --package beadhive-hq-storage-dolt --no-build-isolation\n\u26a0 hermetic: DISABLED by BH_ISOLATION=none \u2014 this run may write outside /home/runner/work/beadhive/beadhive\nBuilding source distribution...\nBuilding wheel from source distribution...\nSuccessfully built dist/beadhive_hq_storage_dolt-0.1.0.tar.gz\nSuccessfully built dist/beadhive_hq_storage_dolt-0.1.0-py3-none-any.whl\n",
+    "proof_state": "fenced",
+    "rc": 0,
+    "unfenced_marker_in_log": [
+      "hermetic: DISABLED"
+    ],
+    "verdict_fence": {
+      "checks": {
+        "flag": true,
+        "git_readonly": true,
+        "home_hidden": true,
+        "network_closed": true
+      },
+      "mechanism": "container-docker",
+      "state": "unfenced"
+    },
+    "wall_s": 8.2
+  },
+  {
+    "junit_files": [
+      "pytest-5-cw56qhhb.xml"
+    ],
+    "label": "bwrap-validator-fence",
+    "log_tail": "kages/beadhive-hq-storage packages/beadhive-hq-storage-dolt\n29 files already formatted\n./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-hq-storage --package beadhive-hq-storage-dolt\nResolved 191 packages in 1ms\nChecked 2 packages in 0.12ms\nuv run --no-sync python scripts/test-watchdog.py --timeout 900 -- ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} packages/beadhive-hq-storage/tests packages/beadhive-hq-storage-dolt/tests -m \"not dolt_machine_full\"\n============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/runner/work/beadhive/beadhive\nconfigfile: pyproject.toml\nplugins: hypothesis-6.169.0, timeout-2.4.0, anyio-4.14.1, xdist-3.8.0, time-machine-3.5.1, cov-7.1.0\ntimeout: 600.0s\ntimeout method: thread\ntimeout func_only: False\ncreated: 4/4 workers\n4 workers [274 items]\n\n........................................................................ [ 26%]\n........................................................................ [ 52%]\n........................................................................ [ 78%]\n....s..s.s........ss......................................               [100%]\n- generated xml file: /home/runner/work/_temp/m9a3wo/e7-reports/pytest-5-cw56qhhb.xml -\n============================= slowest 25 durations =============================\n2.91s call     packages/beadhive-hq-storage-dolt/tests/test_dolt_semantics_int.py::test_merge_cherry_pick_and_revert_do_not_fire_the_guard_on_the_dolt_cli\n1.09s call     packages/beadhive-hq-storage-dolt/tests/test_hq_storage_dolt_contract.py::test_state_machine_fake_against_dolt_smoke\n\n(23 durations < 1s hidden.)\n======================== 269 passed, 5 skipped in 5.29s ========================\n./scripts/isolate --profile gate -- uv build --package beadhive-hq-storage --no-build-isolation\nBuilding source distribution...\nBuilding wheel from source distribution...\nSuccessfully built dist/beadhive_hq_storage-0.1.0.tar.gz\nSuccessfully built dist/beadhive_hq_storage-0.1.0-py3-none-any.whl\n./scripts/isolate --profile gate -- uv build --package beadhive-hq-storage-dolt --no-build-isolation\nBuilding source distribution...\nBuilding wheel from source distribution...\nSuccessfully built dist/beadhive_hq_storage_dolt-0.1.0.tar.gz\nSuccessfully built dist/beadhive_hq_storage_dolt-0.1.0-py3-none-any.whl\n",
+    "proof_mechanism": "sysctl",
+    "proof_state": "fenced",
+    "rc": 0,
+    "verdict_fence": {
+      "checks": {
+        "flag": true,
+        "git_readonly": true,
+        "home_hidden": true,
+        "network_closed": true
+      },
+      "mechanism": "sysctl",
+      "state": "fenced"
+    },
+    "wall_s": 8.6
+  }
+]

@@ -2,9 +2,14 @@
 """Fast pre-check: is every checked-in generated evidence artifact current for this checkout?
 
 Stale generated evidence was the most common red result of the stateful lane (bh-2kodj): a
-config dependency ledger, structural-metrics file, module-evidence count, or native impact
-owner that a change forgot to regenerate was discovered only by a test 12-15 minutes into the
-lane. Every check here is a generator's own ``--check`` mode (or the same invariant its test
+config dependency ledger, module-evidence count, or native impact owner that a change forgot to
+regenerate was discovered only by a test 12-15 minutes into the lane.
+
+The config structural metrics, the transport projection inventory and the module inventory are
+no longer committed or read (generated-artifacts ADR, Amendment 1, step A): their tests build
+them fresh, and the module inventory keeps only its totality check here.
+
+Every check here is a generator's own ``--check`` mode (or the same invariant its test
 asserts), run concurrently, so the whole pre-check costs roughly its slowest generator (~20 s).
 
 It is an EARLY WARNING, not a gate step: the authoritative tests and the architecture recipe
@@ -28,7 +33,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DESIGN = Path("docs/design")
 LEDGER = DESIGN / "config-consumer-migration-ledger.json"
-METRICS = DESIGN / "config-module-structural-metrics.json"
 EVIDENCE = DESIGN / "config-module-evidence.json"
 #: The authoritative config evidence tests. They only read the checkout (and its git history).
 EVIDENCE_TESTS = (
@@ -133,7 +137,7 @@ DERIVED_COUNTS = (
 )
 
 
-def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[str]:
+def module_evidence_errors(evidence: dict, ledger: dict) -> list[str]:
     """The invariants ``test_config_module_evidence_matches_checked_ledgers`` asserts, phrased
     as the exact edit that restores them.
 
@@ -150,17 +154,13 @@ def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[
             )
         if not isinstance(ceilings.get(source), list):
             errors.append(f"{LEDGER}: ceilings.{source} must be a list")
-    baseline = evidence.get("baseline_revision")
-    if (metrics.get("before") or {}).get("revision") != baseline:
-        errors.append(f"{METRICS}: before.revision must equal {EVIDENCE} baseline_revision")
     return errors
 
 
 def _module_evidence(root: Path) -> Outcome:
     try:
         documents = [
-            json.loads((root / path).read_text(encoding="utf-8"))
-            for path in (EVIDENCE, LEDGER, METRICS)
+            json.loads((root / path).read_text(encoding="utf-8")) for path in (EVIDENCE, LEDGER)
         ]
     except (OSError, ValueError) as exc:
         return Outcome(False, f"cannot read config evidence: {exc}")
@@ -203,12 +203,6 @@ CHECKS: tuple[Check, ...] = (
         _command("scripts/config_dependency_ledger.py", "--check"),
     ),
     Check(
-        "config structural metrics",
-        str(METRICS),
-        "uv run python scripts/config_module_metrics.py",
-        _command("scripts/config_module_metrics.py", "--check"),
-    ),
-    Check(
         "config module evidence",
         str(EVIDENCE),
         f"delete the named field: {EVIDENCE} commits no current count (measured live against "
@@ -245,15 +239,11 @@ CHECKS: tuple[Check, ...] = (
         _command("scripts/render_operation_catalog.py", "--check"),
     ),
     Check(
-        "transport inventory",
-        "docs/design/transport-projection-inventory-v1.json",
-        "uv run python scripts/render_transport_inventory.py",
-        _command("scripts/render_transport_inventory.py", "--check"),
-    ),
-    Check(
-        "module inventory",
-        "docs/design/module-inventory-v1.json",
-        "uv run python scripts/render_module_inventory.py",
+        "module inventory totality",
+        "every tracked .py / .rs file under src/, packages/ and crates/ maps to exactly one "
+        "module; docs/design/module-inventory-v1.schema.json",
+        "own the named paths with a module (src/beadhive/module_inventory.py), then "
+        "uv run python scripts/render_module_inventory.py --check",
         _command("scripts/render_module_inventory.py", "--check"),
     ),
     Check(

@@ -1,0 +1,102 @@
+{
+  "label": "base-fenced-kill",
+  "cmd": "./scripts/isolate --profile gate -- uv run --frozen pytest -n 4 -m integration tests/test_intake_hold_int.py tests/test_intake_link_int.py tests/test_intake_milestones_int.py tests/test_intake_dimension_reset_int.py tests/test_intake_bead_store_int.py tests/test_store_target_scoping_int.py tests/test_backfill_bd_int.py tests/test_work_readiness_int.py -q -p no:cacheprovider",
+  "rc": -9,
+  "wall_s": 50.3,
+  "killed": true,
+  "peak": {
+    "host_rss_kb": 2001112,
+    "host_pss_kb": 986286,
+    "container_bytes": 0,
+    "total_mb": 1954.2,
+    "host_procs": 24,
+    "servers": 5,
+    "containers": 0
+  },
+  "peak_bd_dolt_processes": {
+    "bd -C": 7,
+    "bd db-proxy-child": 3,
+    "bd import": 1,
+    "bd init": 2,
+    "bd send-metrics": 1,
+    "dolt config": 2,
+    "dolt send-metrics": 1,
+    "dolt sql-server": 5
+  },
+  "left_at_kill": {
+    "processes": [
+      {
+        "pid": 92235,
+        "argv": [
+          "uv",
+          "run",
+          "--frozen"
+        ]
+      },
+      {
+        "pid": 92238,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 92258,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 92261,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 92264,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 92267,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 100054,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 100143,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 100192,
+        "argv": [
+          ""
+        ]
+      },
+      {
+        "pid": 100208,
+        "argv": [
+          ""
+        ]
+      }
+    ],
+    "containers": 0
+  },
+  "containers_gone_after_s": 0.1,
+  "left_after": {
+    "processes": [],
+    "containers": [],
+    "tmpdir_kb": 118980,
+    "tmpdir_top": [
+      "bh-hermetic-oifr_5f5"
+    ]
+  }
+}
