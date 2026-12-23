@@ -41,6 +41,11 @@
 //!   residuals). On a verified entry hit no `git` or `bd` starts at all: every port here
 //!   that reads `bd` (`work brief`, `issue`, `list`, `ready`) delegates straight after
 //!   the prelude ([`bd_read_prelude`]).
+//! - **The Beads API route** ([`read`], [`show_json`], [`super::beads_api`]): a `--json`
+//!   read of a hive that routes to the API is asked over it first, after the same
+//!   prelude. Its delegations (a forward marker included) are decided before anything is
+//!   sent; only no capable service, or the service's `not_found`, reaches `bd`. An
+//!   `issue` / `list` answer read over the API is written as a `bd` forward is.
 
 use std::io;
 use std::path::{Path, PathBuf};
