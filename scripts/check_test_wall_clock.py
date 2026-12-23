@@ -4,18 +4,23 @@ A test never waits on real time to make time pass (docs/TEST_PROCESS_POLICY.md, 
 tests"). This stdlib-AST check flags, in `tests/**/*.py`:
 
 - `sleep` — a call to `time.sleep` / `asyncio.sleep` (or a bare `sleep` imported from either)
-  whose first argument is not the literal `0`; and
+  whose first argument is not the literal `0`;
 - `elapsed-assert` — an `assert` comparing a measured wall duration (a `time.monotonic()` /
   `time.time()` / `time.perf_counter()` difference, directly or through a local assigned from
   one) to a bound. The local may be bound by tuple unpacking, and the difference may arrive as
   the return value of a function defined earlier in the file, including one passed to a runner
   (`elapsed = run(measure)`). Plain timestamps (`time.time()` as "now" for an expiry fixture) are
-  not flagged.
+  not flagged; and
+- `child-deadline` — `subprocess.run` / `call` / `check_call` / `check_output` with a literal
+  `timeout=` of 5 seconds or less. Starting an interpreter and importing the product costs
+  whatever the host charges, so a short bound measures load, not behaviour (bh-1ub41g). Remove the
+  bound: pytest-timeout names a test that really hangs. Raising it is not a fix.
 
 A function (or class) decorated `@pytest.mark.perf` is exempt: such tests are deselected from
 every gate lane and run only on a quiet host (`-m perf` or `BH_PERF_TESTS=1`).
 
-Code inside string literals (e.g. `python -c "time.sleep(300)"` child programs) is not parsed.
+Code inside string literals (e.g. `python -c "time.sleep(300)"` child programs) is not parsed, and
+an `asyncio.wait_for` / `Event.wait` timeout used as a latency bound is not flagged.
 A finding is accepted only when `tests/wall_clock_allowlist.toml` has an `[[allow]]` entry whose
 `path` and `anchor` (the enclosing function qualname, or `<module>`) match and whose `kind`
 matches, with a non-empty `reason`. Stale allowlist entries (no matching finding) also fail, so
@@ -32,7 +37,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST = Path("tests") / "wall_clock_allowlist.toml"
-KINDS = ("sleep", "elapsed-assert")
+KINDS = ("sleep", "elapsed-assert", "child-deadline")
+_CHILD_RUNNERS = {"run", "call", "check_call", "check_output"}
+_SHORT_CHILD_DEADLINE_SECONDS = 5
 _SLEEP_MODULES = {"time", "asyncio", "real_time", "_time"}
 _CLOCK_CALLS = {"monotonic", "time", "perf_counter", "monotonic_ns", "time_ns"}
 _CLOCK_MODULES = {"time", "real_time", "_time"}
@@ -51,6 +58,23 @@ class Finding:
             "(use FakeClock / a readiness handshake, or add a reasoned entry to "
             f"{ALLOWLIST.as_posix()})"
         )
+
+
+def _is_short_child_deadline(node: ast.Call, runner_names: set[str]) -> bool:
+    func = node.func
+    is_runner = (
+        isinstance(func, ast.Attribute)
+        and func.attr in _CHILD_RUNNERS
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "subprocess"
+    ) or (isinstance(func, ast.Name) and func.id in runner_names)
+    return is_runner and any(
+        k.arg == "timeout"
+        and isinstance(k.value, ast.Constant)
+        and isinstance(k.value.value, int | float)
+        and k.value.value <= _SHORT_CHILD_DEADLINE_SECONDS
+        for k in node.keywords
+    )
 
 
 def _is_clock_call(node: ast.AST) -> bool:
@@ -109,9 +133,10 @@ def _target_names(target: ast.expr, positions: _Positions) -> set[str]:
 
 
 class _Visitor(ast.NodeVisitor):
-    def __init__(self, rel: str, sleep_names: set[str]) -> None:
+    def __init__(self, rel: str, sleep_names: set[str], runner_names: set[str]) -> None:
         self.rel = rel
         self.sleep_names = sleep_names
+        self.runner_names = runner_names
         self.scope: list[str] = []
         self.taint: list[set[str]] = [set()]
         # Per scope: functions defined there that return a duration, and what of it does.
@@ -198,6 +223,8 @@ class _Visitor(ast.NodeVisitor):
             first = node.args[0] if node.args else None
             if not (isinstance(first, ast.Constant) and first.value == 0):
                 self._add(Finding(self.rel, node.lineno, self._anchor(), "sleep"))
+        if _is_short_child_deadline(node, self.runner_names):
+            self._add(Finding(self.rel, node.lineno, self._anchor(), "child-deadline"))
         self.generic_visit(node)
 
     def visit_Assert(self, node: ast.Assert) -> None:
@@ -208,11 +235,12 @@ class _Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _bare_sleep_names(tree: ast.Module) -> set[str]:
+def _bare_names(tree: ast.Module, modules: set[str], wanted: set[str]) -> set[str]:
+    """The local names under which `tree` imports any of `wanted` from any of `modules`."""
     names: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in {"time", "asyncio"}:
-            names.update(a.asname or a.name for a in node.names if a.name == "sleep")
+        if isinstance(node, ast.ImportFrom) and node.module in modules:
+            names.update(a.asname or a.name for a in node.names if a.name in wanted)
     return names
 
 
@@ -221,7 +249,11 @@ def scan(root: Path) -> list[Finding]:
     for path in sorted((root / "tests").rglob("*.py")):
         rel = path.relative_to(root).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        visitor = _Visitor(rel, _bare_sleep_names(tree))
+        visitor = _Visitor(
+            rel,
+            _bare_names(tree, {"time", "asyncio"}, {"sleep"}),
+            _bare_names(tree, {"subprocess"}, _CHILD_RUNNERS),
+        )
         visitor.visit(tree)
         findings.extend(visitor.findings)
     return sorted(set(findings))

@@ -192,12 +192,15 @@ hung test. Pick the clock by where the time is read:
 `architecture-structural-check` pool, so inside the gate) parses `tests/**` with the stdlib AST and
 fails on any `time.sleep` / `asyncio.sleep` with a non-zero wait, and on an `assert` comparing a
 measured `time.monotonic()` / `time.time()` duration to a bound, including one bound by tuple
-unpacking or returned by a function defined earlier in the file. Child programs inside string
-literals are not parsed. An accepted wait needs a reasoned `[[allow]]` entry (path + function
-anchor + kind + reason) in `tests/wall_clock_allowlist.toml`; stale entries fail, so the list only
-shrinks. Latency or overlap budgets go under `@pytest.mark.perf`: exempt from the check and
-deselected from every gate lane (`tests/harness/perf_marker.py`); run them on a quiet host with
-`-m perf` or `BH_PERF_TESTS=1`.
+unpacking or returned by a function defined earlier in the file. It also fails on a
+`subprocess.run` / `call` / `check_call` / `check_output` with a literal `timeout=` of 5 s or less
+(`child-deadline`): interpreter start and imports cost whatever the host charges, so remove the
+bound (pytest-timeout names a real hang) rather than raise it. Child programs inside string
+literals are not parsed, and an `asyncio.wait_for` timeout used as a latency bound is not flagged.
+An accepted wait needs a reasoned `[[allow]]` entry (path + function anchor + kind + reason) in
+`tests/wall_clock_allowlist.toml`; stale entries fail, so the list only shrinks. Latency or overlap
+budgets go under `@pytest.mark.perf`: exempt from the check and deselected from every gate lane
+(`tests/harness/perf_marker.py`); run them on a quiet host with `-m perf` or `BH_PERF_TESTS=1`.
 
 Watch item: `tests/test_hq_authority_backend.py::test_real_foreign_holder_takeover_requires_authenticated_incumbent_evidence`
 failed once under 3-way concurrency during bh-p4bbw. Host contention is unconfirmed; if it recurs,
