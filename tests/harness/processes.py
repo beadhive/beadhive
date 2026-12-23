@@ -16,8 +16,10 @@ from __future__ import annotations
 import multiprocessing
 import multiprocessing.connection
 import os
+import select
 import sys
 import threading
+from collections.abc import Mapping
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.process import BaseProcess
@@ -60,3 +62,27 @@ def wait_for_signal(signal: Connection, *processes: BaseProcess) -> bool:
     except EOFError:
         return False
     return True
+
+
+def watch_exits(pids: Mapping[str, int]) -> dict[str, int]:
+    """A pidfd per named live process (Linux), for :func:`wait_all_exited`. Open them while every
+    process is known to be alive, so a pid recycled after its exit is never watched."""
+    return {name: os.pidfd_open(pid) for name, pid in pids.items()}
+
+
+def wait_all_exited(watched: Mapping[str, int]) -> None:
+    """Block until every process :func:`watch_exits` opened has fully exited, then close the
+    pidfds.  A pidfd polls readable only once the whole thread group is gone; there is no
+    deadline, so a process that never exits is a real leak left to the pytest-timeout backstop."""
+    poller = select.poll()
+    left = set(watched.values())
+    try:
+        for fd in left:
+            poller.register(fd, select.POLLIN)
+        while left:
+            for fd, _mask in poller.poll():
+                poller.unregister(fd)
+                left.discard(fd)
+    finally:
+        for fd in watched.values():
+            os.close(fd)

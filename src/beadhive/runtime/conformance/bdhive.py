@@ -64,18 +64,27 @@ class BdHive:
         self._gates: dict[str, str] = {}
         self._closed = False
         try:
-            subprocess.run(
-                ["bd", "init", "--server", "--prefix", PREFIX, "--non-interactive"],
-                cwd=str(self.store),
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=_TIMEOUT,
-                env=scrubbed_env(),
-            )
+            self._init_store()
         except (OSError, subprocess.SubprocessError) as exc:
             self.close()
             raise BdHiveUnavailable(f"could not create a scratch bd store: {exc}") from exc
+
+    def _init_store(self) -> None:
+        """Create the scratch store at :attr:`store` with its own ``dolt sql-server`` (``bd init
+        --server``). A harness that serves the store's Dolt another way overrides this; the kit
+        reads and writes the store only through ``bd -C``, so nothing else depends on where the
+        server runs.
+
+        bd-seam-justified: see ``__init__``."""
+        subprocess.run(
+            ["bd", "init", "--server", "--prefix", PREFIX, "--non-interactive"],
+            cwd=str(self.store),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_TIMEOUT,
+            env=scrubbed_env(),
+        )
 
     # ---- bd --------------------------------------------------------------------------------
 

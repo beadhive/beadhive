@@ -290,6 +290,44 @@ check-subset-rust base:
     just bd-api-v0-client-check
     just rust-deny
 
+# Check-phase subsets of the packages, bd-cli and hq-storage keys (bh-c0291r; work.gate.check_subset,
+# docs/ATTEST-KEYS.md). `bh work check` runs these instead of attest-<key> when an enabled remote
+# routing entry admits the key at submit, where the full key runs before review and merge. Each is
+# the key's own steps (lint, format, the sandboxed sync and the tests) without the wheel builds,
+# which the full key still runs. `base` is the check's measuring base; these recipes do not need
+# it. Not attest-* recipes: they are no key and record no key's proof.
+check-subset-packages base:
+    uv run python scripts/render_module_inventory.py --check
+    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups \
+        --package beadhive-package-template --package beadhive-core \
+        --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
+        --package beadhive-validation-broker --package beadlog \
+        --package beadlog-sources --package beadhive-backfill --package beadlog-xtdb
+    uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} $(uv run --no-sync python scripts/native_package_tests.py --relative)
+    uv run --locked --offline python packages/beadhive-beads-client/regenerate.py
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-beads-client
+    ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
+
+check-subset-bd-cli base:
+    uv run ruff check packages/beadhive-bd-cli
+    uv run ruff format --check packages/beadhive-bd-cli
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-bd-cli
+    uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} packages/beadhive-bd-cli/tests
+
+check-subset-hq-storage base:
+    uv run ruff check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt
+    uv run ruff format --check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups \
+        --package beadhive-hq-storage --package beadhive-hq-storage-dolt
+    uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
+        packages/beadhive-hq-storage/tests packages/beadhive-hq-storage-dolt/tests \
+        -m "not dolt_machine_full"
+
 # Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
 # under the pinned nightly named by rustfmt-nightly.toml (`date = "..."`), never a bare `cargo fmt`
 # (stable rustfmt silently ignores the nightly-only import options).

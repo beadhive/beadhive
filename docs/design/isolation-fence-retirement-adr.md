@@ -1,7 +1,7 @@
 # ADR: Retire the isolation fence — testcontainers, the remaining keys on GHA, a container fence
 
-**Status:** Proposed 2026-12-22, for operator acceptance. Nothing in it is accepted, published or
-filed yet.
+**Status:** Accepted 2026-12-22 (operator, partial GO). Amendment CF stays Proposed (decisions 2
+and 3 are deferred to CF). Nothing in it is published or filed yet.
 **Date:** 2026-12-22
 **Bead:** `bh-1ln07x`, the decision bead of epic `bh-ozhgz0`. **Seed:** `bh-6kgf7j` (operator
 direction 2026-12-22: stop extending the home-grown fence; move its work to GitHub Actions
@@ -282,14 +282,16 @@ key from the candidate's tree, the candidate's own `scripts/isolate` included. I
 switches to the container while a candidate's front door has no pass-through, that front door tries
 nested bwrap and exits 1 (spike Evidence 7), so the key goes red and falls back to a fenced local
 run on the factory (`on_remote_red: local`). Amendment RR's `fail` would not change that: for every
-fenced key but `demos` a red with no failing test case is never decided (RR item 8), and `demos` is
+fenced key but `demos` a red with no failing test case is never decided (RR item 8; this assumes
+each of those keys expects JUnit, confirmed for `packages`, `bd-cli` and `hq-storage`, not for
+`root-composition`), and `demos` is
 in none of the `submit`, `merge` or `finish` profiles, the only columns RR applies to (RR.4). That
 is the opposite of this epic's aim. `BH_ISOLATION=none` is no workaround: it prints
 `hermetic: DISABLED`, which forces `unfenced`. So the pass-through must land on main **before** the
 switch, be harmless under today's bwrap validator (it lands while that validator is live), reach
 every in-flight tree that will be validated (each epic container refreshed from main, and the bead
-branches forked from them), and the GH1 rerun that clears the switch must use a candidate that has
-it.
+branches forked from them, including open bead branches resumed or refreshed after it), and the GH1
+rerun that clears the switch must use a candidate that has it.
 
 ### 4. The fate of `scripts/isolation.py`
 
@@ -299,7 +301,7 @@ The duty table below follows `bh-m9a3wo` Evidence 12, with the two guarantees it
 | # | Duty | After the move | On the factory |
 |---|---|---|---|
 | 1 | Front door, profile file, exit 125 before the command | port: stays; selects the container adapter | stays |
-| 2 | Adapter selection; loud unfenced paths G18, G19 | port: stays; gains `container` and the outer-fence pass-through | stays |
+| 2 | Adapter selection; loud unfenced paths G18, G19 | port: stays; `container` is already reserved (`ADAPTER_NAMES` in `scripts/isolation.py`; `BH_ISOLATION=container` is refused as not implemented yet), so it gains the implementation and the outer-fence pass-through | stays |
 | 3 | Env allow-list G17 (also read by `validation_key_runner` for unfenced steps) | port: stays; the container passes names by `-e NAME` | stays |
 | 4 | Scratch root `bh-hermetic-*`, write check, removal once (G9, G15) | GHA: an anonymous volume removed by the daemon; the runner discards the rest | stays with bwrap and `none`; the leak goes with them |
 | 5 | Fence variables `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR` | port: stays | stays |
@@ -533,7 +535,7 @@ on GHA, or what the runner does with a running user container when a job is canc
 | A normal submit/merge/finish on the factory | no gated key runs locally under the fence (all routed to GHA); fallback-to-local stays possible and is reported | **In part**, once A ships: met at the routed columns for the three light keys and `demos`. Not met for the stateful probe, the fallbacks, and the `union`, `postland`, `molecule` and plain `finish` columns (section 2). Fallbacks stay possible and print a gate line; capacity skips show in `bh doctor` |
 | A stateful test that needs a dolt server | runs it in a testcontainers container; no `bh-hermetic-*` or pytest dolt trees left in /tmp after the run | **Premise wrong**: the stateful key has no Dolt-backed tests; every `server_store` consumer is in the `integration` key (`bh-b7lqh1` Evidence 1). For those tests, unfenced: no Dolt tree and no `bh-hermetic-*` left, but 32 MB of pytest `basetemp` until its retention is set. In the gate the `integration` key runs fenced (on GHA, or a factory fallback), where testcontainers cannot run, so it keeps host servers in the fence's scratch |
 | A test run killed with SIGKILL | its containers are reaped; nothing is left in /tmp | **Not met.** Containers reaped in 11 of 12 kill runs; 2.1-6.7 MB left in `TMPDIR` (factory); a `bd serve` + proxy pair survives (section 1) |
-| Spike numbers | wall time and peak memory measured, before and after, for the stateful key's dolt fixtures, and recorded on the decision bead | **Met, for the integration key's fixtures** (the stateful key has none): both baselines and the per-worker shape, wall and peak, on the factory and GHA, in section 1's table and `bh-b7lqh1`. Recorded in this ADR, the decision bead's committed record; the bead's own fields carry no copy. The factory's 82-test JSONs were not retained |
+| Spike numbers | wall time and peak memory measured, before and after, for the stateful key's dolt fixtures, and recorded on the decision bead | **Met, for the integration key's fixtures** (the stateful key has none): both baselines and the per-worker shape, wall and peak, on the factory and GHA, in section 1's table and `bh-b7lqh1`. Recorded in this ADR, the decision bead's committed record; the bead's own fields carry no copy (a short note on `bh-1ln07x` would satisfy a literal reading). The factory's 82-test JSONs were not retained |
 | GHA trust | the trust ADR is amended for whatever replaces the runner-side fence, before the fence code is removed | **Written, not in force.** CF is proposed for the operator, F1 under it is still Proposed, and the sketch keeps the bwrap validator until CF is accepted. No fence code is removed by any part |
 | Fence code | `scripts/isolation.py` removed, or reduced to an optional adapter that the ADR still requires | **Not met.** Nothing is removed; C2 adds a container adapter. bwrap stays as the factory's local fence, which this ADR's section 4 requires, not the trust ADR. Whether to extend the fence at all is operator decision 3 |
 
@@ -560,7 +562,8 @@ order given, and only after the operator accepts CF (with or after F1) and the f
    or `bd serve` in the container; until then the API-route tests' SIGKILL gap is recorded.
 6. **Front-door outer-fence pass-through, on main first.** Harmless under today's bwrap
    validator, because it lands while that validator is live. Then every in-flight epic container
-   is refreshed from main, so every tree the switched validator will see carries it. A tree
+   is refreshed from main, and so is every open bead branch forked from one (resumed or
+   refreshed), so every tree the switched validator will see carries it. A tree
    without it fails inside the container and its fenced keys fall back to a fenced local run.
 7. **Container adapter** (C2), with CF written into the trust ADR with its `Accepted:` line:
    `ContainerRunner` with the contract kit, G13 declared not
@@ -572,18 +575,23 @@ order given, and only after the operator accepts CF (with or after F1) and the f
 9. **Operator step, not a bead:** allow-list the new digest and `container-docker` in one change
    (CF's staging bullet). Until then the switched validator's verdicts are refused
    (`validator-digest-unknown`) and its keys fall back local, as after any validator digest
-   change (`docs/runbooks/validator-digest-allow-list.md`).
+   change (`docs/runbooks/validator-digest-allow-list.md`). While it lasts, every fenced key
+   falls back to a local run on the factory, including `stateful` and `integration` (11 GB and
+   12.5 GB peak), so keep the window short: allow-list soon after the GH1 rerun.
 10. **Later, separately decided:** validator-started Dolt sidecars for the `integration` key; the
     factory's local fence (bwrap kept, or a container adapter with a sweep); retiring
     `scripts/hermetic.sh`.
 
-## Operator decisions this ADR asks for
+## Operator decisions
 
-Each has a recommendation; none is decided here.
+Decided 2026-12-22 by the operator (partial GO). Each entry keeps the recommendation and records
+the answer.
 
 1. **Accept the partial GO and its staging order, or amend it.** Recommended: accept.
+   **Decided: accepted.**
 2. **Accept, amend or reject Amendment CF**, with or after F1, which is itself still Proposed.
    Recommended: decide together with item 3, since CF is only needed for C2.
+   **Decided: deferred to CF** (CF stays Proposed).
 3. **Whether C2's net extension of `scripts/isolation.py` is acceptable** under the 2026-12-22
    direction not to extend the fence. It adds a container adapter and removes no adapter. It does
    nothing for the factory's tmpfs leak; its gains are on GHA (no nested bwrap, no AppArmor sysctl,
@@ -591,6 +599,7 @@ Each has a recommendation; none is decided here.
    direction C names "a container per key" as the GHA replacement, counting it as an extension,
    not a reduction. Declining costs little: the GHA validator stays on bwrap, F1 stands, and C1,
    A and B proceed unchanged.
+   **Decided: deferred to CF.**
 4. **Publish the routing change after headroom (recommended) or now.** Publishing now risks heavy
    keys falling to the factory (section 2). Either way it costs about 2-3 more minutes per
    `bh work check` on a change that touches these keys, because routing config cannot keep
@@ -598,20 +607,25 @@ Each has a recommendation; none is decided here.
    (a repository change; it runs locally and, as these keys fence, under the local fence) or
    dropping the keys from the `check` profile (no `check` signal for them). Recommended: accept
    the slower `check`; it is the price of taking the keys off the factory's fence.
+   **Decided: per-key `check-subset-<key>` recipe** (the repository-level exception) rather than
+   the slower `check`.
 5. **Whether to set `on_remote_red_keys: fail` for the four routed keys (Amendment RR).**
    Recommended: not now. RR is Proposed, not accepted; these keys are light locally (0.5-1.2 GB,
    32-193 s p50), so a fenced local rerun costs little against `stateful`'s; and under `fail` a
    host-coupled false red refuses a green tree until the operator republishes config. Revisit
    once RR is accepted and fenced fallbacks of these keys show up in the run manifests.
+   **Decided: not now.**
 6. **Whether to add a labelled-container sweep as Ryuk's backstop, or accept a rare leftover.**
    Recommended: accept the leftover, no sweep. The one miss in 12 left a container on the Docker
    root, which is disk on both hosts, not tmpfs, and a sweep is the cleanup `bh-6kgf7j` moves away
    from. Revisit if `docker ps -a` with the harness label shows leftovers in practice.
+   **Decided: no sweep.**
 7. **Whether the factory's local gate engine moves its `TMPDIR` to disk** as the interim for the
    tmpfs leak. Recommended: yes. It is the only near-term lever: B does nothing for the
    `bh-hermetic-*` leak, A only lowers its frequency and waits on headroom, and C2 is GHA only.
    Leaked scratch still needs hand cleaning, but on disk it costs no RAM. The speed cost of disk
    scratch for fenced runs was not measured.
+   **Decided: yes, disk `TMPDIR`**, as an operator config step (not a bead).
 
 ## What was not measured
 

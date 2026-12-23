@@ -44,6 +44,7 @@ from beadhive.testing.intake import thread
 from beadhive.testing.intake.cases import outbox
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
 from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
+from harness import server_store
 
 pytestmark = pytest.mark.real_service
 
@@ -111,14 +112,8 @@ def scratch(tmp_path):
     if not os.environ.get("BEADS_INTAKE_SCRATCH"):
         pytest.skip("set BEADS_INTAKE_SCRATCH=1 to run the real-bd scratch-hive proof")
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["bd", "init", "--server", "--prefix", "isc", "--non-interactive"],
-        cwd=tmp_path,
-        env=_own_store_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    # the store's own server inside the fence, a database in the worker's container outside it
+    server_store.init_server(tmp_path, "isc")
     proc = None
     try:
         port = _free_port()
@@ -158,6 +153,7 @@ def scratch(tmp_path):
                 proc.wait(timeout=10)
             if proc.poll() is None:
                 proc.kill()
+        server_store.stop_server(tmp_path)
         _reap(tmp_path / ".beads")
 
 

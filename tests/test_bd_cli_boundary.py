@@ -88,7 +88,7 @@ RAW_BD_INFRASTRUCTURE_SCOPES = {
     # The runtime conformance kit (bh-m4vd5) drives a REAL scratch bd store with the standard
     # library only, so a third-party package can run it without beadhive's own bd routes (the
     # code under test).
-    "runtime/conformance/bdhive.py": {"__init__", "bd"},
+    "runtime/conformance/bdhive.py": {"__init__", "_init_store", "bd"},
     "cli_root.py": {
         # Passthrough command-name vocabulary of the root callback (moved from cli.py, bh-lwz8a),
         # not a spawned argv; keeping it scoped prevents a new literal ``bd`` process command
