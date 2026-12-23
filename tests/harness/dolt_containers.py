@@ -102,7 +102,9 @@ def unavailable_reason() -> str | None:
             import docker
             import testcontainers.core.container  # noqa: F401
         except ImportError as exc:
-            _unavailable.append(f"Dolt container backend: testcontainers is missing ({exc})")
+            _unavailable.append(
+                f"no Docker for the Dolt container backend: testcontainers is missing ({exc})"
+            )
             return _unavailable[0]
         try:
             client = docker.from_env()
@@ -111,7 +113,9 @@ def unavailable_reason() -> str | None:
             finally:
                 client.close()
         except Exception as exc:  # noqa: BLE001 - any daemon failure is the same answer
-            _unavailable.append(f"Dolt container backend: Docker is unreachable ({exc})")
+            _unavailable.append(
+                f"no Docker for the Dolt container backend: Docker is unreachable ({exc})"
+            )
             return _unavailable[0]
         return None
 
