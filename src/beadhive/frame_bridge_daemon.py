@@ -1,11 +1,40 @@
-"""Shared, loopback-only daemon origin for both managed bridge profiles."""
+"""Shared, loopback-only daemon origin and transport for both managed bridge profiles."""
 
 from __future__ import annotations
 
 import ipaddress
 from urllib.parse import urlsplit
 
+import httpx
+
 DEFAULT_DAEMON_ORIGIN = "http://127.0.0.1:8737"
+#: Seconds the daemon client may take to connect or write and, in the Development profile, one
+#: whole bridged runtime call (snapshot, availability, refresh, stream open).
+CALL_DEADLINE_ENV = "BEADHIVE_FRAME_BRIDGE_CALL_DEADLINE_SECONDS"
+DEFAULT_CALL_DEADLINE_SECONDS = 5.0
+
+
+def call_deadline_seconds(value: str | None) -> float:
+    """The operator's ``CALL_DEADLINE_ENV`` value, or the default when it is unset."""
+    if value is None:
+        return DEFAULT_CALL_DEADLINE_SECONDS
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0.0
+    if not 0.01 <= seconds <= 60.0:  # also refuses nan
+        raise RuntimeError(f"{CALL_DEADLINE_ENV} must be a number of seconds between 0.01 and 60")
+    return seconds
+
+
+def daemon_client(origin: str, deadline_seconds: float) -> httpx.AsyncClient:
+    """The loopback daemon transport. Reads are unbounded here: event streams idle, and each
+    profile bounds every other read with its own call deadline."""
+    return httpx.AsyncClient(
+        base_url=origin,
+        timeout=httpx.Timeout(deadline_seconds, read=None),
+        trust_env=False,
+    )
 
 
 def validate_daemon_origin(origin: str) -> str:

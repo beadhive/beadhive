@@ -32,7 +32,12 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from . import daemon_auth, daemon_contract, operator_work_items
-from .frame_bridge_daemon import DEFAULT_DAEMON_ORIGIN, validate_daemon_origin
+from .frame_bridge_daemon import (
+    DEFAULT_CALL_DEADLINE_SECONDS,
+    DEFAULT_DAEMON_ORIGIN,
+    daemon_client,
+    validate_daemon_origin,
+)
 
 UPSTREAM_CONTRACT = "frame-bridge.upstream.v1"
 _DIRECTORY_PAGE_LIMIT = 200
@@ -412,6 +417,7 @@ class HostDaemonFrameBridgeSource:
         display_name: str = "Beadhive",
         daemon_origin: str = _LOOPBACK_ORIGIN,
         client: httpx.AsyncClient | None = None,
+        deadline_seconds: float = DEFAULT_CALL_DEADLINE_SECONDS,
     ) -> None:
         if not isinstance(daemon_bearer, daemon_auth.SecretBearer):
             raise TypeError("daemon bearer must remain a SecretBearer")
@@ -420,11 +426,7 @@ class HostDaemonFrameBridgeSource:
         self._instance = instance
         self._display_name = display_name
         daemon_origin = validate_daemon_origin(daemon_origin)
-        self._client = client or httpx.AsyncClient(
-            base_url=daemon_origin,
-            timeout=httpx.Timeout(5.0, read=None),
-            trust_env=False,
-        )
+        self._client = client or daemon_client(daemon_origin, deadline_seconds)
         if str(self._client.base_url).rstrip("/") != daemon_origin:
             raise ValueError("private daemon client must use the configured loopback origin")
         self._auth = _LoopbackDaemonAuth(daemon_bearer)

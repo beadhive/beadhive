@@ -90,13 +90,12 @@ def test_bh_host_daemon(fresh_port, monkeypatch):
 
 
 def test_beadhive_frame_bridge(fresh_port, monkeypatch, tmp_path):
-    import uvicorn
-
+    from beadhive import frame_bridge_runtime
     from beadhive.bootstrap import frame_bridge as boot
 
     _stub_authority(monkeypatch)
     monkeypatch.setenv("BH_HOME", str(tmp_path))  # the bridge records its own version there
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(frame_bridge_runtime, "serve", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["beadhive-frame-bridge"])
     boot.main()
 

@@ -16,7 +16,11 @@ from pathlib import Path
 
 from . import config as bh_config
 from . import daemon_auth, host
-from .frame_bridge_daemon import configured_daemon_origin
+from .frame_bridge_daemon import (
+    CALL_DEADLINE_ENV,
+    call_deadline_seconds,
+    configured_daemon_origin,
+)
 from .frame_bridge_upstream import (
     GatewayVerifierStore,
     HostDaemonFrameBridgeSource,
@@ -191,6 +195,7 @@ def create_application(*, paths: FactoryServicePaths | None = None):
         daemon_bearer=daemon_bearer,
         instance=instance,
         daemon_origin=configured_daemon_origin(raw_config),
+        deadline_seconds=call_deadline_seconds(os.environ.get(CALL_DEADLINE_ENV)),
     )
     return build_private_frame_bridge_application(
         config=PrivateFrameBridgeConfig(
