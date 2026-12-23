@@ -224,8 +224,9 @@ def _write_daemon_config(home: Path, verifier: Path) -> None:
                 "port": 8420,
                 "auth": {"credential_file": str(verifier)},
                 "http": {"allowed_hosts": ["127.0.0.1"]},
+                # graceful_seconds keeps its production default: the daemon also bounds each
+                # `bd export` by 0.6 of it, and a small value here times out exports under load.
                 "shutdown": {
-                    "graceful_seconds": 3,
                     "request_drain_seconds": 2,
                     "telemetry_flush_seconds": 1,
                 },
