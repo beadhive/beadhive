@@ -805,3 +805,181 @@ def test_a_rejoined_frame_adopts_an_unheld_hive_then_is_eligible(
     assert code == 0, payload
     assert payload["eligible"] is True and payload["predicates"]["current_hive_lease_holder"]
     assert no_sql == []
+
+
+# ---- bh host adopt on a hive with no HQ lease (bh-3wui0) -------------------------------------
+#
+# hq-service >= v0.1.5 (``store/reads.go`` ``ReadHiveLease``, ``lease/decide.go`` ``Decide``): a
+# hive with no lease row is the refusal ``unknown_prefix`` and its CAS expectation is ``""``; a
+# row whose stored body carries no valid lease is an error, never a 200. The 200 with a
+# revision and a zero lease that ``empty_lease_body(revision=...)`` models is hq-service
+# <= v0.1.4 failing to decode a row that DOES hold a lease (fixed there by ``fa5b3d0``).
+
+ADOPT_AT = 1_800_000_000.0
+
+
+@pytest.fixture
+def hive(api_frame, service, tmp_path):
+    """A hive clone with its own scratch remote, never leased at HQ (no row at all)."""
+    del service.hive_leases["bh"]
+    remote, clone = _bare_and_clone(tmp_path, "hive")
+    return remote, clone
+
+
+def _cut_over_at(epoch: int):
+    """A hive head cut over to the in-data fence, written by a retired incarnation."""
+    from tests.test_host_adopt_coexistence import Data
+
+    from beadhive import writer_adopt
+
+    return Data(writer_adopt.WriterRow("host-retired", epoch, "seed"))
+
+
+def _adopt_hive(hive, *, at=ADOPT_AT, **kw):
+    from beadhive import host_adopt
+
+    remote, clone = hive
+    return host_adopt.adopt(
+        prefix="bh",
+        hive_remote=remote,
+        hq_remote="origin",
+        hive_cwd=clone,
+        hq_cwd=config.hq_dir(),
+        host_id="host-1",
+        label="frame",
+        at=at,
+        **kw,
+    )
+
+
+def _hq_lease(service) -> tuple[str, int]:
+    lease = service.hive_leases["bh"]["lease"]
+    return lease["host_id"], lease["epoch"]
+
+
+def _requests(service) -> list[tuple[str, str]]:
+    bodies = [body["request"] for body in _submitted(service)]
+    return [(body["operation"], body["expected_revision"]) for body in bodies]
+
+
+@pytest.mark.parametrize("pinned", [{}, {"expected_placement": ""}], ids=["plain", "self-placed"])
+def test_a_cut_over_hive_with_no_hq_lease_is_adopted_on_api(service, no_sql, hive, pinned):
+    data = _cut_over_at(4)
+    outcome = _adopt_hive(hive, fence_data=data, **pinned)
+    assert outcome.coexistence is not None and not outcome.coexistence.resumed
+    assert outcome.epoch == 5
+    assert _hq_lease(service) == ("host-1", 5)  # HQ and the data agree: step 2 read it back
+    assert (data.remote.frame, data.remote.epoch) == ("host-1", 5)
+    assert _requests(service) == [("adopt", "")]
+    assert no_sql == []
+
+
+def test_a_cut_over_re_adopt_by_the_holder_resumes_at_the_same_epoch_on_api(service, hive):
+    data = _cut_over_at(4)
+    first = _adopt_hive(hive, fence_data=data)
+    again = _adopt_hive(hive, at=ADOPT_AT + 1, fence_data=data)
+    assert again.coexistence.resumed and again.epoch == first.epoch == 5
+    assert _hq_lease(service) == ("host-1", 5)
+    assert _requests(service) == [("adopt", "")]  # nothing was written the second time
+
+
+def test_a_legacy_re_adopt_by_the_holder_advances_the_epoch_on_api(service, hive):
+    from beadhive import host_fence
+
+    assert _adopt_hive(hive).epoch == 1
+    seeded = service.hive_leases["bh"]["revision"]
+    assert _adopt_hive(hive, at=ADOPT_AT + 1).epoch == 2
+    assert _hq_lease(service) == ("host-1", 2)
+    assert host_fence.read_fence(hive[0], cwd=hive[1])[1].epoch == 2
+    assert _requests(service) == [("adopt", ""), ("adopt", seeded)]
+
+
+def test_host_adopt_verb_adopts_a_never_leased_cut_over_hive_on_api(
+    api_frame, service, no_sql, hive, monkeypatch
+):
+    """The verb itself, ``bh host adopt bh``, over the plane's signed read and CAS."""
+    import subprocess
+
+    from beadhive import host_adopt, registry
+    from beadhive.cli import app
+
+    remote, clone = hive
+    subprocess.run(["git", "remote", "add", "origin", remote], cwd=str(clone), check=True)
+    monkeypatch.setattr(registry, "hive_dir", lambda _entry: clone)
+    data = _cut_over_at(4)
+    host_adopt.set_fence_data_resolver(lambda _prefix, _dir: data)
+    try:
+        first = CliRunner().invoke(app, ["host", "adopt", "bh"])
+        again = CliRunner().invoke(app, ["host", "adopt", "bh"])
+    finally:
+        host_adopt.set_fence_data_resolver(None)
+    assert first.exit_code == 0, first.output
+    assert "adopted bh — epoch 5" in first.output
+    assert again.exit_code == 0, again.output
+    assert "resumed the incomplete adopt at epoch 5" in again.output
+    assert _hq_lease(service) == ("host-1", 5)
+    assert (data.remote.frame, data.remote.epoch) == ("host-1", 5)
+    assert _requests(service) == [("adopt", "")]
+    assert no_sql == []
+
+
+def test_a_released_lease_is_adopted_from_its_tombstone_on_api(service, hive):
+    data = _cut_over_at(4)
+    _adopt_hive(hive, fence_data=data)
+    host_lease.release("origin", "bh", host_id="host-1", cwd=config.hq_dir(), at=ADOPT_AT + 1)
+    tombstone = service.hive_leases["bh"]["revision"]
+    assert _hq_lease(service) == ("", 5) and service.hive_leases["bh"]["held"] is False
+    assert _adopt_hive(hive, at=ADOPT_AT + 2, fence_data=data).epoch == 6
+    assert _hq_lease(service) == ("host-1", 6)
+    assert _requests(service)[-1] == ("adopt", tombstone)
+
+
+def _rival_takes(service) -> None:
+    """Another frame wins the hive's first lease at the service."""
+    body = lease_body("host-9")
+    service.hive_leases["bh"] = {**body, "lease": {**body["lease"], "epoch": 5}}
+
+
+@pytest.mark.parametrize("before", ["the re-read", "the submit"])
+def test_an_absent_lease_adopt_loses_to_a_lease_taken_after_its_read_on_api(
+    service, hive, monkeypatch, before
+):
+    """A lease taken after the adopt read "absent" is never overwritten: neither when the
+    client's own re-read sees it, nor when only the service's CAS does."""
+    from beadhive import host_adopt, host_fence
+
+    data = _cut_over_at(4)
+    method, lost, text = (
+        ("read_record", host_adopt.PlacementLost, "placement moved since it was read")
+        if before == "the re-read"
+        else ("_cas_or_reject", HqRefused, "cas_conflict")
+    )
+    real = getattr(host_lease, method)
+
+    def raced(*args, **kw):
+        if method == "read_record":
+            result = real(*args, **kw)
+            _rival_takes(service)
+            return result
+        _rival_takes(service)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(host_lease, method, raced)
+    with pytest.raises(lost, match=text):
+        _adopt_hive(hive, fence_data=data)
+    assert _hq_lease(service) == ("host-9", 5)
+    assert (data.remote.frame, data.remote.epoch) == ("host-retired", 4)
+    assert host_fence.read_fence(hive[0], cwd=hive[1])[1] is None
+
+
+def test_an_undecodable_lease_row_never_reads_as_free_to_a_cut_over_adopt(service, hive):
+    """hq-service <= v0.1.4 served a row it could not decode as a zero lease at the row's real
+    revision. The hive has a lease the frame cannot see, so the adopt writes nothing."""
+    from beadhive import host_adopt
+
+    data = _cut_over_at(4)
+    service.hive_leases["bh"] = empty_lease_body(revision="q" * 64)
+    with pytest.raises(host_adopt.PlacementLost, match="placement moved since it was read"):
+        _adopt_hive(hive, fence_data=data)
+    assert _requests(service) == []
+    assert (data.remote.frame, data.remote.epoch) == ("host-retired", 4)
