@@ -60,6 +60,9 @@ elif scenario == "wait":
     wake_w.setblocking(False)
     signal.set_wakeup_fd(wake_w.fileno())
     say("ready")
+    if os.environ.get("PROBE_KILL_PARENT"):
+        # A kill(2) from inside the session, aimed at the shim that spawned this process.
+        os.kill(os.getppid(), signal.SIGINT)
     while True:
         ready, _, _ = select.select([sys.stdin, wake_r], [], [])
         if wake_r in ready:

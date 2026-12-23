@@ -140,8 +140,9 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"], opt
 # The Windows alternative is recorded in the TODO(bh-0mq18t) in src/process.rs and ADR Decision 2 (a console control
 # handler and a job object, behind the same `process` abstraction).
 [target.'cfg(unix)'.dependencies]
-# `extended-siginfo` gives each delivery's origin (`si_code`), so a signal the kernel sent for a
-# terminal (already delivered to the child's process group) is told apart from a kill(2).
+# `extended-siginfo` gives each delivery's origin (`si_code`, `si_pid`), so a signal the kernel
+# sent for a terminal (already delivered to the child's process group) is told apart from a
+# kill(2). macOS needs more than that: see `src/process.rs`.
 signal-hook = { version = "0.3", features = ["extended-siginfo"] }
 # Safe `kill(2)`, `fsync`/`F_FULLFSYNC` and `fcntl` descriptor flags (this crate forbids
 # `unsafe`).
@@ -149,4 +150,5 @@ signal-hook = { version = "0.3", features = ["extended-siginfo"] }
 # `process`: also `kill(pid, 0)`, the bd /v0 endpoint record's liveness check
 # (src/bd_api_v0/discovery.rs); the anti-cheat gate allows spawning only `bd` and `git`, so not
 # `ps`.
-rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }
+# `termios`: `tcgetpgrp`, whether the shim is in its terminal's foreground group (src/process.rs).
+rustix = { version = "1", default-features = false, features = ["std", "process", "fs", "termios"] }

@@ -193,7 +193,12 @@ mod tests {
     #[test]
     fn only_a_normalised_absolute_root_is_taken() {
         let ok = ctx(&[("BH_WORKTREES", "/data/wt")]);
-        assert_eq!(worktree_root(&ok).unwrap(), "/data/wt");
+        if cfg!(target_os = "linux") {
+            assert_eq!(worktree_root(&ok), Ok("/data/wt"));
+        } else {
+            // Off Linux no root is taken: the payload weighs a macOS legacy root.
+            assert!(worktree_root(&ok).is_err());
+        }
         for bad in [
             "", "wt", "/", "/a/", "/a//b", "/a/./b", "/a/../b", "~/wt", "//a", "/a/.",
         ] {

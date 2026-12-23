@@ -1486,14 +1486,24 @@ mod tests {
 
     #[test]
     fn the_handler_delegates_before_starting_anything() {
-        // Off the list, or an undeclared flag: decided before the config is read.
+        // Off the list, or an undeclared flag: decided before the config is read. Off Linux
+        // the platform is decided first, for every verb.
+        let reason = |on_linux| {
+            if cfg!(target_os = "linux") {
+                on_linux
+            } else {
+                "the inherited descriptors can only be listed on Linux"
+            }
+        };
         assert_eq!(
             handle(&invocation(&["bd", "update", "fx-aaa"]), &ctx(&[])),
-            Handled::Delegate("a bd verb off the read allow-list (a write, or not yet native)")
+            Handled::Delegate(reason(
+                "a bd verb off the read allow-list (a write, or not yet native)"
+            ))
         );
         assert_eq!(
             handle(&invocation(&["bd", "search", "x", "--bogus"]), &ctx(&[])),
-            Handled::Delegate("a flag bd does not declare for this verb")
+            Handled::Delegate(reason("a flag bd does not declare for this verb"))
         );
         // On the list, but the loader refuses (no HOME to find the config): nothing started.
         assert!(matches!(

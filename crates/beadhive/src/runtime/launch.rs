@@ -1013,7 +1013,6 @@ impl SignalStop {
         use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
         use signal_hook::iterator::exfiltrator::origin::WithOrigin;
         use signal_hook::iterator::SignalsInfo;
-        use signal_hook::low_level::siginfo::Cause;
 
         let mut signals = SignalsInfo::<WithOrigin>::new([SIGINT, SIGTERM, SIGHUP, SIGQUIT])?;
         let received = Arc::new(AtomicBool::new(false));
@@ -1024,10 +1023,7 @@ impl SignalStop {
             .spawn(move || {
                 for origin in signals.forever() {
                     flag.store(true, Ordering::SeqCst);
-                    let seen = crate::process::SignalOrigin {
-                        sent_by_process: matches!(origin.cause, Cause::Sent(_)),
-                        has_sender: origin.process.is_some_and(|p| p.pid != 0),
-                    };
+                    let seen = crate::process::SignalOrigin::of(&origin);
                     let sig = match origin.signal {
                         SIGINT => rustix::process::Signal::INT,
                         SIGHUP => rustix::process::Signal::HUP,
