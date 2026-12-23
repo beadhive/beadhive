@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import faulthandler
 import functools
 import inspect
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -37,7 +39,7 @@ from beadhive import (
 from beadhive import run as run_mod
 from beadhive.daemon_config import HostDaemonConfig
 from beadhive.daemon_contract import AuthScope
-from harness.processes import process_context
+from harness.processes import process_context, wait_all_exited
 
 _raw_build_product_application = host_daemon.build_product_application
 
@@ -460,6 +462,46 @@ def _live_contract_scenario_process(tmp_path_text: str, control: Any) -> None:
         control.close()
 
 
+def _parent_pid(pid: int) -> int:
+    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+def _watch_descendants(root: int) -> dict[str, int]:
+    """A pidfd for every process below ``root``, found by parent pid (Linux only).
+
+    Call it while ``root`` lives: its exit re-parents the children and the chain is lost. A
+    session of their own, which the MCP client gives a stdio server, does not hide them.
+    """
+
+    if not hasattr(os, "pidfd_open"):
+        return {}
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            children.setdefault(_parent_pid(int(entry.name)), []).append(int(entry.name))
+    watched: dict[str, int] = {}
+    parents = [root]
+    while parents:
+        parent = parents.pop()
+        for pid in children.get(parent, []):
+            with contextlib.suppress(OSError):
+                descriptor = os.pidfd_open(pid)
+                # Checked again with the pidfd held, so that a recycled pid is never signalled.
+                if _parent_pid(pid) != parent:
+                    os.close(descriptor)
+                    continue
+                watched[str(pid)] = descriptor
+                parents.append(pid)
+    return watched
+
+
+def _end_watched(watched: dict[str, int]) -> None:
+    for descriptor in watched.values():
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+    wait_all_exited(watched)
+
+
 def _wait_for_live_scenario_process(
     process: Any,
     *,
@@ -482,6 +524,7 @@ def _wait_for_live_scenario_process(
     }
     message = None
     expiry_kind = None
+    descendants: dict[str, int] = {}
     try:
         while message is None:
             now = clock()
@@ -525,6 +568,8 @@ def _wait_for_live_scenario_process(
             ),
         }
         process_id = getattr(process, "pid", None)
+        if process_id is not None:
+            descendants = _watch_descendants(process_id)
         if process_id is not None and hasattr(signal, "SIGUSR1"):
             os.kill(process_id, signal.SIGUSR1)
             process.join(0.2)
@@ -536,6 +581,9 @@ def _wait_for_live_scenario_process(
     if process.is_alive():
         process.kill()
         process.join(5)
+    # What the hung scenario started does not end with it: a hung stdio server never reads the
+    # end of its input.
+    _end_watched(descendants)
     return message, forced
 
 
@@ -852,6 +900,77 @@ def test_parent_watchdog_names_the_wait_it_expired_on() -> None:
     )
 
     assert terminal["traceback"].endswith("watchdog expired while waiting on: GET hive snapshot")
+
+
+_WAIT_FOREVER = "import signal; signal.pause()"
+_HUNG_SERVER = f"""
+import signal, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", {_WAIT_FOREVER!r}], start_new_session=True)
+print(child.pid, flush=True)
+signal.pause()
+"""
+
+
+def _hung_scenario_with_servers(control: Any) -> None:
+    """A scenario stuck behind a server, and that server's child, each in its own session."""
+
+    server = subprocess.Popen(
+        [sys.executable, "-c", _HUNG_SERVER],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    pids = [server.pid, int(server.stdout.readline())]
+    control.send({"kind": "progress", "diagnostics": {"phase": "hung", "pids": pids}})
+    signal.pause()
+
+
+class _ExpireAfterFirstMessage:
+    """The real pipe under a clock that passes the watchdog once the child has reported."""
+
+    def __init__(self, control: Any, clock: _ControlledClock) -> None:
+        self.control = control
+        self.clock = clock
+        self.watched: list[int] = []
+
+    def poll(self, _timeout: float) -> bool:
+        return self.control.poll(None)
+
+    def recv(self) -> dict[str, Any]:
+        message = self.control.recv()
+        self.watched = [os.pidfd_open(pid) for pid in message["diagnostics"]["pids"]]
+        self.clock.value = float("inf")
+        return message
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="descendants are read from /proc")
+def test_parent_watchdog_ends_the_processes_the_hung_scenario_started() -> None:
+    ctx = process_context()
+    parent_control, child_control = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=_hung_scenario_with_servers, args=(child_control,))
+    process.start()
+    child_control.close()
+    clock = _ControlledClock()
+    control = _ExpireAfterFirstMessage(parent_control, clock)
+    try:
+        terminal, _forced = _wait_for_live_scenario_process(
+            process, control=control, monotonic=clock
+        )
+
+        assert "watchdog expired" in terminal["traceback"]
+        assert not process.is_alive()
+        assert len(control.watched) == 2
+        exited, _, _ = select.select(control.watched, [], [], 0)
+        assert sorted(exited) == sorted(control.watched), "a process outlived the watchdog"
+    finally:
+        parent_control.close()
+        for descriptor in control.watched:
+            with contextlib.suppress(ProcessLookupError):
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+            os.close(descriptor)
+        if process.is_alive():
+            process.kill()
+            process.join()
 
 
 def test_checked_handoff_pins_the_exact_ui_endpoint_recipe_and_release_boundary() -> None:
