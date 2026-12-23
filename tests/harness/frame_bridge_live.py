@@ -10,7 +10,8 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,11 @@ SUBJECT = "user_dev_demo"
 HIVE_ID = "github/beadhive/beadhive"
 TIMEOUT = 20.0  # loopback HTTP round trips only; never bounds setup subprocesses
 DEFAULT_TEST_BUDGET_SECONDS = 900.0
+RESNAPSHOT_EVENT = ["event: resnapshot-required", 'data: {"schemaVersion":1}', ""]
+CONTROL_EVENT = "control event"
+STALE_CURSOR = "HTTP 409"
+RESUMED = "SSE delivery and reconnect"
+RECOVERED = "SSE delivery and reconnect by resnapshot after {}"
 
 
 def setup_budget_seconds(env: dict[str, str] | None = None) -> float:
@@ -210,6 +216,53 @@ def _start(
     return process, log
 
 
+class _ResnapshotRequired(AssertionError):
+    """The bridge asked for a resnapshot: legal on a reconnect, a failure anywhere else."""
+
+    def __init__(self, answer: str, problem: str) -> None:
+        super().__init__(problem)
+        self.answer = answer
+
+
+@contextmanager
+def _open_events(
+    client: httpx.Client, *, cursor: str, headers: dict[str, str], diagnose: Callable[[], str]
+) -> Iterator[Iterator[str]]:
+    """Open the event stream at *cursor* and yield its lines."""
+    with client.stream(
+        "GET",
+        "/v1/instances/dev/demo/events",
+        params={"cursor": cursor},
+        headers=headers,
+    ) as response:
+        if response.status_code != 200:
+            response.read()
+            problem = f"unexpected SSE status {response.status_code}: {response.text}\n{diagnose()}"
+            if response.status_code == 409 and '"code":"resnapshot_required"' in response.text:
+                raise _ResnapshotRequired(STALE_CURSOR, problem)
+            raise AssertionError(problem)
+        yield response.iter_lines()
+
+
+def _next_invalidation(lines: Iterator[str], diagnose: Callable[[], str]) -> str:
+    """The id of the stream's next event, which must be an invalidation.
+
+    The bridge closes the stream after asking for a resnapshot (docs/FRAME_BRIDGE_V1.md, event
+    replay). That close is read too: it is the signal that the subject's stream slot is free.
+    """
+    carried: list[str] = []
+    for line in lines:
+        carried.append(line[:400])
+        if not line and carried[0] != RESNAPSHOT_EVENT[0]:
+            break
+    if carried[1:2] == ["event: snapshot-invalidated"] and carried[0].startswith("id: "):
+        return carried[0].removeprefix("id: ")
+    problem = f"Frame Bridge SSE carried no invalidation; it carried {carried!r}\n{diagnose()}"
+    if carried == RESNAPSHOT_EVENT:
+        raise _ResnapshotRequired(CONTROL_EVENT, problem)
+    raise AssertionError(problem)
+
+
 def _read_one_sse_event(
     client: httpx.Client,
     *,
@@ -225,30 +278,113 @@ def _read_one_sse_event(
     waits on time. A failure reports what the stream carried and the processes' log tails,
     because the bridge's middleware turns an error inside the stream into a clean end.
     """
-    event_id: str | None = None
-    carried: list[str] = []
-    with client.stream(
-        "GET",
-        "/v1/instances/dev/demo/events",
-        params={"cursor": cursor},
-        headers=headers,
-    ) as response:
-        if response.status_code != 200:
-            response.read()
-            raise AssertionError(
-                f"unexpected SSE status {response.status_code}: {response.text}\n{diagnose()}"
-            )
+    with _open_events(client, cursor=cursor, headers=headers, diagnose=diagnose) as lines:
         mutate()
-        for line in response.iter_lines():
-            carried.append(line[:400])
-            if line.startswith("id: "):
-                event_id = line.removeprefix("id: ")
-                break
-    if event_id is None:
-        raise AssertionError(
-            f"Frame Bridge SSE ended without an invalidation; it carried {carried!r}\n{diagnose()}"
+        return _next_invalidation(lines, diagnose)
+
+
+def _assert_next(cursor: str, previous: str) -> None:
+    """Strict resume: the same producer epoch, exactly one sequence further."""
+    epoch, sequence = previous.rsplit(":", 1)
+    expected = f"{epoch}:{int(sequence) + 1}"
+    assert cursor == expected, f"{cursor} does not resume {previous}; expected {expected}"
+
+
+def _resnapshot(
+    client: httpx.Client,
+    *,
+    cursor: str,
+    headers: dict[str, str],
+    diagnose: Callable[[], str],
+) -> tuple[str, list[str]]:
+    """A snapshot's cursor and titles; its epoch must differ from that of the refused *cursor*."""
+    response = client.get("/v1/instances/dev/demo/snapshot", headers=headers)
+    assert response.status_code == 200, (
+        f"resnapshot answered {response.status_code}: {response.text}\n{diagnose()}"
+    )
+    snapshot = response.json()["snapshot"]
+    base = snapshot["eventCursor"]
+    assert base.rsplit(":", 1)[0] != cursor.rsplit(":", 1)[0], (
+        f"resnapshot required within one producer epoch: {cursor} then {base}"
+    )
+    return base, [item["title"] for item in snapshot["workItems"]]
+
+
+def _reconnect(
+    client: httpx.Client,
+    *,
+    cursor: str,
+    headers: dict[str, str],
+    create: Callable[[str], object],
+    diagnose: Callable[[], str],
+) -> tuple[str, str]:
+    """Reconnect at *cursor*; return how delivery went on (a coverage name) and the last cursor.
+
+    Normally the stream resumes: event two is the next sequence of the same epoch. When the daemon
+    could not prove continuity (one failed ``bd export`` is enough) it starts a new epoch, and the
+    bridge legally asks for a resnapshot, once. Then the protocol's own recovery is the proof: a
+    snapshot of the new epoch that holds event two, and event three delivered from its cursor.
+    """
+    try:
+        second = _read_one_sse_event(
+            client,
+            cursor=cursor,
+            headers=headers,
+            mutate=lambda: create("Frame Bridge event two"),
+            diagnose=diagnose,
         )
-    return event_id
+    except _ResnapshotRequired as required:
+        answer = required.answer
+    else:
+        _assert_next(second, cursor)
+        return RESUMED, second
+
+    if answer == STALE_CURSOR:  # refused before the stream opened, so event two is still owed
+        create("Frame Bridge event two")
+    base, titles = _resnapshot(client, cursor=cursor, headers=headers, diagnose=diagnose)
+    with _open_events(client, cursor=base, headers=headers, diagnose=diagnose) as lines:
+        if "Frame Bridge event two" not in titles:
+            # The daemon may answer from an export up to one poll interval old, taken before event
+            # two: then event two is the next event after that snapshot, and a newer one has it.
+            arrived = _next_invalidation(lines, diagnose)
+            _assert_next(arrived, base)
+            base = arrived
+            _, titles = _resnapshot(client, cursor=cursor, headers=headers, diagnose=diagnose)
+        assert "Frame Bridge event two" in titles, f"resnapshot lacks event two: {titles}"
+        create("Frame Bridge event three")
+        third = _next_invalidation(lines, diagnose)
+    _assert_next(third, base)
+    return RECOVERED.format(answer), third
+
+
+def _export_fault(directory: Path, env: dict[str, str]) -> Callable[[], None]:
+    """Put a ``bd`` shim on *env*'s PATH; return a call that fails the daemon's next export.
+
+    The call returns once that export has taken the fault. It waits on a FIFO only the shim writes,
+    never on time; the daemon polls, and so exports, for as long as an event stream is open.
+    """
+    bd = shutil.which("bd", path=env["PATH"])
+    assert bd is not None
+    armed, failed, shim = directory / "armed", directory / "failed", directory / "bd"
+    directory.mkdir()
+    os.mkfifo(failed)
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" export "*)\n'
+        f"  rm '{armed}' 2>/dev/null && echo >'{failed}' && exit 1 ;;\n"
+        "esac\n"
+        f"exec '{bd}' \"$@\"\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    env["PATH"] = f"{directory}{os.pathsep}{env['PATH']}"
+
+    def fail_next_export() -> None:
+        with failed.open("r+b", buffering=0) as taken:  # r+: opening does not wait for the shim
+            armed.touch()
+            taken.read(1)
+
+    return fail_next_export
 
 
 def _log_tails(logs: Path, secrets: tuple[str, ...], *, lines: int = 80) -> str:
@@ -274,6 +410,7 @@ def _assert_port_released(port: int) -> None:
 def main() -> None:
     root = Path(sys.argv[1]).absolute()
     executable_dir = Path(sys.argv[2]).absolute()
+    forced = sys.argv[3] if len(sys.argv) > 3 else None  # the resnapshot answer to provoke
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=5)
 
     home = root / "home"
@@ -320,6 +457,7 @@ def main() -> None:
     bearer_file.chmod(0o600)
     _write_daemon_config(home, verifier)
     caller_token = _new_caller_credentials(credentials)
+    fail_next_export = _export_fault(root / "export-fault", env) if forced else None
 
     def diagnose() -> str:
         return _log_tails(logs, (bearer, caller_token))
@@ -426,18 +564,35 @@ def main() -> None:
         handles.append(bridge_log)
         _wait_for_http(f"{BRIDGE_ORIGIN}/healthz", headers={"Host": GATEWAY_HOST})
         with httpx.Client(base_url=BRIDGE_ORIGIN, timeout=TIMEOUT, trust_env=False) as client:
-            second_cursor = _read_one_sse_event(
+
+            def create(title: str) -> None:
+                if forced == CONTROL_EVENT and title == "Frame Bridge event two":
+                    fail_next_export()
+                _run("bd", "create", title, "--type", "task", cwd=hive, env=env)
+
+            if forced == STALE_CURSOR:
+                # Spend the epoch change on a stream of its own; the reconnect's cursor is then
+                # stale before its stream opens.
+                try:
+                    _read_one_sse_event(
+                        client,
+                        cursor=first_cursor,
+                        headers=caller_headers,
+                        mutate=fail_next_export,
+                        diagnose=diagnose,
+                    )
+                except _ResnapshotRequired as required:
+                    assert required.answer == CONTROL_EVENT, required
+                else:
+                    raise AssertionError("a failed export did not start a new epoch")
+            delivery, second_cursor = _reconnect(
                 client,
                 cursor=first_cursor,
                 headers=caller_headers,
-                mutate=lambda: _run(
-                    "bd", "create", "Frame Bridge event two", "--type", "task", cwd=hive, env=env
-                ),
+                create=create,
                 diagnose=diagnose,
             )
-            assert second_cursor.rsplit(":", 1)[0] == first_cursor.rsplit(":", 1)[0]
-            assert int(second_cursor.rsplit(":", 1)[1]) == int(first_cursor.rsplit(":", 1)[1]) + 1
-            coverage.add("SSE delivery and reconnect")
+            coverage.add(delivery)
             observed_payloads.extend(
                 [
                     discovery.text,
