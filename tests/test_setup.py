@@ -15,6 +15,8 @@ Covers:
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 import typer
@@ -627,6 +629,8 @@ def test_setup_check_silent_when_no_dolt_server_advisory(ws_home, monkeypatch, c
     """No new noise for users who never migrate (bh-areg.3's own acceptance bar) — the ordinary
     `dolt` binary-probe line is untouched; only the NEW advisory text must be absent."""
     all_found = {n: {"found": True, "version": "1.0"} for n, _, _ in setup_mod.PROBE_TABLE}
+    all_found["bd"]["version"] = "bd version 1.3.4"
+    all_found["dolt"]["version"] = "dolt version 2.7.7"
     monkeypatch.setattr(setup_mod, "probe_tools", lambda: all_found)
     monkeypatch.setattr(setup_mod, "dolt_server_advisory", lambda cwd=None: None)
 
@@ -709,3 +713,124 @@ def test_host_provision_names_the_unsupported_platform(ws_home, monkeypatch):
     assert result.status == "failed"
     assert "unsupported platform" in result.detail
     assert "missing dependencies" not in result.detail
+
+
+# ---- bd/dolt version advisories (bh-66ul27) ----------------------------------
+# One or more cases per acceptance row. Warnings only: `satisfied` and the exit code never move.
+
+
+def _probe(monkeypatch, **versions):
+    """Probe table stub: every tool found, bd/dolt at supported versions unless overridden.
+    ``bd=MISSING`` marks a tool absent; ``bd=None`` is found with an unreadable version."""
+    lines = {"bd": "bd version 1.3.4 (abc123)", "dolt": "dolt version 2.7.7", **versions}
+
+    def probe(name, which_bin, version_cmd):
+        line = lines.get(name, "v1")
+        if line is MISSING:
+            return {"found": False, "version": None}
+        return {"found": True, "version": line}
+
+    monkeypatch.setattr(setup_mod, "probe_one", probe)
+    monkeypatch.setattr(setup_mod, "dolt_server_advisory", lambda cwd=None: None)
+
+
+MISSING = object()
+
+
+def _version_advisories(payload):
+    ids = ("bd-below-floor", "bd-version-unknown", "dolt-")
+    return {a["id"]: a["message"] for a in payload["advisories"] if a["id"].startswith(ids)}
+
+
+@pytest.mark.parametrize("bd", ["1.3.4", "1.4.0 (98652e20e)", "1.4.2"])
+def test_supported_bd_and_dolt_raise_no_warning(ws_home, monkeypatch, bd):
+    _probe(monkeypatch, bd=f"bd version {bd}")
+    assert _version_advisories(setup_mod.check_payload()) == {}
+
+
+@pytest.mark.parametrize("bd", ["1.3.3", "1.3.0 (abc123)", "1.1.2"])
+def test_bd_below_floor_warns_and_names_the_floor(ws_home, monkeypatch, capsys, bd):
+    _probe(monkeypatch, bd=f"bd version {bd}")
+    found = _version_advisories(setup_mod.check_payload())
+    assert list(found) == ["bd-below-floor"]
+    assert "1.3.4 or newer" in found["bd-below-floor"]
+
+    setup_mod.run_check()  # a warning, not a failure
+    out = capsys.readouterr()
+    assert found["bd-below-floor"] in out.err
+    assert "setup complete" in out.out
+
+
+@pytest.mark.parametrize("dolt", ["2.8.4", "2.9.0", "2.4.1", "2.2.3", "2.7.8", "2.7.7-rc1"])
+def test_unsupported_dolt_warns_and_names_the_supported_version(ws_home, monkeypatch, dolt):
+    _probe(monkeypatch, dolt=f"dolt version {dolt}")
+    payload = setup_mod.check_payload()
+    found = _version_advisories(payload)
+    assert list(found) == ["dolt-unsupported"]
+    assert "supports Dolt 2.7.7" in found["dolt-unsupported"]
+    assert payload["satisfied"] is True
+
+
+def test_best_effort_dolt_says_best_effort_not_unsupported(ws_home, monkeypatch):
+    _probe(monkeypatch, dolt="dolt version 2.3.5")
+    found = _version_advisories(setup_mod.check_payload())
+    assert list(found) == ["dolt-best-effort"]
+    assert "best effort" in found["dolt-best-effort"]
+    assert "not supported" not in found["dolt-best-effort"]
+    assert "unsupported" not in found["dolt-best-effort"]
+
+
+def test_missing_bd_and_dolt_keep_the_missing_tool_report(ws_home, monkeypatch):
+    _probe(monkeypatch, bd=MISSING, dolt=MISSING)
+    payload = setup_mod.check_payload()
+    assert payload["missing"] == ["bd", "dolt"]
+    assert payload["satisfied"] is False
+    assert _version_advisories(payload) == {}
+
+
+@pytest.mark.parametrize("line", [None, "", "segfault", "bd version 1.1.0 (dev)"])
+def test_unreadable_version_says_it_could_not_check(ws_home, monkeypatch, capsys, line):
+    _probe(monkeypatch, bd=line, dolt=line)
+    found = _version_advisories(setup_mod.check_payload())
+    assert sorted(found) == ["bd-version-unknown", "dolt-version-unknown"]
+    assert all("could not check" in message for message in found.values())
+    setup_mod.run_check()
+    assert "setup complete" in capsys.readouterr().out
+
+
+def test_undecodable_version_output_does_not_crash(monkeypatch, tmp_path):
+    tool = tmp_path / "bd"
+    tool.write_bytes(b"#!/bin/sh\nprintf '\\377\\376\\n'\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    probe = setup_mod.probe_one("bd", "bd", [str(tool)])
+    assert probe["found"] is True
+    found = setup_mod.version_advisories({"bd": probe})
+    assert [a["id"] for a in found] == ["bd-version-unknown"]
+
+
+def test_manifest_bare_versions_are_judged(ws_home):
+    """An image manifest records `1.3.4`, not `bd version 1.3.4`."""
+    good = {"bd": {"found": True, "version": "1.3.4"}, "dolt": {"found": True, "version": "2.7.7"}}
+    old = {"bd": {"found": True, "version": "1.1.2"}, "dolt": {"found": True, "version": "2.2.3"}}
+    assert setup_mod.version_advisories(good, from_manifest=True) == []
+    ids = [a["id"] for a in setup_mod.version_advisories(old, from_manifest=True)]
+    assert ids == ["bd-below-floor", "dolt-unsupported"]
+
+
+_BD_DOLT_DOCS = [
+    "README.md",
+    "INSTALL.md",
+    "docs/ONBOARDING.md",
+    "src/beadhive/assets/guides/setup/steps/020-choose-route.md",
+]
+
+
+@pytest.mark.reads_repo(paths=_BD_DOLT_DOCS)
+@pytest.mark.parametrize("path", _BD_DOLT_DOCS)
+def test_install_docs_name_all_three_bd_dolt_choices(path):
+    text = " ".join((Path(__file__).resolve().parents[1] / path).read_text().split())
+    assert "Homebrew" in text
+    assert re.search(r"own\W+`bd`\W+and\W+`dolt`\W+on\W+`PATH`", text)
+    assert "Nix flake" in text
+    assert "Nix is not required" in text

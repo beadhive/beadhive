@@ -239,7 +239,12 @@ so the first command is slower and needs network; later runs reuse it. The Homeb
 depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PATH`
 ([Phase 1b](#phase-1b--install-uv)).
 
-These routes install no `bd`; install a released `bd` 1.3.4 or newer yourself.
+These routes install neither `bd` nor `dolt`. Choose one of three sources; **Nix is not
+required**: **Homebrew** (`brew install beads`, which pulls in `dolt`), **your own `bd` and
+`dolt` on `PATH`**, or **the Nix flake** below. `bd` must be 1.3.4 or newer and match your store
+(1.4.0 cannot read an unmigrated store, 1.3.x cannot open a migrated one, migration is one way);
+Dolt 2.7.7 is the supported version, and Homebrew's current Dolt may not be it. See
+[bd and dolt: three choices](../INSTALL.md#bd-and-dolt-three-choices).
 
 **Nix flake** (second supported path; builds the same Rust `bh` from source and installs the
 pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed)):
@@ -373,8 +378,8 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
 |---|---|---|---|---|
 | git-workspace | `command -v git-workspace` | `brew install git-workspace` | clone/layout management | Yes |
 | `gh` | `command -v gh` | `brew install gh` + `gh auth login` | GitHub CLI (fork classification, API) | Yes (all setups; see note) |
-| `bd` (beads) | `command -v bd` | `brew install beads` (Brewfile); check `bd version` is 1.3.x | issue tracker engine | Yes |
-| dolt | `command -v dolt` | `brew install dolt` (Brewfile); check the [supported version](DOLT.md#supported-dolt-version) | Dolt beads backend | Yes |
+| `bd` (beads) | `command -v bd` | [Homebrew, your own on `PATH`, or Nix](../INSTALL.md#bd-and-dolt-three-choices); `bd` 1.3.4 or newer | issue tracker engine | Yes |
+| dolt | `command -v dolt` | [Homebrew, your own on `PATH`, or Nix](../INSTALL.md#bd-and-dolt-three-choices); check the [supported version](DOLT.md#supported-dolt-version) | Dolt beads backend | Yes |
 | container runtime | `command -v docker \|\| command -v colima \|\| command -v podman` | operator-supplied — **NOT in the Brewfile** | container runtime | Yes, for container mode |
 
 **Notes:**
@@ -382,8 +387,10 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
 - `beads` and `dolt` are in the repo's `Brewfile` (`brew "beads"`,
   `brew "dolt"`). `gh` is pinned in `.mise.toml` at `gh = "2.95.0"`.
   `git-workspace` is an external tool not in the Brewfile.
-- **`brew "dolt"` names no version**, so neither it nor `brew install dolt` pins Dolt. Compare
-  `dolt version` with the [supported Dolt version](DOLT.md#supported-dolt-version).
+- **`brew "dolt"` names no version**, so neither it nor `brew install dolt` pins Dolt.
+  `bh setup check` warns when `dolt` is not a
+  [supported Dolt version](DOLT.md#supported-dolt-version). `brew pin beads dolt` holds the
+  installed versions.
 - **Put mise's shims on `PATH`, or `bh` cannot see half its dependencies.** `bh setup check`
   resolves tools with `shutil.which()` on the inherited `PATH` (`setup.py :: PROBE_TABLE`),
   and `.mise.toml` tools reach `PATH` only once mise is activated. Measured on a bare Debian
@@ -404,8 +411,9 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
   on macOS, the distro daemon on Linux. `bh` probes for docker/colima/podman and drives
   whichever it finds.
 - **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
-  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.4 or newer; 1.4.0 or newer
-  for a store migrated to schema v74), so check `bd version` after you install or upgrade.
+  never a build from HEAD. bh needs a released `bd` 1.3.4 or newer that matches your store
+  (1.4.0 cannot read an unmigrated store, 1.3.x cannot open a migrated one, and migration is one
+  way), so check `bd version` after you install or upgrade.
   The managed path in [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed) pins `bd`.
   A host that has a HEAD build, or an older `bd`, should read
   [the upgrade note](UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br) first.

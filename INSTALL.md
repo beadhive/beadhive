@@ -173,8 +173,8 @@ Two paths, in this order (the same support statement as the README, ONBOARDING P
 `bh` doesn't work alone — it drives four other tools: `bd` (beads), `dolt`, `gh` and
 `git-workspace`. **That is the whole difference between the Nix flake and the other routes.**
 The flake installs and version-pins all five together. The default route installs `bh`
-and leaves the other four to whatever your machine happens to have (install a released `bd` 1.3.4
-or newer yourself; `bh setup check` reports what is missing).
+and leaves the other four to whatever your machine happens to have. For `bd` and `dolt`,
+[pick one of three sources](#bd-and-dolt-three-choices); `bh setup check` reports what is missing.
 
 ### Default: the release Rust `bh`
 
@@ -210,7 +210,40 @@ The installer script and cargo binstall ship only `bh`. The Claude Code plugin a
 
 On first run of each version the native `bh` fetches its exact-version Python payload with `uv`
 ([below](#the-first-run-and-uv-standalone-archives)). Intel (x86_64) macOS is not a supported
-target. Run `bh setup check` afterwards, and install `bd` yourself.
+target. Then [choose where `bd` and `dolt` come from](#bd-and-dolt-three-choices) and run
+`bh setup check`.
+
+### bd and dolt: three choices
+
+`bh` runs the `bd` and `dolt` it finds first on `PATH`. The default route adds neither. Choose
+one source. **Nix is not required.**
+
+1. **Homebrew.** `brew install beads` installs `bd` and, as its dependency, `dolt`. Homebrew
+   installs its current releases and pins nothing. On 2026-12-23 those were `bd` 1.4.2 (Beadhive
+   tested 1.3.4 and 1.4.0, not 1.4.2) and Dolt 2.9.0, and **Dolt 2.9.0 is not a supported
+   version**: put a supported `dolt` earlier on `PATH` (choice 2) or use choice 3.
+   **If your store is not migrated (schema v66), pin before you upgrade or use another source.**
+   `brew upgrade` moves `bd` to 1.4.2, which refuses an unmigrated store until you run an explicit
+   migration, and that migration is one way. `brew pin beads dolt` stops `brew upgrade` from moving
+   the versions you have installed; it does not select a version.
+2. **Your own `bd` and `dolt` on `PATH`**, for example the
+   [beads](https://github.com/gastownhall/beads/releases) and
+   [Dolt](https://github.com/dolthub/dolt/releases/tag/v2.7.7) release binaries. `command -v bd dolt`
+   shows which copies win.
+3. **The Nix flake** ([second path](#second-path-the-nix-flake-managed)). It pins both together
+   with `bh`: `stable` ships bd 1.3.4 and `latest` ships bd 1.4.0, each with Dolt 2.7.7.
+
+Whichever you choose:
+
+- **`bd` 1.3.4 or newer**, a released version, never a build from HEAD.
+- **`bd` must match the store.** `bd` 1.4.0 cannot read a store that has not been migrated
+  (schema v66), and a 1.3.x `bd` cannot open a migrated one (v74). Migration is one way: read
+  [the upgrade note](docs/UPGRADING.md) and back up before you move a store to 1.4.
+- **Dolt 2.7.7** ([supported Dolt version](#supported-dolt-version)). 2.3.5 is best effort.
+  `bd` 1.4.0 needs Dolt 2.6 or newer.
+
+`bh setup check` warns, without failing, when `bd` is below the floor, when `dolt` is not a
+supported version, or when it cannot read a version.
 
 ### Supported Dolt version
 
@@ -283,7 +316,8 @@ disk, almost all of it download rather than compilation.
   all — use the default route above.
 
 **Optional add-ons for plugins** (Orca and friends) are **plain nixpkgs installs**, not flake
-outputs — `flake.nix` exposes `bh` and the toolchain outputs `beads`, `default`, `image` and `metadata`, and there is
+outputs — `flake.nix` exposes `bh` and the toolchain outputs `beads`, `default`, `image` and
+`metadata`, and there is
 deliberately no per-plugin output. Add what a plugin needs to the same profile:
 
 ```sh
@@ -303,18 +337,13 @@ see exactly where you stand on your machine:
 bh setup check
 ```
 
-Also compare `dolt version` with the [supported Dolt version](#supported-dolt-version).
+It also warns about an unsupported `bd` or `dolt` version.
 
-You need to install `bd` yourself: a **released** `bd` 1.3.x
-(1.3.4 or newer), never a build from HEAD. bh refuses to claim beads on an older
-release, and on a store already migrated to schema v74 it needs a released `bd` 1.4.0 or
-newer (a 1.3.x `bd` cannot open that store, and bh says so by name). The [beads releases page](https://github.com/gastownhall/beads/releases)
-lists them. `brew install beads` installs whatever Homebrew's current stable
-release is; the command pins nothing, so check `bd version` after you install or
-upgrade. Homebrew's `beads` formula also depends on its `dolt` formula, which pins
-nothing either, so compare `dolt version` too. **The Nix flake above needs none
-of this**: its `bd` and Dolt are pinned together. If you are moving from an older
-`bd` or from a HEAD build, read
+Choose where `bd` and `dolt` come from: [Homebrew, your own copies on `PATH`, or the Nix
+flake](#bd-and-dolt-three-choices). Nix is not required. bh refuses to claim beads on a `bd`
+older than 1.3.4, and on a store already migrated to schema v74 it needs a released `bd` 1.4.0
+or newer (a 1.3.x `bd` cannot open that store, and bh says so by name). If you are moving from
+an older `bd` or from a HEAD build, read
 [the upgrade note](docs/UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br)
 first.
 
@@ -338,7 +367,7 @@ install), and print the removal command for the copy to drop:
 
 | Copy to remove | Command |
 |---|---|
-| a uv tool env | `uv tool uninstall beadhive` |
+| a uv tool env | `uv tool uninstall beadhive`, **never** on a host that has adopted the release pointer ([rule 3](#installed-with-uv-tool-install-pipx-or-pip-move-off-now)) |
 | Homebrew | `brew uninstall beadhive` |
 | a standalone archive | delete that file |
 | pipx | `pipx uninstall beadhive` |

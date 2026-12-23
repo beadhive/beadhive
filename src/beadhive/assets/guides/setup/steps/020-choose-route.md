@@ -126,6 +126,21 @@ actually judge:
 
 That difference is the whole of the choice. Say it that way.
 
+## `bd` and `dolt`: three choices, and Nix is not required
+
+On the native route the user still chooses where `bd` and `dolt` come from:
+
+1. **Homebrew**: `brew install beads`, which pulls in `dolt`. Homebrew pins nothing
+   (`brew pin beads dolt` only holds what is installed), and its current Dolt may not be a
+   supported version (2.9.0 on 2026-12-23 was not).
+2. **Their own `bd` and `dolt` on `PATH`**.
+3. **The Nix flake**, which is the managed route.
+
+`bd` must be 1.3.4 or newer and match the store: 1.4.0 cannot read an unmigrated store, a 1.3.x
+`bd` cannot open a migrated one, and migration is one way. Dolt 2.7.7 is supported and 2.3.5 is
+best effort. Details are in
+[INSTALL.md](https://github.com/beadhive/beadhive/blob/main/INSTALL.md#bd-and-dolt-three-choices).
+
 ## The order is read from `INSTALL.md`, not re-argued here
 
 Release Rust `bh` first, the Nix flake second; `INSTALL.md` lists no PyPI method.

@@ -37,11 +37,7 @@ error. The parse rule is shared with ``setup.py`` via :mod:`beadhive.bd_version`
 
 from __future__ import annotations
 
-from .bd_version import RELEASED_BD_ADVICE, tagged_release
-
-#: The lowest bd release bh claims with: the atomic ``--claim`` compare-and-set exists from
-#: 1.3.0, and the supported floor is 1.3.4 (release-channels ADR, OD5).
-MIN_ATOMIC_CLAIM_BD = (1, 3, 4)
+from .bd_version import MIN_ATOMIC_CLAIM_BD, RELEASED_BD_ADVICE, tagged_release
 
 #: The store schema bd 1.4.0 migrates to (v66 -> v74, one way): a store at or past it can only
 #: be opened by a bd that knows it.

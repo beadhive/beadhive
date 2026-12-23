@@ -33,8 +33,9 @@ step:
                         and remedy — the single command that fixes THAT
                         tool, non-null exactly when the row is unsatisfied.
         missing[]       the unsatisfied names, already collected.
-        advisories[]    {id, message} notes that are NOT gates: a present
-                        but outdated tool, an unreachable dolt server.
+        advisories[]    {id, message} notes that are NOT gates: a bd below
+                        the floor, an unsupported or best-effort dolt, an
+                        unreadable version, an unreachable dolt server.
                         Relay them; never read one as a missing tool.
 
       EXIT CODE 1 IS NOT AN ERROR HERE. `bh setup check` exits 1 whenever

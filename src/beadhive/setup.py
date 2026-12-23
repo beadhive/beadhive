@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import platform
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -179,6 +180,93 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
     )
 
 
+# ---- supported-version advisories (bh-66ul27) -----------------------------------
+# Warnings only, never a gate: they add entries to `advisories[]` and change neither `satisfied`
+# nor the exit code. The ranges are the existing ones: `bd_version.MIN_ATOMIC_CLAIM_BD` for bd,
+# and the exact Dolt versions of docs/DOLT.md for dolt. A missing tool is left to the
+# missing-tool report.
+
+_BARE_VERSION = re.compile(r"\d+\.\d+\.\d+\S*")
+_DOLT_VERSION_LINE = re.compile(r"^dolt version (\d+\.\d+\.\d+\S*)\s*$")
+
+
+def _unchecked_version(name: str, command: str, line: str | None) -> dict[str, str]:
+    seen = f"printed {line[:80]!r}" if line else "gave no output"
+    return {
+        "id": f"{name}-version-unknown",
+        "message": (
+            f"⚠ could not check the {name} version: `{command}` {seen}, which does not name a "
+            "released version."
+        ),
+    }
+
+
+def _bd_version_advisory(line: str | None) -> dict[str, str] | None:
+    release = _bd_release_tuple(line)
+    if release is None:
+        return _unchecked_version("bd", "bd --version", line)
+    if release >= bd_version.MIN_ATOMIC_CLAIM_BD:
+        return None
+    shown = ".".join(str(n) for n in release)
+    floor = ".".join(str(n) for n in bd_version.MIN_ATOMIC_CLAIM_BD)
+    return {
+        "id": "bd-below-floor",
+        "message": (
+            f"⚠ bd {shown} is below the floor: bh supports bd {floor} or newer and refuses to "
+            f"claim beads on an older one. Upgrade to {version_advice('bd')}. Upgrading bd can "
+            "migrate a store's schema (one way): push and back up first (docs/UPGRADING.md)."
+        ),
+    }
+
+
+def _dolt_version_advisory(line: str | None) -> dict[str, str] | None:
+    match = _DOLT_VERSION_LINE.match(line or "")
+    if match is None:
+        return _unchecked_version("dolt", "dolt version", line)
+    found = match.group(1)
+    if found == SUPPORTED_DOLT_VERSION:
+        return None
+    if found == BEST_EFFORT_DOLT_VERSION:
+        return {
+            "id": "dolt-best-effort",
+            "message": (
+                f"note: dolt {found} is best effort: bh still accepts it, but Beadhive is "
+                f"qualified on Dolt {SUPPORTED_DOLT_VERSION}. An HQ server stays on {found} "
+                "for now (docs/DOLT.md)."
+            ),
+        }
+    return {
+        "id": "dolt-unsupported",
+        "message": (
+            f"⚠ dolt {found} is not a supported Dolt version: Beadhive supports Dolt "
+            f"{SUPPORTED_DOLT_VERSION} (docs/DOLT.md)."
+        ),
+    }
+
+
+def version_advisories(
+    tools: dict[str, dict[str, Any]], *, from_manifest: bool = False
+) -> list[dict[str, str]]:
+    """The bd and dolt version warnings for *tools* (``probe_tools``' shape).
+
+    An image manifest records bare versions (``1.3.4``), a probe the tool's own first line
+    (``bd version 1.3.4``); *from_manifest* reads the former as the latter."""
+    advisories = []
+    # A mapping, not pairs: a literal sequence starting with "bd" reads as raw bd argv
+    # (tests/test_bd_cli_boundary.py).
+    judges = {"bd": _bd_version_advisory, "dolt": _dolt_version_advisory}
+    for name, judge in judges.items():
+        tool = tools.get(name)
+        if not tool or not tool.get("found"):
+            continue
+        line = tool.get("version")
+        if from_manifest and line and _BARE_VERSION.fullmatch(line):
+            line = f"{name} version {line}"
+        if (advisory := judge(line)) is not None:
+            advisories.append(advisory)
+    return advisories
+
+
 # ---- dolt server liveness (bh-areg.3) -------------------------------------------
 
 # "Nothing in bh knows a store engine can be DOWN" — embedded mode has no liveness question at
@@ -236,6 +324,8 @@ def probe_one(name: str, which_binary: str, version_cmd: list[str]) -> dict[str,
             check=False,
             capture_output=True,
             text=True,
+            # A tool that prints undecodable bytes is an unreadable version, not a crash.
+            errors="replace",
             timeout=5,
         )
         out = (result.stdout or result.stderr or "").strip()
@@ -628,6 +718,7 @@ def check_payload(
     bd_advisory = dolt_fix_advisory((tools.get("bd") or {}).get("version"))
     if bd_advisory:
         advisories.append({"id": "bd-embedded-dolt", "message": bd_advisory})
+    advisories.extend(version_advisories(tools, from_manifest=manifest is not None))
     # repowise is optional, but a configured integration must advertise the fork flags it uses.
     # Keep this an advisory: setup's core dependency gate must not make an optional plugin a
     # machine-wide requirement.
