@@ -126,8 +126,18 @@ only the native `bh` (the standalone payload and host daemons need bh-8l975m and
 The native `bh` fetches its exact-version Python payload (`beadhive==<version>`) with `uv` on
 first run, into `~/.beadhive/payload/<version>`, so the first command of each version needs
 network and is slower. `uv` must be on `PATH` (0.12.1 or newer; brew installs it for you).
-These routes install no `bd`: install a released `bd` 1.3.4 or newer yourself (`bh setup check`
-reports what is missing). Long-running hosts: see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
+These routes install neither `bd` nor `dolt`. Choose one of three sources; **Nix is not
+required**:
+
+1. **Homebrew**: `brew install beads` (pulls in `dolt`). It pins nothing, and its current Dolt may
+   not be a supported one (2.9.0 on 2026-12-23 was not).
+2. **Your own `bd` and `dolt` on `PATH`**.
+3. **The Nix flake** below, which pins both.
+
+Needs `bd` 1.3.4 or newer that matches your store (1.4.0 cannot read an unmigrated store, 1.3.x
+cannot open a migrated one, and migration is one way) and Dolt 2.7.7. Details, `brew pin` and
+checks: [bd and dolt: three choices](INSTALL.md#bd-and-dolt-three-choices). Long-running hosts:
+see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
 
 ### Second path: the Nix flake, with release channels
 

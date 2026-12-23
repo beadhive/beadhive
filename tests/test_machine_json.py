@@ -48,8 +48,11 @@ def ws_home(tmp_path, monkeypatch):
 
 
 def _tools(**overrides):
-    """Every PROBE_TABLE row found at 1.0, with named rows overridden."""
+    """Every PROBE_TABLE row found, bd and dolt at supported versions; named rows overridden."""
     found = {n: {"found": True, "version": f"{n} 1.0"} for n, _, _ in setup_mod.PROBE_TABLE}
+    # Real, supported version lines: an unreadable one is itself an advisory (bh-66ul27).
+    found["bd"] = {"found": True, "version": "bd version 1.3.4"}
+    found["dolt"] = {"found": True, "version": "dolt version 2.7.7"}
     found.update(overrides)
     return found
 

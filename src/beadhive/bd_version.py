@@ -15,6 +15,12 @@ from __future__ import annotations
 
 import re
 
+#: The lowest bd release bh claims with: the atomic ``--claim`` compare-and-set exists from
+#: 1.3.0, and the supported floor is 1.3.4 (release-channels ADR, OD5). Defined here so that
+#: ``beadhive.setup`` can read it without importing ``bd_floor`` (an import cycle);
+#: ``bd_floor.MIN_ATOMIC_CLAIM_BD`` is the same object.
+MIN_ATOMIC_CLAIM_BD = (1, 3, 4)
+
 #: The one phrase for "which bd should I install", used by every message that asks for one
 #: (bh-zl3br). A released 1.3.x, 1.3.4 or newer, is what the stable toolchain pins and what the
 #: claim floor's own minor line covers (``bd_floor.MIN_ATOMIC_CLAIM_BD``); a store already
