@@ -78,7 +78,39 @@ and the harness and the test's pinned environment add `BEADS_DOLT_AUTO_START=0`,
 misses the container errors instead of starting a host server. Published ports, Ryuk's control
 port included, are bound to `127.0.0.1`. A worker killed with `SIGKILL` leaves its container (and
 its anonymous volume) to Ryuk; there is no sweep behind Ryuk (ADR operator decision 6). `bd serve`
-and its `bd db-proxy-child` remain host processes on both backends.
+and its `bd db-proxy-child` remain host processes on both backends; the next section covers what
+stops them when the worker is killed.
+
+## `bd serve` containment (bh-pi6b33)
+
+Every `bd serve` a test starts through `tests/harness/bd_serve.py` (`BdServe`, so every
+`server_store` `serve()`, `server_hives` hive and conformance `ApiBdHive`) runs on Linux under
+the supervisor in `tests/harness/bd_contain.py`. The endpoint record's pid is the supervisor's;
+its one child is `bd serve`. A worker killed with `SIGKILL` leaves neither the service nor its
+proxy:
+
+| Event | What the supervisor does |
+| --- | --- |
+| The process that started it exits, however (watched through a pidfd on that process, not a parent-death signal on its thread) | `SIGTERM` to `bd serve`, `SIGKILL` after 10 s; then every orphan |
+| `SIGTERM`, `SIGINT` or `SIGHUP` (what `service.stop` sends the recorded pid) | passes it to `bd serve`, then the same |
+| `bd serve` exits on its own | stops the orphans and exits with `bd serve`'s status |
+| The supervisor itself is `SIGKILL`-ed | `bd serve` dies too (`PR_SET_PDEATHSIG`); its proxy is orphaned to init: the residual |
+
+The detached `bd db-proxy-child` (its own session) is reparented to the supervisor, a child
+subreaper, when `bd serve` exits, and so is a host-backend `dolt sql-server` that `bd serve`
+auto-started; the orphans it stops are therefore its own children (`SIGTERM`, then `SIGKILL`
+after 5 s): signalled by pid, with no pid-file sweep and no chance of a recycled pid. At a normal
+close that server is gone before `stop_server` looks for it, which is idempotent.
+`tests/test_bd_contain.py` proves each row on a stand-in service, and
+`tests/test_bd_serve_containment_int.py` kills a real API-route run (a process from
+`harness.processes`) after its readiness handshake and waits on pidfds for the service and the
+proxy to be gone. It needs only Linux 5.3+ (`pidfd_open`) and no privileges, so it holds on the
+factory, on GHA `ubuntu-24.04` runners and inside the bwrap fence alike.
+
+macOS has neither pidfds nor subreapers: there `BdServe` starts `bd` directly, as before, and a
+`SIGKILL`-ed worker still leaves the pair until it is stopped by pid (the endpoint record, and
+`.beads/dolt/proxy.pid`). A proxy that exits with its service, which would close both the macOS
+case and the supervisor residual, is an upstream Beads change (drafted on bh-pi6b33).
 
 ## Hang watchdog
 

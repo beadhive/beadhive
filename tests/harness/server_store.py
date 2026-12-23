@@ -40,19 +40,28 @@ The functions below keep their signatures on both backends, so no consuming modu
 
 WHEN TEARDOWN NEVER RUNS (a hard-killed xdist worker: ``SIGKILL``, the OOM killer, the watchdog).
 :meth:`Stores.close` is a fixture finalizer, so it does not run, and each store the test held
-leaves up to three processes behind: its ``dolt sql-server``, its ``bd serve`` and the
-``bd db-proxy-child`` that service fork+execs. What reaps them, and what does not:
+can leave its ``dolt sql-server`` (host backend), its ``bd serve`` and the ``bd db-proxy-child``
+that service fork+execs. What reaps them, and what does not:
 
+* ``bd serve`` and its proxy, on Linux, on either backend: the service runs under the
+  :mod:`harness.bd_contain` supervisor, which watches the worker through a pidfd and, when the
+  worker dies, stops ``bd serve`` and every orphan it left by pid (bh-pi6b33): the proxy and,
+  on the host backend, a ``dolt sql-server`` that ``bd serve`` auto-started, both reparented to
+  the supervisor, a child subreaper. The same happens at a normal close, before
+  :func:`stop_server` (which then finds that server gone). The one residual: a supervisor that
+  is itself ``SIGKILL``-ed takes ``bd serve`` with it (a parent-death signal) but orphans the
+  proxy;
+* a container store's database: Ryuk removes the worker's container (and its volume);
 * inside the bwrap fence (``scripts/isolate``, the gate's path on Linux) the run has its own PID
-  namespace and ``--die-with-parent``: all three die when the fence exits, at the end of the run.
-  Until then they hold their ports and memory (a bounded leak of at most one worker's held stores);
-* without the fence (macOS, ``BH_ISOLATION=none``, a bare ``pytest``) the ``dolt sql-server`` is a
+  namespace and ``--die-with-parent``: everything dies when the fence exits, at the end of the
+  run. Until then a host ``dolt sql-server`` holds its port and memory;
+* without the fence the host ``dolt sql-server`` is a
   :func:`harness.world.sweep_orphaned_dolt_servers` candidate (its ``--config`` is the copy's
   ``.beads/dolt-server-config.yaml``, under the pytest tmp root), reaped by a LATER run once
-  pytest's directory retention has removed the copy. ``bd serve`` and ``bd db-proxy-child`` are
-  NOT matched by that sweep (it keys on ``sql-server``): they stay until they are stopped by
-  hand, by pid (the service's pid is in its endpoint record, the proxy's in
-  ``.beads/dolt/proxy.pid``). Never by name.
+  pytest's directory retention has removed the copy;
+* on macOS (no pidfds, no subreaper) ``bd serve`` and its proxy are started directly and stay
+  until they are stopped by hand, by pid (the service's pid is in its endpoint record, the
+  proxy's in ``.beads/dolt/proxy.pid``). Never by name.
 """
 
 from __future__ import annotations

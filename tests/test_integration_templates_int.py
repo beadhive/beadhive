@@ -13,6 +13,7 @@ the host's service or another store's. The intake template is a sealed server-mo
 
 from __future__ import annotations
 
+import json
 import signal
 import subprocess
 import sys
@@ -23,7 +24,7 @@ import pytest
 import test_hq_authority_backend as git_hq
 from beadhive import host_beads, store_locator
 from beadhive.runtime.conformance.bdhive import ACTOR
-from harness import server_store
+from harness import bd_contain, server_store
 from harness.bd_serve import _command_line, reap_proxy
 from harness.beads import bd_json, create, skip_if_no_bd
 from harness.integration_templates import (
@@ -74,7 +75,33 @@ def test_the_intake_store_template_is_a_sealed_server_mode_store(tmp_path_factor
     assert not [name for name in RUNTIME_FILES if (template / ".beads" / name).exists()]
 
 
-def test_an_intake_copy_runs_its_own_server_and_bd_serve_stopped_by_pid_at_close(
+def _service_tree(serve) -> list[int]:
+    """The pids a copy's ``bd serve`` runs as: the recorded one and, under the Linux containment
+    supervisor (:mod:`harness.bd_contain`), ``bd serve`` and the proxy it started."""
+    pids = [serve.pid]
+    if bd_contain.supported():
+        (service,) = Path(f"/proc/{serve.pid}/task/{serve.pid}/children").read_text().split()
+        proxy = serve.store / ".beads" / "dolt" / "proxy.pid"
+        pids += [int(service), int(json.loads(proxy.read_text())["pid"])]
+    return pids
+
+
+def test_an_intake_copy_runs_its_own_bd_serve_stopped_by_pid_at_close(
+    tmp_path_factory, tmp_path
+) -> None:
+    """Either backend: the copy's service is bound to the copy, and it (with its proxy) is gone
+    once the copy is closed, stopped by the pid its record holds."""
+    template = intake_store_template(tmp_path_factory)
+    with stores(tmp_path) as held:
+        store = held.copy(template)
+        serve = store.serve()
+        assert serve.session.context.repo_root == str(store.path.resolve())
+        service = _service_tree(serve)
+        assert all(pid_alive(pid) for pid in service)
+    assert not [pid for pid in service if pid_alive(pid)]
+
+
+def test_an_intake_copy_runs_its_own_host_server_stopped_by_pid_at_close(
     tmp_path_factory, tmp_path
 ) -> None:
     if server_store.backend() == server_store.CONTAINER:
@@ -82,13 +109,12 @@ def test_an_intake_copy_runs_its_own_server_and_bd_serve_stopped_by_pid_at_close
     template = intake_store_template(tmp_path_factory)
     with stores(tmp_path) as held:
         store = held.copy(template)
-        session = store.serve().session
-        server, service = server_pid(store.path), store.serve().pid
-        assert session.context.repo_root == str(store.path.resolve())
+        store.serve()  # the service holds connections to the server, as in every API-route test
+        server = server_pid(store.path)
         assert names_server_for(_command_line(server) or "", store.path)
         assert server_port(store.path) is not None
-    # both stopped at close, by the pids recorded for this copy
-    assert not pid_alive(server) and not pid_alive(service)
+    # stopped at close, by the pid recorded for this copy
+    assert not pid_alive(server)
 
 
 @pytest.fixture(scope="session")
