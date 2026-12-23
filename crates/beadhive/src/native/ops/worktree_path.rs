@@ -9,8 +9,9 @@
 //!   with a `/` (a branch, a `batch/` group) takes other leaf rules and delegates.
 //! - The hive is the bead verbs' (`_resolve_entry`): `--hive`, else the hive owning the
 //!   working directory ([`super::work_read::bead_hive`]); outside every hive the payload
-//!   refuses, so the port delegates. The hive entry must carry a provider, an org and a
-//!   repo (`registry.entry_triplet`), each a plain path segment.
+//!   refuses (`✗ no --hive given and cwd is not a repo under $GIT_WORKSPACE`, exit 1),
+//!   and so does the port, in the payload's words. The hive entry must carry a provider,
+//!   an org and a repo (`registry.entry_triplet`), each a plain path segment.
 //! - The worktree root is `$BH_WORKTREES` only, on Linux, as an already normalised
 //!   absolute path (`Path(value).expanduser()` would otherwise rewrite it). Without it
 //!   the payload weighs configuration, temp directories and memory-backed file systems:
@@ -18,14 +19,24 @@
 //! - `wt_dir` answers `<root>/<provider>/<org>/<repo>/<leaf>`; the command prints it when
 //!   it exists. A probe that fails for any reason but "absent" delegates (Python's
 //!   `Path.exists` raises on those). A worktree that does not exist is the payload's
-//!   refusal, and its text is the payload's to print: delegate.
+//!   refusal (`✗ no managed worktree: <path>`, exit 1), which the port prints.
+//! - Processes: none with `--hive`. Without it the hive of the working directory comes
+//!   from `git rev-parse --show-toplevel`, after every delegation that does not hang on
+//!   its answer (the prelude, the target, the worktree root, a locale that is not UTF-8,
+//!   a `GIT_*` variable outside the few that change neither the repository git finds nor
+//!   whether it records its runs). What git's answer leads to is answered, refusals
+//!   included, except a probe that raises, a path that is not UTF-8 and git itself
+//!   overrunning its bound (`docs/NATIVE.md`, residuals). On a verified entry hit too: a
+//!   read-only query, which the payload, handed the invocation, runs the same way. No
+//!   `bd` runs here.
 
 use std::io;
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::{work_brief, work_read};
+use super::work_read::Stop;
+use super::{hive_context, work_brief, work_read};
 use crate::native::argv::Invocation;
 use crate::native::{Context, Finished, Handled};
 
@@ -49,11 +60,26 @@ fn target_of(invocation: &Invocation) -> Result<&str, &'static str> {
     Ok(target)
 }
 
-fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(ctx)?;
+fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
+    let host = work_read::prelude(invocation, ctx)?;
     let target = target_of(invocation)?;
-    let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
+    // Ahead of the hive: without `--hive` that resolution runs `git rev-parse
+    // --show-toplevel`, and a delegation that does not hang on git's answer is made first.
     let root = worktree_root(ctx)?;
+    let named = invocation.text("hive").unwrap_or_default();
+    if named.is_empty() {
+        if ctx.env.has_other_git_var(&hive_context::GIT_VARS_ALLOWED) || ctx.env.git_may_trace() {
+            return Err(Stop::Delegate(
+                "a GIT_* variable that changes what git finds or records (decided before git runs)",
+            ));
+        }
+        if !ctx.env.utf8_locale() {
+            return Err(Stop::Delegate(
+                "a locale that is not UTF-8 (decided before git runs)",
+            ));
+        }
+    }
+    let hive = work_read::bead_hive(&host, ctx, named)?;
     let mut path = PathBuf::from(root);
     for key in ["provider", "org", "repo"] {
         path.push(segment(&hive.entry, key)?);
@@ -67,14 +93,12 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static s
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            return Err("no such worktree (the payload words the refusal)");
+            let text = path.to_str().ok_or("a worktree path that is not UTF-8")?;
+            return Err(work_read::refused(&format!("no managed worktree: {text}")));
         }
-        Err(_) => return Err("a worktree probe that would raise"),
+        Err(_) => return Err(Stop::Delegate("a worktree probe that would raise")),
     }
     let text = path.to_str().ok_or("a worktree path that is not UTF-8")?;
-    if text.contains('\u{1b}') {
-        return Err("an ANSI escape (click.echo strips it off a terminal)");
-    }
     Ok(Finished {
         stdout: format!("{text}\n").into_bytes(),
         ..Finished::default()
@@ -163,10 +187,7 @@ mod tests {
     }
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: PathBuf::from("/"),
-        }
+        Context::new(Env::of(pairs), PathBuf::from("/"))
     }
 
     #[test]

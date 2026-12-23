@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 
 use crate::native::config::Refusal;
 
-/// The child cannot be started.
+/// The child's program is not there (`ENOENT`, as Python's `FileNotFoundError`: no such
+/// program on `PATH`, or no such working directory).
+pub const NOT_FOUND: Refusal = "the child's program or working directory is not there";
+/// The child cannot be started for any other reason (`EACCES`, `ENOEXEC`, ...).
 pub const NOT_STARTED: Refusal = "the child cannot be started";
 /// The child did not exit within the bound (it was killed and reaped), or waiting failed.
 pub const OVERRAN: Refusal = "the child overran its bound, or could not be waited for";
@@ -30,7 +33,8 @@ pub const UNREADABLE: Refusal = "a child pipe that could not be read";
 ///
 /// # Errors
 ///
-/// [`NOT_STARTED`], [`OVERRAN`], [`PIPE_OPEN`] or [`UNREADABLE`]: the caller delegates.
+/// [`NOT_FOUND`], [`NOT_STARTED`], [`OVERRAN`], [`PIPE_OPEN`] or [`UNREADABLE`]: the
+/// caller delegates, unless it reads one as the payload reads it.
 #[doc(hidden)]
 pub fn capture(command: &mut Command, bound: Duration) -> Result<Output, Refusal> {
     let start = Instant::now();
@@ -40,7 +44,13 @@ pub fn capture(command: &mut Command, bound: Duration) -> Result<Output, Refusal
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| NOT_STARTED)?;
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                NOT_FOUND
+            } else {
+                NOT_STARTED
+            }
+        })?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let status = wait_until(&mut child, deadline).ok_or(OVERRAN)?;

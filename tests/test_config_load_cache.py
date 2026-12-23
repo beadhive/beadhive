@@ -693,3 +693,978 @@ def test_byte_identical_host_is_validated_once_per_code(host, now, monkeypatch):
         with pytest.raises(config.ConfigError):
             config.load_host()
     assert len(checked) == 4  # an invalid HOST earns no verdict
+
+
+# ---- schema 2: the native fields of the entry (bh-dxg2hd) ---------------------------------------
+#
+# The entry also carries what a native reader re-checks before it answers without Python
+# (``config_store.SHARED_EFFECTIVE_SCHEMA_DOC``). These tests pin the writer on a trusted
+# ``hq.route: api`` host: every field present and exact, a native input that moves under the live
+# read marks the entry stale, and ``signed`` still writes nothing.
+
+NATIVE_FIELDS = {
+    "host_path",
+    "host_sha256",
+    "env_sha256",
+    "inputs",
+    "editable",
+    "stderr",
+    "nudges",
+    "stale",
+}
+PYTHON_FIELDS = {
+    "schema",
+    "code",
+    "route",
+    "host",
+    "authority_mode",
+    "floor_path",
+    "floor",
+    "revision",
+    "fetched_at",
+    "valid_until",
+    "payload",
+    "payload_sha256",
+}
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def api_host(tmp_path, monkeypatch, now):
+    """A trusted ``hq.route: api`` HOST whose verified reads go to a :class:`FloorStore`."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for name in (
+        config_store.SHARED_EFFECTIVE_ENV,
+        "BH_HQ_TENURE_CACHE",
+        "BH_HQ_ROUTE",
+        "BH_CONFIG",
+        "BH_HQ",
+        "BH_HQ_OPERATOR_SETTINGS",
+        "BH_HQ_AUTHORITY_ENFORCE",
+        *config_store.SHARED_EFFECTIVE_REFUSING_ENV,
+        *config_store.off_spelling_env(),
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")
+    monkeypatch.setattr(config_store, "_nudge_count", 0)
+    monkeypatch.setattr(config_store, "_entry_in_use", None)
+    floor = tmp_path / "api-floor.json"
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        json.dumps(
+            {"hq": {"route": "api", "api": {"url": "https://hq.test", "floor_path": str(floor)}}}
+        )
+    )
+    store = FloorStore(floor, lambda: now[0])
+    store.write_floor()
+    monkeypatch.setattr(
+        config_store, "_sql_attachment", lambda api, host=None, **_: (store, store.load_snapshot())
+    )
+    config_store.clear_load_cache()
+    yield store, path
+    config_store.clear_load_cache()
+
+
+def _entry_json() -> dict:
+    return json.loads(_entry().read_text())
+
+
+def test_trusted_api_read_writes_schema_2_with_every_native_field(api_host, tmp_path):
+    from beadhive import hq_authority_enforce
+
+    store, path = api_host
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    (state / "hq-fleet-trust-profile.json").write_text('{"profile": "trusted"}')
+    payload = _load()
+    entry = _entry_json()
+    assert set(entry) == PYTHON_FIELDS | NATIVE_FIELDS
+    assert entry["schema"] == config_store.SHARED_EFFECTIVE_SCHEMA == 2
+    assert entry["route"] == "api" and entry["authority_mode"] == "trusted"
+    assert entry["payload"] == json.dumps(payload, separators=(",", ":"))
+    assert entry["stale"] is False
+    assert entry["host_path"] == str(path)
+    assert entry["host_sha256"] == _sha(path.read_bytes())
+    expected_env = "".join(
+        f"{name}={os.environ[name]}\n" if name in os.environ else f"{name}\n"
+        for name in config_store.SHARED_EFFECTIVE_SELECTING_ENV
+    )
+    assert entry["env_sha256"] == _sha(expected_env.encode())
+    assert entry["inputs"] == [
+        {
+            "name": "fleet_authority_mode",
+            "path": str(config.hq_home() / "state" / "hq-fleet-authority-mode.json"),
+            "sha256": None,
+        },
+        {
+            "name": "fleet_trust_profile",
+            "path": str(state / "hq-fleet-trust-profile.json"),
+            "sha256": _sha(b'{"profile": "trusted"}'),
+        },
+        {
+            "name": "fleet_admission_policy",
+            "path": str(state / "hq-fleet-admission-policy.json"),
+            "sha256": None,
+        },
+    ]
+    assert isinstance(entry["editable"], bool)
+    assert entry["stderr"] == [hq_authority_enforce.TRUSTED_BANNER]
+    assert entry["nudges"] is None  # unknown until the CLI root records it: a native miss
+    # Owner-only, a regular file, and the only entry: no sidecar beside it.
+    assert _entry().stat().st_mode & 0o777 == 0o600
+    assert not _entry().is_symlink()
+    assert _entry().parent.stat().st_mode & 0o777 == 0o700
+    assert store.reads == 1
+
+
+@pytest.mark.parametrize("name", config_store.SHARED_EFFECTIVE_SELECTING_ENV)
+def test_the_env_digest_covers_every_selecting_variable(api_host, monkeypatch, name):
+    monkeypatch.delenv(name, raising=False)
+    unset = config_store._selecting_env_digest()
+    monkeypatch.setenv(name, "")  # set but empty is not unset
+    empty = config_store._selecting_env_digest()
+    monkeypatch.setenv(name, "/planted")
+    assert len({unset, empty, config_store._selecting_env_digest()}) == 3
+
+
+def test_the_env_digest_names_the_route_and_authority_variables():
+    from beadhive import hq_authority_enforce, hq_port, hq_trust_profile
+
+    assert {
+        hq_port.ROUTE_ENV,
+        hq_authority_enforce.MODE_ENV,
+        hq_authority_enforce.ENFORCE_ENV,
+        hq_trust_profile.OPERATOR_SETTINGS_ENV,
+        config_store.SHARED_EFFECTIVE_ENV,
+    } <= set(config_store.SHARED_EFFECTIVE_SELECTING_ENV)
+
+
+def _trusted_settings(tmp_path) -> str:
+    settings = tmp_path / "operator-settings.yaml"
+    settings.write_text("hq:\n  authority_mode: trusted\n")
+    return str(settings)
+
+
+def _write_under_route(monkeypatch, tmp_path):
+    monkeypatch.setenv("BH_HQ_ROUTE", "api")
+    return "BH_HQ_ROUTE"
+
+
+def _write_under_mode(monkeypatch, tmp_path):
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")
+    return "BH_HQ_AUTHORITY_MODE"
+
+
+def _write_under_enforce(monkeypatch, tmp_path):
+    from beadhive import hq_authority_enforce
+
+    monkeypatch.delenv("BH_HQ_AUTHORITY_MODE")
+    monkeypatch.setenv("BH_HQ_AUTHORITY_ENFORCE", "false")
+    monkeypatch.setattr(hq_authority_enforce, "_deprecation_emitted", True)
+    return "BH_HQ_AUTHORITY_ENFORCE"
+
+
+def _write_under_cache_on(monkeypatch, tmp_path):
+    monkeypatch.setenv(config_store.SHARED_EFFECTIVE_ENV, "on")
+    return config_store.SHARED_EFFECTIVE_ENV
+
+
+@pytest.mark.parametrize(
+    "write_under",
+    [_write_under_route, _write_under_mode, _write_under_enforce, _write_under_cache_on],
+    ids=["route", "authority-mode", "authority-enforce", "config-cache"],
+)
+def test_an_entry_written_under_a_selecting_variable_never_matches_a_reader_without_it(
+    api_host, monkeypatch, tmp_path, write_under
+):
+    """The writer resolves the route or the authority mode from the variable; a native reader
+    without it would resolve otherwise, so the entry's env digest is not the reader's."""
+    from beadhive import hq_authority_enforce
+
+    hq_authority_enforce.reset_cache()
+    name = write_under(monkeypatch, tmp_path)
+    _load()
+    entry = _entry_json()
+    assert entry["stale"] is False
+    assert entry["env_sha256"] == config_store._selecting_env_digest()
+    monkeypatch.delenv(name)
+    assert entry["env_sha256"] != config_store._selecting_env_digest()
+
+
+def test_a_trusted_mode_writer_leaves_a_signed_reader_no_matching_entry(api_host, monkeypatch):
+    """The fixture's writer runs under ``BH_HQ_AUTHORITY_MODE=trusted``; without it this host
+    (no pin, nothing learned) is ``signed``, prints no banner and must reuse nothing."""
+    from beadhive import hq_authority_enforce
+
+    _load()
+    entry = _entry_json()
+    monkeypatch.delenv("BH_HQ_AUTHORITY_MODE")
+    hq_authority_enforce.reset_cache()
+    assert hq_authority_enforce.mode() == "signed"
+    assert entry["env_sha256"] != config_store._selecting_env_digest()
+
+
+def test_an_in_process_operator_settings_override_marks_the_entry_stale(api_host, tmp_path):
+    """``--operator-settings`` resolves the mode for one operator verb; no environment a reader
+    could match names it."""
+    from beadhive import hq_authority_enforce
+
+    with hq_authority_enforce.operator_settings(_trusted_settings(tmp_path)):
+        _load()
+    assert _entry_json()["stale"] is True
+
+
+def test_an_operator_settings_file_flipped_to_signed_leaves_no_answerable_entry(
+    api_host, monkeypatch, tmp_path
+):
+    """``$BH_HQ_OPERATOR_SETTINGS`` names a file whose ``hq.authority_mode`` sets the mode; the
+    env digest carries only its path. A writer and a reader sharing the variable share that
+    digest, so the file flipping ``trusted`` -> ``signed`` after the write must still leave the
+    reader nothing to answer from: the entry is ``stale`` from the start."""
+    from beadhive import hq_authority_enforce
+
+    settings = Path(_trusted_settings(tmp_path))
+    monkeypatch.delenv("BH_HQ_AUTHORITY_MODE")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(settings))
+    hq_authority_enforce.reset_cache()
+    assert hq_authority_enforce.mode() == "trusted"
+    _load()
+    config_store.note_startup_nudges()
+    entry = _entry_json()
+    assert entry["stale"] is True
+    settings.write_text("hq:\n  authority_mode: signed\n")
+    # A fresh process under the same environment (same path, so the same env digest a reader
+    # would compute): Python resolves signed and reuses nothing; the entry, stale with no
+    # digests to match, gives a native reader nothing to answer from either.
+    hq_authority_enforce.reset_cache()
+    assert hq_authority_enforce.mode() == "signed"
+    assert config_store._shared_key(config.load_host()) is None
+    entry = _entry_json()
+    assert entry["stale"] is True
+    assert entry["env_sha256"] is None and entry["inputs"] == []
+    assert entry["host_path"] is None and entry["host_sha256"] is None
+
+
+def test_an_empty_operator_settings_variable_names_no_file(api_host, monkeypatch):
+    """Python treats ``BH_HQ_OPERATOR_SETTINGS=`` as unset (no file resolves the mode): the entry
+    stays answerable, and only a reader with the same empty value matches its env digest."""
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "")
+    _load()
+    entry = _entry_json()
+    assert entry["stale"] is False
+    monkeypatch.delenv("BH_HQ_OPERATOR_SETTINGS")
+    assert entry["env_sha256"] != config_store._selecting_env_digest()
+
+
+@pytest.mark.parametrize("value", ["0", "off", " OFF ", "False", "no\n"])
+def test_a_reader_with_the_cache_turned_off_never_matches_an_entry(api_host, monkeypatch, value):
+    """``BH_HQ_CONFIG_CACHE`` off (``0``/``off``/``false``/``no``, stripped, any case) makes
+    Python read live: a native reader refuses on the documented rule, and the env digest
+    carries the variable, so the entry never matches such a reader either."""
+    store, _ = api_host
+    _load()
+    config_store.note_startup_nudges()
+    entry = _entry_json()
+    assert entry["stale"] is False and entry["nudges"] == 0
+    monkeypatch.setenv(config_store.SHARED_EFFECTIVE_ENV, value)
+    # The documented reader refusal rule is exactly Python's switch.
+    assert value.strip().lower() in ("0", "off", "false", "no")
+    assert config_store._shared_enabled() is False
+    assert config_store._shared_effective(config.load_host()) == (None, None)
+    assert entry["env_sha256"] != config_store._selecting_env_digest()
+    _load()
+    assert store.reads == 2  # Python read live
+
+
+def test_no_entry_is_written_into_a_directory_others_can_enter(api_host, tmp_path):
+    store, _ = api_host
+    directory = tmp_path / "state" / config_store.SHARED_EFFECTIVE_DIR
+    directory.mkdir(parents=True)
+    directory.chmod(0o750)
+    _load()
+    assert _entries() == []
+    _load()
+    assert store.reads == 2  # every read stays live
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        lambda path, home: path.write_text(path.read_text() + "\n# a comment\n"),
+        # The env pin keeps the mode trusted (Python's key holds); the learned file still moved.
+        lambda path, home: (home / "state" / "hq-fleet-authority-mode.json").write_text(
+            '{"mode": "trusted", "via": "", "config_head": "", "learned_at": 0}'
+        ),
+        lambda path, home: (home / "state" / "hq-fleet-trust-profile.json").write_text(
+            '{"profile": "trusted"}'
+        ),
+        lambda path, home: (home / "state" / "hq-fleet-admission-policy.json").write_text(
+            '{"value": "open"}'
+        ),
+    ],
+    ids=[
+        "host-bytes",
+        "learned-authority-mode",
+        "learned-trust-profile",
+        "learned-admission-policy",
+    ],
+)
+def test_a_native_input_that_moves_under_the_read_marks_the_entry_stale(
+    api_host, tmp_path, monkeypatch, move
+):
+    """Python's key holds (the HOST mapping, the floor), so Python still seeds and serves the
+    entry; the native digests taken before the read differ from the ones after it, so the entry
+    is marked stale and a native reader never answers from it."""
+    store, path = api_host
+    (tmp_path / "state").mkdir(exist_ok=True)
+    live = store.load_snapshot
+
+    def moving():
+        snapshot = live()
+        move(path, tmp_path)
+        return snapshot
+
+    monkeypatch.setattr(store, "load_snapshot", moving)
+    _load()
+    entry = _entry_json()
+    assert entry["schema"] == 2
+    assert entry["stale"] is True
+
+
+def test_the_next_read_on_settled_inputs_reseeds_a_fresh_entry(api_host, monkeypatch, now):
+    store, path = api_host
+    live = store.load_snapshot
+    moved = []
+
+    def moving_once():
+        snapshot = live()
+        if not moved:
+            moved.append(1)
+            path.write_text(path.read_text() + "\n# a comment\n")
+        return snapshot
+
+    monkeypatch.setattr(store, "load_snapshot", moving_once)
+    _load()
+    assert _entry_json()["stale"] is True
+    now[0] += VALID_FOR  # the stale entry's window ends: the next read is live and reseeds
+    _load()
+    assert store.reads == 2
+    entry = _entry_json()
+    assert entry["stale"] is False
+    assert entry["host_sha256"] == _sha(path.read_bytes())
+
+
+def test_host_bytes_that_parse_to_another_mapping_mark_the_entry_stale(api_host, monkeypatch):
+    """The payload was derived from the HOST mapping parsed before the read; bytes that no longer
+    parse to it (an edit before the native digests were taken) must not stand for it."""
+    monkeypatch.setattr(config_store, "_host_bytes_parse_to", lambda path, digest: False)
+    _load()
+    assert _entry_json()["stale"] is True
+
+
+def test_a_moved_floor_still_writes_no_entry_on_the_api_route(api_host, monkeypatch):
+    store, _ = api_host
+    live = store.load_snapshot
+
+    def raising_floor():
+        snapshot = live()
+        store.write_floor(sequence=store.revision + 7)
+        return snapshot
+
+    monkeypatch.setattr(store, "load_snapshot", raising_floor)
+    _load()
+    assert _entries() == []
+
+
+def test_signed_api_host_writes_and_reads_no_entry(api_host, monkeypatch):
+    store, _ = api_host
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+    _load()
+    _load()
+    assert store.reads == 2
+    assert _entries() == []  # (the HOST verdict file is mode-independent, as before)
+
+
+def test_startup_nudges_are_recorded_on_the_entry_this_process_used(api_host, now):
+    store, _ = api_host
+    _load()
+    assert _entry_json()["nudges"] is None  # mid-startup: a native miss
+    config_store.note_startup_nudges()  # no diagnostic: the true count is 0, recorded
+    assert _entry_json()["nudges"] == 0
+    config._warning("config.test_nudge")
+    config_store.note_startup_nudges()
+    entry = _entry_json()
+    assert entry["nudges"] == 1
+    assert entry["stale"] is False
+    # Still the same verified read: served to the next process, window unchanged.
+    assert _load() and store.reads == 1
+
+
+def test_a_writer_with_a_startup_nudge_never_leaves_an_answerable_window(api_host):
+    """Between the write and the CLI root's note the entry says ``null``, never ``0``."""
+    _load()
+    assert _entry_json()["nudges"] is None
+    config._warning("config.test_nudge")
+    config_store.note_startup_nudges()
+    assert _entry_json()["nudges"] == 1
+
+
+def test_startup_nudges_leave_an_entry_another_process_rewrote(api_host):
+    _load()
+    rewritten = dict(_entry_json(), revision="another-process")
+    _entry().write_text(json.dumps(rewritten, separators=(",", ":")))
+    config._warning("config.test_nudge")
+    config_store.note_startup_nudges()
+    assert _entry_json() == rewritten
+
+
+def test_a_served_entry_is_the_one_startup_nudges_are_recorded_on(api_host, monkeypatch):
+    store, _ = api_host
+    _load()
+    config_store.note_startup_nudges()  # the writer records 0
+    monkeypatch.setattr(config_store, "_entry_in_use", None)  # another process: served, not seeded
+    _load()
+    assert store.reads == 1
+    config._warning("config.test_nudge")
+    config_store.note_startup_nudges()
+    assert _entry_json()["nudges"] == 1
+
+
+def test_a_served_process_never_fills_in_a_null_count(api_host, monkeypatch):
+    """Only the writer knows its own count; a served process may run in another environment."""
+    store, _ = api_host
+    _load()
+    monkeypatch.setattr(config_store, "_entry_in_use", None)  # another process: served, not seeded
+    _load()
+    assert store.reads == 1
+    config_store.note_startup_nudges()
+    assert _entry_json()["nudges"] is None
+
+
+def test_a_learned_mode_swapped_within_one_mtime_tick_writes_no_entry(api_host, monkeypatch):
+    """The memoized mode is keyed on the learned file's mtime. A swap to ``signed`` that keeps
+    the mtime, after the key was taken but before the native digests were, leaves both digests
+    alike; the after-read key re-resolves the mode from the file and writes nothing."""
+    from beadhive import hq_authority_enforce
+
+    monkeypatch.delenv("BH_HQ_AUTHORITY_MODE")
+    state = Path(hq_authority_enforce._fleet_state_path())
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"mode": "trusted", "via": "", "config_head": "", "learned_at": 0}))
+    stamp = state.stat()
+    hq_authority_enforce.reset_cache()
+    assert hq_authority_enforce.mode() == "trusted"  # memoized, as startup's banner does
+    real_inputs = config_store._native_inputs
+    swapped = []
+
+    def swap_then_digest():
+        if not swapped:
+            swapped.append(1)
+            state.write_text(
+                json.dumps({"mode": "signed", "via": "", "config_head": "", "learned_at": 0})
+            )
+            os.utime(state, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        return real_inputs()
+
+    monkeypatch.setattr(config_store, "_native_inputs", swap_then_digest)
+    _load()
+    assert swapped
+    assert _entries() == []
+    assert hq_authority_enforce.mode() == "signed"
+
+
+def test_the_host_verdict_file_keeps_schema_1(api_host):
+    _load()
+    directory = config.home() / "state" / config_store.SHARED_EFFECTIVE_DIR
+    verdicts = list(directory.glob("host-*.json"))
+    assert verdicts
+    for verdict in verdicts:
+        assert json.loads(verdict.read_text())["schema"] == config_store.SHARED_HOST_VERDICT_SCHEMA
+        assert config_store.SHARED_HOST_VERDICT_SCHEMA == 1
+
+
+def test_a_schema_1_entry_is_a_miss_and_is_rewritten_as_schema_2(api_host):
+    store, _ = api_host
+    _load()
+    old = {k: v for k, v in _entry_json().items() if k not in NATIVE_FIELDS}
+    _entry().write_text(json.dumps(dict(old, schema=1), separators=(",", ":")))
+    _load()
+    assert store.reads == 2
+    assert _entry_json()["schema"] == 2
+
+
+def test_a_drop_removes_the_whole_entry(api_host):
+    _load()
+    config_publish_signal.published()
+    directory = config.home() / "state" / config_store.SHARED_EFFECTIVE_DIR
+    assert list(directory.glob("*.json")) == []
+
+
+def _native_refuses() -> bool:
+    """``SHARED_EFFECTIVE_SCHEMA_DOC``'s outright refusals, read from this environment only:
+    another spelling of an exact-case name (any value), the cache turned off, or any legacy
+    ``WS_*`` alias, compared case-insensitively, set to a non-empty value."""
+    exact = {name.lower(): name for name in config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV}
+    legacy = {name.lower() for name in config_store.SHARED_EFFECTIVE_REFUSING_ENV}
+    cache = os.environ.get(config_store.SHARED_EFFECTIVE_ENV)
+    return (
+        any(name.lower() in exact and name != exact[name.lower()] for name in os.environ)
+        or (cache is not None and cache.strip().lower() in ("0", "off", "false", "no"))
+        or any(value and name.lower() in legacy for name, value in os.environ.items())
+    )
+
+
+def _native_answerable(entry: dict) -> bool:
+    """A reader following ``SHARED_EFFECTIVE_SCHEMA_DOC``: no outright refusal, then the entry's
+    own checks (:func:`_native_entry_matches`)."""
+    return not _native_refuses() and _native_entry_matches(entry)
+
+
+def _native_entry_matches(entry: dict) -> bool:
+    """A reader's native checks on one entry: not stale, ``0`` nudges, telemetry off in the
+    payload, the same selecting environment, then the HOST file and every input at the paths the
+    entry NAMES (never re-derived from the environment) still at their digests."""
+
+    def digest(path: str) -> str | None:
+        try:
+            return _sha(Path(path).read_bytes())
+        except FileNotFoundError:
+            return None
+
+    return (
+        entry["stale"] is False
+        and entry["nudges"] == 0
+        and entry["route"] == "api"
+        and (json.loads(entry["payload"]).get("otel") or {}).get("enabled") in (None, False)
+        and entry["env_sha256"] == config_store._selecting_env_digest()
+        and Path(entry["host_path"]).is_absolute()
+        and entry["host_sha256"] == digest(entry["host_path"])
+        and all(item["sha256"] == digest(item["path"]) for item in entry["inputs"])
+    )
+
+
+def test_an_empty_bh_config_falls_back_to_ws_config_and_the_entry_names_that_file(
+    api_host, monkeypatch, tmp_path
+):
+    """Python ignores an EMPTY ``BH_CONFIG`` and reads ``WS_CONFIG`` (``config_paths.Env``,
+    ``env_ignore_empty``), without the deprecation nudge (that fires only when ``BH_CONFIG`` is
+    unset). The entry names the file Python read, so a reader's checks digest that file, not
+    ``<home>/config.yaml``: an edit to it after the write fails them. (A reader under a non-empty
+    ``WS_CONFIG`` also refuses outright, like under every legacy alias.)"""
+    from beadhive import hq_authority_enforce
+
+    _, path = api_host
+    selected = tmp_path / "selected.yaml"
+    selected.write_bytes(path.read_bytes())
+    monkeypatch.setenv("BH_CONFIG", "")
+    monkeypatch.setenv("WS_CONFIG", str(selected))
+    hq_authority_enforce.reset_cache()
+    assert config.config_path() == selected
+    _load()
+    config_store.note_startup_nudges()
+    entry = _entry_json()
+    assert entry["host_path"] == str(selected)
+    assert entry["nudges"] == 0  # no deprecation nudge: BH_CONFIG is set (if empty)
+    assert _native_entry_matches(entry)
+    assert not _native_answerable(entry)  # WS_CONFIG is non-empty: refused outright
+    document = json.loads(selected.read_text())
+    document["work"] = {"max_commits": 9}
+    selected.write_text(json.dumps(document))
+    assert path.read_bytes() != selected.read_bytes()
+    assert not _native_entry_matches(_entry_json())
+
+
+def test_a_relative_host_path_marks_the_entry_stale(api_host, monkeypatch, tmp_path):
+    """A relative ``BH_CONFIG`` resolves against the working directory, which no digest
+    carries."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BH_CONFIG", "config.yaml")
+    _load()
+    entry = _entry_json()
+    assert entry["stale"] is True
+    assert entry["host_path"] is None
+
+
+def _fresh_cli_process() -> None:
+    """A new ``bh`` process: no in-process memo, entry in use, nudge count or authority memo."""
+    from beadhive import hq_authority_enforce
+
+    with config_store._load_cache_lock:
+        config_store._load_cache.clear()
+        config_store._process_entry = config_store._process_host = None
+    with config_store._sql_effective_lock:
+        config_store._sql_effective.clear()
+        config_store._sql_fleet.clear()
+    hq_authority_enforce.reset_cache()
+    config_store._entry_in_use = None
+    config_store._nudge_count = 0
+
+
+def _run_cli(monkeypatch, argv: list[str]):
+    """One ``bh <argv>`` process that writes the entry: its import-time config read, then the
+    CLI root (``cli_root._root``) and the verb, with ``sys.argv`` as the root reads it."""
+    import sys
+
+    from typer.testing import CliRunner
+
+    from beadhive import cli
+
+    for entry in _entries():
+        entry.unlink()
+    monkeypatch.setattr(sys, "argv", ["bh", *argv])
+    _fresh_cli_process()
+    config.load()  # the import-time read (``strict_config_snapshot``): it writes the entry
+    assert _entry_json()["nudges"] is None
+    return CliRunner().invoke(cli.app, argv)
+
+
+@pytest.mark.parametrize("current", [False, True], ids=["one-nudge", "no-nudge"])
+def test_a_normal_cli_writer_records_its_true_startup_count(api_host, monkeypatch, current):
+    """The CLI root's own config reads re-serve the entry the import-time read wrote; the
+    process stays its writer and records its true count, ``0`` included. (A fleet without a
+    current ``schema_version`` draws the stale-schema nudge.)"""
+    from beadhive.modules.config.contracts import SCHEMA_VERSION
+
+    store, _ = api_host
+    if current:
+        # Same revision, so the floor holds and the import-time read seeds the entry.
+        store.documents = (
+            FleetConfigDocument("fleet.yaml", f"schema_version: {SCHEMA_VERSION}\n{SHARED_FLEET}"),
+        )
+    result = _run_cli(monkeypatch, ["config", "get", "hq.mode"])
+    assert result.exit_code == 0, result.output
+    entry = _entry_json()
+    assert entry["nudges"] == config_store._nudge_count
+    if not current:
+        assert entry["nudges"] >= 1  # the stale-schema nudge: a native miss
+        assert not _native_answerable(entry)
+    else:
+        assert entry["nudges"] == 0
+        assert _native_answerable(entry)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["config", "get", "--help"],
+        ["config", "get", "-h"],
+        ["config", "get", "hq.mode", "--dry-run"],
+    ],
+    ids=["help", "h", "dry-run"],
+)
+def test_a_cli_writer_that_skipped_startup_diagnostics_records_no_count(
+    api_host, monkeypatch, argv
+):
+    """``--help``/``-h``/``--dry-run`` make the CLI root skip its config diagnostics; Python
+    would print them on a full invocation, so the entry stays ``null`` (a native miss)."""
+    _run_cli(monkeypatch, argv)
+    entry = _entry_json()
+    assert entry["nudges"] is None
+    assert not _native_answerable(entry)
+
+
+@pytest.mark.parametrize(
+    "bh_home, ws_home",
+    [(None, None), ("", None), (None, ""), ("", "")],
+    ids=["unset", "bh-empty", "ws-empty", "both-empty"],
+)
+def test_the_ws_home_rule_treats_an_empty_home_variable_as_unset(
+    monkeypatch, tmp_path, bh_home, ws_home
+):
+    """The documented ``~/.ws`` refusal reads ``BH_HOME``/``WS_HOME`` as Python's migration guard
+    does (``config._env("home") is None``): set-but-empty is unset. Both default homes point into
+    this test's directory and no cache fixture runs, so nothing here can reach the real home."""
+    monkeypatch.setattr(config, "_DEFAULT_HOME_NEW", tmp_path / ".beadhive")
+    monkeypatch.setattr(config, "_DEFAULT_HOME_OLD", tmp_path / ".ws")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name, value in (("BH_HOME", bh_home), ("WS_HOME", ws_home)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert config._env("home") is None
+    assert config.home() == tmp_path / ".beadhive"
+
+
+# ---- legacy ``WS_*`` aliases, and the rest of startup after the diagnostics (bh-dxg2hd) ----
+
+
+def _env_alias_pairs() -> list[tuple[str, str, str]]:
+    """``(field, current name, legacy alias)`` of every ``config_paths.Env`` field with one."""
+    from beadhive import config_paths
+
+    pairs = []
+    for field, info in config_paths.Env.model_fields.items():
+        choices = getattr(info.validation_alias, "choices", ())
+        pairs.extend((field, str(choices[0]), str(alias)) for alias in choices[1:])
+    return pairs
+
+
+@pytest.mark.parametrize(
+    "field, current, alias", _env_alias_pairs(), ids=[pair[2] for pair in _env_alias_pairs()]
+)
+def test_every_alias_that_draws_a_deprecation_nudge_is_a_native_refusal(
+    monkeypatch, tmp_path, field, current, alias
+):
+    """Drift guard: each alias that makes a read print ``deprecated_env_var`` is one a native
+    reader refuses under. No cache fixture runs and the value is a path in this test's
+    directory, so nothing here reaches a real home."""
+    monkeypatch.delenv(current, raising=False)
+    monkeypatch.setenv(alias, str(tmp_path / "planted"))
+    monkeypatch.setattr(config_store, "_nudge_count", 0)
+    assert config._env(field) == str(tmp_path / "planted")
+    assert config_store._nudge_count == 1
+    assert alias in config_store.SHARED_EFFECTIVE_REFUSING_ENV
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**", "docs/HQ.md"])
+def test_the_refusal_list_covers_every_legacy_name_and_both_contracts_name_it():
+    """Every ``WS_*`` name the package reads anywhere (``config_paths.Env`` or a direct
+    ``os.environ`` read, such as the seat identity's) is on the derived list, and the schema doc
+    and ``docs/HQ.md`` each spell out the whole list."""
+    import re
+
+    import beadhive
+
+    root = Path(beadhive.__file__).parent
+    used = {
+        name
+        for source in root.rglob("*.py")
+        for name in re.findall(r"\bWS_[A-Z][A-Z0-9_]*\b", source.read_text(encoding="utf-8"))
+    }
+    listed = set(config_store.SHARED_EFFECTIVE_REFUSING_ENV)
+    assert len(listed) == len(config_store.SHARED_EFFECTIVE_REFUSING_ENV)
+    assert {"WS_SKIP_SETUP_CHECK", "WS_WORKTREES", "WS_DEV", "WS_CREW"} <= listed
+    assert used <= listed, sorted(used - listed)
+    hq_doc = (root.parents[1] / "docs" / "HQ.md").read_text(encoding="utf-8")
+    for name in config_store.SHARED_EFFECTIVE_REFUSING_ENV:
+        assert f"``{name}``" in config_store.SHARED_EFFECTIVE_SCHEMA_DOC, name
+        assert f"`{name}`" in hq_doc, name
+
+
+@pytest.mark.parametrize(
+    "alias, value",
+    [("WS_SKIP_SETUP_CHECK", "1"), ("WS_WORKTREES", "worktrees")],
+    ids=["setup-gate", "telemetry-start"],
+)
+def test_a_legacy_alias_read_after_the_diagnostics_is_counted_and_refused(
+    api_host, monkeypatch, tmp_path, alias, value
+):
+    """The setup gate (``WS_SKIP_SETUP_CHECK``) and telemetry start-up's worktree-root lookup
+    (``WS_WORKTREES``) read their alias AFTER the CLI root's config diagnostics. A writer without
+    the alias records ``0``; a reader under it still matches every digest (neither alias is in
+    ``env_sha256``), so it refuses outright. And a writer under it now counts that warning: the
+    root records its count as startup's last step."""
+    from beadhive.modules.config.contracts import SCHEMA_VERSION
+
+    store, _ = api_host
+    store.documents = (
+        FleetConfigDocument("fleet.yaml", f"schema_version: {SCHEMA_VERSION}\n{SHARED_FLEET}"),
+    )
+    planted = value if value == "1" else str(tmp_path / value)
+    monkeypatch.delenv("BH_" + alias.removeprefix("WS_"), raising=False)
+    argv = ["config", "get", "hq.mode"]
+
+    result = _run_cli(monkeypatch, argv)
+    assert result.exit_code == 0, result.output
+    assert "deprecated_env_var" not in result.output
+    assert _entry_json()["nudges"] == 0
+    assert _native_answerable(_entry_json())
+
+    monkeypatch.setenv(alias, planted)
+    assert _native_entry_matches(_entry_json())
+    assert not _native_answerable(_entry_json())
+
+    result = _run_cli(monkeypatch, argv)
+    assert result.exit_code == 0, result.output
+    assert "deprecated_env_var" in result.output and alias in result.output
+    entry = _entry_json()
+    assert entry["nudges"] == config_store._nudge_count >= 1
+    assert not _native_entry_matches(entry)
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**", "docs/HQ.md"])
+def test_the_setup_gate_rule_names_the_gate_allow_list_and_its_state_file(monkeypatch, tmp_path):
+    """The documented setup-gate refusal is the gate's own: the same allow-list, and the state
+    file at ``<home>/setup-state.json``. A planted home only; no cache fixture runs."""
+    from beadhive import cli_root, setup
+
+    monkeypatch.setenv("BH_HOME", str(tmp_path))
+    assert setup.setup_state_path() == config.home() / "setup-state.json"
+    doc = " ".join(config_store.SHARED_EFFECTIVE_SCHEMA_DOC.split())
+    assert "``<home>/setup-state.json``" in doc
+    hq_doc = " ".join((Path(cli_root.__file__).parents[2] / "docs" / "HQ.md").read_text().split())
+    assert "`<home>/setup-state.json`" in hq_doc
+    for verb in cli_root._SETUP_GATE_ALLOW:
+        assert f"``{verb}``" in doc, verb
+        assert f"`{verb}`" in hq_doc, verb
+
+
+@pytest.mark.parametrize(
+    "otel",
+    [None, {}, {"enabled": None}, {"enabled": False}, {"enabled": True}, {"enabled": 1}],
+    ids=["absent", "empty", "null", "false", "true", "one"],
+)
+def test_the_telemetry_rule_refuses_wherever_python_would_start_telemetry(otel):
+    """The documented rule (answer only when the payload's ``otel.enabled`` is absent, ``false``
+    or ``null``) refuses at least wherever ``config.otel_enabled`` of that payload is true, the
+    gate of telemetry start-up and its install-hint warning."""
+    payload = {} if otel is None else {"otel": otel}
+    answers = (payload.get("otel") or {}).get("enabled") in (None, False)
+    assert not (answers and config.otel_enabled(payload))
+
+
+# ---- names ``config_paths.Env`` matches case-insensitively (bh-dxg2hd) ----------------------
+
+
+def test_env_matches_names_case_insensitively_and_every_alias_is_exact_case_only(
+    monkeypatch, tmp_path
+):
+    """Drift guard: ``config_paths.Env`` is a pydantic-settings model that matches its names
+    case-insensitively (``bh_config`` is the HOST file to Python), so the exact-case list holds
+    every one of its aliases and every digested ``BH_*`` name, and not ``HOME`` (read exact-case
+    by ``os.path.expanduser``). A path in this test's directory only; no cache fixture runs."""
+    from beadhive import config_paths
+
+    assert config_paths.Env.model_config.get("case_sensitive", False) is False
+    monkeypatch.delenv("BH_CONFIG", raising=False)
+    monkeypatch.delenv("WS_CONFIG", raising=False)
+    monkeypatch.setenv("bh_config", str(tmp_path / "planted.yaml"))
+    assert config._env("config") == str(tmp_path / "planted.yaml")
+    every_alias = {
+        str(name)
+        for info in config_paths.Env.model_fields.values()
+        for name in info.validation_alias.choices
+    }
+    exact = config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV
+    assert len(set(exact)) == len(exact)
+    assert set(exact) == every_alias | {
+        name for name in config_store.SHARED_EFFECTIVE_SELECTING_ENV if name.startswith("BH_")
+    }
+    assert "HOME" not in exact
+    assert all(name == name.upper() for name in exact)
+
+
+def test_off_spellings_are_found_by_python_lower_casing_whatever_their_value():
+    environ = {
+        "BH_HOME": "/a",
+        "bh_home": "",
+        "Bh_Config": "/b",
+        "ws_config": "/c",
+        "BH_WORKTREES": "/d",  # KELVIN SIGN: ``str.lower`` makes it ``bh_worktrees``
+        "bh_hq_authority_mode": "trusted",
+        "home": "/e",
+        "BH_WORK__MAX_COMMITS": "7",
+    }
+    assert config_store.off_spelling_env(environ) == sorted(
+        ["bh_home", "Bh_Config", "ws_config", "BH_WORKTREES", "bh_hq_authority_mode"]
+    )
+    assert config_store.off_spelling_env({"BH_HOME": "/a", "WS_DEV": "x", "HOME": "/h"}) == []
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**", "docs/HQ.md"])
+def test_both_contracts_name_every_exact_case_name_and_the_native_gate():
+    import beadhive
+
+    hq_doc = (Path(beadhive.__file__).parents[2] / "docs" / "HQ.md").read_text()
+    doc = config_store.SHARED_EFFECTIVE_SCHEMA_DOC
+    for name in config_store.SHARED_EFFECTIVE_EXACT_CASE_ENV:
+        assert f"``{name}``" in doc, name
+        assert f"`{name}`" in hq_doc, name
+    flat_doc, flat_hq = " ".join(doc.split()), " ".join(hq_doc.split())
+    assert "CASE-INSENSITIVELY" in flat_doc and "case-insensitively" in flat_hq
+    for text, tick in ((flat_doc, "``"), (flat_hq, "`")):
+        assert f"{tick}crates/beadhive/src/native/env.rs{tick}" in text
+        assert "startup_doubt" in text
+
+
+def _write_answerable_entry(api_host, monkeypatch) -> dict:
+    from beadhive.modules.config.contracts import SCHEMA_VERSION
+
+    store, _ = api_host
+    store.documents = (
+        FleetConfigDocument("fleet.yaml", f"schema_version: {SCHEMA_VERSION}\n{SHARED_FLEET}"),
+    )
+    result = _run_cli(monkeypatch, ["config", "get", "hq.mode"])
+    assert result.exit_code == 0, result.output
+    entry = _entry_json()
+    assert _native_answerable(entry)
+    return entry
+
+
+@pytest.mark.parametrize("name", ["bh_config", "Bh_Config", "ws_config"])
+def test_another_spelling_of_the_host_file_variable_is_refused_and_marks_a_writer_stale(
+    api_host, monkeypatch, tmp_path, name
+):
+    """Python honours ``bh_config``/``Bh_Config``/``ws_config`` (no deprecation warning for the
+    lower-case alias) as the HOST file; ``env_sha256`` does not move, so the entry still matches
+    every digest and only the off-spelling refusal stops a reader. A writer under one marks its
+    entry stale."""
+    _, path = api_host
+    entry = _write_answerable_entry(api_host, monkeypatch)
+    other = tmp_path / "other.yaml"
+    document = json.loads(path.read_text())
+    document["log"] = {"level": "error"}
+    other.write_text(json.dumps(document))
+    monkeypatch.setenv(name, str(other))
+    assert config.config_path() == other != Path(entry["host_path"])
+    assert _native_entry_matches(entry)
+    assert not _native_answerable(entry)
+
+    for stale in _entries():
+        stale.unlink()
+    _fresh_cli_process()
+    _load()
+    (written,) = [json.loads(item.read_text()) for item in _entries()]
+    assert written["stale"] is True
+
+
+def test_a_lower_case_home_variable_beside_the_upper_case_one_is_refused(
+    api_host, monkeypatch, tmp_path
+):
+    """With both ``BH_HOME`` and ``bh_home`` set Python takes whichever the environment lists
+    last (here ``bh_home``): another home. The reader looks under ``BH_HOME``, where the entry
+    still matches every digest, so the off-spelling refusal is what stops it. Both homes are in
+    this test's directory."""
+    _, path = api_host
+    entry = _write_answerable_entry(api_host, monkeypatch)
+    other = tmp_path / "other-home"
+    other.mkdir()
+    (other / "config.yaml").write_text(path.read_text().replace("hq.test", "hq-other.test"))
+    monkeypatch.setenv("bh_home", str(other))
+    assert os.environ["BH_HOME"] == str(tmp_path)
+    assert config.home() == other
+    assert _native_entry_matches(entry)
+    assert not _native_answerable(entry)
+
+
+@pytest.mark.reads_repo(paths=["src/beadhive/**", "docs/HQ.md"])
+def test_both_contracts_name_the_telemetry_overlays_startup_loads_into_the_environment(
+    monkeypatch, tmp_path
+):
+    """Startup's per-worktree telemetry overlay sets any ``KEY=VALUE`` it holds (a legacy alias, a
+    ``BH_*`` setting) in Python's own environment, so both contracts make a reader refuse on the
+    exact overlay files. A planted file and planted names only."""
+    import beadhive
+    from beadhive import observaloop_env
+
+    for name in ("WS_DEV", "BH_HQ_ROUTE"):
+        monkeypatch.delenv(name, raising=False)
+    overlay = tmp_path / "otel.env"
+    overlay.write_text("WS_DEV=dev/planted\nBH_HQ_ROUTE=sql\n")
+    try:
+        observaloop_env._apply_env(overlay)
+        assert os.environ["WS_DEV"] == "dev/planted" and os.environ["BH_HQ_ROUTE"] == "sql"
+    finally:  # set behind monkeypatch's back: drop them here, it restores any original
+        os.environ.pop("WS_DEV", None)
+        os.environ.pop("BH_HQ_ROUTE", None)
+    hq_doc = (Path(beadhive.__file__).parents[2] / "docs" / "HQ.md").read_text()
+    for rel in (observaloop_env._ENV_REL, observaloop_env._LEGACY_ENV_REL):
+        assert f"``{rel.as_posix()}``" in config_store.SHARED_EFFECTIVE_SCHEMA_DOC, rel
+        assert f"`{rel.as_posix()}`" in hq_doc, rel

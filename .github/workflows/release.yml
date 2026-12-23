@@ -193,7 +193,7 @@ jobs:
           # Rust's own minimum for this target is macOS 11.0; MACOSX_DEPLOYMENT_TARGET pins it
           # and platform-wheel.py checks the binary's LC_BUILD_VERSION against the tag.
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             image: ""
             platform_tag: macosx_11_0_arm64
             dist_asset: cargo-dist-aarch64-apple-darwin
@@ -431,7 +431,7 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: aarch64-apple-darwin, runner: macos-26 }
     defaults:
       run:
         shell: bash

@@ -74,6 +74,12 @@ impl Env {
         }
     }
 
+    /// An environment of exactly `vars`, in this order (the conformance seam,
+    /// [`crate::native::decide_for_conformance`]).
+    pub(crate) fn from_vars(vars: Vec<(OsString, OsString)>) -> Self {
+        Self { vars }
+    }
+
     /// An environment of exactly `pairs` (tests).
     #[cfg(test)]
     pub(crate) fn of(pairs: &[(&str, &str)]) -> Self {
@@ -112,9 +118,32 @@ impl Env {
         })
     }
 
+    /// Whether a variable can make git record its runs (`GIT_TRACE`, `GIT_TRACE2_EVENT`
+    /// and the other `GIT_TRACE*` targets) or set configuration that can
+    /// (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, as `git -c` does). A port that runs
+    /// `git` and may still delegate afterwards would have the payload's own `git` record
+    /// the same query a second time, so it delegates before git starts. Tracing set in a
+    /// git config file is not seen here (`docs/NATIVE.md`, residuals).
+    pub(crate) fn git_may_trace(&self) -> bool {
+        self.names().any(|name| {
+            name.to_str().is_none_or(|n| {
+                n.starts_with("GIT_TRACE")
+                    || n == "GIT_CONFIG_PARAMETERS"
+                    || n == "GIT_CONFIG_COUNT"
+            })
+        })
+    }
+
     /// Every variable name.
     fn names(&self) -> impl Iterator<Item = &OsStr> {
         self.vars.iter().map(|(k, _)| k.as_os_str())
+    }
+
+    /// Every variable, name and value, in the order the OS gave them.
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.vars
+            .iter()
+            .map(|(k, v)| (k.as_os_str(), v.as_os_str()))
     }
 
     /// Why the payload, started with this environment, might not run a read-only native
@@ -219,6 +248,23 @@ mod tests {
         assert_eq!(env.startup_doubt(), None);
         let twice = Env::of(&[("BH_HOME", "/a"), ("BH_HOME", "/b")]);
         assert!(twice.startup_doubt().is_some());
+    }
+
+    #[test]
+    fn git_tracing_variables_are_seen() {
+        for name in [
+            "GIT_TRACE",
+            "GIT_TRACE2_EVENT",
+            "GIT_TRACE2_PERF",
+            "GIT_TRACE_PACKET",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+        ] {
+            assert!(Env::of(&[(name, "1")]).git_may_trace(), "{name}");
+        }
+        for name in ["GIT_PAGER", "GIT_CONFIG_GLOBAL", "GIT_WORKSPACE", "TRACE"] {
+            assert!(!Env::of(&[(name, "1")]).git_may_trace(), "{name}");
+        }
     }
 
     #[test]

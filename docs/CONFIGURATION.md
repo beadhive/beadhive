@@ -20,7 +20,9 @@ Everything `bh` owns on a machine lives under **`~/.beadhive/`** (module: `confi
 
 The Rust `bh` shim can append one line per invocation (`native` or `delegated`, plus the
 operation) to `<BH_HOME>/native/invocations.log`, the data behind the invocation fallback share
-(`scripts/native-fallback-share.py --home <BH_HOME>`). It is off by default.
+(`scripts/native-fallback-share.py --home <BH_HOME>`). It is off by default. On an HQ host it is
+also how the effective-config entry's hit rate and per-call hit cost are measured
+([NATIVE.md](NATIVE.md#measure)).
 
 | Switch | Effect |
 |---|---|

@@ -6,11 +6,14 @@
 //! the API cannot answer byte for byte start bd exactly as before.
 //!
 //! Each case runs the real binary in a scratch world (under cargo's target tmpdir) with a
-//! cleared environment and NO payload (so a delegation shows as the shim's "cannot
-//! install the Python payload" refusal), a FAKE `bd` first on `PATH` that logs every
-//! start and prints a marker, and an in-process loopback mock of `bd serve` (one thread,
-//! one request per connection) whose endpoint record is published where `bh host beads`
-//! would put it, naming this test process as the live service pid. The mock answers with
+//! cleared environment and NO runnable payload: a planted dev checkout
+//! (`BH_SHIM_DEV_CHECKOUT`) holding only `.venv/lib/python3.12`, which names the
+//! interpreter a forwarding port needs (bh-6f57nv) but cannot start, so a delegation
+//! shows as the shim's "refusing to run the Python payload" refusal. Each world also has
+//! a FAKE `bd` first on `PATH` that logs every start and prints a marker, and an
+//! in-process loopback mock of `bd serve` (one thread, one request per connection) whose
+//! endpoint record is published where `bh host beads` would put it, naming this test
+//! process as the live service pid. The mock answers with
 //! bodies written the way bd's Go encoder writes them (compact, `<`-style HTML escapes),
 //! and the test checks the shim prints exactly what `bd <verb> --json` prints for them.
 //! Nothing waits on a clock: every step is a blocking read of a pipe or a socket.
@@ -25,8 +28,6 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-
-use beadhive::EXIT_PAYLOAD_UNAVAILABLE;
 
 /// Logs each start to `$FAKE_BD_LOG` and prints a marker no real answer contains; an id
 /// `fx-zzz` is a miss (exit 1).
@@ -269,7 +270,13 @@ impl World {
             .join("native-beads-api")
             .join(name);
         let _ = fs::remove_dir_all(&root);
-        for dir in ["bh", "home", "bin", "ws/github/o/r/.beads"] {
+        for dir in [
+            "bh",
+            "home",
+            "bin",
+            "ws/github/o/r/.beads",
+            "checkout/.venv/lib/python3.12",
+        ] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         let root = root.canonicalize().unwrap();
@@ -349,6 +356,7 @@ impl World {
             .env("HOME", self.root.join("home"))
             .env("BH_HOME", self.root.join("bh"))
             .env("BH_SKIP_SETUP_CHECK", "1")
+            .env("BH_SHIM_DEV_CHECKOUT", self.root.join("checkout"))
             .env("GIT_WORKSPACE", self.root.join("ws"))
             .env("LANG", "C.UTF-8")
             .env("FAKE_BD_LOG", self.root.join("bd.log"))
@@ -408,11 +416,12 @@ struct Ran {
 }
 
 impl Ran {
+    /// Handed to the payload: the planted checkout's refusal to run it.
     fn delegated(&self) -> bool {
-        self.code == Some(i32::from(EXIT_PAYLOAD_UNAVAILABLE))
+        self.code != Some(0)
             && self
                 .stderr
-                .starts_with("bh: cannot install the Python payload")
+                .starts_with("bh: refusing to run the Python payload")
     }
 
     /// Answered natively with no bd started.

@@ -79,6 +79,9 @@ def _warning(event: str, *, logger_name: str | None = None, **fields) -> None:
     """Emit a config diagnostic without making implementation modules import ``log``."""
     from . import log
 
+    # Counted for the cross-process entry: a native reader cannot reproduce a diagnostic
+    # (it is a timestamped log record), so it never answers where Python printed one.
+    _config_store.count_nudge()
     log.get_logger(logger_name or __name__).warning(event, **fields)
 
 
@@ -348,6 +351,12 @@ def hive_local_config_reads():
     """Context: config reads here only feed hive-local work; a trusted frame may then serve
     them from the bounded-age cached verified HQ snapshot during a transient outage."""
     return _config_store.hive_local_reads()
+
+
+def note_startup_nudges() -> None:
+    """Startup's config diagnostics have run: record their count on the cross-process
+    effective-config entry this process used (``config_store.note_startup_nudges``)."""
+    _config_store.note_startup_nudges()
 
 
 def load_fleet_raw_for_repair():
