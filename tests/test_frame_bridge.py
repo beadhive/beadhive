@@ -1871,10 +1871,12 @@ def test_runtime_port_rejects_blocking_callbacks() -> None:
 
 
 def test_lifespan_cancels_runtime_work_and_allows_clean_process_restart() -> None:
+    # The child reads no real clock (bh-1ub41g): the token's age is judged by an injected `now`,
+    # and the loop clock stands still, so the bridge's own call deadline can never be what ended
+    # the runtime work. Every wait is a turn-bounded handshake, as in `_reached_unaided`.
     program = textwrap.dedent(
         f"""
         import asyncio
-        import time
 
         import httpx
         from cryptography.hazmat.primitives.asymmetric import rsa
@@ -1883,7 +1885,19 @@ def test_lifespan_cancels_runtime_work_and_allows_clean_process_restart() -> Non
 
         from beadhive import frame_bridge
 
+        NOW = 1_800_000_000
+
+        async def reached(condition):
+            for _ in range({_LOOP_TURN_BUDGET}):
+                if condition():
+                    return True
+                await asyncio.sleep(0)
+            return False
+
         async def run_once():
+            loop = asyncio.get_running_loop()
+            stopped_at = loop.time()
+            loop.time = lambda: stopped_at
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             private = RSAKey.import_key(key)
             public = RSAKey.import_key(key.public_key())
@@ -1904,7 +1918,9 @@ def test_lifespan_cancels_runtime_work_and_allows_clean_process_restart() -> Non
 
             app = frame_bridge.build_development_frame_bridge_application(
                 config=config,
-                verifier=frame_bridge.ClerkTokenVerifier(config=config, key=public),
+                verifier=frame_bridge.ClerkTokenVerifier(
+                    config=config, key=public, now=lambda: NOW
+                ),
                 registry=frame_bridge.DevelopmentInstanceRegistry(
                     instances={{
                         {INSTANCE_ID!r}: frame_bridge.RemoteInstance(
@@ -1915,12 +1931,11 @@ def test_lifespan_cancels_runtime_work_and_allows_clean_process_restart() -> Non
                         )
                     }}
                 ),
-                runtime_calls=frame_bridge.RuntimeCallPolicy(deadline_seconds=5),
             )
             token = jwt.encode(
                 {{"alg": "RS256", "kid": "test"}},
                 {{"iss": {ISSUER!r}, "aud": {AUDIENCE!r}, "sub": {SUBJECT!r},
-                  "exp": int(time.time()) + 60}},
+                  "exp": NOW + 60}},
                 private,
             )
             lifespan = app.router.lifespan_context(app)
@@ -1933,10 +1948,12 @@ def test_lifespan_cancels_runtime_work_and_allows_clean_process_restart() -> Non
                     "/v1/instances/dev/demo/snapshot",
                     headers={{"Authorization": f"Bearer {{token}}", "Origin": {APP_ORIGIN!r}}},
                 ))
-                await asyncio.wait_for(entered.wait(), timeout=1)
-                await asyncio.wait_for(lifespan.__aexit__(None, None, None), timeout=1)
-                await asyncio.gather(request, return_exceptions=True)
-                assert request.done()
+                assert await reached(entered.is_set), "the runtime source was never entered"
+                assert not request.done()
+                shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+                assert await reached(shutdown.done), "lifespan shutdown never finished"
+                shutdown.result()
+                assert await reached(request.done), "the runtime work outlived the lifespan"
                 assert not [
                     task for task in asyncio.all_tasks()
                     if task.get_name().startswith("beadhive-frame-bridge")
@@ -1949,12 +1966,13 @@ def test_lifespan_cancels_runtime_work_and_allows_clean_process_restart() -> Non
         asyncio.run(main())
         """
     )
+    # No deadline here either: interpreter start, imports and key generation cost whatever the host
+    # charges. A child that really hangs is named by the suite's pytest-timeout backstop.
     completed = subprocess.run(
         [sys.executable, "-c", program],
         check=False,
         capture_output=True,
         text=True,
-        timeout=5,
     )
     assert completed.returncode == 0, completed.stderr
 
