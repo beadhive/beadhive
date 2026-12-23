@@ -821,7 +821,7 @@ def test_factory_directory_never_waits_on_slow_hive_sources(
     async def action(client, app):
         sources = app.state.operator_feed.sources
         try:
-            with waits_held(monkeypatch) as outlasted:
+            with waits_held(monkeypatch, source=provider.release) as outlasted:
                 reads = await asyncio.gather(
                     *(client.get("/api/v1/factory/hives", params={"limit": 200}) for _ in range(5))
                 )
@@ -1023,7 +1023,7 @@ def test_gateway_and_frame_bridge_directory_relays_return_promptly_with_slow_sou
                 client=client,
             )
             try:
-                with waits_held(monkeypatch) as outlasted:
+                with waits_held(monkeypatch, source=provider.release) as outlasted:
                     listed = await gateway.list_hives(
                         frame_bridge.LOCAL_DESKTOP_SUBJECT, limit=50, after=None
                     )

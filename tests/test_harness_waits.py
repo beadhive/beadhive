@@ -12,6 +12,9 @@ import pytest
 from harness.clock import FakeClock
 from harness.waits import waits_charged, waits_held
 
+# Only a hang ceiling: a timer that never fires fails its own test, not the whole pytest process.
+pytestmark = pytest.mark.timeout(60, method="signal")
+
 
 # Each waits a bounded time for something that never happens.
 @pytest.mark.parametrize(
@@ -31,17 +34,25 @@ def test_held_waits_report_a_bounded_wait_and_let_it_end(wait, reported, monkeyp
     assert reported in asyncio.run(exercise())
 
 
-def test_held_waits_last_until_the_event_not_until_their_own_bound(monkeypatch) -> None:
-    async def exercise() -> tuple[bool, list[str]]:
-        event = threading.Event()
-        with waits_held(monkeypatch) as outlasted:
-            waiter = asyncio.create_task(asyncio.to_thread(event.wait, 1e-9))
-            while not event._cond._waiters:
-                await asyncio.sleep(0)
-            event.set()
-            return await waiter, outlasted
+def test_held_waits_in_a_row_each_run_for_their_own_length(monkeypatch) -> None:
+    clock = FakeClock()
 
-    assert asyncio.run(exercise()) == (True, [])
+    def run_out(_condition, timeout: float) -> bool:
+        clock.advance(timeout)
+        return False
+
+    async def exercise() -> list[str]:
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Condition, "wait", run_out)
+            with waits_held(monkeypatch) as outlasted:
+                for _ in range(30):
+                    threading.Event().wait(0.01)
+        return outlasted
+
+    started = clock.monotonic()
+    assert asyncio.run(exercise()) == ["wait(0.01)"] * 30
+    # Thirty hang ceilings would be 900 s of silence, not a failure.
+    assert clock.monotonic() - started == pytest.approx(0.3)
 
 
 async def _met_deadline() -> None:
@@ -58,21 +69,44 @@ async def _set_event() -> None:
     await waiter
 
 
-async def _sleep_on_the_loop_thread() -> None:
-    partial(time.sleep, 3600)()
-
-
 @pytest.mark.parametrize(
     "wait",
     [
-        _met_deadline,
-        lambda: asyncio.wait({asyncio.create_task(asyncio.sleep(0))}, timeout=3600),
-        _set_event,
-        _sleep_on_the_loop_thread,
-        lambda: asyncio.to_thread(time.sleep, 3600),
+        lambda _source: _set_event(),
+        lambda _source: asyncio.to_thread(threading.Event().wait, 0),
+        lambda source: asyncio.to_thread(source.wait, 0.001),
+    ],
+    ids=["met", "poll", "source"],
+)
+def test_held_waits_do_not_report_a_met_wait_a_poll_or_the_tests_own_source(
+    wait, monkeypatch
+) -> None:
+    async def exercise() -> list[str]:
+        source = threading.Event()
+        with waits_held(monkeypatch, source=source) as outlasted:
+            await wait(source)
+        return outlasted
+
+    assert asyncio.run(exercise()) == []
+
+
+async def _sleep_on_the_loop_thread() -> None:
+    partial(time.sleep, 0.5)()
+
+
+@pytest.mark.parametrize(
+    ("wait", "cost"),
+    [
+        (_met_deadline, 3600),
+        (lambda: asyncio.wait({asyncio.create_task(asyncio.sleep(0))}, timeout=3600), 3600),
+        (_set_event, 3600),
+        (_sleep_on_the_loop_thread, 0.5),
+        (lambda: asyncio.to_thread(time.sleep, 0.5), 0.5),
     ],
 )
-def test_charged_waits_cost_their_full_length_even_when_they_end_early(wait, monkeypatch) -> None:
+def test_charged_waits_cost_their_full_length_even_when_they_end_early(
+    wait, cost, monkeypatch
+) -> None:
     clock = FakeClock()
 
     async def exercise() -> float:
@@ -82,4 +116,4 @@ def test_charged_waits_cost_their_full_length_even_when_they_end_early(wait, mon
         return clock.monotonic() - started
 
     # A deadline is charged from the loop time left when it is set, hence not exactly 3600.
-    assert asyncio.run(exercise()) == pytest.approx(3600, abs=60)
+    assert asyncio.run(exercise()) == pytest.approx(cost, rel=1 / 60)

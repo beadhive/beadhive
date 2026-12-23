@@ -1338,9 +1338,10 @@ def test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources
                 transport=httpx.ASGITransport(app=fixture.app),
                 base_url="http://frame-bridge.invalid",
             ) as client:
-                # Holding the waits also stops the loop clock: the pinned headers carry a 1s
-                # deadline, which a loaded host must not turn into a 504.
-                with waits_held(monkeypatch) as outlasted:
+                # waits_held stops the loop clock: the pinned headers carry a 1s deadline, which a
+                # loaded host must not turn into a 504. It also lists each bounded wait of the
+                # product that runs out; no hive source answers here, so waiting for one does.
+                with waits_held(monkeypatch, source=release) as outlasted:
                     response = await client.get(
                         target,
                         headers=_headers(
