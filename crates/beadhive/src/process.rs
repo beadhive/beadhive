@@ -33,6 +33,11 @@
 //!   them (`nohup bh`, or `bh &` from a script): the child starts with the default.
 //!   `exec` keeps the ignore.
 //! - `kill` and `killpg` look alike, so a group signal can reach the child twice.
+//! - macOS only: INT or QUIT sent with `kill(2)` to the shim's pid alone, from outside
+//!   its session, while it is in the foreground of a terminal, is taken for a typed one
+//!   and not forwarded. The kernel reports the two identically ([`SignalOrigin`]). TERM
+//!   and HUP are always forwarded (so a hangup may reach the child twice), and so is
+//!   every signal when there is no terminal.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -175,9 +180,13 @@ pub struct SignalOrigin {
     /// Linux fills this in; macOS leaves `si_code` zero for most deliveries, so it cannot
     /// be the only test there.
     pub sent_by_process: bool,
-    /// `si_pid`/`si_uid` name a sending process. A terminal-generated signal has neither
-    /// on Linux and macOS alike.
+    /// `si_pid`/`si_uid` name a sending process. On Linux a terminal-generated signal has
+    /// neither. On macOS it can: for a Ctrl-C on a pty, `si_pid` is the process that
+    /// wrote the character to the pty master (a terminal emulator, sshd, tmux).
     pub has_sender: bool,
+    /// The signal is one a terminal generates and everything about the sender fits a
+    /// terminal having generated it. Read only when `si_code` does not settle the matter.
+    pub fits_terminal: bool,
 }
 
 impl SignalOrigin {
@@ -186,25 +195,29 @@ impl SignalOrigin {
     ///
     /// - Linux: `kill(2)` gives `si_code == SI_USER` (`sent_by_process`) and a sender; a
     ///   terminal signal gives `SI_KERNEL` and no sender.
-    /// - macOS: `si_code` may be 0 for both, but `si_pid` is the sender for `kill(2)` and
-    ///   zero for the tty; `signal-hook` reports that as `has_sender`.
+    /// - macOS: `si_code` is 0 for both, and both can name a sender (measured on macOS
+    ///   26, bh-j2ijn1: a Ctrl-C and a `kill(2)` by the pty's owner give the same
+    ///   `siginfo`). `fits_terminal` decides: the kernel signals only the terminal's
+    ///   foreground group, and the owner of a pty is not in the session that runs on it.
     #[must_use]
     pub fn should_forward(self) -> bool {
-        self.sent_by_process || self.has_sender
+        self.sent_by_process || (self.has_sender && !self.fits_terminal)
     }
 }
 
 #[cfg(unix)]
 mod signals {
+    use std::fs::File;
     use std::process::Child;
     use std::sync::mpsc::{channel, Sender};
     use std::thread;
 
-    use rustix::process::{kill_process, Pid, Signal};
+    use rustix::process::{getpgrp, getsid, kill_process, Pid, Signal};
+    use rustix::termios::tcgetpgrp;
     use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
     use signal_hook::iterator::exfiltrator::origin::WithOrigin;
     use signal_hook::iterator::SignalsInfo;
-    use signal_hook::low_level::siginfo::Cause;
+    use signal_hook::low_level::siginfo::{Cause, Origin};
 
     use super::SignalOrigin;
 
@@ -219,6 +232,38 @@ mod signals {
             SIGQUIT => Some(Signal::QUIT),
             _ => None,
         }
+    }
+
+    impl SignalOrigin {
+        /// Reads the facts of one delivery, for every place that forwards signals.
+        pub(crate) fn of(origin: &Origin) -> Self {
+            let sent_by_process = matches!(origin.cause, Cause::Sent(_));
+            let sender = origin.process.and_then(|p| Pid::from_raw(p.pid));
+            Self {
+                sent_by_process,
+                has_sender: sender.is_some(),
+                fits_terminal: !sent_by_process && fits_terminal(origin.signal, sender),
+            }
+        }
+    }
+
+    /// Whether `sig` from `sender` may have been typed on this process's terminal: a
+    /// signal a key generates, while this process is in the terminal's foreground
+    /// group (the only group a key signals), from a process outside this session. A
+    /// sender that is gone, or a session that cannot be read, does not fit: an extra
+    /// copy is better than none.
+    fn fits_terminal(sig: i32, sender: Option<Pid>) -> bool {
+        let outside_session = || match (getsid(sender), getsid(None)) {
+            (Ok(theirs), Ok(ours)) => theirs != ours,
+            _ => false,
+        };
+        let in_foreground = || {
+            File::open("/dev/tty")
+                .ok()
+                .and_then(|tty| tcgetpgrp(&tty).ok())
+                .is_some_and(|group| group == getpgrp())
+        };
+        matches!(sig, SIGINT | SIGQUIT) && sender.is_some() && outside_session() && in_foreground()
     }
 
     /// Catches the forwarded signals from before the child starts (so none can kill the
@@ -239,10 +284,7 @@ mod signals {
                 .spawn(move || {
                     let Ok(pid) = child.recv() else { return };
                     for origin in signals.forever() {
-                        let seen = SignalOrigin {
-                            sent_by_process: matches!(origin.cause, Cause::Sent(_)),
-                            has_sender: origin.process.is_some_and(|p| p.pid != 0),
-                        };
+                        let seen = SignalOrigin::of(&origin);
                         if let (true, Some(sig)) = (seen.should_forward(), named(origin.signal)) {
                             // The child may already be gone (ESRCH); nothing to do then.
                             let _ = kill_process(pid, sig);
@@ -275,16 +317,19 @@ mod tests {
     #[test]
     fn only_a_signal_another_process_sent_is_forwarded() {
         let table = [
-            // (sent by si_code, has a sender pid) -> forward?
-            ((true, true), true),    // Linux kill(2)
-            ((false, true), true),   // macOS kill(2): si_code left at 0, si_pid set
-            ((true, false), true),   // a sender in another pid namespace (si_pid 0)
-            ((false, false), false), // a terminal signal, Linux (SI_KERNEL) and macOS (pid 0)
+            // (sent by si_code, has a sender pid, fits a terminal) -> forward?
+            ((true, true, false), true),    // Linux kill(2)
+            ((true, true, true), true),     // si_code settles it, whoever the sender is
+            ((true, false, false), true),   // a sender in another pid namespace (si_pid 0)
+            ((false, true, false), true),   // macOS kill(2): si_code left at 0, si_pid set
+            ((false, true, true), false),   // macOS Ctrl-C on a pty: si_pid is the pty's owner
+            ((false, false, false), false), // a terminal signal, Linux (SI_KERNEL)
         ];
-        for ((sent_by_process, has_sender), want) in table {
+        for ((sent_by_process, has_sender, fits_terminal), want) in table {
             let origin = SignalOrigin {
                 sent_by_process,
                 has_sender,
+                fits_terminal,
             };
             assert_eq!(origin.should_forward(), want, "{origin:?}");
         }

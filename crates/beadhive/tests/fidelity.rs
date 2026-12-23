@@ -479,10 +479,35 @@ fn on_pty(
         .get_envs()
         .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
         .collect();
-    let program = cmd.get_program().to_str().unwrap().to_string();
+    let program = cmd.get_program().to_str().unwrap();
+    let out = drive_pty(rig, &[program], &env, steps);
+    assert_eq!(out.status.code(), Some(0), "pty driver: {}", stderr(&out));
+    let text = stdout(&out);
+    let pick = |key: &str| -> Option<i32> {
+        let rest = text.split(&format!("\"{key}\": ")).nth(1)?;
+        rest.split([',', '}']).next()?.trim().parse().ok()
+    };
+    let (code, signal) = (pick("code"), pick("signal"));
+    PtyRun {
+        transcript: text,
+        code,
+        signal,
+    }
+}
+
+/// Runs the driver on `cmd` and returns its own output, a refusal included.
+fn drive_pty(
+    rig: &Rig,
+    cmd: &[&str],
+    env: &BTreeMap<String, String>,
+    steps: &[(&str, &str)],
+) -> std::process::Output {
     let spec = format!(
         "{{\"cmd\": [{}], \"env\": {{{}}}, \"steps\": [{}]}}",
-        json_str(&program),
+        cmd.iter()
+            .map(|word| json_str(word))
+            .collect::<Vec<_>>()
+            .join(", "),
         env.iter()
             .map(|(k, v)| format!("{}: {}", json_str(k), json_str(v)))
             .collect::<Vec<_>>()
@@ -503,19 +528,7 @@ fn on_pty(
         .stderr(Stdio::piped());
     let child = spawning(|| driver_cmd.spawn()).unwrap();
     let _guard = Watchdog::arm(&child);
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "pty driver: {}", stderr(&out));
-    let text = stdout(&out);
-    let pick = |key: &str| -> Option<i32> {
-        let rest = text.split(&format!("\"{key}\": ")).nth(1)?;
-        rest.split([',', '}']).next()?.trim().parse().ok()
-    };
-    let (code, signal) = (pick("code"), pick("signal"));
-    PtyRun {
-        transcript: text,
-        code,
-        signal,
-    }
+    child.wait_with_output().unwrap()
 }
 
 #[derive(Debug)]
@@ -618,26 +631,80 @@ fn a_signal_to_the_process_group_behaves_as_it_does_for_the_payload_alone() {
 
 #[test]
 fn ctrl_c_on_a_pty_reaches_the_payload_once() {
-    // The terminal sends SIGINT to the whole foreground group, shim included. The shim must
-    // NOT forward that copy (it is not a process's kill): that is the macOS handler's job
-    // and the reason it cannot rely on a Linux si_code.
+    // The terminal signals the whole foreground group, shim included. The shim must NOT
+    // forward its copy (it is not a process's kill), which macOS makes hard: there the
+    // signal names the pty's owner as its sender, exactly as a kill(2) would (bh-j2ijn1).
+    //
+    // The TERM is a barrier, not a delay: the shim forwards signals in order, so once the
+    // payload has seen the TERM it has seen any copy of the typed signal too, and the count
+    // is exact. It also holds the other half: a kill(2) is still forwarded on a terminal.
     let rig = Rig::new("ptyint");
-    for mode in ALL_MODES {
-        let steps = [
-            ("expect", "ready"),
-            ("send", "\x03"),
-            ("expect", "got INT"),
-            ("send", "done\n"),
-            ("expect", "final n=1"),
-        ];
-        let run = on_pty(&rig, mode, "bh", &[("PROBE", "wait")], &steps);
-        assert_eq!(run.code, Some(42), "{mode:?}: {}", run.transcript);
-        assert_eq!(run.signal, None, "{mode:?}");
-        assert!(
-            !run.transcript.contains("final n=2"),
-            "{mode:?}: doubled: {}",
-            run.transcript
-        );
+    for (key, name) in [("\x03", "INT"), ("\x1c", "QUIT")] {
+        let got = format!("got {name}");
+        for mode in ALL_MODES {
+            let steps = [
+                ("expect", "ready"),
+                ("send", key),
+                ("expect", got.as_str()),
+                ("kill", "TERM"),
+                ("expect", "got TERM"),
+                ("send", "done\n"),
+                ("expect", "final n="),
+            ];
+            let run = on_pty(&rig, mode, "bh", &[("PROBE", "wait")], &steps);
+            let context = format!("{mode:?} {name}: {}", run.transcript);
+            assert_eq!(run.transcript.matches(&got).count(), 1, "{context}");
+            assert!(run.transcript.contains("final n=2"), "{context}");
+            assert_eq!(run.code, Some(42), "{context}");
+            assert_eq!(run.signal, None, "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_kill_from_inside_the_session_is_forwarded_on_a_pty() {
+    // The shim is in the terminal's foreground group, as for a Ctrl-C, but the sender is in
+    // its session, where no terminal emulator is: only the shim got this one. Spawn mode
+    // only: under exec there is no shim left to aim at.
+    let rig = Rig::new("ptykill");
+    let steps = [
+        ("expect", "got INT"),
+        ("send", "done\n"),
+        ("expect", "final n=1"),
+    ];
+    let probe = [("PROBE", "wait"), ("PROBE_KILL_PARENT", "1")];
+    let run = on_pty(&rig, Mode::Spawn, "bh", &probe, &steps);
+    assert_eq!(run.code, Some(42), "{}", run.transcript);
+}
+
+#[test]
+fn the_pty_driver_says_which_end_the_stream_came_to() {
+    let rig = Rig::new("ptyeof");
+    let refusal = |script: &str| {
+        let steps = [("expect", "never printed")];
+        let out = drive_pty(&rig, &["/bin/sh", "-c", script], &BTreeMap::new(), &steps);
+        assert_eq!(out.status.code(), Some(1), "{script}");
+        stderr(&out)
+    };
+    let mut ends = vec![
+        ("echo last words; exit 3", "payload exited with code 3"),
+        (
+            "echo last words; kill -TERM $$",
+            "payload was killed by signal 15",
+        ),
+    ];
+    // Linux only: on macOS a session leader that closes every descriptor still holds its
+    // controlling terminal open, so the stream ends only with the leader itself.
+    if cfg!(target_os = "linux") {
+        ends.push((
+            "echo last words; exec sleep 600 <&- >&- 2>&-",
+            "pty closed early, payload still running",
+        ));
+    }
+    for (script, want) in ends {
+        let said = refusal(script);
+        assert!(said.contains(want), "{script}: {said}");
+        assert!(said.contains("last words"), "{script}: {said}");
     }
 }
 
