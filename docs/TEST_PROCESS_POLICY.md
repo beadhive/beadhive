@@ -60,6 +60,26 @@ The branch-facing fast counterparts for the four `.6` scenarios are:
 
 Scenario setup is consolidated without replacing the real-store or real-process assertions.
 
+## Where `server_store` runs its Dolt servers (bh-ry0i0n)
+
+`tests/harness/server_store.py` (and the server-mode hives `tests/harness/hive.py` builds on it)
+picks one backend per run, explicitly, never as a silent fallback
+([isolation-fence retirement ADR](design/isolation-fence-retirement-adr.md), section 1):
+
+| Run | Backend | What serves a store |
+| --- | --- | --- |
+| Inside the fence marker (`scripts/isolate`, the gate's fenced keys) | `host` | Today's per-store host `dolt sql-server`, started by bd under the copy's `.beads`. |
+| Unfenced, Docker answering | `container` | `tests/harness/dolt_containers.py`: one `dolt sql-server` container per xdist worker, one database per store, restored from the template's Dolt backup (moved with `get_archive`/`put_archive`, no bind mount). No host `dolt sql-server`. |
+| Unfenced, no Docker or no `testcontainers` | `container` | None: every store request skips with a reason that names Docker. |
+
+`BH_TEST_DOLT_BACKEND=host|container` overrides the choice (`auto`, the default, is the rule
+above). Container stores fail closed: their `.beads/config.yaml` carries `dolt.auto-start: false`
+and the harness and the test's pinned environment add `BEADS_DOLT_AUTO_START=0`, so a call that
+misses the container errors instead of starting a host server. Published ports, Ryuk's control
+port included, are bound to `127.0.0.1`. A worker killed with `SIGKILL` leaves its container (and
+its anonymous volume) to Ryuk; there is no sweep behind Ryuk (ADR operator decision 6). `bd serve`
+and its `bd db-proxy-child` remain host processes on both backends.
+
 ## Hang watchdog
 
 The parallel `just test` and `just test-integration-land` recipes run under

@@ -23,6 +23,7 @@ import pytest
 import test_hq_authority_backend as git_hq
 from beadhive import host_beads, store_locator
 from beadhive.runtime.conformance.bdhive import ACTOR
+from harness import server_store
 from harness.bd_serve import _command_line, reap_proxy
 from harness.beads import bd_json, create, skip_if_no_bd
 from harness.integration_templates import (
@@ -76,6 +77,8 @@ def test_the_intake_store_template_is_a_sealed_server_mode_store(tmp_path_factor
 def test_an_intake_copy_runs_its_own_server_and_bd_serve_stopped_by_pid_at_close(
     tmp_path_factory, tmp_path
 ) -> None:
+    if server_store.backend() == server_store.CONTAINER:
+        pytest.skip("host backend only (its pids); containers: tests/test_dolt_containers_int.py")
     template = intake_store_template(tmp_path_factory)
     with stores(tmp_path) as held:
         store = held.copy(template)

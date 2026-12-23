@@ -25,6 +25,19 @@ ONCE per run as a template (:func:`server_template`, on
 
 A test whose subject IS embedded behaviour does not use this module; see bh-9u3pu8's notes.
 
+WHERE THE SERVER RUNS (bh-ry0i0n, isolation-fence retirement ADR track B). :func:`backend` picks
+one explicitly, never a silent fallback:
+
+* inside the fence marker (``scripts/isolate``, the gate's fenced keys): ``host``, the
+  per-store ``dolt sql-server`` described above, unchanged;
+* outside it: ``container``, :mod:`harness.dolt_containers`: one ``dolt sql-server`` container
+  per xdist worker, one database per store, no host server at all. When Docker (or the
+  ``testcontainers`` package) is missing, every store request SKIPS with the reason;
+* ``BH_TEST_DOLT_BACKEND=host|container`` overrides the choice (``auto``, the default, is the
+  rule above).
+
+The functions below keep their signatures on both backends, so no consuming module changes.
+
 WHEN TEARDOWN NEVER RUNS (a hard-killed xdist worker: ``SIGKILL``, the OOM killer, the watchdog).
 :meth:`Stores.close` is a fixture finalizer, so it does not run, and each store the test held
 leaves up to three processes behind: its ``dolt sql-server``, its ``bd serve`` and the
@@ -49,11 +62,18 @@ import os
 import shutil
 import signal
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from harness.beads import own_store_env
+
+#: Chooses the backend (:func:`backend`): ``auto`` (default), ``host`` or ``container``.
+BACKEND_ENV = "BH_TEST_DOLT_BACKEND"
+HOST, CONTAINER = "host", "container"
+BACKENDS = ("auto", HOST, CONTAINER)
 
 #: What :func:`seal` strips: every file that names a RUNNING server of the store (bd writes them
 #: again when it starts the copy's own server). ``dolt-server-config.yaml`` holds the store's
@@ -72,10 +92,46 @@ INIT_TIMEOUT = 180
 STOP_SECONDS = 10.0
 
 
+def backend(env: Mapping[str, str] | None = None) -> str:
+    """Where this run's stores are served: :data:`HOST` or :data:`CONTAINER` (module docstring).
+
+    ``auto`` is decided by the fence marker only (:func:`scripts.isolation.inside_fence`):
+    testcontainers cannot run inside any fence, which hides the container-runtime socket."""
+    from harness.isolation_port import isolation
+
+    env = os.environ if env is None else env
+    choice = env.get(BACKEND_ENV, "").strip() or "auto"
+    if choice not in BACKENDS:
+        raise pytest.UsageError(f"{BACKEND_ENV}={choice!r}: expected one of {', '.join(BACKENDS)}")
+    if choice == "auto":
+        return HOST if isolation.inside_fence(env) else CONTAINER
+    return choice
+
+
+def _containers() -> Any:
+    """The container backend, or SKIP the calling test with the reason it cannot run here."""
+    from harness import dolt_containers
+
+    reason = dolt_containers.unavailable_reason()
+    if reason is not None:
+        pytest.skip(f"{reason}; unfenced runs serve Dolt stores from containers ({BACKEND_ENV})")
+    return dolt_containers
+
+
+def _held_by_container(store: Path) -> bool:
+    from harness import dolt_containers
+
+    return dolt_containers.holds(store)
+
+
 def init_server(repo: Path, prefix: str) -> None:
     """``bd init --server`` in ``repo``: a store with its OWN ``dolt sql-server`` (never a shared
     one), started by bd and recorded under ``repo/.beads``. Runs with cwd (``-C`` needs an
-    existing project, and init is what creates it)."""
+    existing project, and init is what creates it). On the container backend: a database in
+    this worker's container instead (``bd init --server --external``)."""
+    if backend() == CONTAINER:
+        _containers().init_server(repo, prefix)
+        return
     subprocess.run(
         ["bd", "init", "--server", "--prefix", prefix, "--non-interactive", "--quiet"],
         cwd=str(repo),
@@ -88,13 +144,17 @@ def init_server(repo: Path, prefix: str) -> None:
 
 
 def bd(store: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """``bd -C <store> <args>`` with :func:`own_store_env`; raise with bd's own words on failure."""
+    """``bd -C <store> <args>`` with :func:`own_store_env` (auto-start off for a container
+    store: it fails closed); raise with bd's own words on failure."""
+    env = own_store_env()
+    if _held_by_container(store):
+        env = {**env, "BEADS_DOLT_AUTO_START": "0"}
     done = subprocess.run(
         ["bd", "-C", str(store), *args],
         capture_output=True,
         text=True,
         timeout=INIT_TIMEOUT,
-        env=own_store_env(),
+        env=env,
     )
     if check and done.returncode != 0:
         raise AssertionError(
@@ -111,7 +171,12 @@ def server_pid(store: Path) -> int | None:
 
 
 def server_port(store: Path) -> int | None:
-    """The port bd recorded for ``store``'s own server, or ``None``."""
+    """The port bd recorded for ``store``'s own server (its container's, on the container
+    backend), or ``None``."""
+    from harness import dolt_containers
+
+    if dolt_containers.holds(store):
+        return dolt_containers.port(store)
     with contextlib.suppress(OSError, ValueError):
         return int((Path(store) / ".beads" / "dolt-server.port").read_text().strip())
     return None
@@ -134,8 +199,14 @@ def stop_server(store: Path) -> None:
     """Stop ``store``'s own ``dolt sql-server``, by the pid bd recorded under the store only, and
     only while that pid's command line is still this store's server (a recycled pid is never
     hit). ``SIGTERM``, then ``SIGKILL`` if it has not fully exited within :data:`STOP_SECONDS`.
-    Idempotent: no pidfile, or a pid that is gone, is nothing to stop."""
+    Idempotent: no pidfile, or a pid that is gone, is nothing to stop. A container store's
+    database is dropped instead."""
+    from harness import dolt_containers
     from harness.bd_serve import _command_line
+
+    if dolt_containers.holds(store):
+        dolt_containers.release(store)
+        return
     from harness.world import _terminate
     from harness.writer_fencing import pid_alive, wait_exited
 
@@ -157,7 +228,14 @@ def stop_server(store: Path) -> None:
 
 
 def seal(store: Path) -> None:
-    """Make ``store`` a copyable template: stop its server, drop the files that name it."""
+    """Make ``store`` a copyable template: stop its server, drop the files that name it. A
+    container template is backed up out of its container first (:func:`harness.dolt_containers.
+    seal`)."""
+    if _held_by_container(store):
+        from harness import dolt_containers
+
+        dolt_containers.seal(store, RUNTIME_FILES)
+        return
     stop_server(store)
     beads = Path(store) / ".beads"
     for name in RUNTIME_FILES:
@@ -174,8 +252,10 @@ def server_template(tmp_path_factory, name: str, build: Callable[[Path], None]) 
     def built(root: Path) -> None:
         try:
             build(root)
-        finally:
-            seal(root)
+        except BaseException:
+            stop_server(root)  # never published: stop (or drop) it, keep the build's own error
+            raise
+        seal(root)
 
     return build_tree_once(tmp_path_factory, name, built)
 
@@ -196,9 +276,24 @@ def store_template(tmp_path_factory, prefix: str, *, git_repo: bool = False) -> 
 
 def acquire(template: Path, target: Path) -> Path:
     """Copy ``template`` to ``target`` (which must not exist) and return it. The copy has no
-    server yet; the first ``bd`` call (or :meth:`ServerStore.start`) starts its own."""
+    server yet; the first ``bd`` call (or :meth:`ServerStore.start`) starts its own. On the
+    container backend the copy is a fresh database in this worker's container, already served."""
+    if backend() == CONTAINER:
+        return _containers().acquire(template, target)
     shutil.copytree(template, target, symlinks=True)
     return target
+
+
+def clone_beads(template: Path, destination: Path) -> None:
+    """Copy a template's ``.beads`` (``template``) to ``destination`` for a store whose
+    directory is ``destination.parent`` (the server-mode hive path, :func:`harness.hive.
+    make_hive`, which then :meth:`Stores.adopt` s it). The metadata project id is the
+    database's identity and moves with the copy. On the container backend the copy is
+    provisioned as :func:`acquire` does."""
+    if backend() == CONTAINER:
+        _containers().clone_beads(template, destination)
+        return
+    shutil.copytree(template, destination, symlinks=True)
 
 
 class ServerStore:
@@ -211,7 +306,11 @@ class ServerStore:
         self._serve: Any = None
 
     def start(self) -> int:
-        """Start the store's own server (bd's auto-start, on a free port) and return its port."""
+        """Start the store's own server (bd's auto-start, on a free port) and return its port.
+        A container store is served already; one the backend never provisioned fails closed
+        (bd refuses ``bd dolt start`` for an external server, and no host server is started)."""
+        if backend() == CONTAINER:
+            raise AssertionError(f"no container database serves {self.path} (not provisioned)")
         bd(self.path, "dolt", "start")
         port = server_port(self.path)
         if port is None:
@@ -229,9 +328,12 @@ class ServerStore:
         (``_sandbox_shared_server``) would make bd refuse a server-mode store whose own server
         runs elsewhere ("configured at port N … is unreachable"). Pinning it to the store's port
         keeps every such call on this store's server, and a stray shared-server call on a local,
-        disposable server, never the host's."""
+        disposable server, never the host's. A container store also turns bd's auto-start off
+        for the test, so a product call that misses the container fails closed."""
         port = self.port
         monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(port))
+        if _held_by_container(self.path):
+            monkeypatch.setenv("BEADS_DOLT_AUTO_START", "0")
         return port
 
     @property

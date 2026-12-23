@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +32,7 @@ from pathlib import Path
 from beadhive import beads_routing, config, host_beads, registry
 
 from . import beads
-from .server_store import ServerStore, Stores, server_template
+from .server_store import ServerStore, Stores, clone_beads, server_template
 from .server_store import stores as held_stores
 from .world import World, git
 
@@ -93,8 +92,9 @@ def template_digest(template: Path) -> str:
 
 def _clone_beads_template(template: Path, destination: Path) -> None:
     # The metadata project id is the database's identity and must move with its cloned storage.
-    # Each destination is a private deep copy and runs its own server, never a shared one.
-    shutil.copytree(template, destination, symlinks=True)
+    # Each destination is a private deep copy and runs its own server, never a shared one; on
+    # the container backend (bh-ry0i0n) its own database in the worker's container.
+    clone_beads(template, destination)
 
 
 def _configure_human_identity(main: Path, world: World) -> None:
