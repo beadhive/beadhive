@@ -1,0 +1,14 @@
+{
+  "bead": "bh-nivsty",
+  "commit": "831fa2737aaa91ee245c33a7f666315c6a22414a",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "bda5ff1fcfa459fadf9cbf75f6747786637e9766"
+}
