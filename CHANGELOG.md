@@ -13,6 +13,20 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.10 (2026-12-23)
+
+### Feat
+
+- **frame-bridge**: report readiness by sd_notify and take a call deadline
+
+### Fix
+
+- **tests**: recover the live Frame Bridge reconnect when a resnapshot is legal
+- **operator**: keep cancellation when a drained feed call fails
+- **tests**: make the live daemon contract rendezvous deterministic (bh-zvpc8)
+- **native**: do not forward a typed Ctrl-C twice on macOS (bh-j2ijn1)
+- **work**: cancel every expired seat before telling its siblings
+
 ## v0.54.9 (2026-12-23)
 
 ### Feat
