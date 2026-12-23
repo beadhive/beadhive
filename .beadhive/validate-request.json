@@ -1,0 +1,22 @@
+{
+  "bead": "bh-zy8cwr",
+  "commit": "0c6ff82bdf22e3fd35a0d249d5bc95a6d89c9d9f",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "dd20de1bce423975c875a72b2e666fd8ad91cc25"
+}
