@@ -442,3 +442,43 @@ def test_a_red_outside_the_subset_fails_at_submit_where_the_full_key_runs_remote
     assert routed == [["rust"]]  # unit is reused from check's exact-tree green
     assert ran == []
     assert "check subset" not in capsys.readouterr().out
+
+
+# ---- packages, bd-cli, hq-storage (bh-c0291r) ------------------------------------------------
+
+_PKG_KEYS = ("packages", "bd-cli", "hq-storage")
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_the_real_justfile_defines_a_subset_recipe_per_package_key() -> None:
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "justfile").read_text(encoding="utf-8")
+    for key in _PKG_KEYS:
+        assert check_subset.justfile_defines(text, f"check-subset-{key}")
+        recipe = text.split(f"\ncheck-subset-{key} base:\n", 1)[1].split("\n\n", 1)[0]
+        assert "uv build" not in recipe  # the wheel builds are the full key's
+        assert "pytest_with_report.py" in recipe
+
+
+def test_each_package_key_routed_remotely_plans_its_subset_and_local_stays_full() -> None:
+    keys = [AttestKey(name=k, cmd=f"just attest-{k}") for k in _PKG_KEYS]
+    justfile = "".join(f"check-subset-{k} base:\n    true\n\n" for k in _PKG_KEYS)
+
+    def run(remote):
+        return check_subset.plan(
+            check_subset.Settings(),
+            phase="check",
+            keys=keys,
+            base_rev="base0",
+            has_recipe=lambda n: check_subset.justfile_defines(justfile, n),
+            remote_for=remote,
+        )
+
+    routed = run(lambda _k: ("gh-actions", ""))
+    assert {k: d.cmd for k, d in routed.items()} == {
+        k: f"just check-subset-{k} base0" for k in _PKG_KEYS
+    }
+    local = run(lambda k: (None, f"{k} is routed local only"))
+    assert all(d.cmd is None for d in local.values())
+    assert run(lambda _k: ("gh-actions", ""))["bd-cli"].subset

@@ -123,6 +123,11 @@ Check prints one line per key with a subset recipe: the subset command and why, 
 stands in for the key: submit's exact-tree reuse looks up the key's full command and runs it. A
 change that breaks a case outside the subset therefore fails at submit, before review and merge.
 
+This repository also defines `check-subset-packages`, `check-subset-bd-cli` and
+`check-subset-hq-storage` (bh-c0291r): each is the key's lint, format, sandboxed sync and tests
+without the wheel builds, which the full key still runs at submit. The selector treats them
+exactly as it treats `check-subset-rust`.
+
 This repository's `check-subset-rust` runs what `attest-rust` runs, except that its test step
 (`scripts/rust-check-subset.py`) builds the workspace exactly as `cargo test --workspace` does and
 runs every unit and integration test binary but the payload parity binaries (`native_replay`,
