@@ -428,6 +428,13 @@ def _root(
         _enforce_setup_gate(ctx)
     mode = _resolve_hive_routing_mode(ctx, all_hives, hive)
     ctx.obj = (mode, hive)
+    # Startup is complete (diagnostics, telemetry start-up, the setup gate: each can print a
+    # config diagnostic): the cross-process entry this process served or wrote records their
+    # count, so a native reader never answers without them (bh-dxg2hd). Keep this LAST. Not for
+    # `--help`/`-h`/`--dry-run`/completion: the helpers above skipped the diagnostics there, so
+    # this process's count is not what a full invocation prints; the entry stays `null`.
+    if not _is_help_or_completion_invocation(ctx):
+        config.note_startup_nudges()
 
 
 def _exception_group_leaves(exc: BaseException) -> list[BaseException]:

@@ -856,6 +856,7 @@ mod tests {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", home.to_str().unwrap())]))
                 .unwrap(),
             doc: json!({}),
+            from_entry: false,
         };
         let env = Env::of(&[]);
         let a = t("a", &format!("{top}/g/o/a"), false);

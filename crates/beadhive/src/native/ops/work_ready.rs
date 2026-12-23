@@ -18,7 +18,7 @@
 //! What the prelude, the hive resolution and the `bd` run delegate on is in
 //! [`super::work_read`].
 
-use super::work_read;
+use super::work_read::{self, Stop};
 use crate::native::argv::Invocation;
 use crate::native::{Context, Finished, Handled};
 
@@ -74,26 +74,37 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
     work_read::handled(ctx, answer(invocation, ctx))
 }
 
-fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(ctx)?;
-    let target = work_read::read_target(&host, ctx, invocation.text("hive").unwrap_or_default())?;
+fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
+    let host = work_read::bd_read_prelude(invocation, ctx)?;
+    let interpreter = work_read::forward_interpreter(ctx)?;
     let args = widen(&invocation.extras);
     if has_flag(&args, &["--claim", "--strategy"]) {
-        return Err("--claim or --strategy (the writer fence judges it)");
+        return Err(Stop::Delegate(
+            "--claim or --strategy (the writer fence judges it)",
+        ));
     }
     let as_json = args.iter().any(|a| a == "--json");
     if as_json && !args.iter().any(|a| a == "--gated") {
         match api_route(&args) {
             Route::Cli => {}
-            Route::Api => return Err("an unbounded --json read (the work.ready.list API route)"),
-            Route::Unsure => return Err("a flag value whose int() the port cannot be sure of"),
+            Route::Api => {
+                return Err(Stop::Delegate(
+                    "an unbounded --json read (the work.ready.list API route)",
+                ))
+            }
+            Route::Unsure => {
+                return Err(Stop::Delegate(
+                    "a flag value whose int() the port cannot be sure of",
+                ))
+            }
         }
     }
+    let target = work_read::read_target(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     let mut bd_args = vec!["ready".to_string()];
     bd_args.extend(args.iter().cloned());
     let done = work_read::bd(ctx, target.dir(), &bd_args)?;
     let (code, hint) = truncated_exit(&args, &done, as_json)?;
-    let mut finished = done.forwarded();
+    let mut finished = done.forwarded(interpreter);
     finished.code = code;
     if let Some(hint) = hint {
         finished.stderr.extend(hint.into_bytes());
@@ -222,18 +233,19 @@ fn truncated_exit(
     done: &work_read::Captured,
     as_json: bool,
 ) -> Result<(u8, Option<String>), &'static str> {
+    let status = work_read::exit_status(done.code);
     if done.code != 0 || has_flag(args, &LIMIT_FLAGS) {
-        return Ok((done.code, None));
+        return Ok((status, None));
     }
     let haystack = if as_json { &done.stderr } else { &done.stdout };
     Ok(match showing(haystack)? {
-        Some((_, shown, total)) if shown == total => (done.code, None),
+        Some((_, shown, total)) if shown == total => (status, None),
         Some(_) if as_json => (TRUNCATED_EXIT, None),
         Some((notice, _, _)) => (
-            done.code,
+            status,
             Some(format!("⚠ {notice} — pass -n 0 for the full list\n")),
         ),
-        None => (done.code, None),
+        None => (status, None),
     })
 }
 
@@ -247,7 +259,7 @@ mod tests {
         words.iter().map(|w| (*w).to_string()).collect()
     }
 
-    fn captured(stdout: &str, stderr: &str, code: u8) -> work_read::Captured {
+    fn captured(stdout: &str, stderr: &str, code: i32) -> work_read::Captured {
         work_read::Captured {
             stdout: stdout.to_string(),
             stderr: stderr.to_string(),

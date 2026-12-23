@@ -293,6 +293,25 @@ def test_banner_is_emitted_once_per_process(monkeypatch, capsys):
     assert capsys.readouterr().err.count("DISABLED") == 1
 
 
+def test_banner_lines_name_what_startup_prints_without_printing(monkeypatch, capsys):
+    """The cross-process effective-config entry records these lines (bh-dxg2hd). Describing
+    them prints nothing, the deprecation warning included, and leaves it startup's to print."""
+    monkeypatch.setattr(hq_authority_enforce, "_deprecation_emitted", False)
+    monkeypatch.setenv(hq_authority_enforce.MODE_ENV, "signed")
+    assert hq_authority_enforce.banner_lines() == []
+    monkeypatch.setenv(hq_authority_enforce.MODE_ENV, "trusted")
+    assert hq_authority_enforce.banner_lines() == [hq_authority_enforce.TRUSTED_BANNER]
+    monkeypatch.delenv(hq_authority_enforce.MODE_ENV)
+    monkeypatch.setenv(ENV, "false")
+    assert hq_authority_enforce.banner_lines() == [
+        f"warning: {hq_authority_enforce.DEPRECATION}",
+        hq_authority_enforce.BANNER,
+    ]
+    assert capsys.readouterr().err == ""
+    assert not hq_authority_enforce._banner_emitted
+    assert not hq_authority_enforce._deprecation_emitted
+
+
 def test_doctor_warns_only_when_disabled(monkeypatch, tmp_path):
     def warnings():
         return doctor._data_warnings({}, tmp_path, [], set(), set(), set(), set())
@@ -335,3 +354,23 @@ def test_trusted_banner_precedes_command_output_in_mixed_streams(monkeypatch):
     lines = CliRunner().invoke(tiny, []).output.strip().splitlines()
     assert lines[0] == hq_authority_enforce.TRUSTED_BANNER
     assert json.loads(lines[-1]) == {"mode": "trusted"}
+
+
+def test_the_learned_mode_path_memo_follows_a_case_variant_home_variable(monkeypatch, tmp_path):
+    """``config_paths.Env`` honours ``bh_home`` too, so the learned-mode path memo keys on every
+    spelling of the home variables, not only the upper-case ones (bh-dxg2hd). Planted homes in
+    this test's directory only."""
+    for name in ("BH_HOME", "WS_HOME", "BH_HQ", "WS_HQ", "bh_home", "ws_home", "bh_hq", "ws_hq"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BH_CONFIG", str(tmp_path / "absent.yaml"))
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "a"))
+    hq_authority_enforce.reset_cache()
+    first = hq_authority_enforce._fleet_state_path()
+    assert first == str(tmp_path / "a" / "state" / hq_authority_enforce.FLEET_STATE)
+    # ``BH_HOME`` unchanged: Python takes the later-listed ``bh_home``.
+    monkeypatch.setenv("bh_home", str(tmp_path / "b"))
+    assert config.home() == tmp_path / "b"
+    assert hq_authority_enforce._fleet_state_path() == str(
+        tmp_path / "b" / "state" / hq_authority_enforce.FLEET_STATE
+    )

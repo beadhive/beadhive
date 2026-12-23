@@ -3,32 +3,40 @@
 //! It mirrors `work_reads.brief` and `work_guards.print_brief`:
 //!
 //! - The hive is the bead verbs' (`worktree.locate` through `_resolve_entry`): `--hive`,
-//!   or the hive owning the working directory; outside every hive the payload refuses, so
-//!   the port delegates. `locate` also derives the bead's branch and worktree directory,
-//!   which `brief` never prints; the only way that can change the outcome is a worktree
-//!   probe (`Path.exists`) that raises, so the port makes the same probe in every root
-//!   the payload may pick and delegates on any failure other than "absent". A bead id
-//!   outside plain ASCII letters, digits, `-`, `.` and `_` delegates.
-//! - The bead is `bd -C <hive> show <id> --json` (`bd.show`): a failed `bd` is "no such
-//!   bead" (`✗ no such bead: <id>` on stderr, exit 1), as is an answer that is neither a
-//!   non-empty object nor a list whose first item is one (`print_brief`'s `if not data`).
-//!   A hive that routes to the Beads API answers the same read over it
-//!   ([`super::beads_api`]: its `[<issue>]` is `bd show --json`'s); with no capable
-//!   service, under any route, and after the service's `404 not_found` (bd resolves a
-//!   partial id and decides the miss), `bd` reads it as before. A failed API read is the
-//!   answer as it stands. Two reads after an API read are sanctioned, both of them reads
-//!   (nothing here writes): that `not_found` re-read through `bd`, and a bead whose text
-//!   this port would delegate on (below), which delegates after an API read too: the
-//!   payload reads it again, through `bd`, as it always does.
+//!   or the hive owning the working directory; outside every hive the payload refuses,
+//!   and the port prints that refusal. `locate` also derives the bead's branch and
+//!   worktree directory, which `brief` never prints; the only way that can change the
+//!   outcome is a worktree probe (`Path.exists`) that raises, so the port makes the same
+//!   probe in every root the payload may pick and delegates on any failure other than
+//!   "absent". A bead id outside plain ASCII letters, digits, `-`, `.` and `_` delegates.
+//! - The bead is `bd -C <hive> show <id> --json` (`bd.show`): a failed `bd` (one a signal
+//!   ended or that overran its bound included) is "no such bead" (`✗ no such bead: <id>`
+//!   on stderr, exit 1), as is an answer `json.loads` refuses (`bd.json` returns `None`)
+//!   and one that is neither a non-empty object nor a list whose first item is one
+//!   (`print_brief`'s `if not data`). A hive that routes to the Beads API answers the
+//!   same read over it ([`super::beads_api`]: its `[<issue>]` is `bd show --json`'s);
+//!   with no capable service, under any route, and after the service's `404 not_found`
+//!   (bd resolves a partial id and decides the miss), `bd` reads it as before. A failed
+//!   API read is the answer as it stands, echoed. Two reads after an API read are
+//!   sanctioned, both of them reads (nothing here writes): that `not_found` re-read
+//!   through `bd`, and a bead whose text this port would delegate on (below), which
+//!   delegates after an API read too: the payload reads it again, as it always does.
 //! - The brief prints `# <id>  <title>`, then the description, the acceptance criteria
 //!   (`acceptance_criteria`, else `acceptance`) and the design, each only when truthy,
 //!   then the validation command: `work.validate_cmd` from the hive entry, else from the
 //!   host `work` section, else the payload's default
 //!   (`config_work_settings.validate_cmd`; the native config subset admits no per-phase
 //!   `work.validate` overrides).
-//! - A value Python would print through `str()` (anything but a string where one is
-//!   printed) delegates, as does an ANSI escape (`click.echo` strips those when stdout is
-//!   not a terminal) and non-ASCII text under a non-UTF-8 locale.
+//! - Each field prints as the f-string prints it: `str()` of a string, a number, a
+//!   boolean or `None`; a list or a mapping (Python's `repr`) delegates, after `bd` ran
+//!   (`docs/NATIVE.md`, residuals: `bd show --json` prints no tip). The lines are echoed,
+//!   so a CSI sequence is stripped off a terminal as `click.echo` strips it
+//!   ([`crate::native::pyio`]). A locale that is not UTF-8 delegates before anything
+//!   runs.
+//! - On a verified schema-2 entry hit it delegates straight after the prelude, before any
+//!   `git` or `bd` starts ([`work_read::bd_read_prelude`]), as the `bd` forwards do: a
+//!   `bd` read is not free of effects, and only the payload, which prints the authority
+//!   banner first, runs it.
 //!
 //! What the prelude, the hive resolution and the `bd` run delegate on is in
 //! [`super::work_read`].
@@ -38,7 +46,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::work_read::{self, Hive};
+use super::work_read::{self, Hive, Stop};
 use crate::native::argv::Invocation;
 use crate::native::config::HostConfig;
 use crate::native::{Context, Finished, Handled};
@@ -51,17 +59,17 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
     work_read::handled(ctx, answer(invocation, ctx))
 }
 
-fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static str> {
-    let host = work_read::prelude(ctx)?;
+fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
+    let host = work_read::bd_read_prelude(invocation, ctx)?;
     let bead = invocation.text("bead").ok_or("no bead")?;
     if !plain_id(bead) {
-        return Err("a bead id outside the plain characters");
+        return Err(Stop::Delegate("a bead id outside the plain characters"));
     }
     let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     probe_worktree(ctx, &host, &hive, bead)?;
     let answer = match work_read::show_json(ctx, &host, &hive, bead)? {
         work_read::Shown::Bead(answer) => answer,
-        work_read::Shown::Answered(done) => return Ok(done.forwarded()),
+        work_read::Shown::Answered(done) => return Ok(done.echoed()),
     };
     let Some(data) = bead_object(answer) else {
         return Ok(Finished {
@@ -72,11 +80,11 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static s
     };
     let mut out = String::new();
     let id = match data.get("id") {
-        None => bead,
+        None => bead.to_string(),
         Some(value) => printable(value)?,
     };
-    let title = data.get("title").map_or(Ok(""), printable)?;
-    echo(&mut out, &format!("# {id}  {title}"))?;
+    let title = data.get("title").map_or(Ok(String::new()), printable)?;
+    echo(&mut out, &format!("# {id}  {title}"));
     let sections: [(&str, &[&str]); 3] = [
         ("Requirements / goals", &["description"]),
         ("Acceptance", &["acceptance_criteria", "acceptance"]),
@@ -84,11 +92,11 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, &'static s
     ];
     for (heading, keys) in sections {
         if let Some(text) = first(&data, keys)? {
-            echo(&mut out, &format!("\n## {heading}\n{text}"))?;
+            echo(&mut out, &format!("\n## {heading}\n{text}"));
         }
     }
     let validate = validate_cmd(&host, &hive.entry)?;
-    echo(&mut out, &format!("\n## Validate with\n{validate}"))?;
+    echo(&mut out, &format!("\n## Validate with\n{validate}"));
     Ok(Finished {
         stdout: out.into_bytes(),
         ..Finished::default()
@@ -118,21 +126,31 @@ pub(super) fn plain_id(bead: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
 }
 
-/// `typer.echo(text)`: the text and a newline, unless an ANSI escape would be stripped.
-fn echo(out: &mut String, text: &str) -> Result<(), &'static str> {
-    if text.contains('\u{1b}') {
-        return Err("an ANSI escape (click.echo strips it off a terminal)");
-    }
+/// `typer.echo(text)`: the text and a newline (written as an echo, so a CSI sequence is
+/// stripped off a terminal, [`crate::native::pyio`]).
+fn echo(out: &mut String, text: &str) {
     out.push_str(text);
     out.push('\n');
-    Ok(())
 }
 
-/// A value an f-string prints as itself: a string.
-fn printable(value: &Value) -> Result<&str, &'static str> {
-    value
-        .as_str()
-        .ok_or("a field Python would print through str()")
+/// What an f-string prints for `value`: `str()` of it, for a string, a number, a boolean
+/// and `None`. A list or an object (Python's `repr`, quotes and all) delegates.
+fn printable(value: &Value) -> Result<String, &'static str> {
+    Ok(match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(i), _, _) => i.to_string(),
+            (None, Some(u), _) => u.to_string(),
+            (None, None, Some(f)) => crate::wire::py_float_repr(f),
+            _ => return Err("a number Python would print differently"),
+        },
+        Value::Array(_) | Value::Object(_) => {
+            return Err("a list or a mapping Python would print through repr()")
+        }
+    })
 }
 
 /// Python's truth value of a JSON value.
@@ -148,7 +166,7 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// `work_guards.first(data, *keys)`: the first truthy value among `keys`.
-fn first<'a>(data: &'a Value, keys: &[&str]) -> Result<Option<&'a str>, &'static str> {
+fn first(data: &Value, keys: &[&str]) -> Result<Option<String>, &'static str> {
     match keys.iter().find_map(|k| data.get(*k).filter(|v| truthy(v))) {
         None => Ok(None),
         Some(value) => printable(value).map(Some),
@@ -156,7 +174,7 @@ fn first<'a>(data: &'a Value, keys: &[&str]) -> Result<Option<&'a str>, &'static
 }
 
 /// `config.layered(cfg, entry, "work", "validate_cmd", default)`, as `str()`.
-fn validate_cmd<'a>(host: &'a HostConfig, entry: &'a Value) -> Result<&'a str, &'static str> {
+fn validate_cmd<'a>(host: &'a HostConfig, entry: &'a Value) -> Result<String, &'static str> {
     let work_key = |section: Option<&'a Value>| {
         section
             .and_then(|s| s.get("work"))
@@ -165,7 +183,7 @@ fn validate_cmd<'a>(host: &'a HostConfig, entry: &'a Value) -> Result<&'a str, &
     };
     match work_key(Some(entry)).or_else(|| work_key(Some(&host.doc))) {
         Some(value) => printable(value),
-        None => Ok(DEFAULT_VALIDATE_CMD),
+        None => Ok(DEFAULT_VALIDATE_CMD.to_string()),
     }
 }
 
@@ -262,6 +280,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 
@@ -284,18 +303,32 @@ mod tests {
         assert_eq!(first(&data, &["description"]).unwrap(), None);
         assert_eq!(
             first(&data, &["acceptance_criteria", "acceptance"]).unwrap(),
-            Some("ok")
+            Some("ok".to_string())
         );
         assert_eq!(first(&data, &["design"]).unwrap(), None);
-        assert!(first(&data, &["x"]).is_err());
+        // A truthy number prints through `str()`.
+        assert_eq!(first(&data, &["x"]).unwrap(), Some("5".to_string()));
     }
 
     #[test]
-    fn echo_refuses_what_click_would_rewrite() {
-        let mut out = String::new();
-        echo(&mut out, "a").unwrap();
-        assert_eq!(out, "a\n");
-        assert!(echo(&mut out, "\u{1b}[1mbold").is_err());
+    fn a_field_prints_as_an_f_string_prints_it() {
+        for (value, printed) in [
+            (json!("t"), "t"),
+            (json!(7), "7"),
+            (json!(-2), "-2"),
+            (
+                json!(18_446_744_073_709_551_615_u64),
+                "18446744073709551615",
+            ),
+            (json!(2.5), "2.5"),
+            (json!(1e16), "1e+16"),
+            (json!(null), "None"),
+            (json!(true), "True"),
+        ] {
+            assert_eq!(printable(&value).unwrap(), printed, "{value}");
+        }
+        assert!(printable(&json!([1])).is_err());
+        assert!(printable(&json!({"a": 1})).is_err());
     }
 
     #[test]

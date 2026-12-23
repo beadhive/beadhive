@@ -342,10 +342,12 @@ fn over_api(
         return Ok(None);
     };
     let outcome = beads_api::fetch(&ctx.env, host, &hive, &read)?;
+    // Written as bd writes to the inherited streams: each written out whole (echoed).
     Ok(beads_api::printed(outcome).map(|answer| Finished {
         stdout: answer.stdout.into_bytes(),
         stderr: answer.stderr.into_bytes(),
         code: answer.code,
+        ..Finished::default()
     }))
 }
 
@@ -369,6 +371,10 @@ fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
         return Err("the inherited descriptors can only be listed on Linux");
     }
     read_verb(args)?;
+    // The host layer only, never a verified effective-config entry (`config::load_read`):
+    // bd writes to the inherited stdout and stderr as it runs, while the banner such a hit
+    // must print first goes out only with a finished answer (`Finished::startup`), after
+    // bd is done. On an HQ host this delegates.
     let host = config::load(&ctx.env)?;
     setup_gate_passes(&ctx.env, &host)?;
     if !passthrough_enabled(&ctx.env, &host)? {
@@ -1182,6 +1188,7 @@ mod tests {
         HostConfig {
             paths: config::Paths::resolve(&env(&[("BH_HOME", home)])).unwrap(),
             doc,
+            from_entry: false,
         }
     }
 
@@ -1458,10 +1465,7 @@ mod tests {
     }
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: PathBuf::from("/"),
-        }
+        Context::new(Env::of(pairs), PathBuf::from("/"))
     }
 
     fn invocation(list: &[&str]) -> Invocation {

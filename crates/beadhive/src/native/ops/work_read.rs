@@ -4,11 +4,12 @@
 //!
 //! It mirrors:
 //!
-//! - **The prelude.** `config.load()` ([`config::load`], which also stands for every
-//!   startup warning) and the root callback's setup gate
-//!   (`cli_root._enforce_setup_gate`): `work` is a gated verb, so it runs only when
-//!   `BH_SKIP_SETUP_CHECK` is truthy or the setup cache (`<home>/setup-state.json`) says
-//!   `"setup": true`. Anything else delegates: the payload prints the refusal.
+//! - **The prelude.** `config.load()` ([`config::load_read`]: the host layer, which also
+//!   stands for every startup warning, else a verified schema-2 entry's effective config
+//!   held to the same strict subset, its `hq` section aside) and the root callback's
+//!   setup gate (`cli_root._enforce_setup_gate`): `work` is a gated verb, so it runs only
+//!   when `BH_SKIP_SETUP_CHECK` is truthy or the setup cache (`<home>/setup-state.json`)
+//!   says `"setup": true`. Anything else delegates: the payload prints the refusal.
 //! - **The hive** (`registry.hive_dir_for`, `worktree._resolve_entry`). `--hive` resolves
 //!   through the registry ([`config::resolve_hive`]); without it the hive is the one
 //!   owning the working directory: its git top level under the workspace root
@@ -22,13 +23,29 @@
 //!   120 s bound that covers bd's exit and both pipes' ends, as `subprocess.run`'s
 //!   `timeout` does (a grandchild holding a pipe open cannot hang the shim). A hive
 //!   checkout with a forward marker (`<git common dir>/bh/forward.json`,
-//!   `hive_forward.read_marker`) delegates: its `bd` goes to the primary's server. The
-//!   output is handed back only when Python's text-mode capture would decode it to the
-//!   same bytes: valid UTF-8 (ASCII under a locale that is not UTF-8) with no carriage
-//!   return (universal newlines rewrite it). A `bd` that cannot start, that a signal
-//!   ended, or that (or whose pipes) overran the bound delegates: the payload says what
-//!   happened in its own words. These reads change nothing, so running `bd` and then
-//!   delegating is safe; the payload simply asks again.
+//!   `hive_forward.read_marker`) delegates before `bd` starts: its `bd` goes to the
+//!   primary's server. What `bd` prints is decoded as Python's text-mode capture decodes
+//!   it (UTF-8, with universal newlines: `\r\n` and `\r` read as `\n`); a `bd` that a
+//!   signal ended exits as `sys.exit(-N)` makes the payload exit, `(-N) & 0xff`; one that
+//!   (or whose pipes) overran the bound is the engine's timeout result (status 124, no
+//!   stdout, `bd <args> timed out after 120s` on stderr).
+//! - **A `bd` read is not free of effects.** bd 1.3.4's `list`, `ready` and `show`
+//!   without `--json` may print a tip and record it as shown in the store's local
+//!   metadata, so a read whose output is thrown away can take a tip from the run that
+//!   prints. So every delegation is decided before `bd` starts (bh-6f57nv): a locale that
+//!   is not UTF-8, a `git` that may trace its runs ([`Env::git_may_trace`]), and for a
+//!   forward an interpreter whose buffering the shim has not measured
+//!   ([`forward_interpreter`]). Once `bd` has run the port answers whatever it printed,
+//!   except output that is not UTF-8 (Python's decode raises; the payload's traceback
+//!   cannot be reproduced) or `bd` output the brief cannot read (`docs/NATIVE.md`,
+//!   residuals). On a verified entry hit no `git` or `bd` starts at all: every port here
+//!   that reads `bd` (`work brief`, `issue`, `list`, `ready`) delegates straight after
+//!   the prelude ([`bd_read_prelude`]).
+//! - **The Beads API route** ([`read`], [`show_json`], [`super::beads_api`]): a `--json`
+//!   read of a hive that routes to the API is asked over it first, after the same
+//!   prelude. Its delegations (a forward marker included) are decided before anything is
+//!   sent; only no capable service, or the service's `not_found`, reaches `bd`. An
+//!   `issue` / `list` answer read over the API is written as a `bd` forward is.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,11 +55,20 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::beads_api;
+use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
-use crate::native::{capture, Context, Env, Finished, Handled};
+use crate::native::pyio::Interpreter;
+use crate::native::{capture, Context, Env, Finished, Forward, Handled, Written};
 
 /// `bd.run`'s default bound (`timeout=120.0`).
 const BD_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// The bound on a `git` query the hive resolution runs. The payload's has none (it would
+/// wait as long as git takes); past this one the port delegates rather than hang.
+const GIT_BOUND: Duration = Duration::from_mins(2);
+
+/// The engine's exit status for a `bd` that overran its bound (`engine.invoke`).
+const TIMED_OUT: i32 = 124;
 
 /// The setup cache's file name under the home (`setup.setup_state_path`).
 const SETUP_STATE: &str = "setup-state.json";
@@ -54,23 +80,95 @@ const GATE_REFUSED: Refusal = "the setup gate may refuse (no setup cache saying 
 /// `private_paths.GIT_PRIVATE_DIRNAME`).
 const FORWARD_MARKER: [&str; 2] = ["bh", "forward.json"];
 
-/// The handler's verdict: the answer, unless it holds text outside ASCII that a locale
-/// other than UTF-8 would make Python write differently (or fail to write).
-pub(super) fn handled(ctx: &Context, answer: Result<Finished, Refusal>) -> Handled {
-    match answer {
-        Ok(done) if (done.stdout.is_ascii() && done.stderr.is_ascii()) || ctx.env.utf8_locale() => {
-            Handled::Done(done)
-        }
-        Ok(_) => Handled::Delegate("non-ASCII output under a non-UTF-8 locale"),
-        Err(reason) => Handled::Delegate(reason),
+/// Why a port stops short of its own answer: a delegation, or the payload's refusal,
+/// which the port prints as the payload does.
+#[derive(Debug)]
+pub(super) enum Stop {
+    /// Hand the invocation to the payload.
+    Delegate(Refusal),
+    /// The payload's own refusal, answered.
+    Answer(Finished),
+}
+
+impl From<Refusal> for Stop {
+    fn from(reason: Refusal) -> Self {
+        Stop::Delegate(reason)
     }
 }
 
-/// The host config, once the prelude lets the command run.
-pub(super) fn prelude(ctx: &Context) -> Result<HostConfig, Refusal> {
-    let host = config::load(&ctx.env)?;
+/// The handler's verdict: the answer, unless it holds text outside ASCII that a locale
+/// other than UTF-8 would make Python write differently (or fail to write).
+pub(super) fn handled(ctx: &Context, answer: Result<Finished, Stop>) -> Handled {
+    let answer = match answer {
+        Ok(done) | Err(Stop::Answer(done)) => done,
+        Err(Stop::Delegate(reason)) => return Handled::Delegate(reason),
+    };
+    if (answer.stdout.is_ascii() && answer.stderr.is_ascii()) || ctx.env.utf8_locale() {
+        Handled::Done(answer)
+    } else {
+        Handled::Delegate("non-ASCII output under a non-UTF-8 locale")
+    }
+}
+
+/// `✗ <message>` on stderr, exit 1: a refusal the payload echoes.
+pub(super) fn refused(message: &str) -> Stop {
+    Stop::Answer(Finished {
+        stderr: format!("✗ {message}\n").into_bytes(),
+        code: 1,
+        ..Finished::default()
+    })
+}
+
+/// The host config, once the prelude lets the command run: the host layer, or the
+/// effective config of a verified schema-2 entry ([`config::load_read`]).
+pub(super) fn prelude(invocation: &Invocation, ctx: &Context) -> Result<HostConfig, Refusal> {
+    let host = config::load_read(invocation, ctx)?;
     setup_gate(&ctx.env, &host)?;
     Ok(host)
+}
+
+/// Why a port that reads `bd` delegates on a verified entry hit.
+pub(super) const BD_READ_ON_A_HIT: Refusal =
+    "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
+
+/// [`prelude`] for a port that reads `bd` (`work brief`, `issue`, `list`, `ready`): off
+/// a hit the host config, on a verified entry hit a delegation before anything is
+/// spawned. Answering natively there would mean the authority banner, then a `bd` run
+/// whose every outcome the port would have to print as the payload does, with no way
+/// left to delegate (the payload would print the banner and run `bd` again); deciding
+/// first would take a `bd` run whose output (and whatever bd recorded while printing
+/// it) a delegation then throws away.
+///
+/// Off a hit it also makes, before any `git` or `bd` starts, the delegations that do not
+/// hang on what they print: a locale that is not UTF-8 (Python decodes `bd`'s output and
+/// writes the answer in the locale's encoding) and a `git` that may record its runs.
+pub(super) fn bd_read_prelude(
+    invocation: &Invocation,
+    ctx: &Context,
+) -> Result<HostConfig, Refusal> {
+    let host = prelude(invocation, ctx)?;
+    if host.from_entry {
+        return Err(BD_READ_ON_A_HIT);
+    }
+    if !ctx.env.utf8_locale() {
+        return Err("a locale that is not UTF-8 (decided before bd runs)");
+    }
+    if ctx.env.git_may_trace() {
+        return Err("a git that may record its runs (decided before git runs)");
+    }
+    Ok(host)
+}
+
+/// The interpreter of the payload the shim would exec, which a `bd` forward needs to
+/// write bd's output as Python's buffers would ([`crate::native::pyio`]); decided before
+/// `bd` starts. No installed payload (a dev checkout), or an interpreter the shim has not
+/// measured, delegates.
+pub(super) fn forward_interpreter(ctx: &Context) -> Result<Interpreter, Refusal> {
+    ctx.entry
+        .payload_site()
+        .as_deref()
+        .and_then(Interpreter::of_site)
+        .ok_or("a payload interpreter whose stream buffering the port has not measured")
 }
 
 /// `config.skip_setup_check()`: `BH_SKIP_SETUP_CHECK` stripped and lower-cased is one of
@@ -187,15 +285,16 @@ fn named_hive(host: &HostConfig, env: &Env, hive: &str) -> Result<Hive, Refusal>
 }
 
 /// `registry.current_hive(cfg)`: the hive owning the working directory, `None` when no
-/// hive does.
-pub(super) fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hive>, Refusal> {
+/// hive does (a directory under the worktree root above any worktree's leaf included:
+/// `registry._entry_for_path` returns `None` there).
+pub(super) fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hive>, Stop> {
     let root = workspace_root(&ctx.env)?;
     if let Some((provider, org, repo)) = workspace_identity(&ctx.cwd, &root)? {
         let entry = entry_for(host, &provider, &org, &repo);
         return Ok(Some(hive_at(&root, entry)));
     }
     let worktrees = worktree_root(&ctx.env)?;
-    worktree_hive(host, &root, &ctx.cwd, worktrees)
+    Ok(worktree_hive(host, &root, &ctx.cwd, worktrees)?)
 }
 
 /// The one worktree root this port resolves for `config.root_containing(cwd)`: an
@@ -253,13 +352,28 @@ fn absent_root(worktrees: &str) -> Result<Option<Hive>, Refusal> {
 
 /// `identity.workspace_identity()`: `(provider, org, repo)` of the working directory's
 /// git top level under `root`, or `None`.
+///
+/// The payload runs `git` through `run.run(check=False)`: a `git` that is not there
+/// (`FileNotFoundError`) comes back as exit 127, and one a signal ended as a negative
+/// status, both "not zero", so both are `None` here too. Any other failure to start it
+/// (`EACCES` for a `git` that is not executable, `ENOEXEC`) raises out of `run.run`, and
+/// output that is not UTF-8 raises in Python's decode: both delegate, as does a `git`
+/// past [`GIT_BOUND`], which would still hold the payload.
 fn workspace_identity(cwd: &Path, root: &str) -> Result<Option<(String, String, String)>, Refusal> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| "git cannot be started")?;
+    let out = match capture::capture(
+        Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .current_dir(cwd)
+            .stdin(Stdio::null()),
+        GIT_BOUND,
+    ) {
+        Ok(out) => out,
+        Err(capture::NOT_FOUND) => return Ok(None),
+        Err(capture::NOT_STARTED) => {
+            return Err("a git that cannot be started, and is there (the payload raises)")
+        }
+        Err(_) => return Err("a git query that overran its bound"),
+    };
     if !out.status.success() {
         return Ok(None);
     }
@@ -280,18 +394,19 @@ fn workspace_identity(cwd: &Path, root: &str) -> Result<Option<(String, String, 
 }
 
 /// `worktree._resolve_entry(cfg, hive)`: the hive a bead verb works in. Without `--hive`
-/// and outside every hive the payload refuses: delegate.
-pub(super) fn bead_hive(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Hive, Refusal> {
+/// and outside every hive the payload refuses, and the port answers that refusal.
+pub(super) fn bead_hive(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Hive, Stop> {
     if !hive.is_empty() {
-        return named_hive(host, &ctx.env, hive);
+        return Ok(named_hive(host, &ctx.env, hive)?);
     }
-    current_hive(host, ctx)?.ok_or("cwd belongs to no hive (the payload refuses)")
+    current_hive(host, ctx)?
+        .ok_or_else(|| refused("no --hive given and cwd is not a repo under $GIT_WORKSPACE"))
 }
 
 /// `registry.hive_dir_for(cfg, hive)`: where a bead-less read runs.
-pub(super) fn read_target(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Target, Refusal> {
+pub(super) fn read_target(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Target, Stop> {
     if !hive.is_empty() {
-        return named_hive(host, &ctx.env, hive).map(Target::Hive);
+        return Ok(named_hive(host, &ctx.env, hive).map(Target::Hive)?);
     }
     Ok(match current_hive(host, ctx)? {
         Some(hive) => Target::Hive(hive),
@@ -304,18 +419,41 @@ pub(super) fn read_target(host: &HostConfig, ctx: &Context, hive: &str) -> Resul
 pub(super) struct Captured {
     pub(super) stdout: String,
     pub(super) stderr: String,
-    pub(super) code: u8,
+    /// `returncode`: negative for a signal.
+    pub(super) code: i32,
 }
 
 impl Captured {
-    /// `work_reads.emit_forward`: bd's output verbatim, and its exit status.
-    pub(super) fn forwarded(self) -> Finished {
+    /// `work_reads.emit_forward`: bd's output verbatim, written as Python's buffers write
+    /// it, and its exit status ([`exit_status`]).
+    pub(super) fn forwarded(self, interpreter: Interpreter) -> Finished {
+        let echoed_from = self.stderr.len();
         Finished {
             stdout: self.stdout.into_bytes(),
             stderr: self.stderr.into_bytes(),
-            code: self.code,
+            code: exit_status(self.code),
+            written: Written::Forwarded(Forward { echoed_from }),
+            interpreter: Some(interpreter),
+            ..Finished::default()
         }
     }
+
+    /// The answer echoed as it stands (a failed API read the brief prints): its text, and
+    /// its exit status ([`exit_status`]).
+    pub(super) fn echoed(self) -> Finished {
+        Finished {
+            stdout: self.stdout.into_bytes(),
+            stderr: self.stderr.into_bytes(),
+            code: exit_status(self.code),
+            ..Finished::default()
+        }
+    }
+}
+
+/// The process status of `raise typer.Exit(code)`: click's `sys.exit(code)`, which the
+/// interpreter hands to `exit()`, so a signal's `-N` is `(-N) & 0xff`.
+pub(super) fn exit_status(code: i32) -> u8 {
+    u8::try_from(code & 0xff).unwrap_or_default()
 }
 
 /// Whether a path probe shows the path is absent.
@@ -328,13 +466,15 @@ fn absent(err: &io::Error) -> bool {
 
 /// `Err` when `dir` is a checkout with a forward marker, or when that cannot be told.
 fn not_forwarded(dir: &Path) -> Result<(), Refusal> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--git-common-dir"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| "git cannot be started")?;
+    let out = capture::capture(
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "--git-common-dir"])
+            .stdin(Stdio::null()),
+        GIT_BOUND,
+    )
+    .map_err(|_| "a git query that could not run within its bound")?;
     if !out.status.success() {
         // Not a checkout: the payload's fuller probe fails there too, so nothing forwards.
         return Ok(());
@@ -375,7 +515,7 @@ pub(super) fn read(
                 return Ok(Captured {
                     stdout: answer.stdout,
                     stderr: answer.stderr,
-                    code: answer.code,
+                    code: i32::from(answer.code),
                 });
             }
         }
@@ -426,7 +566,7 @@ pub(super) fn show_json(
                 return Ok(Shown::Answered(Captured {
                     stdout: answer.stdout,
                     stderr: answer.stderr,
-                    code: answer.code,
+                    code: i32::from(answer.code),
                 }))
             }
         }
@@ -454,14 +594,41 @@ pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured,
             .args(args)
             .stdin(Stdio::inherit()),
         BD_TIMEOUT,
-    )?;
-    let code = out.status.code().ok_or("bd ended by a signal")?;
-    let code = u8::try_from(code).map_err(|_| "a bd exit status outside 0..=255")?;
+    );
+    let out = match out {
+        Ok(out) => out,
+        Err(capture::OVERRAN | capture::PIPE_OPEN) => return Ok(timed_out(args)),
+        Err(reason) => return Err(reason),
+    };
+    let code = out.status.code().unwrap_or_else(|| -signal_of(out.status));
     Ok(Captured {
         stdout: text(ctx, out.stdout)?,
         stderr: text(ctx, out.stderr)?,
         code,
     })
+}
+
+/// The signal that ended a child, as `Popen.returncode` reports it negated.
+#[cfg(unix)]
+fn signal_of(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().unwrap_or_default()
+}
+
+#[cfg(not(unix))]
+fn signal_of(_status: std::process::ExitStatus) -> i32 {
+    0
+}
+
+/// `engine.invoke`'s answer for a `bd` that overran `bd.run`'s 120 s (`subprocess.run`
+/// killed it): no stdout, and `engine.timeout_message` on stderr, without a newline.
+fn timed_out(args: &[String]) -> Captured {
+    let secs = BD_TIMEOUT.as_secs();
+    Captured {
+        stdout: String::new(),
+        stderr: format!("bd {} timed out after {secs}s", args.join(" ")),
+        code: TIMED_OUT,
+    }
 }
 
 /// `bd.json(args, dir)`: bd's `--json` answer parsed, `None` when bd failed. `Err` when
@@ -478,20 +645,47 @@ pub(super) fn bd_json(ctx: &Context, dir: &Path, args: &[&str]) -> Result<Option
     } else {
         done.stdout.as_str()
     };
-    serde_json::from_str(body)
-        .map(Some)
-        .map_err(|_| "bd output that serde does not parse")
+    match serde_json::from_str(body) {
+        Ok(value) => Ok(Some(value)),
+        // `json.loads` refuses it too: `bd.json` returns None.
+        Err(error) if !python_may_parse(body, &error) => Ok(None),
+        Err(_) => Err("bd output that json.loads may read where serde does not"),
+    }
 }
 
-/// The bytes Python's text-mode capture would decode to the same text, as that text.
+/// Whether `json.loads` may accept `body` although `serde_json` refused it with `error`:
+/// the literals `NaN` and `Infinity`, a number out of a float's range (Python reads
+/// `inf`), a `\u` escape serde will not take (a lone surrogate, which Python keeps), or
+/// nesting past `serde_json`'s recursion limit. Anything else serde refuses (a truncated
+/// or empty document, text around it, a control character in a string, a byte-order
+/// mark), Python refuses too.
+fn python_may_parse(body: &str, error: &serde_json::Error) -> bool {
+    let said = error.to_string();
+    body.contains("NaN")
+        || body.contains("Infinity")
+        || [
+            "number out of range",
+            "recursion limit",
+            "surrogate",
+            "hex escape",
+            "code point",
+        ]
+        .iter()
+        .any(|why| said.contains(why))
+}
+
+/// The text Python's text-mode capture decodes `bytes` to (`Popen._translate_newlines`):
+/// UTF-8 (the locale is, [`bd_read_prelude`]), then `\r\n` and every other `\r` read as
+/// `\n`. Bytes that are not UTF-8 raise there.
 fn text(ctx: &Context, bytes: Vec<u8>) -> Result<String, Refusal> {
-    if bytes.contains(&b'\r') {
-        return Err("a carriage return (universal newlines rewrite it)");
-    }
     if !bytes.is_ascii() && !ctx.env.utf8_locale() {
         return Err("non-ASCII output under a non-UTF-8 locale");
     }
-    String::from_utf8(bytes).map_err(|_| "output that is not UTF-8")
+    let text = String::from_utf8(bytes).map_err(|_| "output that is not UTF-8")?;
+    if !text.contains('\r') {
+        return Ok(text);
+    }
+    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 #[cfg(test)]
@@ -502,11 +696,16 @@ mod tests {
 
     use super::*;
 
+    /// A context whose payload is a planted Python 3.12 one: nothing here looks for the
+    /// installed payload (or reads the real home to find it).
     fn ctx(pairs: &[(&str, &str)], cwd: &Path) -> Context {
-        Context {
-            env: Env::of(pairs),
-            cwd: cwd.to_path_buf(),
-        }
+        let mut ctx = Context::new(Env::of(pairs), cwd.to_path_buf());
+        ctx.entry = config::entry::Inputs::fixed(
+            0.0,
+            Path::new("/nonexistent/beadhive"),
+            Path::new("/nonexistent/lib/python3.12/site-packages"),
+        );
+        ctx
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -624,6 +823,7 @@ mod tests {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", root.to_str().unwrap())]))
                 .unwrap(),
             doc: json!({"schema_version": 1}),
+            from_entry: false,
         };
         for flag in ["1", "TRUE", " yes ", "on"] {
             assert!(setup_gate(&Env::of(&[("BH_SKIP_SETUP_CHECK", flag)]), &host).is_ok());
@@ -670,6 +870,7 @@ mod tests {
             doc: json!({"schema_version": 1, "managed_repos": [
                 {"provider": "github", "org": "o", "repo": "r", "prefix": "fx"},
             ]}),
+            from_entry: false,
         };
         let env = Env::of(&[("GIT_WORKSPACE", root.to_str().unwrap())]);
         let hive = named_hive(&host, &env, "fx").unwrap();
@@ -695,15 +896,18 @@ mod tests {
         let host = HostConfig {
             paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
             doc: json!({"schema_version": 1}),
+            from_entry: false,
         };
         let (ws, wts_text) = (ws.to_str().unwrap(), wts.to_str().unwrap());
         let hive = worktree_hive(&host, ws, &leaf, wts_text).unwrap().unwrap();
         assert_eq!(hive.dir, Path::new(ws).join("github/o/r"));
-        // Too shallow, outside the root, or a root that does not exist: no hive.
-        assert!(worktree_hive(&host, ws, &wts.join("github/o"), wts_text)
-            .unwrap()
-            .is_none());
-        assert!(worktree_hive(&host, ws, &root, wts_text).unwrap().is_none());
+        // Too shallow (the root itself included), outside the root, or a root that does
+        // not exist: no hive (`registry._entry_for_path` returns None).
+        for elsewhere in [wts.join("github/o"), wts.clone(), root.clone()] {
+            assert!(worktree_hive(&host, ws, &elsewhere, wts_text)
+                .unwrap()
+                .is_none());
+        }
         let missing = root.join("none");
         assert!(worktree_hive(&host, ws, &leaf, missing.to_str().unwrap())
             .unwrap()
@@ -725,11 +929,68 @@ mod tests {
         let c = ctx(&[("LANG", "C.UTF-8")], Path::new("/"));
         assert_eq!(text(&c, b"a\n".to_vec()).unwrap(), "a\n");
         assert_eq!(text(&c, "é".as_bytes().to_vec()).unwrap(), "é");
-        assert!(text(&c, b"a\r\n".to_vec()).is_err());
+        // Universal newlines: `\r\n` and a lone `\r` both read as `\n`.
+        assert_eq!(
+            text(&c, b"a\r\nb\rc\r\r\n".to_vec()).unwrap(),
+            "a\nb\nc\n\n"
+        );
         assert!(text(&c, vec![0xff]).is_err());
         let latin = ctx(&[("LANG", "en_US.ISO-8859-1")], Path::new("/"));
         assert!(text(&latin, "é".as_bytes().to_vec()).is_err());
         assert!(text(&latin, b"a".to_vec()).is_ok());
+    }
+
+    #[test]
+    fn a_forward_needs_a_measured_interpreter_decided_before_bd() {
+        let root = scratch("interp");
+        assert!(forward_interpreter(&ctx(&[], &root)).is_ok());
+        for purelib in ["/e/lib/python3.13/site-packages", "/e/lib/site-packages"] {
+            let mut c = ctx(&[], &root);
+            c.entry = config::entry::Inputs::fixed(0.0, Path::new("/e/pkg"), Path::new(purelib));
+            assert!(forward_interpreter(&c).is_err(), "{purelib}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bd_that_overran_is_the_engines_timeout_result_and_a_signal_exits_as_sys_exit() {
+        let words: Vec<String> = ["list", "--status", "open"].map(String::from).to_vec();
+        let late = timed_out(&words);
+        assert_eq!(
+            (late.stdout.as_str(), late.stderr.as_str(), late.code),
+            ("", "bd list --status open timed out after 120s", 124)
+        );
+        assert_eq!(exit_status(-9), 247);
+        assert_eq!(exit_status(-15), 241);
+        assert_eq!(exit_status(3), 3);
+    }
+
+    #[test]
+    fn json_python_refuses_is_no_bead_and_json_it_may_read_delegates() {
+        let may = |body: &str| {
+            let error = serde_json::from_str::<Value>(body).unwrap_err();
+            python_may_parse(body, &error)
+        };
+        for body in [
+            "not json",
+            "{\"id\": ",
+            "Warning: x\n{}",
+            "[1,]",
+            "[\"a\u{1}\"]",
+            "",
+        ] {
+            assert!(!may(body), "{body:?}");
+        }
+        for body in [
+            "{\"x\": NaN}",
+            "[-Infinity]",
+            "[1e400]",
+            "[\"\\ud800\"]",
+            "[\"\\udc00\"]",
+            &"[".repeat(200),
+        ] {
+            assert!(may(body), "{body:?}");
+        }
     }
 
     #[test]

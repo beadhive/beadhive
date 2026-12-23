@@ -494,13 +494,7 @@ mod tests {
             ("HOME", root.join("home").to_str().unwrap()),
             ("BH_HOME", root.join("bh").to_str().unwrap()),
         ]);
-        (
-            root,
-            Context {
-                env,
-                cwd: PathBuf::from("/"),
-            },
-        )
+        (root, Context::new(env, PathBuf::from("/")))
     }
 
     fn set<'a>(key: &'a str, raw: &'a str, as_json: bool, scope: &'a str) -> Request<'a> {
