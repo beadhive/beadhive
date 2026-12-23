@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import faulthandler
+import inspect
 import json
 import os
 import signal
@@ -23,7 +25,14 @@ import uvicorn
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport, StreamableHttpTransport
 
-from beadhive import config, daemon_auth, daemon_state_broker, host_daemon, run_journal
+from beadhive import (
+    config,
+    daemon_auth,
+    daemon_state_broker,
+    host_daemon,
+    run_journal,
+)
+from beadhive import run as run_mod
 from beadhive.daemon_config import HostDaemonConfig
 from beadhive.daemon_contract import AuthScope
 from harness.processes import process_context
@@ -121,7 +130,20 @@ async def _await_harness(
 
 
 def _connection_per_request_client(**kwargs: Any) -> httpx.AsyncClient:
+    """An HTTP client with no deadline of its own, whatever the caller (or MCP) asks for.
+
+    A response, a refused connection and a daemon exit are all observed events; a request that
+    gets none of them is a hang, and the parent process watchdog ends it.
+    """
+
+    kwargs["timeout"] = None
     return httpx.AsyncClient(limits=NO_IDLE_REUSE, **kwargs)
+
+
+def _live_mcp_client(transport: Any) -> Client:
+    """An MCP client with no request deadline, under the same rule."""
+
+    return Client(transport)
 
 
 def _snapshot_cursor(snapshot: httpx.Response) -> dict[str, Any]:
@@ -148,24 +170,31 @@ async def _wait_for_child_heartbeat(diagnostics: dict[str, Any], *, after: int) 
 def _run(
     *argv: str, cwd: Path, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
+    # No deadline: the exit is the event. The parent watchdog ends a hang, and the death
+    # signal keeps a hung child from outliving the terminated scenario process.
     return subprocess.run(
         argv,
         cwd=cwd,
         env=env,
         text=True,
         capture_output=True,
-        timeout=20,
         check=True,
+        preexec_fn=run_mod._die_with_parent,
     )
 
 
-def _seed_real_hive(workspace: Path) -> tuple[Path, str]:
+def _seed_real_hive(workspace: Path, *, on_step: Callable[[str], None]) -> tuple[Path, str]:
     hive = workspace / "github" / "beadhive" / "live-contract"
     hive.mkdir(parents=True)
-    _run("git", "init", "-q", cwd=hive)
-    _run("git", "config", "user.name", "Live Contract", cwd=hive)
-    _run("git", "config", "user.email", "live-contract@example.invalid", cwd=hive)
-    _run(
+
+    def run(*argv: str) -> subprocess.CompletedProcess[str]:
+        on_step("seed hive: " + " ".join(argv[:3]))
+        return _run(*argv, cwd=hive)
+
+    run("git", "init", "-q")
+    run("git", "config", "user.name", "Live Contract")
+    run("git", "config", "user.email", "live-contract@example.invalid")
+    run(
         "bd",
         "init",
         "--non-interactive",
@@ -173,9 +202,8 @@ def _seed_real_hive(workspace: Path) -> tuple[Path, str]:
         "lc",
         "--skip-agents",
         "--skip-hooks",
-        cwd=hive,
     )
-    created = _run(
+    created = run(
         "bd",
         "create",
         "Live contract seed",
@@ -184,9 +212,21 @@ def _seed_real_hive(workspace: Path) -> tuple[Path, str]:
         "--priority",
         "1",
         "--json",
-        cwd=hive,
     )
     return hive, json.loads(created.stdout)["id"]
+
+
+async def _seed_real_hive_off_loop(
+    workspace: Path, diagnostics: dict[str, Any]
+) -> tuple[Path, str]:
+    """Seed from a worker thread: heartbeats continue, so a slow child is not a liveness
+    failure. The next heartbeat publishes the step the seed is on."""
+
+    return await asyncio.to_thread(
+        _seed_real_hive,
+        workspace,
+        on_step=lambda step: diagnostics.__setitem__("step", step),
+    )
 
 
 def _control_record(home: Path, port: int) -> host_daemon.ControlRecord:
@@ -452,12 +492,13 @@ def _wait_for_live_scenario_process(
             "kind": expiry_kind,
             "seconds": watchdog_seconds if expiry_kind == "absolute" else liveness_seconds,
         }
+        stuck_on = latest_diagnostics.get("step", latest_diagnostics["phase"])
         message = {
             "kind": "failed",
             "diagnostics": latest_diagnostics,
             "traceback": (
                 "live-contract child did not publish one terminal result before the "
-                f"{expiry_kind} watchdog expired"
+                f"{expiry_kind} watchdog expired while waiting on: {stuck_on}"
             ),
         }
         process_id = getattr(process, "pid", None)
@@ -689,6 +730,87 @@ def test_live_clients_open_one_connection_per_request() -> None:
 
     asyncio.run(scenario())
     assert connections == 3
+
+
+def test_live_clients_set_no_request_deadline() -> None:
+    async def scenario() -> None:
+        # MCP's HTTP transport passes its own timeout to the factory; it must not apply.
+        async with _connection_per_request_client(timeout=httpx.Timeout(30.0)) as client:
+            assert client.timeout == httpx.Timeout(None)
+        async with _connection_per_request_client() as client:
+            assert client.timeout == httpx.Timeout(None)
+
+    asyncio.run(scenario())
+    mcp = _live_mcp_client(StreamableHttpTransport("http://127.0.0.1:1/mcp"))
+    assert mcp._session_kwargs["read_timeout_seconds"] is None
+    assert mcp._init_timeout is None
+
+
+def test_live_scenario_builds_every_client_without_a_deadline() -> None:
+    """The stopped-daemon probes included: a timeout there can beat the refused connection."""
+
+    calls = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(_run_live_contract_scenario_body)))
+        if isinstance(node, ast.Call)
+    ]
+    assert not {ast.unparse(call.func) for call in calls} & {"Client", "httpx.AsyncClient"}
+    assert not [call.lineno for call in calls for kw in call.keywords if kw.arg == "timeout"]
+
+
+def test_scenario_child_processes_wait_for_exit_and_die_with_the_scenario(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: seen.update(kwargs))
+
+    _run("bd", "init", cwd=tmp_path)
+
+    assert seen.get("timeout") is None
+    assert seen["preexec_fn"] is run_mod._die_with_parent
+
+
+def test_hive_seed_leaves_the_event_loop_free_and_names_each_child(
+    tmp_path: Path, monkeypatch
+) -> None:
+    diagnostics: dict[str, Any] = {}
+    children: list[tuple[int, str]] = []
+
+    def record(*argv: str, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
+        children.append((threading.get_ident(), diagnostics["step"]))
+        return subprocess.CompletedProcess(argv, 0, '{"id": "lc-1"}', "")
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", record)
+
+    async def scenario() -> int:
+        await _seed_real_hive_off_loop(tmp_path, diagnostics)
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(scenario())
+
+    assert loop_thread not in {thread for thread, _ in children}
+    assert [step for _, step in children][-2:] == [
+        "seed hive: bd init --non-interactive",
+        "seed hive: bd create Live contract seed",
+    ]
+
+
+def test_parent_watchdog_names_the_wait_it_expired_on() -> None:
+    clock = _ControlledClock()
+    progress = {
+        "kind": "progress",
+        "diagnostics": {"phase": "transport-connect", "step": "GET hive snapshot"},
+    }
+
+    terminal, _forced = _wait_for_live_scenario_process(
+        _ExitedProcess(),
+        control=_ScriptedControl(clock, [progress]),
+        watchdog_seconds=10.0,
+        liveness_seconds=2.0,
+        monotonic=clock,
+    )
+
+    assert terminal["traceback"].endswith("watchdog expired while waiting on: GET hive snapshot")
 
 
 def test_checked_handoff_pins_the_exact_ui_endpoint_recipe_and_release_boundary() -> None:
@@ -960,14 +1082,26 @@ async def _run_live_contract_scenario_body(
 ) -> dict[str, Any]:
     """Run server, clients, overlap proof, outage proof, and shutdown in one event loop."""
 
-    def set_phase(phase: str) -> None:
-        _set_scenario_phase(diagnostics, phase)
+    def set_step(label: str) -> None:
+        """Name the wait about to start, so that a watchdog expiry can report it."""
+
+        diagnostics["step"] = label
         _publish_child_diagnostics(
             control,
             diagnostics,
             kind="progress",
             tasks=tasks,
         )
+
+    def set_phase(phase: str) -> None:
+        _set_scenario_phase(diagnostics, phase)
+        set_step(phase)
+
+    async def step(
+        label: str, awaitable: Awaitable[ResultT], peers: Mapping[str, asyncio.Task[Any]]
+    ) -> ResultT:
+        set_step(label)
+        return await _await_harness(awaitable, label=label, peers=peers)
 
     set_phase("scenario-setup")
     home = tmp_path / "home"
@@ -976,7 +1110,8 @@ async def _run_live_contract_scenario_body(
     os.environ["BH_HOME"] = str(home)
     os.environ["GIT_WORKSPACE"] = str(workspace)
     os.environ["OTEL_SDK_DISABLED"] = "true"
-    hive, bead_id = _seed_real_hive(workspace)
+    hive, bead_id = await _seed_real_hive_off_loop(workspace, diagnostics)
+    set_step("daemon-composition")
     cfg = {
         "schema_version": 1,
         "providers": ["github"],
@@ -1113,157 +1248,179 @@ async def _run_live_contract_scenario_body(
         }
         set_phase("transport-connect")
         daemon = {"uvicorn": server_task}
-        async with _connection_per_request_client(base_url=base_url, timeout=5) as client:
+        async with _connection_per_request_client(base_url=base_url) as client:
+            set_step("daemon readiness published")
             await _wait_for_rendezvous(
                 daemon_ready, label="daemon readiness published", peers=daemon
             )
-            health = await client.get("/health")
+            health = await step("GET /health", client.get("/health"), daemon)
             assert health.status_code == 200
-            snapshot = await client.get(
-                "/api/v1/hives/github%2Fbeadhive%2Flive-contract/snapshot",
-                headers=auth,
+            snapshot = await step(
+                "GET hive snapshot",
+                client.get(
+                    "/api/v1/hives/github%2Fbeadhive%2Flive-contract/snapshot",
+                    headers=auth,
+                ),
+                daemon,
             )
             cursor = _snapshot_cursor(snapshot)
             events_path = "/api/v1/hives/github%2Fbeadhive%2Flive-contract/events"
-            async with (
-                Client(stdio_mcp, timeout=20) as stdio_client,
-                Client(http_mcp, timeout=20) as http_client,
-                _connection_per_request_client(
-                    base_url=base_url,
-                    timeout=httpx.Timeout(5, read=None),
-                ) as sse_client,
-            ):
-                stdio_names = sorted(tool.name for tool in await stdio_client.list_tools())
-                http_names = sorted(tool.name for tool in await http_client.list_tools())
-                set_phase("activity-stream")
-                async with sse_client.stream(
-                    "GET",
-                    events_path,
-                    headers=auth,
-                    params={
-                        "subscription": cursor["subscriptionId"],
-                        "after": f"{cursor['producerEpoch']}:{cursor['sequence']}",
-                    },
-                ) as stream:
-                    assert stream.status_code == 200
-                    tasks["sse-delivery"] = asyncio.create_task(
-                        _read_sse_events(
-                            stream,
-                            idempotency_key=activity["idempotencyKey"],
-                            durable_ack=durable_ack,
-                        ),
-                        name="live-contract-sse-delivery",
+            # A client context must be entered and left by one task, so these two connects
+            # are named but awaited here rather than raced against the daemon task.
+            set_step("MCP stdio connect")
+            async with _live_mcp_client(stdio_mcp) as stdio_client:
+                set_step("MCP HTTP connect")
+                async with (
+                    _live_mcp_client(http_mcp) as http_client,
+                    _connection_per_request_client(base_url=base_url) as sse_client,
+                ):
+                    stdio_names = sorted(
+                        tool.name
+                        for tool in await step(
+                            "MCP stdio list_tools", stdio_client.list_tools(), daemon
+                        )
                     )
-                    tasks["activity-publication"] = asyncio.create_task(
-                        client.post(
-                            f"/api/v1/runs/{journal.run_id}/activity",
-                            headers=auth,
-                            json=activity,
-                            # The append is deliberately held below, so httpx's unrelated 5s
-                            # default must not end this wait.
-                            timeout=None,
-                        ),
-                        name="live-contract-activity-publication",
+                    http_names = sorted(
+                        tool.name
+                        for tool in await step(
+                            "MCP HTTP list_tools", http_client.list_tools(), daemon
+                        )
                     )
-                    publication = tasks["activity-publication"]
-                    sse_delivery = tasks["sse-delivery"]
-                    # Until the append is released, none of these may end.
-                    held = {
-                        **daemon,
-                        "activity-publication": publication,
-                        "sse-delivery": sse_delivery,
-                    }
-                    await _wait_for_rendezvous(
-                        append_entered, label="durable append entered", peers=held
-                    )
-                    assert not durable_ack.is_set()
-                    assert not publication.done()
-                    assert not sse_delivery.done()
-                    heartbeat_before = int(diagnostics.get("heartbeat_count", 0))
-                    heartbeat_after = await _await_harness(
-                        _wait_for_child_heartbeat(diagnostics, after=heartbeat_before),
-                        label="child heartbeat while activity publication is blocked",
-                        peers=held,
-                    )
-                    diagnostics["blocked_publication_heartbeats"] = (
-                        heartbeat_after - heartbeat_before
-                    )
-                    assert not publication.done()
-                    assert not sse_delivery.done()
-                    set_phase("overlap-operations")
-                    overlap_tasks = {
-                        "overlap-config-mutation": asyncio.create_task(
-                            http_client.call_tool(
-                                "config_set",
-                                {
-                                    "key": "otel.protocol",
-                                    "value": "http/protobuf",
-                                },
+                    set_phase("activity-stream")
+                    set_step("open hive event stream")
+                    async with sse_client.stream(
+                        "GET",
+                        events_path,
+                        headers=auth,
+                        params={
+                            "subscription": cursor["subscriptionId"],
+                            "after": f"{cursor['producerEpoch']}:{cursor['sequence']}",
+                        },
+                    ) as stream:
+                        assert stream.status_code == 200
+                        tasks["sse-delivery"] = asyncio.create_task(
+                            _read_sse_events(
+                                stream,
+                                idempotency_key=activity["idempotencyKey"],
+                                durable_ack=durable_ack,
                             ),
-                            name="live-contract-config-mutation",
-                        ),
-                        "overlap-factory": asyncio.create_task(
-                            client.get("/api/v1/factory", headers=auth),
-                            name="live-contract-factory",
-                        ),
-                        "overlap-snapshot": asyncio.create_task(
-                            client.get(
-                                "/api/v1/hives/github%2Fbeadhive%2Flive-contract/snapshot",
+                            name="live-contract-sse-delivery",
+                        )
+                        tasks["activity-publication"] = asyncio.create_task(
+                            client.post(
+                                f"/api/v1/runs/{journal.run_id}/activity",
                                 headers=auth,
+                                json=activity,
                             ),
-                            name="live-contract-overlap-snapshot",
-                        ),
-                        "overlap-direct-cli": asyncio.create_task(
-                            asyncio.to_thread(
-                                _run,
-                                "bh",
-                                "work",
-                                "list",
-                                "--json",
-                                cwd=hive,
-                            ),
-                            name="live-contract-direct-cli",
-                        ),
-                        "overlap-stdio": asyncio.create_task(
-                            stdio_client.list_tools(),
-                            name="live-contract-overlap-stdio",
-                        ),
-                    }
-                    tasks.update(overlap_tasks)
-                    try:
-                        (
-                            mutation,
-                            factory,
-                            overlap_snapshot,
-                            direct,
-                            overlap_stdio,
-                        ) = await _await_harness(
-                            asyncio.gather(*overlap_tasks.values()),
-                            label="concurrent overlap operations",
+                            name="live-contract-activity-publication",
+                        )
+                        publication = tasks["activity-publication"]
+                        sse_delivery = tasks["sse-delivery"]
+                        # Until the append is released, none of these may end.
+                        held = {
+                            **daemon,
+                            "activity-publication": publication,
+                            "sse-delivery": sse_delivery,
+                        }
+                        set_step("durable append entered")
+                        await _wait_for_rendezvous(
+                            append_entered, label="durable append entered", peers=held
+                        )
+                        assert not durable_ack.is_set()
+                        assert not publication.done()
+                        assert not sse_delivery.done()
+                        set_step("child heartbeat while activity publication is blocked")
+                        heartbeat_before = int(diagnostics.get("heartbeat_count", 0))
+                        heartbeat_after = await _await_harness(
+                            _wait_for_child_heartbeat(diagnostics, after=heartbeat_before),
+                            label="child heartbeat while activity publication is blocked",
                             peers=held,
+                        )
+                        diagnostics["blocked_publication_heartbeats"] = (
+                            heartbeat_after - heartbeat_before
                         )
                         assert not publication.done()
                         assert not sse_delivery.done()
-                    finally:
-                        set_phase("activity-release")
-                        allow_append.set()
-                    set_phase("activity-publication")
-                    published = await _await_harness(
-                        publication,
-                        label="activity publication after append release",
-                        peers=daemon,
-                    )
-                    set_phase("sse-delivery")
-                    sse_events = await _await_harness(
-                        sse_delivery,
-                        label="SSE delivery after durable acknowledgement",
-                        peers=daemon,
-                    )
-                    proof_order.append("sse-delivery")
-                    assert durable_ack.is_set()
-                overlap_stdio_names = sorted(tool.name for tool in overlap_stdio)
+                        set_phase("overlap-operations")
+                        overlap_tasks = {
+                            "overlap-config-mutation": asyncio.create_task(
+                                http_client.call_tool(
+                                    "config_set",
+                                    {
+                                        "key": "otel.protocol",
+                                        "value": "http/protobuf",
+                                    },
+                                ),
+                                name="live-contract-config-mutation",
+                            ),
+                            "overlap-factory": asyncio.create_task(
+                                client.get("/api/v1/factory", headers=auth),
+                                name="live-contract-factory",
+                            ),
+                            "overlap-snapshot": asyncio.create_task(
+                                client.get(
+                                    "/api/v1/hives/github%2Fbeadhive%2Flive-contract/snapshot",
+                                    headers=auth,
+                                ),
+                                name="live-contract-overlap-snapshot",
+                            ),
+                            "overlap-direct-cli": asyncio.create_task(
+                                asyncio.to_thread(
+                                    _run,
+                                    "bh",
+                                    "work",
+                                    "list",
+                                    "--json",
+                                    cwd=hive,
+                                ),
+                                name="live-contract-direct-cli",
+                            ),
+                            "overlap-stdio": asyncio.create_task(
+                                stdio_client.list_tools(),
+                                name="live-contract-overlap-stdio",
+                            ),
+                        }
+                        tasks.update(overlap_tasks)
+                        try:
+                            (
+                                mutation,
+                                factory,
+                                overlap_snapshot,
+                                direct,
+                                overlap_stdio,
+                            ) = await _await_harness(
+                                asyncio.gather(*overlap_tasks.values()),
+                                label="concurrent overlap operations",
+                                peers=held,
+                            )
+                            assert not publication.done()
+                            assert not sse_delivery.done()
+                        finally:
+                            set_phase("activity-release")
+                            allow_append.set()
+                        set_phase("activity-publication")
+                        published = await _await_harness(
+                            publication,
+                            label="activity publication after append release",
+                            peers=daemon,
+                        )
+                        set_phase("sse-delivery")
+                        sse_events = await _await_harness(
+                            sse_delivery,
+                            label="SSE delivery after durable acknowledgement",
+                            peers=daemon,
+                        )
+                        proof_order.append("sse-delivery")
+                        assert durable_ack.is_set()
+                    overlap_stdio_names = sorted(tool.name for tool in overlap_stdio)
+                    set_step("MCP HTTP disconnect")
+                set_step("MCP stdio disconnect")
             set_phase("durable-read")
-            durable = await client.get(f"/api/v1/runs/{journal.run_id}/activity", headers=auth)
+            durable = await step(
+                "GET durable activity",
+                client.get(f"/api/v1/runs/{journal.run_id}/activity", headers=auth),
+                daemon,
+            )
 
         assert factory.status_code == 200
         assert factory.json()["hives"][0]["hiveId"] == HIVE
@@ -1324,13 +1481,19 @@ async def _run_live_contract_scenario_body(
         base_url = f"http://127.0.0.1:{port}"
         # The real TCP listener is now gone. Neither fresh direct CLI nor fresh stdio MCP
         # consults it, auto-starts it, or silently substitutes an embedded HTTP application.
-        async with httpx.AsyncClient(base_url=base_url, timeout=1) as stopped_client:
+        async with _connection_per_request_client(base_url=base_url) as stopped_client:
+            set_step("outage: GET /health before direct access")
             with pytest.raises(httpx.ConnectError):
                 await stopped_client.get("/health")
-        async with Client(stdio_transport("stdio-outage.log"), timeout=20) as mcp:
+        set_step("outage: MCP stdio connect")
+        async with _live_mcp_client(stdio_transport("stdio-outage.log")) as mcp:
+            set_step("outage: MCP stdio list_tools")
             outage_stdio_names = sorted(tool.name for tool in await mcp.list_tools())
+            set_step("outage: MCP stdio disconnect")
+        set_step("outage: bh work list")
         outage_direct = await asyncio.to_thread(_run, "bh", "work", "list", "--json", cwd=hive)
-        async with httpx.AsyncClient(base_url=base_url, timeout=1) as stopped_again:
+        async with _connection_per_request_client(base_url=base_url) as stopped_again:
+            set_step("outage: GET /health after direct access")
             with pytest.raises(httpx.ConnectError):
                 await stopped_again.get("/health")
         assert outage_stdio_names == list(stdio_names)
