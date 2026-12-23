@@ -1,0 +1,14 @@
+{
+  "bead": "bh-pk95y2.3",
+  "commit": "a134d2dbc0547af97f22dcba375e012d659e48e8",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "a052df9fdfe11e97b6b949a4561388bdd22df018"
+}
