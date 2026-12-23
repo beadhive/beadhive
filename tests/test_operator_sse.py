@@ -33,12 +33,15 @@ from beadhive import (
     operator_sse,
     state_stream,
     state_stream_polling,
+    state_stream_process,
 )
 from beadhive.agent_run_summary import Freshness
 from beadhive.daemon_config import HostDaemonConfig
 from beadhive.daemon_contract import AuthScope
 from beadhive.public_readers import AgentRunSnapshot, Coverage
+from harness.clock import FakeClock, patch_module_time
 from harness.readiness import ReadyFifo
+from harness.waits import waits_charged
 
 NOW = datetime(2026, 8, 24, tzinfo=UTC).isoformat().replace("+00:00", "Z")
 HIVE = "github/beadhive/beadhive"
@@ -177,6 +180,32 @@ class BlockingCommandBackend:
 
     def stream_gate_list_command(self, _cwd):
         return [sys.executable, "-c", "print('[]')"]
+
+
+class VirtualTimeoutProcesses:
+    """``subprocess`` for one module, with its ``communicate`` timeouts charged to a ``FakeClock``.
+
+    Real children run for as long as the host makes them, so a loaded host cannot expire a
+    product timeout. A child nobody ends reaches the hang ceiling instead; the product timeout
+    then expires as usual, costs its own length in virtual time, and is listed in ``expired``.
+    """
+
+    def __init__(self, clock: FakeClock, *, hang_ceiling: float = 30.0) -> None:
+        expired = self.expired = []
+
+        class Popen(subprocess.Popen):
+            def communicate(self, input=None, timeout=None):
+                try:
+                    return super().communicate(input, timeout=hang_ceiling)
+                except subprocess.TimeoutExpired:
+                    expired.append(timeout)
+                    clock.advance(timeout)
+                    raise
+
+        self.Popen = Popen
+
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
 
 
 def test_blocking_backend_pid_handoff_is_atomic(tmp_path: Path) -> None:
@@ -1302,9 +1331,46 @@ def test_close_drains_blocking_source_worker_before_removing_feed_observers(
     asyncio.run(exercise())
 
 
+def test_cancelled_feed_call_ends_as_cancelled_when_its_worker_fails(tmp_path: Path) -> None:
+    _provider, _feed, _runtime, relay = _relay(tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def failing_read() -> None:
+        entered.set()
+        release.wait(30)
+        raise operator_sources.OperatorSourceError(
+            "snapshot_source_unavailable", "The source failed.", status_code=503
+        )
+
+    async def exercise() -> None:
+        call = asyncio.create_task(relay._run_feed_call(failing_read))
+        try:
+            assert await asyncio.to_thread(entered.wait, 30)
+            call.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+        await asyncio.wait({call})
+        # A source error here would be retried by the pump, which would then outlive its cancel.
+        assert call.cancelled()
+        assert relay.retained_state()["inFlightFeedCalls"] == 0
+
+    asyncio.run(exercise())
+
+
 def test_production_process_owner_terminates_blocked_backend_within_shutdown_budget(
     tmp_path: Path, monkeypatch
 ) -> None:
+    # Process timeouts and the termination grace run on this clock, and so does every wait that
+    # waits_charged sees while the relay closes (loop timers, time.sleep, timed Condition and
+    # Event waits). The shutdown budget is then checked against the time the daemon chose to
+    # spend, not the time a loaded host took. A delay that harness.waits cannot see, such as a
+    # Lock.acquire(timeout=) or a select, is NOT counted here.
+    clock = FakeClock()
+    processes = VirtualTimeoutProcesses(clock)
+    monkeypatch.setattr(state_stream_process, "subprocess", processes)
+    patch_module_time(monkeypatch, clock, state_stream_process)
     started = ReadyFifo(tmp_path / "blocked-backend.pid")
     backend = BlockingCommandBackend(started.path, started_fifo=True)
     hive_dir = tmp_path / "hive"
@@ -1352,7 +1418,7 @@ def test_production_process_owner_terminates_blocked_backend_within_shutdown_bud
     backend.block = True
     runtime.mark_ready()
 
-    async def exercise() -> tuple[operator_sse.EventSubscription, float]:
+    async def exercise() -> tuple[operator_sse.EventSubscription, float, int]:
         client = relay.subscribe(
             HIVE,
             subscription_id=HIVE_SUBSCRIPTION,
@@ -1364,14 +1430,17 @@ def test_production_process_owner_terminates_blocked_backend_within_shutdown_bud
         )
         relay._start_pump(HIVE)
         pid = await started.await_pid()
-        closing = time.monotonic()
-        await asyncio.wait_for(relay.close(), runtime.shutdown_budget)
-        return client, time.monotonic() - closing, pid
+        closing = clock.monotonic()
+        with waits_charged(monkeypatch, clock):
+            await relay.close()
+        return client, clock.monotonic() - closing, pid
 
-    client, elapsed, pid = asyncio.run(exercise())
+    client, spent, pid = asyncio.run(exercise())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
-    assert elapsed < runtime.shutdown_budget
+    # Closing ended the backend itself; it did not sit out the backend's own process timeout.
+    assert processes.expired == []
+    assert spent < runtime.shutdown_budget
     assert client.closed and client.close_reason == "daemon_shutdown"
     assert relay.retained_state()["inFlightFeedCalls"] == 0
     assert feed._transition_handler is None
