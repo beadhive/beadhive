@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import faulthandler
+import functools
 import inspect
 import json
 import os
@@ -30,6 +31,7 @@ from beadhive import (
     daemon_auth,
     daemon_state_broker,
     host_daemon,
+    operator_sources,
     run_journal,
 )
 from beadhive import run as run_mod
@@ -40,11 +42,10 @@ from harness.processes import process_context
 _raw_build_product_application = host_daemon.build_product_application
 
 
-def _build_product_application(**kwargs):
-    return _raw_build_product_application(
-        state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host,
-        **kwargs,
-    )
+def _build_product_application(
+    *, state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host, **kwargs
+):
+    return _raw_build_product_application(state_broker_factory=state_broker_factory, **kwargs)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,6 +145,26 @@ def _live_mcp_client(transport: Any) -> Client:
     """An MCP client with no request deadline, under the same rule."""
 
     return Client(transport)
+
+
+def _broker_without_read_deadline(
+    composed: dict[str, float], **kwargs: Any
+) -> daemon_state_broker.DaemonStateBroker:
+    """The production broker, except that its ``bd`` reads wait for the process to exit.
+
+    The product gives each read 60% of the shutdown budget, which is 1.8 s under the strict
+    3 s budget this scenario asserts: a slow host then answers 503 to a healthy daemon. The
+    product limits are recorded in ``composed`` before the one read deadline is removed.
+    Shutdown budget, termination grace and drain limits stay the product's; closing the
+    sources still terminates an in-flight read.
+    """
+
+    broker = daemon_state_broker.DaemonStateBroker.for_host(**kwargs)
+    scope = broker.sources._process_scope
+    composed["timeout"] = scope.timeout
+    composed["term_grace"] = scope.term_grace
+    scope.timeout = None
+    return broker
 
 
 def _snapshot_cursor(snapshot: httpx.Response) -> dict[str, Any]:
@@ -252,6 +273,7 @@ def _live_server_cleanup_report(
     server: uvicorn.Server,
     listener: socket.socket,
     proof_order: list[str],
+    product_read_limits: dict[str, float],
 ) -> dict[str, Any]:
     """Return only serializable shutdown evidence to the parent pytest worker."""
 
@@ -260,6 +282,7 @@ def _live_server_cleanup_report(
     telemetry = app.state.daemon_telemetry
     return {
         "proof_order": proof_order,
+        "product_read_limits": product_read_limits,
         "runtime": {
             "shutdown_started": runtime.shutdown_started,
             "ready": runtime.ready,
@@ -795,6 +818,24 @@ def test_hive_seed_leaves_the_event_loop_free_and_names_each_child(
     ]
 
 
+def test_scenario_broker_waits_for_bd_reads_and_records_the_product_limits() -> None:
+    composed: dict[str, float] = {}
+    broker = _broker_without_read_deadline(
+        composed,
+        runtime=host_daemon.DaemonRuntime(shutdown_budget=3),
+        host_id="host-live-contract",
+        cfg={"managed_repos": []},
+        relay_factory=lambda *_args, **_kwargs: None,
+    )
+    try:
+        timeout, term_grace = operator_sources.process_limits_for_shutdown(3)
+        assert composed == {"timeout": timeout, "term_grace": term_grace}
+        assert broker.sources._process_scope.timeout is None
+        assert broker.sources._process_scope.term_grace == term_grace
+    finally:
+        broker.sources.close()
+
+
 def test_parent_watchdog_names_the_wait_it_expired_on() -> None:
     clock = _ControlledClock()
     progress = {
@@ -1177,7 +1218,9 @@ async def _run_live_contract_scenario_body(
     # The daemon's own readiness signal (published after startup callbacks), not wall time.
     daemon_ready = threading.Event()
     runtime.add_ready_listener(daemon_ready.set)
+    product_read_limits: dict[str, float] = {}
     app = _build_product_application(
+        state_broker_factory=functools.partial(_broker_without_read_deadline, product_read_limits),
         runtime=runtime,
         control_record=_control_record(home, port),
         cfg=cfg,
@@ -1557,6 +1600,7 @@ async def _run_live_contract_scenario_body(
         "server": server,
         "listener": listener,
         "proof_order": proof_order,
+        "product_read_limits": product_read_limits,
     }
 
 
@@ -1564,6 +1608,14 @@ def _assert_live_server_cleanup(cleanup: dict[str, Any]) -> None:
     """Assert every live product resource is quiescent before child success."""
 
     assert cleanup["proof_order"] == ["durable-ack", "sse-delivery"]
+    # The product derives its bd read limits from the strict budget, reserving drain time; the
+    # scenario then waits for those reads (see _broker_without_read_deadline).
+    read_timeout, read_term_grace = operator_sources.process_limits_for_shutdown(3)
+    assert read_timeout < 3
+    assert cleanup["product_read_limits"] == {
+        "timeout": read_timeout,
+        "term_grace": read_term_grace,
+    }
     assert cleanup["runtime"]["shutdown_started"] is True
     assert cleanup["runtime"]["ready"] is False
     assert cleanup["runtime"]["accepting"] is False
