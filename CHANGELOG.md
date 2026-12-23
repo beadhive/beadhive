@@ -13,6 +13,16 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.11 (2026-12-23)
+
+### Feat
+
+- **setup**: warn on unsupported bd and dolt versions and document the three sources
+
+### Fix
+
+- **tests**: collect live-contract nodes in a fresh interpreter
+
 ## v0.54.10 (2026-12-23)
 
 ### Feat
