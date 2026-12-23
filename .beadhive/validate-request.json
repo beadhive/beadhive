@@ -1,0 +1,18 @@
+{
+  "bead": "bh-78up36",
+  "commit": "fcca0a1e83b63cf85a0e1b764b77259149ccdcbf",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "7475184d4d411d17fe7fac4c77a75992c927780a"
+}
