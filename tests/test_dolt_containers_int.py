@@ -80,6 +80,25 @@ def test_each_store_is_its_own_database_in_the_one_worker_container(template, tm
     assert not names & dolt_containers.worker_server().databases()  # dropped at close
 
 
+def test_two_live_stores_initialised_with_one_prefix_are_two_databases(tmp_path) -> None:
+    """bd names a store's database after its prefix unless told otherwise: the conformance kit's
+    shared hive and its default hive (both ``cf``) were one database, and releasing either dropped
+    the other's data (bh-nivsty)."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    with stores(tmp_path) as held:
+        for path in (first, second):
+            path.mkdir()
+            server_store.init_server(path, "cf")
+            held.adopt(path)
+        names = {dolt_containers.database(first), dolt_containers.database(second)}
+        assert len(names) == 2 and names <= dolt_containers.worker_server().databases()
+        bead = json.loads(bd(second, "create", "in the second store", "--json").stdout)["id"]
+        assert bead.startswith("cf-")  # the prefix is unchanged; only the database is its own
+
+        server_store.stop_server(first)
+        assert _titles(second) == ["in the second store"]
+
+
 def test_a_store_missed_by_provisioning_fails_closed(template, tmp_path) -> None:
     """A plain copy of the sealed template names no port: bd must refuse it rather than start a
     host server, because the template carries ``dolt.auto-start: false``."""

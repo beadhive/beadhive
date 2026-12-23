@@ -50,6 +50,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -305,8 +306,18 @@ def database(store: Path) -> str | None:
     return None if held is None else held.database
 
 
+def _fresh_database(prefix: str) -> str:
+    """A database name no other store of this worker's container has: bd's own default is the
+    prefix alone, so two live stores with one prefix (the conformance kit's shared hive and its
+    default hive, both ``cf``) would be ONE database, and releasing either drops both (bh-nivsty).
+    """
+    stem = re.sub(r"[^0-9A-Za-z_]", "_", prefix) or "store"
+    return f"{stem}_{os.getpid()}_{next(_counter)}"
+
+
 def init_server(repo: Path, prefix: str) -> None:
-    """``bd init --server --external`` in ``repo`` against this worker's container."""
+    """``bd init --server --external`` in ``repo`` against this worker's container, in a database
+    of its own (:func:`_fresh_database`); the issue prefix is still ``prefix``."""
     from harness.beads import own_store_env
 
     server = worker_server()
@@ -320,6 +331,8 @@ def init_server(repo: Path, prefix: str) -> None:
             "127.0.0.1",
             "--server-port",
             str(server.port),
+            "--database",
+            _fresh_database(prefix),
             "--prefix",
             prefix,
             "--non-interactive",
