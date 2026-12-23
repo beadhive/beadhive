@@ -45,6 +45,7 @@ from beadhive.runtime.conformance.checks import (
 )
 from beadhive.runtime.conformance.loop import check_loop_drives_one_turn
 from beadhive.runtime.conformance.state import BeadState
+from harness import conformance_store
 from harness.clock import FakeClock
 from harness.integration_templates import shared_bd_hive
 
@@ -392,8 +393,10 @@ def test_runtime_writing_through_bd_directly_fails_no_lifecycle_writes(
 
 @pytest.mark.integration
 @needs_bd
-def test_default_hive_is_the_real_bd_store_and_a_bd_writer_is_no_go(tmp_path):
-    results = run_conformance(_BdLabel, workdir=tmp_path, timeout=30.0)
+def test_default_hive_is_the_real_bd_store_and_a_bd_writer_is_no_go(tmp_path, monkeypatch):
+    # the kit's own default hive; only its server comes from this run's backend (bh-nivsty)
+    with conformance_store.default_hive_on_backend(monkeypatch):
+        results = run_conformance(_BdLabel, workdir=tmp_path, timeout=30.0)
     assert {r.hive_kind for r in results} == {"bd"}
     assert [r.check for r in results if not r.passed] == ["no_lifecycle_writes"]
     assert verdict(results).startswith("NO-GO")

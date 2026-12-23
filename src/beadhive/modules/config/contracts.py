@@ -1921,6 +1921,9 @@ _TOKEN_SHAPE = re.compile(
 )
 _ROUTING_SECTION = "work.validation_routing"
 _TRUST_SECTION = "work.validation_trust"
+# Mirrors work.domain.remote_validation.NAME_PATTERN (a test pins the equality): the name rule the
+# port, the verdict reader and the schema apply to a fence mechanism.
+_MECHANISM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 #: The name rule every routing/trust name follows, as the refusals print it.
 _NAME_RULE = "[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 
@@ -2831,9 +2834,16 @@ class ValidationTrustConfig(_Section):
     @field_validator("fence_mechanisms")
     @classmethod
     def _mechanisms(cls, v: list[str]) -> list[str]:
-        """Adapter names such as ``sysctl`` or ``container:<runtime>`` (trust ADR section 7)."""
+        """Adapter names such as ``sysctl`` or ``container-<runtime>`` (trust ADR section 7)."""
         for name in v:
             _refuse_token_shape(f"{_TRUST_SECTION}.<name>.fence_mechanisms", name)
+            if not _MECHANISM_NAME_RE.fullmatch(name):
+                raise ValueError(
+                    f"{_TRUST_SECTION}.<name>.fence_mechanisms entry {name!r} breaks the mechanism "
+                    f"name rule {_MECHANISM_NAME_RE.pattern} (letters, digits, '.', '_', '-'; no "
+                    "colon or space); spell a container runtime container-<runtime>, "
+                    "e.g. container-docker, not container:<runtime>"
+                )
         if any(not name or name != name.strip() or " " in name for name in v):
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.fence_mechanisms entries must be non-blank names"

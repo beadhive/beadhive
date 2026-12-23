@@ -1052,3 +1052,22 @@ jobs:
     (problem,) = entry.runner_label_problems(sorted(pinned))
     assert "runner label 'ubuntu-latest' is not a runs-on label" in problem
     assert GhActionsRoutingBackend.model_validate(_gh()).runner_label_problems([]) == []
+
+
+@pytest.mark.parametrize("name", ["container:docker", "bwrap:x", "has space", "-lead", ""])
+def test_fence_mechanism_refuses_names_that_break_the_name_rule(name):
+    message = _refused(ValidationTrustConfig, _trust(fence_mechanisms=[name]))
+    assert "mechanism name rule" in message
+    assert "container-<runtime>" in message
+
+
+@pytest.mark.parametrize("name", ["bwrap", "container-docker", "sysctl", "apparmor"])
+def test_fence_mechanism_accepts_names_that_keep_the_name_rule(name):
+    entry = ValidationTrustConfig.model_validate(_trust(fence_mechanisms=[name]))
+    assert entry.fence_mechanisms == [name]
+
+
+def test_fence_mechanism_rule_is_the_port_name_rule():
+    from beadhive.modules.work.domain import remote_validation
+
+    assert config_contracts._MECHANISM_NAME_RE.pattern == remote_validation.NAME_PATTERN

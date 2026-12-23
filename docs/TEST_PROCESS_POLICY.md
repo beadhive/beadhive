@@ -60,6 +60,80 @@ The branch-facing fast counterparts for the four `.6` scenarios are:
 
 Scenario setup is consolidated without replacing the real-store or real-process assertions.
 
+## Where `server_store` runs its Dolt servers (bh-ry0i0n)
+
+`tests/harness/server_store.py` (and the server-mode hives `tests/harness/hive.py` builds on it)
+picks one backend per run, explicitly, never as a silent fallback
+([isolation-fence retirement ADR](design/isolation-fence-retirement-adr.md), section 1):
+
+| Run | Backend | What serves a store |
+| --- | --- | --- |
+| Inside the fence marker (`scripts/isolate`, the gate's fenced keys) | `host` | Today's per-store host `dolt sql-server`, started by bd under the copy's `.beads`. |
+| Unfenced, Docker answering | `container` | `tests/harness/dolt_containers.py`: one `dolt sql-server` container per xdist worker, one database per store, restored from the template's Dolt backup (moved with `get_archive`/`put_archive`, no bind mount). No host `dolt sql-server`. |
+| Unfenced, no Docker or no `testcontainers` | `container` | None: every store request skips with a reason that names Docker. |
+
+`BH_TEST_DOLT_BACKEND=host|container` overrides the choice (`auto`, the default, is the rule
+above). Container stores fail closed: their `.beads/config.yaml` carries `dolt.auto-start: false`
+and the harness and the test's pinned environment add `BEADS_DOLT_AUTO_START=0`, so a call that
+misses the container errors instead of starting a host server. Published ports, Ryuk's control
+port included, are bound to `127.0.0.1`. A worker killed with `SIGKILL` leaves its container (and
+its anonymous volume) to Ryuk; there is no sweep behind Ryuk (ADR operator decision 6). `bd serve`
+and its `bd db-proxy-child` remain host processes on both backends; the next section covers what
+stops them when the worker is killed.
+
+## `bd serve` containment (bh-pi6b33)
+
+Every `bd serve` a test starts through `tests/harness/bd_serve.py` (`BdServe`, so every
+`server_store` `serve()`, `server_hives` hive and conformance `ApiBdHive`) runs on Linux under
+the supervisor in `tests/harness/bd_contain.py`. The endpoint record's pid is the supervisor's;
+its one child is `bd serve`. A worker killed with `SIGKILL` leaves neither the service nor its
+proxy:
+
+| Event | What the supervisor does |
+| --- | --- |
+| The process that started it exits, however (watched through a pidfd on that process, not a parent-death signal on its thread) | `SIGTERM` to `bd serve`, `SIGKILL` after 10 s; then every orphan |
+| `SIGTERM`, `SIGINT` or `SIGHUP` (what `service.stop` sends the recorded pid) | passes it to `bd serve`, then the same |
+| `bd serve` exits on its own | stops the orphans and exits with `bd serve`'s status |
+| The supervisor itself is `SIGKILL`-ed | `bd serve` dies too (`PR_SET_PDEATHSIG`); its proxy is orphaned to init: the residual |
+
+The detached `bd db-proxy-child` (its own session) is reparented to the supervisor, a child
+subreaper, when `bd serve` exits, and so is a host-backend `dolt sql-server` that `bd serve`
+auto-started; the orphans it stops are therefore its own children (`SIGTERM`, then `SIGKILL`
+after 5 s): signalled by pid, with no pid-file sweep and no chance of a recycled pid. At a normal
+close that server is gone before `stop_server` looks for it, which is idempotent.
+`tests/test_bd_contain.py` proves each row on a stand-in service, and
+`tests/test_bd_serve_containment_int.py` kills a real API-route run (a process from
+`harness.processes`) after its readiness handshake and waits on pidfds for the service and the
+proxy to be gone. It needs only Linux 5.3+ (`pidfd_open`) and no privileges, so it holds on the
+factory, on GHA `ubuntu-24.04` runners and inside the bwrap fence alike.
+
+macOS has neither pidfds nor subreapers: there `BdServe` starts `bd` directly, as before, and a
+`SIGKILL`-ed worker still leaves the pair until it is stopped by pid (the endpoint record, and
+`.beads/dolt/proxy.pid`). A proxy that exits with its service, which would close both the macOS
+case and the supervisor residual, is an upstream Beads change (drafted on bh-pi6b33).
+
+### Stores a test initialises itself (bh-nivsty)
+
+A module that runs `bd init --server` itself is on the same backend choice when it goes through
+`harness.server_store.init_server` and stops the store with `server_store.stop_server`. The
+conformance kit's `BdHive` creates its store in `BdHive._init_store`; the harness's `ApiBdHive`
+(the shared `shared_bd_hive`) overrides only that step and its release
+(`tests/harness/conformance_store.py`), and a test of the kit's own `default_hive` wraps it in
+`conformance_store.default_hive_on_backend`. The kit itself is unchanged on host servers. On the
+container backend each such store gets a database of its own (`bd init --database`), not bd's
+prefix-named default, so two live stores with one prefix never share (and drop) one database.
+
+| Module | Backend |
+| --- | --- |
+| `test_runtime_conformance`, `test_seat_manager_conformance` (`shared_bd_hive`, `default_hive`) | backend |
+| `test_runtime_loop_contract`, `test_bd_session_reads_real_service`, `test_intake_api_store_real_service`, `test_work_queue` (its `real_service` case) | backend |
+| `test_localloop_int`, `test_integration_templates_int` (`harness.integration_templates`) | backend since bh-ry0i0n |
+| `test_hq_backup_server_mode_int` | host: the HQ backup writes a Dolt native backup to a host `file://` path the server itself must reach; a container server writes inside the container |
+| `test_bd_floor_real_store_int` | host: each store must be created by a specific bd binary (a 1.3.x and the 1.4.0 test bd), which is the subject |
+| `test_hive_forward_int` | host: an external-mode store against the test's own TLS-only `dolt sql-server` (the TLS server is the subject) |
+| `packages/beadhive-bd-cli` (`test_coordination_int`, `test_ports_real_bd`), `packages/beadhive-core` (`test_core_*_real_service`) | host: package tests never import the root harness |
+| `scripts/test_bd_next.py` | host: refuses to run its suites outside the fence |
+
 ## Hang watchdog
 
 The parallel `just test` and `just test-integration-land` recipes run under

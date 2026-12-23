@@ -14,6 +14,8 @@ Over the API one of those calls costs a few milliseconds instead of ~0.25 s.
 * it is bound to the store by identity: the session refuses a service whose project, database or
   repository root is not this store's, so it can never be the host's service, another hive's, or
   the shared Dolt server's;
+* on Linux it runs under the :mod:`harness.bd_contain` supervisor, so a test process that dies
+  without its teardown (``SIGKILL``) still takes ``bd serve`` and its proxy with it (bh-pi6b33);
 * ``bd serve`` starts WITHOUT the caller's shared-server controls (the conformance kit's
   :func:`~beadhive.runtime.conformance.bdhive.scrubbed_env` keys), exactly as the store's own
   ``bd`` calls do, so it talks to the store's own ``dolt sql-server``.
@@ -27,6 +29,7 @@ and the hive's ``snapshot`` still sees those ``bd`` writes because both reach th
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import signal
@@ -40,6 +43,7 @@ from typing import Any
 from beadhive import store_locator
 from beadhive.runtime.conformance.bdhive import ACTOR, BdHive, scrubbed_env
 from beadhive.runtime.conformance.hive import OUTCOME_PREFIX
+from harness import bd_contain
 from harness.bd_binary import bd_executable
 
 #: The operations :class:`ApiBdHive` sends over its session; the service must offer all of them.
@@ -96,7 +100,11 @@ def reap_proxy(store: Path) -> None:
     and ``BdHive.close`` stops only the store's sql-server). Only that store's pidfile is read, and
     the pid is signalled only while its command line (``/proc``, or ``ps`` on macOS) is still a
     proxy for this store's root, so a recycled pid is never hit. ``SIGTERM``, then ``SIGKILL`` if
-    it has not exited within ``PROXY_POLLS x PROXY_POLL_SECONDS``."""
+    it has not exited within ``PROXY_POLLS x PROXY_POLL_SECONDS``.
+
+    On Linux the :mod:`harness.bd_contain` supervisor has already stopped the proxy by the time
+    :meth:`BdServe.close` calls this, so it finds the pid gone; it still covers macOS and a
+    supervisor that had to be killed."""
     from beadhive_beads_client.service import process_alive
 
     root = store / ".beads" / "dolt"
@@ -118,7 +126,12 @@ def reap_proxy(store: Path) -> None:
 class BdServe:
     """One disposable ``bd serve`` for the server-mode store at ``store``, its endpoint record and
     token under ``runtime`` (a directory inside the test sandbox). ``session`` is open and
-    context-verified once this returns; :meth:`close` stops the service by its recorded pid."""
+    context-verified once this returns; :meth:`close` stops the service by its recorded pid.
+
+    On Linux the recorded pid (:attr:`pid`) is the :mod:`harness.bd_contain` supervisor whose one
+    child is ``bd serve``: it stops ``bd serve`` and the ``bd db-proxy-child`` it leaves when it
+    is signalled (``close``) and when the test process that started it dies without a teardown
+    (``SIGKILL``). Elsewhere it is ``bd serve`` itself."""
 
     def __init__(
         self,
@@ -141,7 +154,7 @@ class BdServe:
         if executable is None:
             raise FileNotFoundError("bd is not on PATH")
         self._service = beads_service
-        self.spec = spec or beads_service.ServiceSpec(
+        spec = spec or beads_service.ServiceSpec(
             workspace=f"test-store:{self.store}",
             repo_root=self.store,
             project_id=store_locator.project_id(self.store),
@@ -149,6 +162,11 @@ class BdServe:
             bd_executable=Path(executable).resolve(),
             paths=beads_service.ServicePaths(Path(runtime)),
             start_command=START_COMMAND,
+        )
+        # Started through the containment shim (Linux), so a SIGKILLed test process takes the
+        # service and its proxy with it (bh-pi6b33); the shim lives beside the endpoint record.
+        self.spec = dataclasses.replace(
+            spec, bd_executable=bd_contain.wrap(spec.bd_executable, spec.paths.directory)
         )
         self.session: Any = None
         with _without_shared_server_env():
@@ -213,8 +231,18 @@ class ApiBdHive(BdHive):
         try:
             self.serve = BdServe(self.store, self.root / "beads-serve")
         except BaseException:
-            super().close()
+            self.close()
             raise
+
+    def _init_store(self) -> None:
+        """The kit's own ``bd init --server`` on host servers; a database in this worker's Dolt
+        container on the container backend (:mod:`harness.conformance_store`, bh-nivsty)."""
+        from harness import conformance_store
+
+        if conformance_store.on_container():
+            conformance_store.init_store(self.store)
+        else:
+            super()._init_store()
 
     @property
     def session(self) -> Any:
@@ -282,8 +310,12 @@ class ApiBdHive(BdHive):
         self._update(bead_id, metadata=self._merge({key: value}))
 
     def close(self) -> None:
-        """Stop the service first (it holds connections to the store's server), then the store."""
+        """Stop the service first (it holds connections to the store's server), then the store
+        (its own server on host servers; its container database on the container backend)."""
+        from harness import conformance_store
+
         serve, self.serve = self.serve, None
         if serve is not None:
             serve.close()
         super().close()
+        conformance_store.release(self.store)
