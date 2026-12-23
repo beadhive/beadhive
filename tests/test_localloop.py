@@ -46,6 +46,7 @@ from beadhive import bd as bd_mod
 from beadhive.complexity import ComplexityTier
 from beadhive.model_routing import ModelBlockedVerdict, ModelSelection
 from beadhive.runtime import GateResolution, RoleOutcome
+from harness.clock import FakeClock, patch_module_time
 from harness.readiness import ReadyFifo, wait_pid_gone
 
 pytestmark = pytest.mark.reads_host(kinds=["bh-home"])
@@ -1466,35 +1467,48 @@ def test_local_runtime_observe_answers_only_for_the_session_it_holds(tmp_path):
 
 
 @async_test
-async def test_a_local_runtime_loop_writes_no_runtime_handle_metadata(tmp_path, fakebd):
+async def test_a_local_runtime_loop_writes_no_runtime_handle_metadata(
+    tmp_path, fakebd, monkeypatch
+):
     """LocalRuntime is not adoptable, so the loop persists no handle for it (bh-fwm82, ADR
     Decision 4): no `bd update --metadata` / `--unset-metadata` on schedule, harvest, the
     wall-time cap, or shutdown — the default path is unchanged."""
+    # A clock nothing advances: every `wait_exit` / reap poll ends when the process really
+    # exits, never because a loaded host used up its budget (bh-1ub41g).
+    patch_module_time(monkeypatch, FakeClock(), localloop)
     fake = fakebd(FakeBd(children=[_child("b1", status="in_progress"), _child("b2")]))
-    clock = [1000.0]
+    clock = FakeClock()
     loop = _loop(
         tmp_path,
         caps=localloop.Caps(max_concurrency=3, max_run_seconds=60.0),
-        clock=lambda: clock[0],
+        clock=clock.monotonic,
         instructions=lambda a, b, r: str(
             _instructions(tmp_path, b, "STUB_STATUS=done" if b == "b1" else "STUB_HANG=true")
         ),
     )
     assert localloop.LocalRuntime.adoptable is False
     report = localloop.PassReport()
-    await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
-    await loop._spawn_for("b2", action="dispatch", role="developer", report=report)
-    await loop._spawn_for("b3", action="dispatch", role="developer", report=report)
-    await _finish(_seat(loop, "b1"))
-    await loop._harvest(localloop.PassReport())
-    await loop._spawn_for("b1", action="resume", role="developer", report=report)
-    await _finish(_seat(loop, "b1"))
-    await loop._harvest(localloop.PassReport())
-    clock[0] += 61.0
-    capped = localloop.PassReport()
-    await loop._enforce_wall_time(capped)
-    assert [b for b, _ in capped.cancelled] == ["b2", "b3"]
-    await loop.shutdown()
+    runtime_thread = None
+    try:
+        await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
+        runtime_thread = loop.runtime._thread
+        await loop._spawn_for("b2", action="dispatch", role="developer", report=report)
+        await loop._spawn_for("b3", action="dispatch", role="developer", report=report)
+        await _finish(_seat(loop, "b1"))
+        await loop._harvest(localloop.PassReport())
+        await loop._spawn_for("b1", action="resume", role="developer", report=report)
+        await _finish(_seat(loop, "b1"))
+        await loop._harvest(localloop.PassReport())
+        clock.advance(61.0)
+        capped = localloop.PassReport()
+        await loop._enforce_wall_time(capped)
+        assert [b for b, _ in capped.cancelled] == ["b2", "b3"]
+    finally:
+        # The shutdown handshake: reap every seat and JOIN the runtime's private loop thread,
+        # also when the body failed, so a failure is reported as itself and not as a leak.
+        await loop.shutdown()
+    assert runtime_thread is not None and not runtime_thread.is_alive()
+    assert loop.runtime._thread is None
 
     assert report.dispatched == ("b1", "b2", "b3", "b1")
     metadata_writes = [

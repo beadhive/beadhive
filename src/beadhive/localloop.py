@@ -2793,8 +2793,13 @@ class LocalLoop:
         all. For a non-adoptable runtime the latter degrades as it always has (cause written,
         claim released). For an ADOPTABLE runtime the session outlives this loop, so releasing
         its claim would let the bead be dispatched again while it still runs: the loop warns
-        once, keeps it in flight, and lets the harvest record whatever it ends with."""
+        once, keeps it in flight, and lets the harvest record whatever it ends with.
+
+        Siblings hear about the cancelled runs only AFTER the sweep. A notice can make a seat
+        wrap up on its own, so one sent mid-sweep to a seat this same sweep is about to cancel
+        would let the seat's reaction time, not the cap, decide its verdict (bh-1ub41g)."""
         now = self._clock()
+        cancelled: list[str] = []
         for bead, entry in list(self.in_flight.items()):
             if bead in self._cap_unenforceable or not over_wall_time(self.caps, entry.age(now)):
                 continue
@@ -2840,9 +2845,11 @@ class LocalLoop:
                 actor=self.actor,
             )
             report.causes += ((bead, CAUSE_CANCELLED),)
-            await self.notify_siblings(bead, f"sibling {bead} was cancelled (wall-time cap)")
             self._forget_handle(bead)
             self._release(bead)
+            cancelled.append(bead)
+        for bead in cancelled:
+            await self.notify_siblings(bead, f"sibling {bead} was cancelled (wall-time cap)")
 
     async def _harvest(self, report: PassReport) -> None:
         """Harvest every seat the runtime reports terminal, writing its cause (write on failure,

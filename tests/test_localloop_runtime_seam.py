@@ -542,6 +542,45 @@ async def test_siblings_are_notified_through_the_runtime(tmp_path, fakebd):
     assert rt.notes == [("b2", "sibling b1 was cancelled"), ("b3", "sibling b1 was cancelled")]
 
 
+class _WrapsUpOnNotice(NotifiableFake):
+    """A runtime whose seats finish the moment a sibling notice reaches them: the fastest a real
+    seat can react, which a loaded host produces by scheduling the seat before the loop."""
+
+    def cancel(self, handle):
+        return RoleOutcome(status="failed", cancel_rung="cooperative")
+
+    def notify(self, handle, message):
+        self.script[handle.bead_id] = [RoleOutcome(status="handoff")]
+        return super().notify(handle, message)
+
+
+@async_test
+async def test_the_cap_cancels_every_expired_seat_before_any_sibling_is_notified(tmp_path, fakebd):
+    """Two seats past the cap in one sweep are both CANCELLED by the cap, however fast the second
+    would react to news of the first; only the survivor is told (bh-1ub41g)."""
+    fakebd(FakeBd(children=[_child("b1"), _child("b2"), _child("b3")]))
+    clock = Clock()
+    rt = _WrapsUpOnNotice(live={"b1", "b2", "b3"})
+    loop = _loop(
+        tmp_path, rt, caps=localloop.Caps(max_concurrency=3, max_run_seconds=10.0), clock=clock
+    )
+    dispatched = localloop.PassReport()
+    for bead in ("b1", "b2"):
+        await loop._spawn_for(bead, action="dispatch", role="developer", report=dispatched)
+    clock.now += 10
+    await loop._spawn_for("b3", action="dispatch", role="developer", report=dispatched)
+
+    capped = localloop.PassReport()
+    await loop._enforce_wall_time(capped)
+
+    assert [bead for bead, _ in capped.cancelled] == ["b1", "b2"]
+    assert capped.harvested == ()
+    assert rt.notes == [
+        ("b3", "sibling b1 was cancelled (wall-time cap)"),
+        ("b3", "sibling b2 was cancelled (wall-time cap)"),
+    ]
+
+
 @async_test
 async def test_a_runtime_without_notify_notifies_nobody(tmp_path, fakebd):
     fakebd(FakeBd(children=[_child("b1"), _child("b2")]))
