@@ -29,6 +29,7 @@ import pytest
 
 from beadhive import bd, beads_routing
 from beadhive_beads_client import BeadsSession, ExpectedContext, LocalEndpoint
+from harness import server_store
 
 pytestmark = pytest.mark.real_service
 
@@ -87,14 +88,8 @@ def store(tmp_path, monkeypatch):
     for key in _SHARED_SERVER_ENV:
         monkeypatch.delenv(key, raising=False)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["bd", "init", "--server", "--prefix", "rsr", "--non-interactive"],
-        cwd=tmp_path,
-        env=_own_store_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    # the store's own server inside the fence, a database in the worker's container outside it
+    server_store.init_server(tmp_path, "rsr")
     try:
         epic = _bd("create", "epic", "-t", "epic", cwd=tmp_path)["id"]
         kids = [
@@ -131,6 +126,7 @@ def store(tmp_path, monkeypatch):
         # bounded startup handshake), and stops it on close
         yield tmp_path, epic, kids, BeadsSession(LocalEndpoint(tmp_path, _free_port()), expected)
     finally:
+        server_store.stop_server(tmp_path)
         _reap(tmp_path / ".beads")
 
 

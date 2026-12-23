@@ -213,8 +213,18 @@ class ApiBdHive(BdHive):
         try:
             self.serve = BdServe(self.store, self.root / "beads-serve")
         except BaseException:
-            super().close()
+            self.close()
             raise
+
+    def _init_store(self) -> None:
+        """The kit's own ``bd init --server`` on host servers; a database in this worker's Dolt
+        container on the container backend (:mod:`harness.conformance_store`, bh-nivsty)."""
+        from harness import conformance_store
+
+        if conformance_store.on_container():
+            conformance_store.init_store(self.store)
+        else:
+            super()._init_store()
 
     @property
     def session(self) -> Any:
@@ -282,8 +292,12 @@ class ApiBdHive(BdHive):
         self._update(bead_id, metadata=self._merge({key: value}))
 
     def close(self) -> None:
-        """Stop the service first (it holds connections to the store's server), then the store."""
+        """Stop the service first (it holds connections to the store's server), then the store
+        (its own server on host servers; its container database on the container backend)."""
+        from harness import conformance_store
+
         serve, self.serve = self.serve, None
         if serve is not None:
             serve.close()
         super().close()
+        conformance_store.release(self.store)

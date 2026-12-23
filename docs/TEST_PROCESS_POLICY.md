@@ -80,6 +80,28 @@ port included, are bound to `127.0.0.1`. A worker killed with `SIGKILL` leaves i
 its anonymous volume) to Ryuk; there is no sweep behind Ryuk (ADR operator decision 6). `bd serve`
 and its `bd db-proxy-child` remain host processes on both backends.
 
+### Stores a test initialises itself (bh-nivsty)
+
+A module that runs `bd init --server` itself is on the same backend choice when it goes through
+`harness.server_store.init_server` and stops the store with `server_store.stop_server`. The
+conformance kit's `BdHive` creates its store in `BdHive._init_store`; the harness's `ApiBdHive`
+(the shared `shared_bd_hive`) overrides only that step and its release
+(`tests/harness/conformance_store.py`), and a test of the kit's own `default_hive` wraps it in
+`conformance_store.default_hive_on_backend`. The kit itself is unchanged on host servers. On the
+container backend each such store gets a database of its own (`bd init --database`), not bd's
+prefix-named default, so two live stores with one prefix never share (and drop) one database.
+
+| Module | Backend |
+| --- | --- |
+| `test_runtime_conformance`, `test_seat_manager_conformance` (`shared_bd_hive`, `default_hive`) | backend |
+| `test_runtime_loop_contract`, `test_bd_session_reads_real_service`, `test_intake_api_store_real_service`, `test_work_queue` (its `real_service` case) | backend |
+| `test_localloop_int`, `test_integration_templates_int` (`harness.integration_templates`) | backend since bh-ry0i0n |
+| `test_hq_backup_server_mode_int` | host: the HQ backup writes a Dolt native backup to a host `file://` path the server itself must reach; a container server writes inside the container |
+| `test_bd_floor_real_store_int` | host: each store must be created by a specific bd binary (a 1.3.x and the 1.4.0 test bd), which is the subject |
+| `test_hive_forward_int` | host: an external-mode store against the test's own TLS-only `dolt sql-server` (the TLS server is the subject) |
+| `packages/beadhive-bd-cli` (`test_coordination_int`, `test_ports_real_bd`), `packages/beadhive-core` (`test_core_*_real_service`) | host: package tests never import the root harness |
+| `scripts/test_bd_next.py` | host: refuses to run its suites outside the fence |
+
 ## Hang watchdog
 
 The parallel `just test` and `just test-integration-land` recipes run under
