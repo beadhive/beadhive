@@ -12,6 +12,7 @@ import tempfile
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -33,6 +34,8 @@ from beadhive import (
     state_stream,
 )
 from beadhive import frame_bridge_upstream as upstream
+from beadhive.frame_bridge_daemon import CALL_DEADLINE_ENV
+from harness.clock import ClockedEventLoop, FakeClock
 from harness.waits import waits_held
 
 NOW = 1_800_000_000
@@ -1364,3 +1367,131 @@ def test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources
     [item] = response.json()["items"]
     assert item["hiveId"] == "github/beadhive/beadhive"
     assert item["availability"] == "available"
+
+
+class _HungDaemonLoop(ClockedEventLoop):
+    """The daemon's side of a Factory bridge on an injected clock: a connection that is never
+    made or, with *connects*, one that is made and never answered."""
+
+    def __init__(self, clock: FakeClock, *, connects: bool) -> None:
+        super().__init__(clock)
+        self._connects = connects
+        self.reached = asyncio.Event()
+
+    async def create_connection(self, protocol_factory, host=None, port=None, **_kwargs):
+        assert (host, port) == ("127.0.0.1", 8737)
+        if not self._connects:
+            self.reached.set()
+            await asyncio.Event().wait()
+        ours, self._daemon_side = socket.socketpair()
+        ours.setblocking(False)
+        self._daemon_side.setblocking(False)
+        self._reading = self.create_task(self._read_request())
+        return await super().create_connection(protocol_factory, sock=ours)
+
+    async def _read_request(self) -> None:
+        await self.sock_recv(self._daemon_side, 1)
+        self.reached.set()
+
+    def close(self) -> None:
+        if self._connects:
+            self._daemon_side.close()
+        super().close()
+
+
+@pytest.mark.parametrize(
+    ("connects", "configured", "request_deadline_ms", "due", "refusal"),
+    [
+        (False, None, 30_000, 5.0, (503, "source_unavailable")),
+        (False, "2.5", 30_000, 2.5, (503, "source_unavailable")),
+        (False, "2.5", 1_500, 1.5, (504, "upstream_timeout")),
+        (True, "2.5", 30_000, 30.0, (504, "upstream_timeout")),
+    ],
+    ids=["connect-default", "connect-configured", "request-first", "read-never-answers"],
+)
+def test_factory_deadlines_end_a_hung_daemon_call_when_due_and_no_earlier(
+    connects: bool,
+    configured: str | None,
+    request_deadline_ms: int,
+    due: float,
+    refusal: tuple[int, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Factory launcher's own application and daemon transport, on an injected clock.
+
+    The operator bounds the connect; the Gateway's request deadline bounds the whole call, and
+    alone bounds a daemon that accepts and never answers.
+    """
+
+    async def settle() -> None:
+        for _ in range(100):  # more loop turns than an expired deadline needs to answer
+            await asyncio.sleep(0)
+
+    if configured is None:
+        monkeypatch.delenv(CALL_DEADLINE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(CALL_DEADLINE_ENV, configured)
+    fixture = _fixture()
+    enrollment = {
+        "host_id": "factory",
+        "instance_id": "dev/demo",
+        "factory_id": "development",
+        "primary_hive_id": "github/beadhive/beadhive",
+    }
+    monkeypatch.setattr(
+        frame_bridge_factory.bh_config, "load", lambda: {"host": {"frame_bridge": enrollment}}
+    )
+    monkeypatch.setattr(
+        frame_bridge_factory,
+        "load_gateway_verifier_set",
+        lambda *_args, **_kwargs: fixture.verifier_store.active,
+    )
+    monkeypatch.setattr(
+        frame_bridge_factory.daemon_auth,
+        "load_bearer_file",
+        lambda _path: daemon_auth.SecretBearer("bh1.frame-bridge." + "d" * 43),
+    )
+    monkeypatch.setattr(
+        frame_bridge_factory,
+        "build_private_frame_bridge_application",
+        partial(upstream.build_private_frame_bridge_application, now=lambda: NOW),
+    )
+    app = frame_bridge_factory.create_application(
+        paths=frame_bridge_factory.FactoryServicePaths(state_directory=tmp_path)
+    )
+    target = (
+        f"{BASE}/instances/dev%2Fdemo/hives/github%2Fbeadhive%2Fbeadhive/events"
+        "?subscription=source-subscription"
+    )
+    headers = {
+        **_headers(fixture, target=target, scope="upstream:events"),
+        "X-Beadhive-Deadline-Ms": str(request_deadline_ms),
+    }
+    clock = FakeClock()
+    loop = _HungDaemonLoop(clock, connects=connects)
+
+    async def exercise() -> httpx.Response:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://frame-bridge.invalid",
+                timeout=None,
+            ) as client,
+        ):
+            call = asyncio.create_task(client.get(target, headers=headers))
+            while not loop.reached.is_set() and not call.done():
+                await asyncio.sleep(0)
+            assert loop.reached.is_set(), "the call never reached the daemon"
+            await settle()  # the client is done sending: only its read is left
+            clock.advance(due - 0.001)
+            await settle()
+            assert not call.done(), "the call ended before its deadline"
+            clock.advance(0.001)
+            await settle()
+            assert call.done(), "the call outlived its deadline"
+            return call.result()
+
+    response = asyncio.run(exercise(), loop_factory=lambda: loop)
+    assert (response.status_code, response.json()["error"]["code"]) == refusal

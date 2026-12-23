@@ -102,9 +102,10 @@ is guarded by a recursive exact-value and wire-type `frame_bridge_payload_is_all
 before JSON serialization. Runtime sources implement an async, cancellation-aware port and must move
 any blocking storage access behind their own cancellable boundary. Discovery availability,
 snapshot availability, snapshot reads, commands, and stream opens have independent concurrency
-bulkheads. Calls have a five-second deadline, saturation fails unavailable immediately instead
-of creating an internal queue, and ASGI shutdown cancels and joins every admitted runtime
-operation or event read.
+bulkheads. Calls have a deadline, five seconds by default, saturation fails unavailable
+immediately instead of creating an internal queue, and ASGI shutdown cancels and joins every
+admitted runtime operation or event read. A closed stream frees its subject's slot as soon as the
+server sees the disconnect, not at the next re-authorization.
 
 ## Owned-host Development profile
 
@@ -143,6 +144,18 @@ when Host is exactly `127.0.0.1:8787` and Origin is exactly `tauri://localhost`.
 bearers in this mode, ordinary browser origins such as `http://127.0.0.1` and `http://localhost`,
 and alternate Host spellings. An unknown profile value fails startup. The profile selector
 carries no endpoint value or credential.
+
+`BEADHIVE_FRAME_BRIDGE_CALL_DEADLINE_SECONDS` sets the runtime call deadline, and the connect
+bound of the daemon client behind it, to a number of seconds between 0.01 and 60. Without it both
+stay at five seconds; any other value fails startup. In the Factory profile
+(`beadhive.frame_bridge_factory`) it sets the daemon connect bound only, with the same default and
+limits: there, each call's deadline is the one the Gateway sends in `X-Beadhive-Deadline-Ms`.
+
+The process reports readiness with the `sd_notify(3)` protocol: when `NOTIFY_SOCKET` names a Unix
+datagram socket, it sends `READY=1` once, after its listener is open. A supervisor or a test can
+wait for that message or for the process to exit, instead of polling the health route against a
+deadline. Without `NOTIFY_SOCKET` nothing is sent. A credential or configuration that fails
+startup ends the process without the message.
 
 [`deploy/systemd/beadhive-frame-bridge-dev.service.example`](../deploy/systemd/beadhive-frame-bridge-dev.service.example)
 is the least-privilege user-service template. It has no capabilities, writable home, device

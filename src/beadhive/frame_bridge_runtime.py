@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
+import socket
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
@@ -30,13 +32,18 @@ from .frame_bridge import (
     DevelopmentFrameBridgeConfig,
     DevelopmentInstanceRegistry,
     RemoteInstance,
+    RuntimeCallPolicy,
     StaleCommandScope,
     StaleEventCursor,
     build_development_frame_bridge_application,
 )
 from .frame_bridge_daemon import (
+    CALL_DEADLINE_ENV,
+    DEFAULT_CALL_DEADLINE_SECONDS,
     DEFAULT_DAEMON_ORIGIN,
+    call_deadline_seconds,
     configured_daemon_origin,
+    daemon_client,
     validate_daemon_origin,
 )
 
@@ -56,6 +63,10 @@ _INTERNAL_WORK_ITEM_TYPES = frozenset({"event", "gate"})
 _SNAPSHOT_REVISION = re.compile(r"sha256:[0-9a-f]{64}\Z")
 SOURCE_MODE_ENV = "BEADHIVE_FRAME_BRIDGE_SOURCE_MODE"
 NETWORK_PROFILE_ENV = "BEADHIVE_FRAME_BRIDGE_NETWORK_PROFILE"
+#: The service-manager readiness socket (``sd_notify(3)``): unset means nobody is waiting.
+READY_SOCKET_ENV = "NOTIFY_SOCKET"
+#: uvicorn's exit status when its application did not start (``uvicorn.main.STARTUP_FAILURE``).
+_EXIT_STARTUP_FAILURE = 3
 
 
 def network_origins(profile: str | None) -> tuple[str, str]:
@@ -132,17 +143,14 @@ class LoopbackGatewayReadSource:
         authorized_subjects: frozenset[str],
         client: httpx.AsyncClient | None = None,
         daemon_origin: str = LOOPBACK_ORIGIN,
+        deadline_seconds: float = DEFAULT_CALL_DEADLINE_SECONDS,
     ) -> None:
         if not isinstance(daemon_bearer, daemon_auth.SecretBearer):
             raise TypeError("daemon_bearer must be a SecretBearer")
         if not authorized_subjects:
             raise ValueError("authorized_subjects must not be empty")
         daemon_origin = validate_daemon_origin(daemon_origin)
-        self._client = client or httpx.AsyncClient(
-            base_url=daemon_origin,
-            timeout=httpx.Timeout(5.0, read=None),
-            trust_env=False,
-        )
+        self._client = client or daemon_client(daemon_origin, deadline_seconds)
         if str(self._client.base_url).rstrip("/") != daemon_origin:
             raise ValueError("Frame Bridge daemon client must use the configured loopback origin")
         self._daemon_auth = _LoopbackDaemonAuth(daemon_bearer)
@@ -587,15 +595,12 @@ class LoopbackDemoRuntime:
         daemon_bearer: daemon_auth.SecretBearer,
         client: httpx.AsyncClient | None = None,
         daemon_origin: str = LOOPBACK_ORIGIN,
+        deadline_seconds: float = DEFAULT_CALL_DEADLINE_SECONDS,
     ) -> None:
         if not isinstance(daemon_bearer, daemon_auth.SecretBearer):
             raise TypeError("daemon_bearer must be a SecretBearer")
         daemon_origin = validate_daemon_origin(daemon_origin)
-        self._client = client or httpx.AsyncClient(
-            base_url=daemon_origin,
-            timeout=httpx.Timeout(5.0, read=None),
-            trust_env=False,
-        )
+        self._client = client or daemon_client(daemon_origin, deadline_seconds)
         if str(self._client.base_url).rstrip("/") != daemon_origin:
             raise ValueError("Frame Bridge daemon client must use the configured loopback origin")
         self._daemon_auth = _LoopbackDaemonAuth(daemon_bearer)
@@ -754,9 +759,16 @@ def create_application():
     source_mode = os.environ.get(SOURCE_MODE_ENV)
     if source_mode not in {"generated", "live"}:
         raise RuntimeError(f"{SOURCE_MODE_ENV} must be explicitly set to generated or live")
+    runtime_calls = RuntimeCallPolicy(
+        deadline_seconds=call_deadline_seconds(os.environ.get(CALL_DEADLINE_ENV))
+    )
     daemon_bearer = daemon_auth.load_bearer_file(daemon_bearer_path)
     daemon_origin = configured_daemon_origin(bh_config.load())
-    runtime = LoopbackDemoRuntime(daemon_bearer=daemon_bearer, daemon_origin=daemon_origin)
+    runtime = LoopbackDemoRuntime(
+        daemon_bearer=daemon_bearer,
+        daemon_origin=daemon_origin,
+        deadline_seconds=runtime_calls.deadline_seconds,
+    )
     if source_mode == "generated":
         read_source = gateway_read.load_packaged_development_source(
             authorized_subjects=authorized_subjects
@@ -797,6 +809,7 @@ def create_application():
         config=config,
         verifier=verifier,
         registry=DevelopmentInstanceRegistry(instances={DEVELOPMENT_INSTANCE_ID: instance}),
+        runtime_calls=runtime_calls,
         read_source=read_source,
         experience_source=experience_source,
         telemetry=telemetry,
@@ -805,13 +818,49 @@ def create_application():
     return app
 
 
+def notify_ready(address: str | None) -> None:
+    """Send ``READY=1`` to the readiness socket of whoever started this process, if any.
+
+    The ``sd_notify(3)`` protocol: *address* is a Unix datagram socket path, or ``@name`` for an
+    abstract one. A supervisor that is gone or refuses the message never stops the bridge.
+    """
+    if not address:
+        return
+    target = "\0" + address[1:] if address.startswith("@") else address
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
+            notifier.connect(target)
+            notifier.sendall(b"READY=1")
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Frame Bridge readiness could not be reported (%s)", type(exc).__name__
+        )
+
+
+def serve(app: Any, **options: Any) -> None:
+    """``uvicorn.run`` for one in-process server that reports readiness once it listens."""
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            await super().startup(sockets=sockets)
+            if self.started:
+                notify_ready(os.environ.get(READY_SOCKET_ENV))
+
+    server = Server(uvicorn.Config(app, **options))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        raise SystemExit(_EXIT_STARTUP_FAILURE)
+
+
 def main() -> None:
     """Serve only on loopback; Cloudflared is the sole external transport."""
     from . import fence_data
 
     fence_data.register()  # the product in-data fence resolver, before any guard path (bh-uz46l)
-    import uvicorn
-
     from . import hq_authority_enforce
 
     try:
@@ -825,7 +874,7 @@ def main() -> None:
     # The release this bridge actually runs, for `bh doctor` / `bh host eligible` (bh-3n5p1h).
     process_versions.record("frame-bridge")
     try:
-        uvicorn.run(
+        serve(
             "beadhive.frame_bridge_runtime:create_application",
             factory=True,
             host="127.0.0.1",
