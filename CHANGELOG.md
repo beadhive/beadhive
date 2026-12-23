@@ -13,6 +13,37 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.9 (2026-12-23)
+
+### Feat
+
+- **native**: read the schema-2 effective-config entry and answer from a verified hit
+- **config**: write a schema-2 shared effective-config entry for native readers
+- **tests**: Dolt testcontainers store backend for unfenced runs (bh-ry0i0n)
+
+### Fix
+
+- **tests**: allow BdHive._init_store in raw-bd boundary allowlist (bh-8vg7uh.3)
+- **native**: delegate before the port when the payload's exit words are unknown
+- **native**: write --version as a buffered print, word write errors by errno, delegate a git that cannot start
+- **native**: write answers as the payload's streams do and decide delegations before bd runs
+- **native**: delegate work brief on an entry hit before any process starts
+- **native**: run no bd before a delegation on an entry hit
+- **native**: delegate a two-stream bd forward and stop at a failed banner on a hit
+- **native**: write the authority banner before a verified hit's answer
+- **native**: delegate config get on a string holding an escape
+- **native**: hold a verified entry's payload to the strict subset
+- **config**: refuse native reads under case variants of the names Env matches
+- **config**: refuse native reads under legacy WS_* aliases; count every startup nudge
+- **config**: record startup nudges only for a full CLI writer; name the HOST file in the entry
+- **tests**: give every container store its own database, not its prefix's (bh-nivsty)
+- **tests**: contain bd serve and its proxy to the test run that started it (bh-pi6b33)
+- **config**: refuse fence mechanism names that break the name rule (bh-8xlylb)
+
+### Perf
+
+- **validation**: check-subset recipes for the packages, bd-cli and hq-storage keys
+
 ## v0.54.8 (2026-12-23)
 
 ## v0.54.7 (2026-12-23)
