@@ -1,0 +1,22 @@
+{
+  "bead": "bh-gc88io",
+  "commit": "c275f9a45a8a2185322566d01dd25d644c9ae0fd",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "640f9559c8417f40fa7e624e57ef0deb8abc1577"
+}
