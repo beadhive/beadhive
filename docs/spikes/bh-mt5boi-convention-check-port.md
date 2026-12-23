@@ -281,7 +281,7 @@ re-measured.
 |---|---|---|---|
 | factory | Debian 13, glibc 2.41, x86_64 | `actual 0.25.0` runs | measured |
 | bh's own container image | Debian trixie base, glibc 2.41 (`docs/CONTAINER.md`) | meets 2.39 | read in repo; not run |
-| the Mac (`xeno-mac`) | macOS; the darwin packages have no glibc. Their postinstall runs `codesign --sign -` (ad hoc) and says Apple Developer signing is "under review", so the binary is not notarized | Gatekeeper may block it (the postinstall says so) | measured (tarball); not run on a Mac |
+| the operator Mac | macOS; the darwin packages have no glibc. Their postinstall runs `codesign --sign -` (ad hoc) and says Apple Developer signing is "under review", so the binary is not notarized | Gatekeeper may block it (the postinstall says so) | measured (tarball); not run on a Mac |
 | bead frames | `bead-frame-01/02/03` are retired (`hq-service-only-hq-store-adr.md`); the OS of today's frames is not in the repo | unknown | read in repo; not measured |
 | any glibc below 2.39 | for example Debian 12 (2.36), as `docs/CONTAINER.md` found for baml | cannot run it | inferred from the symbol versions |
 
