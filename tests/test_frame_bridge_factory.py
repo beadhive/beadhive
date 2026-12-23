@@ -83,7 +83,14 @@ def test_create_application_loads_root_verifier_and_service_bearer(
         return verifier_set
 
     class Source:
-        def __init__(self, *, daemon_bearer: object, instance: object, daemon_origin: str) -> None:
+        def __init__(
+            self,
+            *,
+            daemon_bearer: object,
+            instance: object,
+            daemon_origin: str,
+            deadline_seconds: float,
+        ) -> None:
             observed["daemon_origin"] = daemon_origin
             observed["source"] = self
             observed["source_arguments"] = (daemon_bearer, instance)

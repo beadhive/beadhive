@@ -10,6 +10,7 @@ See docs/TEST_PROCESS_POLICY.md for when to use this vs ``time-machine`` or data
 
 from __future__ import annotations
 
+import asyncio
 import math
 from datetime import UTC, datetime, timedelta
 
@@ -97,3 +98,19 @@ def patch_module_time(monkeypatch, clock: FakeClock, *modules) -> None:
     """
     for module in modules:
         monkeypatch.setattr(module, "time", _ModuleTime(clock))
+
+
+class ClockedEventLoop(asyncio.SelectorEventLoop):
+    """An event loop on a ``FakeClock``: every ``asyncio`` deadline, timer and sleep in the code
+    under test (``asyncio.timeout``, ``asyncio.wait(timeout=...)``, ``httpx`` timeouts) comes due
+    when the test advances the clock, and never because the host was slow.
+
+    I/O stays real. Run with ``asyncio.run(main(), loop_factory=lambda: ClockedEventLoop(clock))``.
+    """
+
+    def __init__(self, clock: FakeClock) -> None:
+        super().__init__()
+        self._fake_clock = clock
+
+    def time(self) -> float:
+        return self._fake_clock.monotonic()

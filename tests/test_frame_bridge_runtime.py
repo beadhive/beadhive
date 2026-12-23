@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+import socket
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
 import pytest
+import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
@@ -20,6 +23,7 @@ from beadhive import (
     gateway_read,
     operator_contract,
 )
+from harness.clock import ClockedEventLoop, FakeClock
 
 EPOCH = "123e4567e89b42d3a456426614174000"
 REVISION = "sha256:" + "a" * 64
@@ -880,3 +884,219 @@ def test_public_health_is_exact_host_only_and_origin_free() -> None:
     healthy, browser = asyncio.run(exercise())
     assert healthy.json() == {"live": True, "contractVersion": "gateway.v1"}
     assert browser.status_code == 403
+
+
+DEMO_CURSOR = "123e4567-e89b-42d3-a456-426614174000:1"
+LOCAL_ORIGIN = {"Origin": frame_bridge.LOCAL_DESKTOP_APP_ORIGIN}
+
+
+def _local_desktop_application(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transport: httpx.AsyncBaseTransport
+) -> tuple[Starlette, list[float]]:
+    """The application the installed bridge serves, over *transport* instead of a daemon socket,
+    and the deadline each daemon client was built with."""
+    daemon_bearer = tmp_path / "daemon-bearer"
+    daemon_bearer.write_text(DAEMON_BEARER, encoding="ascii")
+    daemon_bearer.chmod(0o600)
+    monkeypatch.setenv(frame_bridge_runtime.NETWORK_PROFILE_ENV, "local-desktop")
+    monkeypatch.setenv(frame_bridge_runtime.SOURCE_MODE_ENV, "live")
+    monkeypatch.setenv("BEADHIVE_FRAME_BRIDGE_DAEMON_CREDENTIAL_FILE", str(daemon_bearer))
+    monkeypatch.setattr(frame_bridge_runtime.bh_config, "load", lambda: {})
+    deadlines: list[float] = []
+
+    def daemon_client(origin: str, deadline_seconds: float) -> httpx.AsyncClient:
+        deadlines.append(deadline_seconds)
+        return httpx.AsyncClient(transport=transport, base_url=origin)
+
+    monkeypatch.setattr(frame_bridge_runtime, "daemon_client", daemon_client)
+    return frame_bridge_runtime.create_application(), deadlines
+
+
+@pytest.mark.parametrize("configured", [None, "2.5"], ids=["default", "configured"])
+@pytest.mark.parametrize("operation", ["snapshot", "events"])
+def test_a_hung_daemon_call_ends_at_the_deadline_and_no_earlier(
+    operation: str, configured: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bridge's production call deadline, on an injected clock: it ends a daemon read that
+    never answers exactly when it is due, and frees what the call held."""
+    if configured is None:
+        monkeypatch.delenv(frame_bridge_runtime.CALL_DEADLINE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(frame_bridge_runtime.CALL_DEADLINE_ENV, configured)
+    deadline = 5.0 if configured is None else float(configured)
+    clock = FakeClock()
+    daemon_reads = 0
+    hung = asyncio.Event()
+
+    async def daemon(request: httpx.Request) -> httpx.Response:
+        nonlocal daemon_reads
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "live", "ready": True})
+        daemon_reads += 1
+        hung.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    app, deadlines = _local_desktop_application(tmp_path, monkeypatch, httpx.MockTransport(daemon))
+    assert deadlines == [deadline]
+
+    async def exercise() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=frame_bridge.LOCAL_DESKTOP_GATEWAY_ORIGIN,
+            timeout=None,
+        ) as client:
+            # Twice: the first call's concurrency slot is free again for the second.
+            for attempt in (1, 2):
+                hung.clear()
+                call = asyncio.create_task(
+                    client.get(
+                        f"/v1/instances/dev/demo/{operation}",
+                        params={"cursor": DEMO_CURSOR} if operation == "events" else {},
+                        headers=LOCAL_ORIGIN,
+                    )
+                )
+                # Everything here runs on the loop, so a refused call ends in a few turns too.
+                while not hung.is_set() and not call.done():
+                    await asyncio.sleep(0)
+                assert daemon_reads == attempt, "the call never reached the daemon"
+                clock.advance(deadline - 0.001)
+                for _ in range(100):  # more loop turns than an expired deadline needs to answer
+                    await asyncio.sleep(0)
+                assert not call.done(), "the call ended before its deadline"
+                clock.advance(0.001)
+                response = await call
+                assert response.status_code == 503
+                assert response.json()["error"]["code"] == "runtime_unavailable"
+
+    asyncio.run(exercise(), loop_factory=lambda: ClockedEventLoop(clock))
+
+
+@asynccontextmanager
+async def _serving(app, clock: FakeClock) -> AsyncIterator[str]:
+    """One Uvicorn server for *app* on a loopback port; its origin.
+
+    The listener is open before the server starts, so a client's connection waits in its backlog
+    and nothing polls for readiness. Uvicorn's own ticks run on *clock*, which only shutdown moves.
+    """
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.setblocking(False)
+    server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="critical"))
+    serving = asyncio.create_task(server.serve(sockets=[listener]))
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        while not serving.done():
+            clock.advance(0.1)
+            await asyncio.sleep(0)
+        await serving
+
+
+@pytest.mark.parametrize("delivered", [0, 1], ids=["idle", "after-an-event"])
+def test_a_running_bridge_frees_the_subjects_stream_slot_when_the_client_disconnects(
+    delivered: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bridge process admits one stream per subject and frees that slot on disconnect alone.
+
+    A real client drops a real connection to one Uvicorn server. The handshake is the bridge
+    finishing the dropped request; the clock never moves meanwhile, so neither the call deadline
+    nor the re-authorization interval can be what freed the slot, and no reconnect is retried.
+    """
+    clock = FakeClock()
+    subscribed = 0
+    finished: list[asyncio.Event] = []  # one per request, in arrival order
+
+    class Feed(httpx.AsyncByteStream):
+        """A daemon event stream that carries *delivered* events and then stays open."""
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for sequence in range(2, 2 + delivered):
+                data = json.dumps({"revision": REVISION})
+                yield f"id: {EPOCH}:{sequence}\ndata: {data}\n\n".encode()
+            await asyncio.Event().wait()
+
+    async def daemon(_request: httpx.Request) -> httpx.Response:
+        nonlocal subscribed
+        subscribed += 1
+        return httpx.Response(200, stream=Feed())
+
+    app, _ = _local_desktop_application(tmp_path, monkeypatch, httpx.MockTransport(daemon))
+
+    async def observed(scope, receive, send) -> None:
+        done = asyncio.Event()
+        if scope["type"] == "http":
+            finished.append(done)
+        try:
+            await app(scope, receive, send)
+        finally:
+            done.set()
+
+    async def exercise() -> None:
+        async with _serving(observed, clock) as origin:
+            url = f"{origin}/v1/instances/dev/demo/events?cursor={DEMO_CURSOR}"
+            headers = {**LOCAL_ORIGIN, "Host": "127.0.0.1:8787"}
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+                async with client.stream("GET", url, headers=headers) as first:
+                    assert first.status_code == 200
+                    lines = first.aiter_lines()
+                    for _ in range(delivered):
+                        assert await anext(lines) == f"id: {DEMO_CURSOR[:-1]}2"
+                    # While the first stream is open its slot is taken, and the refusal happens
+                    # before the daemon hears of a second subscription.
+                    refused = await client.get(url, headers=headers)
+                    assert refused.status_code == 503
+                    assert subscribed == 1
+                    assert not finished[0].is_set()
+
+                await finished[0].wait()
+
+                async with client.stream("GET", url, headers=headers) as second:
+                    assert second.status_code == 200, "the disconnect did not free the slot"
+                    assert subscribed == 2
+
+    asyncio.run(exercise(), loop_factory=lambda: ClockedEventLoop(clock))
+
+
+@pytest.mark.parametrize("abstract", [False, True], ids=["path", "abstract"])
+def test_readiness_is_one_sd_notify_message(abstract: bool, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)  # a relative socket path stays inside sun_path's 108 bytes
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as supervisor:
+        if abstract:
+            supervisor.bind("")
+            address = "@" + supervisor.getsockname()[1:].decode("ascii")
+        else:
+            supervisor.bind("ready.sock")
+            address = "ready.sock"
+        frame_bridge_runtime.notify_ready(address)
+        assert supervisor.recv(64, socket.MSG_DONTWAIT) == b"READY=1"
+        with pytest.raises(BlockingIOError):
+            supervisor.recv(64, socket.MSG_DONTWAIT)
+
+
+def test_readiness_without_a_listening_supervisor_never_stops_the_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    frame_bridge_runtime.notify_ready(None)
+    assert not caplog.records
+    frame_bridge_runtime.notify_ready("gone.sock")
+    assert "readiness could not be reported" in caplog.text
+
+
+def test_a_bridge_that_does_not_start_exits_nonzero_and_never_reports_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @asynccontextmanager
+    async def failing_startup(_app):
+        raise RuntimeError("startup failed")
+        yield
+
+    reported: list[str | None] = []
+    monkeypatch.setattr(frame_bridge_runtime, "notify_ready", reported.append)
+    with pytest.raises(SystemExit) as stopped:
+        frame_bridge_runtime.serve(
+            Starlette(lifespan=failing_startup), host="127.0.0.1", port=0, log_level="critical"
+        )
+    assert stopped.value.code == 3
+    assert reported == []

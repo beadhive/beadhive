@@ -181,6 +181,7 @@ hung test. Pick the clock by where the time is read:
 | The code under test... | Use | Why |
 |---|---|---|
 | takes a clock through a seam (`StateClock.now()`, a `stop=` / sleep callable such as `SessionRenewer.run`) | `tests/harness/clock.py` `FakeClock` | Explicit, deterministic, no global patching; `sleep()` advances instead of blocking and `monotonic()` never decreases. |
+| waits through `asyncio` (`asyncio.timeout`, `asyncio.wait(timeout=...)`, `httpx` timeouts) | `ClockedEventLoop(FakeClock())` from `tests/harness/clock.py` as the `loop_factory` | Deadlines come due only when the test advances the clock, at their production values; I/O stays real. |
 | reads `time.time()`, `time.monotonic()`, or `datetime.now()` directly and cannot take a seam | `time-machine` (`time_machine.travel`) | Patches the process clocks in-test; prefer adding a seam when you own the code. |
 | expires on the Dolt server clock (`UTC_TIMESTAMP()` in SQL) | Data-driven expiry: write rows whose timestamps are already past or far future | Neither fake clock reaches the server; do not sleep to let a row expire. |
 | waits for another process (server, worker, subprocess) | A readiness handshake (poll a socket, file, or status with a bounded deadline) | Sleeping a guessed interval races under `-n auto`; see the contention note in the hang watchdog. |
