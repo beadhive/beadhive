@@ -31,6 +31,7 @@ from beadhive import guard, work, work_dispatch, work_queue
 from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 from beadhive_beads_client.service import ServiceUnavailable
 from beadhive_core import QUEUE_CAPABILITIES
+from harness import server_store
 from harness.beads import own_store_env
 
 _CP = namedtuple("CP", "returncode stdout stderr")
@@ -577,14 +578,9 @@ def _init_owned_scratch_hive(path: Path) -> None:
     default `bd init` shape cannot serve HTTP at all. Mirrors
     `packages/beadhive-core/tests/test_core_queue_real_service.py`'s fixture of the same name."""
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
-    subprocess.run(
-        ["bd", "init", "--server", "--prefix", "smx", "--non-interactive"],
-        cwd=path,
-        env=own_store_env(),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    # the store's own server inside the fence, a database in the worker's container outside it
+    # (bh-nivsty)
+    server_store.init_server(path, "smx")
 
 
 def _reap_owned_scratch_hive(beads_dir: Path) -> None:
@@ -702,4 +698,5 @@ def test_next_releases_and_refuses_a_seat_mismatch_against_a_real_service(tmp_pa
             if proc.poll() is None:
                 proc.kill()
     finally:
+        server_store.stop_server(tmp_path)
         _reap_owned_scratch_hive(tmp_path / ".beads")

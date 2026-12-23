@@ -47,9 +47,9 @@ from beadhive.gate_resolution import GateResolution
 from beadhive.modules.config.contracts import SCHEMA_VERSION
 from beadhive.modules.config.domain import runtime_names
 from beadhive.runtime import RoleHandle
-from harness.beads import own_store_env, skip_if_no_bd
+from harness import server_store
+from harness.beads import skip_if_no_bd
 from harness.clock import FakeClock
-from harness.world import reap_dolt_server
 
 pytestmark = [pytest.mark.integration, pytest.mark.dolt_server, skip_if_no_bd]
 
@@ -83,20 +83,14 @@ def async_test(fn):
 
 
 class Store:
-    """A real `bd init --server` store under a test's tmp dir (server mode: `bd sql` exists)."""
+    """A real `bd init --server` store under a test's tmp dir (server mode: `bd sql` exists),
+    served from this run's backend (:func:`harness.server_store.init_server`, bh-nivsty): its
+    own host `dolt sql-server` inside the fence, a database in the worker's container outside."""
 
     def __init__(self, path: Path):
         self.path = path
         path.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["bd", "init", "--server", "--prefix", "lc", "--non-interactive"],
-            cwd=str(path),
-            env=own_store_env(),
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=_BD_TIMEOUT,
-        )
+        server_store.init_server(path, "lc")
 
     def bd(self, *args: str, actor: str = ACTOR) -> str:
         done = subprocess.run(
@@ -149,7 +143,7 @@ def store(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     scratch = Store(tmp_path / "hive")
     yield scratch
-    reap_dolt_server(scratch.path / ".beads")
+    server_store.stop_server(scratch.path)
 
 
 # ---- the Gas-City-shaped runtime ----------------------------------------------------------------
