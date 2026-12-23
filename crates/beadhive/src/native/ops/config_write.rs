@@ -701,6 +701,9 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Linux only: APFS refuses to create a name that is not UTF-8 (`EILSEQ`), so the
+    /// case cannot arise on macOS.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_non_utf8_cache_name_delegates_the_write_untouched() {
         use std::ffi::OsStr;
