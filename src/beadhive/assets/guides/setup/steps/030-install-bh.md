@@ -25,8 +25,9 @@ step:
       `#default` (it carries no bh):
         nix profile add github:beadhive/beadhive/stable#stable
 
-      pypi — pick the FIRST installer preflight found on this machine, in
-      this order (uv, then pipx, then pip, then Homebrew):
+      pypi — ONLY when 020 forced it (no other route can run). It is no
+      longer the path forward. Pick the FIRST installer preflight found on
+      this machine, in this order (uv, then pipx, then pip, then Homebrew):
         uv tool install --force 'beadhive[otel]'
         pipx install --force 'beadhive[otel]'
         pip install --upgrade 'beadhive[otel]'
@@ -38,13 +39,41 @@ step:
       line carries none. Use `latest#latest` instead only if the user asks
       to follow every release.
 
+      BH-MCP: the installer script and cargo binstall ship only `bh`. The
+      Claude Code plugin and OpenCode run `bh-mcp`, so offer the link after
+      either: `ln -sf bh ~/.beadhive/bin/bh-mcp` (binstall: `~/.cargo/bin`).
+
+      MOVING OFF: on the native or managed route, if `uv tool list`,
+      `pipx list` or `pip show beadhive` still shows a copy, moving off is
+      STRONGLY recommended immediately. FIRST check what depends on it.
+      NEVER run `uv tool uninstall` on a host that has adopted the release
+      pointer, even if the grep below is empty: uv deletes the pointer's
+      links in ~/.local/bin (bh, bh-mcp, bh-host-daemon). It has adopted if
+      `ls -l ~/.local/bin/bh*` shows links into .beadhive (or BH_HOME), or
+      `bh host runtime status` names a `current` release.
+      Do NOT uninstall on any other host with a daemon, frame or beadhive
+      unit while a unit, drop-in or link depends on the old copy:
+        grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user
+        (macOS: grep ~/Library/LaunchAgents the same way)
+      Such a host runs `bh host runtime adopt` (non-frame; possibly with
+      `--allow-unverified-launcher`), then `stage`, `switch`, `confirm`; a
+      frame follows docs/runbooks/adopt-release-pointer.md. Do not uninstall
+      either while the user needs the `github` or `xtdb` extra or a `--with`
+      plugin package (no replacement yet), and never for a `just install`
+      source build. Otherwise offer the matching command, wait for approval,
+      and run it, so the old copy does not shadow the new one:
+        uv tool uninstall beadhive
+        pipx uninstall beadhive
+        pip uninstall beadhive
+      Keep `uv` itself: the native bh uses it to fetch its Python payload.
+
       --force / --upgrade is load-bearing on the pypi route, not
       decoration. Without it an already-installed bh makes the installer a
       no-op that still exits 0.
 
       If the managed command fails with `nix: command not found`, that is
       the expected fall-through and not an error to escalate: go back to
-      020 and take the native route (or PyPI) from there.
+      020 and take the native route from there.
   verify:
     type: script
     script: scripts/verify-bh-version.sh
@@ -72,8 +101,8 @@ step:
 ---
 
 This step installs `bh` by the route recorded at 020: **native** (the supported default, the
-release Rust `bh`), **managed** (the second supported path, the Nix flake bundle `stable#stable`)
-or **pypi** (the best-effort fallback).
+release Rust `bh`) or **managed** (the second supported path, the Nix flake bundle
+`stable#stable`). **pypi** is only the forced case and is no longer the path forward.
 
 The managed route installs the channel bundle, not the toolchain-only `#default`: `#default` has no
 `bh` in it, and the bundle brings `bh` and the pinned toolchain in one command, stamped with its
@@ -141,5 +170,5 @@ export PATH="$HOME/.local/bin:$PATH"
 ## `nix: command not found` is a fall-through, not a failure
 
 If the managed command fails that way, nix was never installed (step 020 offers it and waits;
-this Guide never installs it). The correct response is to return to 020 and take the native route,
-or PyPI if the user prefers. Do not escalate it as an install error.
+this Guide never installs it). The correct response is to return to 020 and take the native
+route. Do not escalate it as an install error.

@@ -1,10 +1,10 @@
 """Detect more than one ``bh`` on PATH and say which wins (bh-ej1845).
 
-ADR A12 (docs/design/rust-front-end-python-payload-adr.md) makes the PyPI wheel the primary
-binary channel: inside a uv tool env the wheel's ``bh`` is the Rust front door on the three
-platform-wheel targets and the Python console script everywhere else. Standalone archives and
-Homebrew put the shim elsewhere. A host can carry several of these at once, and PATH order alone
-decides which one runs, so ``bh setup check`` and ``bh doctor`` surface it.
+The native routes (standalone archive, Homebrew) are primary. A uv tool env, where the wheel's
+``bh`` is the Rust front door on the three platform-wheel targets and the Python console script
+everywhere else, is no longer the path forward (bh-xl9udo, superseding ADR A12 on this point). A
+host can carry several of these at once, and PATH order alone decides which one runs, so
+``bh setup check`` and ``bh doctor`` surface it.
 
 The core, :func:`detect`, is PURE over an ordered candidate list plus injected :class:`Probes`.
 Nothing here reads the real PATH or the real home directory unless the caller asks for the
@@ -18,22 +18,35 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
-#: Channels, in the A12 vocabulary. The first two are the expected primary channel.
+#: Channels, in the A12 vocabulary. The two shim channels are the expected ones.
 WHEEL_RUST = "wheel-rust"  # uv tool env, ELF/Mach-O: a platform wheel's Rust `bh`
 WHEEL_PYTHON = "wheel-python"  # uv tool env, script: the pure wheel's Python `bh`
 STANDALONE_SHIM = "standalone-shim"  # a native binary outside any tool env (archive)
 HOMEBREW_SHIM = "homebrew-shim"  # a native binary under a Homebrew prefix/Cellar
-OTHER = "other"  # pipx, pip, a stray script, or anything unrecognised
+PYTHON_PACKAGE = "python-package"  # a pipx or pip environment's platform-wheel or script `bh`
+OTHER = "other"  # a stray script, or anything unrecognised
 
-EXPECTED_CHANNELS = frozenset({WHEEL_RUST, WHEEL_PYTHON})
+WHEEL_CHANNELS = frozenset({WHEEL_RUST, WHEEL_PYTHON})
+EXPECTED_CHANNELS = frozenset({STANDALONE_SHIM, HOMEBREW_SHIM})
 
 _LABEL = {
     WHEEL_RUST: "the wheel's Rust bh (uv tool env)",
     WHEEL_PYTHON: "the wheel's Python bh (uv tool env)",
     STANDALONE_SHIM: "a standalone shim binary",
     HOMEBREW_SHIM: "the Homebrew shim",
+    PYTHON_PACKAGE: "a pipx or pip install",
     OTHER: "another bh",
 }
+
+#: Said before any uninstall command: removing a copy a host still runs breaks the host.
+HOST_CAVEAT = (
+    "first: NEVER `uv tool uninstall` on a host that adopted the release pointer "
+    "(`ls -l ~/.local/bin/bh*` shows links into .beadhive): uv deletes those links. "
+    "Elsewhere do not uninstall while a daemon, frame or beadhive unit, drop-in or link still "
+    "depends on that copy (`grep -rn 'uv/tools/beadhive' /etc/systemd/system "
+    "~/.config/systemd/user`; macOS: ~/Library/LaunchAgents), "
+    "or while you need the github or xtdb extra or a --with plugin package"
+)
 
 _NATIVE_MAGIC = (
     b"\x7fELF",
@@ -62,6 +75,8 @@ class Probes:
     #: The installed version for a candidate of the given channel, or None. It must never execute
     #: a native ``bh``: a cold shim would run a first-run payload install (bh-ej1845 review D2).
     version: Callable[[Path, str], str | None]
+    #: Whether a pipx or pip environment owns the resolved file.
+    package_env: Callable[[Path], bool] = lambda _p: False
 
 
 @dataclass(frozen=True)
@@ -113,10 +128,12 @@ def _parts(path: Path) -> tuple[str, ...]:
     return PurePath(str(path)).parts
 
 
-def classify(resolved: Path, kind: str, in_tool_env: bool) -> str:
+def classify(resolved: Path, kind: str, in_tool_env: bool, in_package_env: bool = False) -> str:
     """Channel of a candidate from where it really lives and what it is. Pure."""
     if in_tool_env:
         return WHEEL_RUST if kind == KIND_BINARY else WHEEL_PYTHON
+    if in_package_env:
+        return PYTHON_PACKAGE
     if kind == KIND_BINARY:
         parts = _parts(resolved)
         if any(x in parts for x in ("Cellar", "homebrew", "Homebrew", "linuxbrew")):
@@ -126,17 +143,25 @@ def classify(resolved: Path, kind: str, in_tool_env: bool) -> str:
 
 
 def _fix_for(c: Candidate) -> str:
-    if c.channel in EXPECTED_CHANNELS:
+    if c.channel in WHEEL_CHANNELS:
         # `uv tool uninstall` acts on uv's default tool dir; a copy in another tool dir needs
         # UV_TOOL_DIR pointed at its parent (the env root is `<tool dir>/beadhive`).
         env_root = Path(c.identity).parent.parent
         return f"UV_TOOL_DIR={env_root.parent} uv tool uninstall beadhive"
+    if _parts(Path(c.identity))[:3] == ("/", "nix", "store"):
+        return f"`nix profile remove` the entry that provides {c.path} (see `nix profile list`)"
     if c.channel == HOMEBREW_SHIM:
         return "brew uninstall beadhive"
     if c.channel == STANDALONE_SHIM:
         return f"rm {c.path}"
     if "pipx" in _parts(Path(c.identity)):
         return "pipx uninstall beadhive"
+    if c.channel == PYTHON_PACKAGE:
+        # A venv has its own python beside `bh`; a `pip --user` or system install does not.
+        bin_dir = Path(c.identity).parent
+        venv = (bin_dir.parent / "pyvenv.cfg").is_file()
+        python = bin_dir / "python" if venv else "python3"
+        return f"{python} -m pip uninstall beadhive"
     return f"remove {c.path} (or move its directory after the one you keep on PATH)"
 
 
@@ -164,7 +189,8 @@ def detect(paths: Iterable[Path], probes: Probes) -> Report:
             continue
         kind = probes.kind(p)
         resolved = Path(ident)
-        seen[ident] = (p, kind, classify(resolved, kind, probes.tool_env(resolved)))
+        channel = classify(resolved, kind, probes.tool_env(resolved), probes.package_env(resolved))
+        seen[ident] = (p, kind, channel)
     if len(seen) < 2:
         # Nothing to compare: do not probe versions at all.
         return Report(candidates=[Candidate(p, i, k, ch, None) for i, (p, k, ch) in seen.items()])
@@ -186,19 +212,21 @@ def detect(paths: Iterable[Path], probes: Probes) -> Report:
         )
     if unexpected:
         lines.append(
-            "the expected `bh` is the wheel's, in the uv tool env (`uv tool install beadhive`); "
-            "a different one wins"
+            "the expected `bh` is a native one (installer, Homebrew, cargo binstall or the Nix "
+            "flake); a different one wins, and uv tool / pipx / pip installs should be removed"
         )
     if stale:
         lines.append("the copies report different versions, so one of them is stale")
     report.message = "; ".join(lines)
 
-    # Say how to remove the copies you do NOT want: every non-wheel copy when a wheel is present,
-    # else every shadowed copy.
+    # Say how to remove the copies you do NOT want: every non-native copy when a native one is
+    # present, else every shadowed copy.
     drop = [c for c in cands if c.channel not in EXPECTED_CHANNELS]
     if not any(c.channel in EXPECTED_CHANNELS for c in cands) or not drop:
         drop = rest
     report.fixes = [f"{c.path}: {_fix_for(c)}" for c in drop]
+    if any("uninstall" in f and "brew uninstall" not in f for f in report.fixes):
+        report.fixes.insert(0, HOST_CAVEAT)
     return report
 
 
@@ -252,6 +280,31 @@ def _tool_env(resolved: Path) -> bool:
         return False
 
 
+def _package_env(resolved: Path) -> bool:
+    """A pipx venv, or an environment whose beadhive dist-info RECORD installed this `bin/bh`.
+
+    A release-pointer release, a payload environment and a Nix store path are wheels installed by
+    a native route, so they are not one.
+    """
+    env = resolved.parent.parent
+    try:
+        if str(env).startswith("/nix/store/") or (env / ".bh-release").is_file():
+            return False
+        if (env / ".bh-stamp").is_file():
+            return False
+        if (env / "pipx_metadata.json").is_file():
+            return True
+        line = f"../../../{resolved.parent.name}/{resolved.name},"
+        records = env.glob("lib/python*/site-packages/beadhive-*.dist-info/RECORD")
+        return any(
+            row.startswith(line)
+            for record in records
+            for row in record.read_text(errors="replace").splitlines()
+        )
+    except OSError:
+        return False
+
+
 def _version(resolved_or_path: Path, channel: str) -> str | None:
     """Read the version WITHOUT executing anything (a cold shim would install a payload)."""
     try:
@@ -262,7 +315,7 @@ def _version(resolved_or_path: Path, channel: str) -> str | None:
                 i = parts.index("Cellar")
                 return parts[i + 2] if len(parts) > i + 2 else None
             return None
-        if channel in EXPECTED_CHANNELS:
+        if channel in WHEEL_CHANNELS or channel == PYTHON_PACKAGE:
             env = resolved.parent.parent
             found = [
                 di.name[len("beadhive-") : -len(".dist-info")]
@@ -275,7 +328,13 @@ def _version(resolved_or_path: Path, channel: str) -> str | None:
 
 
 def real_probes() -> Probes:
-    return Probes(identity=_identity, kind=_kind, tool_env=_tool_env, version=_version)
+    return Probes(
+        identity=_identity,
+        kind=_kind,
+        tool_env=_tool_env,
+        version=_version,
+        package_env=_package_env,
+    )
 
 
 def detect_on_path(path_env: str | None = None, probes: Probes | None = None) -> Report:

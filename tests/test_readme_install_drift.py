@@ -392,9 +392,13 @@ def test_every_in_repo_link_to_a_readme_anchor_resolves():
     )
 
 
-def test_the_readme_leads_with_the_native_routes_and_labels_uv_the_fallback():
-    """bh-b2uvm1: every `uv tool install` in the README comes after the native routes."""
+def test_the_readme_leads_with_the_native_routes_and_never_installs_from_pypi():
+    """bh-b2uvm1, bh-xl9udo: native leads; uv tool is named only to move off it."""
     text = README.read_text()
-    first_uv = text.index("uv tool install")
-    assert text.index("Default") < first_uv or text.index("installer") < first_uv
-    assert "Best-effort fallback" in text
+    assert text.index("Default") < text.index("uv tool install")
+    offenders = [
+        c
+        for c in _install_section_commands()
+        if any(i in c for i in ("uv tool install", "pipx install", "pip install"))
+    ]
+    assert not offenders

@@ -915,7 +915,8 @@ def test_section_mcp_unavailable_shows_install_hint(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "# MCP" in out
     assert "unavailable" in out
-    assert "uv tool upgrade beadhive" in out
+    assert "move off" in out
+    assert "uv tool upgrade" not in out
     assert "ws[otel,mcp]" not in out
 
 
@@ -1548,7 +1549,7 @@ def test_render_mcp_extra_absent_shows_hint(monkeypatch, capsys):
     assert "# MCP" in out
     assert "unavailable" in out
     assert "beadhive[otel]" in out
-    assert "nix profile upgrade" in out  # the toolchain half, on a provisioned host
+    assert "nix profile upgrade --all" in out  # the toolchain half, on a provisioned host
     assert "ws[otel,mcp]" not in out
     assert "silently fail" in out
 
@@ -1930,7 +1931,7 @@ def test_section_install_renders_stale_reinstall_command(tmp_path, monkeypatch, 
     out = capsys.readouterr().out
     assert "# Install" in out
     assert "STALE" in out
-    assert "upgrade:" in out
+    assert "move off:" in out
 
 
 def test_section_install_pins_the_reinstall_to_the_source_version(tmp_path, monkeypatch, capsys):
@@ -1950,7 +1951,7 @@ def test_section_install_pins_the_reinstall_to_the_source_version(tmp_path, monk
 
     out = capsys.readouterr().out
     assert "beadhive[otel]==9.9.9" in out, f"unpinned reinstall would unpin the host: {out}"
-    assert "nix profile upgrade" in out, "the toolchain half of the upgrade must not go unsaid"
+    assert "nix profile upgrade --all" in out, "the toolchain half must not go unsaid"
 
 
 def test_section_install_never_tells_a_container_to_reinstall(tmp_path, monkeypatch, capsys):
@@ -2001,6 +2002,8 @@ def test_section_install_on_an_adopted_host_says_stage_switch_confirm(
     monkeypatch.setattr(doctor, "_running_pkg_dir", lambda: running)
     monkeypatch.setattr(doctor, "_source_pkg_dir", lambda cfg: source.resolve())
     _no_host_probe(tmp_path, monkeypatch)
+    # The legacy line detects from the real package dir; an adopted host's reads as none.
+    monkeypatch.setattr(doctor, "_legacy_plane", lambda: None)
 
     doctor._section_install({})
 
@@ -2025,6 +2028,8 @@ def test_section_install_on_an_adopted_frame_names_the_rollout_path(tmp_path, mo
     monkeypatch.setattr(doctor, "_running_pkg_dir", lambda: running)
     monkeypatch.setattr(doctor, "_source_pkg_dir", lambda cfg: source.resolve())
     _no_host_probe(tmp_path, monkeypatch)
+    # The legacy line detects from the real package dir; an adopted host's reads as none.
+    monkeypatch.setattr(doctor, "_legacy_plane", lambda: None)
 
     doctor._section_install({})
 
@@ -2719,6 +2724,25 @@ def test_the_legacy_line_never_promises_an_automatic_migration(capsys):
     assert "bd" in out
     for promise in ("automatically", "bh migrate", "will migrate"):
         assert promise not in out
+
+
+def test_the_legacy_line_says_move_off_and_names_the_native_route(capsys):
+    from beadhive import doctor
+
+    doctor._render_legacy_plane({"unmanaged": []})
+    out = capsys.readouterr().out
+
+    assert "move off" in out
+    assert "brew install beadhive/tap/beadhive" in out
+    assert "uv tool upgrade" not in out
+
+
+@pytest.mark.parametrize("plane", ["native", "flake"])
+def test_no_legacy_line_on_a_native_or_flake_install(monkeypatch, plane):
+    from beadhive import doctor, install_plane
+
+    monkeypatch.setattr(install_plane, "detect", lambda: plane)
+    assert doctor._legacy_plane() is None
 
 
 def test_no_legacy_line_at_all_when_there_is_nothing_to_say(capsys):

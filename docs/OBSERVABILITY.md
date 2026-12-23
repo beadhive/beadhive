@@ -79,7 +79,8 @@ The OTel features require the `[otel]` extra. (FastMCP is a core dependency, so 
 installed `bh` already serves as an observaloop MCP client — see [MCP.md](MCP.md).)
 
 The native routes ([INSTALL.md](../INSTALL.md)) install the core `bh` without extras, so the
-`[otel]` extra **needs the best-effort uv fallback** today:
+`[otel]` extra **needs the legacy uv fallback** today (no longer the path forward; the Nix
+flake carries `otel`):
 
 ```sh
 uv tool install --force 'beadhive[otel]'

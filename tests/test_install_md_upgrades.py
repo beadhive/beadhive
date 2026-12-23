@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-pytestmark = pytest.mark.reads_repo(paths=["INSTALL.md", "docs/**"])
+pytestmark = pytest.mark.reads_repo(paths=["INSTALL.md", "README.md", "docs/**"])
 
 INSTALL_MD = Path(__file__).resolve().parents[1] / "INSTALL.md"
 
@@ -65,15 +65,39 @@ def test_the_prose_tells_the_reader_to_verify_the_version_not_the_exit_code():
     assert body.count("bh --version") >= 2, "each install route must end in a version check"
 
 
-def test_frontmatter_and_prose_do_not_disagree_about_the_uv_command():
-    """bh-vmdq.2's requirement: an agent following the frontmatter and a human following the
-    prose reach the SAME posture. They disagreed here — `upgrade: ask` offered the upgrade
-    while the prose named a command that could not perform one."""
-    fm = [c for c in (str(m.get("command", "")) for m in _frontmatter()["install"]["methods"])]
-    assert any("uv tool install --force" in c for c in fm)
-    body = INSTALL_MD.read_text().split("---\n", 2)[2]
-    assert "uv tool install --force" in body
-    assert re.search(r"uv tool install(?! --force)", body) is None
+def test_neither_the_frontmatter_nor_the_prose_installs_from_pypi():
+    """bh-xl9udo: uv tool, pipx and pip are no longer the path forward. An agent following the
+    frontmatter and a human following the prose must reach the same posture."""
+    methods = _frontmatter()["install"]["methods"]
+    assert not {m.get("manager") for m in methods} & {"uv", "pipx", "pip"}
+    for command in _install_commands():
+        for installer in UPGRADE_SAFE:
+            assert installer not in command
+
+
+@pytest.mark.parametrize("rel", ["README.md", "INSTALL.md"])
+def test_the_move_off_notice_says_everything_an_existing_user_needs(rel):
+    flat = " ".join((INSTALL_MD.parent / rel).read_text().split())
+    for phrase in (
+        "STRONGLY recommended: move off immediately",
+        "no longer the path forward",
+        "uv tool uninstall beadhive",
+        "pipx uninstall beadhive",
+        "bh host runtime stage",
+        "Keep `uv` itself",
+        "Never `uv tool uninstall` on a host that has adopted the release pointer",
+        "~/Library/LaunchAgents",
+    ):
+        assert phrase in flat, f"{rel}: {phrase}"
+    assert flat.index("Install natively first") < flat.index("Nix flake (`nix profile add")
+
+
+def test_the_readme_summary_line_is_visible_while_collapsed():
+    text = (INSTALL_MD.parent / "README.md").read_text()
+    summary = re.search(r"<details>\n<summary>(.*?uv tool install.*?)</summary>", text)
+    assert summary, "the notice must be a collapsed <details> with its summary naming uv tool"
+    for word in ("pipx", "pip", "Move off"):
+        assert word in summary.group(1)
 
 
 # bh-b2uvm1: the native routes and the release pointer lead; `uv tool install` is only the

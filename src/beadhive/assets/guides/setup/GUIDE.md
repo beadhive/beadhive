@@ -110,21 +110,23 @@ first and reports *already satisfied* rather than failing or redoing.
 - **Support statement.** Default and supported: the release Rust `bh` (installer, Homebrew,
   binstall), proven on x86_64 Linux, aarch64 Linux and aarch64 macOS by the install matrix
   (`docs/spikes/bh-62jgil-install-matrix.md`, run 50202738215 on v0.51.0). Second: the Nix flake,
-  with the `stable` and `latest` channels (`docs/design/release-channels-adr.md`). Best-effort
-  fallback: `uv tool install beadhive`. A long-running host (daemon, frame) installs a native
+  with the `stable` and `latest` channels (`docs/design/release-channels-adr.md`).
+  `uv tool install`, pipx and pip are no longer the path forward: anyone already on one is
+  STRONGLY recommended to move off immediately, and they are not offered to a new user. A
+  long-running host (daemon, frame) installs a native
   route once and then upgrades through the release pointer (`bh host runtime stage`, `switch`,
   `confirm`), never by reinstalling. Step 020 carries the detail.
 - **There is exactly ONE real fork: the install route.** Native (the default),
-  managed (nix) or PyPI. Everything
+  or managed (nix). PyPI is only forced where neither can run. Everything
   after it is the same sequence.
 - **The method order is [INSTALL.md](https://github.com/beadhive/beadhive/blob/main/INSTALL.md)'s
   and is read from it, not re-argued here** — the release Rust `bh` first, the Nix flake second,
-  PyPI a labelled best-effort fallback. That file's `methods:` comment block carries the whole
+  and no PyPI method. That file's `methods:` comment block carries the whole
   reasoning. Do not re-rank the routes inside this Guide; see the decision record,
   Decision 2.
 - **This Guide does not install nix.** It offers the installer command, explains what it does
   to the machine, and waits for a human. If nix is absent and the user declines, the correct
-  outcome is to fall through to the native route (or PyPI) — which is exactly who those routes are for.
+  outcome is to fall through to the native route — which is exactly who that route is for.
   Decision 3 of the decision record.
 - **Probe before every action.** A step that treats an already-completed state as an error
   fails for the majority of its users.

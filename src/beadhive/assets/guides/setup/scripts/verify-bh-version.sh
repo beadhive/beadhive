@@ -40,12 +40,26 @@ if [ -z "$reported" ]; then
 fi
 
 # --- what does the package manager say it installed? ------------------------------------------
-# Ordered by INSTALL.md's method preference. The managed route ends in `uv tool install --force`
-# too, so uv answers for both routes; brew is last for the same reason it is last there.
+# A Python package manager answers only for a `bh` that is its own: a new native `bh` beside a
+# leftover uv tool / pipx / pip copy must not be compared with that old record. Homebrew is asked
+# first, so an old copy winning over a new brew install still reads as a mismatch.
 expected=""
 manager=""
 
-if [ -z "$expected" ] && command -v uv >/dev/null 2>&1; then
+resolved=$(readlink -f "$bh_path" 2>/dev/null) || resolved=""
+[ -n "$resolved" ] || resolved="$bh_path"
+bin_dir=$(dirname "$resolved")
+env_dir=$(dirname "$bin_dir")
+
+if command -v brew >/dev/null 2>&1; then
+	line=$(brew list --versions beadhive 2>/dev/null | head -n 1)
+	if [ -n "$line" ]; then
+		expected=$(printf '%s' "$line" | awk '{print $NF}')
+		manager="homebrew"
+	fi
+fi
+
+if [ -z "$expected" ] && [ -f "$env_dir/uv-receipt.toml" ] && command -v uv >/dev/null 2>&1; then
 	# `uv tool list` prints `beadhive v0.8.4` then an indented executables block.
 	line=$(uv tool list 2>/dev/null | grep -E '^beadhive[[:space:]]' | head -n 1)
 	if [ -n "$line" ]; then
@@ -54,7 +68,7 @@ if [ -z "$expected" ] && command -v uv >/dev/null 2>&1; then
 	fi
 fi
 
-if [ -z "$expected" ] && command -v pipx >/dev/null 2>&1; then
+if [ -z "$expected" ] && [ -f "$env_dir/pipx_metadata.json" ] && command -v pipx >/dev/null 2>&1; then
 	line=$(pipx list --short 2>/dev/null | grep -E '^beadhive[[:space:]]' | head -n 1)
 	if [ -n "$line" ]; then
 		expected=$(printf '%s' "$line" | awk '{print $2}' | sed 's/^v//')
@@ -62,19 +76,18 @@ if [ -z "$expected" ] && command -v pipx >/dev/null 2>&1; then
 	fi
 fi
 
-if [ -z "$expected" ] && command -v pip >/dev/null 2>&1; then
+# pip leaves no receipt: its environment holds the beadhive dist-info (a venv, a system prefix or
+# `pip --user` under ~/.local). A release-pointer or payload environment does too, and is native.
+dist_info=""
+for d in "$env_dir"/lib/python*/site-packages/beadhive-*.dist-info; do
+	[ -d "$d" ] && dist_info="$d"
+done
+if [ -z "$expected" ] && [ -n "$dist_info" ] && [ ! -f "$env_dir/.bh-release" ] &&
+	[ ! -f "$env_dir/.bh-stamp" ] && command -v pip >/dev/null 2>&1; then
 	line=$(pip show beadhive 2>/dev/null | grep -E '^Version:' | head -n 1)
 	if [ -n "$line" ]; then
 		expected=$(printf '%s' "$line" | awk '{print $2}')
 		manager="pip"
-	fi
-fi
-
-if [ -z "$expected" ] && command -v brew >/dev/null 2>&1; then
-	line=$(brew list --versions beadhive 2>/dev/null | head -n 1)
-	if [ -n "$line" ]; then
-		expected=$(printf '%s' "$line" | awk '{print $NF}')
-		manager="homebrew"
 	fi
 fi
 

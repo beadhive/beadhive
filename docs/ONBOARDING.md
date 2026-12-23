@@ -110,7 +110,7 @@ and `.mise.toml`. The two paths are:
 | Tool | Version | Source | User path | Developer path | Purpose |
 |---|---|---|---|---|---|
 | `brew` | system | installer | Phase 1a | Phase 1a | system package manager |
-| `uv` | latest | `.mise.toml` | Phase 1b | `just bootstrap` | Python toolchain manager; fetches the native `bh`'s payload; the best-effort fallback installs `bh` with it |
+| `uv` | latest | `.mise.toml` | Phase 1b | `just bootstrap` | Python toolchain manager; fetches the native `bh`'s payload |
 | `git-workspace` | system | `brew install git-workspace` | Phase 5 | Phase 5 | repo layout + fleet management |
 | `gh` | 2.95.0 | `.mise.toml` / `brew install gh` | Phase 3 (conditional) | `just bootstrap` | GitHub CLI; required for GitHub provider only |
 | `bd` (beads) | system | `Brewfile`: `brew "beads"` | Phase 3 | `just bootstrap` | beads issue tracker engine |
@@ -194,7 +194,8 @@ If missing, install `bh`. The support statement, the same in the README, the set
   `workflow_dispatch` and `workflow_run` triggers have not yet been exercised by a real run.
 - **Second supported path: the Nix flake**, with the `stable` and `latest` channels (below; the
   [release channels ADR](design/release-channels-adr.md)). The matrix does not cover it.
-- **Best-effort fallback: `uv tool install beadhive`** (below).
+- **`uv tool install`, pipx and pip are no longer an install path.** STRONGLY recommended: if
+  you used one, move off immediately ([below](#if-you-installed-with-uv-tool-pipx-or-pip)).
 
 Three routes pour the same prebuilt Rust binary. Replace `<version>` with the release you want,
 for example `0.51.0`.
@@ -223,6 +224,10 @@ brew install beadhive/tap/beadhive
 cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
 ```
 
+The installer script and cargo binstall ship only `bh`. The Claude Code plugin and OpenCode run
+`bh-mcp`, so add the link: `ln -sf bh ~/.beadhive/bin/bh-mcp` (cargo binstall:
+`ln -sf bh ~/.cargo/bin/bh-mcp`). Homebrew ships it.
+
 binstall does not check our GitHub build attestations, so the attested installer script above
 is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. It installs
 only the native `bh`; for a long-running host see
@@ -241,28 +246,17 @@ pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#second-path-
 
 ```sh
 nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
-nix profile add github:beadhive/beadhive/latest#latest   # follows every release
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release (bd 1.4.0)
 bh --version --json                                      # "release_channel": "stable" or "latest"
 ```
 
 The output name is the channel and the build stamps `bh` with it, so `bh --version --json` and
 `bh doctor` say which channel you are on. Each channel ships its own bd (the cutover pin,
-`bh-evydg6`): `stable` ships bd 1.3.4 and never takes 1.4.0, and `latest` ships bd 1.4.0 from the
-cutover release. See the
+`bh-evydg6`): `stable` ships bd 1.3.4 and never takes 1.4.0, and `latest` ships bd 1.4.0
+(since v0.53.0). See the
 [release channels ADR](design/release-channels-adr.md). `#default` is the toolchain only, on bd
 1.3.x (the ADR's OD6); the `bh-native` output runs `bh` in its own Python environment with no
 `uv` and no first-run download. Both channels carry it from the first release after 0.50.0.
-Taking only the toolchain from the flake (`#default`) and `bh` from PyPI is an unsupported,
-best-effort hybrid, as in the [README](../README.md); use `stable#stable` or `latest#latest`.
-
-**Best-effort fallback: `uv tool install`.** If neither route suits the machine, install the Python
-package directly, with the `otel` extra so OpenTelemetry signals work out of the box (the MCP
-server ships in the core install; fastmcp is a core dependency). It installs `bh` alone and is not
-part of the install matrix:
-
-```sh
-uv tool install --force 'beadhive[otel]'
-```
 
 Long-running hosts (daemons, frames) should follow
 [Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host) for the runtime layout and upgrades.
@@ -273,7 +267,7 @@ Verify:
 bh --version
 ```
 
-**Reading it.** This route installs a release, so the version is a plain number — `0.11.5`.
+**Reading it.** These routes install a release, so the version is a plain number — `0.11.5`.
 A `bh` built from a source checkout (`just install`, above) carries a PEP 440 **local
 segment** instead:
 
@@ -288,12 +282,24 @@ than the release it came from — and PyPI forbids local segments outright, so o
 published by accident. That guarantee comes from the packaging ecosystem, not from our
 discipline.
 
-If `bh` is not found after install, `uv tool` places binaries in `~/.local/bin`. Add it to
-your shell profile:
+If `bh` is not found after install, open a new shell, or add the install directory
+(`~/.beadhive/bin` for the installer script) to your shell profile:
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.beadhive/bin:$PATH"
 ```
+
+### If you installed with uv tool, pipx or pip
+
+**Move off immediately; it is strongly recommended and no longer the path forward.** Install by
+one of the routes above. **Never `uv tool uninstall` on a host that has adopted the release
+pointer** (`ls -l ~/.local/bin/bh*` shows links into `.beadhive`): uv deletes those links. Also do
+not uninstall on a daemon, frame or beadhive-unit host while a unit, drop-in or link still depends
+on the old copy (`grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user`; macOS:
+`~/Library/LaunchAgents`), or while you need the `github` or `xtdb` extra or a `--with` plugin
+package. Otherwise remove it so it does not shadow the new one. Keep `uv` itself: the native `bh`
+fetches its payload with it. Follow the steps in
+[UPGRADING](UPGRADING.md#ad-hoc-pypi--the-managed-path-any-version).
 
 ---
 
@@ -888,21 +894,14 @@ This guide targets **macOS + Claude Code**. Linux (apt/nix prereqs) and other ha
 OS-specific install paths when those land; the gate contract (`setup==true` in
 `~/.beadhive/setup-state.json`) records an OS tag for this purpose.
 
-### PyPI wheel install
+### PyPI wheel
 
-The public PyPI wheel is published, but it is the **best-effort fallback**, not the install path.
-Phase 2 leads with the native routes (the attested installer script, Homebrew, cargo binstall),
-then the Nix flake. The PyPI route is for a machine none of those suit, or for a Python extra the
-native routes cannot add:
-
-```sh
-uv tool install --force 'beadhive[otel]'
-```
-
-Both install the `bh` binary (`bh` itself is not a reservable package name; see
-[limn-naming-strategy-adr.md](design/limn-naming-strategy-adr.md)). A long-running host (daemon,
-frame) upgrades through the release pointer, not by reinstalling: see
-[HOST-RUNTIME.md](HOST-RUNTIME.md#bootstrap-a-host).
+The public PyPI wheel is published because the native `bh` downloads its Python payload from it.
+It is **no longer an install path**: see
+[If you installed with uv tool, pipx or pip](#if-you-installed-with-uv-tool-pipx-or-pip). A
+long-running host (daemon, frame) upgrades through the release pointer, not by reinstalling: see
+[HOST-RUNTIME.md](HOST-RUNTIME.md#bootstrap-a-host). `bh` itself is not a reservable package name
+(see [limn-naming-strategy-adr.md](design/limn-naming-strategy-adr.md)).
 
 ### Multi-backend beads selection
 

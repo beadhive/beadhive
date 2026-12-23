@@ -10,7 +10,7 @@ had one toolchain per release ·
 **Supersedes:** nothing ·
 **Related:** [rust-front-end-python-payload-adr.md](rust-front-end-python-payload-adr.md)
 (amendment A12: the *standalone* and *wheel* install channels),
-[UPGRADING.md](../UPGRADING.md#prepared-bd-134--140--the-store-migration-not-run) (the bd
+[UPGRADING.md](../UPGRADING.md#bd-134--140--the-store-migration) (the bd
 1.4.0 migration runbook), [DOLT.md](../DOLT.md),
 [`bh-wu4iq3` rehearsal and pin checklist](../spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md),
 [`bh-2jtgy2` test lane](../spikes/bh-2jtgy2-bd-1-4-0-test-lane.md)

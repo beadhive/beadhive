@@ -3,7 +3,7 @@
 **Bead:** `bh-wu4iq3` · **Seat:** `dev/migprep` · **Molecule:** `bh-h4a82k` (bd 1.4.0 on the
 /v0 HTTP API)
 **Feeds decision on:** `bh-sdm68x` (GO/NO-GO on migrating the real bd to 1.4.0).
-**Runbook:** [UPGRADING.md, "Prepared: bd 1.3.4 -> 1.4.0"](../UPGRADING.md#prepared-bd-134--140--the-store-migration-not-run).
+**Runbook:** [UPGRADING.md, "bd 1.3.4 -> 1.4.0"](../UPGRADING.md#bd-134--140--the-store-migration).
 **Test lane reused:** [`bh-2jtgy2`](bh-2jtgy2-bd-1-4-0-test-lane.md).
 
 Run on 2026-12-14 on the x86_64 Linux factory. **Nothing was migrated for real.** Production
