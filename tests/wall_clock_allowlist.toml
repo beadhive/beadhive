@@ -1,9 +1,10 @@
 # Allowlist for scripts/check_test_wall_clock.py (bh-zbn8a, epic bh-vcx4i).
 #
 # Every entry is an accepted wall-clock wait in tests/: `path` + `anchor` (enclosing function
-# qualname, or `<module>`) + `kind` (`sleep` | `elapsed-assert`) + a `reason`. A new sleep or
-# measured-duration assert fails the check unless it is added here WITH a reason; an entry whose
-# finding disappears is reported stale and must be deleted, so the list only shrinks.
+# qualname, or `<module>`) + `kind` (`sleep` | `elapsed-assert` | `child-deadline`) + a `reason`.
+# A new sleep, measured-duration assert or short child-process deadline fails the check unless it
+# is added here WITH a reason; an entry whose finding disappears is reported stale and must be
+# deleted, so the list only shrinks.
 #
 # Prefer FakeClock / time-machine / a readiness handshake (docs/TEST_PROCESS_POLICY.md, "Time in
 # tests"). Latency or overlap budgets belong under `@pytest.mark.perf`, which is exempt here
@@ -858,3 +859,45 @@ path = "tests/test_seat_manager_parity.py"
 anchor = "test_a_hard_stop_journals_what_local_runtimes_signal_stop_journals.stop_when_ready"
 kind = "sleep"
 reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"
+
+[[allow]]
+path = "tests/harness/frame_bridge_live.py"
+anchor = "main"
+kind = "child-deadline"
+reason = "existing bound the guard did not see until bh-1ub41g added child-deadline; one `ip link set lo up` in a fresh network namespace, no interpreter start"
+
+[[allow]]
+path = "tests/test_fleet_config_consumers.py"
+anchor = "test_pinned_git_workspace_child_sees_only_committed_input_with_stale_external.real_child"
+kind = "child-deadline"
+reason = "existing bound the guard did not see until bh-1ub41g added child-deadline; one native git-workspace call that refuses its config before any network use"
+
+[[allow]]
+path = "tests/test_fleet_config_consumers.py"
+anchor = "_assert_child_reads_first_projected_source"
+kind = "child-deadline"
+reason = "existing bound the guard did not see until bh-1ub41g added child-deadline; one native git-workspace call that refuses its config before any network use"
+
+[[allow]]
+path = "tests/test_otel.py"
+anchor = "test_real_sdk_dead_collector_closes_all_owned_workers_within_budget"
+kind = "child-deadline"
+reason = "temporary: existing bound the guard did not see until bh-1ub41g added child-deadline; an interpreter start under a short bound can fail on a loaded host, so the fix is to remove the bound and this entry"
+
+[[allow]]
+path = "tests/test_test_watchdog.py"
+anchor = "test_timeout_reports_process_diagnostics_without_signaling_unregistered_python"
+kind = "child-deadline"
+reason = "temporary: existing bound the guard did not see until bh-1ub41g added child-deadline; an interpreter start under a short bound can fail on a loaded host, so the fix is to remove the bound and this entry"
+
+[[allow]]
+path = "tests/test_test_watchdog.py"
+anchor = "test_child_failure_is_preserved_instead_of_turning_green"
+kind = "child-deadline"
+reason = "temporary: existing bound the guard did not see until bh-1ub41g added child-deadline; an interpreter start under a short bound can fail on a loaded host, so the fix is to remove the bound and this entry"
+
+[[allow]]
+path = "tests/test_test_watchdog.py"
+anchor = "test_timeout_kills_stubborn_descendant_after_leader_exits"
+kind = "child-deadline"
+reason = "temporary: existing bound the guard did not see until bh-1ub41g added child-deadline; an interpreter start under a short bound can fail on a loaded host, so the fix is to remove the bound and this entry"
