@@ -10,7 +10,6 @@ import os
 import socket
 import tempfile
 import threading
-import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1274,13 +1273,20 @@ def test_pinned_gateway_case_matrix_is_immutable_and_covered() -> None:
 
 
 def test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    entered = threading.Event()
     release = threading.Event()
+    gave_up = threading.Event()
 
     class SlowProvider:
         def refresh(self, request):
-            release.wait(30)
+            entered.set()
+            # Only the test releases a source. The ceiling makes a directory read that waits for
+            # one fail below instead of hanging; it bounds nothing about a correct read.
+            if not release.wait(30):
+                gave_up.set()
+                release.set()
             return state_stream.ProviderSnapshot(
                 scope="hive", revision="beads-1", as_of="2026-08-24T00:00:00Z"
             )
@@ -1331,23 +1337,30 @@ def test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources
                 transport=httpx.ASGITransport(app=fixture.app),
                 base_url="http://frame-bridge.invalid",
             ) as client:
-                started = time.monotonic()
-                # The pinned headers carry a 1s deadline, well inside the 5s directory budget.
-                response = await client.get(
-                    target,
-                    headers=_headers(fixture, target=target, scope="upstream:read", jti=b"s" * 16),
-                )
-                return response, time.monotonic() - started
+                # Stop the loop clock: the pinned headers carry a 1s deadline, which a loaded host
+                # must not turn into a 504. Order, not speed, is what this test is about.
+                loop = asyncio.get_running_loop()
+                stopped_at = loop.time()
+                with monkeypatch.context() as clock:
+                    clock.setattr(loop, "time", lambda: stopped_at)
+                    response = await client.get(
+                        target,
+                        headers=_headers(
+                            fixture, target=target, scope="upstream:read", jti=b"s" * 16
+                        ),
+                    )
+                assert not gave_up.is_set(), "the directory waited for a hive source"
+                assert await asyncio.to_thread(entered.wait, 30), "no source was ever read"
+                return response
         finally:
             release.set()
             await asyncio.to_thread(sources.hive_summaries.wait_idle, 10)
             sources.close()
             await source.close()
 
-    response, elapsed = asyncio.run(exercise())
+    response = asyncio.run(exercise())
 
     assert response.status_code == 200
-    assert elapsed < 1.0
     [item] = response.json()["items"]
     assert item["hiveId"] == "github/beadhive/beadhive"
     assert item["availability"] == "available"

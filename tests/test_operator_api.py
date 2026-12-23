@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -745,23 +744,37 @@ def test_product_factory_composes_operator_state_into_daemon_core(tmp_path: Path
 
 
 class SlowHiveProvider:
-    """A per-hive source slower than the private directory deadline until released."""
+    """A per-hive source that returns nothing until the test releases it.
+
+    A read that waits for any source can therefore only finish after ``release``. ``seconds`` is
+    the hang ceiling, not a latency bound: a source nobody released gives up, records it in
+    ``gave_up`` and frees the others, so a read that does wait fails its test instead of hanging.
+    """
 
     def __init__(self, *, seconds: float = 30.0) -> None:
         self.seconds = seconds
         self.release = threading.Event()
+        self.gave_up = False
         self.calls: dict[str, int] = {}
         self.active = 0
         self.max_active = 0
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+
+    def wait_active(self, count: int) -> bool:
+        """Block until *count* reads are held in the source at once."""
+        with self._lock:
+            return self._lock.wait_for(lambda: self.active >= count, timeout=self.seconds)
 
     def refresh(self, request):
         with self._lock:
             self.calls[request.hive] = self.calls.get(request.hive, 0) + 1
             self.active += 1
             self.max_active = max(self.max_active, self.active)
+            self._lock.notify_all()
         try:
-            self.release.wait(self.seconds)
+            if not self.release.wait(self.seconds):
+                self.gave_up = True
+                self.release.set()
         finally:
             with self._lock:
                 self.active -= 1
@@ -805,13 +818,14 @@ def test_factory_directory_never_waits_on_slow_hive_sources(tmp_path: Path) -> N
     async def action(client, app):
         sources = app.state.operator_feed.sources
         try:
-            started = time.monotonic()
             reads = await asyncio.gather(
                 *(client.get("/api/v1/factory/hives", params={"limit": 200}) for _ in range(5))
             )
-            elapsed = time.monotonic() - started
-            # Let the capped pool pick up everything it can while sources stay slow.
-            await asyncio.sleep(0.2)
+            assert not provider.gave_up, "a directory read waited for a hive source"
+            # The pool starts its workers as refreshes are submitted, so every worker it will
+            # use exists by now; once each one is held in a source, nothing more can enter.
+            pool = sources.hive_summaries._executor
+            assert await asyncio.to_thread(provider.wait_active, len(pool._threads))
             in_flight = dict(provider.calls)
             max_active = provider.max_active
         finally:
@@ -819,13 +833,14 @@ def test_factory_directory_never_waits_on_slow_hive_sources(tmp_path: Path) -> N
         assert await asyncio.to_thread(sources.hive_summaries.wait_idle, 10)
         # Queued hives were refreshed once each after the release, never twice.
         warm = await client.get("/api/v1/factory/hives", params={"limit": 200})
-        return reads, elapsed, in_flight, max_active, warm
+        # Run whatever is still queued, so a duplicate refresh cannot escape the call counts.
+        await asyncio.to_thread(pool.shutdown)
+        return reads, in_flight, max_active, warm
 
-    reads, elapsed, in_flight, max_active, warm = _exercise(
+    reads, in_flight, max_active, warm = _exercise(
         tmp_path, action, cfg=_fleet_cfg(fleet), provider=provider
     )
 
-    assert elapsed < 2.0
     assert all(read.status_code == 200 for read in reads)
     cold = reads[0].json()
     assert cold["returnedCount"] == fleet
@@ -836,7 +851,7 @@ def test_factory_directory_never_waits_on_slow_hive_sources(tmp_path: Path) -> N
         assert item["counts"] == {"open": None, "ready": None, "active": None, "blocked": None}
     # Concurrent reads dedupe to one in-flight refresh per hive under a global cap.
     assert all(count == 1 for count in in_flight.values())
-    assert max_active <= operator_sources.HIVE_REFRESH_CONCURRENCY
+    assert max_active == operator_sources.HIVE_REFRESH_CONCURRENCY
     assert set(provider.calls) == {item["id"] for item in cold["items"]}
     assert all(count == 1 for count in provider.calls.values())
 
@@ -1003,15 +1018,16 @@ def test_gateway_and_frame_bridge_directory_relays_return_promptly_with_slow_sou
                 client=client,
             )
             try:
-                started = time.monotonic()
-                listed = await asyncio.wait_for(
-                    gateway.list_hives(frame_bridge.LOCAL_DESKTOP_SUBJECT, limit=50, after=None),
-                    timeout=5.0,
+                listed = await gateway.list_hives(
+                    frame_bridge.LOCAL_DESKTOP_SUBJECT, limit=50, after=None
                 )
-                directory = await asyncio.wait_for(
-                    bridge.directory(limit=50, cursor=None), timeout=5.0
+                directory = await bridge.directory(limit=50, cursor=None)
+                assert not provider.gave_up, "a directory relay waited for a hive source"
+                # The sources really were slow: a full pool of refreshes is held in them.
+                assert await asyncio.to_thread(
+                    provider.wait_active, operator_sources.HIVE_REFRESH_CONCURRENCY
                 )
-                return time.monotonic() - started, listed, directory
+                return listed, directory
             finally:
                 provider.release.set()
                 await asyncio.to_thread(
@@ -1019,9 +1035,8 @@ def test_gateway_and_frame_bridge_directory_relays_return_promptly_with_slow_sou
                 )
                 await client.aclose()
 
-    elapsed, listed, directory = asyncio.run(run())
+    listed, directory = asyncio.run(run())
 
-    assert elapsed < 2.0
     assert len(listed["items"]) == len(cfg["managed_repos"])
     assert all(
         item["availability"] == "online" and item["freshness"]["state"] == "unknown"
