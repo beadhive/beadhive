@@ -27,6 +27,9 @@ def _run_live(root: Path, *forced: str) -> str:
     """Run the real-process harness, check its report, and return how the reconnect went."""
     if shutil.which("unshare") is None or shutil.which("ip") is None:
         pytest.skip("network namespace tools are unavailable")
+    # No timeout: every wait in the harness ends with the event it waits for or with the exit of
+    # the process that owes it, so only a real hang is left, and pytest-timeout (the suite's
+    # backstop) reports that with this child's inherited stderr, whose last line names the wait.
     completed = subprocess.run(
         [
             "unshare",
@@ -41,11 +44,10 @@ def _run_live(root: Path, *forced: str) -> str:
         ],
         cwd=ROOT,
         text=True,
-        capture_output=True,
-        timeout=90,
+        stdout=subprocess.PIPE,
         check=False,
     )
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == 0, "see the harness's traceback and log tails on stderr"
     report = json.loads(completed.stdout.strip())
     (delivery,) = [item for item in report["coverage"] if item.startswith(live.RESUMED)]
     assert report == {

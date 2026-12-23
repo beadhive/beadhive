@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from queue import SimpleQueue
+from typing import IO, BinaryIO
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -22,6 +25,7 @@ from joserfc.jwk import RSAKey
 from joserfc.jws import JWSRegistry
 
 from beadhive import daemon_auth, host
+from beadhive import run as bh_run
 from beadhive.daemon_contract import AuthScope
 
 DAEMON_ORIGIN = "http://127.0.0.1:8420"
@@ -32,7 +36,6 @@ ISSUER = "https://rapid-snail-6758.clerk.accounts.dev"
 AUDIENCE = "beadhive-gateway-dev"
 SUBJECT = "user_dev_demo"
 HIVE_ID = "github/beadhive/beadhive"
-TIMEOUT = 20.0  # loopback HTTP round trips only; never bounds setup subprocesses
 DEFAULT_TEST_BUDGET_SECONDS = 900.0
 RESNAPSHOT_EVENT = ["event: resnapshot-required", 'data: {"schemaVersion":1}', ""]
 CONTROL_EVENT = "control event"
@@ -74,39 +77,75 @@ def _run(*argv: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProc
         ) from exc
 
 
-def _stop(process: subprocess.Popen[bytes] | None) -> None:
-    if process is None or process.poll() is not None:
-        return
+def _phase(message: str) -> None:
+    """Name the wait about to start: the backstop's report of a hung run ends with this line."""
+    print(f"frame bridge live: {message}", file=sys.stderr, flush=True)
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    """Ask for a graceful exit and wait for it."""
+    _phase(f"stopping pid {process.pid}")
     os.killpg(process.pid, signal.SIGTERM)
-    try:
-        process.wait(timeout=8)
-    except subprocess.TimeoutExpired:
+    process.wait()
+
+
+def _discard(process: subprocess.Popen[bytes] | None) -> None:
+    """After a failure: leave nothing running, without waiting on a graceful exit."""
+    if process is not None and process.poll() is None:
         os.killpg(process.pid, signal.SIGKILL)
-        process.wait(timeout=5)
+        process.wait()
 
 
-def _wait_for_http(url: str, *, headers: dict[str, str] | None = None) -> httpx.Response:
-    deadline = time.monotonic() + TIMEOUT
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
+def _await_daemon_listening(process: subprocess.Popen[bytes], log: BinaryIO) -> threading.Thread:
+    """Block until the daemon logs that it listens, or fail when its output ends first.
+
+    The daemon publishes readiness while its application starts, before it listens, so the
+    listening line implies both. Returns the thread that keeps copying its output to *log*.
+    """
+    _phase("waiting for the host daemon to listen")
+    assert process.stdout is not None
+    for line in process.stdout:
+        log.write(line)
+        if b"Uvicorn running on" in line:
+            pump = threading.Thread(target=log.writelines, args=(process.stdout,), daemon=True)
+            pump.start()
+            return pump
+    raise AssertionError(f"host daemon exited {process.wait()} before it listened")
+
+
+class _BridgeStart:
+    """One bridge process, observed by its ``sd_notify`` readiness message or its exit.
+
+    Neither wait has a deadline: a bridge that is merely slow gets there, and one that dies is
+    seen dying. The socket is abstract, so it belongs to this test's network namespace and
+    leaves no file; each start has its own, so an earlier bridge cannot answer for a later one.
+    """
+
+    def __init__(self, executable: Path, *, cwd: Path, env: dict[str, str], log: BinaryIO) -> None:
+        self._ready = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._ready.bind("")
+        address = "@" + self._ready.getsockname()[1:].decode("ascii")
+        self.process = _start(executable, cwd=cwd, env={**env, "NOTIFY_SOCKET": address}, out=log)
+
+    def _became_ready(self) -> bool:
+        exited = os.pidfd_open(self.process.pid)
         try:
-            response = httpx.get(url, headers=headers, timeout=0.5, trust_env=False)
-            if response.status_code < 500:
-                return response
-        except (httpx.HTTPError, OSError) as exc:
-            last_error = exc
-        time.sleep(0.05)
-    raise RuntimeError("process did not expose its bounded health route") from last_error
+            readable, _, _ = select.select([self._ready, exited], [], [])
+            return self._ready in readable and self._ready.recv(64) == b"READY=1"
+        finally:
+            os.close(exited)
+            self._ready.close()
 
+    def await_ready(self) -> None:
+        _phase(f"waiting for bridge pid {self.process.pid} to report ready")
+        if not self._became_ready():
+            raise AssertionError(f"Frame Bridge exited {self.process.wait()} before it was ready")
 
-def _wait_for_daemon_ready() -> httpx.Response:
-    deadline = time.monotonic() + TIMEOUT
-    while time.monotonic() < deadline:
-        response = _wait_for_http(f"{DAEMON_ORIGIN}/health")
-        if response.json().get("ready") is True:
-            return response
-        time.sleep(0.05)
-    raise RuntimeError("host daemon did not become ready")
+    def await_refusal(self) -> None:
+        _phase(f"waiting for bridge pid {self.process.pid} to refuse to start")
+        if self._became_ready():
+            raise AssertionError("Frame Bridge started without a usable daemon credential")
+        assert self.process.wait() != 0
 
 
 def _new_caller_credentials(credentials: Path) -> str:
@@ -197,23 +236,18 @@ def _write_daemon_config(home: Path, verifier: Path) -> None:
 
 
 def _start(
-    executable: Path,
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    log_path: Path,
-) -> tuple[subprocess.Popen[bytes], Any]:
-    log = log_path.open("wb")
-    process = subprocess.Popen(
+    executable: Path, *, cwd: Path, env: dict[str, str], out: IO[bytes] | int
+) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
         [str(executable)],
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
-        stdout=log,
+        stdout=out,
         stderr=subprocess.STDOUT,
-        start_new_session=True,
+        # Its own process group, ended with this harness however the harness ends.
+        preexec_fn=bh_run._die_with_parent,
     )
-    return process, log
 
 
 class _ResnapshotRequired(AssertionError):
@@ -224,10 +258,62 @@ class _ResnapshotRequired(AssertionError):
         self.answer = answer
 
 
+class _EventLines:
+    """The lines of one open event stream, whose end can be awaited along with other things."""
+
+    def __init__(self, response: httpx.Response) -> None:
+        self._response = response
+        self._lines = response.iter_lines()
+        self._reader: threading.Thread | None = None
+        self.failure: Exception | None = None
+
+    def __iter__(self) -> Iterator[str]:
+        return self
+
+    def __next__(self) -> str:
+        return next(self._lines)
+
+    def watch(self) -> int:
+        """Read ahead on a thread; return a descriptor that is readable once the reading is over.
+
+        Only a reader sees the end: the bridge ends the response, not the connection.
+        """
+        received: SimpleQueue[str | None] = SimpleQueue()
+        over, finish = os.pipe()
+
+        def read_ahead(lines: Iterator[str]) -> None:
+            try:
+                for line in lines:
+                    received.put(line)
+            except Exception as exc:
+                self.failure = exc
+            finally:
+                received.put(None)
+                os.close(finish)
+
+        def replay() -> Iterator[str]:
+            yield from iter(received.get, None)
+            if self.failure is not None:
+                raise self.failure
+
+        self._reader = threading.Thread(target=read_ahead, args=(self._lines,), daemon=True)
+        self._lines = replay()
+        self._reader.start()
+        return over
+
+    def close(self) -> None:
+        """Hang up on a reader that is still reading: closing its socket would not wake it."""
+        if self._reader is not None and self._reader.is_alive():
+            connection = self._response.extensions["network_stream"].get_extra_info("socket")
+            with suppress(OSError):  # the reader finished, and closed it, just now
+                connection.shutdown(socket.SHUT_RDWR)
+            self._reader.join()
+
+
 @contextmanager
 def _open_events(
     client: httpx.Client, *, cursor: str, headers: dict[str, str], diagnose: Callable[[], str]
-) -> Iterator[Iterator[str]]:
+) -> Iterator[_EventLines]:
     """Open the event stream at *cursor* and yield its lines."""
     with client.stream(
         "GET",
@@ -241,7 +327,9 @@ def _open_events(
             if response.status_code == 409 and '"code":"resnapshot_required"' in response.text:
                 raise _ResnapshotRequired(STALE_CURSOR, problem)
             raise AssertionError(problem)
-        yield response.iter_lines()
+        _phase("SSE stream open")
+        with closing(_EventLines(response)) as lines:
+            yield lines
 
 
 def _next_invalidation(lines: Iterator[str], diagnose: Callable[[], str]) -> str:
@@ -250,6 +338,7 @@ def _next_invalidation(lines: Iterator[str], diagnose: Callable[[], str]) -> str
     The bridge closes the stream after asking for a resnapshot (docs/FRAME_BRIDGE_V1.md, event
     replay). That close is read too: it is the signal that the subject's stream slot is free.
     """
+    _phase("waiting for the stream's next event")
     carried: list[str] = []
     for line in lines:
         carried.append(line[:400])
@@ -268,7 +357,7 @@ def _read_one_sse_event(
     *,
     cursor: str,
     headers: dict[str, str],
-    mutate: Callable[[], object],
+    mutate: Callable[[_EventLines], object],
     diagnose: Callable[[], str],
 ) -> str:
     """Open the stream, mutate, and return the first invalidation's id.
@@ -279,7 +368,7 @@ def _read_one_sse_event(
     because the bridge's middleware turns an error inside the stream into a clean end.
     """
     with _open_events(client, cursor=cursor, headers=headers, diagnose=diagnose) as lines:
-        mutate()
+        mutate(lines)
         return _next_invalidation(lines, diagnose)
 
 
@@ -298,6 +387,7 @@ def _resnapshot(
     diagnose: Callable[[], str],
 ) -> tuple[str, list[str]]:
     """A snapshot's cursor and titles; its epoch must differ from that of the refused *cursor*."""
+    _phase("waiting for the resnapshot")
     response = client.get("/v1/instances/dev/demo/snapshot", headers=headers)
     assert response.status_code == 200, (
         f"resnapshot answered {response.status_code}: {response.text}\n{diagnose()}"
@@ -317,6 +407,7 @@ def _reconnect(
     headers: dict[str, str],
     create: Callable[[str], object],
     diagnose: Callable[[], str],
+    interrupt: Callable[[_EventLines], object] | None = None,
 ) -> tuple[str, str]:
     """Reconnect at *cursor*; return how delivery went on (a coverage name) and the last cursor.
 
@@ -324,13 +415,20 @@ def _reconnect(
     could not prove continuity (one failed ``bd export`` is enough) it starts a new epoch, and the
     bridge legally asks for a resnapshot, once. Then the protocol's own recovery is the proof: a
     snapshot of the new epoch that holds event two, and event three delivered from its cursor.
+    *interrupt* may provoke that on the open stream, before event two.
     """
+
+    def mutate(lines: _EventLines) -> None:
+        if interrupt is not None:
+            interrupt(lines)
+        create("Frame Bridge event two")
+
     try:
         second = _read_one_sse_event(
             client,
             cursor=cursor,
             headers=headers,
-            mutate=lambda: create("Frame Bridge event two"),
+            mutate=mutate,
             diagnose=diagnose,
         )
     except _ResnapshotRequired as required:
@@ -357,11 +455,12 @@ def _reconnect(
     return RECOVERED.format(answer), third
 
 
-def _export_fault(directory: Path, env: dict[str, str]) -> Callable[[], None]:
+def _export_fault(directory: Path, env: dict[str, str]) -> Callable[..., None]:
     """Put a ``bd`` shim on *env*'s PATH; return a call that fails the daemon's next export.
 
     The call returns once that export has taken the fault. It waits on a FIFO only the shim writes,
-    never on time; the daemon polls, and so exports, for as long as an event stream is open.
+    never on time; the daemon polls, and so exports, for as long as an event stream is open. It
+    takes that stream and the processes that keep it so, and fails when one of them ends first.
     """
     bd = shutil.which("bd", path=env["PATH"])
     assert bd is not None
@@ -379,10 +478,24 @@ def _export_fault(directory: Path, env: dict[str, str]) -> Callable[[], None]:
     shim.chmod(0o755)
     env["PATH"] = f"{directory}{os.pathsep}{env['PATH']}"
 
-    def fail_next_export() -> None:
-        with failed.open("r+b", buffering=0) as taken:  # r+: opening does not wait for the shim
-            armed.touch()
-            taken.read(1)
+    def fail_next_export(events: _EventLines, **owed_by: subprocess.Popen[bytes]) -> None:
+        _phase("waiting for the daemon's next export to take the fault")
+        armed.touch()
+        ends = {os.pidfd_open(owed.pid): f"the {name} exited" for name, owed in owed_by.items()}
+        over = events.watch()
+        try:
+            with failed.open("r+b", buffering=0) as taken:  # r+: opening does not wait for the shim
+                ended, _, _ = select.select([taken, over, *ends], [], [])
+                # The fault itself ends the stream, so look for it again: it was there first.
+                if not select.select([taken], [], [], 0)[0]:
+                    ends[over] = f"the event stream {'failed' if events.failure else 'ended'}"
+                    causes = " and ".join(ends[end] for end in ended)
+                    problem = f"{causes} before an export took the fault"
+                    raise AssertionError(problem) from events.failure
+                taken.read(1)
+        finally:
+            for descriptor in {over, *ends}:
+                os.close(descriptor)
 
     return fail_next_export
 
@@ -411,7 +524,9 @@ def main() -> None:
     root = Path(sys.argv[1]).absolute()
     executable_dir = Path(sys.argv[2]).absolute()
     forced = sys.argv[3] if len(sys.argv) > 3 else None  # the resnapshot answer to provoke
-    subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=5)
+    # Armed here, not by the caller: entering the user namespace clears a parent-death signal.
+    bh_run._die_with_parent()
+    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
 
     home = root / "home"
     workspace = root / "workspace"
@@ -425,10 +540,12 @@ def main() -> None:
         if not key.startswith("BEADS_")
         and key
         not in {
+            "BEADHIVE_FRAME_BRIDGE_CALL_DEADLINE_SECONDS",
             "BEADHIVE_FRAME_BRIDGE_DAEMON_CREDENTIAL_FILE",
             "BEADHIVE_FRAME_BRIDGE_JWKS_FILE",
             "BEADHIVE_FRAME_BRIDGE_SUBJECTS_FILE",
             "CREDENTIALS_DIRECTORY",
+            "NOTIFY_SOCKET",
         }
     }
     env.update(
@@ -464,36 +581,48 @@ def main() -> None:
 
     daemon: subprocess.Popen[bytes] | None = None
     bridge: subprocess.Popen[bytes] | None = None
-    handles: list[Any] = []
+    daemon_output: threading.Thread | None = None
+    handles: list[BinaryIO] = []
     child_pids: list[int] = []
     observed_payloads: list[str] = []
     coverage: set[str] = set()
-    try:
-        daemon, daemon_log = _start(
-            executable_dir / "bh-host-daemon",
-            cwd=hive,
-            env=env,
-            log_path=logs / "daemon.log",
-        )
-        child_pids.append(daemon.pid)
-        handles.append(daemon_log)
-        health = _wait_for_daemon_ready()
-        assert health.status_code == 200
 
-        bridge_env = {
-            **env,
-            "CREDENTIALS_DIRECTORY": str(credentials),
-            "BEADHIVE_FRAME_BRIDGE_SOURCE_MODE": "live",
-        }
-        bridge, bridge_log = _start(
+    def open_log(name: str) -> BinaryIO:
+        handles.append((logs / name).open("wb", buffering=0))
+        return handles[-1]
+
+    def start_bridge(log_name: str) -> _BridgeStart:
+        nonlocal bridge
+        start = _BridgeStart(
             executable_dir / "beadhive-frame-bridge",
             cwd=hive,
-            env=bridge_env,
-            log_path=logs / "bridge.log",
+            env={
+                **env,
+                "CREDENTIALS_DIRECTORY": str(credentials),
+                "BEADHIVE_FRAME_BRIDGE_SOURCE_MODE": "live",
+            },
+            log=open_log(log_name),
         )
+        bridge = start.process
         child_pids.append(bridge.pid)
-        handles.append(bridge_log)
-        bridge_health = _wait_for_http(f"{BRIDGE_ORIGIN}/healthz", headers={"Host": GATEWAY_HOST})
+        return start
+
+    try:
+        daemon_log = open_log("daemon.log")
+        daemon = _start(executable_dir / "bh-host-daemon", cwd=hive, env=env, out=subprocess.PIPE)
+        child_pids.append(daemon.pid)
+        daemon_output = _await_daemon_listening(daemon, daemon_log)
+        health = httpx.get(f"{DAEMON_ORIGIN}/health", timeout=None, trust_env=False)
+        assert health.status_code == 200
+        assert health.json()["ready"] is True
+
+        start_bridge("bridge.log").await_ready()
+        bridge_health = httpx.get(
+            f"{BRIDGE_ORIGIN}/healthz",
+            headers={"Host": GATEWAY_HOST},
+            timeout=None,
+            trust_env=False,
+        )
         assert bridge_health.json() == {"live": True, "contractVersion": "gateway.v1"}
         observed_payloads.append(bridge_health.text)
         coverage.add("health")
@@ -503,7 +632,7 @@ def main() -> None:
             "Origin": APP_ORIGIN,
             "Host": GATEWAY_HOST,
         }
-        with httpx.Client(base_url=BRIDGE_ORIGIN, timeout=TIMEOUT, trust_env=False) as client:
+        with httpx.Client(base_url=BRIDGE_ORIGIN, timeout=None, trust_env=False) as client:
             discovery = client.get("/v1/instances", params={"limit": "50"}, headers=caller_headers)
             assert discovery.status_code == 200, discovery.text
             assert discovery.json()["items"][0]["availability"] == "online"
@@ -542,33 +671,26 @@ def main() -> None:
                 client,
                 cursor=cursor,
                 headers=caller_headers,
-                mutate=lambda: _run(
+                mutate=lambda _: _run(
                     "bd", "create", "Frame Bridge event one", "--type", "task", cwd=hive, env=env
                 ),
                 diagnose=diagnose,
             )
 
-        # Reconnect across a bridge restart. The bridge admits one stream per subject and frees
-        # that slot only once it notices the disconnect, which Uvicorn reports asynchronously, so
-        # reconnecting to the same process raced that notice (a fixed 0.2 s pause modelled it).
-        # The old process's exit is the handshake instead: its slot dies with it, and the new
-        # process resumes the daemon's cursor exactly as a client reconnecting after a restart.
+        # Reconnect across a bridge restart: the new process resumes the daemon's cursor exactly
+        # as a client reconnecting after a restart, and the old process's exit is what frees the
+        # subject's one stream slot. That one running bridge frees it on disconnect is proved by
+        # test_frame_bridge_runtime.py, which can see the bridge finish with the first stream.
+        assert bridge is not None
         _stop(bridge)
-        bridge, bridge_log = _start(
-            executable_dir / "beadhive-frame-bridge",
-            cwd=hive,
-            env=bridge_env,
-            log_path=logs / "bridge-reconnect.log",
-        )
-        child_pids.append(bridge.pid)
-        handles.append(bridge_log)
-        _wait_for_http(f"{BRIDGE_ORIGIN}/healthz", headers={"Host": GATEWAY_HOST})
-        with httpx.Client(base_url=BRIDGE_ORIGIN, timeout=TIMEOUT, trust_env=False) as client:
+        start_bridge("bridge-reconnect.log").await_ready()
+        with httpx.Client(base_url=BRIDGE_ORIGIN, timeout=None, trust_env=False) as client:
 
             def create(title: str) -> None:
-                if forced == CONTROL_EVENT and title == "Frame Bridge event two":
-                    fail_next_export()
                 _run("bd", "create", title, "--type", "task", cwd=hive, env=env)
+
+            def interrupt(lines: _EventLines) -> None:
+                fail_next_export(lines, daemon=daemon, bridge=bridge)
 
             if forced == STALE_CURSOR:
                 # Spend the epoch change on a stream of its own; the reconnect's cursor is then
@@ -578,7 +700,7 @@ def main() -> None:
                         client,
                         cursor=first_cursor,
                         headers=caller_headers,
-                        mutate=fail_next_export,
+                        mutate=interrupt,
                         diagnose=diagnose,
                     )
                 except _ResnapshotRequired as required:
@@ -591,6 +713,7 @@ def main() -> None:
                 headers=caller_headers,
                 create=create,
                 diagnose=diagnose,
+                interrupt=interrupt if forced == CONTROL_EVENT else None,
             )
             coverage.add(delivery)
             observed_payloads.extend(
@@ -610,60 +733,35 @@ def main() -> None:
             assert bearer.encode() not in Path(f"/proc/{process.pid}/environ").read_bytes()
 
         _stop(bridge)
-        bridge = None
         bearer_file.write_text("bh1.wrong." + "w" * 43, encoding="ascii")
         bearer_file.chmod(0o600)
-        wrong, wrong_log = _start(
-            executable_dir / "beadhive-frame-bridge",
-            cwd=hive,
-            env=bridge_env,
-            log_path=logs / "bridge-wrong.log",
-        )
-        bridge = wrong
-        child_pids.append(wrong.pid)
-        handles.append(wrong_log)
-        _wait_for_http(f"{BRIDGE_ORIGIN}/healthz", headers={"Host": GATEWAY_HOST})
+        start_bridge("bridge-wrong.log").await_ready()
         wrong_snapshot = httpx.get(
             f"{BRIDGE_ORIGIN}/v1/instances/dev/demo/snapshot",
             headers=caller_headers,
-            timeout=TIMEOUT,
+            timeout=None,
             trust_env=False,
         )
         assert wrong_snapshot.status_code == 503
         assert wrong_snapshot.json()["error"]["code"] == "runtime_unavailable"
         observed_payloads.append(wrong_snapshot.text)
         _stop(bridge)
-        bridge = None
 
         bearer_file.write_text("malformed", encoding="ascii")
         bearer_file.chmod(0o600)
-        malformed, malformed_log = _start(
-            executable_dir / "beadhive-frame-bridge",
-            cwd=hive,
-            env=bridge_env,
-            log_path=logs / "bridge-malformed.log",
-        )
-        bridge = malformed
-        child_pids.append(malformed.pid)
-        handles.append(malformed_log)
-        assert malformed.wait(timeout=8) != 0
-        bridge = None
+        start_bridge("bridge-malformed.log").await_refusal()
         bearer_file.unlink()
-        missing, missing_log = _start(
-            executable_dir / "beadhive-frame-bridge",
-            cwd=hive,
-            env=bridge_env,
-            log_path=logs / "bridge-missing.log",
-        )
-        bridge = missing
-        child_pids.append(missing.pid)
-        handles.append(missing_log)
-        assert missing.wait(timeout=8) != 0
-        bridge = None
+        start_bridge("bridge-missing.log").await_refusal()
         coverage.add("credential failure")
-    finally:
-        _stop(bridge)
         _stop(daemon)
+    except BaseException:
+        print(diagnose(), file=sys.stderr, flush=True)
+        raise
+    finally:
+        _discard(bridge)
+        _discard(daemon)
+        if daemon_output is not None:
+            daemon_output.join()
         for handle in handles:
             handle.close()
 

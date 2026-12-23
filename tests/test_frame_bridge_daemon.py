@@ -6,7 +6,13 @@ import httpx
 import pytest
 
 from beadhive import daemon_auth
-from beadhive.frame_bridge_daemon import configured_daemon_origin, validate_daemon_origin
+from beadhive.frame_bridge_daemon import (
+    CALL_DEADLINE_ENV,
+    call_deadline_seconds,
+    configured_daemon_origin,
+    daemon_client,
+    validate_daemon_origin,
+)
 from beadhive.frame_bridge_upstream import HostDaemonFrameBridgeSource, RegisteredInstance
 
 
@@ -86,3 +92,25 @@ def test_enrollment_identity_is_host_owned() -> None:
         path = f"host.frame_bridge.{field}"
         assert partition_of(path) == HOST
         assert path in HOST_KEYS
+
+
+@pytest.mark.parametrize(
+    ("configured", "seconds"),
+    [(None, 5.0), ("0.01", 0.01), ("0.5", 0.5), ("60", 60.0)],
+    ids=["default", "min", "low", "max"],
+)
+def test_call_deadline_is_configurable_and_defaults_to_five_seconds(
+    configured: str | None, seconds: float
+) -> None:
+    assert call_deadline_seconds(configured) == seconds
+
+
+@pytest.mark.parametrize("configured", ["", "soon", "0", "-1", "60.1", "nan", "inf"])
+def test_call_deadline_outside_its_bounds_refuses_startup(configured: str) -> None:
+    with pytest.raises(RuntimeError, match=CALL_DEADLINE_ENV):
+        call_deadline_seconds(configured)
+
+
+def test_the_daemon_client_connects_within_the_call_deadline_and_reads_without_one() -> None:
+    client = daemon_client("http://127.0.0.1:8737", 2.5)
+    assert client.timeout == httpx.Timeout(2.5, read=None)

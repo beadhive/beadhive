@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -10,7 +11,7 @@ import pytest
 from beadhive.hq_sql_session import SessionRenewer
 from beadhive.modules.state.contracts.ports import StateClock
 from beadhive_hq_storage import InMemoryHqStorage, LivenessKind, StorageClock
-from harness.clock import FakeClock
+from harness.clock import ClockedEventLoop, FakeClock
 
 
 def test_satisfies_state_clock_seam():
@@ -80,3 +81,21 @@ def test_session_renewer_run_measures_ticks_on_the_injected_clock():
     renewer.run(interval_s=10, stop=clock.stop_after(3), clock=clock.monotonic)
     assert ticks == [1000.0, 1010.0, 1020.0]
     assert clock.sleeps == [10.0, 10.0, 10.0]
+
+
+def test_clocked_event_loop_deadlines_come_due_only_when_the_clock_advances() -> None:
+    clock = FakeClock()
+
+    async def main() -> bool:
+        waiting = asyncio.create_task(asyncio.wait_for(asyncio.Event().wait(), timeout=5.0))
+        await asyncio.sleep(0)  # the wait starts now
+        clock.advance(4.999)
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not waiting.done()
+        clock.advance(0.001)
+        with pytest.raises(TimeoutError):
+            await waiting
+        return True
+
+    assert asyncio.run(main(), loop_factory=lambda: ClockedEventLoop(clock))

@@ -23,6 +23,7 @@ from beadhive.kernel.telemetry import (
     RecordingTelemetrySink,
     SemanticTelemetry,
 )
+from harness.clock import ClockedEventLoop, FakeClock
 
 ISSUER = "https://rapid-snail-6758.clerk.accounts.dev"
 AUDIENCE = "beadhive-gateway-dev"
@@ -187,13 +188,14 @@ def _app(
     )
 
 
-def _exercise(app, action):
+def _exercise(app, action, *, clock: FakeClock | None = None):
     async def run():
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 5000))
         async with httpx.AsyncClient(transport=transport, base_url=GATEWAY_ORIGIN) as client:
             return await action(client)
 
-    return asyncio.run(run())
+    # With a clock, the bridge's deadlines and intervals come due only when the test advances it.
+    return asyncio.run(run(), loop_factory=clock and (lambda: ClockedEventLoop(clock)))
 
 
 # Event-loop turns a request may take. These apps run wholly on the loop (no threads or sockets),
@@ -1291,8 +1293,8 @@ def test_idle_stream_closes_promptly_when_authorization_changes(revocation) -> N
             config=config, key=public_key, subject_is_revoked=subject_is_revoked
         ),
         registry=frame_bridge.DevelopmentInstanceRegistry(instances=instances),
-        runtime_calls=frame_bridge.RuntimeCallPolicy(stream_reauthorize_seconds=0.05),
     )
+    clock = FakeClock()
 
     async def action(client):
         nonlocal revoked
@@ -1303,7 +1305,7 @@ def test_idle_stream_closes_promptly_when_authorization_changes(revocation) -> N
                 headers=_headers(_token(private_key)),
             )
         )
-        await asyncio.wait_for(entered.wait(), timeout=0.5)
+        assert await _reached_unaided(entered.is_set), "the event source was never entered"
         if revocation == "scope":
             instances[INSTANCE_ID] = frame_bridge.RemoteInstance(
                 display_name="Development demo",
@@ -1313,9 +1315,11 @@ def test_idle_stream_closes_promptly_when_authorization_changes(revocation) -> N
             )
         else:
             revoked = True
-        return await asyncio.wait_for(request, timeout=0.5)
+        clock.advance(frame_bridge.RuntimeCallPolicy.stream_reauthorize_seconds)
+        assert await _reached_unaided(request.done), "one interval did not re-authorize the stream"
+        return request.result()
 
-    response = _exercise(app, action)
+    response = _exercise(app, action, clock=clock)
     assert response.status_code == 200
     assert response.text == ""
 
@@ -1688,33 +1692,32 @@ def test_hung_snapshot_saturation_times_out_without_starving_discovery() -> None
             }
         ),
         runtime_calls=frame_bridge.RuntimeCallPolicy(
-            deadline_seconds=0.1,
             snapshot_concurrency=1,
             availability_concurrency=1,
         ),
     )
+    clock = FakeClock()
 
     async def action(client):
         token = _token(private_key)
         first = asyncio.create_task(
             client.get("/v1/instances/dev/demo/snapshot", headers=_headers(token))
         )
-        for _ in range(50):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set()
+        assert await _reached_unaided(entered.is_set), "snapshot source was never entered"
         second = asyncio.create_task(
             client.get("/v1/instances/dev/demo/snapshot", headers=_headers(token))
         )
-        discovery = await asyncio.wait_for(
-            client.get("/v1/instances", params={"limit": "50"}, headers=_headers(token)),
-            timeout=0.25,
+        discovery = asyncio.create_task(
+            client.get("/v1/instances", params={"limit": "50"}, headers=_headers(token))
         )
-        timed_out = await asyncio.gather(first, second)
-        return discovery, timed_out
+        assert await _reached_unaided(discovery.done), "discovery is starved by the hung snapshot"
+        assert await _reached_unaided(second.done), "a saturated snapshot was queued, not refused"
+        assert not first.done()
+        clock.advance(frame_bridge.RuntimeCallPolicy.deadline_seconds)
+        assert await _reached_unaided(first.done), "the hung snapshot outlived its deadline"
+        return discovery.result(), [first.result(), second.result()]
 
-    discovery, timed_out = _exercise(app, action)
+    discovery, timed_out = _exercise(app, action, clock=clock)
 
     assert discovery.status_code == 200
     assert [response.status_code for response in timed_out] == [503, 503]
@@ -1755,28 +1758,28 @@ def test_snapshot_availability_saturation_does_not_starve_discovery() -> None:
             }
         ),
         runtime_calls=frame_bridge.RuntimeCallPolicy(
-            deadline_seconds=0.1,
             snapshot_concurrency=1,
             availability_concurrency=1,
         ),
     )
+    clock = FakeClock()
 
     async def action(client):
         token = _token(private_key)
         snapshot = asyncio.create_task(
             client.get("/v1/instances/dev/demo/snapshot", headers=_headers(token))
         )
-        for _ in range(50):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set()
-        discovery = await client.get(
-            "/v1/instances", params={"limit": "50"}, headers=_headers(token)
+        assert await _reached_unaided(entered.is_set), "availability was never asked"
+        discovery = asyncio.create_task(
+            client.get("/v1/instances", params={"limit": "50"}, headers=_headers(token))
         )
-        return await snapshot, discovery
+        assert await _reached_unaided(discovery.done), "discovery is starved by the snapshot"
+        assert not snapshot.done()
+        clock.advance(frame_bridge.RuntimeCallPolicy.deadline_seconds)
+        assert await _reached_unaided(snapshot.done), "the hung check outlived its deadline"
+        return snapshot.result(), discovery.result()
 
-    snapshot, discovery = _exercise(app, action)
+    snapshot, discovery = _exercise(app, action, clock=clock)
 
     assert snapshot.status_code == 503
     assert discovery.status_code == 200
