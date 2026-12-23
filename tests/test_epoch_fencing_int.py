@@ -87,10 +87,15 @@ REMOTE_TABLES = ("bh_writer", "bh_epoch_live", "bh_write_mark")
 NON_FF = "non-fast-forward"
 #: bd's embedded settle gate (mergesettle.go:190-198): abort + restore, nothing committed.
 SETTLE_REFUSAL = "pull merge left constraint violations bd cannot auto-repair"
-#: Dolt's own merge report, seen when bd shells out to ``dolt pull`` (server mode) or raw CLI.
+#: Dolt's own merge report, seen when the Dolt CLI itself pulls (a raw ``dolt pull``).
 CLI_VIOLATION = (
     "CONSTRAINT VIOLATION (content): Merge created constraint violation in bh_write_mark"
 )
+#: bd's report of a refused pull merge when bd shells out to ``dolt pull`` (server mode): bd 1.3.4
+#: relays Dolt's ``CLI_VIOLATION`` text, bd 1.4.0 says ``merge origin/main: conflicts found``
+#: (bh-wu4iq3 measured it). The two toolchains ship one each (bh-evydg6), so either is the refusal.
+BD_CONFLICTS_FOUND = "merge origin/main: conflicts found"
+BD_CLI_VIOLATIONS = (CLI_VIOLATION, BD_CONFLICTS_FOUND)
 #: A SQL transaction refusing to commit a working set that holds merge violations.
 TXN_VIOLATION = "Committing this transaction resulted in a working set with constraint violations"
 #: bd's embedded auto-resolver declining bh_* conflicts (mergesettle.go:429-566).
@@ -237,7 +242,7 @@ def test_s3_partitioned_writer_is_fenced_and_its_unpublished_work_survives_on_an
             cluster.hq.heal(name)
             synced = _evidence(recorder, "s3:raw-bd-sync", name, old.bd("sync"))
         assert not synced.ok, synced.output
-        assert SETTLE_REFUSAL in synced.output or CLI_VIOLATION in synced.output
+        assert any(t in synced.output for t in (SETTLE_REFUSAL, *BD_CLI_VIOLATIONS))
         assert raw["after"]["remote"]["main"] == raw["before"]["remote"]["main"]
 
         with recorder.step(f"s3:{name}:divert", name):
@@ -350,7 +355,7 @@ def test_s5_stale_writer_is_refused_on_every_default_bd_path(rewound_custom, sta
             assert SETTLE_REFUSAL in out["runs"]["pull"].output
             assert not out["state"]["merging"] and out["state"]["writer"][0] == stale
         else:  # server mode shells out to `dolt pull`: the half-merge stays in the server
-            assert CLI_VIOLATION in out["runs"]["pull"].output
+            assert any(t in out["runs"]["pull"].output for t in BD_CLI_VIOLATIONS)
             assert out["state"]["merging"] and out["state"]["violations"] == ["bh_write_mark"]
             assert out["state"]["writer"][0] == "c"  # ...and already names the new writer
             s = cluster[stale]
@@ -368,7 +373,8 @@ def test_s5_stale_writer_is_refused_on_every_default_bd_path(rewound_custom, sta
     elif path == "bd-sync":
         out = _stale_path(cluster, recorder, stale, "bd-sync")
         assert not out["runs"]["sync"].ok
-        assert (SETTLE_REFUSAL if embedded else CLI_VIOLATION) in out["runs"]["sync"].output
+        refusals = (SETTLE_REFUSAL,) if embedded else BD_CLI_VIOLATIONS
+        assert any(t in out["runs"]["sync"].output for t in refusals)
 
     elif path == "auto-push":
         out = _stale_path(cluster, recorder, stale, "auto-push")
@@ -550,7 +556,9 @@ def test_s6_hive_sync_bd_sync_and_pull_never_revert_bh_writer(rewound_custom, na
             assert BH_CONFLICT_REFUSAL in pulled.output, pulled.output
             assert local_state(s)["writer"] == (name, stale_epoch)  # aborted and restored
         else:
-            assert "CONFLICT (content): Merge conflict in bh_writer" in pulled.output
+            # bd 1.3.4 relays Dolt's conflict report; bd 1.4.0 only says the merge found conflicts
+            conflict = "CONFLICT (content): Merge conflict in bh_writer"
+            assert conflict in pulled.output or BD_CONFLICTS_FOUND in pulled.output
             state = local_state(s)
             assert state["conflicts"] == ["bh_epoch_live", "bh_writer"]
             resolved = s.bd("conflicts", "resolve", "--all", "--table", "bh_writer", "--ours")

@@ -21,12 +21,14 @@ binary on PATH, per this repo's marker convention.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from beadhive import hq, hq_restore
-from harness.beads import skip_if_no_bd
+from harness.beads import own_store_env, skip_if_no_bd
 from harness.world import git, reap_dolt_server
 
 # `dolt_server`: the round trip runs TWO owned-mode servers (source and restore target), so it
@@ -38,29 +40,30 @@ _INIT_TIMEOUT = 60
 
 
 def _init_server_store(path, prefix: str):
-    from beadhive.run import run
-
     path.mkdir(parents=True, exist_ok=True)
-    run(
+    subprocess.run(
         ["bd", "init", "--server", "--prefix", prefix, "--non-interactive"],
         cwd=str(path),
         check=True,
-        capture=True,
+        capture_output=True,
+        text=True,
         timeout=_INIT_TIMEOUT,
+        env=own_store_env(),
     )
 
 
 def _create_bead(path, title: str) -> str:
     from beadhive.run import run
 
-    res = run(["bd", "-C", str(path), "q", title], check=True, capture=True)
+    res = run(["bd", "-C", str(path), "q", title], check=True, capture=True, env=own_store_env())
     return (res.stdout or "").strip().splitlines()[-1].strip()
 
 
 def _titles(path) -> set[str]:
     from beadhive.run import run
 
-    res = run(["bd", "-C", str(path), "list", "--json"], check=True, capture=True)
+    cmd = ["bd", "-C", str(path), "list", "--json"]
+    res = run(cmd, check=True, capture=True, env=own_store_env())
     return {row["title"] for row in json.loads(res.stdout or "[]")}
 
 
@@ -80,7 +83,19 @@ def _reap_owned_server(path):
 
 
 @pytest.fixture
-def owned_stores(tmp_path):
+def own_store_process_env(monkeypatch):
+    """Make the PROCESS env the store-owning one, so the product's own `bd` calls
+    (`hq._take_backup`, `hq_restore.restore`) reach the stores' own servers, not the sandbox's
+    shared server (bh-h4a82k.9)."""
+    own = own_store_env()
+    for key in set(os.environ) - set(own):
+        monkeypatch.delenv(key)
+    for key, value in own.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.fixture
+def owned_stores(tmp_path, own_store_process_env):
     """The two owned-mode stores this round trip needs, with a finalizer that reaps BOTH servers.
 
     A fixture rather than a `finally` because the finalizer runs even when the test fails partway

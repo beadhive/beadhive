@@ -7,6 +7,57 @@ stray folders (module: `doctor.py`). It's **informational** — always exits 0.
 bh doctor
 ```
 
+## Choosing sections
+
+Plain `bh doctor` runs every section. `doctor.skip_sections` (default `[]`) names sections to
+skip on a plain run, for example `[warnings, writer_fence]` on a host where they are too slow.
+Every skip is named, never silent: text prints `skipped (... use --full)` and `--json` / the
+`beadhive://doctor` MCP resource carry a `skipped_sections` map (name -> reason); a skipped
+section is empty in that case, which is not a clean result. The `warnings` and `writer_fence`
+sections share one writer-fence probe per hive (a fetch plus a history read per cut-over hive),
+fanned out across hives. While `writer_fence` is in the skip list, its per-hive findings
+(writer fence, unmerged orphans, adopt incomplete) are left out of `warnings` too.
+
+- `bh doctor --section NAME` (repeatable) runs only the named sections, e.g.
+  `bh doctor --section warnings` for the full warning list, writer-fence findings included.
+- `bh doctor --full` runs every section.
+- `doctor.skip_sections: [NAME, ...]` skips those sections on a plain run.
+
+Plain `bh doctor` always refreshes the per-hive bd schema records that `bh hive ready` reads,
+even when `warnings` is configured into the skip list.
+
+### bd schema probe {#bd-schema-probe}
+
+`bh doctor` (schema-skew warnings) and `bh hive ready` (the `bd schema version` row) compare each
+hive's recorded schema version with what this host's bd supports. bd reports that number only by
+creating a store, so bh runs a throwaway `bd init` once per bd binary and caches the result in
+`<cache>/bd-schema-version.json`, keyed by the exact `bd --version` output.
+
+That `bd init` is isolated from the host's bd setup, so it never touches a dolt server:
+
+- **Environment.** bd and dolt run with a constructed environment: only `PATH`, `LANG`, `LC_*`,
+  `TZ`, `USER` and `LOGNAME` come from the caller. Every `BEADS_*`, `BD_*` and `DOLT_*` name is
+  dropped, including `BEADS_DOLT_SHARED_SERVER`, `BEADS_DOLT_SERVER_HOST`/`_PORT`/`_SOCKET` and
+  the server credentials.
+- **Config.** `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`,
+  `XDG_RUNTIME_DIR` and `TMPDIR` point inside the scratch directory, so no global bd config
+  (`~/.beads/...`, `$XDG_CONFIG_HOME/bd/...`) or operator git/dolt config applies. Git reads no
+  system config and does not look above the scratch directory.
+- **Mode.** The argv is `bd init --prefix schemaprobe<hex> --non-interactive` with no server
+  flag. With no flag, env var or config selecting a server, bd uses its embedded engine. bh
+  checks the argv and environment before spawning and refuses to run if a server flag or name is
+  present. If the new store still records `dolt_mode: "server"`, the probe reports a failure and
+  does not query it.
+- **Bound.** One 30 s budget covers `bd init` and the read. bd runs in its own process group,
+  which is reaped on expiry.
+
+A failed or timed-out probe is reported, never hung on: `bh hive ready` shows the row as
+`warn` with `probe failed: <reason>` and keeps running its other checks; `bh doctor` prints one
+`local bd schema version: probe failed: <reason>` warning. Failures are not cached, so the next
+run probes again. `BH_BD_SCHEMA_FALLBACK` (opt-in, see
+[CONFIGURATION](CONFIGURATION.md#bd-schema-probe-fallback)) answers from a table of
+measured versions instead; that value is labelled `fallback` and never cached.
+
 ## What it shows
 
 - **Config** — resolved `config.yaml` path, the workspace root, and which
@@ -27,6 +78,22 @@ bh doctor
 - **Harness** — (`executor`/`transient` hosts only) whether this host's Claude Code
   `bh@beadhive` plugin — the AGF role skills a seat needs to exist at all — is installed.
   Silent for a `viewer` host or one with no role registered yet, same convention as **Seats**.
+- **Validation broker** (`--section validation_broker`) — every live local validation broker
+  engine on this host (`work.validation_broker.engine: local`): its keys still queued, each with
+  what it needs, how long it has waited and which dimensions are short against the free amounts
+  of the engine's last host probe, and its running grants with their owners (job, bead and pid).
+  Each engine publishes its queue under the validation slot directory, one file per process;
+  `uv run python -m beadhive.validation_broker_engine --queue [--json]` prints the same view.
+  When memory is short and a RAM-backed `TMPDIR` holds stale scratch (`bh-hermetic-*`,
+  `bh-app-*`, `pytest-of-*/pytest-*` untouched for an hour), it names that as the likely cause
+  and points at the sweep (bh-x2g6v, bh-nw73c). A key that waits also prints this to the gate's
+  output: after 10 seconds, then every 5 minutes while it still waits.
+- **Run-record index** (`--section run_store_index`) — per hive on the `sqlite` run-store
+  adapter, whether `<git-private>/validation/index/runs.sqlite3` still matches the manifests: a
+  directory listing, plus a bounded deterministic sample of manifests compared with their rows.
+  Drift is a warning naming the differing runs and the rebuild command. Silent on the
+  `filesystem` adapter or with no index; read only (never creates the index, never writes a
+  manifest). See [the how-to](runbooks/run-record-index.md).
 - **Warnings** — orgs missing from `config.yaml`, required-org prefix violations, prefix
   collisions, git repos git-workspace isn't tracking, folders with no git repo, unrecognized
   top-level folders, hives missing a local `.beads/`, workspace-lock.toml paths nested deeper

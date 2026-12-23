@@ -50,6 +50,17 @@ from beadhive_core import (
 pytestmark = pytest.mark.real_service
 
 
+_SHARED_SERVER_ENV = frozenset(
+    {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
+)
+
+
+def _own_store_env() -> dict[str, str]:
+    """Environment for ``bd init --server``: no sandbox shared-server variable, so bd creates and
+    runs the store's OWN server (bd 1.4.0 reads ``BEADS_DOLT_SERVER_PORT`` as an external one)."""
+    return {k: v for k, v in os.environ.items() if k not in _SHARED_SERVER_ENV}
+
+
 def _bd(*args: str, cwd: Path, actor: str = "") -> Any:
     argv = ["bd", *(["--actor", actor] if actor else []), *args, "--json"]
     result = subprocess.run(argv, cwd=cwd, check=True, capture_output=True, text=True)
@@ -199,6 +210,7 @@ def _scratch(tmp_path: Path) -> Iterator[tuple[Path, ExpectedContext, int]]:
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "lsc", "--non-interactive"],
         cwd=tmp_path,
+        env=_own_store_env(),
         check=True,
         capture_output=True,
         text=True,

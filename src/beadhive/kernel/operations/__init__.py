@@ -94,7 +94,7 @@ dep auth|name:string:o,check:boolean:o
 dep install|name:string:r,version:string:o,yes:boolean:o
 dep list|kind:string:o,missing:boolean:o
 dep show|name:string:r
-doctor|as_json:boolean:o,verbose:boolean:o,seats:boolean:o
+doctor|as_json:boolean:o,verbose:boolean:o,seats:boolean:o,section:array:o,full:boolean:o
 dolt down|
 dolt logs|
 dolt provision|
@@ -188,6 +188,9 @@ host emergency-revoke|action:string:r,frame_id:string:r,expected:string:o,expect
 host frame-retire|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
 host release-upgrade|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_epoch:integer:o,expected_release:string:o,expected_config_head:string:o,release_id:string:o,release_digest:string:o,profile:string:o,config_revision:string:o,expires_at:number:o,plan_sha256:string:o,operator_key:string:o,confirm:boolean:o,operator_settings:string:o,frame_address:string:o,password_stdin:boolean:o,target_route:string:o
 host release-check|release:string:r,digest:string:o,as_json:boolean:o
+host quiesce off|as_:string:o,as_json:boolean:o
+host quiesce on|reason:string:r,as_:string:o,as_json:boolean:o
+host quiesce status|as_json:boolean:o
 host rm|host_id:string:r,dry_run:boolean:o,confirm:boolean:o,force:boolean:o
 host runtime adopt|allow_unverified_launcher:boolean:o,wheel:string:o,as_json:boolean:o
 host runtime confirm|nonce:string:o,state:string:o,as_json:boolean:o
@@ -397,6 +400,7 @@ _READ_PATHS = {
     "host dispatch status",
     "host heartbeat-report",
     "host list",
+    "host quiesce status",
     "host release-check",
     "host show",
     "hq intake",
@@ -486,6 +490,7 @@ host beads|false|
 host daemon|false|
 host dispatch|false|
 host lease|false|
+host quiesce|false|
 host runtime|false|
 hq|false|Fleet / HQ
 label|false|Hive

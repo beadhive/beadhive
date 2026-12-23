@@ -306,3 +306,108 @@ def test_real_uv_removes_only_workspace_packages_and_venv_still_imports(tmp_path
     for name in names:  # the live venv's hard-linked copies are unaffected
         done = subprocess.run([str(py), "-c", f"import {name}"], capture_output=True, timeout=60)
         assert done.returncode == 0, done.stderr
+
+
+def test_a_managed_colocated_cache_is_reclaimed_on_the_same_terms(armed, tmp_path):
+    """bh-uy9pes: the co-located durable cache verify checkouts link from is reclaimed too."""
+    managed = tmp_path / "bh-home" / "framework-cache" / "uv"
+    managed.mkdir(parents=True)
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rec = reclaim.maybe_reclaim(
+        {}, statvfs=_fake(5 * GIB), runner=runner, managed_caches=[managed], **armed
+    )
+
+    assert [argv[argv.index("--cache-dir") + 1] for argv in calls] == [
+        os.path.realpath(armed["paths"]["uv_cache"]),
+        os.path.realpath(managed),
+    ]
+    assert rec["status"] == "ok" and len(rec["caches"]) == 2
+    assert all(c["free_before_bytes"] == 5 * GIB for c in rec["caches"])
+
+
+def test_a_managed_cache_on_a_roomy_filesystem_is_left_alone(armed, tmp_path):
+    managed = tmp_path / "roomy" / "uv"
+    managed.mkdir(parents=True)
+    calls = []
+
+    def statvfs(path):
+        free = 100 * GIB if path.startswith(str(tmp_path / "roomy")) else 5 * GIB
+        return SimpleNamespace(f_frsize=1, f_blocks=200 * GIB, f_bavail=free)
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rec = reclaim.maybe_reclaim(
+        {}, statvfs=statvfs, runner=runner, managed_caches=[managed], **armed
+    )
+
+    assert len(calls) == 1 and str(managed) not in calls[0]
+    assert rec["status"] == "ok" and "caches" not in rec
+
+
+# --- a cache this run's own `uv run` holds (bh-5ctrpz) -------------------------------------------
+
+
+@contextlib.contextmanager
+def _read_by_uv(cache: Path):
+    """Hold ``cache``'s lock SHARED from another open file description, as a live `uv run` does."""
+    with (cache / reclaim.UV_CACHE_LOCK).open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
+        yield
+
+
+def test_the_cache_probe_sees_a_reader_and_leaves_no_lock_behind(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    assert not reclaim.cache_in_use(cache)  # no lock file: no uv has used it
+    (cache / reclaim.UV_CACHE_LOCK).touch()
+    assert not reclaim.cache_in_use(cache)
+    with _read_by_uv(cache):
+        assert reclaim.cache_in_use(cache)
+    assert not reclaim.cache_in_use(cache)
+    with (cache / reclaim.UV_CACHE_LOCK).open("a+") as handle:  # the probe dropped its own lock
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_a_cache_a_running_uv_holds_is_skipped_instead_of_waited_on(armed):
+    """`just release` runs bh under `uv run`, which holds the default cache for its whole life:
+    `uv cache clean` of it waited out UV_LOCK_TIMEOUT for its own ancestor (bh-5ctrpz)."""
+    cache = armed["paths"]["uv_cache"]
+    lines: list[str] = []
+    with _read_by_uv(cache):
+        rec = reclaim.maybe_reclaim(
+            {}, statvfs=_fake(GIB), runner=_never, echo=lines.append, **armed
+        )
+    assert rec["status"] == "deferred" and "is in use" in rec["note"], rec
+    assert rec["cache_dir"] == str(cache) and rec["free_before_bytes"] == GIB
+    assert len(lines) == 1 and "uv cache reclaim skipped" in lines[0] and str(cache) in lines[0]
+
+
+def test_only_the_held_cache_is_skipped_and_a_free_one_is_still_reclaimed(armed, tmp_path):
+    managed = tmp_path / "bh-home" / "framework-cache" / "uv"
+    managed.mkdir(parents=True)
+    held = os.path.realpath(armed["paths"]["uv_cache"])
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(argv[argv.index("--cache-dir") + 1])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    rec = reclaim.maybe_reclaim(
+        {},
+        statvfs=_fake(5 * GIB),
+        runner=runner,
+        managed_caches=[managed],
+        cache_busy=lambda cache: str(cache) == held,
+        **armed,
+    )
+
+    assert calls == [os.path.realpath(managed)]
+    assert [c["status"] for c in rec["caches"]] == ["deferred", "ok"]
+    assert rec["status"] == "deferred"

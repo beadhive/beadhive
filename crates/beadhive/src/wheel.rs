@@ -190,6 +190,29 @@ pub(crate) fn same_version(version: &str, ours: &str) -> bool {
             .is_some_and(|local| !local.is_empty())
 }
 
+/// The Nix store, where the flake's `packages.bh-native` and its `stable` / `latest`
+/// bundles put the environment. Only the default store location is recognised.
+const NIX_STORE: &str = "/nix/store";
+
+/// The repair for refusal 70 in `env`. A Nix store environment is immutable, so nothing
+/// can be reinstalled into it: the shim and the payload of one store path come from one
+/// build, and a mismatch there is a build defect, repaired by installing the flake output
+/// again (bh-6wfosk.3). Anywhere else, reinstall the package into the environment.
+fn mismatch_repair(env: &Path, package: &str) -> String {
+    if env.starts_with(NIX_STORE) {
+        format!(
+            "this environment is a read-only Nix store path, so nothing can be reinstalled into it: \
+             install the flake output again from a beadhive {package} release \
+             (`nix profile upgrade <entry>`, or `nix profile install` its `#stable` / `#latest`), \
+             and report the build if the mismatch persists"
+        )
+    } else {
+        format!(
+            "reinstall beadhive=={package} into that environment (`uv tool install --reinstall beadhive=={package}`)"
+        )
+    }
+}
+
 /// Decides the channel from the shim's own resolved path (see the module docs).
 ///
 /// # Errors
@@ -217,9 +240,7 @@ pub(crate) fn detect(own_exe: &Path, package: &str) -> Result<Channel, PayloadEr
                 site.dir.display()
             ),
             env: env.to_path_buf(),
-            repair: format!(
-                "reinstall beadhive=={package} into that environment (`uv tool install --reinstall beadhive=={package}`)"
-            ),
+            repair: mismatch_repair(env, package),
         });
     }
     Ok(
@@ -456,5 +477,93 @@ mod tests {
             ],
         );
         assert_eq!(detect(&env.exe, "0.43.0").unwrap_err().exit_code(), 70);
+    }
+
+    /// The flake's `packages.bh-native` layout (bh-n2g8zj): the platform wheel is
+    /// installed into the package's own store path, and the venv links its dist-info
+    /// directory there. `bin/bh` in the venv is a copy (`copy`) or pyproject.nix's
+    /// default link into the package. Returns the root, the venv and the venv's
+    /// `bin/bh` with links resolved, as `payload_python` passes it.
+    #[cfg(unix)]
+    fn nix_venv(name: &str, version: &str, copy: bool) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("bh-wheel-nix-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (package, venv) = (root.join("pkg"), root.join("venv"));
+        let dist = format!("beadhive-{version}.dist-info");
+        let owned = package.join("lib/python3.12/site-packages").join(&dist);
+        fs::create_dir_all(&owned).unwrap();
+        fs::write(owned.join("RECORD"), "../../../bin/bh,sha256=x,4\n").unwrap();
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::write(package.join("bin/bh"), "shim").unwrap();
+        let site = venv.join("lib/python3.12/site-packages");
+        fs::create_dir_all(&site).unwrap();
+        symlink(&owned, site.join(&dist)).unwrap();
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("bin/python3.12"), "").unwrap();
+        if copy {
+            fs::copy(package.join("bin/bh"), venv.join("bin/bh")).unwrap();
+        } else {
+            symlink(package.join("bin/bh"), venv.join("bin/bh")).unwrap();
+        }
+        let own = fs::canonicalize(venv.join("bin/bh")).unwrap();
+        (root, fs::canonicalize(&venv).unwrap(), own)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nix_venv_whose_bin_bh_is_a_copy_is_the_wheel_channel() {
+        let (root, venv, own) = nix_venv("copy", "0.43.0", true);
+        assert_eq!(
+            detect(&own, "0.43.0").unwrap(),
+            Channel::Wheel {
+                env: venv.clone(),
+                python: venv.join("bin/python3.12"),
+            }
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nix_venv_whose_bin_bh_links_into_the_package_is_the_standalone_channel() {
+        // Why the flake copies: the resolved shim is the package's, whose RECORD owns it but
+        // which has no interpreter beside it.
+        let (root, _, own) = nix_venv("link", "0.43.0", false);
+        assert_eq!(detect(&own, "0.43.0").unwrap(), Channel::Standalone);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nix_venv_whose_payload_is_another_version_is_refused() {
+        let (root, _, own) = nix_venv("mismatch", "0.42.0", true);
+        let err = detect(&own, "0.43.0").unwrap_err();
+        assert_eq!(err.refusal(), Some(Refusal::PackageMismatch));
+        assert_eq!(err.exit_code(), 70);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_mismatch_repair_in_a_nix_store_environment_never_suggests_uv() {
+        // A store path is immutable: `uv tool install --reinstall` cannot write to it.
+        let env = Path::new("/nix/store/0abc-beadhive-env");
+        let hint = mismatch_repair(env, "0.43.0");
+        assert!(!hint.contains("uv tool"), "{hint}");
+        assert!(hint.contains("read-only Nix store path"), "{hint}");
+        assert!(hint.contains("nix profile upgrade"), "{hint}");
+        assert!(hint.contains("beadhive 0.43.0 release"), "{hint}");
+        // Elsewhere the environment is writable and the uv reinstall is the repair.
+        let hint = mismatch_repair(
+            Path::new("/home/u/.local/share/uv/tools/beadhive"),
+            "0.43.0",
+        );
+        assert!(
+            hint.contains("uv tool install --reinstall beadhive==0.43.0"),
+            "{hint}"
+        );
+        // A path that merely starts with the same letters is not the store.
+        let hint = mismatch_repair(Path::new("/nix/storefront/env"), "0.43.0");
+        assert!(hint.contains("uv tool install --reinstall"), "{hint}");
     }
 }

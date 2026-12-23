@@ -1,0 +1,16 @@
+{
+ "source": "e7-container-as-is.log",
+ "note": "the text log, one string per line (the impact map owns no .log under docs/spikes)",
+ "lines": [
+  "just hq-storage-check",
+  "uv run ruff check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt",
+  "All checks passed!",
+  "uv run ruff format --check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt",
+  "29 files already formatted",
+  "./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-hq-storage --package beadhive-hq-storage-dolt",
+  "⚠ cache locality: durable cache unsafe: [Errno 30] Read-only file system: '/data/bees/beadhive/framework-cache'; using native cache with explicit copy mode",
+  "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces. On e.g. debian this can be enabled with 'sysctl kernel.unprivileged_userns_clone=1'.",
+  "error: recipe `hq-storage-check` failed on line 1052 with exit code 1",
+  "error: recipe `attest-hq-storage` failed on line 235 with exit code 1"
+ ]
+}

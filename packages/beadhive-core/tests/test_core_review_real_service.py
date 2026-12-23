@@ -26,10 +26,10 @@ from uuid import uuid4
 
 import pytest
 
+from bd_api_v0_client.models import CreateIssueRequest, IssuePatchBody, UpdateIssueRequest
 from beadhive_beads_client import BeadsSession
 from beadhive_beads_client import service as beads_service
 from beadhive_core import REVIEW_CAPABILITIES, Gate, ReviewCommands
-from beads_v1_3.models import CreateIssueRequest, IssuePatchBody, UpdateIssueRequest
 
 pytestmark = pytest.mark.real_service
 

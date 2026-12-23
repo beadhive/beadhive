@@ -31,6 +31,7 @@ from beadhive import guard, work, work_dispatch, work_queue
 from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 from beadhive_beads_client.service import ServiceUnavailable
 from beadhive_core import QUEUE_CAPABILITIES
+from harness.beads import own_store_env
 
 _CP = namedtuple("CP", "returncode stdout stderr")
 
@@ -168,7 +169,7 @@ class FakeQueueService:
                 200,
                 json={
                     "api_version": "v0",
-                    "bd_version": "1.3.0",
+                    "bd_version": "1.3.4",
                     "schema_version": 1,
                     "backend": "dolt",
                     "dolt_mode": "server",
@@ -561,7 +562,12 @@ def test_impl_schedule_children_falls_back_to_bd_when_open_children_declines(mon
 
 def _bd_real(*args: str, cwd: Path) -> dict:
     result = subprocess.run(
-        ["bd", *args, "--json"], cwd=cwd, check=True, capture_output=True, text=True
+        ["bd", *args, "--json"],
+        cwd=cwd,
+        env=own_store_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(result.stdout)
 
@@ -574,6 +580,7 @@ def _init_owned_scratch_hive(path: Path) -> None:
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "smx", "--non-interactive"],
         cwd=path,
+        env=own_store_env(),
         check=True,
         capture_output=True,
         text=True,
@@ -631,6 +638,7 @@ def test_next_releases_and_refuses_a_seat_mismatch_against_a_real_service(tmp_pa
         proc = subprocess.Popen(
             ["bd", "serve", "--addr", f"127.0.0.1:{port}"],
             cwd=tmp_path,
+            env=own_store_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

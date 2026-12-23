@@ -251,14 +251,28 @@ def _push(repo: Path, name: str) -> str:
 
 @pytest.mark.integration
 @skip_if_no_bd
-def test_pinned_embedded_bd_speaks_aws_but_not_s3(embedded_bd):
+def test_pinned_embedded_bd_speaks_aws_and_s3(embedded_bd):
+    """bd 1.3.x and 1.4.0 differ on s3:// (bh-evydg6, two toolchains): the test follows the bd on
+    PATH, the stable toolchain's 1.3.x or the latest toolchain's 1.4.0."""
+    import subprocess
+
+    from beadhive import bd_version
+
+    line = subprocess.run(["bd", "--version"], capture_output=True, text=True, check=False).stdout
+    release = bd_version.tagged_release(line)
     eng = engine.BdEngine()
     assert eng.add_remote(embedded_bd, "awsr", "aws://[bh-table:bh-bucket]/px").returncode == 0
     assert eng.add_remote(embedded_bd, "s3r", "s3://bh-bucket/beads/px").returncode == 0
     # aws:// is understood: the failure is the (refused) DynamoDB call, not the scheme.
     assert "DynamoDB" in _push(embedded_bd, "awsr")
-    # s3:// is registered but bd 1.3.0's embedded engine cannot open it — for_store_mode's rule.
-    assert "unknown url scheme: 's3'" in _push(embedded_bd, "s3r")
+    out = _push(embedded_bd, "s3r")
+    if release is not None and release >= (1, 4, 0):
+        # bd 1.4.0's embedded engine also opens s3://: the failure is the refused S3 call, not the
+        # scheme. bh does not use embedded mode.
+        assert "S3: GetObject" in out and "unknown url scheme" not in out
+    else:
+        # s3:// is registered but bd 1.3.x's embedded engine cannot open it: for_store_mode's rule.
+        assert "unknown url scheme: 's3'" in out
 
 
 class _Broker:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 
 from pydantic import TypeAdapter
 
@@ -291,6 +292,28 @@ def gate_profile(cfg, entry, phase, main_gate=False):
     return tuple(dict.fromkeys(value))
 
 
+#: `work.gate.stateful_probe` defaults (bh-k4g7z0): on, at the two pre-review phases, reading the
+#: hive's own in-tree manifest.
+STATEFUL_PROBE_PHASES = ("check", "submit")
+STATEFUL_PROBE_MANIFEST = "tests/stateful_probe.toml"
+
+
+def gate_stateful_probe(cfg, entry) -> tuple[bool, tuple[str, ...], str]:
+    """`work.gate.stateful_probe` as ``(enabled, phases, manifest)``, per-hive over global.
+
+    Default on at `check` and `submit`, reading `tests/stateful_probe.toml` from the validated
+    tree. Doubt runs more, never less: a non-bool `enabled` stays on, and a malformed `phases`
+    or `manifest` keeps its default. Only an explicit `enabled: false` turns the probe off."""
+    enabled = layered(cfg, entry, "work.gate.stateful_probe", "enabled", True) is not False
+    phases = layered(cfg, entry, "work.gate.stateful_probe", "phases", None)
+    if not isinstance(phases, list) or not all(isinstance(p, str) and p for p in phases):
+        phases = list(STATEFUL_PROBE_PHASES)
+    manifest = layered(cfg, entry, "work.gate.stateful_probe", "manifest", None)
+    if not isinstance(manifest, str) or not manifest.strip():
+        manifest = STATEFUL_PROBE_MANIFEST
+    return enabled, tuple(dict.fromkeys(phases)), manifest.strip()
+
+
 def enforce_signing(cfg, entry) -> bool:
     """Whether the merge path refuses a branch carrying any commit git cannot verify as TRUSTED
     (default False). See `config_schema.WorkConfig.enforce_signing` for what it gates, why it is
@@ -516,6 +539,33 @@ def union_globs(cfg, entry) -> list:
     return []
 
 
+def regenerate_entries(cfg, entry) -> list:
+    """The hive's regenerate-tier entries (``RegenerateEntry``; generated-artifacts ADR A1.3).
+
+    Per hive only: reads ``entry['work']['conflict']['regenerate']`` and never the global
+    ``work.conflict.regenerate``, which is ignored (``bh config validate`` warns). Generator
+    commands are specific to one tree, so a global entry would run one hive's scripts in every
+    hive. The precedent is ``work.validation_bypass``; contrast :func:`union_globs`, where a
+    global value is inherited.
+
+    Absent is ``[]``, today's refresh. A hand-edited invalid list degrades to ``[]`` too, so the
+    refresh falls back to today's plain merge and never runs a half-validated command;
+    ``bh config validate`` is the loud diagnostic.
+    """
+    del cfg
+    from .modules.config.contracts import ConflictConfig
+
+    work = (entry or {}).get("work") or {}
+    conflict = work.get("conflict") if isinstance(work, dict) else None
+    raw = conflict.get("regenerate") if isinstance(conflict, dict) else None
+    if not raw:
+        return []
+    try:
+        return list(ConflictConfig.model_validate({"regenerate": raw}).regenerate)
+    except ValueError:
+        return []
+
+
 def precious_globs(cfg, entry) -> list[str]:
     """Local-only content protected regardless of size, per-hive > global > defaults."""
     return list(work_value(cfg, entry, "precious_globs", DEFAULT_PRECIOUS_GLOBS))
@@ -667,6 +717,58 @@ def attest_config(cfg, entry):
 
 
 # ---- release (release-order planning, bh-k2j8) -------------------------------
+RUN_STORE_ADAPTERS = ("filesystem", "sqlite")
+
+
+def validation_run_store(host=None) -> str:
+    """``work.validation_run_store`` (bh-p65vt6; default ``filesystem``): which run-record store
+    adapter THIS host reads validation runs through -- ``filesystem`` (the manifest scan) or
+    ``sqlite`` (the verified SQLite index over the same manifests).
+
+    HOST layer only: read from ``host`` (default: the validated host document,
+    ``config.load_host()``), never from ``config.load()``'s merged view, so no fleet document can
+    switch a frame's store. Only the exact string ``sqlite`` selects the index; anything else,
+    and an unreadable host layer, reads ``filesystem``.
+
+    Every run-store lookup asks, and a host document load costs ~20 ms, so the answer for the
+    default document is remembered against that file's identity (path, inode, size, mtime,
+    ctime) and re-read as soon as the file changes."""
+    global _run_store_choice
+    signature = None
+    if host is None:
+        signature = _host_file_signature()
+        remembered = _run_store_choice
+        if signature is not None and remembered is not None and remembered[0] == signature:
+            return remembered[1]
+    try:
+        host = host if host is not None else _config.load_host()
+    except Exception:  # noqa: BLE001 -- an unreadable host layer never opts a frame in
+        return "filesystem"
+    work = host.get("work") if isinstance(host, dict) else None
+    chosen = work.get("validation_run_store") if isinstance(work, dict) else None
+    answer = "sqlite" if chosen == "sqlite" else "filesystem"
+    if signature is not None:
+        _run_store_choice = (signature, answer)
+    return answer
+
+
+_run_store_choice: tuple[tuple, str] | None = None
+
+
+def _host_file_signature() -> tuple | None:
+    try:
+        path = _config.config_path()
+    except Exception:  # noqa: BLE001 -- no resolvable host file: read it, do not remember
+        return None
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return (str(path), None)
+    except OSError:
+        return None
+    return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 # Advisory release-order policy consulted by the dispatcher's start-verdict and the
 # merger's merge-order (release_order.py, sibling beads) — never obeyed blindly, and a
 # no-op when unset (falls back to today's FCFS behavior).
@@ -682,6 +784,7 @@ __all__ = [
     "validate_cmd_is_configured",
     "gate_model",
     "gate_profile",
+    "gate_stateful_probe",
     "validation_bypass_enabled",
     "validation_mode",
     "demo_cmd",
@@ -721,10 +824,13 @@ __all__ = [
     "dispatch_seat_command",
     "dispatch_seat_bundle",
     "union_globs",
+    "regenerate_entries",
     "precious_globs",
     "junk_globs",
     "precious_min_bytes",
     "work_identity",
     "claim_authority",
     "attest_config",
+    "RUN_STORE_ADAPTERS",
+    "validation_run_store",
 ]

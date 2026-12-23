@@ -181,13 +181,16 @@ class SqlRuntimeOperator:
                     if registration_row[4] != authority["key_fingerprint"]:
                         raise SqlOperatorError("registration signer differs from grant")
                     registration = HostManifest.model_validate_json(registration_row[2])
+                    # The registration's release is what the frame ran when it registered; it
+                    # is never refreshed, so it is returned for the caller to judge, not
+                    # refused here: ordinary admit still requires it to equal the grant's,
+                    # emergency admission judges the running release instead (bh-4y946b).
                     if (
                         registration.frame_id != frame
                         or registration.host_id != holder_identity
                         or registration.instance_ref != authority["instance_ref"]
                         or registration.beadyard_id != authority.get("beadyard_id")
                         or registration.release is None
-                        or registration.release.model_dump() != record["desired"]["release"]
                         or registration.capabilities is None
                         or registration.capabilities.model_dump() != record["desired"]["caps"]
                     ):
@@ -281,6 +284,107 @@ class SqlRuntimeOperator:
             raise
         except Exception:
             raise SqlOperatorError("protected observer evidence unavailable") from None
+        finally:
+            connection.close()
+
+    def session_evidence(
+        self, frame: str, holder_identity: str, *, expected_revision: str, deadline=None
+    ):
+        """The session-row liveness of one granted incarnation, or ``None`` (bh-r70zoy).
+
+        A data-switched frame (bh-owqdg) is live by its server-stamped session row and has no
+        accepted receipts, so emergency admission reads this instead. In one transaction, AS OF
+        the verified authority head (``expected_revision`` must still be it, and is fenced
+        again after the read): the committed registry route for the grant's frame and epoch,
+        the one eligibility statement over that route's session and evidence rows
+        (:func:`beadhive.hq_sql_session.read_eligibility`, exact release pin) and the
+        ``config_revision`` values the committed hive policies bind. Returns
+        :class:`~beadhive.hq_sql_session.SessionEvidence` facts for the caller to judge;
+        ``None`` when no registry route names the grant's frame and epoch or that incarnation
+        has no session tables (legacy liveness). Several routes for the one frame and epoch,
+        or half-provisioned tables, are refused."""
+        from .hq_sql_runtime import PrincipalBinding
+        from .hq_sql_session import (
+            SessionError,
+            SessionEvidence,
+            incarnation_switch,
+            read_eligibility,
+        )
+
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            with connection.cursor() as cursor:
+                sql = runtime_statements(cursor)
+                self._identity(sql)
+                sql.begin()
+                head = sql.head()
+                if head != expected_revision:
+                    raise SqlOperatorError("protected authority changed before observation")
+                state, _crossref, policies = self.authority.verified_state_at(
+                    sql, head, deadline=deadline, allow_expired=True
+                )
+                entry = state.get("frames", {}).get(frame) or {}
+                matching = [
+                    (slot, entry.get(slot))
+                    for slot in ("active", "candidate")
+                    if entry.get(slot) is not None
+                    and entry[slot]["authority"]["holder_identity"] == holder_identity
+                ]
+                if len(matching) != 1:
+                    raise SqlOperatorError("granted observation incarnation unavailable")
+                slot, record = matching[0]
+                authority, desired = record["authority"], record["desired"]
+                # Selected by frame and epoch only: the holder, instance and key the route
+                # names are compared to the grant by the caller, so a foreign route is refused
+                # by name rather than silently not found.
+                routes = [
+                    PrincipalBinding(*row)
+                    for row in sql.routes_for_frame_at(head, frame)
+                    if row[4] == authority["epoch"]
+                ]
+                if len(routes) > 1:
+                    raise SqlOperatorError("session route ambiguous: several registry routes")
+                route = routes[0] if routes else None
+                observation = None
+                try:
+                    if (
+                        route is not None
+                        and incarnation_switch(sql, route.principal, route.epoch) is not None
+                    ):
+                        observation = read_eligibility(
+                            sql,
+                            head=head,
+                            principal=route.principal,
+                            epoch=route.epoch,
+                            desired_release_digest=str(
+                                (desired.get("release") or {}).get("digest", "")
+                            ),
+                            desired_profile=str(desired.get("profile", "")),
+                            candidate=slot == "candidate",
+                        )
+                except SessionError as exc:
+                    raise SqlOperatorError(f"session liveness unavailable: {exc}") from None
+            connection.rollback()
+            if observation is None:
+                return None
+            self.authority.fresh_runtime_head_fence(head, deadline=deadline)
+            return SessionEvidence(
+                authority_head=head,
+                principal=route.principal,
+                frame_id=route.frame_id,
+                holder_identity=route.holder_identity,
+                instance_ref=route.instance_ref,
+                epoch=route.epoch,
+                signer_fingerprint=route.signer_fingerprint,
+                observation=observation,
+                config_revisions=frozenset(
+                    policy.get("config_revision") for policy in (policies or {}).values()
+                ),
+            )
+        except SqlOperatorError:
+            raise
+        except Exception:
+            raise SqlOperatorError("protected session liveness unavailable") from None
         finally:
             connection.close()
 

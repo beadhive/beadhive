@@ -297,7 +297,7 @@ def test_readme_still_publishes_the_anchors_out_of_repo_consumers_deep_link(anch
         ("Questions / feedback", "questions--feedback"),
         ("First run — rung 1", "first-run--rung-1"),
         ("PyPI route (fallback, not recommended)", "pypi-route-fallback-not-recommended"),
-        ("Managed path (recommended)", "managed-path-recommended"),
+        ("Second path: the Nix flake (managed)", "second-path-the-nix-flake-managed"),
         ("**Bold** and _em_", "bold-and-em"),
         ("See [the docs](docs/OVERVIEW.md)", "see-the-docs"),
         # `_` is stripped as MARKUP, never as a character: github-slugger keeps U+005F, and
@@ -390,3 +390,11 @@ def test_every_in_repo_link_to_a_readme_anchor_resolves():
         + ". A `<summary>`/HTML element gets NO GitHub anchor — only a real `#` heading does. "
         f"FIX: restore the heading, or update the linking file. README publishes: {sorted(anchors)}"
     )
+
+
+def test_the_readme_leads_with_the_native_routes_and_labels_uv_the_fallback():
+    """bh-b2uvm1: every `uv tool install` in the README comes after the native routes."""
+    text = README.read_text()
+    first_uv = text.index("uv tool install")
+    assert text.index("Default") < first_uv or text.index("installer") < first_uv
+    assert "Best-effort fallback" in text

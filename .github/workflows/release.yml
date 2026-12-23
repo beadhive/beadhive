@@ -73,7 +73,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          enable-cache: true
+          # Off on purpose (bh-uhczkw, spike bh-64mw8a E10): the release build must not restore a
+          # uv cache that a validate-dispatch candidate on main could have written; uv trusts
+          # its own cache pointers and does not re-hash cached archives against uv.lock.
+          enable-cache: false
 
       - name: Verify MCP release metadata
         env:
@@ -212,6 +215,9 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          # Explicit off (bh-uhczkw): enable-cache defaults to auto, which is on for hosted runners.
+          enable-cache: false
 
       - name: Release version
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
@@ -436,6 +442,9 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          # Explicit off (bh-uhczkw): enable-cache defaults to auto, which is on for hosted runners.
+          enable-cache: false
 
       - name: Release version
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
@@ -932,7 +941,7 @@ jobs:
           # A published Python package is not enough to make a valid Nix channel target. Check
           # the TAG tree (rather than the workflow checkout by accident) and refuse an obsolete,
           # prerelease, missing, or metadata-skewed Beads derivation before moving the branch.
-          if ! policy="$(python3 scripts/check-channel-toolchain.py --ref "${TAG}" --verify-bh 2>&1)"; then
+          if ! policy="$(python3 scripts/check-channel-toolchain.py --ref "${TAG}" --channel latest --verify-bh 2>&1)"; then
             refuse "refusing to move 'latest': ${TAG} has an ineligible Nix toolchain." "${policy}"
           fi
           echo "${policy}"

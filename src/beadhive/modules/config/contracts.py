@@ -398,6 +398,131 @@ class BeadsConfig(_Section):
     )
 
 
+#: A regenerate entry's name, named in warnings and trailers (generated-artifacts ADR A1.3).
+_REGENERATE_NAME = re.compile(r"[a-z0-9-]+")
+#: The placeholders only a ``resolver``'s ``run`` may use: the tier writes the three index stages
+#: to temporary files and substitutes them, and the resolver writes its result to ``{ours}``.
+REGENERATE_PLACEHOLDERS: tuple[str, ...] = ("{base}", "{ours}", "{theirs}", "{path}")
+REGENERATE_DEFAULT_TIMEOUT = 300
+REGENERATE_MAX_TIMEOUT = 1800
+
+
+def _tree_relative(field: str, value: str) -> str:
+    """A repo-relative path or glob: non-blank, not absolute and no ``..`` component."""
+    if not value.strip():
+        raise ValueError(f"{field} entries must not be blank")
+    if value.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", value):
+        raise ValueError(f"{field} entries must be repo-relative, not absolute: {value!r}")
+    if ".." in re.split(r"[\\/]", value):
+        raise ValueError(f"{field} entries must not contain '..': {value!r}")
+    return value
+
+
+class RegenerateEntry(_Section):
+    """One regenerate-tier entry (``hives.<id>.work.conflict.regenerate[]``, generated-artifacts
+    ADR Amendment 1, A1.3). Per hive only: a global entry is ignored (A1.7).
+
+    A ``generator`` rewrites whole files from the merged tree and runs with no arguments, so it
+    can also regenerate a file that merged cleanly but is stale. A ``resolver`` merges one
+    conflicted file from its three index stages, once per conflicted path its globs match."""
+
+    name: str = Field(
+        ...,
+        description=(
+            "Unique in the list, [a-z0-9-]+. Named in the tier's warnings and bubble trailers."
+        ),
+    )
+    kind: Literal["generator", "resolver"] = Field(
+        ...,
+        description=(
+            "generator: rewrites whole files from the merged tree, run with no arguments. "
+            "resolver: merges one conflicted path from its base/ours/theirs stages."
+        ),
+    )
+    paths: list[str] = Field(
+        ...,
+        description=(
+            "Non-empty fnmatch globs, repo-relative, naming the files this entry owns. A glob "
+            "that matches the whole tree (`*`, `**`), is absolute or contains `..` is refused."
+        ),
+    )
+    run: list[str] = Field(
+        ...,
+        description=(
+            "argv list (never a shell string) that rewrites the paths. Only a resolver's run may "
+            "use {base}, {ours}, {theirs} and {path}; it writes its result to {ours}."
+        ),
+    )
+    check: list[str] = Field(
+        ...,
+        description=(
+            "argv list that exits 0 only when the paths are current. Required: an entry with no "
+            "check cannot fail closed."
+        ),
+    )
+    timeout: int = Field(
+        REGENERATE_DEFAULT_TIMEOUT,
+        ge=1,
+        le=REGENERATE_MAX_TIMEOUT,
+        description="Seconds per command (run and check each), 1-1800.",
+    )
+    pythonpath: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Tree-relative directories prepended to PYTHONPATH for the commands, e.g. [src]."
+        ),
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _slug_name(cls, v: str) -> str:
+        if not _REGENERATE_NAME.fullmatch(v):
+            raise ValueError(f"regenerate entry name must match [a-z0-9-]+: {v!r}")
+        return v
+
+    @field_validator("paths")
+    @classmethod
+    def _bounded_globs(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("regenerate entry paths must not be empty")
+        for glob in v:
+            _tree_relative("regenerate entry paths", glob)
+            if not glob.replace("*", "").replace("/", ""):
+                raise ValueError(f"regenerate entry paths must not match the whole tree: {glob!r}")
+        return v
+
+    @field_validator("run", "check")
+    @classmethod
+    def _argv(cls, v: list[str], info) -> list[str]:
+        if not v or not v[0].strip():
+            raise ValueError(
+                f"regenerate entry {info.field_name} must be a non-empty argv list whose first "
+                "element names the program"
+            )
+        return v
+
+    @field_validator("pythonpath")
+    @classmethod
+    def _relative_pythonpath(cls, v: list[str]) -> list[str]:
+        for item in v:
+            _tree_relative("regenerate entry pythonpath", item)
+        return v
+
+    @model_validator(mode="after")
+    def _placeholders_only_in_a_resolver_run(self) -> RegenerateEntry:
+        commands = [("check", self.check)]
+        if self.kind == "generator":
+            commands.insert(0, ("run", self.run))
+        for field, argv in commands:
+            used = sorted({p for p in REGENERATE_PLACEHOLDERS for arg in argv if p in arg})
+            if used:
+                raise ValueError(
+                    f"regenerate entry {self.name!r}: only a resolver's run may use "
+                    f"{', '.join(REGENERATE_PLACEHOLDERS)}; its {field} uses {', '.join(used)}"
+                )
+        return self
+
+
 class ConflictConfig(_Section):
     """Merge-conflict resolution policy (``work.conflict``)."""
 
@@ -405,6 +530,25 @@ class ConflictConfig(_Section):
         default_factory=list,
         description="Globs naming append-only files eligible for union conflict resolution.",
     )
+    regenerate: list[RegenerateEntry] = Field(
+        default_factory=list,
+        description=(
+            "PER HIVE ONLY (hives.<id>.work.conflict.regenerate): the opt-in regenerate tier of a "
+            "container refresh, generators and resolvers for generated files (generated-artifacts "
+            "ADR A1.3). A global value is ignored and `bh config validate` warns. Set it only "
+            "after every reader runs the release that ships the key. Default [] is today's "
+            "refresh."
+        ),
+    )
+
+    @field_validator("regenerate")
+    @classmethod
+    def _unique_names(cls, v: list[RegenerateEntry]) -> list[RegenerateEntry]:
+        names = [entry.name for entry in v]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"regenerate entry names must be unique: {repeated}")
+        return v
 
 
 class DevIdentity(_Section):
@@ -1013,6 +1157,66 @@ class ValidationMemoryConfig(_Section):
     @classmethod
     def _bound(cls, value, info):
         return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
+class AgentAdmissionConfig(_Section):
+    """Memory admission for ``bh work claim``/``assign`` (bh-1v6c71); off by default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Refuse `bh work claim` and `bh work assign` while the host is short of memory, so "
+            "parallel dispatchers cannot drive it into OOM. Off by default."
+        ),
+    )
+    floor: str = Field(
+        "10%",
+        description=(
+            "Refuse when MemAvailable is below this size (bytes, K/M/G/T, or a percentage of "
+            "RAM); 0 or none disables the check."
+        ),
+    )
+    tmpfs_max: str = Field(
+        "none",
+        description=(
+            "Refuse when RAM-backed shared memory (Shmem, which counts tmpfs scratch) exceeds "
+            "this size (bytes, K/M/G/T, or a percentage of RAM); none disables the check."
+        ),
+    )
+
+    @field_validator("floor", "tmpfs_max", mode="before")
+    @classmethod
+    def _bound(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
+class ContainerProbeConfig(_Section):
+    """Post-landing merge-tree probe of every active epic container (bh-bqx9k2); off by
+    default."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "After each landing on the integration branch, probe every active top-level epic "
+            "container with `git merge-tree` and report clean, generated-only or code conflicts "
+            "in the landing output and to its dispatcher (epic comment and refresh-probe state). "
+            "Off by default."
+        ),
+    )
+    auto_refresh: bool = Field(
+        False,
+        description=(
+            "Refresh a container whose probe merges cleanly through the lifecycle refresh (the "
+            "`bh work refresh` path, canonical refresh bubble). Off by default: report only."
+        ),
+    )
+    generated_globs: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Globs (fnmatch) naming generated files: a conflict whose every path matches one is "
+            "reported as generated-only, any other conflict as code."
+        ),
+    )
 
 
 class ValidationDiskConfig(_Section):
@@ -1682,17 +1886,25 @@ LANDING_COLUMNS: tuple[str, ...] = (
     "postland",
     "finish",
     "finish-exact",
+    "release-exact",
 )
 #: The only columns a trust entry may list in ``accept_at`` or ``shadow_at`` (trust ADR sections
-#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``).
-TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact")
+#: 2 and 8; Amendment S1B adds ``finish-exact``, which ``accept_at`` accepts only with ``submit``;
+#: Amendment RX adds ``release-exact``).
+TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge", "finish-exact", "release-exact")
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
 _TrustMode = Literal["off", "shadow", "accept"]
+#: Trust ADR Amendment RR: what a gate does with a decided remote red; ``reproduce`` is reserved
+#: (RR.6) and refused by the schema until it is built.
+_RemoteRedPolicy = Literal["local", "fail"]
 TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
 #: The dispatch shape a ``local`` entry hands the trust seam (routing ADR D2, D10).
 LOCAL_DISPATCH_SHAPE = "in-process"
 #: Default ``timeout`` of a gh-actions entry (routing ADR D3), sized from bh-dv4eo's cold walls.
 GH_ACTIONS_DEFAULT_TIMEOUT = "60m"
+#: Default ``queue_timeout`` of a gh-actions entry (bh-1ny163): sized for GitHub's queue when
+#: parallel dispatches take the account's runners (v0.54.1's release run waited 37 min).
+GH_ACTIONS_DEFAULT_QUEUE_TIMEOUT = "60m"
 GH_ACTIONS_DEFAULT_WORKFLOW = ".github/workflows/validate.yml"
 
 #: ``fnox:<profile>/<key>``; the key is an identifier, as ``FnoxBroker`` requires (routing ADR D9).
@@ -1941,7 +2153,19 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     )
     timeout: int | str = Field(
         GH_ACTIONS_DEFAULT_TIMEOUT,
-        description="Run deadline: an int of seconds or <int>[smh] (default 60m).",
+        description=(
+            "Run deadline: an int of seconds or <int>[smh] (default 60m), counted from when the "
+            "run is first seen started; the time it waits in GitHub's queue is queue_timeout's."
+        ),
+    )
+    queue_timeout: int | str = Field(
+        GH_ACTIONS_DEFAULT_QUEUE_TIMEOUT,
+        description=(
+            "How long a found run may wait in GitHub's queue, not started yet, before the gate "
+            "stops waiting on it: an int of seconds or <int>[smh] (default 60m). Wall-clock, "
+            "independent of the poll pacing; a queued dispatched run still shows the workflow's "
+            "name as its title and is waited on, never refused as a foreign run."
+        ),
     )
     shards: dict[str, int] = Field(
         default_factory=dict,
@@ -1997,6 +2221,22 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
         ge=1,
         description="Seconds each gh call of the entry (run list, run view, ...) may take.",
     )
+    dispatch_lookup_attempts: int = Field(
+        40,
+        ge=1,
+        le=200,
+        description=(
+            "Reads the post-dispatch run lookup makes (run-name fallback and run view) before "
+            "it fails closed, 1 to 200; with dispatch_lookup_delay_seconds a window of "
+            "attempts x delay (default 40 x 3 s)."
+        ),
+    )
+    dispatch_lookup_delay_seconds: float = Field(
+        3.0,
+        ge=0.0,
+        le=60.0,
+        description="Seconds slept between the post-dispatch run lookup's reads, 0 to 60.",
+    )
 
     @field_validator("repository")
     @classmethod
@@ -2043,14 +2283,14 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
             )
         return v
 
-    @field_validator("timeout", mode="before")
+    @field_validator("timeout", "queue_timeout", mode="before")
     @classmethod
     def _not_boolean(cls, v):
         if isinstance(v, bool):
             raise ValueError("a duration is an int of seconds or <int>[smh], not a boolean")
         return v
 
-    @field_validator("timeout")
+    @field_validator("timeout", "queue_timeout")
     @classmethod
     def _duration(cls, v: int | str) -> int | str:
         routing_duration_seconds(v)
@@ -2124,6 +2364,11 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     @property
     def timeout_seconds(self) -> int:
         return routing_duration_seconds(self.timeout)
+
+    @property
+    def queue_timeout_seconds(self) -> int:
+        """How long a found run may stay queued, not started, before the gate gives up on it."""
+        return routing_duration_seconds(self.queue_timeout)
 
     def shard_count(self, key: str) -> int:
         """Shards for ``key`` on this entry: its ``shards`` entry, else 1 (unsharded)."""
@@ -2385,8 +2630,10 @@ class GhActionsTrustPins(_Section):
     seed_identity: str = Field(
         "",
         description=(
-            "The cache-seeding workflow's certificate identity; never equal to identity. Empty: "
-            "only cache mode none qualifies."
+            "The seed workflow's certificate identity (trust ADR Amendment LC, LC.1), e.g. "
+            "https://github.com/<owner>/<repo>/.github/workflows/validate-seed.yml@refs/heads/"
+            "main: the signer of the leg cache's seed manifests. Never equal to identity, and "
+            "always on refs/heads/main. Empty: only cache mode none qualifies (LC.5 rollback)."
         ),
     )
 
@@ -2399,6 +2646,15 @@ class GhActionsTrustPins(_Section):
             raise ValueError(
                 f"{field} must be an exact certificate identity "
                 "https://github.com/<owner>/<repo>/<workflow path>@refs/heads/<branch>"
+            )
+        if (
+            v
+            and info.field_name == "seed_identity"
+            and (not v.endswith("@refs/heads/main") or v.count("@refs/heads/") != 1)
+        ):
+            raise ValueError(
+                f"{field} must name exactly one ref, ending @refs/heads/main: only a run of the "
+                "seed workflow dispatched on main may produce a seed (trust ADR Amendment LC, LC.1)"
             )
         return v
 
@@ -2450,21 +2706,34 @@ class ValidationTrustConfig(_Section):
     accept_at: list[str] = Field(
         default_factory=list,
         description=(
-            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact]; "
-            "finish-exact requires submit; any other column is refused."
+            "Columns an attestation may satisfy: a subset of [submit, merge, finish-exact, "
+            "release-exact]; finish-exact and release-exact require submit; any other column "
+            "is refused."
         ),
     )
     shadow_at: list[str] = Field(
         default_factory=list,
         description=(
             "Columns at which verdicts are verified and recorded but never count, under mode "
-            "shadow or accept: a subset of [submit, merge, finish-exact], disjoint from accept_at "
-            "(trust ADR Amendment S1B, 1b.6). Empty (the default) changes nothing."
+            "shadow or accept: a subset of [submit, merge, finish-exact, release-exact], "
+            "disjoint from accept_at (trust ADR Amendments S1B 1b.6 and RX). Empty (the "
+            "default) changes nothing."
         ),
     )
     accept_keys: list[str] = Field(
         default_factory=list,
         description="Attest keys whose verdicts may count; empty (the default) counts none.",
+    )
+    release_push: bool = Field(
+        False,
+        description=(
+            "Step 2 of trust ADR Amendment RX (RX.6), its own switch: the release push "
+            "(`just release`'s atomic push of the bump commit with its tag) may accept a "
+            "re-verified release-exact attestation of that commit for an accepted key instead "
+            "of running it locally. Needs mode accept with release-exact in accept_at, and "
+            "every entry accepting release-exact must set it. False (the default) or removed "
+            "is the rollback: the push gate is local."
+        ),
     )
     max_age: str | None = Field(
         None,
@@ -2487,6 +2756,23 @@ class ValidationTrustConfig(_Section):
     pins: GhActionsTrustPins = Field(
         default_factory=GhActionsTrustPins,
         description="The verifier's identity pins for this entry (trust ADR section 5).",
+    )
+    on_remote_red: _RemoteRedPolicy = Field(
+        "local",
+        description=(
+            "What a gate (submit, merge, finish-exact) does with a decided remote red of a key "
+            "this entry accepts (trust ADR Amendment RR): local (the default; today's behaviour, "
+            "the key reruns locally) or fail (the gate fails at once, naming the remote run). "
+            "reproduce is reserved and refused until it is built. A red that is not decided "
+            "always reruns locally."
+        ),
+    )
+    on_remote_red_keys: dict[str, _RemoteRedPolicy] = Field(
+        default_factory=dict,
+        description=(
+            "Per-key override of on_remote_red, attest-key name -> local | fail; it wins over "
+            "on_remote_red for that key only. Empty (the default) overrides nothing."
+        ),
     )
 
     @model_validator(mode="before")
@@ -2519,7 +2805,8 @@ class ValidationTrustConfig(_Section):
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.{field} may list only {list(TRUST_ACCEPT_COLUMNS)}; "
                 f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
-                "finish never accept a remote verdict; finish-exact is the only main-bound column)"
+                "finish never accept a remote verdict; finish-exact and release-exact are the only "
+                "main-bound columns)"
             )
         if len(set(v)) != len(v):
             raise ValueError(f"{_TRUST_SECTION}.<name>.{field} must not repeat a column")
@@ -2529,6 +2816,17 @@ class ValidationTrustConfig(_Section):
     @classmethod
     def _names(cls, v: list[str], info) -> list[str]:
         return _check_names(f"{_TRUST_SECTION}.<name>.{info.field_name}", v)
+
+    @field_validator("on_remote_red_keys")
+    @classmethod
+    def _red_keys(cls, v: dict[str, str]) -> dict[str, str]:
+        _check_names(f"{_TRUST_SECTION}.<name>.on_remote_red_keys", list(v))
+        return v
+
+    def remote_red_policy(self, key: str) -> str:
+        """The resolved remote-red policy of ``key`` (Amendment RR.1): its per-key override,
+        else the entry's ``on_remote_red``.  Whether it can take effect is the caller's."""
+        return self.on_remote_red_keys.get(key, self.on_remote_red)
 
     @field_validator("fence_mechanisms")
     @classmethod
@@ -2589,6 +2887,17 @@ class ValidationTrustConfig(_Section):
                 f"{where}.accept_at lists finish-exact without submit: the last gate before main "
                 "is the last to trust a remote verdict (trust ADR Amendment S1B, decision 6)"
             )
+        if "release-exact" in self.accept_at and "submit" not in self.accept_at:
+            found.append(
+                f"{where}.accept_at lists release-exact without submit: the release gate is the "
+                "last to trust a remote verdict (trust ADR Amendment RX, decision 5)"
+            )
+        if self.release_push and not (self.mode == "accept" and "release-exact" in self.accept_at):
+            found.append(
+                f"{where}.release_push is set without release-exact accepted (mode accept, "
+                "release-exact in accept_at): the release push accepts only on top of step 1 "
+                "(trust ADR Amendment RX, RX.6 and RX.8 X8)"
+            )
         overlap = [column for column in self.shadow_at if column in self.accept_at]
         if overlap:
             found.append(f"{where}.shadow_at and accept_at must be disjoint; both list {overlap}")
@@ -2626,6 +2935,40 @@ class GatePushConfig(_Section):
     )
 
 
+#: The recipe-name prefix of a key's check-phase subset (`work.gate.check_subset`, bh-xx29pj).
+GATE_CHECK_SUBSET_RECIPE_PREFIX = "check-subset-"
+
+
+class GateCheckSubsetConfig(_Section):
+    """`work.gate.check_subset` — a cheaper `check` run of a key whose full run is remote at
+    submit (bh-xx29pj). Only a key whose candidate justfile defines the recipe
+    `<recipe_prefix><key>` is concerned; every other key, and every other phase, is unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        True,
+        description=(
+            "At `check`, run `just <recipe_prefix><key> <base>` instead of the key's command when "
+            "the work.validation_routing entry submit's router tries first for the key (in "
+            "priority order, after its accepts.keys and max_expected_s skips) is remote and the "
+            "submit profile requires the key, so its full command still runs at submit, before "
+            "review and merge. The subset's verdict is recorded under its own command and never "
+            "stands in for the key. On by default: the full rust key measured 5.2 min at check "
+            "on the factory (bh-xx29pj). false runs the full key at check."
+        ),
+    )
+    recipe_prefix: str = Field(
+        GATE_CHECK_SUBSET_RECIPE_PREFIX,
+        min_length=1,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description=(
+            "Prefix of the subset recipe name: key `rust` uses `<prefix>rust`. The recipe takes "
+            "one argument, the check's measuring base revision."
+        ),
+    )
+
+
 #: The closed lifecycle phase vocabulary a `work.gate.profiles` entry may name (attest-keys
 #: ADR 3.2). `default` is not a phase: it is the profile every unlisted phase uses.
 GATE_PHASES = (
@@ -2643,6 +2986,56 @@ GATE_PHASES = (
 #: The profile value meaning "every active key".
 GATE_PROFILE_ALL = "all"
 GATE_PROFILE_DEFAULT = "default"
+
+
+class GateStatefulProbeConfig(_Section):
+    """`work.gate.stateful_probe` -- impact-selected stateful tests at check/submit (bh-k4g7z0).
+
+    When a phase's profile leaves the stateful key out, a change that invalidates it still runs
+    the test modules it touched plus the hive's declared repo-policy tests, under the stateful
+    lane's enforcing data-read guard. The hive declares what to run in an in-tree manifest; a tree
+    without one runs nothing extra."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        True,
+        description=(
+            "Run the stateful probe at the listed phases when the change invalidates the "
+            "manifest's stateful key and the gate does not already run that key. false is the "
+            "rollback (the phase's profile only, as before)."
+        ),
+    )
+    phases: list[str] = Field(
+        default_factory=lambda: ["check", "submit"],
+        description="Lifecycle phases that run the probe (names from work.gate.profiles).",
+    )
+    manifest: str = Field(
+        "tests/stateful_probe.toml",
+        description=(
+            "Repo-relative path of the probe manifest, read from the validated tree: the probe "
+            "command, which changed test modules select themselves, and the repo-policy test "
+            "groups with the paths that select them. Absent at that tree: no probe."
+        ),
+    )
+
+    @field_validator("phases")
+    @classmethod
+    def _known_phases(cls, v):
+        unknown = sorted(set(v) - set(GATE_PHASES))
+        if unknown:
+            raise ValueError(
+                f"unknown work.gate.stateful_probe phase(s) {unknown}: "
+                f"name one of {list(GATE_PHASES)}"
+            )
+        return v
+
+    @field_validator("manifest")
+    @classmethod
+    def _manifest_not_blank(cls, v):
+        if not v.strip():
+            raise ValueError("work.gate.stateful_probe.manifest must not be blank")
+        return v
 
 
 def _gate_profile_names(value: str | list[str]) -> list[str]:
@@ -2684,6 +3077,14 @@ class GateConfig(_Section):
         description="High-water carry source discovery.",
     )
     push: GatePushConfig = Field(default_factory=GatePushConfig)
+    check_subset: GateCheckSubsetConfig = Field(
+        default_factory=GateCheckSubsetConfig,
+        description="The check-phase subset of a key routed remotely at submit (bh-xx29pj).",
+    )
+    stateful_probe: GateStatefulProbeConfig = Field(
+        default_factory=GateStatefulProbeConfig,
+        description="Impact-selected stateful tests at check/submit (bh-k4g7z0).",
+    )
 
     @field_validator("profiles")
     @classmethod
@@ -2814,6 +3215,21 @@ class WorkConfig(_Section):
             "systemd scope and a MemAvailable admission floor."
         ),
     )
+    agent_admission: AgentAdmissionConfig = Field(
+        default_factory=AgentAdmissionConfig,
+        description=(
+            "Host memory admission for `bh work claim`/`assign`: refuse, with the numbers, when "
+            "MemAvailable is below the floor or tmpfs scratch exceeds its cap. Off by default."
+        ),
+    )
+    container_probe: ContainerProbeConfig = Field(
+        default_factory=ContainerProbeConfig,
+        description=(
+            "After each landing on the integration branch, merge-tree probe every active epic "
+            "container and report conflicts early; optionally refresh the clean ones. Off by "
+            "default."
+        ),
+    )
     validation_disk: ValidationDiskConfig = Field(
         default_factory=ValidationDiskConfig,
         description=(
@@ -2826,6 +3242,18 @@ class WorkConfig(_Section):
         description=(
             "Host reclaim of per-tree workspace-package builds from the uv cache when its "
             "filesystem runs low (names derived from the uv workspace members)."
+        ),
+    )
+    validation_run_store: Literal["filesystem", "sqlite"] = Field(
+        "filesystem",
+        description=(
+            "HOST-scoped (bh-p65vt6). Which run-record store adapter answers this host's "
+            "validation run lookups. filesystem (the default) scans the directory of run "
+            "manifests, as before. sqlite adds a derived SQLite index beside the manifests "
+            "(<git-private>/validation/index/runs.sqlite3): writes go to the manifest first, "
+            "then the index; every answer is verified against the manifests, and a missing, "
+            "stale or corrupt index falls back to the scan and is rebuilt. Manifests stay the "
+            "truth and the audit trail either way. Read from the HOST config document only."
         ),
     )
     validation_broker: ValidationBrokerConfig = Field(
@@ -3337,6 +3765,20 @@ class HqApiConfig(_Section):
     ca_cert: str = Field(
         "", description="Absolute path of the CA bundle that verifies the Gateway (PEM)."
     )
+    operator_cert: str = Field(
+        "",
+        description=(
+            "Absolute path of the HQ operator's mTLS client certificate (PEM), bound as the "
+            "Gateway `operator` kind. Opt-in: when set, only operator-scoped calls present it "
+            "(`POST /incarnations` and the plan/apply of rebind, release-policy, manifest "
+            "publication and release-catalog import/revoke); every other call keeps "
+            "`client_cert`. Unset, operator calls present `client_cert` as before. Needs `url` "
+            "(a `unix_socket` presents no client certificate)."
+        ),
+    )
+    operator_key: str = Field(
+        "", description="Absolute path of the private key for `operator_cert` (PEM)."
+    )
     operator_public_key: str = Field(
         "",
         description=(
@@ -3362,13 +3804,60 @@ class HqApiConfig(_Section):
     def _absolute_paths(self):
         if self.operator_public_key and not self.operator_public_key.startswith("ssh-ed25519 "):
             raise ValueError("hq.api operator_public_key must be an Ed25519 public key")
-        for name in ("unix_socket", "client_cert", "client_key", "ca_cert", "floor_path"):
+        for name in (
+            "unix_socket",
+            "client_cert",
+            "client_key",
+            "ca_cert",
+            "operator_cert",
+            "operator_key",
+            "floor_path",
+        ):
             value = getattr(self, name)
             if value and not Path(value).is_absolute():
                 raise ValueError(f"hq.api {name} must be an absolute path")
         if bool(self.client_cert) != bool(self.client_key):
             raise ValueError("hq.api client_cert and client_key are set together")
+        if bool(self.operator_cert) != bool(self.operator_key):
+            raise ValueError("hq.api operator_cert and operator_key are set together")
         return self
+
+
+class HqSyncConfig(_Section):
+    """``hq.sync`` (bh-8fdm2h): the host daemon publishes HQ's Beads state on a timer, like
+    ``hive.sync.auto_push`` does for a hive. Effective on the host that holds HQ's store (the
+    factory); a host with no local HQ store does nothing."""
+
+    enabled: StrictBool = Field(
+        False,
+        description=(
+            "Run HQ's Beads publish from the host daemon: the loop pushes HQ's store every "
+            "`interval` while anything is pending, under the per-store push lock, backing off "
+            "within `retry_backoff` after a failure and leaving the flush-pending marker "
+            "(`bh doctor`, `bh hive ready`) until a push lands. Off by default; the daemon "
+            "must be running, and restarted if nothing had hive.sync or hq.sync on when it "
+            "started. `bh hq push` stays as the explicit flush."
+        ),
+    )
+    interval: str = Field(
+        "10m",
+        description="Timer between HQ publishes while anything is pending (`30s`/`10m`/`2h` "
+        "or ISO-8601; must be positive).",
+    )
+    retry_backoff: str = Field(
+        "30s..10m",
+        description="Exponential backoff `<first>..<cap>` after a failed HQ publish.",
+    )
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+    @field_validator("retry_backoff")
+    @classmethod
+    def _backoff(cls, v):
+        return _sync_backoff(v)
 
 
 class HqConfig(_Section):
@@ -3558,6 +4047,10 @@ class HqConfig(_Section):
     api: HqApiConfig = Field(default_factory=HqApiConfig)
     sql: HqSqlConfig = Field(default_factory=HqSqlConfig)
     release_catalog: HqReleaseCatalogConfig = Field(default_factory=HqReleaseCatalogConfig)
+    sync: HqSyncConfig = Field(
+        default_factory=HqSyncConfig,
+        description="The host daemon's timed publish of HQ's Beads state (bh-8fdm2h).",
+    )
 
     remote: str = Field(
         "",
@@ -4036,6 +4529,26 @@ class HiveSyncConfig(_Section):
         "the banner off. The state is read from `<bh home>/logs/state-push.log` and clears "
         "after the next successful push (bh-aagebe).",
     )
+    behind_after: str | None = Field(
+        None,
+        description="How long a store's remote may lag its local head before `bh doctor` and "
+        "`bh hive ready` warn `N commits unpushed, last push D days ago` (bh-ilm1ey). Unset: "
+        "`1d`. `off` turns the warning off. Age is the store's flush-pending marker, else its "
+        "last recorded push in `<bh home>/logs/state-push.log`.",
+    )
+    behind_commits: int = Field(
+        20,
+        ge=1,
+        description="Unpushed commits at which `bh doctor` and `bh hive ready` warn whatever "
+        "the age (bh-ilm1ey). Default 20.",
+    )
+    behind_fetch: bool = Field(
+        False,
+        description="Let `bh doctor` and `bh hive ready` pay a network fetch (`bd federation "
+        "status`) to count a store's unpushed commits (bh-ilm1ey). Default off: without it only "
+        "stores with a pending marker or a failed push are reported, and the commit count is "
+        "unknown.",
+    )
     durable_verbs: list[str] = Field(
         default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
         description="Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are "
@@ -4054,6 +4567,13 @@ class HiveSyncConfig(_Section):
     @field_validator("unpublished_after")
     @classmethod
     def _unpublished_after(cls, v):
+        if v is None or str(v).strip().lower() == "off":
+            return v
+        return _sync_duration(v)
+
+    @field_validator("behind_after")
+    @classmethod
+    def _behind_after(cls, v):
         if v is None or str(v).strip().lower() == "off":
             return v
         return _sync_duration(v)
@@ -4255,18 +4775,59 @@ class ReleaseConfig(_Section):
     channel_stale_days: int = Field(
         14,
         description=(
-            "Days the oldest unpromoted release may sit before `bh doctor` reports `stable` as "
-            "stale; 0 disables. Default sits just above the widest gap between two consecutive "
-            "beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a quiet period. "
+            "Days the oldest unpromoted release may sit before `bh doctor --section warnings` "
+            "reports `stable` as stale; 0 disables. Default sits just above the widest gap between "
+            "two consecutive beadhive releases (9.68 d over v0.1.0..v0.8.4) so it cannot fire on a "
+            "quiet period. "
             "Reporting only — doctor never gates."
         ),
     )
     channel_stale_releases: int = Field(
         0,
         description=(
-            "Releases `stable` may trail `latest` by before `bh doctor` reports it as stale. "
-            "Default 0 (off): at beadhive's cadence three releases can land in 0.1 days, so a "
-            "count threshold fires on every ordinary patch burst. Set >0 for a slow-cadence hive."
+            "Releases `stable` may trail `latest` by before `bh doctor --section warnings` "
+            "reports it as stale. Default 0 (off): at beadhive's cadence three releases can land "
+            "in 0.1 days, so a count threshold fires on every ordinary patch burst. Set >0 for "
+            "a slow-cadence hive."
+        ),
+    )
+    preflight_defers_to_push: bool = Field(
+        False,
+        description=(
+            "HOST-scoped (bh-er64ua). When true, `bh release preflight` (inside `just bump`) "
+            "does not require a release proof of R, the integration branch's tip, for a hive "
+            "whose config accepts release-exact AND turns on step 2 (`release_push`, trust ADR "
+            "Amendment RX, RX.6): B's own release-exact run and `just release`'s step-2 read "
+            "prove every release key of B before anything is pushed. Only release keys of R "
+            "WITHOUT proof are deferred: a local current verdict at R that is not green, a "
+            "disabled catalog key, an unresolved tree, a catalog drift or a failing always-run "
+            "check at R still refuses. False (the default): R's proof is required, as before. "
+            "Read from the HOST config document only; a fleet document (fleet.yaml or SQL) "
+            "and a per-hive `release` override do not set it."
+        ),
+    )
+    lane: bool = Field(
+        True,
+        description=(
+            "HOST-scoped (bh-7yqvzp). The release lane: from the moment `just bump` dispatches "
+            "the bump commit B's release-exact run until the release push ends (success, "
+            "failure or abandon), every other remote validation dispatch from this frame waits "
+            "at admission, in arrival order, and goes when the lane clears; it is not run "
+            "locally instead and not dropped. The release's own runs are never held, and a "
+            "lane whose owner process is gone is cleared with a message. True (the default) "
+            "holds the lane; false restores the earlier behaviour (no lane is taken and no "
+            "dispatch waits). Read from the HOST config document only; a fleet document "
+            "(fleet.yaml or SQL) and a per-hive `release` override do not set it."
+        ),
+    )
+    lane_max_hold_seconds: int = Field(
+        14400,
+        ge=0,
+        description=(
+            "HOST-scoped (bh-7yqvzp). The longest the release lane is held (seconds) when the "
+            "release is neither pushed nor abandoned: past it the lane's keeper ends the lane, "
+            "so a forgotten release cannot hold this frame's remote dispatches forever. "
+            "0 means no bound. Read from the HOST config document only."
         ),
     )
 
@@ -5140,6 +5701,19 @@ class LogConfig(_Section):
     )
     level: Literal["debug", "info", "warning", "error", "critical"] = Field(
         "info", description="Minimum level for diagnostics."
+    )
+
+
+class DoctorConfig(_Section):
+    """`bh doctor` section selection (bh-eetg8k)."""
+
+    skip_sections: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Doctor sections a plain `bh doctor` does not run (default: none). Each is "
+            'reported as "skipped (... use --full)" in text and JSON. `bh doctor --full` runs '
+            "all, `--section NAME` runs only NAME."
+        ),
     )
 
 
@@ -6924,6 +7498,7 @@ class BeadhiveConfig(BaseSettings):
     dolt: DoltConfig = Field(default_factory=DoltConfig)
     git_workspace: GitWorkspaceConfig = Field(default_factory=GitWorkspaceConfig)
     log: LogConfig = Field(default_factory=LogConfig)
+    doctor: DoctorConfig = Field(default_factory=DoctorConfig)
     passthrough: PassthroughConfig = Field(default_factory=PassthroughConfig)
     otel: OtelConfig = Field(default_factory=OtelConfig)
     observaloop: ObservaloopConfig = Field(default_factory=ObservaloopConfig)
@@ -7372,6 +7947,8 @@ __all__ = (
     "PassthroughConfig",
     "PluginKernelSection",
     "PluginsConfig",
+    "REGENERATE_PLACEHOLDERS",
+    "RegenerateEntry",
     "ReleaseConfig",
     "GhActionsRoutingBackend",
     "GhActionsTrustPins",

@@ -86,6 +86,11 @@ alerts:
 #   format: auto   # auto | rich | json  (default: auto)
 #   level: info    # debug | info | warning | error | critical  (default: info)
 
+# Doctor — `bh doctor` runs every section by default. List a section in skip_sections to skip
+# it (reported as skipped); `bh doctor --full` runs everything; `--section NAME` runs only NAME.
+# doctor:
+#   skip_sections: []   # default
+
 # Passthrough gating — the raw `bh bd` / `bh git` escape hatches. bd is OFF by default so
 # agents drive beads through the convention verbs (`bh work`, `bh plan`) rather than raw bd;
 # git stays ON. Precedence env > config > default: BH_BD_PASS_ENABLED / BH_GIT_PASS_ENABLED
@@ -269,6 +274,9 @@ worktrees:
 #     extra_packages: []           # cleaned in addition to the derived workspace members
 #     quiesce_locks: []            # lane lock files that must be free (held for the clean), besides
 #                                  # the host slots; BH_VALIDATION_UV_RECLAIM_LOCKS adds more.
+#   validation_run_store: filesystem  # host-owned run-record store adapter (bh-p65vt6):
+#                                  # filesystem (scan the run manifests) | sqlite (a verified,
+#                                  # rebuildable index beside them; manifests stay the truth).
 #   validation_broker:             # host-owned, opt-in validation broker engine (bh-qrixp).
 #     engine: slots                # slots (today's admission) | local; BH_VALIDATION_BROKER_ENGINE
 #                                  # overrides it. A failing local engine falls back to slots.
@@ -313,6 +321,10 @@ worktrees:
 #                                  # false = single-hop: carry only from a run on the base tree.
 #                                  # A root keeps its own run time and TTL; nothing is refreshed.
 #       max_roots: 3               # newest same-command green roots tried per key (0 = none)
+#     stateful_probe:              # impact-selected stateful tests at check/submit (bh-k4g7z0)
+#       enabled: true              # default on; false = the phase profile only, as before
+#       phases: [check, submit]    # where it runs when the profile leaves `stateful` out
+#       manifest: tests/stateful_probe.toml  # in-tree: probe cmd, test globs, policy groups
 #   demo_cmd: "just demo"          # how `bh work review --demo` exercises the feature (default none)
 #   review_gate: "human"           # bd gate opened at submit: human | timer | gh:run | gh:pr
 #   routing:
@@ -469,4 +481,20 @@ worktrees:
 #   provider: the repo-group PATH (not necessarily the provider type); the stored key
 #             name is unchanged for backward compatibility — see git_workspace above.
 # Example: {"provider": "github", "org": "acme", "repo": "api", "prefix": "ac-api", "kind": "org-native", "herdr": {"kind": "codex"}, "worktree_init": [{"run": "just bootstrap"}]}
+#
+# Regenerate tier entries are PER HIVE ONLY (a global work.conflict.regenerate is ignored and
+# `bh config validate` warns). Set them only after every reader (each host that dispatches or
+# refreshes for the hive, every fleet frame) runs 0.54.6 or newer, and never with
+# BH_FLEET_READER_GUARD=warn or off. Fields and rules: docs/CONFIGURATION.md
+# "hives.<id>.work.conflict.regenerate". Example entry under a hive:
+#   work:
+#     conflict:
+#       regenerate:
+#         - name: contract-release        # unique, [a-z0-9-]+
+#           kind: generator               # generator | resolver
+#           paths: ["src/beadhive/schemas/contracts/v2.0.0/**"]  # repo-relative fnmatch globs
+#           run: ["uv", "run", "--frozen", "python", "scripts/generate_contract_release.py", "--write"]
+#           check: ["uv", "run", "--frozen", "python", "scripts/generate_contract_release.py", "--check"]
+#           timeout: 300                  # seconds per command, 1-1800
+#           pythonpath: ["src"]           # tree-relative, prepended to PYTHONPATH
 managed_repos: []

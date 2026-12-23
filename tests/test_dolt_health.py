@@ -544,6 +544,41 @@ def test_server_probe_fails_on_nonzero_exit_with_a_real_error_and_no_parseable_s
     assert "connection refused" in result.detail
 
 
+_SKEW_V74_JSON = (
+    "{\n"
+    '  "error": "schema version mismatch: database is at v74, binary knows up to v66 '
+    '(8 migrations ahead)",\n'
+    '  "hint": "BD_IGNORE_SCHEMA_SKEW=1 bd <command>  or  bd --ignore-schema-skew <command>",\n'
+    '  "schema_skew": {"current_version": 74}\n'
+    "}\n"
+)
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_server_probe_reads_the_store_schema_out_of_an_older_bds_skew_refusal(
+    tmp_path, monkeypatch, stream
+):
+    """bh-evydg6: a 1.3.x bd cannot open a v74 store, so `bd sql` cannot read
+    `schema_migrations` through it; its refusal (measured, JSON on stderr) states the store's
+    schema, which is what the store-aware claim refusal needs."""
+    out, err = (_SKEW_V74_JSON, "") if stream == "stdout" else ("", _SKEW_V74_JSON)
+    monkeypatch.setattr(dolt_health, "run", lambda *a, **k: Completed(1, out, err))
+    result = dolt_health.probe_server_schema_version(tmp_path)
+    assert result.version == 74
+    assert "schema-skew refusal" in result.detail
+
+
+def test_server_probe_does_not_read_a_newer_bds_refusal_of_an_old_store_as_its_version(
+    tmp_path, monkeypatch
+):
+    """`database is at v66, binary expects v74` (bd 1.4.0 on an unmigrated store) names the older
+    store; it is not the matched shape, so the probe stays unknown rather than guessing."""
+    refusal = "schema version mismatch: database is at v66, binary expects v74"
+    monkeypatch.setattr(dolt_health, "run", lambda *a, **k: Completed(1, "", refusal))
+    result = dolt_health.probe_server_schema_version(tmp_path)
+    assert result.version is None
+
+
 def test_server_probe_reports_the_real_error_not_a_buried_warning(tmp_path, monkeypatch):
     """bh-j50yv's actual repro, measured directly: `bd sql` against an embedded-mode store
     exits 1 with a `.beads` permissions `Warning:` as stderr's FIRST line and the real cause
@@ -671,6 +706,7 @@ def test_local_bd_schema_version_caches_by_bd_version_string(tmp_path, monkeypat
         raise AssertionError(f"unexpected command: {cmd}")
 
     monkeypatch.setattr(dolt_health, "run", fake_run)
+    monkeypatch.setattr(dolt_health, "bounded", lambda cmd, **kw: fake_run(cmd, **kw))
     first = dolt_health.local_bd_schema_version()
     second = dolt_health.local_bd_schema_version()
 
@@ -697,6 +733,7 @@ def test_local_bd_schema_version_reprobes_after_a_bd_upgrade(tmp_path, monkeypat
         raise AssertionError(cmd)
 
     monkeypatch.setattr(dolt_health, "run", fake_run)
+    monkeypatch.setattr(dolt_health, "bounded", lambda cmd, **kw: fake_run(cmd, **kw))
     before = dolt_health.local_bd_schema_version()
     state["version"] = "bd version 2.0.0"
     state["n"] = 59

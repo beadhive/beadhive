@@ -30,6 +30,12 @@ shorter key claims the CPU it would have flexed into. Submitted in catalog order
 took 16 CPUs and ``integration`` (the laggard) was left at 8 workers and ran ~780 s instead of
 ~520 s. Off, keys are submitted in the caller's order.
 
+**A waiting key says so (bh-1473w0).** With a :class:`WaitProgress`, a key not admitted within
+``first_after_s`` prints what it needs, what is free and who holds the grants (its
+``describe``), then again every ``every_s`` while it still waits: a bounded rate on the
+runner's clock. It waits through ``wait_grant(timeout=...)``, whose ``GrantTimeout`` leaves the
+job queued. Without one the key waits silently, as before.
+
 Everything that touches the world is a port: the broker, the workspace factory and its
 ``execute``, the clock. Threads copy the caller's context (``contextvars``), so a scoped config
 (``identity.config_scope``) reaches every key.
@@ -51,6 +57,7 @@ from beadhive_validation_broker import (
     Clock,
     Grant,
     GrantRefused,
+    GrantTimeout,
     JobHandle,
     JobSpec,
     LeaseLost,
@@ -68,6 +75,7 @@ __all__ = [
     "GroupResult",
     "KeyOutcome",
     "KeyWorkspace",
+    "WaitProgress",
     "WorkspaceFactory",
     "group_priority",
     "run_group",
@@ -78,8 +86,26 @@ __all__ = [
 _CHECK_PHASES = frozenset({"check", "submit", "review", "validation"})
 
 
-def group_priority(phase: str | None) -> PriorityClass:
-    """The admission class of a gate at ``phase``: check/submit before merge/land."""
+#: Phases of the release path (attest, bump, release, the push-main gate): served ahead of every
+#: other class so a release is never queued behind routine check/submit/merge work (bh-2kptjs).
+_RELEASE_PHASES = frozenset({"release", "push-main", "bump", "attest", "release-exact"})
+
+#: Set to a truthy value (``1``) by the release recipes, and by an operator running a release's
+#: finishes, to lift every gate that process starts to the release class.
+RELEASE_ENV = "BH_VALIDATION_RELEASE"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def group_priority(phase: str | None, environ: Mapping[str, str] | None = None) -> PriorityClass:
+    """The admission class of a gate at ``phase``.
+
+    Release work (a release phase, or ``BH_VALIDATION_RELEASE`` truthy in ``environ``) is
+    ``CRITICAL_PATH``; check/submit comes before merge/land.
+    """
+    if (phase or "") in _RELEASE_PHASES:
+        return PriorityClass.CRITICAL_PATH
+    if environ is not None and str(environ.get(RELEASE_ENV, "")).strip().lower() in _TRUTHY:
+        return PriorityClass.CRITICAL_PATH
     if (phase or "") in _CHECK_PHASES:
         return PriorityClass.CHECK_SUBMIT
     return PriorityClass.MERGE_LAND
@@ -95,8 +121,12 @@ class GroupKey:
     expected_seconds: float
     #: Whether an UNKNOWN (75) result blocks: only a required key's does.
     required: bool = True
+    #: An exit that reports "nothing ran": a skip, so it never blocks (the stateful probe's 5).
+    skip_rc: int | None = None
 
     def blocks(self, rc: int) -> bool:
+        if self.skip_rc is not None and rc == self.skip_rc:
+            return False
         return rc != 0 and not (rc == 75 and not self.required)
 
 
@@ -138,6 +168,59 @@ class KeyWorkspace(Protocol):
 
         ``admission`` carries the key's admission wait and load, for its run record."""
         ...
+
+
+@dataclass(frozen=True)
+class WaitProgress:
+    """How a key waiting for its grant reports progress (module docstring).
+
+    ``describe(job_id, waited_s)`` returns the lines to print; it is called at most once per
+    ``every_s`` of waiting, the first time after ``first_after_s``.
+    """
+
+    describe: Callable[[str, float], Sequence[str]]
+    first_after_s: float = 10.0
+    every_s: float = 300.0
+
+    def __post_init__(self) -> None:
+        if self.first_after_s < 0 or self.every_s <= 0:
+            raise ValueError("first_after_s must be >= 0 and every_s > 0")
+
+
+def _await_grant(
+    broker: BrokerPort,
+    handle: JobHandle,
+    progress: WaitProgress | None,
+    *,
+    name: str,
+    since: float,
+    clock: Clock,
+    say: Callable[[str], None],
+) -> Grant:
+    """``wait_grant``, announcing the wait at a bounded rate when ``progress`` is given."""
+    if progress is None:
+        return broker.wait_grant(handle)
+    announce_at = progress.first_after_s
+    announced = False
+    while True:
+        try:
+            grant = broker.wait_grant(handle, timeout=max(0.0, announce_at - (clock() - since)))
+        except GrantTimeout:
+            waited = clock() - since
+            if waited < announce_at:
+                continue  # woke early: keep waiting, nothing new to say
+            try:
+                lines = list(progress.describe(handle.job_id, waited))
+            except Exception as exc:  # noqa: BLE001 - a broken description never stops the wait
+                lines = [f"  → validation broker: {name} is still waiting for a grant ({exc})"]
+            for line in lines:
+                say(line)
+            announced = True
+            announce_at = waited + progress.every_s
+            continue
+        if announced:
+            say(f"  → validation broker: {name} granted after {clock() - since:.0f}s")
+        return grant
 
 
 #: Creates, provisions (the per-tree setup job) and finally removes the shared checkout for the
@@ -185,7 +268,9 @@ class _Shared:
             return self.workspace
 
 
-def _spec(key: GroupKey, group: str, priority: PriorityClass, owner: Owner) -> JobSpec:
+def _spec(
+    key: GroupKey, group: str, priority: PriorityClass, owner: Owner, subject: str | None = None
+) -> JobSpec:
     return JobSpec(
         job_id=f"{group}/{key.name}",
         command=(key.command,),
@@ -195,6 +280,7 @@ def _spec(key: GroupKey, group: str, priority: PriorityClass, owner: Owner) -> J
         group=group,
         owner=owner,
         key=key.name,
+        subject=subject,
     )
 
 
@@ -226,11 +312,15 @@ def run_group(
     warn: Callable[[str], None] = lambda _message: None,
     laggard_first: bool = True,
     load: Callable[[], dict | None] = validation_records.load_snapshot,
+    progress: WaitProgress | None = None,
+    subject: str | None = None,
 ) -> GroupResult:
     """Run ``keys`` concurrently as gate ``group``; see the module docstring for the policy.
 
     ``report`` is called once per key that ran or was stopped, as it finishes (from the key's
     thread). Returns when every key has finished and the shared checkout is removed.
+    ``progress`` makes a waiting key say so (module docstring); ``subject`` (the bead or ref under
+    validation) is shown with the gate's jobs in the broker's queue view.
     """
     started = clock()
     result = GroupResult()
@@ -282,7 +372,7 @@ def run_group(
             fall_back(key.name, shared.tripped)
             continue
         try:
-            handles[key.name] = broker.submit(_spec(key, group, priority, owner))
+            handles[key.name] = broker.submit(_spec(key, group, priority, owner, subject))
             submitted_at[key.name] = clock()
         except GrantRefused as exc:
             fall_back(key.name, f"refused by the local engine: {exc}")
@@ -292,7 +382,15 @@ def run_group(
 
     def work(key: GroupKey, handle: JobHandle) -> None:
         try:
-            grant = broker.wait_grant(handle)
+            grant = _await_grant(
+                broker,
+                handle,
+                progress,
+                name=key.name,
+                since=submitted_at.get(key.name, started),
+                clock=clock,
+                say=warn,
+            )
         except LeaseLost as exc:
             if blocked():
                 finish(KeyOutcome(key.name, None))

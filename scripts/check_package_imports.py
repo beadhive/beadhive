@@ -31,7 +31,7 @@ top-level `__init__.py` must name only members of that module's `__all__`; an im
 resolves to a specific submodule must land on a submodule that itself declares an `__all__`
 (a submodule with no `__all__` at all has no public surface to import). Imports within the same
 `packages/*` distribution (including a distribution that ships more than one top-level import
-name, such as `beadhive-beads-client`'s `beads_v1_3` and `beadhive_beads_client`) are not
+name, such as `beadhive-beads-client`'s `bd_api_v0_client` and `beadhive_beads_client`) are not
 restricted by this rule — the boundary is between distributions, not between files.
 """
 

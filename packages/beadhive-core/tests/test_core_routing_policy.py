@@ -16,11 +16,13 @@ import pytest
 from beadhive_beads_client import (
     BeadsSession,
     CapabilityMissing,
+    CliCompatibilityRequired,
     ExpectedContext,
     RemoteEndpoint,
     load_operation_matrix,
 )
 from beadhive_core import (
+    CAPABILITY_GATED_COORDINATION,
     COORDINATION_OPERATIONS,
     ApiRoute,
     CompatibilityRoute,
@@ -56,6 +58,16 @@ def test_every_matrix_row_resolves_to_exactly_one_route_of_the_matching_type() -
         else:
             assert isinstance(route, CompatibilityRoute)
             assert route.reason == row["reason"]
+            gate = row.get("api_ready_when")
+            if gate is None:
+                assert route.api is None
+            else:
+                assert route.api == ApiRoute(
+                    name=row["name"],
+                    capability=gate["capability"],
+                    session_method=gate["session_method"],
+                    evidence=gate["evidence"],
+                )
 
 
 def test_from_matrix_rejects_a_fifth_classification() -> None:
@@ -159,8 +171,105 @@ def test_select_cli_names_the_reason_it_has_no_http_route(name: str) -> None:
 def test_coordination_operations_stay_on_the_proven_cli_path(name: str) -> None:
     """Lease, heartbeat, reclaim, merge-slot and gate guarantees come from real bd, never an
     in-memory stand-in — this fails the day the matrix moves one of these to api-ready without a
-    deliberate, evidenced bead."""
-    assert TABLE.route(name).kind is RouteKind.CLI_COMPATIBILITY
+    deliberate, evidenced bead. Heartbeat and reclaim are capability-gated (bh-ubbsc9): their
+    baseline is still the CLI route; only a server advertising the capability takes the API."""
+    route = TABLE.route(name)
+    assert route.kind is RouteKind.CLI_COMPATIBILITY
+    assert isinstance(route, CompatibilityRoute)
+    assert (route.api is not None) is (name in CAPABILITY_GATED_COORDINATION)
+
+
+# ---- capability-gated rows: api on a 1.4 server, cli on a 1.3 server (bh-ubbsc9) -------------
+
+#: What a bd 1.3.x server advertises for the api-ready rows, and what 1.4.0 adds.
+V13_CAPABILITIES = frozenset(
+    row["capability"] for row in MATRIX["operations"] if row["classification"] == "api-ready"
+)
+V14_CAPABILITIES = V13_CAPABILITIES | {
+    "issues.heartbeat",
+    "issues.reclaim",
+    "issues.batchGet",
+    "blocked.list",
+    "issues.advanceMolecule",
+}
+GATED = {
+    "work.lease.heartbeat": "heartbeat_issue",
+    "work.lease.reclaim": "reclaim_issues",
+    "work.blocked.list": "list_blocked",
+    "work.issue.batch-get": "batch_get_issues",
+    "work.molecule.advance": "advance_molecule",
+}
+
+
+def test_the_gated_rows_are_exactly_the_1_4_operations() -> None:
+    gated = {name for name in TABLE.names() if getattr(TABLE.route(name), "api", None) is not None}
+    assert gated == set(GATED)
+
+
+@pytest.mark.parametrize("name", sorted(GATED))
+def test_a_gated_row_routes_api_on_a_1_4_server_and_cli_on_a_1_3_server(name: str) -> None:
+    on_14 = TABLE.select(name, V14_CAPABILITIES)
+    assert isinstance(on_14, ApiRoute)
+    assert on_14.session_method == GATED[name]
+    assert TABLE.select_api(name, V14_CAPABILITIES) == on_14
+
+    on_13 = TABLE.select(name, V13_CAPABILITIES)
+    assert isinstance(on_13, CompatibilityRoute)
+    assert on_13.kind is RouteKind.CLI_COMPATIBILITY
+    assert on_13 == TABLE.select_cli(name)  # the CLI path stays valid on every server
+    with pytest.raises(CliCompatibilityRequired, match=name) as refusal:
+        TABLE.select_api(name, V13_CAPABILITIES)
+    assert not isinstance(refusal.value, CapabilityMissing)
+    assert refusal.value.capability == on_14.capability
+
+
+@pytest.mark.parametrize("name", sorted(TABLE.names() - set(GATED)))
+def test_select_resolves_every_other_row_as_before_on_either_server(name: str) -> None:
+    route = TABLE.route(name)
+    for capabilities in (V13_CAPABILITIES, V14_CAPABILITIES):
+        if isinstance(route, DeniedRoute):
+            with pytest.raises(OperationDenied):
+                TABLE.select(name, capabilities)
+        else:
+            assert TABLE.select(name, capabilities) == route
+
+
+def test_select_still_refuses_an_api_ready_row_without_its_capability() -> None:
+    with pytest.raises(CapabilityMissing):
+        TABLE.select("work.claim.acquire", frozenset({"issues.get"}))
+
+
+def test_select_tells_the_observer_which_route_it_took() -> None:
+    @dataclass
+    class Observer:
+        calls: list[tuple[str, str]] = field(default_factory=list)
+
+        def selected(self, name: str, kind: str) -> None:
+            self.calls.append((name, kind))
+
+    observer = Observer()
+    TABLE.select("work.lease.heartbeat", V14_CAPABILITIES, observer=observer)
+    TABLE.select("work.lease.heartbeat", V13_CAPABILITIES, observer=observer)
+    assert observer.calls == [
+        ("work.lease.heartbeat", "api-ready"),
+        ("work.lease.heartbeat", "cli-compatibility"),
+    ]
+
+
+def test_only_a_cli_compatibility_row_may_carry_a_capability_gate() -> None:
+    gate = {"capability": "x.y", "session_method": "get_issue", "since": "1.4.0", "evidence": ""}
+    bogus = {
+        "operations": [
+            {
+                "name": "a.b",
+                "classification": "administrative",
+                "reason": "r",
+                "api_ready_when": gate,
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="cli-compatibility"):
+        RoutingTable.from_matrix(bogus)
 
 
 # ---- call_api: the one dispatch point, proven against a real generated-client transport ----
@@ -169,23 +278,41 @@ def test_coordination_operations_stay_on_the_proven_cli_path(name: str) -> None:
 @dataclass
 class FakeReady:
     hits: list[int] = field(default_factory=list)
+    #: bd 1.4.0: advertise ``issues.heartbeat`` and answer it (bh-ubbsc9); else a 1.3.0 server.
+    v14: bool = False
+    heartbeats: list[str] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/healthz":
             return httpx.Response(200, json={"status": "ok"})
         if path == "/v0/beads/context":
+            served: dict[str, object] = {
+                "api_version": "v0",
+                "bd_version": "1.3.4",
+                "schema_version": 1,
+                "backend": "dolt",
+                "dolt_mode": "server",
+                "database": "bh",
+                "project_id": "proj",
+                "capabilities": ["project.enforce", "issues.get", "issues.list", "ready.list"],
+            }
+            if self.v14:
+                served["bd_version"] = "1.4.0"
+                served["wire_revision"] = served["min_client_wire_revision"] = 2
+                served["capabilities"] = [*served["capabilities"], "issues.heartbeat"]  # type: ignore[misc]
+            return httpx.Response(200, json=served)
+        if path.endswith(":heartbeat"):
+            self.heartbeats.append(path)
+            stamp = "2026-12-14T10:00:00Z"
             return httpx.Response(
                 200,
                 json={
-                    "api_version": "v0",
-                    "bd_version": "1.3.0",
-                    "schema_version": 1,
-                    "backend": "dolt",
-                    "dolt_mode": "server",
-                    "database": "bh",
-                    "project_id": "proj",
-                    "capabilities": ["project.enforce", "issues.get", "issues.list", "ready.list"],
+                    "id": "bh-1",
+                    "holder": "agent",
+                    "heartbeat_at": stamp,
+                    "lease_expires_at": stamp,
+                    "rearmed": False,
                 },
             )
         assert path == "/v0/beads/ready"
@@ -235,3 +362,27 @@ def test_call_api_never_selects_a_cli_compatibility_route() -> None:
     with _session(fixture) as session:
         with pytest.raises(RouteMismatch):
             TABLE.call_api(session, "work.gate.resolve", "bh-1")
+
+
+def test_call_api_takes_a_gated_row_over_http_on_a_1_4_server() -> None:
+    from bd_api_v0_client.models import HeartbeatIssueRequest
+
+    fixture = FakeReady(v14=True)
+    with _session(fixture) as session:
+        beat = TABLE.call_api(
+            session, "work.lease.heartbeat", "bh-1", HeartbeatIssueRequest(actor="agent")
+        )
+    assert beat.holder == "agent"
+    assert fixture.heartbeats == ["/v0/beads/issues/bh-1:heartbeat"]
+
+
+def test_call_api_refuses_a_gated_row_on_a_1_3_server_before_any_request() -> None:
+    from bd_api_v0_client.models import HeartbeatIssueRequest
+
+    fixture = FakeReady()
+    with _session(fixture) as session:
+        with pytest.raises(CliCompatibilityRequired, match="work.lease.heartbeat"):
+            TABLE.call_api(
+                session, "work.lease.heartbeat", "bh-1", HeartbeatIssueRequest(actor="agent")
+            )
+    assert fixture.heartbeats == []

@@ -131,7 +131,10 @@ def test_drift_when_flake_hash_changes(tree: Path) -> None:
 
 def test_drift_when_flake_version_moves(tree: Path) -> None:
     flake = (tree / "flake.nix").read_text(encoding="utf-8")
-    (tree / "flake.nix").write_text(flake.replace("beads_1.3.4_", "beads_1.3.5_"), encoding="utf-8")
+    moved = flake.replace("beads_1.3.4_", "beads_1.3.5_").replace(
+        'stable = "1.3.4";', 'stable = "1.3.5";'
+    )
+    (tree / "flake.nix").write_text(moved, encoding="utf-8")
     assert any("flake.nix beads is '1.3.5'" in e for e in drift.check(tree))
 
 
@@ -449,3 +452,60 @@ def test_the_setup_action_retries_apt_with_backoff_then_succeeds(tmp_path: Path)
 def test_the_setup_action_apt_retry_is_bounded_then_fails_loudly(tmp_path: Path) -> None:
     _, out = _run_retry(tmp_path, 99)
     assert "rc=1 calls=4" in out and "failed after 4 attempts" in out
+
+
+# ---------------------------------------------------------------- the bd test binary (bh-2jtgy2)
+
+
+def test_the_bd_test_binary_never_moves_the_production_pin() -> None:
+    tools = _manifest()["tools"]
+    # [tools.bd] is the STABLE toolchain's bd (flake.nix beadsChannel.stable): 1.3.4, bh-evydg6
+    assert tools["bd"]["version"] == "1.3.4"
+    test = tools["bd-test"]
+    assert test["version"] == "1.4.0"  # the latest toolchain's bd, as a test binary
+    assert test["own_prefix"] == "bd-test-1.4.0" and not test.get("default", False)
+    assert test["flake"] == "beads-latest" and "mise" not in test
+    manifest = _manifest()
+    assert "bd-test" not in installer.select_tools(manifest, [], False)
+    assert "bd-test" not in installer.select_tools(manifest, [], True)  # --all skips it
+    assert installer.select_tools(manifest, ["bd-test"], False) == ["bd-test"]
+
+
+def test_own_prefix_installs_into_its_own_directory_never_the_prefix(tmp_path: Path) -> None:
+    manifest_path, served = _fixture(tmp_path)
+    manifest = installer.load_manifest(manifest_path)
+    manifest["tools"]["fb"]["own_prefix"] = "fb-test-2.0"
+
+    def fetch(url: str, dest: Path) -> None:
+        dest.write_bytes(served["fb"])
+
+    prefix = tmp_path / "p"
+    assert installer.install(manifest, ["fb"], "x86_64", prefix, fetch) == ["fb 2.0: fake 2.0"]
+    assert sorted(p.name for p in prefix.iterdir()) == ["fb-test-2.0"]
+    assert (prefix / "fb-test-2.0" / "fb").is_file()
+    for bad in ("../x", "a/b", "/abs", ".."):
+        with pytest.raises(installer.ToolchainError, match="one plain directory"):
+            installer.tool_prefix({"own_prefix": bad}, prefix)
+
+
+def test_drift_when_a_test_binary_would_shadow_the_pin_on_path(tree: Path) -> None:
+    manifest = tree / "scripts/toolchain.toml"
+    _edit(manifest, 'own_prefix = "bd-test-1.4.0"\n', "")
+    errors = drift.check(tree)
+    assert any("'bd' is installed by bd, bd-test" in e for e in errors), errors
+    _edit(manifest, "[tools.bd-test]\n", '[tools.bd-test]\nown_prefix = "a/b"\n')
+    assert any("own_prefix must be one plain directory name" in e for e in drift.check(tree))
+
+
+def test_drift_when_the_bd_test_hash_or_version_leaves_the_flakes_1_4_0_pin(tree: Path) -> None:
+    """bh-qnsuoj: [tools.bd-test] is checked against flake.nix's `latest` bd, not left unchecked."""
+    assert drift.check(tree) == []
+    manifest = tree / "scripts" / "toolchain.toml"
+    text = manifest.read_text(encoding="utf-8")
+    good = "aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d"
+    _edit(manifest, good, "0" * 64)
+    assert any("bd-test linux-x86_64" in e and "beads-latest" in e for e in drift.check(tree))
+    manifest.write_text(text, encoding="utf-8")
+    head = 'version = "1.4.0"\nkind = "archive"\ndefault = false'
+    _edit(manifest, head, head.replace("1.4.0", "1.4.1"))
+    assert any("beads-latest is '1.4.0'" in e for e in drift.check(tree))

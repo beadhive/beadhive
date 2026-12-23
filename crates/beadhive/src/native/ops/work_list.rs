@@ -4,8 +4,9 @@
 //! then `bd -C <hive> list <extra args>` with its output and exit status forwarded
 //! verbatim (`CliRoutes.presentation_list`, `work_reads.forward_read`). bd's own flags
 //! (`--status`, `--json`, ...) pass through opaque, so their answers and refusals are
-//! bd's, byte for byte. What the prelude, the hive resolution and the `bd` run delegate
-//! on is in [`super::work_read`].
+//! bd's, byte for byte. A `--json` read of a hive that routes to the Beads API is
+//! answered over it, byte for byte ([`super::beads_api`]). What the prelude, the hive
+//! resolution and the `bd` run delegate on is in [`super::work_read`].
 
 use super::work_read::{self, Stop};
 use crate::native::argv::Invocation;
@@ -22,5 +23,5 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
     let target = work_read::read_target(&host, ctx, invocation.text("hive").unwrap_or_default())?;
     let mut args = vec!["list".to_string()];
     args.extend(invocation.extras.iter().cloned());
-    Ok(work_read::bd(ctx, target.dir(), &args)?.forwarded(interpreter))
+    Ok(work_read::read(ctx, &host, &target, &args)?.forwarded(interpreter))
 }

@@ -49,6 +49,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::beads_api;
 use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::pyio::Interpreter;
@@ -281,7 +282,7 @@ fn named_hive(host: &HostConfig, env: &Env, hive: &str) -> Result<Hive, Refusal>
 /// `registry.current_hive(cfg)`: the hive owning the working directory, `None` when no
 /// hive does (a directory under the worktree root above any worktree's leaf included:
 /// `registry._entry_for_path` returns `None` there).
-fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hive>, Stop> {
+pub(super) fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hive>, Stop> {
     let root = workspace_root(&ctx.env)?;
     if let Some((provider, org, repo)) = workspace_identity(&ctx.cwd, &root)? {
         let entry = entry_for(host, &provider, &org, &repo);
@@ -431,6 +432,17 @@ impl Captured {
             ..Finished::default()
         }
     }
+
+    /// The answer echoed as it stands (a failed API read the brief prints): its text, and
+    /// its exit status ([`exit_status`]).
+    pub(super) fn echoed(self) -> Finished {
+        Finished {
+            stdout: self.stdout.into_bytes(),
+            stderr: self.stderr.into_bytes(),
+            code: exit_status(self.code),
+            ..Finished::default()
+        }
+    }
 }
 
 /// The process status of `raise typer.Exit(code)`: click's `sys.exit(code)`, which the
@@ -478,6 +490,92 @@ fn marker_absent(dir: &Path, common: &str) -> Result<(), Refusal> {
         Ok(_) => Err("a forward marker (bd goes to the primary)"),
         Err(_) => Err("a forward marker the port cannot probe"),
     }
+}
+
+/// A read verb for `target`: over the hive's Beads API when [`beads_api`] answers it (the
+/// hive routes to the API and the read has a shape the API reproduces byte for byte),
+/// else `bd -C <dir> <args>` as [`bd`] runs it. The API is asked only under a UTF-8
+/// locale: past the first request nothing may delegate on the output's encoding, since
+/// that would ask again through `bd`.
+pub(super) fn read(
+    ctx: &Context,
+    host: &HostConfig,
+    target: &Target,
+    args: &[String],
+) -> Result<Captured, Refusal> {
+    if let Target::Hive(hive) = target {
+        if let Some(read) = api_read(ctx, hive, args)? {
+            let outcome = beads_api::fetch(&ctx.env, host, hive, &read)?;
+            if let Some(answer) = beads_api::printed(outcome) {
+                return Ok(Captured {
+                    stdout: answer.stdout,
+                    stderr: answer.stderr,
+                    code: i32::from(answer.code),
+                });
+            }
+        }
+    }
+    bd(ctx, target.dir(), args)
+}
+
+/// The API read `args` asks of `hive`, if any; `Err` for a forwarded hive (its `bd` goes
+/// to the primary: the payload answers), checked before anything is sent.
+fn api_read(
+    ctx: &Context,
+    hive: &Hive,
+    args: &[String],
+) -> Result<Option<beads_api::Read>, Refusal> {
+    let Some(read) = beads_api::servable(args, beads_api::prefix(&hive.entry)) else {
+        return Ok(None);
+    };
+    not_forwarded(&hive.dir)?;
+    Ok(ctx.env.utf8_locale().then_some(read))
+}
+
+/// `bd.show(bead, hive)` for the brief: the bead's `bd show --json` answer parsed (`None`
+/// when there is no such bead or bd failed), over the hive's Beads API when it answers,
+/// else from `bd` (the API's `not_found` included). [`Shown::Answered`] is a failed API
+/// read, final as it stands.
+pub(super) fn show_json(
+    ctx: &Context,
+    host: &HostConfig,
+    hive: &Hive,
+    bead: &str,
+) -> Result<Shown, Refusal> {
+    let args = ["show".to_string(), bead.to_string(), "--json".to_string()];
+    if let Some(read) = api_read(ctx, hive, &args)? {
+        match beads_api::fetch(&ctx.env, host, hive, &read)? {
+            // No capable service, or its `not_found`: bd reads it, resolving a partial id.
+            beads_api::Outcome::Bd => {}
+            beads_api::Outcome::Found(document) => {
+                return Ok(match serde_json::from_str(&document) {
+                    Ok(value) => Shown::Bead(Some(value)),
+                    Err(_) => Shown::Answered(Captured {
+                        stdout: String::new(),
+                        stderr: "✗ Beads read failed: an answer that does not parse\n".to_string(),
+                        code: 1,
+                    }),
+                });
+            }
+            beads_api::Outcome::Done(answer) => {
+                return Ok(Shown::Answered(Captured {
+                    stdout: answer.stdout,
+                    stderr: answer.stderr,
+                    code: i32::from(answer.code),
+                }))
+            }
+        }
+    }
+    bd_json(ctx, &hive.dir, &["show", bead]).map(Shown::Bead)
+}
+
+/// What [`show_json`] read.
+#[derive(Debug)]
+pub(super) enum Shown {
+    /// The parsed `bd show --json` answer, or `None` for no such bead.
+    Bead(Option<Value>),
+    /// The command's answer as it stands (a failed API read).
+    Answered(Captured),
 }
 
 /// Runs `bd -C <dir> <args>` as `bd.run(..., capture=True)` does: stdin inherited, and

@@ -26,6 +26,15 @@ from harness.world import git_env
 # ---- fixtures -----------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _pinned_bd_version(monkeypatch):
+    """The suite never asks the host's real bd for its version: bd 1.3.4 unless a test says
+    otherwise (bh-h4a82k.7's refusal reads `bd --version` through this one seam)."""
+    monkeypatch.setattr(
+        storage_migrate.dolt_health, "_local_bd_version_string", lambda: "bd version 1.3.4 (abc123)"
+    )
+
+
 def _write_metadata(hive_dir, *, dolt_mode, dolt_database="scremb"):
     (hive_dir / ".beads").mkdir(parents=True, exist_ok=True)
     (hive_dir / ".beads" / "metadata.json").write_text(
@@ -1614,3 +1623,64 @@ def test_migrate_hive_already_migrated_heals_a_dangling_backup_registration(tmp_
     gitignore_lines = (hive_dir / ".beads" / ".gitignore").read_text().splitlines()
     assert storage_migrate.BD_BACKUP_JSON_GITIGNORE_PATTERN in gitignore_lines
     assert any("dolt-backup" in f for f in result.findings if "healed" not in f)
+
+
+# ---- bh-h4a82k.7: refuse by name on bd >= 1.4.0 ---------------------------------------------
+
+
+@pytest.mark.parametrize("line", ["bd version 1.3.4 (abc123)", "bd version 1.3.0", "HEAD-af076b6"])
+def test_no_refusal_on_bd_1_3_x_or_an_unjudgeable_build(monkeypatch, line):
+    monkeypatch.setattr(storage_migrate.dolt_health, "_local_bd_version_string", lambda: line)
+    assert storage_migrate.unsupported_bd_refusal() is None
+
+
+@pytest.mark.parametrize(
+    "line", ["bd version 1.4.0 (abc123)", "bd version 1.5.2", "bd version 2.0.0"]
+)
+def test_refusal_names_the_version_and_the_missing_mechanism(monkeypatch, line):
+    monkeypatch.setattr(storage_migrate.dolt_health, "_local_bd_version_string", lambda: line)
+    msg = storage_migrate.unsupported_bd_refusal()
+    assert msg is not None
+    assert "migrate-storage" in msg and "not built yet" in msg and "1.3.x" in msg
+    assert line.split()[2] in msg
+
+
+def test_migrate_hive_refuses_on_bd_1_4_before_touching_the_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        storage_migrate.dolt_health, "_local_bd_version_string", lambda: "bd version 1.4.0 (abc)"
+    )
+    hive = tmp_path / "live"
+    _write_metadata(hive, dolt_mode="embedded", dolt_database="beads")
+    (hive / ".beads" / "embeddeddolt").mkdir()
+    monkeypatch.setattr(storage_migrate.registry, "hive_dir", lambda e: hive)
+
+    def boom(*a, **k):
+        raise AssertionError("must not touch the store or spawn anything")
+
+    monkeypatch.setattr(storage_migrate, "run", boom)
+    monkeypatch.setattr(storage_migrate.bd_mod, "run", boom)
+    monkeypatch.setattr(storage_migrate.bd_mod, "json", boom)
+
+    result = storage_migrate.migrate_hive(
+        {"provider": "github", "org": "o", "repo": "live", "prefix": "live"}, {}, dry_run=False
+    )
+
+    assert result.status == "blocked"
+    assert "not built yet" in result.detail
+    assert (hive / ".beads" / "embeddeddolt").is_dir()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_migrate_cli_refuses_on_bd_1_4_even_for_dry_run_and_exits_nonzero(
+    world, monkeypatch, capsys, dry_run
+):
+    monkeypatch.setattr(
+        storage_migrate.dolt_health, "_local_bd_version_string", lambda: "bd version 1.4.0"
+    )
+    monkeypatch.setattr(
+        storage_migrate, "migrate_fleet", lambda *a, **k: pytest.fail("must refuse first")
+    )
+    with pytest.raises(typer.Exit) as exc:
+        storage_migrate.migrate("", dry_run=dry_run, confirm=True)
+    assert exc.value.exit_code == 1
+    assert "not built yet" in capsys.readouterr().err

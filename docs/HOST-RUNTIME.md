@@ -357,8 +357,8 @@ Windows refuses until it has a pointer-file encoding.
 | Subcommand | Does |
 | --- | --- |
 | `status` | Reads the record, the pointers, the releases (sealed or why not), the launcher and `runtime.json`, and reports the reconcile row. **Writes nothing and takes no lock**; when the row needs a repair it says so, and the `bh host runtime status` wrapper runs `reconcile`. |
-| `switch <v>` | Refuses an unreadable record or an unconfirmed one (`pending`, `held`), an unsealed `<v>`, a record without `current`, the "neither" row, and a row that needs a repair (run `reconcile` first). `<v>` already `current` is a no-op. Otherwise the write order above, with `gate_s` from `runtime.json`; with no `current` and no record, the first pointer. |
-| `rollback [--reason R]` | `pending` or `held` with `current` = `to` only, `from` sealed. Takes `switch.lock` to decide, **releases it**, runs `from`'s `bh config validate` (below), takes it again and writes only if `state`, `nonce` and `current` are unchanged: `rolled-back` with reason `R` (default `operator-rollback`; never `gate-timeout`, `rollback-refused`, `aborted` or `unrecorded-rollback`), then `current` := `from`. A `confirmed` switch is not rolled back: switch to `previous` instead. |
+| `switch <v> [--rollout]` | On a frame, see **Frame hosts** below. Refuses an unreadable record or an unconfirmed one (`pending`, `held`), an unsealed `<v>`, a record without `current`, the "neither" row, and a row that needs a repair (run `reconcile` first). `<v>` already `current` is a no-op. Otherwise the write order above, with `gate_s` from `runtime.json`; with no `current` and no record, the first pointer. |
+| `rollback [--reason R] [--rollout]` | On a frame it needs `--rollout` (**Frame hosts** below). `pending` or `held` with `current` = `to` only, `from` sealed. Takes `switch.lock` to decide, **releases it**, runs `from`'s `bh config validate` (below), takes it again and writes only if `state`, `nonce` and `current` are unchanged: `rolled-back` with reason `R` (default `operator-rollback`; never `gate-timeout`, `rollback-refused`, `aborted` or `unrecorded-rollback`), then `current` := `from`. A `confirmed` switch is not rolled back: switch to `previous` instead. |
 | `confirm` | `pending` or `held` (any reason) with `current` = `to`: the four steps of the write order. |
 | `ready <ready\|load-inconclusive> --nonce N --attempt A` | The daemon's report for its attempt ([The ready report](#the-ready-report)): sets `attempt.ready`, compare-and-set on the nonce **and** the attempt. A record with another nonce, another open attempt, a state other than `pending` or `held`, or no record is stale: exit 3, nothing written. Attempt 0 (no launcher opened one), a value other than the two, an unreadable record and a row other than `in-progress` are refused (exit 1). The same value again is a no-op. |
 | `hold [--reason R]` | `pending` → `held` with `R` (`gate-timeout`, the default, or `rollback-refused`) and `held_since` = now. `held`, `gate-timeout` → `held`, `rollback-refused` keeps `held_since` (the switch never left `held`). The same reason again is a no-op; `rollback-refused` → `gate-timeout` is refused (terminal until the operator acts). |
@@ -389,8 +389,19 @@ the crate (`CONTRACT_SINCE`, `check.rs`) mirrored in Python (`host_runtime_stage
 equal by a test. A `from` older than 0.45.0 (by PEP 440 order, so `0.45.0rc1` too) cannot tell a
 load failure from a schema refusal, so its exit 1 stays inconclusive.
 
-**Frame hosts.** `switch` and `rollback` refuse (exit 5) on a host with a frame grant. With no HQ
-I/O, the grant is recognised by its local enrolment marker: a non-empty `host.frame_id` in the
+**Frame hosts.** On a host with a frame grant, `switch` and `rollback` move the pointer only in a
+declared rollout (`bh-dvcc4f.5`). A frame's **first pointer** (no `current`, no record) is
+admitted when `releases/<v>`'s seal says `artifact_verified: true`, with or without `--rollout`;
+from an unverified or unsealed release it refuses (exit 5), with `--rollout` too. Every other
+`switch`, and every `rollback`, needs `--rollout` and refuses (exit 5) without it. `--rollout`
+declares the caller a rollout; it is not an authority (the check reads local files only), so it
+stops accidental hand switches and secures nothing. Only `switch` and `rollback` take it (for any
+other subcommand it is a usage error, exit 2). The `bh host runtime switch` and `rollback`
+wrappers and the daemon's gate never pass it, and the launcher's start mode never sets it, so its
+crash-loop rollback still refuses on a frame. Until `bh host runtime rollout run` exists, the
+operator passes it by hand
+([runbook](runbooks/adopt-release-pointer.md#83-a-later-switch-the-manual---rollout-path)). With
+no HQ I/O, the grant is recognised by its local enrolment marker: a non-empty `host.frame_id` in the
 HOST config (`$BH_CONFIG`, else `$BH_HOME/config.yaml`), the marker the payload's own
 `beadhive.host.frame_binding` reads. A HOST config that exists but cannot be read counts as a
 frame (fail closed). `prune` must keep the grant's reference release, which only HQ knows, so on
@@ -471,9 +482,10 @@ has not run yet, and, unless it refuses, flips `current` to a sealed `from` with
 it; the next start's reconcile records `aborted` or `unrecorded-rollback`. A refusal, an unsealed
 `from`, a `rollback-refused` hold, or a flip that fails too runs `current` as it is.
 
-On a frame the launcher counts as on any host, but `rollback` refuses there (the switch belongs to
-the rollout flow), so it runs `current` instead; frames adopt the launcher only after per-artifact
-catalog rows exist.
+On a frame the launcher counts as on any host, but its `rollback` refuses there (the start mode
+never declares a rollout; the switch belongs to the rollout flow), so it runs `current` instead;
+frames adopt the launcher only from a release sealed `artifact_verified: true`, which needs
+per-artifact catalog rows.
 
 **Outside a switch** (rule 1, an unreadable record, the "neither" row, and every other "run
 `current`") the launcher `exec`s and is not the daemon's parent, so it sees a crash loop only as
@@ -567,7 +579,9 @@ opened a new attempt meanwhile wins, and the gate reads again (exit 3). It looks
    gate stays inconclusive and holds at `gate_s` for the operator's `confirm`;
 3. on a frame only, one beat carrying `to` accepted by HQ. Until the daemon sends beats itself
    (`bh-nnh6f9`, deferred) the beat units keep no record of HQ's verdict, so a frame's gate stays
-   inconclusive and holds. Frames cannot switch yet anyway: `switch` refuses on a frame (exit 5).
+   inconclusive and holds, and its rollback is refused (no `--rollout`), so the operator ends
+   each frame switch: `confirm`, or `rollback --rollout`
+   ([Frame hosts](#bh-host-launch-subcommands)).
 
 **Fail** rolls back (`bh-host-launch rollback`, so `from`'s `bh config validate` runs first), and
 only on an explicit verdict: HQ refusing the beat (`AdmissionRefused`, or a refusal code other than
@@ -756,6 +770,86 @@ writes no marker. It refuses, writing nothing, when there is no `.previous` regu
 `launcher/` is not a real directory, or `switch.lock` stays held for 30 s. It writes nothing
 outside `launcher/`, except creating the empty `switch.lock` if no writer has yet.
 
+## Bootstrap a host
+
+> Transitional: this is the path while the Python payload is still carried inside the Rust
+> release. The commands are those of the
+> [adopt runbook](runbooks/adopt-release-pointer.md) and its
+> [rehearsal](runbooks/release-pointer-rehearsal-2026-12.md); read the runbook for the markers,
+> refusals, the frame path and rollback.
+
+A long-running host (daemon, frame) goes from any front door to the release pointer in five
+steps. Run them as the account that owns `$BH_HOME`, on the host.
+
+1. **Install the standalone `bh`** (standalone channel). Any one front door; each puts the same
+   Rust `bh` on the host, and only `bh`:
+
+   ```sh
+   sh beadhive-installer.sh                      # installer; verify it first, see ONBOARDING
+   brew install beadhive/tap/beadhive            # Homebrew
+   cargo binstall --git https://github.com/beadhive/beadhive beadhive
+   ```
+
+   The steps to verify the installer are in [ONBOARDING, Phase 2](ONBOARDING.md#phase-2--install-bh).
+2. **Pass setup** (any channel). Every `bh host` verb except `host provision` refuses until the
+   cached setup gate is green, so a blank host fails `stage` with "`bh host` requires setup".
+   The standalone `bh` ships none of the tools it drives; put `bd` (a released 1.3.x),
+   `dolt` (2.7.7), `gh` and `git-workspace` on `PATH`, then run the check:
+
+   ```sh
+   bh setup toolchain        # optional: install the pinned toolchain via nix (or install the four yourself)
+   bh setup check            # probes the four tools, caches the result; exit 0 once complete
+   bh setup show             # reports the cached state: "setup: complete"
+   ```
+
+   A scripted or unattended bootstrap runs the same `bh setup check` (it is non-interactive,
+   and `--json` gives a structured result); `bh setup guide` is the interactive walk and is not
+   needed. `BH_SKIP_SETUP_CHECK=1` bypasses the gate, but it is a debug escape hatch: use it
+   only to stage on a host whose tools are provisioned some other way, never as the normal path.
+3. **Stage a release** (standalone channel, then wheel channel). The standalone `bh` has no
+   Python of its own; on first run it fetches the Python payload for its version with `uv`. That
+   needs `uv` 0.12.1 or newer, or the pinned `uv` the first run downloads when none is found; see
+   the section "The first run and uv (standalone archives)" in `INSTALL.md`. `stage` resolves
+   `uv` the same way (`BH_UV`, then a `PATH` one, then the pinned copy, else the download), so a
+   host with no `uv` needs no setup first. Then `stage` builds the wheel-channel environment under
+   `$BH_HOME/releases/<v>` and seals it:
+
+   ```sh
+   bh host runtime stage <version>      # the version `bh --version` prints
+   ```
+
+4. **Adopt** (wheel channel from here). Adopt links `<bin>/<name>` to `current` and moves the
+   daemon unit onto the launcher (on the factory this is a root drop-in on the system unit; see
+   [System unit](#system-unit)). On a non-frame host it needs the operator's decision to trust the
+   launcher; a frame adopts only a verified seal:
+
+   ```sh
+   bh host runtime adopt --allow-unverified-launcher    # non-frame; plain `adopt` on a frame
+   bh host runtime status
+   ```
+
+5. **Upgrade, every time** (wheel channel). This is how a long-running host upgrades: not
+   `uv tool install`, not a reinstall of a front door, and no sudo after adopt. Stage the target
+   after adopt, switch, then confirm once the new daemon is healthy; `rollback` returns an
+   unconfirmed switch:
+
+   ```sh
+   bh host runtime stage <new-version>
+   bh host runtime switch <new-version>
+   bh host runtime confirm
+   ```
+
+   A frame switches only in a declared rollout; use
+   [section 8 of the runbook](runbooks/adopt-release-pointer.md#8-the-factory-a-frame-from-v0497).
+
+**Why the pointer, not the standalone payload directory.** `~/.beadhive/payload/<v>` is built on
+the first run of a version, by whichever user runs it, and is fetched with `uv` at that moment.
+The pointer's `releases/<v>` is staged ahead of time, sealed (with the artifact's digest) and
+switched atomically with a confirm and a rollback, so the daemon runs a version you chose and
+checked. After adopt, `current/bin/bh` is the wheel's own shim: a release runs with no `uv` at run
+time (staging a release still uses it to build the environment). The standalone payload stays the
+right shape for a workstation, not for a host.
+
 ## Adoption
 
 `bh host runtime adopt` (Python, `bh-2x5kma`; ADR "Migration from today's layout") moves a host
@@ -764,16 +858,26 @@ now. Each step of `adopt` is idempotent, so running it again repairs a host whos
 older binary overwrote.
 
 1. **Refusals, before anything is written.** On a **frame** (`host.frame_id` set; a host config
-   that cannot be read counts as one), adopt refuses unless `current`'s seal says
-   `artifact_verified: true`, and the refusal names the prerequisite: per-artifact catalog rows
-   (`hq_release_artifact`, ADR Decision 10, follow-up D14). A release staged with no matching row
-   (older than 0.44.0, no catalog, HQ unreadable at staging) is unverified, so a frame refuses
-   it, and `--allow-unverified-launcher` is refused on a frame too. Any host
+   that cannot be read counts as one) with a `current`, adopt refuses unless `current`'s seal
+   says `artifact_verified: true`, and the refusal names the prerequisite: per-artifact catalog
+   rows (`hq_release_artifact`, ADR Decision 10, follow-up D14). A release staged with no
+   matching row (older than 0.44.0, no catalog, HQ unreadable at staging) is unverified, so a
+   frame refuses it, and `--allow-unverified-launcher` is refused on a frame too. A frame with
+   no `current` applies the same check to the seal it stages in step 2. Any host
    refuses an unreadable or unconfirmed (`pending`, `held`) switch and a `current` that is not a
-   `releases/<v>` link.
+   `releases/<v>` link. Which daemon unit adopt drives ([System unit](#system-unit)) and what
+   driving it needs are checked here too: the `systemd --user` manager and linger, or
+   non-interactive root (`sudo -n`) for a system unit. A refusal therefore leaves no first
+   pointer, launcher or links behind (the 2026-12 rehearsal found the linger refusal only at the
+   unit step, after the links).
 2. **The release.** `current`'s release when there is one. Otherwise the running version: it is
    staged (a no-op when already sealed) and made the first pointer by `bh-host-launch switch`,
-   whose launcher bootstrap installs the launcher (Python never writes `current`). A seal that
+   whose launcher bootstrap installs the launcher (Python never writes `current`). On a frame,
+   before that switch, the staged seal must say `artifact_verified: true` and its
+   `measured_digest` must equal the digest the frame reports for the running release
+   (`release_measurement.installed_release()`, compared without the `sha256:` prefix; ADR
+   "Migration from today's layout" step 2, "so no identity changes"); otherwise adopt refuses
+   with no `current` made (`bh-dvcc4f.6`). The staged release stays in `releases/`. A seal that
    fails the launcher rule (`artifact_verified: false`) needs `--allow-unverified-launcher`,
    which is recorded in that seal (`allow_unverified_launcher: true`, the one seal rewrite);
    without it adopt refuses before the first pointer exists.
@@ -795,7 +899,8 @@ older binary overwrote.
    exits 75 and the launcher may end by `SIGTERM`, which systemd counts as a clean stop, so
    `Restart=on-failure` or launchd `SuccessfulExit: false` would leave the host without a
    daemon. Installing the changed unit restarts the daemon once. Operator-set environment and
-   unit content are kept as `bh host daemon install` keeps them.
+   unit content are kept as `bh host daemon install` keeps them. When a system unit already runs
+   this `$BH_HOME`'s daemon, adopt writes a root drop-in instead ([System unit](#system-unit)).
 
 Each change outside `releases/` and `launcher/` is written to `adopt/adopt.json` **before** it is
 made. A re-run finishes an adopt that stopped half way (a recorded `.pre-adopt` that does not
@@ -805,6 +910,46 @@ reverses one. Until the unit has been applied once (`applied` in the record), an
 so an earlier run that wrote the unit and failed before the reload cannot leave the supervisor
 on the old definition. A launcher-fronted LaunchAgent drops a kept `Program` key, which would
 otherwise win over `ProgramArguments`.
+
+### System unit
+
+A host whose daemon is a **system** unit an operator installed (the factory's
+`beadhive-host.service`, `deploy/systemd/`) is adopted through that unit (bh-8vm3zf). A
+per-user unit beside it would start a second daemon for the same `$BH_HOME`, which loses the
+singleton lock and crash-loops, while the system unit's next restart ran `current` without the
+launcher (the 2026-12 rehearsal, finding 1).
+
+- **Detection, by name only.** Adopt reads `/etc/systemd/system/beadhive-host.service` and its
+  drop-ins (`beadhive-host.service.d/*.conf`, in name order, its own excluded) the way systemd
+  does: the last assignment wins, an empty `Environment=` or `EnvironmentFile=` resets, and an
+  `EnvironmentFile=` overrides `Environment=` (only `BH_HOME` is taken from one). A unit whose
+  `BH_HOME` names another home is not this host's daemon, and adopt drives the per-user unit as
+  before. No other system unit is looked at.
+- **Refusals rather than a guess**, before anything is written: the unit exists but adopt cannot
+  tell which `BH_HOME` it runs (none set, a systemd specifier such as `%h`, or an environment
+  file it cannot read); the unit runs this `BH_HOME` as another account (`User=` absent, so
+  root, or not the account running adopt: the release store, `current` and the launcher belong
+  to the service account, ADR Decision 4); `sudo -n true` fails (no non-interactive root). A
+  repair keeps the kind of unit the first adopt chose: an adoption of a per-user unit refuses
+  once a system unit runs this `BH_HOME`, and an adoption of a system unit refuses once it no
+  longer does (`unadopt`, then `adopt`).
+- **The drop-in.** `beadhive-host.service.d/90-bh-host-runtime.conf` (it sorts after the
+  operator's `10-`, `20-` drop-ins) sets `BH_UNIT_BIN_DIR`, resets `ExecStart=` and sets it to
+  `$BH_HOME/launcher/bh-host-launch`, and sets `Restart=always`. Everything else in the unit
+  (account, `BH_HOME`, credentials and the root `ExecStartPre`, sandboxing, the operator's
+  drop-ins) is kept, and the unit file itself is never written. The drop-in is staged in
+  `adopt/` and installed with `sudo -n install -D -m 0644`; then `sudo -n systemctl
+  daemon-reload` and `sudo -n systemctl try-restart beadhive-host.service`: the one root step
+  of the ADR's migration step 3. `try-restart` restarts an active unit and leaves an inactive
+  one, so the unit's enabled and running state stays the operator's. On the factory, restarting
+  `beadhive-host.service` restarts the Frame Bridge too (`Requires=`, ADR Decision 3).
+- **unadopt** removes the drop-in (`sudo -n rm -f`), reloads, removes the drop-in directory when
+  adopt created it and it is empty again, puts the links back, and only then `try-restart`s the
+  unit once, so it starts on its own `ExecStart` with the pre-adopt links in place. Before it
+  writes anything it also checks that the system unit and its own `ExecStart` program still
+  exist (refusing, naming them, unless `--force`).
+- `bh doctor` checks the drop-in as it checks a per-user unit: missing, no longer running the
+  launcher, or no longer `Restart=always`.
 
 **The install verb refuses a launcher-fronted unit.** A daemon unit whose program is named
 `bh-host-launch` is launcher-fronted; `bh host daemon install` refuses to overwrite it (exit 1,
@@ -844,7 +989,9 @@ install.
 | `created_bin_dir` | boolean | Whether adopt created `<bin>`. |
 | `applied` | boolean, optional | Set once the launcher-fronted unit was installed and reloaded; until then every adopt forces the reload. |
 | `launcher` | path | The program the unit runs. |
-| `unit` | object or `null` | `backend`, `path` and `backup` (`null`: no unit existed before adopt). |
+| `unit` | object or `null` | `backend` (`systemd-user`, `launchagent` or `systemd-system`), `path` (for `systemd-system`, adopt's drop-in) and `backup` (`null`: no unit existed before adopt). |
+| `unit.system_unit` | unit name, `systemd-system` only | The system unit adopted (`beadhive-host.service`); `unadopt` drives it from this. A `systemd-system` record without a valid service unit name is refused by `adopt`, `unadopt` and `bh doctor`. |
+| `unit.created_dir` | boolean, `systemd-system` only | Whether adopt created the drop-in directory; `unadopt` removes it again when it is empty. |
 | `links` | array | Each link adopt made: `path`, `target`, and `aside` (the `.pre-adopt` path, or `null`). |
 
 Not done by adopt yet: the ADR's step 4 (retiring the beat, renew and conformance timers for the
@@ -860,12 +1007,14 @@ invoking account's `$BH_HOME` and needs no `sudo`.
 | --- | --- |
 | `stage <v> [--extra E]... [--wheel W]` | Python. Builds and seals `releases/<v>` (below). |
 | `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`, which also shows how long a `held` switch has been held and the `held_max` alert ([Runtime alerts](#runtime-alerts)). |
-| `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
+| `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). `switch` holds host quiet mode while it runs ([below](#quiet-mode-during-adopt-and-switch)). |
 | `launcher-restore [--json]` | Python. Puts `launcher/bh-host-launch.previous` back ([above](#launcher-restore)); exit 0 restored, 1 refused. |
-| `adopt [--allow-unverified-launcher] [--wheel W] [--json]` | Python. Moves the host onto the pointer ([Adoption](#adoption)); exit 0 adopted (or repaired), 1 refused. |
+| `adopt [--allow-unverified-launcher] [--wheel W] [--json]` | Python. Moves the host onto the pointer ([Adoption](#adoption)) while holding host quiet mode ([below](#quiet-mode-during-adopt-and-switch)); exit 0 adopted (or repaired), 1 refused. |
 | `unadopt [--force] [--json]` | Python. Restores the pre-adopt unit and links exactly; refuses when the pre-adopt install is incomplete unless `--force`; exit 0 done or nothing to do, 1 refused. |
 
-The five wrappers decide nothing and write nothing: they find the program by the bootstrap rule
+The five wrappers decide nothing and write nothing (apart from the quiet-mode state file that
+`switch` holds for its duration, [below](#quiet-mode-during-adopt-and-switch)): they find the
+program by the bootstrap rule
 above (the launcher, else once the `bin/bh` of `current`'s release or of the switch target),
 run it with stdio inherited, and exit with its code. The fallback runs only a **sealed**
 release. With nothing to run, `switch`, `confirm`, `rollback` and `prune` refuse (exit 1);
@@ -875,6 +1024,31 @@ the operator passes it with `--reference-release` and the native side refuses wi
 wrappers are deleted when the native-ownership table (`bh-fplzbl`) routes these operations to the
 native front door (Rust ADR A13); until then the catalog marks every `bh host runtime` operation
 `privileged`, so the native front door delegates them.
+
+### Quiet mode during adopt and switch
+
+Decision (`bh-d1d87j`): `adopt` and `switch` **set** host quiet mode
+([WORK.md](WORK.md#quiet-mode)) for their own duration rather than refusing while validation
+runs are in flight. While they run, a new `bh work check`, `submit`, `merge` or `finish`, and
+`just attest` / `just remote-attest`, refuse with exit 77 and the reason
+`host runtime adopt in progress` (or `switch`), set by the verb and its pid. Runs already in
+flight are neither waited for nor interrupted; `bh host quiesce status` shows them draining.
+
+- Quiet that was already on when the verb started (the operator's own `bh host quiesce on`) is
+  left exactly as it was.
+- Quiet the verb set is undone in a `finally`, however the verb ends (done, refused, an
+  exception, or the launcher's exit code for `switch`): `$BH_HOME/quiesce.json` is put back
+  byte-for-byte as it was, or removed if there was none, so the verb leaves no trace. Only while
+  the file still carries the token the verb wrote: an operator's `on` during the verb takes
+  ownership, and quiet stays on after it.
+- A state file that cannot be written refuses the verb (exit 1) before it changes anything.
+
+Why set rather than refuse: refusing while runs are in flight would make an adopt wait on the
+longest gate on the host, and a gate that keeps being started by agents could hold it off
+indefinitely, which is the failure that motivated quiet mode. Holding quiet stops new runs at
+once; an operator who wants the host drained before the pointer moves runs
+`bh host quiesce on`, waits for `status` to say drained, then adopts or switches, and turns
+quiet off afterwards.
 
 `stage <v>`, in order, refusing with nothing sealed:
 
@@ -960,6 +1134,18 @@ reported, never blocking). Top-level `format` is optional: when present it must 
 absent means `1`.
 
 ## Tests that use this contract
+
+Every operator transition, end to end on a scratch `BH_HOME` with real platform wheels (stage,
+adopt, switch, confirm, a forced health-gate rollback, prune, `launcher-restore`, unadopt), is
+rehearsed by `scripts/rehearse-release-pointer.sh`; its transcript and findings are in
+[the 2026-12 rehearsal](runbooks/release-pointer-rehearsal-2026-12.md).
+The step-by-step operator procedure for the factory and xeno-mac (preflight, adopt, verify, first
+upgrade, rollback, unadopt) is the [adopt runbook](runbooks/adopt-release-pointer.md).
+A frame's adoption and later switches (the first pointer from a verified seal, the digest check,
+the system-unit drop-in, `--rollout`, the gate's hold and the start mode's refused crash-loop
+rollback) are rehearsed with a fake catalog in
+[the frame adoption rehearsal](runbooks/frame-adoption-rehearsal-2026-12.md); its native checks are
+the `tests/test_host_runtime_adopt.py` tests that run a built `bh` named by `BH_HOST_LAUNCH_BIN`.
 
 The crash-loop backoff outside a switch (the burst, its cap, the resets, `status`, a corrupt or
 unwritable history, a stop during the wait, `u64::MAX` keys) is held by the Rust `launch_tests`

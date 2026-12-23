@@ -207,6 +207,48 @@
         "packages/beadlog-sources",
         "packages/beadlog-xtdb"
       ],
+      "id": "adapters/process_tree",
+      "impact_key": "unit",
+      "kind": "adapter",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/adapters/process_tree.py"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.adapters.process_tree"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
       "id": "adapters/telemetry",
       "impact_key": "unit",
       "kind": "adapter",
@@ -225,6 +267,7 @@
         "adapters/impact_git",
         "adapters/impact_paths",
         "adapters/intake",
+        "adapters/process_tree",
         "adapters/telemetry",
         "integrations/herdr",
         "kernel/daemon",
@@ -270,6 +313,20 @@
       "port_status": "python",
       "public_interface": [
         "beadhive.bootstrap"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "crates/bd-api-v0-client-gen",
+      "impact_key": "rust",
+      "kind": "crate",
+      "ledger_entries": [],
+      "owned_paths": [
+        "crates/bd-api-v0-client-gen/**"
+      ],
+      "port_status": "rust",
+      "public_interface": [
+        "bin:bd-api-v0-client-gen"
       ]
     },
     {
@@ -994,11 +1051,11 @@
       ],
       "port_status": "python",
       "public_interface": [
+        "bd_api_v0_client",
+        "bd_api_v0_client.models",
+        "bd_api_v0_client.types",
         "beadhive_beads_client",
-        "beadhive_beads_client.service",
-        "beads_v1_3",
-        "beads_v1_3.models",
-        "beads_v1_3.types"
+        "beadhive_beads_client.service"
       ]
     },
     {
@@ -1240,8 +1297,10 @@
         "adapters/impact_git",
         "adapters/impact_paths",
         "adapters/intake",
+        "adapters/process_tree",
         "adapters/telemetry",
         "bootstrap",
+        "crates/bd-api-v0-client-gen",
         "crates/beadhive",
         "integrations/herdr",
         "kernel/daemon",

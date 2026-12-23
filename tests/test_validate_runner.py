@@ -293,6 +293,158 @@ def test_cmd_disjoint_reads_the_shard_directories(
     assert out.read_text(encoding="utf-8").endswith("disjoint=false\n")
 
 
+# ---- the partition check (validate-dispatch.yml's partition job, bh-kw7p2o) --------------------
+
+TREE, SHA = "a" * 40, "b" * 40
+SELECTED = ["m::1", "m::2", "m::3", "m::3"]  # a repeat selected twice must run twice
+
+
+def _selection(root: Path, listed: list[str], **changes: object) -> Path:
+    """A ``selection-k-of-2`` artifact as the collect job uploads it."""
+    folder = root / "selection" / "selection-k-of-2"
+    folder.mkdir(parents=True, exist_ok=True)
+    runner.write_lines_gz(folder / runner.COLLECT_IDS_FILE, listed)
+    document = {
+        "schema": 1,
+        "key": "k",
+        "count": 2,
+        "rc": 0,
+        "ok": True,
+        "selected": len(listed),
+        "deselected": 4,
+        "ids": len(listed),
+        "tree": TREE,
+        "sha": SHA,
+    } | changes
+    (folder / runner.SELECTION_FILE).write_text(json.dumps(document), encoding="utf-8")
+    return folder
+
+
+def _shards(root: Path, lists: dict[int, list[str] | None]) -> Path:
+    shards = root / "shards"
+    for index, keys in lists.items():
+        if keys is None:
+            continue
+        folder = shards / f"junit-k-{index}-of-2"
+        folder.mkdir(parents=True, exist_ok=True)
+        runner.write_lines_gz(folder / runner.JUNIT_KEYS_FILE, keys)
+    shards.mkdir(exist_ok=True)
+    return shards
+
+
+def _partition(tmp_path: Path, shards: dict[int, list[str] | None], **changes: object) -> dict:
+    selection = _selection(tmp_path, SELECTED, **changes)
+    return runner.partition(
+        selection, _shards(tmp_path, shards), key="k", count=2, tree=TREE, sha=SHA
+    )
+
+
+def test_partition_accepts_shards_that_partition_the_selection(tmp_path: Path) -> None:
+    result = _partition(tmp_path, {1: ["m::1", "m::3"], 2: ["m::3", "m::2"]})
+    assert result["ok"] is True, result["problems"]
+    assert (result["selected"], result["deselected"], result["ran"]) == (4, 4, 4)
+
+
+@pytest.mark.parametrize(
+    ("case", "shards", "said"),
+    [
+        ("missing id", {1: ["m::1", "m::3"], 2: ["m::3"]}, "did not run"),
+        ("duplicate id", {1: ["m::1", "m::3", "m::2"], 2: ["m::3", "m::2"]}, "more often"),
+        ("extra id", {1: ["m::1", "m::3", "m::9"], 2: ["m::3", "m::2"]}, "more often"),
+        ("a shard's missing list", {1: SELECTED, 2: None}, "missing for shards [2]"),
+    ],
+)
+def test_partition_fails_closed_on_missing_duplicate_and_extra_ids(
+    tmp_path: Path, case: str, shards: dict, said: str
+) -> None:
+    """Acceptance row 2: shards that do not partition the collected selection fail."""
+    result = _partition(tmp_path, shards)
+    assert result["ok"] is False, case
+    assert any(said in problem for problem in result["problems"]), result["problems"]
+    assert (result["selected"], result["deselected"]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("changes", "said"),
+    [
+        ({"ok": False, "rc": 2}, "the collection failed"),
+        ({"selected": 3}, "counts 3 tests but lists 4"),
+        ({"ids": 5}, "lists 4"),
+        ({"key": "other"}, "another key or shard count"),
+        ({"count": 3}, "another key or shard count"),
+        ({"tree": "c" * 40}, "not collected from the request's candidate"),
+        ({"sha": None}, "not collected from the request's candidate"),
+        ({"schema": 2}, "not schema 1"),
+        ({"selected": "4"}, "no valid selected"),
+        ({"deselected": -1}, "no valid deselected"),
+        ({"selected": True}, "no valid selected"),
+    ],
+)
+def test_partition_refuses_a_selection_it_cannot_trust(
+    tmp_path: Path, changes: dict, said: str
+) -> None:
+    result = _partition(tmp_path, {1: ["m::1", "m::3"], 2: ["m::3", "m::2"]}, **changes)
+    assert result["ok"] is False
+    assert any(said in problem for problem in result["problems"]), result["problems"]
+
+
+@pytest.mark.parametrize("damage", ["no-selection", "no-ids", "not-json", "not-gzip", "array"])
+def test_partition_fails_closed_on_a_missing_or_malformed_selection(
+    tmp_path: Path, damage: str
+) -> None:
+    selection = _selection(tmp_path, SELECTED)
+    if damage == "no-selection":
+        (selection / runner.SELECTION_FILE).unlink()
+    elif damage == "no-ids":
+        (selection / runner.COLLECT_IDS_FILE).unlink()
+    elif damage == "not-json":
+        (selection / runner.SELECTION_FILE).write_text("{", encoding="utf-8")
+    elif damage == "not-gzip":
+        (selection / runner.COLLECT_IDS_FILE).write_bytes(b"m::1\n")
+    else:
+        (selection / runner.SELECTION_FILE).write_text("[]", encoding="utf-8")
+    shards = _shards(tmp_path, {1: ["m::1", "m::3"], 2: ["m::3", "m::2"]})
+    result = runner.partition(selection, shards, key="k", count=2, tree=TREE, sha=SHA)
+    assert result["ok"] is False and result["problems"], damage
+
+
+def test_partition_treats_an_unreadable_shard_list_as_missing(tmp_path: Path) -> None:
+    shards = _shards(tmp_path, {1: ["m::1", "m::3"], 2: ["m::3", "m::2"]})
+    (shards / "junit-k-2-of-2" / runner.JUNIT_KEYS_FILE).write_bytes(b"\x1f\x8b truncated")
+    selection = _selection(tmp_path, SELECTED)
+    result = runner.partition(selection, shards, key="k", count=2, tree=TREE, sha=SHA)
+    assert result["ok"] is False
+    assert any("missing for shards [2]" in problem for problem in result["problems"])
+
+
+def test_cmd_partition_emits_only_validated_outputs_and_runs_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check is data only: it starts no process, and what it appends to $GITHUB_OUTPUT is
+    its own verdict and integers, never a string from the untrusted selection."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the partition check started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+    selection = _selection(tmp_path, SELECTED, deselected="1\npartitioned=true")
+    shards = _shards(tmp_path, {1: ["m::1", "m::3"], 2: ["m::3", "m::2"]})
+    out = tmp_path / "gh-output"
+    argv = ["partition", "--key", "k", "--count", "2", "--shards-dir", str(shards)]
+    argv += ["--selection", str(selection), "--tree", TREE, "--sha", SHA]
+    assert runner.main([*argv, "--github-output", str(out)]) == 0
+    assert out.read_text(encoding="utf-8") == "partitioned=false\nselected=0\ndeselected=0\n"
+    capsys.readouterr()
+    _selection(tmp_path, SELECTED)
+    assert runner.main([*argv, "--github-output", str(out)]) == 0
+    tail = out.read_text(encoding="utf-8").splitlines()[-3:]
+    assert tail == ["partitioned=true", "selected=4", "deselected=4"]
+    report = capsys.readouterr().out.split("partitioned=")[0]  # the JSON report, then outputs
+    assert json.loads(report)["ok"] is True
+    assert runner.main([*argv[:4], "0", *argv[5:]]) == 2  # a positive --count
+
+
 def test_junit_case_keys_read_every_report(tmp_path: Path) -> None:
     for number, cases in enumerate(
         [[("tests.test_a", "t1"), ("tests.test_a.TestB", "t2")], [("tests.test_c", "t3")]]

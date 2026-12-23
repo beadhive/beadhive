@@ -1,0 +1,199 @@
+name: install-matrix
+
+# Proves the three native install routes (bh-62jgil, epic bh-bwn2ka) on the three native targets,
+# against ONE published release: nine legs, each of which installs, runs `bh --version`, takes
+# the first payload fetch and smokes a scratch hive (stages and rationale: scripts/install_matrix.py;
+# the logic is tested locally by tests/test_install_matrix.py).
+#
+#   installer   gh release download + `gh attestation verify`, then `sh beadhive-installer.sh`
+#   brew        `brew install beadhive/tap/beadhive`
+#   binstall    `cargo binstall --git https://github.com/beadhive/beadhive --tag <tag>` (cargo-binstall
+#               itself fetched at a pinned version and sha256)
+#
+# Triggers:
+# - workflow_dispatch (default branch only, as GitHub requires): `tag` input, empty = latest release.
+# - workflow_run: after `release` completes on a `v*` tag push, the run installs that tag.  The
+#   Homebrew tap bump is dispatched by the release's last job and lands in the tap repo a little
+#   later, so the brew legs can still see the previous formula right after a release; a brew leg
+#   whose `bh --version` is not the tag is RED, never waived (re-run the workflow once the tap lands).
+# - push to `validate/install-matrix/**`: rehearsal of a branch's copy of this file before it is on
+#   the default branch (the branch ref is the only thing pushed; tag = latest release).
+#
+# Read-only: contents: read, no secrets (the default GITHUB_TOKEN only authenticates `gh` for the
+# public release and attestation lookups).  Every action is pinned by commit sha.  Each leg runs `bh`
+# in a constructed environment with a scratch HOME.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to install (vX.Y.Z); empty = the latest release"
+        type: string
+        default: ""
+      pypi_wait_timeout_seconds:
+        description: "Bound on waiting for the PyPI simple index to list the tag's version (default PYPI_WAIT_TIMEOUT_SECONDS)"
+        type: string
+        default: ""
+      pypi_wait_interval_seconds:
+        description: "Seconds between PyPI index polls (default PYPI_WAIT_INTERVAL_SECONDS)"
+        type: string
+        default: ""
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  push:
+    branches: ["validate/install-matrix/**"]
+
+permissions:
+  contents: read
+
+# Defaults for the resolve job's wait for the PyPI simple index (bh-pnw2ik): the release run
+# finishes before PyPI serves the version, and the binstall/installer legs need it served.
+# A dispatch can override both through its inputs.
+env:
+  PYPI_PROJECT: beadhive
+  PYPI_WAIT_TIMEOUT_SECONDS: "900"
+  PYPI_WAIT_INTERVAL_SECONDS: "20"
+
+concurrency:
+  group: install-matrix-${{ github.event.workflow_run.head_sha || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    # A release run counts only when it succeeded on a release tag (a rehearsal branch is skipped).
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Resolve the release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${RUN_TAG:-${INPUT_TAG:-}}"
+          if [ -z "$tag" ]; then
+            tag="$(gh release view --repo "$REPO" --json tagName -q .tagName)"
+          fi
+          case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 1;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Installing \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the PyPI simple index to list the version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          TIMEOUT: ${{ inputs.pypi_wait_timeout_seconds || env.PYPI_WAIT_TIMEOUT_SECONDS }}
+          INTERVAL: ${{ inputs.pypi_wait_interval_seconds || env.PYPI_WAIT_INTERVAL_SECONDS }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          url="https://pypi.org/simple/${PYPI_PROJECT}/"
+          case "$TIMEOUT$INTERVAL" in *[!0-9]*|"") echo "wait settings must be whole seconds" >&2; exit 1;; esac
+          [ "$INTERVAL" -gt 0 ] || { echo "poll interval must be > 0" >&2; exit 1; }
+          attempts=$(( TIMEOUT / INTERVAL + 1 ))
+          reachable=0
+          for i in $(seq 1 "$attempts"); do
+            # Capture the page first: grep -q closing the pipe early must not turn a hit into a miss.
+            if page="$(curl -fsSL "$url")"; then
+              reachable=1
+              # An already-served version answers on the first poll: no sleep, legs start at once.
+              if grep -Eq "${PYPI_PROJECT}-${version//./\\.}(-|\.tar\.gz)" <<<"$page"; then
+                echo "${PYPI_PROJECT} ${version} is listed on the PyPI simple index (poll $i)"
+                exit 0
+              fi
+            fi
+            if [ "$i" -lt "$attempts" ]; then sleep "$INTERVAL"; fi
+          done
+          if [ "$reachable" -eq 0 ]; then
+            reason="pypi-index-unreachable"
+            detail="the PyPI simple index at ${url} was unreachable on every poll within ${TIMEOUT}s"
+          else
+            reason="pypi-version-absent"
+            detail="${PYPI_PROJECT} ${version} was not listed at ${url} within ${TIMEOUT}s"
+          fi
+          echo "::error title=${reason}::${detail}"
+          echo "Failed: ${reason} (${detail}); legs not started." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  leg:
+    name: ${{ matrix.route }} (${{ matrix.target }})
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [installer, brew, binstall]
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin]
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Put Homebrew on PATH (Linux runners keep it under linuxbrew)
+        if: matrix.route == 'brew' && runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+
+      - name: Run the leg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          ROUTE: ${{ matrix.route }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 scripts/install_matrix.py leg --route "$ROUTE" --target "$TARGET" --tag "$TAG" \
+            --scratch "$RUNNER_TEMP/scratch-home" --out "$RUNNER_TEMP/legs"
+
+      - name: Keep the leg result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: leg-${{ matrix.route }}--${{ matrix.target }}
+          path: ${{ runner.temp }}/legs/*.json
+          if-no-files-found: warn
+
+  report:
+    needs: [resolve, leg]
+    if: always() && needs.resolve.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: leg-*
+          path: legs
+          merge-multiple: true
+
+      - name: Per-route, per-target summary (red when any of the nine legs is not green)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: python3 scripts/install_matrix.py summary --dir legs --tag "$TAG" --markdown-out install-matrix.md
+
+      - name: Keep the combined summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: install-matrix-summary
+          path: install-matrix.md
+          if-no-files-found: warn

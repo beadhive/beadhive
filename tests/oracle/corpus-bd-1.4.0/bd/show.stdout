@@ -1,0 +1,28 @@
+○ fx-aaa · Fixture task A   [P2 · OPEN]
+Created by: Fixture · Type: task
+Created: 2026-01-01 · Updated: 2026-01-01
+
+DESCRIPTION
+
+  Task A body.                                                                
+                                                                              
+  It has two paragraphs.                                                      
+
+
+
+ACCEPTANCE CRITERIA
+
+  A works.                                                                    
+
+
+
+LABELS: area:fixture
+
+BLOCKS
+  ← ○ fx-bbb: Fixture task B P2
+
+COMMENTS
+  2026-01-01 00:05 Fixture
+    
+      first comment                                                               
+

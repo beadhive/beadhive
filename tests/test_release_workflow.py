@@ -45,6 +45,21 @@ def test_build_has_no_oidc_or_publish_capability() -> None:
     assert all("publish" not in str(step.get("run", "")) for step in build["steps"])
 
 
+def test_no_release_job_restores_a_setup_uv_cache() -> None:
+    """uv does not re-hash cached archives, so no release job may restore a shared uv cache.
+
+    An absent enable-cache is not off: setup-uv defaults it to auto, which is on for hosted runners.
+    """
+    for name, job in _workflow()["jobs"].items():
+        for step in job.get("steps", []):
+            if _uses(step, "astral-sh/setup-uv"):
+                inputs = step.get("with") or {}
+                assert inputs.get("enable-cache") is False, (
+                    f"{name}: setup-uv enable-cache must be explicitly false (absent == auto == on)"
+                )
+                assert inputs.get("cache-python") is not True, f"{name}: cache-python is on"
+
+
 def test_build_checks_and_transfers_exactly_one_wheel_and_sdist() -> None:
     build_steps = _workflow()["jobs"]["build"]["steps"]
     build_commands = "\n".join(str(step.get("run", "")) for step in build_steps)
@@ -109,13 +124,30 @@ def test_both_channels_check_the_target_tags_nix_toolchain_before_push() -> None
         str(step.get("run", "")) for step in stable_workflow["jobs"]["promote"]["steps"]
     )
 
-    command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}"'
-    assert command in latest
-    assert "--verify-bh" in latest
+    # Each channel is held to its own bd (bh-evydg6): latest ships 1.4.0, stable the 1.3.4 refuge.
+    command = 'python3 scripts/check-channel-toolchain.py --ref "${TAG}" --channel'
+    assert f"{command} latest --verify-bh" in latest
+    assert "--channel stable" not in latest
+    assert "--channel latest" not in stable
     assert latest.index(command) < latest.index('git push origin "${tag_sha}:refs/heads/latest"')
-    assert command in stable
-    assert "--verify-bh" in stable
-    assert stable.index(command) < stable.index('git push origin "${tag_sha}:refs/heads/stable"')
+    assert f"{command} stable --verify-bh" in stable
+    assert stable.index(command) < stable.index("scripts/promote-stable.py promote")
+
+
+def test_release_moves_only_latest() -> None:
+    """release.yml never names `stable`: promotion is promote-stable.yml's, by the operator."""
+    for name, job in _workflow()["jobs"].items():
+        text = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        assert "refs/heads/stable" not in text, name
+        assert "--channel stable" not in text, name
+    pushes = [
+        line
+        for job in _workflow()["jobs"].values()
+        for step in job.get("steps", [])
+        for line in str(step.get("run", "")).splitlines()
+        if "git push" in line and "refs/heads/" in line
+    ]
+    assert pushes and all("refs/heads/latest" in line for line in pushes)
 
 
 def test_pypi_environment_is_not_documented_as_an_approval_gate() -> None:
@@ -532,6 +564,26 @@ def test_the_installer_must_pin_every_archive_and_the_release_carries_them() -> 
     assert _dist_config()["source-tarball"] is False
     assert "(cd target/distrib && sha256sum -c sha256.sum)" in pinned
     assert "beadhive-*.tar.xz) entries=$((entries + 1)) ;;" in pinned
+
+
+def test_dist_builds_bh_alone_not_the_whole_workspace() -> None:
+    """The publish=false bd-api-v0-client-gen tool shares the workspace; a `--workspace` build
+    would unify its dependency features into the shipped `bh` (bh-euz8ao). `precise-builds`
+    makes `dist build` compile each released package with `-p` instead."""
+    assert _dist_config()["precise-builds"] is True
+
+
+def test_the_release_archives_are_built_with_the_pinned_uv_download() -> None:
+    """bh-8l975m: a standalone `bh` needs no preinstalled uv. The feature rides on the crate's
+    own `[package.metadata.dist]` (not the workspace's), so a plain cargo build stays without it,
+    and `precise-builds` keeps it from leaking into any other package."""
+    import tomllib
+
+    crate = tomllib.loads((ROOT / "crates" / "beadhive" / "Cargo.toml").read_text())
+    assert crate["package"]["metadata"]["dist"]["features"] == ["uv-download"]
+    assert "uv-download" in crate["features"]
+    assert "uv-download" not in crate["features"].get("default", [])
+    assert "features" not in _dist_config()
 
 
 def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:

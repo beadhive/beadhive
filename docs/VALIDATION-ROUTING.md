@@ -17,6 +17,8 @@ Everything here is opt-in and every step has a rollback:
 | Move a key to `accept` | [validation-accept](runbooks/validation-accept.md) |
 | Roll back | [validation-rollback](runbooks/validation-rollback.md) |
 | Stage 1b: `finish-exact` in `shadow_at`, `accept_at`, rollback | [finish-exact](runbooks/finish-exact.md) |
+| Stage 1c: `release-exact` in `shadow_at`, `accept_at`, rollback | [release-exact](runbooks/release-exact.md) |
+| Refresh the leg cache's signed seed (after each release push) | [validate-seed](runbooks/validate-seed.md) |
 
 The older advisory lane, `work.validation_remote`, keeps working unchanged; see
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions).
@@ -113,7 +115,13 @@ is silent when nothing is configured. It shows:
   (operator decision OD1: inert, not refused);
 - two warnings: a `candidate-ref` entry not named `gh-actions` (known limit 1 below) and an
   entry with a `token_ref` (known limit 5);
-- the shadow agreement report of each hive that has trust reports.
+- the shadow agreement report of each hive that has trust reports;
+- each hive's last capacity skip per entry, one line each, as the router recorded it in the
+  route ledger (`<git-private>/validation/routes/.capacity-skips.json`), for example
+  `last capacity skip, github/o/r: gh-actions: at capacity 17/17 (the key needs 3) (key unit,
+  2026-12-15T04:01:00+00:00)`. N/M is the jobs in flight on the entry and its `max_parallel`
+  (`max_queued` for a `local` entry). In `bh doctor --json` it is
+  `.validation_routing.capacity_skips`.
 
 The section reads config and local files and opens no connection. It starts no validation run.
 For the shardability check only, when an entry shards a key, it reads the justfile with
@@ -205,6 +213,32 @@ the one above, unchanged. In `bh doctor --json` the bar is `.validation_routing.
 never use it: `work.landing` not `local`, `work.validation` not `relaxed`, or
 `work.integration.mode` `shared` (F5). It is never a refusal.
 
+## Which bd the runners use
+
+A `gh-actions` runner and this host can validate the same key on different bd versions.
+
+| Where a key runs | bd | Why |
+|---|---|---|
+| `validate-dispatch.yml` (phase 2): every shard and collect job | **1.3.4** | `validate-setup` installs `[tools.bd]` from the **validator's** (`tooling`) `scripts/toolchain.toml` |
+| `validate.yml` (phase 1) | **1.3.4** | the same action, from the candidate's `scripts/toolchain.toml` |
+| `local` (this host) | the `bd` on `PATH` | 1.4.0 on the factory since the 2026-12-18 cutover; 1.3.4 on a stable-channel host |
+
+The runners never install `[tools.bd-test]`, so they move to bd 1.4.x only when `[tools.bd]` does
+(with the stable channel, bh-or9z8t.3). Measured on 2026-12-20: every job of run `50584719763`
+(the integration, stateful, root-composition and rust shards and both collect jobs) printed
+`bd 1.3.4: bd version 1.3.4 (7ef2fd05e)` in its `validate-setup` step.
+
+So a remote verdict and a local one for the same tree can come from different bd versions. The
+real-bd tests are green on both: where bd 1.3.4 and 1.4.0 behave differently, a test gates on the
+measured bd version and asserts each version's behaviour; it never loosens an assertion
+(bh-6thfou). To run them on each bd by hand: `just test-bd-next all all` runs them on the bd
+1.4.0 test binary, and `just test-bd-next all all 4 production`, with the bd 1.3.4 pin first on
+`PATH`, runs them on 1.3.4. The stateful lane takes the bd from `BH_TEST_BD`
+(`BH_TEST_BD=<bd> just attest-stateful`). The two tests that need both bds at once
+(`tests/test_bd_floor_real_store_int.py` and the v66 migration in `tests/test_fence_v74_int.py`)
+skip in both lanes; they run with the bd 1.3.4 pin first on `PATH`, `BH_TEST_BD` unset and the
+1.4.0 test binary in its own prefix.
+
 ## Known limits
 
 These are properties of the code as it stands. None is hidden by the report.
@@ -264,10 +298,97 @@ These are properties of the code as it stands. None is hidden by the report.
    `prune_interval_hours` per host (a failure is a warning, and the gate carries on).
    `prune_after_days` (the largest across the entries) also sets how long the route ledger keeps a
    request whose run never finishes.
+   Only a request that can still hold a runner counts against `max_parallel`: an open one, or a
+   released one whose run was observed and not cancelled. A released phase-2 dispatch whose run
+   was never observed counts for nothing, and the orphan pass looks it up once by its
+   correlation id after its dispatch window (the dispatch's own lookup time plus 10 minutes): a
+   run found is ingested once it finishes; no run found and the request is retired from the
+   ledger, with the reason, instead of waiting for `prune_after_days`.
+
+   **The post-dispatch lookup budget.** After a phase-2 dispatch, finding the run (`gh run list`
+   when gh printed no URL) and reading it back (`gh run view`) each make up to 40 reads 3 s apart
+   (`DispatchLookup`, about 2 minutes of waiting), because GitHub can lag tens of seconds before it
+   lists a dispatched run. A read that answers HTTP 404 (run not visible yet), shows GitHub's
+   default title or has no attempt yet is re-read; any other gh error is raised on the first read,
+   and a run that is another id, workflow, event or branch is refused. A run never seen in the
+   budget is `RemoteRunUnobserved`. The routing entry's `dispatch_lookup_attempts` (default `40`,
+   `1`..`200`) and `dispatch_lookup_delay_seconds` (default `3.0`, `0`..`60`) set the budget; an
+   out-of-range value is refused by `bh config validate` and `bh doctor`. `gh_timeout_seconds`
+   bounds one gh call only.
+
+   **A run still in GitHub's queue is waited on, not refused (bh-1ny163).** GitHub evaluates the
+   workflow's `run-name` only when a run starts, so a queued run shows the workflow's name
+   (`validate-dispatch`) as its title. A read of the run gh printed that is every field of the
+   dispatched run but the title, with that default title and a not-started status, ends the
+   lookup at once: the run is pinned and the gate waits on it in its normal poll loop (at most
+   15 s apart at `release-exact`). Each poll proves the title once the run starts; a run that
+   starts under another correlation id (a foreign run) is refused then, never cancelled, and the
+   ledger forgets its run id. A run that has started but still shows the default title is polled
+   as running for a grace equal to the lookup budget (`dispatch_lookup_attempts` x
+   `dispatch_lookup_delay_seconds`, 2 min by default, on the backend's clock, from the poll that
+   first sees it so) and refused the same way if its own title has not appeared by then
+   (bh-8bqi9a); a completed run under the default title is refused at once. Any other title is
+   still re-read and refused within the lookup budget, as before. The wait in the queue is
+   bounded by the entry's
+   `queue_timeout` (default `60m`, wall-clock from the dispatch); the run's `timeout` counts from
+   when a poll first sees it started. Past `queue_timeout` the gate names the run id and the
+   elapsed time and runs the keys locally; at `release-exact` the run is not cancelled but left
+   running (released `abandoned`, so the orphan pass never cancels it) and recorded for a later
+   re-observe by run id (see [RELEASE-BUMP.md](RELEASE-BUMP.md)). A re-observe polls each
+   recorded run once; a run not complete yet, or whose poll or result download fails, stays
+   recorded for the next re-observe (bh-8bqi9a).
+
+   **Worst-case wait per boundary (bh-8bqi9a).** Because `timeout` counts from the run's start,
+   not from the dispatch, one remote gate run can hold its gate for up to `queue_timeout` +
+   `timeout`: 2 h with the defaults. Neither bound is capped further; lower them on the entry to
+   shorten the wait. Per boundary, with the defaults:
+
+   | Boundary | Who waits | Worst case before the key's local run | Past the bound |
+   |---|---|---|---|
+   | `submit`, `merge`, `finish-exact` | the gate (`bh work submit` / `merge` / `finish`) | dispatch lookup (~2 min) + `queue_timeout` + `timeout` = ~2 h 2 min | run cancelled; the key runs locally |
+   | `release-exact` (B's run, `just remote-attest`) | the detached run `just bump` starts | the same ~2 h 2 min | past `queue_timeout`: left running, recorded for a re-observe; past `timeout`: cancelled; no local run here |
+   | `just release` step 2 (`release_push_gate.py prepare`) | the release, before the push | the slowest step-2 entry's `queue_timeout` + `timeout` + 10 min margin = 2 h 10 min, counted from `prepare`'s start (`--timeout` overrides; 60 min when the bound cannot be read) | one re-observe of a recorded run, then the unproven keys run locally |
+   | re-observe (`scripts/release_attest_remote.py --run-id`) | the caller | one poll and, for a completed run, its result download; never a wait | the run stays recorded |
+
+   Each bound is read at a poll, so add one poll gap (at most 60 s, 15 s at `release-exact`). A
+   run that GitHub never lists is given up after 5 min (`find_within`) instead, and the title
+   grace of a run started under the default title runs inside its `timeout`, adding nothing.
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already
     accepted the dispatch, that run is left behind as an orphan that nothing records.
+11. **The rust key runs as five parallel legs on GitHub, and its compile cache is opt-in and
+    never counts.** The phase-2 workflow lists `rust:5` in `LEG_KEYS` (bh-b0sb1d). The rust
+    key's leaves (fmt, clippy, test, the bd /v0 client check, deny: the `just <leaf>` lines of
+    `attest-rust`) each run on their own runner, and a `legs-verdict` job that runs no candidate
+    code folds them into the key's one verdict, `verdict-rust-1-of-1`. The key still has one
+    verdict and one attestation. A leg that fails makes the key fail, and a missing or
+    inconsistent leg makes it `error`. A leg-split key must stay unsharded: a request that
+    shards `rust` (a routing entry with `shards` above 1 for it) is refused at plan time. The
+    legs' compile cache is off unless the repository variable `BH_VALIDATE_LEG_CACHE` is `on`.
+    Its key is exact (the toolchain and `Cargo.lock` digests, the leg, the runner), with no
+    prefix fallback. Every dispatch runs on the default branch and shares its cache scope, so a
+    key cannot keep one candidate's entries from another. A leg that restored records
+    `restore-unverified`, and the `cache` check counts only `none`. A leg never saves: the
+    workflow declares `cache-mode: read`, so no job's token can write the default branch's cache
+    scope, the candidate's own code included (bh-jai6x3; the
+    [cache-mode probe](runbooks/cache-mode-probe.md) tests that GitHub refuses a direct save).
+    A miss runs cold and records `none`; a restore makes the rust run faster and advisory.
+    The seed workflow (`validate-seed.yml`, bh-17yfzl; [runbook](runbooks/validate-seed.md)) is
+    the one workflow that may save: dispatched on `main` after each release push, it builds the
+    legs' cache from `main`'s tree and signs a manifest of its content digest under
+    `seed_identity` (trust ADR Amendment LC, LC.1). When the trust entry pins `seed_identity`
+    and `trusted_root_sha256`, the client sends both with the dispatch and each leg, from the
+    tooling checkout and before anything is restored, verifies the seed of its exact key
+    (`scripts/validate_leg_seed.py`: the pinned root, `seed_identity` on `refs/heads/main`, and
+    that the one cache entry under the key is the one that seed run saved), restores it, and
+    recomputes the content digest straight after the restore (LC.2, bh-envkyx). A match records
+    `restore-verified` with the manifest's sha256, which the `cache` check counts while the entry
+    pins `seed_identity`; anything else wipes the cache paths and runs cold, `none`, never red.
+    `save` and `restore-unverified` stay advisory (LC.3). Without `seed_identity` the legs are
+    as described above, and removing it is the rollback (LC.5).
+    Every validator change here rotates the validator digest (see the
+    [allow-list runbook](runbooks/validator-digest-allow-list.md)).
 
 ## What is not available
 
@@ -296,3 +417,12 @@ land's own merge command. A temporary ref, `refs/bh/finish-exact/<epic>`, keeps 
 
 Adding the column to `shadow_at`, reading the bar, moving it to `accept_at` (the operator's
 decision, per key) and rolling back are in the [finish-exact runbook](runbooks/finish-exact.md).
+
+**The `release-exact` bar (X1-X10).** When a hive has `release-exact` evidence (a `release-exact`
+trust report, or an accepted attested record at that column), the section also prints the bar of
+the trust ADR's Amendment RX (RX.8): each row X1 to X10 with its count, its threshold and `met` or
+`not met`, X3, X4, X5 and X10 per key, and the ingest lag. A carried verdict never pairs. In
+`bh doctor --json` it is `.validation_routing.shadow[].release_bar`. With no `release-exact`
+evidence the section is unchanged. Adding the column to `shadow_at`, reading the bar, moving it to
+`accept_at` (the operator's decision, per key) and rolling back are in the
+[release-exact runbook](runbooks/release-exact.md).

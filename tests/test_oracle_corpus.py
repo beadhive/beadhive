@@ -27,8 +27,11 @@ FENCED = pytest.mark.skipif(
     not isolation.inside_fence(), reason="drives real bh/bd: fenced runs only"
 )
 
-CORPUS = oco.CORPUS_ROOT
+#: One recording per bd release (bh-evydg6): the installed bd picks the corpus, so every test below
+#: runs against the recording that matches the toolchain it runs under (stable 1.3.4, latest 1.4.0).
+CORPUS = oco.corpus_for_installed_bd(oco.CORPUS_ROOT)
 TEMPLATES = oco.TEMPLATES_ROOT
+ALL_CORPORA = (oco.CORPUS_ROOT, oco.CORPUS_ROOT.with_name("corpus-bd-1.4.0"))
 
 #: The M3 commands (epic bh-3p67sy) that have a catalog operation, by operation. ``--version`` is
 #: not one: the catalog excludes the root callback (see UNRECORDED below).
@@ -235,7 +238,10 @@ def test_no_corpus_or_template_file_is_git_ignored():
     if subprocess.run(["git", "-C", str(root), "rev-parse"], capture_output=True).returncode:
         pytest.skip("not a git checkout")
     files = [
-        str(p.relative_to(root)) for r in (CORPUS, TEMPLATES) for p in r.rglob("*") if p.is_file()
+        str(p.relative_to(root))
+        for r in (*ALL_CORPORA, TEMPLATES)
+        for p in r.rglob("*")
+        if p.is_file()
     ]
     done = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "--stdin"],
@@ -329,7 +335,7 @@ def leak_report(files: list[Path], base: Path) -> list[str]:
 
 
 def test_the_corpus_and_templates_hold_no_host_secret_path_or_token():
-    files = [p for root in (CORPUS, TEMPLATES) for p in root.rglob("*") if p.is_file()]
+    files = [p for root in (*ALL_CORPORA, TEMPLATES) for p in root.rglob("*") if p.is_file()]
     assert len(files) > 100
     leaks = leak_report(files, CORPUS.parent)  # labels only: no value is in this frame
     assert not leaks, f"host values found (names only): {leaks}"
@@ -441,6 +447,42 @@ def test_a_case_in_a_non_default_template_is_not_drift_when_the_cli_picks_it_per
     assert not plain.report.ok
 
 
+@FENCED
+def test_one_replay_of_many_operations_prints_each_operations_count_after_the_verdict(
+    tmp_path, capsys
+):
+    """bh-pxwg1m: native_replay.rs replays every owned operation in ONE run and holds each to its
+    own recorded count, from the ``replayed <operation>: N`` lines after the verdict."""
+    corpus = tmp_path / "corpus"
+    only = tuple(
+        c
+        for c in oco.CASES
+        if (c.operation, c.name) in {("config.get", "int"), ("config.get", "string")}
+        or (c.operation, c.name) == ("config.unset", "missing-key")
+    )
+    oco.record(["config.get", "config.unset"], corpus=corpus, cases=only, work_dir=tmp_path / "r")
+    args = ["replay", "--corpus", str(corpus), "--templates", str(TEMPLATES), "-j", "2"]
+    assert rn.main([*args, "--only", "config.get", "--only", "config.unset"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    verdict = next(i for i, line in enumerate(lines) if line == "ok: 3 cases checked")
+    assert lines[verdict + 1 :] == ["replayed config.get: 2", "replayed config.unset: 1"]
+
+
+@FENCED
+def test_prewarmed_templates_are_the_ones_get_returns_and_a_failed_build_is_left_to_get(tmp_path):
+    cache = oco.TemplateCache(TEMPLATES, scratch=tmp_path / "scratch")
+    cache.prewarm(["config-host", "no-such-template"], jobs=2)
+    built = cache.get("config-host")
+    assert built == tmp_path / "scratch" / "config-host"
+    assert (built / "config.yaml").is_file()
+    assert not (tmp_path / "scratch" / "no-such-template").exists()
+    with pytest.raises(oco.TemplateError):  # the failure surfaces through get, by name
+        cache.get("no-such-template")
+    assert oco.recorded_templates(CORPUS, ["config.get"]) == {
+        oc.load_case(CORPUS / "config.get", n).fixture["template"] for n in _entries("config.get")
+    }
+
+
 def _case_stdout(corpus: Path, operation: str, name: str) -> str:
     return oc.load_case(corpus / operation, name).stdout
 
@@ -522,6 +564,34 @@ def test_the_bytes_dump_scrubs_the_world_path_and_declares_only_that(tmp_path):
     dumper = oco.config_bytes_dump(world, oco._scrub(world))
     assert "<WORLD>/x" in dumper() and str(world) not in dumper()
     assert set(dumper.loosenings) == {"effects:scrub:<WORLD>"}
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("bd: bd version 1.3.4 (7ef2fd05e)", "corpus"),
+        ("bd: bd version 1.4.0 (98652e20e)", "corpus-bd-1.4.0"),
+        ("bd: bd version 1.4.1 (abcdef)", "corpus"),  # no recording: the tools check names it
+        ("bd: bd version 1.4.0-rc.1", "corpus"),
+        ("bd: bd version 1.4.0 (dev)", "corpus-bd-1.4.0"),  # the tag is what selects it
+        ("bd: garbage", "corpus"),
+    ],
+)
+def test_the_installed_bd_selects_its_recording(line, expected):
+    assert oco.corpus_for_installed_bd(oco.CORPUS_ROOT, line).name == expected
+
+
+@pytest.mark.parametrize(("name", "bd"), [("corpus", "1.3.4"), ("corpus-bd-1.4.0", "1.4.0")])
+def test_each_toolchains_bd_has_a_complete_recording_that_verifies(name, bd):
+    """The oracle drift check must be green with the stable bd and with the latest bd, so each
+    has its own digest-checked recording of the same cases, tagged with its own bd."""
+    folder = oco.CORPUS_ROOT.with_name(name)
+    report = oc.verify_corpus(folder)
+    assert report.ok, report.summary()
+    assert report.checked == len(oco.CASES)
+    for operation in sorted(os.listdir(folder)):
+        for case in json.loads((folder / operation / oc.CASES_FILE).read_text())["cases"].values():
+            assert f"bd: bd version {bd} (" in case["fixture"]["tools"], (operation, name)
 
 
 def test_every_case_records_the_tool_versions_it_was_recorded_with():

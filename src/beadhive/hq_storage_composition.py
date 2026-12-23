@@ -8,7 +8,8 @@ module injects root's transport and fence engines into it.
   operation deadline, no-reconnect and verified-TLS behaviour stay exactly as they are and PyMySQL
   stays lazily imported here.
 * :func:`dolt_hive_fence` binds a hive's ``DoltCliEngine`` / ``BdServerEngine`` with the
-  complete 44-trigger guard set from :mod:`beadhive.fence_schema`.
+  complete guard set from :mod:`beadhive.fence_schema`: the 44 triggers every store carries,
+  plus the triggers of each bd 1.4 (schema v74) table the store has (``table_guards``).
 * :func:`placement_storage` is the director's store (bh-sqfvq, the port's first production
   consumer, :mod:`beadhive.hq_sql_placement`): one ``placement_writer`` binding for its reads,
   its placement and failover-policy writes and the session ages it fails over on, every session
@@ -161,8 +162,14 @@ def runtime_statements(cursor: Any) -> HqRuntimeStatements:
 
 
 def dolt_hive_fence(engine: FenceStatementEngine, **options: Any) -> DoltHiveFence:
-    """A hive's ``HiveFence`` over its fence engine, expecting the complete guard install."""
-    return DoltHiveFence(engine, guards=tuple(fence_schema.trigger_names()), **options)
+    """A hive's ``HiveFence`` over its fence engine, expecting the complete guard install for
+    the store's schema (:func:`beadhive.fence_schema.trigger_names` of its tables)."""
+    return DoltHiveFence(
+        engine,
+        guards=tuple(fence_schema.trigger_names()),
+        table_guards=fence_schema.table_guard_names(),
+        **options,
+    )
 
 
 def hive_server_capabilities(sql: Any) -> DoltSqlCapabilities:

@@ -1,0 +1,132 @@
+# THE cache-mode probe (bh-jai6x3; bh-64mw8a Recommendation 2, E13; trust ADR Amendment LC, LC.2).
+# Not product code, never on main as a workflow: docs/runbooks/cache-mode-probe.md copies this
+# file over .github/workflows/validate.yml on a throwaway commit and pushes that commit to
+# refs/heads/bh/validate/cache-mode-probe-bh-jai6x3, whose push runs it.  It declares the cache
+# mode exactly as validate-dispatch.yml does (workflow-level `cache-mode: read`), so the run also
+# shows GitHub accepts the workflow-level key, and uses validate-dispatch's own action pins.
+#
+#   seed     the one job that overrides the mode (`write`): saves a nonce under a seed key, in the
+#            probe ref's own cache scope (never main's).
+#   probe    inherits `read`: (1) the leg's restore step (same pin, exact key, no prefix fallback)
+#            restores the seed and the nonce matches; (2) a save through actions/cache/save is
+#            refused; (3) a DIRECT save with the job's own ACTIONS_RUNTIME_TOKEN, no action in the
+#            way, is refused with `cache write denied:` (cache_write_probe.py, exit 0 only then).
+#   verify   lists the ref's cache entries with the read-only GITHUB_TOKEN: neither probe key is
+#            there and the seed key is (so the listing itself works).
+#
+# The token is never printed: the direct save reads it by name inside the action's process and
+# scrubs it from every service message.  Cleanup (the ref, every entry) is the runbook's, after.
+name: bh cache-mode probe
+run-name: bh cache-mode probe (bh-jai6x3)
+
+on:
+  push:
+    branches: ["bh/validate/cache-mode-probe-**"]
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: write
+    steps:
+      - name: the nonce the probe job must restore
+        run: |
+          set -euo pipefail
+          mkdir -p probe-cache
+          echo "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >probe-cache/nonce
+          echo "this job's cache mode: ${ACTIONS_CACHE_MODE:-<not exposed to run steps>}"
+      - name: save the seed (the only save the probe expects to succeed)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: bh-cache-mode-probe-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: probe-cache
+
+  probe:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: check out the probe action (this commit)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: the job's cache mode is read
+        run: |
+          set -euo pipefail
+          mode="${ACTIONS_CACHE_MODE:-}"
+          if [ -z "$mode" ]; then
+            echo "::notice title=cache mode::ACTIONS_CACHE_MODE is not exposed to run steps; see the Set up job log"
+          elif [ "$mode" != read ]; then
+            echo "::error title=cache mode::expected read, the job has $mode"
+            exit 1
+          fi
+      - id: restore
+        name: (1) the leg's restore step still works under read (exact key only)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: bh-cache-mode-probe-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: probe-cache
+      - name: (1) the seed was restored and is this run's nonce
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$HIT" != true ]; then
+            echo "::error title=restore::the seed key did not restore under read"
+            exit 1
+          fi
+          test "$(cat probe-cache/nonce)" = "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "restored the seed under read"
+      - id: action-save
+        name: (2) a save through actions/cache/save is refused (a warning, not a failure)
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          key: bh-cache-mode-probe-action-${{ github.run_id }}-${{ github.run_attempt }}
+          path: probe-cache
+      - name: (3) a direct save with the job's own token is refused with the documented denial
+        uses: ./.github/probes/cache-mode
+        with:
+          key: bh-cache-mode-probe-direct-${{ github.run_id }}-${{ github.run_attempt }}
+          summary: ${{ runner.temp }}/direct-save.json
+      - name: keep the direct save's summary (no token in it)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cache-mode-probe-direct-save
+          path: ${{ runner.temp }}/direct-save.json
+          if-no-files-found: warn
+          retention-days: 1
+
+  verify:
+    needs: [seed, probe]
+    if: ${{ always() && needs.seed.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: check out the probe script (this commit)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: neither probe key is an entry of this ref; the seed is
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=bh-cache-mode-probe-&per_page=100" \
+            >"$RUNNER_TEMP/caches.json"
+          python3 -I .github/probes/cache-mode/cache_write_probe.py absent \
+            --listing "$RUNNER_TEMP/caches.json" \
+            --key "bh-cache-mode-probe-direct-$RUN" --key "bh-cache-mode-probe-action-$RUN" \
+            --present "bh-cache-mode-probe-seed-$RUN"

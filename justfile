@@ -76,10 +76,10 @@ beads-client-check:
     ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
     ./scripts/isolate --profile gate -- uv build --package beadhive-beads-client --no-build-isolation
 
-# Every checked transport declaration: catalog, projection inventory, OpenAPI, gateway and roots.
+# Every checked transport declaration: catalog, OpenAPI, gateway and roots. The projection
+# inventory is not committed; tests/test_transport_inventory.py renders and validates it fresh.
 transport-artifact-check:
     uv run python scripts/render_operation_catalog.py --check
-    uv run python scripts/render_transport_inventory.py --check
     uv run python -m beadhive.daemon_openapi --check
     uv run python -m beadhive.gateway_contract --check
     uv run python scripts/render_transport_composition_evidence.py --check
@@ -258,6 +258,36 @@ attest-rust:
     just rust-fmt-check
     just rust-lint
     just rust-test
+    just bd-api-v0-client-check
+    just rust-deny
+
+# The rust key's check-phase subset (bh-xx29pj; work.gate.check_subset, docs/ATTEST-KEYS.md):
+# `bh work check` runs this instead of attest-rust when an enabled remote routing entry admits
+# the rust key at submit, where attest-rust runs in full before review and merge. Same steps,
+# except that the test step (scripts/rust-check-subset.py) runs the payload parity binaries
+# only when the change since `base` touches their inputs, and that the uv-download feature
+# build (its clippy pass and its tests) is left to the full key. Not an attest-* recipe: it is
+# no key, and records no key's proof.
+check-subset-rust base:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f scripts/render_module_inventory.py ]; then
+        uv run python scripts/render_module_inventory.py --check
+    fi
+    if [ ! -f Cargo.toml ]; then
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "check-subset-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
+        echo "check-subset-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
+        exit 0
+    fi
+    just rust-fmt-check
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    # rust-lint's workspace pass; its uv-download feature pass is the full key's.
+    cargo clippy --workspace --all-targets -- -D warnings
+    uv run python scripts/rust-check-subset.py "{{base}}"
+    just bd-api-v0-client-check
     just rust-deny
 
 # Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
@@ -284,12 +314,23 @@ rust-lint:
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo clippy --workspace --all-targets -- -D warnings
+    # The release archives' feature set (crates/beadhive/Cargo.toml [package.metadata.dist]);
+    # only where the workspace has the beadhive package (a throwaway workspace does not).
+    if [ -f crates/beadhive/Cargo.toml ]; then
+        cargo clippy -p beadhive --all-targets --features uv-download -- -D warnings
+    fi
 
 rust-test:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo test --workspace
+    # The release archives' uv-download path (bh-8l975m): its unit tests and the real binary's uv
+    # resolution order. Last, so target/debug/bh is the feature build only for this one run.
+    if [ -f crates/beadhive/Cargo.toml ]; then
+        cargo test -p beadhive --features uv-download --lib -- acquire:: uv:: tests::the_uv_pin_is_embedded tests::the_download_switch
+        cargo test -p beadhive --features uv-download --test uv
+    fi
 
 rust-deny:
     #!/usr/bin/env bash
@@ -301,6 +342,24 @@ rust-deny:
     [ -n "$deny" ] || { echo "rust-deny: cargo-deny not found (mise install)" >&2; exit 1; }
     "$deny" --version
     "$deny" check
+
+# The generated bd /v0 Rust client's drift check (bh-euz8ao), a leaf of the rust key: the Rust
+# analogue of beads-client-check's regenerate.py. crates/bd-api-v0-client-gen checks the pinned
+# spec's sha256, regenerates in memory with progenitor and compares the bytes with the checked-in
+# crates/beadhive/src/bd_api_v0/generated.rs (the client module folded into `beadhive`,
+# bh-h4a82k.3). `--locked`: the generator's own versions are part of
+# the output. `just bd-api-v0-client-regen` rewrites the file after a spec or generator change.
+bd-api-v0-client-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen
+
+bd-api-v0-client-regen:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo run --locked -q -p bd-api-v0-client-gen -- --write
 
 rust-build:
     #!/usr/bin/env bash
@@ -321,7 +380,13 @@ rust-package:
     python3 scripts/sync-crate-vendor.py --check
     cargo package -p beadhive --locked
 
-rust-check: rust-fmt-check rust-lint rust-test rust-deny
+rust-check: rust-fmt-check rust-lint rust-test bd-api-v0-client-check rust-deny
+
+# Pin the sccache 30G cap in the per-user config so a server started outside rust-env.sh (a bare
+# `sccache --show-stats`, an agent's own cargo) cannot keep the 10 GiB default (bh-rn5oyv).
+# Basedirs stay per checkout in rust-env.sh; see scripts/sccache-pin.sh.
+rust-cache-pin:
+    scripts/sccache-pin.sh
 
 # sccache hit rate, or why the cache is off.
 rust-cache-stats:
@@ -349,7 +414,7 @@ architecture-check:
     uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_data_read_anchors.py
 
-# regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
+# write the module inventory to .bh/generated/ (gitignored, not committed); --check is the totality check
 module-inventory:
     uv run python scripts/render_module_inventory.py
 
@@ -374,7 +439,6 @@ architecture-structural-check:
         "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/check_data_read_anchors.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
-        "uv run python scripts/render_transport_inventory.py --check" \
         "uv run python scripts/render_module_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
         "uv run python -m beadhive.gateway_contract --check" \
@@ -398,7 +462,6 @@ generated-evidence-check:
 # publish the live operation catalog as the next wire release and regenerate derived artifacts
 wire-publish:
     uv run python scripts/publish_wire_release.py
-    uv run python scripts/render_transport_inventory.py
     uv run python scripts/generate_contract_release.py --write
     uv run python scripts/generate_contract_release_evidence.py --write
 
@@ -887,6 +950,34 @@ stateful-native: root-composition-validate
         -m "not integration and not pants_profile" \
         $(uv run python scripts/root_composition_tests.py --ignore-args)
 
+# The STATEFUL PROBE (bh-k4g7z0): a selected subset of stateful-native, run at check/submit when
+# the gate's profile leaves the stateful key out. bh appends the test modules it selected from
+# tests/stateful_probe.toml (the change's own test modules plus the repo-policy groups it
+# triggers). Same marker expression, data-read guard default and fence as stateful-native; the
+# registered root-composition tests are dropped as that lane `--ignore`s them, and on fewer workers
+# because the selection is small. NOTHING TO RUN (bh-v8umvw) exits 5, pytest's "no tests
+# collected": every selected module is a root-composition test, or no selected test is in the
+# lane's marker selection (e.g. all integration-marked). bh reports exit 5 from this key as a
+# skip, neither green nor blocking, and records no green verdict for it; an older bh reads it red.
+stateful_probe_workers := env_var_or_default("BH_STATEFUL_PROBE_WORKERS", "4")
+
+stateful-probe *paths: root-composition-validate
+    #!/usr/bin/env bash
+    set -euo pipefail
+    selected="$(uv run python scripts/root_composition_tests.py --stateful-only {{paths}})"
+    if [ -z "$selected" ]; then
+        echo "stateful-probe: every selected module is a root-composition test; nothing to run"
+        exit 5
+    fi
+    rc=0
+    BH_DATA_READ_GUARD=${BH_DATA_READ_GUARD:-enforce} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n {{stateful_probe_workers}} --dist {{test_dist}} \
+        -m "not integration and not pants_profile" $selected || rc=$?
+    if [ "$rc" -eq 5 ]; then
+        echo "stateful-probe: no selected test is in the stateful lane's marker selection; nothing to run"
+    fi
+    exit "$rc"
+
 # The small root/package seam. Package-only impact selects this instead of the complete root,
 # integration and demo suites; the ordinary/full profiles still run both native partitions.
 # WORKSTEAL PACKING (bh-ju8vk), as on stateful-native and test-integration-land. The registered
@@ -1050,7 +1141,7 @@ refresh-test-durations reports=".bh/validation/runs/*/reports/*.xml":
 # fixture-heavy tests instead of leaving a late queue to one worker. Preserve the
 # complete integration collection, fixed worker bound, fence, and watchdog limit.
 test-integration-land:
-    env ${BH_GRANT_DOLT_SERVERS:+BH_DOLT_SLOTS=$BH_GRANT_DOLT_SERVERS} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+    env ${BH_GRANT_DOLT_SERVERS:+BH_DOLT_SLOTS=$BH_GRANT_DOLT_SERVERS} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout ${BH_TEST_TIMEOUT_SECONDS:-2400} -- \
         ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{integration_workers}}} tests --dist {{test_dist}} -m "integration"
 
 # ADR condition 9 (bh-p07dv): re-run the Dolt/bd trigger-semantics canary. REQUIRED on every Dolt
@@ -1062,6 +1153,28 @@ test-integration-land:
 fence-canary:
     ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n auto tests \
         packages/beadhive-hq-storage-dolt/tests -m "fence_canary"
+
+# OPT-IN, never a gate (bh-2jtgy2): the real-bd tests against the bd TEST binary ([tools.bd-test]
+# in scripts/toolchain.toml, bd 1.4.0, installed into its own prefix and never on PATH; production
+# stays on [tools.bd]). Fenced, fresh disposable stores only; `bd --version` is in the run log
+# (build/test-bd-next/<stamp>/run.log). suite: real-service | integration | fence-canary | all.
+# scope=all runs the whole -m integration lane instead of the bd core subset; against=production is
+# the control run of the same suites on the pinned bd. Set TMPDIR to a disk, never RAM.
+# run the real-bd tests against the pinned bd test binary on fresh stores
+test-bd-next suite="all" scope="core" workers="4" against="test":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(--install --integration-scope {{quote(scope)}} --workers {{quote(workers)}} --against {{quote(against)}})
+    if [ {{quote(suite)}} != all ]; then args+=(--suite {{quote(suite)}}); fi
+    uv run --no-sync python scripts/test_bd_next.py "${args[@]}"
+
+# OPT-IN, never a gate (bh-gqvpkq): the Rust session layer's real-service tests
+# (crates/beadhive/tests/bd_api_v0_real_service.rs) through the same lane: built on the host, run
+# inside the fence against one fresh store and its two `bd serve`. against=production is the
+# control run on the pinned bd.
+# run the Rust session's real-bd tests against the pinned bd test binary on a fresh store
+test-bd-next-rust against="test":
+    uv run --no-sync python scripts/test_bd_next.py --install --rust-only --workers 1 --against {{quote(against)}}
 
 # NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
 # fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no
@@ -1167,13 +1280,35 @@ demo-live-ingress:
 #
 # It probes the FLAG, not the verb: `--if-needed` is what this line actually needs, and a bh old
 # enough to have `release attest` without it fails exactly as cryptically.
+#
+# QUIET MODE (bh-d1d87j): the first line refuses, exit 77, while `bh host quiesce on` holds this
+# host quiet, the same guard `bh work check|submit|merge|finish` run. It is this tree's code
+# (`uv run`), so it works whatever bh is installed; a run already in flight is not touched.
 # prove this tree green and stamp the verdict — idempotent, so it's cheap on an already-proven tree
 attest:
-    @if ${BH_EXEC:-bh} release attest --help 2>/dev/null | grep -q -- --if-needed; then \
+    @uv run --locked python -m beadhive.modules.work.application.host_quiesce guard --verb "just attest"
+    @export BH_VALIDATION_RELEASE=1; if ${BH_EXEC:-bh} release attest --help 2>/dev/null | grep -q -- --if-needed; then \
         ${BH_EXEC:-bh} release attest "$(git rev-parse HEAD)" --if-needed; \
     else \
         just _require "release attest --if-needed" bh-0jndj fail "NOTHING WAS ATTESTED"; \
     fi
+
+# PROVE MAIN'S TIP WITH A REMOTE RUN (trust ADR Amendment RX, RX.3), instead of the local hour:
+# every release key goes out for the tip R as a `release-exact` run (gate or shadow by the trust
+# config) and the gate runs are waited on; an accepted key is kept in the attested store only,
+# never in the local ledger. Then every release key still without a proof runs locally, as
+# `just attest` would, so `just bump`'s preflight reads local verdicts plus accepted remote ones.
+# Refused, with nothing sent, unless `release-exact` is configured and HEAD is main's tip.
+#
+# NOT `attest-remote`: every `attest-*` recipe is an attest KEY (check-all-native runs them all,
+# check-attest-catalog matches them to the catalog). And a script rather than a `bh release
+# attest --remote` flag for now: a new flag changes the published operation catalog. It runs
+# this tree's own code (`uv run`), like `_release-origin`. Refused, exit 77, while this host is
+# quiet (`bh host quiesce`, bh-d1d87j), as `just attest` is.
+# prove main's tip with a remote release-exact run, then run only what is still unproven locally
+remote-attest:
+    @uv run --locked python -m beadhive.modules.work.application.host_quiesce guard --verb "just remote-attest"
+    BH_VALIDATION_RELEASE=1 uv run --locked python scripts/release_attest_remote.py "$(git rev-parse HEAD)"
 
 # `bump-preview` and `release-preview` are a SUPERSET, not siblings (bh-k5te9): to say what the
 # next version is, `release-preview --next` must ask what this asks, so it runs the SAME
@@ -1252,11 +1387,28 @@ oracle-record *flags:
 # A version AND flags together are refused, as are flags that break the transaction (--dry-run
 # --files-only --version-files-only --no-verify --changelog-to-stdout --get-next --tag-format -h).
 # `just release` stays the one-way step.
+#
+# RELEASE-EXACT (trust ADR Amendment RX, RX.5 and RX.7), only when a routed gh-actions entry lists
+# `release-exact` in `shadow_at` or `accept_at`: scripts/release_bump_gate.py fires the bump tree
+# B's own release-exact run in the background (remote evidence only), and when the column is
+# ACCEPTED it also moves B's local gate to the background, as a keys-path `attest --if-needed`
+# child that carries from R (new behaviour: today's background child runs the legacy full gate).
+# `just release` awaits it as today. Not configured, the script prints nothing and exits 4, and
+# the bump's last line runs exactly today's foreground gate; any failure of the script does too.
+# Under STEP 2 (RX.6, the entry's own `release_push` switch) exit 0 means only B's release-exact
+# run was started: B's local gate did NOT run here, and `just release` runs, before the push, the
+# release keys that run does not prove (scripts/release_push_gate.py prepare). Under step 2 the
+# HOST key release.preflight_defers_to_push (default off, bh-er64ua) lets LINE 1's preflight pass
+# without R's proof, saying so, because `just release` proves every key of B before the push. It
+# defers only keys without proof: a measured red, a disabled key, catalog drift or a failing
+# always-run check at R still refuses. Firing B's release-exact run also takes this frame's
+# release lane (bh-7yqvzp; see `release` below) until the release push ends. See
+# docs/RELEASE-BUMP.md.
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
 bump *args:
     just check-oracle-drift
     python3 scripts/release_transaction.py bump -- {{ args }}
-    ${BH_EXEC:-bh} release attest --if-needed
+    export BH_VALIDATION_RELEASE=1; uv run --locked python scripts/release_bump_gate.py || ${BH_EXEC:-bh} release attest --if-needed
 
 # is the release path clear? READ-ONLY, and a SUPERSET of `bump-preview` above rather than its
 # sibling (bh-k5te9): `--next` runs that recipe's own scripts/next-version.sh for the number, then
@@ -1307,13 +1459,28 @@ release-preview *flags:
 # `_await-bump-gate` first, so a still-running or RED bump gate stops the release while it is
 # still fully reversible. If it stops you, `bh release recover` measures the remote and says
 # which of bh-67utw's two cases you are in.
+#
+# RELEASE-EXACT STEP 2 (trust ADR Amendment RX, RX.6), only when a trust entry sets its own
+# `release_push` switch on top of step 1: scripts/release_push_gate.py waits for the bump tree B's
+# own release-exact run, runs locally ONLY the release keys it does not prove (not accepted, red,
+# advisory, expired, unverifiable), then arms the pre-push hook for this one push of B and its tag.
+# Exit 5 means a key of B is still unproven: the release stops here, before anything leaves. Step 2
+# off, it prints nothing and exits 4, and the push meets today's local hook, as does any other exit.
+#
+# THE RELEASE LANE (bh-7yqvzp, host key release.lane, default on): `just bump` took this frame's
+# release lane when it fired B's release-exact run, so the frame's other remote validation
+# dispatches wait for the release instead of competing with B's run for runner slots. The push
+# line's trap ends it however the push ends (success, failure, interrupt); a refused step 2 ends
+# it too. Abandoning a release ends it with `bh release recover --apply` or by hand with
+# `scripts/release_lane.py end`; a lane whose keeper is gone is cleared as stale.
 # RELEASE — the ONE-WAY DOOR: main AND its tag pushed atomically, and CI publishes from the tag.
 release tag="" remote="origin":
     @just _await-bump-gate
     @just _flush-bead-state
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
     @just _release-origin {{ remote }}
-    ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
+    @uv run --locked python scripts/release_push_gate.py prepare "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" || [ $? -ne 5 ]
+    trap 'uv run --locked python scripts/release_lane.py end --rev "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}" --why "the release push ended"' EXIT; trap 'exit 130' INT TERM HUP; ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------
 #

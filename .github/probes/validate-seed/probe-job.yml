@@ -1,0 +1,52 @@
+# The guard probe's extra job (bh-17yfzl; docs/runbooks/validate-seed.md).  make_probe.py appends
+# it to both probe copies of validate-seed.yml.  It runs whatever the seed jobs did, and passes
+# only when (1) the workflow-level guard skipped every seed job, (2) the guard script refuses
+# this run and names the ref, and (3) the run left no cache entry in this ref's scope.  It prints
+# the guard's refusal reasons (ref, event and workflow names only; never a token).
+needs: [guard, build, sign]
+if: ${{ always() }}
+name: probe (the guards refused this run)
+runs-on: ubuntu-24.04
+timeout-minutes: 5
+cache-mode: none
+permissions:
+  contents: read
+  actions: read
+steps:
+  - name: check out the probe commit, the guard script only
+    uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+    with:
+      ref: ${{ github.sha }}
+      path: tooling
+      persist-credentials: false
+      sparse-checkout: |
+        scripts/validate_seed.py
+        scripts/validate_runner.py
+      sparse-checkout-cone-mode: false
+  - name: (1) the workflow-level guard skipped every seed job
+    env:
+      GUARD: ${{ needs.guard.result }}
+      BUILD: ${{ needs.build.result }}
+      SIGN: ${{ needs.sign.result }}
+    run: |
+      echo "guard=$GUARD build=$BUILD sign=$SIGN"
+      [ "$GUARD" = skipped ] && [ "$BUILD" = skipped ] && [ "$SIGN" = skipped ]
+  - name: (2) the guard script refuses this run, naming the ref
+    run: |
+      set -u
+      # The step shell is `bash -e`: the refusal (exit 1) is the expected result, so capture it.
+      rc=0
+      python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_seed.py" guard --checkout tooling \
+        >"$RUNNER_TEMP/guard.txt" || rc=$?
+      sed 's/^::error title=seed refused::/refused: /' "$RUNNER_TEMP/guard.txt"
+      echo "guard exit: $rc"
+      [ "$rc" = 1 ] && grep -q '^::error title=seed refused::ref is ' "$RUNNER_TEMP/guard.txt"
+  - name: (3) no cache entry in this ref's scope
+    env:
+      GH_TOKEN: ${{ github.token }}
+    run: |
+      set -euo pipefail
+      count="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$GITHUB_REF" \
+        --jq .total_count)"
+      echo "cache entries in $GITHUB_REF: $count"
+      [ "$count" = 0 ]

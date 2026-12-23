@@ -14,7 +14,10 @@
 #
 # Platforms are `linux-x86_64` and `linux-aarch64` (what ubuntu-24.04 runners are). `default = true`
 # tools are installed when `--tool` is not given; the rest are opt-in (cargo-deny is the rust key
-# only, git is a from-source build).
+# only, git is a from-source build). A tool with `own_prefix = "<dir>"` is a TEST binary that would
+# shadow a pinned tool of the same name: it installs into PREFIX/<dir>/ (never on PATH), only when
+# named with `--tool` (`--all` skips it), and the drift check requires `own_prefix` on any tool
+# whose installed names collide with another tool's.
 schema = 1
 
 [tools.uv]
@@ -88,6 +91,32 @@ extract = ["dolt-linux-amd64/bin/dolt"]
 url = "https://github.com/dolthub/dolt/releases/download/v2.7.7/dolt-linux-arm64.tar.gz"
 sha256 = "15fb45826f3edf64aad062789e051f5769f8a04ac24a9536f4d69cd6665b19d2"
 extract = ["dolt-linux-arm64/bin/dolt"]
+
+# A TEST bd, never a pin (bh-2jtgy2): the bd 1.4.0 test lane (`just test-bd-next`) runs the
+# real-bd tests against it on fresh disposable stores. `[tools.bd]` above is the STABLE toolchain's
+# bd (flake.nix beadsChannel.stable, 1.3.4); the `latest` toolchain ships 1.4.0 (bh-evydg6), and
+# this entry is where the lane gets that binary without ever putting a 1.4.0 bd on PATH.
+# `own_prefix` installs it into PREFIX/bd-test-1.4.0/, a directory nothing puts on PATH, so it can
+# never shadow the pinned bd; `--all` skips it, it installs only by name:
+#   python3 scripts/install_toolchain.py --tool bd-test --prefix ~/.local/lib/beadhive
+[tools.bd-test]
+version = "1.4.0"
+kind = "archive"
+default = false   # test lane only; pass --tool bd-test
+own_prefix = "bd-test-1.4.0"
+flake = "beads-latest"   # the latest toolchain's 1.4.0 pin: its hashes are drift-checked (bh-qnsuoj)
+version_cmd = ["bd", "version"]
+source = "https://github.com/gastownhall/beads/releases/download/v1.4.0/checksums.txt (a test binary for bh-h4a82k, not the production pin)"
+
+[tools.bd-test.platforms.linux-x86_64]
+url = "https://github.com/gastownhall/beads/releases/download/v1.4.0/beads_1.4.0_linux_amd64.tar.gz"
+sha256 = "aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d"
+extract = ["bd"]
+
+[tools.bd-test.platforms.linux-aarch64]
+url = "https://github.com/gastownhall/beads/releases/download/v1.4.0/beads_1.4.0_linux_arm64.tar.gz"
+sha256 = "aeeb3adf3bec5d6d85a682d6e45db42f674d0f874e4dd17b8cc75047dd233ad0"
+extract = ["bd"]
 
 [tools.osv-scanner]
 version = "2.3.3"
@@ -168,6 +197,11 @@ kind = "git-source"
 default = false   # a minutes-long build; pass --tool git
 version_cmd = ["git", "--version"]
 apt_build_deps = ["libcurl4-openssl-dev", "libexpat1-dev", "libssl-dev", "zlib1g-dev", "gettext", "make", "gcc"]
+# The make flags of the build (prefix= is added by the installer). git >= 2.55 builds a Rust
+# component by default; NO_RUST keeps the build to gcc + make. This whole entry keys the
+# main-built artifact validate-setup restores instead of building (bh-atzrge;
+# .github/actions/validate-setup/git_prebuilt.py): change a flag and the key changes with it.
+make_flags = ["NO_TCLTK=1", "NO_RUST=YesPlease"]
 source = "https://www.kernel.org/pub/software/scm/git/sha256sums.asc (git-2.55.0.tar.xz); the factory's version"
 
 [tools.git.platforms.any]

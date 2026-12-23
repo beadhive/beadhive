@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -140,7 +141,10 @@ KIT: dict[str, tuple[str, ...]] = {
     ),
     "G10": ("test_g10_report_dir_is_bound_writable",),
     "G11": ("test_g11_egress_is_blocked_and_loopback_works",),
-    "G12": ("test_g12_a_server_started_inside_dies_when_the_fence_exits",),
+    "G12": (
+        "test_g12_a_server_started_inside_dies_when_the_fence_exits",
+        "test_g12_the_front_door_returns_only_after_reaping_what_bwrap_orphans",
+    ),
     "G13": ("test_g13_sigkill_of_the_wrapper_takes_every_fenced_descendant",),
     "G14": ("test_g14_cooperative_signal_tears_down_the_group_and_exits_nonzero",),
     "G15": (
@@ -759,6 +763,81 @@ def test_g12_a_server_started_inside_dies_when_the_fence_exits(adapter, tmpdir_r
     finally:
         watch.kill_all()
         watch.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=HANG_GUARD_SECONDS)
+
+
+# The front door's own lifecycle, outside any fence: it runs the probe's ``orphan`` command,
+# whose child outlives it the way bwrap's namespace pid 1 outlives bwrap, and reports when its
+# wait returns.
+_ORPHAN_DRIVER = """
+import os, sys
+root, scratch, mode, probe = sys.argv[1:5]
+sys.path.insert(0, root)
+from scripts import isolation
+fence = isolation._FenceLifecycle(scratch, reap_namespace=mode == "reap")
+code = fence.spawn_and_wait(sys.executable, [sys.executable, probe, "orphan"], dict(os.environ))
+print("RETURNED", code, flush=True)
+"""
+
+
+class _Lines:
+    """Line reader over a pipe whose every wait is a hang guard, never a pass condition."""
+
+    def __init__(self, stream) -> None:
+        self.fd = stream.fileno()
+        self.buffer = b""
+
+    def next(self) -> str:
+        poller = select.poll()
+        poller.register(self.fd, select.POLLIN | select.POLLHUP)
+        while b"\n" not in self.buffer:
+            if not poller.poll(HANG_GUARD_SECONDS * 1000):
+                raise AssertionError(f"no line within the hang guard (got {self.buffer!r})")
+            chunk = os.read(self.fd, 4096)
+            if not chunk:
+                raise AssertionError(f"the driver closed its output early (got {self.buffer!r})")
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line.decode()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_CHILD_SUBREAPER is Linux")
+@pytest.mark.parametrize("reap", [True, False], ids=["bwrap-reaps", "none-returns"])
+def test_g12_the_front_door_returns_only_after_reaping_what_bwrap_orphans(tmp_path, reap):
+    """bh-cyqm0d: bwrap reports the command's exit while the namespace's pid 1 is still tearing
+    the namespace down, so the check above raced that teardown on loaded runners. The bwrap
+    lifecycle is a child subreaper: an orphan of its child re-parents to the front door, and the
+    front door returns only after reaping it. Both are asserted by order, never by time: the
+    orphan reads its parent after its old parent's death (the kernel re-parents first), and
+    ``RETURNED`` can only follow ``EXITING``. The none adapter has no namespace, so it returns
+    while the orphan is still blocked (a server it leaves behind would otherwise hang the run)."""
+    root = Path(port.__file__).resolve().parents[1]
+    probe = root / "tests" / "harness" / "isolation_probe.py"
+    mode = "reap" if reap else "none"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _ORPHAN_DRIVER, str(root), str(tmp_path), mode, str(probe)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert proc.stdin is not None
+        lines = _Lines(proc.stdout)
+        if reap:
+            # Nothing can return before the orphan is released, so its report comes first.
+            assert lines.next() == f"ORPHANED {proc.pid}"
+            proc.stdin.close()
+            assert [lines.next(), lines.next()] == ["EXITING", "RETURNED 0"]
+        else:
+            # Both lines precede the release; their relative order is the scheduler's.
+            before = sorted([lines.next(), lines.next()])
+            assert before[0].startswith("ORPHANED ") and before[1] == "RETURNED 0", before
+            assert before[0] != f"ORPHANED {proc.pid}", "the none adapter became a subreaper"
+            proc.stdin.close()
+            assert lines.next() == "EXITING"
+        assert proc.wait(timeout=HANG_GUARD_SECONDS) == 0
+    finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=HANG_GUARD_SECONDS)

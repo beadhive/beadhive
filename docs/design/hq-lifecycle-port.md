@@ -399,8 +399,11 @@ for <method>")`, and never falls back to SQL.
 | G6 | `HqOperator.publish_authority` | `bh hq authority observe`, `bind-beadyard`, `bh host admit/cordon/drain/park/resume/quarantine/frame-retire/emergency-*`, `release-upgrade` | `bh-hq-mz3`: one generic signed-authority CAS (`{record, signature, expected_revision}`) covers all of these, since the client already builds and signs the state; rebind and release-policy become special cases |
 | G7 | `HqOperator.read_evidence` | `observe`, lifecycle verbs | `bh-hq-mz3`: operator read of registration and receipts |
 | G8 | `HqOperator.publish_config`, `recover_publication` | every fleet-scope config edit, fleet mode, beadyard binding | a config-publication slice (named in hq-service `docs/DESIGN.md`, not yet a bead) |
-| G9 | Placement (`SqlPlacementDirector`) | `bh hq placement`, director failover, doctor | not yet planned; the director runs on the HQ host today, so it can stay SQL |
+| G9 | Placement (`SqlPlacementDirector`) | `bh hq placement`, director failover, doctor | **Decided:** an hq-service placement route, not SQL ([ADR: hq-service is bh's only HQ store](hq-service-only-hq-store-adr.md), Q1); client side `bh-is0a8b` |
 | G10 | Release catalog (`ReleaseCatalogStore`) | `bh hq release-catalog import/revoke/verify` | not yet planned; operator-host tool **Routes live**: catalog read, verify (`GET`), and operator `import`/`revoke` plan/apply under `/release-catalog/{catalog}`; the read and verify are wired, import and revoke have no port method yet (`bh-lejfy`). |
+
+For the current status and plan of G1-G10 under the HQ retirement (`bh-b7xfor`), see
+[ADR: hq-service is bh's only HQ store](hq-service-only-hq-store-adr.md).
 
 G1 mattered most: without it a frame on the hq-service adapter could not fill the
 `/sessions/{principal}/{epoch}` path. It is closed by `bh-65s71`.

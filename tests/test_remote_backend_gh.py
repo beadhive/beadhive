@@ -746,3 +746,17 @@ def test_run_gh_never_prompts_and_survives_a_missing_gh(monkeypatch):
 
     monkeypatch.setattr(ghb.subprocess, "run", missing)
     assert ghb.run_gh(["run", "list"]).returncode == 127
+
+
+def test_fetch_names_a_shards_verdict_v2_file_where_its_artifact_has_one(tmp_path):
+    """Trust ADR Amendment RR, item 4: a decided red compares each shard's ``verdict-v2`` with
+    the signed shard digests, so ``fetch`` hands over the file in the same verdict artifact."""
+    artifacts = _mutable_artifacts(tmp_path, SHARDED_RUN)
+    planted = artifacts / "verdict-stateful-2-of-4" / "verdict-v2-stateful-2-of-4.json"
+    planted.write_text('{"planted": true}\n')
+    harness = _Harness(SHARDED_RUN, tmp_path / "run", recorded_push=True, artifacts=artifacts)
+    verdicts = {v.shard.label: v for v in harness.backend.fetch(harness.complete().run)}
+    found = verdicts["stateful-2-of-4"].verdict_v2
+    assert found is not None and found.read_bytes() == planted.read_bytes()
+    assert found.parent.name == "verdict-stateful-2-of-4"
+    assert all(v.verdict_v2 is None for label, v in verdicts.items() if label != "stateful-2-of-4")

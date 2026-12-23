@@ -24,9 +24,14 @@ gate.
   they are not held against the verdict.  A clean report is a **verified green**: ``green``
   holds, so the signed outcome is ``pass``, exit 0, with no problems.
 * The remote result of a report is ``green`` (clean), ``red`` (not clean, and a shard record
-  of the same tree, key and entry name has outcome ``fail``) or ``unverified`` (anything else:
-  an unsigned run, a failed pin, an unfenced run, an ``error`` or ``vacuous`` outcome).  An
-  ``unverified`` result never counts for or against anything.
+  of the same tree, key, entry name AND run -- the record's ``run_url`` is the report binding's
+  -- has outcome ``fail``) or ``unverified`` (anything else: an unsigned run, a failed pin, an
+  unfenced run, an ``error`` or ``vacuous`` outcome).  An ``unverified`` result never counts for
+  or against anything.  The match is by run (trust ADR Amendment RR, delta 3): an earlier run's
+  ``fail`` record of the same tree never makes a later run's report red.  The advisory store
+  keeps one record per (tree, key, shard), so a later run's records replace an earlier run's,
+  and that earlier report is then ``unverified``: the loss errs toward ``unverified``, and no
+  red is ever invented.
 * The local result of (tree, ``cmd_hash``) is the newest EXECUTED completed run: ``green`` when
   it is a qualifying green, ``red`` when its verdict is red and its reason is not an
   infrastructure one, else none.  A carried verdict is not a run and is never read; an imported
@@ -44,6 +49,12 @@ gate.
   ``pending``                 the remote result is green or red and no executed local verdict
                               exists yet for (tree, ``cmd_hash``) -- a carried or reused
                               verdict, a running run and a ``none`` run all leave it pending
+  ``refused_under_fail``      the remote result is red, its report was recorded when the gate
+                              refused it under ``on_remote_red: fail`` (the report's
+                              ``remote_red_policy``), and no executed local verdict exists for
+                              (tree, ``cmd_hash``): for a true red none ever follows, so it is
+                              never ``pending``.  Once one exists it pairs as any other report
+                              (Amendment RR.5)
   ==========================  ============================================================
 
 Files that do not parse, or whose own fields disagree with their path, are skipped and counted
@@ -55,18 +66,19 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..domain.remote_validation import is_name, is_object_id
-from . import shadow_bar
+from . import release_bar, shadow_bar
 from .attested_store import ATTESTED_DIR, ATTESTED_KIND, TRUST_REPORT_KIND, TRUST_REPORTS_DIR
 from .finish_exact import FINISH_EXACT, REPRODUCTION_DIR
 from .trust_policy import expected_checks
 
 __all__ = [
     "POLICY_CHECKS",
+    "REFUSED_UNDER_FAIL",
     "STATUSES",
     "KeyTally",
     "LocalVerdict",
@@ -74,8 +86,10 @@ __all__ = [
     "ShadowReport",
     "build_report",
     "classify",
+    "read_attested_release_exact",
     "read_attested_submit_first",
     "read_finish_records",
+    "read_refused_runs",
     "read_remote_reds",
     "read_trust_reports",
 ]
@@ -85,11 +99,16 @@ POLICY_CHECKS: frozenset[str] = frozenset({"mode", "accept-at", "accept-keys"})
 
 #: The five pair statuses, in the order a report prints them.
 STATUSES: tuple[str, ...] = ("agree", "disagree", "contradicted_green", "unverified", "pending")
+#: Amendment RR, delta 3: a red the gate refused under ``fail`` with no local verdict on its tree
+#: yet.  Its own column, printed and serialised only when non-zero, so a hive with no key under
+#: ``fail`` reports exactly what it did before.
+REFUSED_UNDER_FAIL = "refused_under_fail"
 
 #: ``local_verdict(tree, cmd_hash)``: ``"green"``, ``"red"`` or ``None`` (no executed verdict).
 LocalVerdict = Callable[[str, str], str | None]
 
 _ADVISORY_DIR = "advisory"
+_RELEASE_EXACT = release_bar.RELEASE_EXACT
 
 
 def _required(boundary: str) -> tuple[str, ...]:
@@ -121,6 +140,8 @@ class ShadowPair:
     completed_at: str | None = None
     lag_seconds: float | None = None
     identity_refused: bool = False
+    #: ``release-exact`` only: R, the commit the run was dispatched for (the report's binding).
+    commit: str | None = None
 
     def to_json(self) -> dict:
         extra: dict = {}
@@ -128,6 +149,12 @@ class ShadowPair:
             extra = {
                 "merge": self.merge,
                 "epic": self.epic,
+                "completed_at": self.completed_at,
+                "ingest_lag_seconds": self.lag_seconds,
+            }
+        if self.boundary == _RELEASE_EXACT:
+            extra = {
+                "commit": self.commit,
                 "completed_at": self.completed_at,
                 "ingest_lag_seconds": self.lag_seconds,
             }
@@ -166,10 +193,12 @@ class KeyTally:
         return self.counts.get("contradicted_green", 0)
 
     def to_json(self) -> dict:
+        refused = self.counts.get(REFUSED_UNDER_FAIL, 0)
         return {
             "entry": self.entry,
             "key": self.key,
             **{s: self.counts.get(s, 0) for s in STATUSES},
+            **({REFUSED_UNDER_FAIL: refused} if refused else {}),
             "unverified_by": dict(sorted(self.unverified_by.items())),
         }
 
@@ -184,6 +213,9 @@ class ShadowReport:
     #: The S1-S8 bar (:mod:`.shadow_bar`); ``None`` unless there is ``finish-exact`` evidence,
     #: so a hive without it prints and serialises exactly what it did before.
     bar: dict | None = None
+    #: The X1-X10 bar (:mod:`.release_bar`); ``None`` unless there is ``release-exact``
+    #: evidence, for the same reason.
+    release_bar: dict | None = None
 
     @property
     def contradicted(self) -> tuple[ShadowPair, ...]:
@@ -198,6 +230,8 @@ class ShadowReport:
         }
         if self.bar is not None:
             out["bar"] = self.bar
+        if self.release_bar is not None:
+            out["release_bar"] = self.release_bar
         return out
 
 
@@ -252,12 +286,16 @@ def _report_ok(report: dict | None, *, tree: str, cmd_hash: str) -> bool:
     )
 
 
-def read_remote_reds(validation_root: Path) -> set[tuple[str, str, str]]:
-    """``{(tree, key, entry name)}`` for every stored shard record whose outcome is ``fail``."""
+RedKey = tuple[str, str, str, str]
+
+
+def read_remote_reds(validation_root: Path) -> set[RedKey]:
+    """``{(tree, key, entry name, run url)}`` for every stored shard record whose outcome is
+    ``fail``: keyed by run as well (module docstring; Amendment RR, delta 3)."""
     base = Path(validation_root) / _ADVISORY_DIR
     if not base.is_dir():
         return set()
-    reds: set[tuple[str, str, str]] = set()
+    reds: set[RedKey] = set()
     for path in sorted(base.glob("*/*.json")):
         record = _load(path)
         if (
@@ -267,9 +305,36 @@ def read_remote_reds(validation_root: Path) -> set[tuple[str, str, str]]:
             and record.get("tree") == path.parent.name
             and is_name(record.get("key"))
             and is_name(record.get("backend_name"))
+            and isinstance(record.get("run_url"), str)
         ):
-            reds.add((record["tree"], record["key"], record["backend_name"]))
+            reds.add((record["tree"], record["key"], record["backend_name"], record["run_url"]))
     return reds
+
+
+def _run_url(report: Mapping) -> str | None:
+    """The run a trust report names: its binding's ``run_url`` (the route ledger's run)."""
+    binding = report.get("binding")
+    url = binding.get("run_url") if isinstance(binding, Mapping) else None
+    return url if isinstance(url, str) else None
+
+
+def read_refused_runs(validation_root: Path, tree: str | None = None) -> set[str]:
+    """The run URLs of every red a gate refused under ``on_remote_red: fail`` (the trust reports
+    that record ``remote_red_policy``), of ``tree`` only when given (Amendment RR.2)."""
+    base = Path(validation_root) / TRUST_REPORTS_DIR
+    if tree is not None and not is_object_id(tree):
+        return set()
+    found: set[str] = set()
+    for path in sorted(base.glob(f"{tree or '*'}/*/*.json")) if base.is_dir() else ():
+        report = _load(path)
+        if (
+            _report_ok(report, tree=path.parent.parent.name, cmd_hash=path.parent.name)
+            and report is not None
+            and report.get("remote_red_policy") == "fail"
+            and (url := _run_url(report)) is not None
+        ):
+            found.add(url)
+    return found
 
 
 def read_finish_records(validation_root: Path) -> list[dict]:
@@ -326,6 +391,35 @@ def read_attested_submit_first(validation_root: Path) -> str | None:
     return first.isoformat() if first is not None else None
 
 
+def read_attested_release_exact(validation_root: Path) -> list[dict]:
+    """``[{"commit", "signed_at"}]`` for every attested record accepted at ``release-exact``
+    (X8, X9): R from the record's binding, the signing time from its signature.  Unreadable
+    records, a commit that is not an object id and naive timestamps are skipped."""
+    import datetime as dt
+
+    base = Path(validation_root) / ATTESTED_DIR
+    if not base.is_dir():
+        return []
+    found: list[dict] = []
+    for path in sorted(base.glob("*/*/*.json")):
+        record = _load(path)
+        if record is None or record.get("kind") != ATTESTED_KIND:
+            continue
+        if record.get("boundary") != _RELEASE_EXACT:
+            continue
+        binding, signature = record.get("binding"), record.get("signature")
+        commit = binding.get("commit") if isinstance(binding, dict) else None
+        raw = signature.get("signed_at") if isinstance(signature, dict) else None
+        try:
+            moment = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
+        except ValueError:
+            continue
+        if not is_object_id(commit) or moment is None or moment.tzinfo is None:
+            continue
+        found.append({"commit": commit, "signed_at": moment.isoformat()})
+    return found
+
+
 # ---- classifying ----------------------------------------------------------------------------
 
 
@@ -375,7 +469,7 @@ def _finish_exact_facts(report: dict, checks: list[dict]) -> dict:
     """The ``finish-exact`` fields of a pair: M and the epic from the report's ledger facts, the
     run's completion and the ingest lag from its shadow facts, and whether the run was refused
     on identity (``run-binding`` or ``request-binding`` failed).  Empty below ``finish-exact``."""
-    if report.get("boundary") != FINISH_EXACT:
+    if report.get("boundary") not in (FINISH_EXACT, _RELEASE_EXACT):
         return {}
     ledger = report.get("ledger") if isinstance(report.get("ledger"), dict) else {}
     shadow = report.get("shadow") if isinstance(report.get("shadow"), dict) else {}
@@ -385,7 +479,10 @@ def _finish_exact_facts(report: dict, checks: list[dict]) -> dict:
     refused = any(
         c.get("ok") is not True and c["name"] in ("run-binding", "request-binding") for c in checks
     )
+    binding = report.get("binding") if isinstance(report.get("binding"), dict) else {}
+    commit = binding.get("commit") if report.get("boundary") == _RELEASE_EXACT else None
     return {
+        "commit": commit if is_object_id(commit) else None,
         "merge": merge if is_object_id(merge) else None,
         "epic": ledger.get("bead") if is_name(ledger.get("bead")) else None,
         "completed_at": completed if isinstance(completed, str) else None,
@@ -396,31 +493,39 @@ def _finish_exact_facts(report: dict, checks: list[dict]) -> dict:
 
 def build_report(
     reports: Iterable[dict],
-    reds: set[tuple[str, str, str]],
+    reds: set[RedKey],
     local_verdict: LocalVerdict,
     *,
     skipped: int = 0,
     finishes: Iterable[dict] = (),
     stage1_first_accept: str | None = None,
     now: str | None = None,
+    release_accepts: Iterable[dict] = (),
+    release_bumps: Callable[[], Mapping[str, str]] | None = None,
 ) -> ShadowReport:
     """Pair every report with its local verdict (module docstring for the definitions).
 
     ``finishes`` are the S5 records of the shadow finishes (:func:`read_finish_records`),
     ``stage1_first_accept`` when stage 1 first accepted at ``submit``
     (:func:`read_attested_submit_first`) and ``now`` the clock for S1 (ISO, injected).  The S1-S8
-    bar (:mod:`.shadow_bar`) is built only when there is ``finish-exact`` evidence."""
+    bar (:mod:`.shadow_bar`) is built only when there is ``finish-exact`` evidence, from the
+    pairs below ``release-exact``; the X1-X10 bar (:mod:`.release_bar`) only when there is
+    ``release-exact`` evidence: a pair, or an attested record in ``release_accepts``
+    (:func:`read_attested_release_exact`).  ``release_bumps`` reads the real bumps (R to B)."""
     pairs = []
     for report in _newest(reports):
         checks = report["checks"]
         name, tree, key = report["entry"]["name"], report["tree"], report["key"]
         if _clean(checks, str(report.get("boundary"))):
             remote = "green"
-        elif (tree, key, name) in reds:
+        elif (tree, key, name, _run_url(report)) in reds:
             remote = "red"
         else:
             remote = "unverified"
         local = local_verdict(tree, report["cmd_hash"]) if remote != "unverified" else None
+        status = classify(remote, local)
+        if status == "pending" and remote == "red" and report.get("remote_red_policy") == "fail":
+            status = REFUSED_UNDER_FAIL
         boundary = str(report.get("boundary"))
         pairs.append(
             ShadowPair(
@@ -432,7 +537,7 @@ def build_report(
                 boundary=boundary,
                 remote=remote,
                 local=local,
-                status=classify(remote, local),
+                status=status,
                 first_failed=_first_failed(checks, boundary) if remote == "unverified" else None,
                 recorded_at=report["recorded_at"],
                 **_finish_exact_facts(report, checks),
@@ -453,6 +558,21 @@ def build_report(
     bar = None
     if finishes or any(pair.boundary == FINISH_EXACT for pair in pairs):
         bar = shadow_bar.build_bar(
-            tuple(pairs), finishes, stage1_first_accept=stage1_first_accept, now=now
+            tuple(p for p in pairs if p.boundary != _RELEASE_EXACT),
+            finishes,
+            stage1_first_accept=stage1_first_accept,
+            now=now,
         )
-    return ShadowReport(pairs=tuple(pairs), skipped=skipped, keys=tallies, bar=bar)
+    accepts = list(release_accepts)
+    release = None
+    if accepts or any(pair.boundary == _RELEASE_EXACT for pair in pairs):
+        release = release_bar.build_bar(
+            tuple(pairs),
+            accepts,
+            bumps=release_bumps or dict,
+            stage1_first_accept=stage1_first_accept,
+            now=now,
+        )
+    return ShadowReport(
+        pairs=tuple(pairs), skipped=skipped, keys=tallies, bar=bar, release_bar=release
+    )

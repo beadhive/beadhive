@@ -29,6 +29,8 @@ Its contract is an **allow-list on normalised full refs**:
   1. no target, or a target or integration branch that cannot be established -> ``finish``;
   1a. ``candidate`` is a 40/64-hex object id, the phase is ``molecule`` and the target equals the
       integration branch -> ``finish-exact``;
+  1c. ``candidate`` is a 40/64-hex object id, the phase is ``release`` and the target equals the
+      integration branch -> ``release-exact`` (trust ADR Amendment RX, RX.1; checked before 1b);
   1b. ``candidate`` is anything but ``None`` in any other case -> ``finish``;
   2. the target equals the integration branch, any phase -> ``finish``;
   3. ``check`` / ``review`` / ``submit`` onto a bead branch or a batch branch -> ``submit``;
@@ -54,16 +56,20 @@ __all__ = [
     "CONTAINER_PREFIX",
     "Column",
     "HEADS_PREFIX",
+    "RELEASE_LABEL_PREFIX",
     "SUBMIT_PHASES",
     "is_batch_branch",
     "is_bead_branch",
     "is_container",
     "landing_boundary",
     "normalise_branch_ref",
+    "release_label",
 ]
 
 #: The trust ADR's acceptance-table columns, in the table's order.
-Column = Literal["submit", "merge", "molecule", "union", "postland", "finish", "finish-exact"]
+Column = Literal[
+    "submit", "merge", "molecule", "union", "postland", "finish", "finish-exact", "release-exact"
+]
 COLUMNS: tuple[Column, ...] = (
     "submit",
     "merge",
@@ -72,6 +78,7 @@ COLUMNS: tuple[Column, ...] = (
     "postland",
     "finish",
     "finish-exact",
+    "release-exact",
 )
 
 HEADS_PREFIX = "refs/heads/"
@@ -91,6 +98,9 @@ _CONTAINER_PHASES: dict[str, Column] = {
     "union": "union",
     "postland": "postland",
 }
+
+#: The release label of a ``release-exact`` run's ``bead`` dispatch input (Amendment RX, Terms).
+RELEASE_LABEL_PREFIX = "release-"
 
 _OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 # git check-ref-format: no ASCII control character, space, ~ ^ : ? * [ or backslash anywhere.
@@ -158,6 +168,14 @@ def is_batch_branch(ref: str | None) -> bool:
     return _one_component_under(ref, BATCH_BRANCH_PREFIX)
 
 
+def release_label(commit: str) -> str:
+    """``release-<the first 12 hex of commit>``: the ``request.bead`` of a ``release-exact`` run
+    (Amendment RX, Terms), so a run for R and a run for B never share a dispatch group."""
+    if not isinstance(commit, str) or _OBJECT_ID.fullmatch(commit) is None:
+        raise ValueError(f"release_label needs a 40/64-hex object id: {commit!r}")
+    return RELEASE_LABEL_PREFIX + commit[:12]
+
+
 def landing_boundary(
     phase: str,
     target_ref: str | None,
@@ -181,14 +199,17 @@ def landing_boundary(
     target = normalise_branch_ref(target_ref)
     if integration is None or target is None:  # row 1
         return "finish"
-    if candidate is not None:  # rows 1a / 1b
-        exact = (
+    if candidate is not None:  # rows 1a / 1c / 1b
+        if (
             isinstance(candidate, str)
             and _OBJECT_ID.fullmatch(candidate) is not None
-            and phase == "molecule"
             and target == integration
-        )
-        return "finish-exact" if exact else "finish"
+        ):
+            if phase == "molecule":  # row 1a
+                return "finish-exact"
+            if phase == "release":  # row 1c
+                return "release-exact"
+        return "finish"  # row 1b
     if target == integration:  # row 2
         return "finish"
     if not isinstance(phase, str):  # row 7: a non-string phase is unknown (even unhashable)

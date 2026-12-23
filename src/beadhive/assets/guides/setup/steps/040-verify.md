@@ -42,14 +42,15 @@ step:
       that means is decided by the route below, not by the code.
 
       Then read the result AGAINST THE ROUTE recorded at 020 — the same
-      payload means different things on the two routes:
+      payload means different things by route (`native` reads like `pypi`:
+      both install bh alone):
 
       managed  all four present is the route's CONTRACT. Fewer than four
                means the profile install did not take. Report exactly which
                are missing and STOP; continuing hides a broken install.
-      pypi     missing tools are the EXPECTED state, not a failure. Report
-               which are missing, say plainly that this is what the PyPI
-               route buys and costs, and CONTINUE. `bh setup check` is
+      native/pypi  missing tools are the EXPECTED state, not a failure. Report
+               which are missing, say plainly that this is what the
+               bh-alone route buys and costs, and CONTINUE. `bh setup check` is
                advice on this route, not a gate.
 
       Report the tools by name either way, and quote `remedy` when you name
@@ -62,7 +63,7 @@ step:
       kind: confirm
       prompt: |
         Confirm the reading: on the managed route, all four tools present;
-        on the PyPI route, the missing tools named and accepted as expected.
+        on the native or PyPI route, the missing tools named and accepted as expected.
         On PyPI this is a "yes, understood", not a "yes, fixed".
   on_failure:
     # `reason` is a kebab-case LABEL, matched against the runtime's
@@ -119,8 +120,8 @@ alone will abort a perfectly correct PyPI install.
   installs and pins those four alongside `bh`. If `bh setup check` reports fewer, the nix
   profile install did not take — and continuing past it means every later step runs against a
   toolchain the user was told they had. `on_failure` is `abort`.
-- **PyPI route: missing tools are the expected state.** That route installs `bh` alone and
-  leaves the four to whatever the machine already has, which is frequently nothing. Reporting
+- **Native and PyPI routes: missing tools are the expected state.** Those routes install
+  `bh` alone and leave the four to whatever the machine already has, which is frequently nothing. Reporting
   a gap here is the route working as designed. `bh setup check` is *advice* on this route, not
   a gate, so the outcome is: name what is missing, say what it costs, continue.
 
@@ -139,7 +140,7 @@ means the nix profile install did not take. Every later step would run against a
 user was told they had, so this stops. There is nothing to accept — the route's contract was not
 met.
 
-**`pypi-route-tools-absent` → `recover` into `guide:./guides/rescue`,
+**`pypi-route-tools-absent` (also the native route) → `recover` into `guide:./guides/rescue`,
 `resume_after_recovery: true`.** Missing tools here are the expected state, and the intended
 behaviour is to name them, cost them and carry on.
 

@@ -16,6 +16,8 @@ credential.
 * **Warnings** are this report's own observations, each checked against the code it names.
 * **The shadow report** is :func:`~.modules.work.application.shadow_report.build_report` over
   one hive's trust reports and its executed local runs.
+* **Capacity skips** are each hive's last ``at capacity N/M`` skip per entry, as the router
+  recorded it in the route ledger (:func:`capacity_skips_for_root`): one line each.
 
 Silent when nothing is configured: routing off everywhere, no trust entry, nothing to report.
 """
@@ -34,10 +36,13 @@ from ..modules.config.contracts import (
     ValidationTrustConfig,
 )
 from ..modules.work.application import shadow_report
+from ..modules.work.application.route_ledger import read_capacity_skips
+from ..modules.work.application.trust_policy import inert_remote_red_notes
 from .attested_validation import trusted_root_path
 
 __all__ = [
     "LocalRuns",
+    "capacity_skips_for_root",
     "local_verdict_reader",
     "render",
     "routing_report",
@@ -76,7 +81,7 @@ def _trust_row(rule: ValidationTrustConfig | None, entry, home: Path | None) -> 
         return None  # a local entry counts at every column with no trust entry
     if rule is None:
         return {"mode": "off", "configured": False}
-    return {
+    row = {
         "configured": True,
         "type_matches": rule.type == entry.type,
         "mode": rule.mode,
@@ -85,6 +90,11 @@ def _trust_row(rule: ValidationTrustConfig | None, entry, home: Path | None) -> 
         "validator_digests": len(rule.validator_digests),
         "trusted_root": _trusted_root_state(rule, home),
     }
+    if rule.on_remote_red != "local" or rule.on_remote_red_keys:
+        # Amendment RR.1: shown only when set, so the default row is what it was.
+        row["on_remote_red"] = rule.on_remote_red
+        row["on_remote_red_keys"] = dict(sorted(rule.on_remote_red_keys.items()))
+    return row
 
 
 def _row(entry, trust: Mapping[str, ValidationTrustConfig] | None, home: Path | None) -> dict:
@@ -185,6 +195,7 @@ def routing_report(
             )
         )
     problems, notes = list(problems), list(notes)
+    notes.extend(note for note in inert_remote_red_notes(trust or {}) if note not in notes)
     configured = bool(
         problems
         or notes
@@ -214,6 +225,10 @@ class LocalRuns:
     runs: Callable[[str, str], list[dict]]
     is_green: Callable[[dict], bool]
     infrastructure: frozenset[str]
+    #: ``release_bumps()``: ``{R: B}`` for every ``bump:`` commit B on the integration branch
+    #: and its parent R (the release-exact bar's real bumps).  Called only when there is
+    #: ``release-exact`` evidence; ``None`` knows no bump.
+    release_bumps: Callable[[], Mapping[str, str]] | None = None
 
 
 def local_verdict_reader(local: LocalRuns) -> shadow_report.LocalVerdict:
@@ -257,7 +272,8 @@ def shadow_for_root(
         return None
     reports, skipped = shadow_report.read_trust_reports(validation_root)
     finishes = shadow_report.read_finish_records(validation_root)
-    if not reports and not skipped and not finishes:
+    accepts = shadow_report.read_attested_release_exact(validation_root)
+    if not reports and not skipped and not finishes and not accepts:
         return None
     return shadow_report.build_report(
         reports,
@@ -267,7 +283,29 @@ def shadow_for_root(
         finishes=finishes,
         stage1_first_accept=shadow_report.read_attested_submit_first(validation_root),
         now=(now or dt.datetime.now(dt.UTC)).isoformat(),
+        release_accepts=accepts,
+        release_bumps=local.release_bumps,
     )
+
+
+def capacity_skips_for_root(validation_root: Path | None) -> list[dict]:
+    """The last capacity skip per routing entry recorded in one hive's route ledger
+    (``<git-private>/validation/routes``), oldest first: ``{"entry", "reason", "key", "at"}``
+    with ``at`` an ISO-8601 UTC time.  Empty when nothing was recorded."""
+    if validation_root is None:
+        return []
+    from .validation_routing import ROUTES_DIR
+
+    skips = read_capacity_skips(validation_root / ROUTES_DIR)
+    return [
+        {
+            "entry": name,
+            "reason": skip["reason"],
+            "key": skip["key"],
+            "at": dt.datetime.fromtimestamp(skip["at"], dt.UTC).isoformat(timespec="seconds"),
+        }
+        for name, skip in sorted(skips.items(), key=lambda item: (item[1]["at"], item[0]))
+    ]
 
 
 # ---- rendering ------------------------------------------------------------------------------
@@ -290,6 +328,10 @@ def _trust_text(trust: dict | None) -> str:
             f", accept_at {at}, accept_keys {keys}, {trust['validator_digests']} validator "
             f"digest(s), trusted root {trust['trusted_root']}"
         )
+    if "on_remote_red" in trust:
+        overrides = ", ".join(f"{k} {v}" for k, v in trust["on_remote_red_keys"].items())
+        text += f", on_remote_red {trust['on_remote_red']}"
+        text += f" (per key: {overrides})" if overrides else ""
     if not trust["type_matches"]:
         text += " (TYPE MISMATCH)"
     return text
@@ -298,7 +340,8 @@ def _trust_text(trust: dict | None) -> str:
 def render(echo, data: dict) -> None:
     """Print the section through ``echo`` (a ``typer.echo``); nothing when not configured."""
     shadows = data.get("shadow") or []
-    if not data["configured"] and not shadows:
+    capacity = data.get("capacity_skips") or []
+    if not data["configured"] and not shadows and not capacity:
         return
     echo("\n# Validation routing")
     for scope in data["scopes"]:
@@ -320,6 +363,12 @@ def render(echo, data: dict) -> None:
         echo(f"  ✗ {problem}")
     for note in data["notes"]:
         echo(f"  • inert: {note}")
+    for hive in capacity:
+        for skip in hive["skips"]:
+            echo(
+                f"  last capacity skip, {hive['hive']}: {skip['reason']} "
+                f"(key {skip['key']}, {skip['at']})"
+            )
     for shadow in shadows:
         _render_shadow(echo, shadow)
 
@@ -336,10 +385,12 @@ def _render_shadow(echo, shadow: dict) -> None:
         first = (
             f" (first failed check: {', '.join(f'{k} {n}' for k, n in by.items())})" if by else ""
         )
+        refused = row.get(shadow_report.REFUSED_UNDER_FAIL)
         echo(
             f"    {row['entry']}/{row['key']}: agree {row['agree']}, disagree {row['disagree']}, "
             f"contradicted green {row['contradicted_green']}, unverified {row['unverified']}"
             f"{first}, pending {row['pending']}"
+            + (f", refused under fail {refused}" if refused else "")
         )
     for pair in shadow["contradicted_green"]:
         echo(
@@ -348,6 +399,8 @@ def _render_shadow(echo, shadow: dict) -> None:
         )
     if shadow.get("bar"):
         _render_bar(echo, shadow["bar"])
+    if shadow.get("release_bar"):
+        _render_release_bar(echo, shadow["release_bar"])
 
 
 def _seconds(value) -> str:
@@ -402,3 +455,37 @@ def _render_bar(echo, bar: dict) -> None:
             f"      stale finish with no executed pair (not agreement): epic {gap['epic']}, "
             f"M {str(gap['merge'])[:12]}"
         )
+
+
+def _render_release_bar(echo, bar: dict) -> None:
+    """The release-exact shadow bar (trust ADR Amendment RX, RX.8): every row with its count,
+    its threshold and met / not met; X3, X4, X5 and X10 per key; the informational figures."""
+    echo("    release-exact shadow bar (X1-X10; the operator decides, the report only counts)")
+    for row in bar["rows"]:
+        state = "met" if row["met"] else "not met"
+        if row["id"] in ("X4", "X10") and row["met"]:
+            # Per key rows: one key meeting does not make every key eligible.
+            state = f"{row['count']} of {len(row['keys'])} keys meet"
+        echo(
+            f"      {row['id']} {row['name']}: {row['count']} (threshold {row['threshold']}): "
+            f"{state}"
+        )
+        if row["detail"]:
+            echo(f"        {row['detail']}")
+        for key in row["keys"]:
+            echo(
+                f"        {row['id']} {key['key']}: {key['count']} (threshold {key['threshold']}): "
+                f"{'met' if key['met'] else 'not met'}; {key['detail']}"
+            )
+        for reset in row.get("resets", []):
+            echo(
+                f"        ✗ reset by contradicted green: {reset['key']} (R {reset['commit'][:12]})"
+            )
+        for gap in row.get("no_completed_run", []):
+            echo(f"        no completed result: R {gap['commit'][:12]} (neither counts nor resets)")
+    info = bar["informational"]
+    echo(
+        f"      informational: ingest lag p50 {_seconds(info['ingest_lag_p50_s'])}, "
+        f"p90 {_seconds(info['ingest_lag_p90_s'])} ({info['lag_samples']} sample(s)); "
+        f"dispatch wall {info['dispatch_wall']}; moved-main share {info['moved_main_share']}"
+    )

@@ -81,6 +81,7 @@ from . import (
 from . import log as dispatch_log
 from . import schedule as schedule_mod  # noqa: F401 - injected lifecycle collaborator
 from .config_consumer_ports import work_settings as config
+from .modules.work.application import host_quiesce
 from .run import missing_binary, run  # noqa: F401 - injected submission collaborator
 from .work_intake_cli import _AS, _BEAD, _HIVE, _JSON
 from .work_logic import (
@@ -168,6 +169,17 @@ def _maybe_open_molecule(cfg, hive, bead, main):
 
 
 _first = work_guards.first
+
+
+def _refuse_if_quiet(verb: str) -> None:
+    """Refuse to START `verb` while this host is quiet (`bh host quiesce on`, bh-d1d87j): print
+    the reason and who set it, exit `host_quiesce.EXIT_QUIESCED` (77). One file read; quiet off
+    (no state file) is a no-op. Runs already in flight never come back here, so they finish."""
+    message = host_quiesce.check(verb)
+    if message is not None:
+        typer.echo(message, err=True)
+        raise typer.Exit(host_quiesce.EXIT_QUIESCED)
+
 
 # Compatibility exports: implementations live in work_metrics.
 RETRYABLE_VALIDATION_EXIT = 75
@@ -257,9 +269,18 @@ def _pull_state(cfg, main) -> str:
     Returns why the pull failed (``""`` when it succeeded or there was no remote), so a caller
     that needs the outcome (the open-hive overlap check, bh-s295ru) reuses it instead of
     pulling a second time."""
-    from . import engine
+    from . import engine, fence_orphan
 
     res = engine.get_engine(cfg).pull_state(main)
+    # A fenced replica's level (bh-cwyj6s): name what was kept, and on a refusal name the
+    # commit(s) — the refusal spans several lines and err_line would keep only the first.
+    refused = getattr(res, "replica_refused", None)
+    if isinstance(refused, fence_orphan.ReplicaRefused):
+        typer.echo(f"⚠ state pull refused: {refused.summary()}", err=True)
+        return refused.summary()
+    if res.returncode == 0:
+        for line in fence_orphan.kept_lines(res):
+            typer.echo(f"→ {line}", err=True)
     if res.returncode != 0 and "no remote" not in bd.err_line(res).lower():
         reason = bd.err_line(res) or f"exit {res.returncode}"
         typer.echo(f"⚠ state pull failed: {reason}", err=True)
@@ -1167,6 +1188,7 @@ def check(bead: str = _BEAD, hive: str = _HIVE):
     A green run against a CLEAN tree also seeds the verdict ledger `submit` reuses from
     (bh-i0p1.4), so the ordinary check-then-submit sequence pays for validation once, not
     twice — see `_record_check_verdict`."""
+    _refuse_if_quiet("bh work check")
     return work_submission.impl_check(sys.modules[__name__], bead, hive)
 
 
@@ -1328,6 +1350,7 @@ def submit(
     With `--group <ids>`, submits a whole work-group from the shared `wt/batch/<group>` worktree:
     validate it once and open exactly ONE review gate whose reason names every member, so a single
     `approve` on any member clears it before `merge --group`."""
+    _refuse_if_quiet("bh work submit")
     return work_submission.impl_submit(
         sys.modules[__name__], bead, as_, hive, group, override_validation, override_as
     )
@@ -1698,7 +1721,9 @@ def refresh(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     `assign` / `claim` perform (the hand-made-refresh guard, the shared-integration source, the
     local-vs-tracking divergence check, the canonical `chore(merge): refresh <container> from
     <upstream>` bubble). Unlike assign/claim it never proceeds stale: a conflicting merge is
-    aborted (seat left clean) and refused with the conflicted paths. A container that already
+    aborted (seat left clean) and refused with the conflicted paths, plus the regenerate tier's
+    reason when the hive configures one; a clean merge the tier left `stale` exits 0 with the
+    warning. A container that already
     holds the base tip only through a reviewed child's merge gets the canonical bubble finish
     needs, built over the container's own tree."""
     otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
@@ -1711,12 +1736,20 @@ def refresh(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
         cfg, hive, epic, action="refresh the container", warn=False
     )
     if outcome.status == "refreshed":
+        if outcome.stale:  # the regenerate tier fell back to the plain merge commit (A1.4)
+            typer.echo(f"WARNING: {outcome.detail}", err=True)
         return
     if outcome.status == "conflict":
         paths = "".join(f"\n    {path}" for path in outcome.conflicts) or "\n    (none reported)"
+        tier = f"\n  Regenerate tier: {outcome.reason}" if outcome.reason else ""
+        seat = (
+            "seat left clean"
+            if outcome.workdir is None or worktree.is_clean(outcome.workdir)
+            else "seat NOT clean (see the regenerate tier line)"
+        )
         typer.echo(
-            f"✗ refreshing {container} from {upstream} CONFLICTS — merge aborted, seat left "
-            f"clean, container unchanged. Conflicted paths:{paths}\n"
+            f"✗ refreshing {container} from {upstream} CONFLICTS — merge aborted, {seat}, "
+            f"container unchanged. Conflicted paths:{paths}{tier}\n"
             "  Resolve them in a reviewed reconcile child that absorbs the integration base "
             "(regenerate generated files with their scripts), land it, then run "
             f"`{config.BINARY_ALIAS} work refresh {epic}`; do not merge upstream into the "
@@ -1762,6 +1795,7 @@ def finish(
     `merge --molecule` — guards the bead is an epic, then validates the assembled `mol/<epic>`,
     lands it onto the integration branch as ONE `--no-ff` bubble, closes the epic, and deletes the
     branch. `merge --molecule <epic>` remains the equivalent."""
+    _refuse_if_quiet("bh work finish")
     return work_merge.impl_finish(
         sys.modules[__name__], epic, hive, override_validation, override_as
     )
@@ -1844,6 +1878,7 @@ def merge(
     With `--group <ids>`, lands a whole work-group: validate the shared `wt/batch/<group>` branch
     once, merge it `--no-ff` into the members' molecule as ONE bubble (per-bead commits preserved
     inside, so it stays bisectable), then close every member — release the slot either way."""
+    _refuse_if_quiet("bh work merge")
     return work_merge.impl_merge(
         sys.modules[__name__], bead, hive, rm, molecule, group, override_validation, override_as
     )

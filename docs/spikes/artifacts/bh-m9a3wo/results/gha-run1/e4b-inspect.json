@@ -1,0 +1,132 @@
+{
+  "CapAdd": null,
+  "CapDrop": [
+    "ALL"
+  ],
+  "EnvNames": [
+    "BH_GRANT_CPUS",
+    "BH_HERMETIC_FENCE",
+    "BH_SPIKE_PLANTED_SECRET",
+    "BH_VALIDATION_UV_RECLAIM",
+    "CI",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "PWD",
+    "SHELL",
+    "TMPDIR",
+    "USER",
+    "UV_CACHE_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR"
+  ],
+  "Image": "sha256:6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+  "IpcMode": "private",
+  "Mounts": [
+    {
+      "Destination": "/tmp",
+      "RW": true,
+      "Type": "volume"
+    },
+    {
+      "Destination": "/etc/alternatives",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/passwd",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/group",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ca-certificates",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/runner/work/beadhive/beadhive",
+      "RW": true,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/runner/.cargo/bin",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/runner/.cache/uv",
+      "RW": true,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/opt",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ld.so.cache",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ssl",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/usr",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/nsswitch.conf",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/runner/work/beadhive/beadhive/.git",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/runner/work/beadhive/beadhive/.beads",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ld.so.conf",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/etc/ld.so.conf.d",
+      "RW": false,
+      "Type": "bind"
+    },
+    {
+      "Destination": "/home/runner/.rustup",
+      "RW": false,
+      "Type": "bind"
+    }
+  ],
+  "NetworkMode": "none",
+  "PidMode": "",
+  "Privileged": false,
+  "ReadonlyRootfs": true,
+  "SecurityOpt": [
+    "no-new-privileges"
+  ],
+  "Tmpfs": {
+    "/home/runner": "rw,uid=1001,gid=1001,mode=0700"
+  },
+  "User": "1001:1001",
+  "UsernsMode": "",
+  "create_err": "",
+  "create_rc": 0
+}

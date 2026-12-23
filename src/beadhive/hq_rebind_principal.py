@@ -68,6 +68,16 @@ GATEWAY_BINDING = "hq-authn.json"
 
 SLOTS = ("active", "candidate")
 
+#: What an operator host on ``hq.route: api`` also needs for a rebind (or any other operator
+#: mutation): the Gateway binds the operator routes to the operator kind, so the call must
+#: present the operator's client certificate, not the host's own (bh-vu6vpc).
+OPERATOR_CLIENT_CERT = (
+    "on an hq.route: api operator host the rebind must also present the operator's mTLS "
+    "client certificate: set hq.api.operator_cert and hq.api.operator_key (absolute PEM paths) "
+    "in that host's config, or it presents the host's own hq.api.client_cert and the Gateway "
+    'answers 403 "principal is not bound to this route"'
+)
+
 
 def principal_of(authority: Mapping[str, Any]) -> str:
     """The SQL principal ``authority`` (a grant's ``authority`` mapping) derives, exactly as
@@ -443,10 +453,10 @@ def caveat(route: str) -> str:
             f"({SQL_FIX}); the frame then keeps its provisioned SQL account and registry route, "
             f"and can move to hq.route: api later only against hq-service {KEEP_RELEASE} or "
             "later. Where the fleet runs hq-service, rebind from an hq.route: api operator host "
-            f"instead: {service}"
+            f"instead, presenting the operator client certificate (hq.api.operator_cert): {service}"
         )
     return (
         "the frame rebind changes the SQL principal the frame's grant derives (sql_principal "
         f"hashes config_revision): {service}; preview it with "
-        "`bh hq authority rebind --plan --frame <frame>`"
+        f"`bh hq authority rebind --plan --frame <frame>`; {OPERATOR_CLIENT_CERT}"
     )

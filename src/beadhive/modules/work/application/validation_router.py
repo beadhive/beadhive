@@ -30,15 +30,25 @@ Per gate (:meth:`ValidationRouter.start`, then :class:`RoutedGate`):
 5. The caller runs the **local keys** by today's loop; a local ``75`` re-runs on the same entry
    within the same ``retry_unknown`` budget (:meth:`RoutedGate.retry_local`).
 6. :meth:`RoutedGate.finish` **polls** the remote gate runs (non-blocking polls, injected
-   pacing).  Not found within ``find_within``, past the entry's ``timeout`` (cancelled where the
-   backend can, else abandoned), not fetchable, ``unknown``, ``red`` or a trust answer that is
-   advisory: a **post-execution 75** (or a remote red), handled the same way -- the key is
+   pacing).  Not found within ``find_within``, still in GitHub's queue past the entry's
+   ``queue_timeout`` (wall-clock from the dispatch, bh-1ny163), running past its ``timeout``
+   (counted from when the run is first seen started; cancelled where the backend can, else
+   abandoned), not fetchable, ``unknown``, ``red`` or a trust answer that is advisory, or a run
+   the backend refuses as not this request's (``RemoteRunUnobserved``: never cancelled): a
+   **post-execution 75** (or a remote red), handled the same way -- the key is
    routed again with **every** remote excluded and its local run is its result.  It never moves
    to another remote.  Only a pass that the trust seam accepts (:func:`attest_checked`) makes a
    key ``0``, and that result is written to no local ``runs/``, ``verdicts/`` or ``carried/``
    record: the attested store is the seam's (D4 invariant).
 7. :meth:`RoutedGate.close` releases what the gate no longer waits on, so a later
    :meth:`~.route_ledger.RouteLedger.reclaim` pass ingests it into the advisory store.
+
+**A release run left in the queue (bh-1ny163).**  At ``release-exact`` a run still queued past
+``queue_timeout`` is NOT cancelled: it is released ``abandoned`` (reclaim never cancels it) and
+kept in :attr:`RoutedGate.left` as a :class:`LeftRun`, which the caller records.  A later process
+re-observes it by its run id: :meth:`ValidationRouter.adopt` puts the request back in the ledger
+under its own name and :meth:`RoutedGate.observe` polls it once -- complete, its keys go through
+the same trust seam as any gate run; not yet, it is released again and stays left.
 
 **Admission (routing ADR item 8, bh-nzyd59).**  A remote gate placement holds identity locks and
 never a host slot.  Before its first remote dispatch a gate takes, through
@@ -50,6 +60,15 @@ local run waits for.  A key that then runs locally (a local placement of a mixed
 remote one that falls back) takes only its host slot: the admission port answers its identity
 as already held.  A gate that places nothing remote takes nothing here (today's admission).
 
+**The release lane (bh-7yqvzp).**  Before its first remote dispatch (a gate request or a
+shadow), and before it takes any identity lock, a gate passes ``RouterIO.admit_release`` its
+own commit (``Candidate.commit``).  While a release is in flight on this frame that call waits
+(in arrival order, the wait said on the console) and returns when the lane clears; every gate
+of the release commit itself goes at once -- its ``release-exact`` run and its own local release
+gate (``bh release attest``, which carries no release commit) alike.  A gate waiting
+there is neither rerouted to a local entry nor dropped: its routing stands and it dispatches
+once admitted.  The default admits at once (no lane).
+
 Nothing here reads config, the environment, git or a clock of its own.
 """
 
@@ -58,7 +77,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -73,6 +92,7 @@ from ..contracts.remote_backend import (
     RemoteBackendError,
     RemoteCancelUnsupported,
     RemoteRunUnobserved,
+    RemoteVerdict,
     RunRef,
 )
 from ..contracts.trust_seam import (
@@ -82,9 +102,18 @@ from ..contracts.trust_seam import (
     RemoteResult,
     TrustPolicy,
 )
+from ..domain import remote_red
 from ..domain.remote_validation import KeyRequest, RemoteRequest
-from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked, producer_problem
+from .route_ledger import (
+    CancelState,
+    LedgerEntry,
+    RouteLedger,
+    attest_checked,
+    gate_result_checked,
+    producer_problem,
+)
 from .validation_routing import (
+    AT_CAPACITY,
     Durations,
     NoRoute,
     Observation,
@@ -103,6 +132,7 @@ __all__ = [
     "Candidate",
     "Dispatcher",
     "GateKey",
+    "LeftRun",
     "Pacing",
     "RoutedGate",
     "RouterIO",
@@ -114,6 +144,7 @@ __all__ = [
 UNKNOWN = 75
 MAIN_WITH_INPUT = "main-with-input"
 _FINISH_EXACT: Column = "finish-exact"
+_RELEASE_EXACT: Column = "release-exact"
 
 RoutingEntry = LocalRoutingBackend | GhActionsRoutingBackend
 
@@ -141,6 +172,9 @@ class Candidate:
     #: Trust ADR Amendment S1B: the finish candidate's M, P and C (``commit`` is then M and
     #: ``bead`` the epic).  ``None`` -- every gate but a top-level finish -- changes nothing.
     finish: FinishCandidate | None = None
+    #: Trust ADR Amendment RX: the release commit R of a ``release-exact`` run (``commit`` is
+    #: then R and ``bead`` R's release label).  ``None`` -- every other gate -- changes nothing.
+    release: str | None = None
 
 
 @dataclass(frozen=True)
@@ -158,12 +192,22 @@ class Pacing:
 
 class Dispatcher(Protocol):
     """A backend that can dispatch a ``main-with-input`` run of a pushed request; ``purpose``
-    (``gate`` or ``shadow``) keys the run's concurrency group."""
+    (``gate`` or ``shadow``) keys the run's concurrency group, and ``seed=`` (passed only when
+    the entry pins one) is its seed pins."""
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef: ...
+    def dispatch(
+        self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate", **seed: object
+    ) -> RunRef: ...
 
 
 SignedMaterial = Callable[[RemoteBackend, RunRef, str], tuple[Mapping | None, Path | None]]
+
+
+def _read_file(path: Path) -> bytes | None:
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
 
 
 def _no_signed_material(
@@ -185,7 +229,9 @@ class RouterIO:
     ``backends`` maps each enabled REMOTE entry name to its backend; ``health`` maps an entry
     name to a value-free probe reason (``None``/absent: healthy); ``local_queued`` an entry
     name to the engine's queued count; ``signs(name)`` whether a request on that entry asks
-    the workflow to sign (its trust mode is ``shadow`` or ``accept``); ``signed_material``
+    the workflow to sign (its trust mode is ``shadow`` or ``accept``); ``seed(name)`` the
+    entry's seed pins for the dispatch (``remote_backend_gh.SeedPins``), or ``None`` when it
+    pins no ``seed_identity`` (trust ADR Amendment LC); ``signed_material``
     fetches a run's key attestation and bundle; ``new_corr`` mints a correlation id.
     """
 
@@ -197,10 +243,18 @@ class RouterIO:
     health: Mapping[str, str | None] = field(default_factory=dict)
     local_queued: Mapping[str, int] = field(default_factory=dict)
     signs: Callable[[str], bool] = lambda _name: False
+    seed: Callable[[str], object | None] = lambda _name: None
     signed_material: SignedMaterial = _no_signed_material
     #: Keeps one shadow evaluation's report (a ``trust_policy.TrustReport``: an evidence key's,
-    #: Amendment S1B step 3); the default keeps nothing.
+    #: Amendment S1B step 3; or a decided red's refused under ``fail``, Amendment RR.2); the
+    #: default keeps nothing.
     record_report: Callable[[object], None] = lambda _report: None
+    #: ``store_shards(entry name, verdicts)``: a decided red's shard verdicts into the advisory
+    #: store, as reclaim's ingest stores a shadow's (Amendment RR, delta 3).  Default: nothing.
+    store_shards: Callable[[str, Sequence[RemoteVerdict]], None] = lambda _name, _verdicts: None
+    #: Reads one downloaded file (a shard's ``verdict-v2`` or JUnit report) for the decided-red
+    #: check (Amendment RR, items 4 and 7); ``None`` when it cannot be read.
+    read: Callable[[Path], bytes | None] = _read_file
     new_corr: Callable[[], str] = lambda: str(uuid.uuid4())
     pacing: Pacing = field(default_factory=Pacing)
     #: ``hold_identity(tree, cmd_hash)``: the admission port's remote placement of one key's
@@ -208,6 +262,10 @@ class RouterIO:
     hold_identity: Callable[[str, str], contextlib.AbstractContextManager[object]] = (
         lambda _tree, _cmd_hash: contextlib.nullcontext()
     )
+    #: ``admit_release(commit)``: the release lane's admission (module docstring) -- returns
+    #: once this frame's remote dispatches may go; ``commit`` is the gate's own commit
+    #: (``Candidate.commit``; ``None`` when unknown).  Default: admitted at once.
+    admit_release: Callable[[str | None], object] = lambda _commit: None
 
 
 @dataclass
@@ -223,6 +281,52 @@ class _Remote:
     #: They run locally anyway; their results are recorded by the shadow evaluation, never
     #: passed to ``attest`` and never re-routed.
     evidence: dict[str, int] = field(default_factory=dict)
+    #: When a poll first saw the run started (the ``timeout`` counts from it), bh-1ny163.
+    running_since: float | None = None
+    #: Whether the gate said once that the run waits in the queue.
+    announced: bool = False
+
+
+@dataclass(frozen=True)
+class LeftRun:
+    """A ``release-exact`` gate run the gate stopped waiting on while it was still queued, left
+    running for a later re-observe by its run id (bh-1ny163): the ledger entry as it was, its
+    gate keys and evidence keys with their shard counts, and why it was left.  JSON both ways,
+    so the caller can keep it beside the release."""
+
+    entry: LedgerEntry
+    keys: Mapping[str, int]
+    evidence: Mapping[str, int]
+    reason: str = ""
+
+    @property
+    def run_id(self) -> int | None:
+        return self.entry.ref.run_id
+
+    def to_json(self) -> dict:
+        return {
+            "run_id": self.run_id,
+            "entry": self.entry.to_json(),
+            "keys": dict(self.keys),
+            "evidence": dict(self.evidence),
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping) -> LeftRun:
+        """Raises ``ValueError`` (or ``KeyError`` / ``TypeError``) on a malformed record."""
+        entry = LedgerEntry.from_json(data["entry"])
+        keys, evidence = data["keys"], data.get("evidence") or {}
+        if not isinstance(keys, Mapping) or not isinstance(evidence, Mapping):
+            raise ValueError("malformed left run")
+        if entry.ref.run_id is None or entry.corr is None or data.get("run_id") != entry.ref.run_id:
+            raise ValueError("a left run records its run id and correlation id")
+        return cls(
+            entry=entry,
+            keys={str(k): int(v) for k, v in keys.items()},
+            evidence={str(k): int(v) for k, v in evidence.items()},
+            reason=str(data.get("reason") or ""),
+        )
 
 
 def finish_exact_pending(
@@ -306,6 +410,58 @@ class ValidationRouter:
             raise
         return gate
 
+    def adopt(
+        self, keys: Sequence[GateKey], candidate: Candidate, left: LeftRun
+    ) -> RoutedGate | str:
+        """A gate that waits on ``left``, a run an earlier gate of this candidate dispatched and
+        stopped waiting on (bh-1ny163), instead of dispatching a new one; or why it cannot.
+
+        The run must be a ``main-with-input`` gate request of this candidate at this gate's
+        column, on an entry still enabled here, its keys among ``keys``.  The ledger entry is
+        written back under this process (``open``; its cancel record kept, so reclaim never
+        cancels it) and the backend is told the title the run must show
+        (``expect_dispatched``).  Nothing is dispatched; :meth:`RoutedGate.observe` polls it."""
+        entry = left.entry
+        backend = next(
+            (b for b in self.table.enabled_backends() if b.name == entry.name and b.is_remote),
+            None,
+        )
+        port = self.io.backends.get(entry.name)
+        if (
+            not isinstance(backend, GhActionsRoutingBackend)
+            or backend.dispatch_shape != MAIN_WITH_INPUT
+            or port is None
+        ):
+            return f"{entry.name} is not an enabled main-with-input entry here"
+        if (entry.purpose, entry.boundary) != ("gate", self.boundary):
+            return f"run {left.run_id} is a {entry.purpose} run at {entry.boundary}"
+        if (entry.ref.bead, entry.ref.commit, entry.ref.tree) != (
+            candidate.bead,
+            candidate.commit,
+            candidate.tree,
+        ):
+            return f"run {left.run_id} was dispatched for {entry.ref.bead}, not {candidate.bead}"
+        names = {key.name for key in keys}
+        unknown = sorted(set(left.keys) - names)
+        if unknown or not left.keys:
+            return f"run {left.run_id} carries keys this gate does not run: {unknown}"
+        restored = self.ledger.restore(entry)
+        expect = getattr(port, "expect_dispatched", None)
+        if callable(expect) and entry.corr is not None and entry.ref.run_id is not None:
+            expect(entry.ref.run_id, entry.corr)
+        gate = RoutedGate(self, keys, candidate)
+        gate.evidence_keys.update(left.evidence)
+        gate.remote.append(
+            _Remote(
+                backend,
+                restored,
+                dict(left.keys),
+                self.io.clock(),
+                evidence=dict(left.evidence),
+            )
+        )
+        return gate
+
 
 class RoutedGate:
     """One gate in flight: what runs locally, what runs remotely, and what is already decided."""
@@ -335,6 +491,15 @@ class RoutedGate:
         self.evidence_recorded: dict[str, bool] = {}
         #: The identity locks this gate holds once it places a key remote (module docstring).
         self.identities: contextlib.ExitStack | None = None
+        #: ``release-exact`` gate runs left queued for a later re-observe (bh-1ny163).
+        self.left: list[LeftRun] = []
+        #: Inside :meth:`observe`: a poll or fetch that fails keeps the run left (bh-8bqi9a).
+        self.observing = False
+        #: Whether the release lane has admitted this gate's remote dispatches (bh-7yqvzp).
+        self.lane_admitted = False
+        #: Amendment RR: the caller's hook on a red decided under ``fail`` (``finish``'s
+        #: ``on_red``), so its fail-fast takes effect inside the wait.
+        self.on_red: Callable[[str, int], None] = lambda _name, _rc: None
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -359,7 +524,20 @@ class RoutedGate:
             excluded=excluded,
             shardable=self.router.is_shardable(key),
         )
-        return _route_one(job, self.router, self.obs)
+        decision = _route_one(job, self.router, self.obs)
+        self._record_capacity_skips(name, decision)
+        return decision
+
+    def _record_capacity_skips(self, name: str, decision: Route | NoRoute) -> None:
+        """Persist each ``at capacity N/M`` skip of this placement for ``bh doctor`` (the
+        gate's stderr is otherwise the only place it shows).  Best effort: a ledger that
+        cannot be written never changes the placement."""
+        for skip in decision.skipped:
+            if skip.reason.startswith(AT_CAPACITY):
+                with contextlib.suppress(OSError):
+                    self.router.ledger.record_capacity_skip(
+                        skip.name, f"{skip.name}: {skip.reason}", key=name
+                    )
 
     @property
     def _finishing(self) -> bool:
@@ -367,12 +545,24 @@ class RoutedGate:
         requests carry M, P and C and whose gate run carries evidence keys."""
         return self.candidate.finish is not None and self.router.boundary == _FINISH_EXACT
 
+    @property
+    def _exact(self) -> bool:
+        """A gate at an exact column with its own candidate: a finish (M, P, C at
+        ``finish-exact``) or a release run (R at ``release-exact``, Amendment RX, RX.3 step 1).
+        Only such a gate's run carries evidence keys."""
+        return self._finishing or (
+            self.candidate.release is not None
+            and self.candidate.release == self.candidate.commit
+            and self.router.boundary == _RELEASE_EXACT
+        )
+
     def _evidence_for(self, backend: RoutingEntry) -> list[str]:
         """The keys that ride in ``backend``'s gate request as evidence (Amendment S1B step 3):
         keys placed locally whose advisory shadow this entry would have taken -- admitted by its
-        ``accepts.keys`` but not counted by trust.  Only a finishing gate, only a
+        ``accepts.keys`` but not counted by trust.  Only an exact gate (a finish, or a release
+        run: Amendment RX names every admitted release key in R's request), only a
         ``main-with-input`` entry; otherwise none (today's request, byte for byte)."""
-        if not self._finishing or backend.dispatch_shape != MAIN_WITH_INPUT:
+        if not self._exact or backend.dispatch_shape != MAIN_WITH_INPUT:
             return []
         return [
             name
@@ -414,6 +604,7 @@ class RoutedGate:
                 entries[decision.backend.name] = decision.backend
             pending = []
             if by_backend:
+                self._admit_release()
                 self._hold_identities()
             for backend_name, names in by_backend.items():
                 failed, ran = self._dispatch_gate(
@@ -426,6 +617,14 @@ class RoutedGate:
                     else:
                         self.attempts[name] += 1
                 pending.extend(failed)
+
+    def _admit_release(self) -> None:
+        """Wait, once per gate and before any identity lock or remote dispatch, for this
+        frame's release lane (module docstring): a gate of the release commit goes at once."""
+        if self.lane_admitted:
+            return
+        self.io.admit_release(self.candidate.commit or None)
+        self.lane_admitted = True
 
     def _hold_identities(self) -> None:
         """Take every key's identity lock, once, in ``cmd_hash`` order (module docstring).
@@ -503,9 +702,14 @@ class RoutedGate:
                     raise RemoteBackendError(
                         f"{backend.name} cannot dispatch a main-with-input run"
                     )
+                seed = self.io.seed(backend.name)
                 try:
                     found = dispatch(
-                        ref, corr=corr, sign=bool(self.io.signs(backend.name)), purpose=purpose
+                        ref,
+                        corr=corr,
+                        sign=bool(self.io.signs(backend.name)),
+                        purpose=purpose,
+                        **({"seed": seed} if seed is not None else {}),
                     )
                 except RemoteRunUnobserved as exc:
                     why = f"dispatched, but its run is unobserved: {exc}"[:300]
@@ -627,6 +831,7 @@ class RoutedGate:
                     f"  · advisory shadow on {backend_name}: one for this tree is already in flight"
                 )
                 continue
+            self._admit_release()
             try:
                 entry, why = self._submit(target, names, "shadow")
             except RemoteRunUnobserved as exc:
@@ -660,10 +865,18 @@ class RoutedGate:
         run_local: Callable[[str], int],
         *,
         stopped: Callable[[], bool] = lambda: False,
+        on_red: Callable[[str, int], None] | None = None,
     ) -> dict[str, int | None]:
         """Wait for every remote gate request, re-routing to a local entry what does not end
         green-and-accepted.  Returns every remote or re-routed key's result (``None``: not run,
-        fail-fast).  ``run_local(name)`` runs one key on a local entry (and echoes it)."""
+        fail-fast).  ``run_local(name)`` runs one key on a local entry (and echoes it).
+
+        ``on_red(name, rc)`` is called, inside the wait, for each red decided under
+        ``on_remote_red: fail`` (Amendment RR.2): the caller sets its fail-fast there, so
+        ``stopped`` answers at once and no key re-routed to a local entry runs after the gate is
+        known red.  Under ``local`` it is never called."""
+        if on_red is not None:
+            self.on_red = on_red
         out: dict[str, int | None] = {}
         delay = self.io.pacing.first_delay
         while self.remote:
@@ -684,7 +897,7 @@ class RoutedGate:
                     else:
                         out[name] = rc
             self.remote = still
-            if self.remote:
+            if self.remote and not stopped():  # a red decided under fail stops at once
                 self.io.sleep(delay)
                 delay = min(delay * self.io.pacing.factor, self.io.pacing.max_delay)
         for name in self.rerouted:
@@ -702,30 +915,89 @@ class RoutedGate:
 
     def _poll(self, remote: _Remote) -> dict[str, int | None] | None:
         """One poll of ``remote``: ``None`` while it is running, else each key's result
-        (``None`` = route again with every remote excluded)."""
+        (``None`` = route again with every remote excluded).
+
+        Three wall-clock bounds, none of them a poll count (bh-1ny163): a run not found within
+        ``find_within``; a found run still in the queue past the entry's ``queue_timeout``
+        (from the dispatch); a started run past its ``timeout`` (from when a poll first saw it
+        started).  A run the backend refuses as not this request's is given up at once and
+        never cancelled."""
         port = self.io.backends[remote.backend.name]
-        elapsed = self.io.clock() - remote.started
+        now = self.io.clock()
+        elapsed = now - remote.started
         try:
             status = port.poll(remote.entry.ref)
+        except RemoteRunUnobserved as exc:
+            return self._refuse_foreign(remote, str(exc))
         except (RemoteBackendError, OSError) as exc:
+            why = f"polling failed: {type(exc).__name__}"
+            if self.observing:  # one poll, no later one to retry on: keep the run left
+                return self._keep(remote, why)
             remote.errors += 1
             if remote.errors < self.io.pacing.max_poll_errors:
                 return None
-            return self._give_up(remote, f"polling failed: {type(exc).__name__}", "unknown")
+            return self._give_up(remote, why, "unknown")
         remote.errors = 0
         remote.entry = self.router.ledger.update_ref(remote.entry, status.run)
         if status.completed:
             return self._completed(remote, port)
-        if status.run.run_id is None and elapsed >= self.io.pacing.find_within:
-            return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
+        if status.run.run_id is None:
+            if elapsed >= self.io.pacing.find_within:
+                return self._give_up(remote, f"run not found within {elapsed:.0f}s", "unknown")
+        elif status.state == "queued" and remote.running_since is None:
+            return self._queued(remote, status.run, elapsed)
+        elif remote.running_since is None:
+            remote.running_since = now
+        ran = now - (remote.started if remote.running_since is None else remote.running_since)
         timeout = getattr(remote.backend, "timeout_seconds", None)
-        if timeout is not None and elapsed >= timeout:
+        if timeout is not None and ran >= timeout:
             return self._give_up(remote, f"run exceeded its timeout ({timeout}s)", "unknown")
         return None
 
-    def _give_up(self, remote: _Remote, why: str, outcome: str) -> dict[str, int | None]:
-        """A post-execution 75: cancel where possible, keep the ref for a later ingest."""
-        cancel = self._cancel_one(remote)
+    def _queued(self, remote: _Remote, run: RunRef, elapsed: float) -> dict[str, int | None] | None:
+        """A found run still in GitHub's queue: waited on until the entry's ``queue_timeout``
+        (wall-clock since the dispatch), then given up with the elapsed time and the run id.  At
+        ``release-exact`` it is left running for a later re-observe (:class:`LeftRun`)."""
+        budget = getattr(remote.backend, "queue_timeout_seconds", None)
+        if budget is None or elapsed < budget:
+            if not remote.announced:
+                remote.announced = True
+                self.io.echo(
+                    f"  · run {run.run_id} on {remote.backend.name} is queued (not started); "
+                    f"waiting up to {budget}s for it"
+                )
+            return None
+        why = f"run {run.run_id} still queued after {elapsed:.0f}s (queue_timeout {budget}s)"
+        if self.router.boundary != _RELEASE_EXACT:
+            return self._give_up(remote, why, "unknown")
+        why += "; left running: re-observe it by its run id"
+        decided = self._give_up(remote, why, "unknown", cancel="abandoned")
+        self._leave(remote, why)
+        return decided
+
+    def _leave(self, remote: _Remote, why: str) -> None:
+        """Keep ``remote`` in :attr:`left` as its ledger entry now reads: released and
+        ``abandoned``, so a re-observe that dies part-way is never cancelled by reclaim."""
+        entry = replace(remote.entry, state="released", reason=why, cancel="abandoned")
+        self.left.append(LeftRun(entry, dict(remote.keys), dict(remote.evidence), why))
+
+    def _refuse_foreign(self, remote: _Remote, why: str) -> dict[str, int | None]:
+        """The run the dispatch found turned out not to be this request's (it started under
+        another title): never cancelled and never waited on, and the ledger forgets its run id,
+        so a reclaim pass looks the request's own run up by its correlation id (as for a
+        dispatch whose run was never observed)."""
+        ref = remote.entry.ref
+        unpinned = replace(ref, run_id=None, run_attempt=None)
+        remote.entry = self.router.ledger.update_ref(remote.entry, unpinned)
+        return self._give_up(remote, f"run refused: {why}"[:300], "unknown", cancel="none")
+
+    def _give_up(
+        self, remote: _Remote, why: str, outcome: str, *, cancel: CancelState | None = None
+    ) -> dict[str, int | None]:
+        """A post-execution 75: cancel where possible (``cancel`` given: that record instead,
+        no cancel sent), keep the ref for a later ingest."""
+        if cancel is None:
+            cancel = self._cancel_one(remote)
         self.router.ledger.release(remote.entry, why, cancel)
         self.router.ledger.record_outcome(remote.backend.name, outcome, self.table)  # type: ignore[arg-type]
         names = ", ".join(remote.keys)
@@ -745,9 +1017,10 @@ class RoutedGate:
         try:
             verdicts = tuple(port.fetch(ref))
         except RemoteBackendError as exc:
-            return self._give_up(
-                remote, f"results cannot be fetched: {type(exc).__name__}", "unknown"
-            )
+            why = f"results cannot be fetched: {type(exc).__name__}"
+            if self.observing:
+                return self._keep(remote, why)
+            return self._give_up(remote, why, "unknown")
         entry = entry_for(remote.backend)
         out: dict[str, int | None] = {}
         outcomes: list[str] = []
@@ -756,12 +1029,7 @@ class RoutedGate:
             aggregate = aggregate_key(ref, KeyRequest(name, shards), verdicts)
             if aggregate.outcome == "red":
                 outcomes.append("red")
-                self.io.warn(
-                    f"  ✗ {name}: remote red on {remote.backend.name} "
-                    f"({'; '.join(aggregate.reasons)[:200]}); a remote red never blocks — "
-                    "running locally"
-                )
-                out[name] = None
+                out[name] = self._remote_red(remote, port, name, verdicts, aggregate.reasons)
                 continue
             if aggregate.outcome != "pass":
                 outcomes.append("unknown")
@@ -808,6 +1076,137 @@ class RoutedGate:
         self.router.ledger.record_outcome(remote.backend.name, worst, self.table)  # type: ignore[arg-type]
         self.router.ledger.close(remote.entry)
         return out
+
+    # ---- a remote red (trust ADR Amendment RR) -------------------------------------------
+
+    def _red_policy(self, remote: _Remote, name: str) -> str:
+        """The resolved remote-red policy for (entry, key); ``local`` at ``release-exact``
+        (RR.4: never consulted there) and for a seam that cannot say."""
+        if self.router.boundary == _RELEASE_EXACT:
+            return "local"
+        policy = getattr(self.router.trust, "remote_red_policy", None)
+        if not callable(policy):
+            return "local"
+        answer = policy(remote.backend.name, name)
+        return answer if answer in ("local", "fail") else "local"
+
+    def _remote_red(
+        self,
+        remote: _Remote,
+        port: RemoteBackend,
+        name: str,
+        verdicts: tuple,
+        reasons: Sequence[str],
+    ) -> int | None:
+        """A remote red of gate key ``name``: ``None`` (re-route it with every remote excluded,
+        today's path) unless the policy is ``fail`` and the red is decided, when the result is
+        its signed exit code and the key runs nowhere else (Amendment RR.2)."""
+        backend = remote.backend.name
+        why = "; ".join(reasons)[:200]
+        policy = self._red_policy(remote, name)
+        if policy == "local":
+            self.io.warn(
+                f"  ✗ {name}: remote red on {backend} ({why}); a remote red never blocks — "
+                "running locally"
+            )
+            return None
+        try:
+            reading, report = self._read_red(remote, port, name, verdicts)
+        except Exception as exc:  # noqa: BLE001 -- an evaluation that fails decides nothing
+            reading = remote_red.RedReading.no(
+                "2", f"the red could not be evaluated ({type(exc).__name__})"
+            )
+            report = None
+        if not reading.decided or reading.exit_code is None:
+            self.io.warn(
+                f"  ✗ {name}: remote red on {backend} ({why}); not a decided red (item "
+                f"{reading.item}: {reading.why[:200]}), so on_remote_red {policy} does not apply "
+                "— running locally"
+            )
+            return None
+        ref = remote.entry.ref
+        self._record_red(remote, name, verdicts, report, policy)
+        shards = ", ".join(reading.failing_shards)
+        tests = (
+            f"; failing tests: {remote_red.failing_tests_line(reading.failing_tests)}"
+            if reading.failing_tests
+            else ""
+        )
+        self.io.warn(
+            f"  ✗ {name}: decided remote red on {backend}, run {ref.run_id} ({ref.run_url}): "
+            f"exit {reading.exit_code} in {shards}{tests}; on_remote_red {policy}: the gate "
+            "fails, no local run"
+        )
+        self.on_red(name, reading.exit_code)
+        return reading.exit_code
+
+    def _read_red(
+        self, remote: _Remote, port: RemoteBackend, name: str, verdicts: tuple
+    ) -> tuple[remote_red.RedReading, object | None]:
+        """The nine items of a decided red, in order (Amendment RR, "Terms added"), with the
+        trust report item 2 read (``None`` before it).  A leg-split key is not decided before
+        item 1; the seam's evaluation records nothing (``evaluate``, never ``attest``)."""
+        if name in remote_red.LEG_SPLIT_KEYS:
+            return remote_red.RedReading.no(
+                "leg-split", f"{name} is a leg-split key: its legs are folded into one verdict"
+            ), None
+        ref = remote.entry.ref
+        attestation, bundle = self.io.signed_material(port, ref, name)
+        result = RemoteResult(
+            ref=ref,
+            verdicts=verdicts,
+            attestation=attestation,
+            bundle=bundle if attestation is not None else None,
+            corr=remote.entry.corr,
+        )
+        entry = entry_for(remote.backend)
+        boundary = self.router.boundary
+        result, refused = gate_result_checked(
+            self.router.ledger, entry, boundary, result, require_entry=True
+        )
+        if refused is not None:
+            return remote_red.RedReading.no("1", refused.reason), None
+        evaluate = getattr(self.router.trust, "evaluate", None)
+        if not callable(evaluate):
+            return remote_red.RedReading.no("2", "the trust seam cannot evaluate a red"), None
+        report = evaluate(entry, name, boundary, ref.tree, self.keys[name].cmd_hash, result)
+        problem = _report_problem(report, name, ref, verdicts)
+        if problem is not None:
+            return remote_red.RedReading.no("2", problem), report
+        document = report.verified.attestation  # type: ignore[union-attr]
+        materials = [
+            remote_red.ShardMaterial(
+                label=verdict.shard.label,
+                index=verdict.shard.index,
+                count=verdict.shard.count,
+                verdict=verdict.verdict,
+                problems=tuple(verdict.problems),
+                verdict_v2=self.io.read(verdict.verdict_v2) if verdict.verdict_v2 else None,
+                reports={
+                    path.name: data
+                    for path in verdict.junit_paths
+                    if (data := self.io.read(path)) is not None
+                },
+            )
+            for verdict in verdicts
+            if verdict.shard.key == name
+        ]
+        return remote_red.decide(document, name, materials), report
+
+    def _record_red(
+        self, remote: _Remote, name: str, verdicts: tuple, report: object, policy: str
+    ) -> None:
+        """Keep a decided red refused under ``policy``: its trust report naming the policy, and
+        its shard verdicts in the advisory store, so the shadow report reads it as red
+        (Amendment RR, delta 3).  Best effort: a record that cannot be written never turns a
+        decided red green -- it is said, and the gate still fails."""
+        try:
+            self.io.record_report(replace(report, remote_red_policy=policy))  # type: ignore[type-var]
+            self.io.store_shards(remote.backend.name, [v for v in verdicts if v.shard.key == name])
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            self.io.warn(
+                f"  · {name}: the decided red's record was not written ({type(exc).__name__})"
+            )
 
     def _record_evidence(self, remote: _Remote, port: RemoteBackend, verdicts: tuple) -> None:
         """Record the evidence keys of a returned run through the seam's shadow evaluation
@@ -878,6 +1277,35 @@ class RoutedGate:
                 "(shadow evaluation); it runs locally"
             )
 
+    def observe(self) -> dict[str, int | None]:
+        """ONE poll of every adopted run (:meth:`ValidationRouter.adopt`), never a wait: a
+        completed run's keys as :meth:`finish` decides them (``0`` accepted, ``None`` not), and
+        ``None`` for each key of a run not complete yet -- released again, never cancelled, and
+        kept in :attr:`left`.  A run whose poll or result fetch fails is kept in :attr:`left`
+        the same way (bh-8bqi9a): one failed read never drops a run a later re-observe can
+        still ingest.  Nothing runs locally here."""
+        out: dict[str, int | None] = {}
+        self.observing = True
+        try:
+            for remote in self.remote:
+                decided = self._poll(remote)
+                if decided is None:
+                    decided = self._keep(remote, "not complete yet")
+                out.update(decided)
+        finally:
+            self.observing = False
+        self.remote = []
+        return out
+
+    def _keep(self, remote: _Remote, why: str) -> dict[str, int | None]:
+        """An adopted run :meth:`observe` cannot decide now: released again, never cancelled,
+        and kept in :attr:`left` for a later re-observe; ``None`` for each of its keys."""
+        why = f"run {remote.entry.ref.run_id} {why}; left for a later re-observe"
+        self.router.ledger.release(remote.entry, why, "abandoned")
+        self._leave(remote, why)
+        self.io.warn(f"  ? {', '.join(remote.keys)}: {why}")
+        return dict.fromkeys(remote.keys)
+
     # ---- fail-fast and close (step 7) ----------------------------------------------------
 
     def cancel(self, reason: str) -> None:
@@ -906,6 +1334,39 @@ class RoutedGate:
             if self.identities is not None:
                 held, self.identities = self.identities, None
                 held.close()
+
+
+#: The checks a decided red's report may fail (Amendment RR, item 2): only the outcome's.
+_RED_CHECKS = frozenset({"green", "shard-verdicts"})
+
+
+def _report_problem(report: object, key: str, ref: RunRef, verdicts: tuple) -> str | None:
+    """Item 2 of a decided red: why the trust report fails on more than the outcome, or
+    ``None``.  Every expected return-time check must hold except ``green`` and
+    ``shard-verdicts``, and the latter only because the fetched shards aggregate to ``red``."""
+    if report is None:
+        return "the entry's trust mode is off: nothing was evaluated"
+    for check_name in report.expected_names:  # type: ignore[attr-defined]
+        check = report.check(check_name)  # type: ignore[attr-defined]
+        if check is None:
+            return f"check {check_name} was not evaluated"
+        if not check.ok and check_name not in _RED_CHECKS:
+            return f"condition {check.condition} ({check_name}): {check.detail}"
+    verified = report.verified  # type: ignore[attr-defined]
+    if verified is None:
+        return "the attestation was not verified"
+    try:
+        count = verified.attestation["shards"]["count"]
+    except (KeyError, TypeError):
+        return "the attestation is malformed"
+    mine = [verdict for verdict in verdicts if verdict.shard.key == key]
+    if not mine:
+        return "no shard verdict of the key was fetched"
+    if any(verdict.shard.count != count for verdict in mine):
+        return f"a fetched shard was planned for another count than {count}"
+    if aggregate_key(ref, KeyRequest(key, count), mine).outcome != "red":
+        return "the fetched shards do not aggregate to red"
+    return None
 
 
 def _route_one(job: RouteJob, router: ValidationRouter, obs: Observation) -> Route | NoRoute:

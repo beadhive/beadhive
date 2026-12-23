@@ -45,7 +45,8 @@ __all__ = [
 ]
 
 #: Everything in the validator except the verdict workflow file: the setup action (and the
-#: toolchain installer and pins it runs), the shard runner and shard plugin, the fence the runner
+#: toolchain installer and pins it runs, and the main-only workflow that builds the git it
+#: restores, bh-atzrge), the shard runner and shard plugin, the fence the runner
 #: builds and proves around the candidate (the isolation port ``scripts/isolation.py`` and its
 #: profiles, loaded from the validator's own checkout, never the candidate's: bh-08gx1e), the
 #: verdict writer (``beadhive.bootstrap.remote_validation``), the signing job's attestation
@@ -53,14 +54,20 @@ __all__ = [
 #: import, package ``__init__`` files included.  ``tests/test_validator_digest.py`` proves this
 #: covers the writer's import closure and every file the runner loads.  The candidate's own
 #: ``scripts/isolate`` and ``scripts/hermetic.sh`` are deliberately absent: the validator never
-#: runs them, and the fence it proves does not depend on them.
+#: runs them, and the fence it proves does not depend on them.  The legs' seed verifier
+#: (``scripts/validate_leg_seed.py``, trust ADR Amendment LC, LC.2) and the seed manifest rules
+#: it loads (``scripts/validate_seed.py``) decide a leg's ``restore-verified``, so they are
+#: validator files too (bh-envkyx).
 VALIDATOR_TOOLING_PATHS: tuple[str, ...] = (
     ".github/actions/validate-setup/",
+    ".github/workflows/validate-git.yml",
     "scripts/install_toolchain.py",
     "scripts/isolation-profiles.toml",
     "scripts/isolation.py",
     "scripts/toolchain.toml",
+    "scripts/validate_leg_seed.py",
     "scripts/validate_runner.py",
+    "scripts/validate_seed.py",
     "scripts/validate_shard_plugin.py",
     "src/beadhive/__init__.py",
     "src/beadhive/bootstrap/__init__.py",

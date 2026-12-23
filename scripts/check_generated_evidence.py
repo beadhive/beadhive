@@ -2,9 +2,14 @@
 """Fast pre-check: is every checked-in generated evidence artifact current for this checkout?
 
 Stale generated evidence was the most common red result of the stateful lane (bh-2kodj): a
-config dependency ledger, structural-metrics file, module-evidence count, or native impact
-owner that a change forgot to regenerate was discovered only by a test 12-15 minutes into the
-lane. Every check here is a generator's own ``--check`` mode (or the same invariant its test
+config dependency ledger, module-evidence count, or native impact owner that a change forgot to
+regenerate was discovered only by a test 12-15 minutes into the lane.
+
+The config structural metrics, the transport projection inventory and the module inventory are
+no longer committed or read (generated-artifacts ADR, Amendment 1, step A): their tests build
+them fresh, and the module inventory keeps only its totality check here.
+
+Every check here is a generator's own ``--check`` mode (or the same invariant its test
 asserts), run concurrently, so the whole pre-check costs roughly its slowest generator (~20 s).
 
 It is an EARLY WARNING, not a gate step: the authoritative tests and the architecture recipe
@@ -13,6 +18,7 @@ still run in their lanes. On drift it names the generator to re-run, so the fix 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -21,12 +27,12 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DESIGN = Path("docs/design")
 LEDGER = DESIGN / "config-consumer-migration-ledger.json"
-METRICS = DESIGN / "config-module-structural-metrics.json"
 EVIDENCE = DESIGN / "config-module-evidence.json"
 #: The authoritative config evidence tests. They only read the checkout (and its git history).
 EVIDENCE_TESTS = (
@@ -120,9 +126,10 @@ def _evidence_tests(root: Path) -> Outcome:
 
 
 #: The current config fan-in counts, keyed by where the evidence document once committed them.
-#: Each is ``len()`` of a dependency-ledger list, derived by its reader and never committed: a
+#: Each is measured live by ``scripts/config_dependency_ledger.py --check`` and never committed: a
 #: committed copy is one shared line that every importer-removing change rewrites, so two
-#: sibling changes conflicted textually, or merged into a stale number (bh-q1xyzo).
+#: sibling changes conflicted textually, or merged into a stale number (bh-q1xyzo). The ledger
+#: commits only the ceiling list each count must stay within (bh-j926ql).
 DERIVED_COUNTS = (
     (("fan_in", "production_config_importers_after"), "production_config_importers"),
     (("fan_in", "production_config_schema_importers_after"), "production_config_schema_importers"),
@@ -130,34 +137,30 @@ DERIVED_COUNTS = (
 )
 
 
-def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[str]:
+def module_evidence_errors(evidence: dict, ledger: dict) -> list[str]:
     """The invariants ``test_config_module_evidence_matches_checked_ledgers`` asserts, phrased
     as the exact edit that restores them.
 
-    The evidence document commits no current count: each one is derived from the checked
-    dependency ledger's list, so a stale or hand-merged number cannot exist.
+    The evidence document commits no current count: each one is measured live against the
+    checked dependency ledger's ceiling list, so a stale or hand-merged number cannot exist.
     """
-    current = ledger.get("current") or {}
+    ceilings = ledger.get("ceilings") or {}
     errors = []
     for (section, field), source in DERIVED_COUNTS:
         if field in (evidence.get(section) or {}):
             errors.append(
-                f"{EVIDENCE}: delete {section}.{field}; the current count is "
-                f"len(current.{source}) in {LEDGER}, derived at check time"
+                f"{EVIDENCE}: delete {section}.{field}; the current count is measured live "
+                f"against ceilings.{source} in {LEDGER} at check time"
             )
-        if not isinstance(current.get(source), list):
-            errors.append(f"{LEDGER}: current.{source} must be a list")
-    baseline = evidence.get("baseline_revision")
-    if (metrics.get("before") or {}).get("revision") != baseline:
-        errors.append(f"{METRICS}: before.revision must equal {EVIDENCE} baseline_revision")
+        if not isinstance(ceilings.get(source), list):
+            errors.append(f"{LEDGER}: ceilings.{source} must be a list")
     return errors
 
 
 def _module_evidence(root: Path) -> Outcome:
     try:
         documents = [
-            json.loads((root / path).read_text(encoding="utf-8"))
-            for path in (EVIDENCE, LEDGER, METRICS)
+            json.loads((root / path).read_text(encoding="utf-8")) for path in (EVIDENCE, LEDGER)
         ]
     except (OSError, ValueError) as exc:
         return Outcome(False, f"cannot read config evidence: {exc}")
@@ -165,28 +168,50 @@ def _module_evidence(root: Path) -> Outcome:
     return Outcome(not errors, "\n".join(errors))
 
 
+@cache
+def _root_composition():
+    """The ``scripts/root_composition_tests.py`` module, loaded once by path."""
+    path = Path(__file__).with_name("root_composition_tests.py")
+    spec = importlib.util.spec_from_file_location("_root_composition_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _package_tests_registered(root: Path) -> Outcome:
+    """``root_composition_tests.py --validate-only``, in process: pure and no pytest.
+
+    A leaf that adds a root test importing a workspace package without a ``PACKAGE_TESTS``
+    registry line (``beadhive.adapters.impact_paths``) otherwise fails only in the stateful
+    ``root-composition`` lane, after its own check was green (bh-8e0thu).
+    """
+    try:
+        _root_composition().validate(root)
+    except SystemExit as exc:
+        return Outcome(False, str(exc.code))
+    return Outcome(True)
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config dependency ledger",
         str(LEDGER),
-        "uv run python scripts/config_dependency_ledger.py",
+        "uv run python scripts/config_dependency_ledger.py (tightens, never raises). A new "
+        "importer or patch point instead reads config through beadhive.config_consumer_ports "
+        "or a CapabilitySettings fixture, or raises its ceiling with --admit as a reviewed change",
         _command("scripts/config_dependency_ledger.py", "--check"),
-    ),
-    Check(
-        "config structural metrics",
-        str(METRICS),
-        "uv run python scripts/config_module_metrics.py",
-        _command("scripts/config_module_metrics.py", "--check"),
     ),
     Check(
         "config module evidence",
         str(EVIDENCE),
-        f"regenerate {LEDGER}; {EVIDENCE} commits no current count (derived from its lists)",
+        f"delete the named field: {EVIDENCE} commits no current count (measured live against "
+        f"the ceilings in {LEDGER})",
         _module_evidence,
     ),
     Check(
         "config evidence assertions",
-        "literals pinned by the config evidence tests (counts, line numbers, fan-in ceiling)",
+        "literals pinned by the config evidence tests (fan-in ceiling, metric invariants)",
         "any generator named above first. If this is still red, edit the pinned literal the "
         "failing assertion names, as a reviewed change. Do not raise the production config "
         "importer ceiling to fit: use beadhive.config_consumer_ports instead of importing "
@@ -214,15 +239,11 @@ CHECKS: tuple[Check, ...] = (
         _command("scripts/render_operation_catalog.py", "--check"),
     ),
     Check(
-        "transport inventory",
-        "docs/design/transport-projection-inventory-v1.json",
-        "uv run python scripts/render_transport_inventory.py",
-        _command("scripts/render_transport_inventory.py", "--check"),
-    ),
-    Check(
-        "module inventory",
-        "docs/design/module-inventory-v1.json",
-        "uv run python scripts/render_module_inventory.py",
+        "module inventory totality",
+        "every tracked .py / .rs file under src/, packages/ and crates/ maps to exactly one "
+        "module; docs/design/module-inventory-v1.schema.json",
+        "own the named paths with a module (src/beadhive/module_inventory.py), then "
+        "uv run python scripts/render_module_inventory.py --check",
         _command("scripts/render_module_inventory.py", "--check"),
     ),
     Check(
@@ -236,6 +257,13 @@ CHECKS: tuple[Check, ...] = (
         "checked gateway contract",
         "uv run python -m beadhive.gateway_contract --write",
         _command("-m", "beadhive.gateway_contract", "--check"),
+    ),
+    Check(
+        "root composition registry",
+        "src/beadhive/adapters/impact_paths.py PACKAGE_TESTS",
+        "add the test to PACKAGE_TESTS for each workspace package it imports, then "
+        "uv run python scripts/root_composition_tests.py --validate-only",
+        _package_tests_registered,
     ),
     Check(
         "Typer tree dump",

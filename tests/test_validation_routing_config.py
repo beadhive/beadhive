@@ -77,6 +77,24 @@ def test_defaults_are_routing_disabled_and_no_trust():
     assert not entry.accepts_at("submit")
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"dispatch_lookup_attempts": 0},
+        {"dispatch_lookup_attempts": 201},
+        {"dispatch_lookup_delay_seconds": -1},
+        {"dispatch_lookup_delay_seconds": 61},
+    ],
+)
+def test_the_dispatch_lookup_budget_is_bounded(bad):
+    entry = GhActionsRoutingBackend.model_validate(_gh())
+    assert (entry.dispatch_lookup_attempts, entry.dispatch_lookup_delay_seconds) == (40, 3.0)
+    assert "dispatch_lookup" in _refused(GhActionsRoutingBackend, _gh(**bad))
+    assert GhActionsRoutingBackend.model_validate(
+        _gh(dispatch_lookup_attempts=200, dispatch_lookup_delay_seconds=0)
+    )
+
+
 def test_routing_defaults_match_the_adr():
     section = ValidationRoutingConfig()
     assert (section.advisory_shadow, section.retry_unknown, section.unhealthy_after) == (
@@ -167,9 +185,11 @@ def test_a_complete_routing_and_trust_config_validates_with_no_findings():
 @pytest.mark.parametrize("column", ["molecule", "union", "postland", "finish", "deploy"])
 def test_trust_refuses_a_column_outside_the_accept_columns(column):
     message = _refused(ValidationTrustConfig, _trust(accept_at=["submit", column]))
-    assert "accept_at" in message and "['submit', 'merge', 'finish-exact']" in message
+    assert (
+        "accept_at" in message and "['submit', 'merge', 'finish-exact', 'release-exact']" in message
+    )
     assert "refused at index [1]" in message
-    assert "finish-exact" in message  # names the only main-bound column
+    assert "finish-exact" in message  # names a main-bound column
 
 
 # ---- Amendment S1B: finish-exact and shadow_at (outcome table) ---------------------------------
@@ -188,6 +208,10 @@ def _problems(**fields) -> list[str]:
         ({"accept_at": ["finish-exact"]}, True),  # decision 6: needs submit
         ({"accept_at": ["merge", "finish-exact"]}, True),
         ({"accept_at": ["submit"], "shadow_at": ["finish-exact"]}, False),
+        ({"accept_at": ["release-exact"]}, True),  # RX decision 5: needs submit
+        ({"accept_at": ["merge", "release-exact"]}, True),
+        ({"accept_at": ["submit", "release-exact"]}, False),
+        ({"shadow_at": ["release-exact"]}, False),  # shadow needs no submit
         ({"shadow_at": ["finish-exact"]}, False),  # shadow needs no submit
         ({"accept_at": ["submit"], "shadow_at": ["submit"]}, True),  # overlap
         ({"accept_at": ["submit", "finish-exact"], "shadow_at": ["finish-exact"]}, True),
@@ -196,6 +220,11 @@ def _problems(**fields) -> list[str]:
 def test_finish_exact_and_shadow_at_problems(fields, refused):
     found = _problems(**fields)
     assert bool(found) is refused, found
+
+
+def test_accept_at_release_exact_without_submit_names_submit():
+    (message,) = _problems(accept_at=["release-exact"])
+    assert "release-exact without submit" in message
 
 
 def test_accept_at_finish_exact_without_submit_names_submit():
@@ -231,6 +260,33 @@ def test_trust_refuses_seed_identity_equal_to_identity():
     (problem,) = entry.problems("gh-actions")
     assert "work.validation_trust.gh-actions.pins.seed_identity equals pins.identity" in problem
     assert "condition 9" in problem
+
+
+@pytest.mark.parametrize(
+    "seed_identity",
+    [
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/feature",
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/main-x",
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/mainline",
+        # two refs: the source ref must be main and only main (bh-envkyx review note)
+        "https://github.com/example/example/.github/workflows/seed.yml@refs/heads/x@refs/heads/main",
+    ],
+)
+def test_trust_refuses_a_seed_identity_off_main(seed_identity):
+    message = _refused(ValidationTrustConfig, _trust(pins={"seed_identity": seed_identity}))
+    assert "pins.seed_identity must name exactly one ref, ending @refs/heads/main" in message
+    assert "Amendment LC, LC.1" in message
+
+
+def test_trust_takes_the_seed_workflows_identity_on_main():
+    seed = "https://github.com/example/example/.github/workflows/validate-seed.yml@refs/heads/main"
+    entry = ValidationTrustConfig.model_validate(
+        _trust(pins={"identity": IDENTITY, "seed_identity": seed})
+    )
+    assert entry.pins.seed_identity == seed
+    assert entry.problems("gh-actions") == []
+    empty = ValidationTrustConfig.model_validate(_trust(pins={"identity": IDENTITY}))
+    assert empty.pins.seed_identity == ""  # the LC.5 rollback: only cache none qualifies
 
 
 def test_trust_refuses_accept_mode_with_empty_validator_digests():

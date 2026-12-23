@@ -1389,6 +1389,11 @@
           "provider": "github",
           "repo": "workspace",
           "work": {
+            "agent_admission": {
+              "enabled": false,
+              "floor": "10%",
+              "tmpfs_max": "none"
+            },
             "always_run": "",
             "attest": {
               "drift_check_timeout_seconds": 60.0,
@@ -1425,7 +1430,13 @@
               "route": "api"
             },
             "conflict": {
+              "regenerate": [],
               "union_globs": []
+            },
+            "container_probe": {
+              "auto_refresh": false,
+              "enabled": false,
+              "generated_globs": []
             },
             "demo_cmd": "",
             "dispatch": {
@@ -1450,10 +1461,22 @@
               "carry": {
                 "max_roots": 3
               },
+              "check_subset": {
+                "enabled": true,
+                "recipe_prefix": "check-subset-"
+              },
               "model": "legacy",
               "profiles": {},
               "push": {
                 "accept_attested_green": false
+              },
+              "stateful_probe": {
+                "enabled": true,
+                "manifest": "tests/stateful_probe.toml",
+                "phases": [
+                  "check",
+                  "submit"
+                ]
               },
               "subsets": {}
             },
@@ -1590,6 +1613,7 @@
               "retry_unknown": 1,
               "unhealthy_after": 3
             },
+            "validation_run_store": "filesystem",
             "validation_slots": 1,
             "validation_trust": {},
             "validation_uv_reclaim": {

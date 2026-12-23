@@ -47,13 +47,30 @@ from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 
 pytestmark = pytest.mark.real_service
 
+
+_SHARED_SERVER_ENV = frozenset(
+    {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
+)
+
+
+def _own_store_env() -> dict[str, str]:
+    """Environment for ``bd init --server``: no sandbox shared-server variable, so bd creates and
+    runs the store's OWN server (bd 1.4.0 reads ``BEADS_DOLT_SERVER_PORT`` as an external one)."""
+    return {k: v for k, v in os.environ.items() if k not in _SHARED_SERVER_ENV}
+
+
 SCOPE = StoreScope("isc", HiveTriplet("github", "o", "r"), frozenset({"pub"}))
 ACTOR = "dev/parity"
 
 
 def _bd(*args: str, cwd: Path) -> Any:
     result = subprocess.run(
-        ["bd", *args, "--json"], cwd=cwd, check=True, capture_output=True, text=True
+        ["bd", *args, "--json"],
+        cwd=cwd,
+        env=_own_store_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(result.stdout) if result.stdout.strip() else None
 
@@ -97,6 +114,7 @@ def scratch(tmp_path):
     subprocess.run(
         ["bd", "init", "--server", "--prefix", "isc", "--non-interactive"],
         cwd=tmp_path,
+        env=_own_store_env(),
         check=True,
         capture_output=True,
         text=True,
@@ -107,6 +125,7 @@ def scratch(tmp_path):
         proc = subprocess.Popen(
             ["bd", "serve", "--addr", f"127.0.0.1:{port}"],
             cwd=tmp_path,
+            env=_own_store_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -126,7 +145,7 @@ def scratch(tmp_path):
             repo_root=tmp_path,
         )
         with BeadsSession(RemoteEndpoint(base), expected) as session:
-            routes = CliRoutes(SubprocessBd(timeout=120), tmp_path)
+            routes = CliRoutes(SubprocessBd(timeout=120, env=_own_store_env()), tmp_path)
             cli = BdReportStore(routes, SCOPE, error_line=err_line)
             api = ApiReportStore(
                 routes, SCOPE, api=lambda: SessionReportApi(session), error_line=err_line

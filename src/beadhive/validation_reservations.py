@@ -94,6 +94,9 @@ DEFAULT_RESERVATIONS: Mapping[str, Reservation] = {
     "unit": _res(1, 1, 256),
     "hq-storage": FALLBACK,
     "rust": _res(2, 4, 2048),
+    # Not a catalog key: the check/submit stateful probe (bh-k4g7z0), a few stateful modules on
+    # the recipe's fixed 4 workers (stateful_probe_workers).
+    "stateful-probe": _res(2, 4, 2048, dolt_servers=1),
 }
 
 #: Median wall seconds at ``cpu_max`` (bh-5mdar.2; integration and stateful re-measured alone at
@@ -112,6 +115,8 @@ DEFAULT_EXPECTED_SECONDS: Mapping[str, float] = {
     "docs": 8.0,
     "unit": 2.0,
     "rust": 20.0,
+    # The two incident replays (bh-k4g7z0): 68 s and 70 s, checkout setup included.
+    "stateful-probe": 70.0,
 }
 
 

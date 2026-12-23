@@ -70,23 +70,22 @@ def direct_package_tests(root: Path = ROOT) -> dict[str, tuple[str, ...]]:
     """Find root tests that directly import each registered workspace distribution."""
     imports = {package: set(_package_import_roots(package, root)) for package in PACKAGE_TESTS}
     dependents: dict[str, list[str]] = {package: [] for package in PACKAGE_TESTS}
+    all_roots = {name for names in imports.values() for name in names}
     for path in sorted((root / "tests").rglob("*.py")):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            source = path.read_text(encoding="utf-8")
+            if not any(name in source for name in all_roots):
+                continue  # no import root appears in the file: nothing to parse or walk
+            tree = ast.parse(source, filename=str(path))
         except (OSError, SyntaxError) as exc:
             detail = f"cannot inspect root-composition test imports in {path}: {exc}"
             raise SystemExit(detail) from exc
-        modules = {
-            alias.name.split(".", 1)[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        }
-        modules.update(
-            node.module.split(".", 1)[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
-        )
+        modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules.add(node.module.split(".", 1)[0])
         relative = path.relative_to(root).as_posix()
         for package, package_roots in imports.items():
             if modules & package_roots:
@@ -120,15 +119,34 @@ def validate(root: Path = ROOT) -> tuple[str, ...]:
     return selected
 
 
+def stateful_only(paths: list[str], root: Path = ROOT) -> tuple[str, ...]:
+    """The given test paths the stateful lane collects: those not registered here.
+
+    ``stateful-native`` ``--ignore``s every registered root-composition test (they run in their
+    own lane, unguarded), but pytest never applies ``--ignore`` to a path named on its command
+    line, so a selected subset of the stateful lane (``just stateful-probe``) filters here."""
+    registered = set(selected_tests(root=root))
+    return _validate_safe_paths(tuple(path for path in paths if path not in registered))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", choices=sorted(PACKAGE_TESTS))
     parser.add_argument("--ignore-args", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument(
+        "--stateful-only",
+        nargs="*",
+        metavar="PATH",
+        help="print the given test paths that are not root-composition tests",
+    )
     args = parser.parse_args()
     validate()
     if args.validate_only:
+        return 0
+    if args.stateful_only is not None:
+        print(" ".join(stateful_only(args.stateful_only)))
         return 0
     paths = selected_tests(args.package)
     if args.json:

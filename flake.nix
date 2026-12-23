@@ -51,57 +51,201 @@
       bhVersion = (builtins.fromTOML (builtins.readFile ./pyproject.toml)).project.version;
       # The runtime graph comes from uv.lock. Build each locked wheel in a sandbox and
       # expose only this project's console scripts from the assembled environment.
-      bhFor = pkgs:
+      #
+      # `extraOverlays` is how `bhNativeFor` swaps the pure wheel for the platform wheel, and
+      # `fixVenv` runs after the venv is assembled. `bhFor` (`packages.bh`) passes neither, and
+      # keeps the wheel it built (`keepWheel`): that pure wheel is the PyPI one, the reference
+      # the `release-measurement` check folds.
+      #
+      # MEASURED FILES ARE THE WHEEL'S, BYTE FOR BYTE (bh-ppkfrd). A frame's heartbeat reports
+      # `installed_release()`, a hash over the installed `beadhive/` files, and HQ looks that
+      # digest up in the release catalog, which records the fold of the PyPI wheel
+      # (scripts/release-manifest.py). stdenv's fixup runs patchShebangs over the output, which
+      # rewrote `#!/bin/sh` in the five guides/setup/scripts/*.sh to a store bash, so a Nix
+      # install measured a digest no catalog row carries and session renew refused it under a
+      # release_policy grant. The fix is here, never in the measurement: no shebang patching for
+      # the beadhive package. Nothing else in it needs it: its console scripts are written
+      # with the store interpreter by the installer, and the five scripts are run with `sh`.
+      # The `release-measurement` check below fails the build if the two digests diverge again.
+      bhWith = { extraOverlays ? [ ], fixVenv ? "", keepWheel ? false }: pkgs:
         let
           workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
           python = pkgs.python312;
           pythonBase = pkgs.callPackage pyproject-nix.build.packages { inherit python; };
-          pythonSet = pythonBase.overrideScope (pkgs.lib.composeManyExtensions [
+          wheelIdentical = final: prev: {
+            beadhive = prev.beadhive.overrideAttrs (old: {
+              dontPatchShebangs = true;
+            } // pkgs.lib.optionalAttrs keepWheel {
+              # pyproject-nix copies the built wheel into a `dist` output when one is declared.
+              outputs = [ "out" "dist" ];
+            });
+          };
+          pythonSet = pythonBase.overrideScope (pkgs.lib.composeManyExtensions ([
             pyproject-build-systems.overlays.wheel
             (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
-          ]);
-          venv = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" ]; };
+            wheelIdentical
+          ] ++ extraOverlays));
+          venv0 = pythonSet.mkVirtualEnv "beadhive-env" { beadhive = [ "otel" "release-verify" ]; };
+          venv = if fixVenv == "" then venv0 else venv0.overrideAttrs
+            (old: { postInstall = (old.postInstall or "") + fixVenv; });
           inherit (pkgs.callPackages pyproject-nix.build.util { }) mkApplication;
-        in mkApplication { inherit venv; package = pythonSet.beadhive; };
+        in (mkApplication { inherit venv; package = pythonSet.beadhive; }).overrideAttrs (old: {
+          # For the `release-measurement` check: the env whose python runs installed_release(),
+          # and (with keepWheel) the directory holding the wheel this package installed.
+          passthru = (old.passthru or { }) // { beadhiveVenv = venv; }
+            // pkgs.lib.optionalAttrs keepWheel { beadhiveWheel = pythonSet.beadhive.dist; };
+        });
+      bhFor = bhWith { keepWheel = true; };
+
+      # THE RUST `bh` FROM SOURCE (bh-n2g8zj): Cargo.lock through nixpkgs' rustPlatform, whose
+      # rustc is the 1.97.1 rust-toolchain.toml pins, so no extra flake input. `-p beadhive`
+      # alone, never the workspace, as the release builds it (root Cargo.toml, `precise-builds`).
+      # Without the `uv-download` feature: this binary only runs in the wheel channel, which
+      # needs no uv. The crate's tests run in the `rust` attest key, not here.
+      bhRustFor = pkgs: pkgs.rustPlatform.buildRustPackage {
+        pname = "beadhive-shim";
+        version = bhVersion;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ];
+        };
+        cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = [ "-p" "beadhive" ];
+        doCheck = false;
+      };
+
+      # `packages.bh-native` (bh-n2g8zj): the Rust `bh` in the WHEEL CHANNEL
+      # (crates/beadhive/src/wheel.rs), the shape a released platform wheel installs:
+      #
+      # 1. the pure wheel is built as for `packages.bh`, then repacked with the binary by the same
+      #    scripts/platform-wheel.py release.yml runs, so beadhive's dist-info RECORD lists
+      #    `../../../bin/bh` and the four other entry points stay Python console scripts;
+      # 2. the uv2nix venv installs that platform wheel;
+      # 3. the venv's `bin/bh` becomes a real file. pyproject.nix links each non-Python file of a
+      #    venv's `bin/` into the package's own store path, and the shim resolves its own path
+      #    before it looks for the RECORD that owns it: through the link it would land in the
+      #    package's store path, with no interpreter beside it, and fall to the standalone
+      #    channel (which needs uv). The copy sits beside the venv's `python3.12` and is the file
+      #    the venv's RECORD row resolves to. `checks.<system>.bh-native` proves the result
+      #    offline and with no uv.
+      #
+      # Transitional by design: the Python payload it carries shrinks as ports land in Rust.
+      #
+      # `releaseChannel` is the release-channels ADR Decision 3 stamp (bh-6wfosk.3): `stable` or
+      # `latest` writes that one word to `beadhive/RELEASE_CHANNEL` in the installed package,
+      # which `install_plane.release_channel` reads (`bh --version --json`, `bh doctor`). Only
+      # the channel bundles below pass one; `packages.bh-native` stays unstamped. The Rust shim
+      # is the same derivation either way, so a second channel rebuilds only the Python package.
+      bhNativeWith = { releaseChannel ? null }: pkgs:
+        let
+          shim = bhRustFor pkgs;
+          python = pkgs.python312;
+          pureWheel = "dist/beadhive-${bhVersion}-py3-none-any.whl";
+        in
+        assert releaseChannel == null || builtins.elem releaseChannel [ "stable" "latest" ];
+        bhWith {
+          extraOverlays = [ (final: prev: {
+            beadhive = prev.beadhive.overrideAttrs (old: {
+              postBuild = (old.postBuild or "") + ''
+                ${python.interpreter} scripts/platform-wheel.py --wheel ${pureWheel} \
+                  --shim ${shim}/bin/bh --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
+                  --out dist
+                rm ${pureWheel}
+              '';
+              postInstall = (old.postInstall or "") + pkgs.lib.optionalString (releaseChannel != null) ''
+                printf '%s\n' ${releaseChannel} > "$out/${python.sitePackages}/beadhive/RELEASE_CHANNEL"
+              '';
+            });
+          }) ];
+          fixVenv = ''
+            cp --remove-destination "$(readlink -f "$out/bin/bh")" "$out/bin/bh"
+          '';
+        } pkgs;
+      bhNativeFor = bhNativeWith { };
 
       # Package the immutable upstream release archives, rather than rebuilding either CLI from
       # source. The version, release commit and GitHub-published archive digests are kept together
-      # here so the binary that is qualified is exactly the binary installed. Beads v1.3.4 was
-      # cut at 7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde. It adds no schema migration over 1.3.0
-      # (both are at schema v66; bh-tc117 qualification), so it still supports this hive's
-      # v62 -> v66 migration; that migration remains a later, explicitly gated operation.
-      # 1.3.0 stays the supported floor (bd_floor.MIN_ATOMIC_CLAIM_BD and the channel minimum in
-      # scripts/check-channel-toolchain.py): this pin is what the flake installs, not the minimum.
+      # here so the binary that is qualified is exactly the binary installed.
+      #
+      # TWO bd RELEASES, ONE PER CHANNEL (bh-evydg6, operator decision 2026-12-17, option A; ADR
+      # docs/design/release-channels-adr.md Decision 2). `stable` is promoted by fast-forward from
+      # released tags of main and must never take bd 1.4.0, so the bd difference lives in which
+      # toolchain a flake output builds, not in which commit is released:
+      #
+      #   1.3.4  Beads v1.3.4 was cut at 7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde. It adds no
+      #          schema migration over 1.3.0 (both are at schema v66; bh-tc117 qualification). The
+      #          `stable` toolchain, and so `default` and `beads` (the unchanged install path of
+      #          an existing profile), ship it. It is the 1.3.x refuge for a host whose stores
+      #          are not migrated.
+      #   1.4.0  Beads v1.4.0 was cut at 98652e20e06d6e1f5d20c54533dd5640119f6bc2. It migrates the
+      #          store schema from v66 to v74 (`bd migrate schema`, one-way: a 1.3.x bd cannot
+      #          open a migrated store; the bh-wu4iq3 rehearsal and the runbook in
+      #          docs/UPGRADING.md). Only the `latest` toolchain, and the image, ship it.
+      #
+      # bh itself does not compare versions to choose: it refuses a 1.3.x bd by name only on a
+      # store already at v74 (bd_floor.require_atomic_claim). The claim floor stays 1.3.0
+      # (bd_floor.MIN_ATOMIC_CLAIM_BD). scripts/check-channel-toolchain.py --channel holds each
+      # channel's bd to its own range (stable: 1.3.4 up to but excluding 1.4.0; latest: 1.4.0).
       #
       # PIN BUMP => TRIGGER CANARY (ADR condition 9, bh-p07dv). The hive write guard is shaped by
-      # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the bd version here
+      # Dolt/bd trigger behaviour measured on exactly these binaries. Moving a bd version here
       # (then `just toolchain-metadata`) fails `just check` only if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4; docs/CONFIGURATION.md). Then run
-      # `just fence-canary` on the new binary and widen the range deliberately. A bump inside the range needs no test
-      # edit; the canary still runs on every integration land and prints the versions it proved.
-      beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";
-      beadsReleaseAssets = {
-        x86_64-linux = {
-          asset = "beads_1.3.4_linux_amd64.tar.gz";
-          hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0; docs/CONFIGURATION.md). Then
+      # run `just fence-canary` on the new binary and widen the range deliberately. A bump inside
+      # the range needs no test edit; the canary still runs on every integration land and prints
+      # the versions it proved.
+      beadsReleases = {
+        "1.3.4" = {
+          commit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";
+          assets = {
+            x86_64-linux = {
+              asset = "beads_1.3.4_linux_amd64.tar.gz";
+              hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
+            };
+            aarch64-linux = {
+              asset = "beads_1.3.4_linux_arm64.tar.gz";
+              hash = "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=";
+            };
+            aarch64-darwin = {
+              asset = "beads_1.3.4_darwin_arm64.tar.gz";
+              hash = "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=";
+            };
+          };
         };
-        aarch64-linux = {
-          asset = "beads_1.3.4_linux_arm64.tar.gz";
-          hash = "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=";
-        };
-        aarch64-darwin = {
-          asset = "beads_1.3.4_darwin_arm64.tar.gz";
-          hash = "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=";
+        "1.4.0" = {
+          commit = "98652e20e06d6e1f5d20c54533dd5640119f6bc2";
+          assets = {
+            x86_64-linux = {
+              asset = "beads_1.4.0_linux_amd64.tar.gz";
+              hash = "sha256-qhXtBkWtVszM+xUtY2yIh3o7hxXFwMSlF9py2rC4HF0=";
+            };
+            aarch64-linux = {
+              asset = "beads_1.4.0_linux_arm64.tar.gz";
+              hash = "sha256-rus63zvsXW2FpoLW5F20L2dND4dOTdF7jMdQR90jOtA=";
+            };
+            aarch64-darwin = {
+              asset = "beads_1.4.0_darwin_arm64.tar.gz";
+              hash = "sha256-K7aMZbpEdnySyJWK11+qs2sFhtoAglQwx/sK8lJyADk=";
+            };
+          };
         };
       };
-      beadsRelease = pkgs:
-        let release = beadsReleaseAssets.${pkgs.stdenv.hostPlatform.system}; in
+      # Which bd each channel's toolchain ships. `default` follows `stable` (ADR OD6 a).
+      beadsChannel = {
+        stable = "1.3.4";
+        latest = "1.4.0";
+      };
+      beadsReleaseFor = version: pkgs:
+        let
+          pin = beadsReleases.${version};
+          release = pin.assets.${pkgs.stdenv.hostPlatform.system};
+        in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "beads";
-          version = "1.3.4";
+          inherit version;
           src = pkgs.fetchurl {
-            url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/${release.asset}";
+            url = "https://github.com/gastownhall/beads/releases/download/v${version}/${release.asset}";
             inherit (release) hash;
           };
           sourceRoot = ".";
@@ -118,15 +262,17 @@
             install -Dm644 README.md CHANGELOG.md -t "$out/share/doc/beads"
             runHook postInstall
           '';
-          passthru.releaseCommit = beadsReleaseCommit;
+          passthru.releaseCommit = pin.commit;
           meta = {
             description = "Beads issue tracker for coding agents";
             homepage = "https://github.com/gastownhall/beads";
             license = pkgs.lib.licenses.mit;
             mainProgram = "bd";
-            platforms = builtins.attrNames beadsReleaseAssets;
+            platforms = builtins.attrNames pin.assets;
           };
         };
+      # The bd of the stable toolchain: what `packages.beads` and `default` install.
+      beadsRelease = beadsReleaseFor beadsChannel.stable;
 
       # In this hive's shared-server mode the standalone Dolt CLI IS the server, so its version
       # governs every database on the server. Dolt 2.7.7 is the pin since bh-e11pm: qualified on
@@ -141,7 +287,7 @@
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the Dolt version here
       # (then `just toolchain-metadata`) fails `just check` if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4; docs/CONFIGURATION.md) or names a Dolt version no
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0; docs/CONFIGURATION.md) or names a Dolt version no
       # trigger profile was measured on (exact versions only, bh-i9pfdm: an unrun patch release
       # inside the range fails too). Run `just fence-canary` on the new binary, add the version to
       # DOLT_PROFILES (tests/harness/trigger_canary.py) and widen the range deliberately. The
@@ -217,8 +363,11 @@
       # (claude-code 2.1.220, codex 0.146.0 as of the pinned rev), but claude-code is UNFREE
       # and adding it would make every `nix develop` here fail without `allowUnfree` — which
       # is the same "you accept those terms yourself" line `harness.py` already draws.
-      toolchainFor = pkgs: [
-        (beadsRelease pkgs)   # bd — deps.py, required always
+      #
+      # BY CHANNEL (bh-evydg6): the two toolchains differ in exactly one line, the bd release
+      # (`beadsChannel`); everything else is shared. `stable` is what `default` builds.
+      toolchainFor = channel: pkgs: [
+        (beadsReleaseFor beadsChannel.${channel} pkgs)   # bd — deps.py, required always
         (doltRelease pkgs)    #      deps.py, required always
         pkgs.gh               #      deps.py, required always
         pkgs.git-workspace    #      deps.py, required always. 1.10.1 prebuilt — the mise/brew
@@ -267,7 +416,8 @@
       # is the unrelated Python jq-wrapper with different syntax; picking it would fail at runtime
       # rather than here, which is the worst place for this particular mistake to surface.
       imageToolchainFor = pkgs:
-        builtins.filter (p: p != pkgs.git && p != pkgs.uv && p != pkgs.procps) (toolchainFor pkgs)
+        builtins.filter (p: p != pkgs.git && p != pkgs.uv && p != pkgs.procps)
+          (toolchainFor "latest" pkgs)
         ++ [ pkgs.jq pkgs.yq-go ];
 
       # WHAT EACH SHIPPED BINARY IS AND WHAT IT IS LICENSED UNDER (bh-8b8o.2), straight from
@@ -307,6 +457,30 @@
         let n = p.pname or p.name; in
         if n == "beads" then "bd" else if n == "yq-go" then "yq" else n;
 
+      toolchainEnv = channel: pkgs: pkgs.buildEnv {
+        name = "beadhive-local-install-toolchain";
+        paths = toolchainFor channel pkgs;
+      };
+
+      # THE CHANNEL BUNDLES (release-channels ADR Decisions 2 and 3; bh-6wfosk.3): one install
+      # per channel, `github:beadhive/beadhive/<branch>#stable` or `#latest`, carrying the Rust
+      # `bh` stamped with the channel and that channel's toolchain. `toolchain` is passed in, so
+      # the toolchain each channel ships is chosen where the outputs are listed: each channel
+      # takes its own toolchain (`toolchainFor <channel>`, bh-evydg6), so `stable` ships bd 1.3.4
+      # and only `latest` ever ships bd 1.4.0.
+      #
+      # The env NAME is the toolchain's on purpose: `setup.TOOLCHAIN_ENV_NAME` is the idempotence
+      # probe of `just local-install` and `bh setup`, and a bundle carries that toolchain, so a
+      # profile holding a bundle is not given a second, colliding `#default` beside it.
+      # `scripts/check-channel-toolchain.py --verify-bh` builds each and checks the stamp.
+      channelBundleFor = channel: toolchain: pkgs:
+        let bh = bhNativeWith { releaseChannel = channel; } pkgs; in
+        pkgs.buildEnv {
+          name = "beadhive-local-install-toolchain";
+          paths = [ bh ] ++ toolchain;
+          passthru = { inherit bh; };
+        };
+
       metadataFor = pkgs: builtins.toJSON (map (p: {
         name = binOf p;
         package = p.pname or p.name;
@@ -318,10 +492,13 @@
         let pkgs = pkgsFor system; in {
           beads = beadsRelease pkgs;
           bh = bhFor pkgs;
-          default = pkgs.buildEnv {
-            name = "beadhive-local-install-toolchain";
-            paths = toolchainFor pkgs;
-          };
+          # The channel bundles (bh-6wfosk.3, above). Each names its channel twice: once for the
+          # stamp, once for the toolchain it ships (bh-evydg6): stable bd 1.3.4, latest bd 1.4.0.
+          stable = channelBundleFor "stable" (toolchainFor "stable" pkgs) pkgs;
+          latest = channelBundleFor "latest" (toolchainFor "latest" pkgs) pkgs;
+          # ADR OD6 (a): `default` stays the stable toolchain without bh, so upgrading an
+          # existing profile never delivers bd 1.4.0 (whose store migration is one-way).
+          default = toolchainEnv "stable" pkgs;
           image = pkgs.buildEnv {
             name = "beadhive-image-toolchain";
             paths = imageToolchainFor pkgs;
@@ -331,11 +508,66 @@
           # system string spelled out or `--impure` to read builtins.currentSystem, and the docker
           # build would have to compute it. This just builds.
           metadata = pkgs.writeText "beadhive-toolchain-metadata.json" (metadataFor pkgs);
+          # The Rust `bh` in the wheel channel, with the Python payload (bh-n2g8zj).
+          bh-native = bhNativeFor pkgs;
         });
 
       checks = forAll (system:
-        let pkgs = pkgsFor system; in
-        if system == "x86_64-linux" then {
+        let pkgs = pkgsFor system; in {
+          # `packages.bh-native` runs in the wheel channel (bh-n2g8zj), in the build sandbox: no
+          # network and no uv. Forced to the payload, `bh --version` answers only if the shim ran
+          # its own venv's interpreter; the standalone channel would need uv (or the network) to
+          # install a payload under $HOME/.beadhive/payload. Shim and payload agree on the version.
+          bh-native = pkgs.runCommand "bh-native-wheel-channel" { } ''
+            export HOME="$TMPDIR/home" PATH=${pkgs.coreutils}/bin
+            bh=${self.packages.${system}.bh-native}/bin/bh
+            test "$("$bh" --version)" = "${bhVersion}"
+            test "$(BH_NATIVE=0 "$bh" --version)" = "${bhVersion}"
+            test ! -e "$HOME/.beadhive/payload"
+            touch "$out"
+          '';
+          # The channel bundles (bh-6wfosk.3), offline, with only the bundle on PATH: each `bh` is
+          # the wheel channel's, stamped with its own output name, and each carries a working bd.
+          channel-bundles = pkgs.runCommand "beadhive-channel-bundles" { } (pkgs.lib.concatMapStrings
+            (channel: let bundle = self.packages.${system}.${channel}; in ''
+              export HOME="$TMPDIR/home-${channel}" PATH=${bundle}/bin
+              test "$(bh --version)" = "${bhVersion}"
+              bh --version --json | ${pkgs.jq}/bin/jq -e \
+                '.version == "${bhVersion}" and .release_channel == "${channel}"
+                 and .release_channel_stamp == "stamped"' >/dev/null
+              bd --version >/dev/null
+              ${pkgs.coreutils}/bin/test ! -e "$HOME/.beadhive/payload"
+            '') [ "stable" "latest" ] + ''
+              ${pkgs.coreutils}/bin/touch "$out"
+            '');
+          # MEASUREMENT PARITY (bh-ppkfrd, see bhWith): every output that ships beadhive must
+          # measure, through its own env's installed_release(), the digest
+          # scripts/release-manifest.py folds from the pure wheel (the PyPI wheel, the catalogue's
+          # measured digest). A divergence names the differing files and fails the build.
+          release-measurement = let
+            measure = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./scripts/release-parity.py
+                ./scripts/release-manifest.py
+                ./src/beadhive/release_measurement.py
+              ];
+            };
+            wheelDir = self.packages.${system}.bh.beadhiveWheel;
+            outputs = {
+              bh = self.packages.${system}.bh;
+              bh-native = self.packages.${system}.bh-native;
+              stable = self.packages.${system}.stable.bh;
+              latest = self.packages.${system}.latest.bh;
+            };
+          in pkgs.runCommand "beadhive-release-measurement-parity" { } (pkgs.lib.concatStrings
+            (pkgs.lib.mapAttrsToList (name: app: ''
+              HOME="$TMPDIR/home-${name}" ${app.beadhiveVenv}/bin/python \
+                ${measure}/scripts/release-parity.py --label packages.${name} ${wheelDir}/*.whl
+            '') outputs) + ''
+              ${pkgs.coreutils}/bin/touch "$out"
+            '');
+        } // (if system == "x86_64-linux" then {
           bh-no-nix-ld = pkgs.testers.runNixOSTest {
             name = "bh-no-nix-ld";
             # CI workers without /dev/kvm still have to boot and assert the VM.
@@ -379,12 +611,12 @@
               )
             '';
           };
-        } else { });
+        } else { }));
 
       # `nix develop` for a shell with the toolchain on PATH — how install.sh drives it.
       devShells = forAll (system:
         let pkgs = pkgsFor system; in {
-          default = pkgs.mkShell { packages = toolchainFor pkgs; };
+          default = pkgs.mkShell { packages = toolchainFor "stable" pkgs; };
         });
     };
 }

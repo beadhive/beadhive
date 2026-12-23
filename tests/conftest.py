@@ -28,6 +28,17 @@ if find_spec("stateful_fixtures") is not None:
 pytest_plugins = tuple(_plugins)
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """``BH_TEST_BD`` (the bd test lane, bh-2jtgy2): make that binary the ``bd`` on PATH for this
+    process and everything it spawns; unset, nothing changes. An unusable value stops the run."""
+    from harness import bd_binary
+
+    try:
+        bd_binary.activate()
+    except bd_binary.BdTestBinaryUnusable as exc:
+        raise pytest.UsageError(str(exc)) from None
+
+
 @pytest.fixture(autouse=True)
 def _outer_broker_environment_removed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Root tests never depend on whether the outer gate ran under slots or the local engine, or
@@ -76,6 +87,24 @@ def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
     )
     monkeypatch.setattr(fleet_reader_guard, "fleet_readers", lambda: [])
     monkeypatch.setattr(fleet_reader_guard, "switches", lambda: [])
+
+
+_DOCTOR_MODULES = ("test_doctor", "test_machine_json", "test_mcp_doctor_resource")
+
+
+@pytest.fixture(autouse=True)
+def _doctor_plugin_root_off_the_checkout(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory
+) -> None:
+    """Doctor tests never read the checkout's gitignored ``.mcp.json`` (bh-vk36yr): the plugin
+    root falls back to the source checkout, so a primary checkout's local file would be read.
+    ``BH_PLUGIN_DIR`` points it at an empty scratch directory, so results are identical with and
+    without a local ``.mcp.json``. A test that sets ``BH_PLUGIN_DIR`` itself overrides this."""
+    if not request.module.__name__.rpartition(".")[2].startswith(_DOCTOR_MODULES):
+        return
+    monkeypatch.setenv(
+        "BH_PLUGIN_DIR", str(tmp_path_factory.mktemp("doctor-plugin-root", numbered=True))
+    )
 
 
 @pytest.fixture(autouse=True)

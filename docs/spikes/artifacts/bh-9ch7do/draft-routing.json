@@ -1,0 +1,32 @@
+{
+ "enabled": true,
+ "backends": [
+  {
+   "name": "gh-actions",
+   "type": "gh-actions",
+   "repository": "beadhive/beadhive",
+   "dispatch": "main-with-input",
+   "max_parallel": 20,
+   "accepts": {
+    "keys": [
+     "stateful",
+     "integration",
+     "root-composition",
+     "rust",
+     "packages",
+     "bd-cli",
+     "hq-storage",
+     "demos"
+    ]
+   },
+   "shards": {
+    "stateful": 6,
+    "integration": 8
+   }
+  },
+  {
+   "name": "factory-local",
+   "type": "local"
+  }
+ ]
+}

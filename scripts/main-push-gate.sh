@@ -68,13 +68,43 @@ gate_cmd="just check-all-native"
 # `gate` holds the SHA being pushed to $target (empty = not this push's business), because the
 # attested-green lookup below needs the tree that sha names, not merely a yes/no.
 gate=
+# `tag` / `tags`: the one tag this push carries beside the branch, if any (step 2 below reads it).
+tag=
+tags=0
 while read -r _local_ref local_sha remote_ref _remote_sha || [ -n "${_local_ref:-}" ]; do
   # A deletion (local sha all zeros) pushes no tree to test — never gate it, or `git push
   # origin :main` would run an 11-minute suite to delete a branch.
   [ "$remote_ref" = "$target" ] && [ "$local_sha" != "$zero" ] && gate=$local_sha
+  case "$remote_ref" in
+    refs/tags/?*) [ "$local_sha" != "$zero" ] && tag=${remote_ref#refs/tags/} && tags=$((tags + 1)) ;;
+  esac
 done
 
 [ -n "$gate" ] || exit 0
+
+# ── TRUST ADR AMENDMENT RX, STEP 2 (RX.6): THE RELEASE PUSH ONLY, EXPLICIT AND OPT-IN ──
+# Asked only when this push carries exactly ONE tag beside the integration branch AND
+# `just release` armed it (its release-push record exists: scripts/release_push_gate.py prepare
+# writes it only with the hive's own `release_push` switch on, after B's release keys all have a
+# proof). An ordinary `just push` carries no tag and is not asked. A push carrying a tag while a
+# record is left behind (a hand push, or one after rollback) can still reach the read below; it
+# re-checks the switch, the record (this B, this tag, this host) and every accepted release-exact
+# attestation of B, offline: no key runs and nothing remote is asked while git holds the
+# connection open. Exit 0 skips the local gate; anything else -- the switch off after rollback, a
+# record for another B or tag, no `uv` -- falls through to it, unchanged.
+#
+# WHAT THIS STILL COSTS WHEN B IS FULLY PROVEN, AND WHY IT STAYS (bh-34saje): that re-read only.
+# No key runs and no proof is re-derived; it re-verifies the proofs `prepare` read moments ago,
+# because that is the guard that every release key of B is still proven AT THE PUSH (a local red
+# recorded since, a TTL run out, the switch turned off). In v0.54.0 it took 76.7 s, nearly all of
+# it re-parsing ~21,500 run manifests once per key lookup; it now parses them once per read
+# (~17 s on the same ledger). Its last line prints how long the read took.
+common=$(git rev-parse --git-common-dir 2>/dev/null || true)
+if [ "$tags" -eq 1 ] && [ -n "$common" ] && [ -f "$common/bh/release/release-push.json" ]; then
+  if uv run --locked python scripts/release_push_gate.py hook "$gate" "$tag" --gate "$gate_cmd"; then
+    exit 0
+  fi
+fi
 
 # ── THE ONLY THING BETWEEN HERE AND THE GATE, AND IT CAN ONLY EVER REMOVE WORK (bh-ku9n9.5) ──
 # `push-main` is a named validation phase like every other point (`work.validate.push-main`),

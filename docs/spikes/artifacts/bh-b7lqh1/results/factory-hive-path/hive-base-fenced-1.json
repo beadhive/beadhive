@@ -1,0 +1,32 @@
+{
+  "label": "hive-base-fenced-1",
+  "cmd": "./scripts/isolate --profile gate -- uv run --frozen pytest -n 3 -m integration tests/test_work_container_refresh_int.py tests/test_plan_repair.py -q -p no:cacheprovider",
+  "rc": 0,
+  "wall_s": 70.2,
+  "killed": false,
+  "peak": {
+    "host_rss_kb": 1625040,
+    "host_pss_kb": 925133,
+    "container_bytes": 0,
+    "total_mb": 1587.0,
+    "host_procs": 19,
+    "servers": 3,
+    "containers": 0,
+    "dolt_containers": 0
+  },
+  "peak_bd_dolt_processes": {
+    "bd --version": 1,
+    "bd -C": 5,
+    "bd db-proxy-child": 3,
+    "bd init": 1,
+    "dolt send-metrics": 3,
+    "dolt sql-server": 3,
+    "dolt version": 2
+  },
+  "left_after": {
+    "processes": [],
+    "containers": [],
+    "tmpdir_kb": 4,
+    "tmpdir_top": []
+  }
+}

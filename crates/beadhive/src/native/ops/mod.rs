@@ -13,6 +13,7 @@ use super::argv::Invocation;
 use super::{Context, Handled};
 
 mod bd;
+mod beads_api;
 mod config_get;
 mod config_set;
 mod config_unset;
