@@ -25,7 +25,7 @@ Beadhive is conceptually, rather than how to drive it, see [beadhive.ai](https:/
 
 ## Install
 
-**Support statement.** Three install paths, in this order:
+**Support statement.** Two install paths, in this order:
 
 1. **Default, supported: the release Rust `bh`**, installed by the attested installer script,
    Homebrew or cargo binstall. The install matrix
@@ -39,8 +39,51 @@ Beadhive is conceptually, rather than how to drive it, see [beadhive.ai](https:/
    toolchain (`bd`, `dolt`, `gh`, `git-workspace`) and has the two release channels `stable` and
    `latest`. See the [release channels ADR](docs/design/release-channels-adr.md). The install
    matrix does not cover the flake.
-3. **Best-effort fallback: `uv tool install beadhive`** (the PyPI route). It works and gets
-   fixes, but it installs `bh` alone and is not part of the install matrix.
+
+`uv tool install`, pipx and pip are no longer an install path (open the notice below).
+
+<details>
+<summary><strong>Installed with uv tool install, pipx or pip? Move off now.</strong></summary>
+
+**STRONGLY recommended: move off immediately.** `uv tool install`, pipx and pip are
+**no longer the path forward** for installing `bh`. Upgrading that copy is not the fix; switch.
+
+1. **Install natively first**, by Homebrew (`brew install beadhive/tap/beadhive`), the attested
+   installer script or cargo binstall. The second choice is the Nix flake
+   (`nix profile add github:beadhive/beadhive/latest#latest`, or `stable#stable`).
+2. **Keep MCP working.** The Claude Code plugin and OpenCode run `bh-mcp`. Homebrew and the flake
+   ship it; the installer script and cargo binstall ship only `bh`, so add the link (the one
+   binary answers to both names): `ln -sf bh ~/.beadhive/bin/bh-mcp` (cargo binstall:
+   `ln -sf bh ~/.cargo/bin/bh-mcp`).
+3. **Never `uv tool uninstall` on a host that has adopted the release pointer.** This holds even
+   when nothing uses the old copy and the grep below is empty: uv deletes whatever now sits at its
+   recorded entry points, so it removes the release-pointer links `~/.local/bin/bh`, `bh-mcp` and
+   `bh-host-daemon`. The host has adopted if `ls -l ~/.local/bin/bh*` shows links into
+   `.beadhive` (or your `BH_HOME`), or `bh host runtime status` names a `current` release.
+4. **Do NOT uninstall the old copy yet** either if any of these applies:
+   - this host runs a daemon or a frame, or has any beadhive unit, and a unit, drop-in or link
+     still depends on the old copy (Frame Bridge and dolt `ExecStartPre` can still run the uv
+     environment's python). Check with
+     `grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user`
+     (macOS: `~/Library/LaunchAgents`);
+   - you use the `github` or `xtdb` extra, or plugin packages added with `--with`. There is no
+     native or flake replacement for those yet.
+5. **Otherwise remove the old copy** so it does not shadow the new one on `PATH`: whichever of
+   `uv tool uninstall beadhive`, `pipx uninstall beadhive` or `pip uninstall beadhive` matches.
+   Then open a new shell and check `bh --version` and `bh doctor`.
+
+**Hosts** (daemon or frame) move to the release pointer. On a non-frame host run
+`bh host runtime adopt` once (it may require `--allow-unverified-launcher`), then upgrade with
+`bh host runtime stage`, `switch` and `confirm`. A frame refuses that flag and switches only in a
+declared rollout; follow the [adopt runbook](docs/runbooks/adopt-release-pointer.md). See
+[Bootstrap a host](docs/HOST-RUNTIME.md#bootstrap-a-host).
+
+**Keep `uv` itself.** The native `bh` uses `uv` to fetch its Python payload; only the
+`uv tool` copy of `beadhive` goes. The `beadhive` package also stays on PyPI, because that is
+where the payload comes from. The Nix flake carries the `otel` and `release-verify` extras, and a
+release-pointer host adds one with `bh host runtime stage <version> --extra <name>`.
+
+</details>
 
 **Agents:** point your agent at [`INSTALL.md`](INSTALL.md) — the preferred install path. It
 carries a structured `install:` frontmatter block (the agent reads it, discloses the plan,
@@ -72,6 +115,10 @@ or, with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) (the sam
 cargo binstall --git https://github.com/beadhive/beadhive beadhive --no-confirm
 ```
 
+The installer script and cargo binstall ship only `bh`. The Claude Code plugin and OpenCode run
+`bh-mcp`, so add the link: `ln -sf bh ~/.beadhive/bin/bh-mcp` (cargo binstall:
+`ln -sf bh ~/.cargo/bin/bh-mcp`). Homebrew ships it.
+
 binstall does not check our GitHub build attestations, so the attested installer script above
 is the verified path. `cargo-binstall` is GPL-3.0 and is used here only as a CLI. It installs
 only the native `bh` (the standalone payload and host daemons need bh-8l975m and bh-lo4cy0.2).
@@ -89,65 +136,24 @@ pinned toolchain, in one command per channel:
 
 ```sh
 nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
-nix profile add github:beadhive/beadhive/latest#latest   # follows every release
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release (bd 1.4.0)
 bh --version --json                                      # "release_channel" is "stable" or "latest"
 ```
 
 The branch picks the release and the output picks the channel (`stable#stable`, `latest#latest`);
 the build stamps `bh` with its channel, which `bh --version --json` and `bh doctor` report. Each
 channel ships its own bd (the cutover pin, `bh-evydg6`): `stable` ships bd 1.3.4 and never takes
-bd 1.4.0, and `latest` ships bd 1.4.0 from the cutover release. The channel rules, floors and
+bd 1.4.0, and `latest` ships bd 1.4.0 (since v0.53.0). The channel rules, floors and
 promotion are in the [release channels ADR](docs/design/release-channels-adr.md). `#default` is
 the toolchain only, on bd 1.3.x (the ADR's OD6); `#bh-native` is the Python environment holding
 the platform wheel, so `bh` runs its own Python with no `uv` and no first-run download. Both
 channels carry `#bh-native` from the first release after 0.50.0; on an older tag use the toolchain
 below.
 
-### Nix toolchain plus `uv tool install` (unsupported hybrid, best-effort)
-
-**This hybrid is not a supported install path.** It is best-effort, like the PyPI route it ends
-in, and the install matrix covers neither half. For the pinned toolchain with a supported `bh`,
-use the flake's `stable#stable` / `latest#latest` above.
-
-`bh` doesn't work alone — it drives `bd`, `dolt`, `gh` and `git-workspace`. The flake is the only
-route that installs and **version-pins all of them**, from `flake.lock`. This hybrid takes the
-toolchain from the flake (`#default`) and `bh` from PyPI:
-
-```sh
-nix profile add github:beadhive/beadhive/latest#default       # bd, dolt, gh, git-workspace, git, uv, just
-uv tool install --force 'beadhive[otel]'                      # bh itself (uv came from the line above)
-bh --version                                                  # must print the released version
-```
-
-`--force` and that third line are both load-bearing, not decoration: unforced, `uv tool
-install` no-ops on a machine that already has `bh` and **still exits 0**. Measured on macOS
-with 0.7.1 installed, it reported "Installed 2 executables: bh, bh-mcp" and `bh --version`
-still said 0.7.1. This step is done when the version is right, not when the install exits 0.
-
-`latest` is a **release channel branch**, not a version: CI moves it onto each release's commit
-once that release publishes, so this line never carries a version and never needs a release-day
-edit. Don't shorten it to `github:beadhive/beadhive#default` — that resolves the *default
-branch*, which is not the latest release.
-
-The one precondition is nix, which needs root — a system daemon, and an APFS volume on macOS.
-[`INSTALL.md`](INSTALL.md#second-path-the-nix-flake-managed) carries the one-time installer, the ~130s
-/ 2–3 GB cold cost, the platform limits (macOS: Apple Silicon only) and the nix ≥ 2.30 that
-`nix profile add` needs.
-
-### Best-effort fallback: `uv tool install beadhive` (PyPI route)
-
-For machines where neither the release `bh` nor nix fits. It works, and it's genuinely one command
-— but it installs **`bh` alone**, leaving the other four tools to whatever the machine happens
-to have, including a `bd` you then install by hand (a released 1.3.x):
-
-```sh
-uv tool install --force 'beadhive[otel]'   # or: pipx install --force 'beadhive[otel]'
-bh --version                               # same check, and for the same reason
-bh setup check                             # reports which of the four tools you're missing
-```
-
-See [`INSTALL.md`](INSTALL.md#pypi-route-best-effort-fallback) for what that leaves you to keep
-matched by hand, and for the Docker route.
+The one precondition of the flake is nix, which needs root (a system daemon, and an APFS volume on
+macOS). [`INSTALL.md`](INSTALL.md#second-path-the-nix-flake-managed) carries the one-time
+installer, the ~130s / 2–3 GB cold cost, the platform limits (macOS: Apple Silicon only) and the
+nix ≥ 2.30 that `nix profile add` needs.
 
 ### First run — rung 1
 
@@ -165,7 +171,7 @@ Run `bh setup guide` to finish setup — a guided, probe-first walk from a bare 
 configured workspace. It covers the sequence above plus the parts that aren't one command
 (orgs, providers, git-workspace), checking each step's state before it acts, so it is also
 safe on a machine that is already half-configured. Reach for it if you installed via
-`brew`, `pip` or a copy-pasted command and never saw [`INSTALL.md`](INSTALL.md).
+`brew` or a copy-pasted command and never saw [`INSTALL.md`](INSTALL.md).
 
 **What that costs:** HQ is local — no backup, and no second machine yet. That's the posture,
 not an omission; wiring a remote is rung 2. See [`docs/ADOPTION.md`](docs/ADOPTION.md) for the
@@ -193,7 +199,7 @@ One line each, and who it's for:
 
 - [`docs/ADOPTION.md`](docs/ADOPTION.md) — **it works; what's the next rung?** The four rungs,
   what each buys, and what staying on yours costs.
-- [`INSTALL.md`](INSTALL.md) — **picking a route.** Managed path, PyPI and Docker, and the
+- [`INSTALL.md`](INSTALL.md) — **picking a route.** Native, the Nix flake and Docker, and the
   tradeoffs between them.
 - [`docs/ONBOARDING.md`](docs/ONBOARDING.md) — **fresh machine, step by step.** Zero to a
   configured AGF workspace with registered hives.

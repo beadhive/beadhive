@@ -33,18 +33,20 @@ and the setup Guide say the same.
   `bh host runtime rollback`. A frame switches only in a declared rollout. See
   [Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host) and the
   [adopt runbook](runbooks/adopt-release-pointer.md); the factory adopted on 2026-12-21.
-- **Best-effort fallback: `uv tool install beadhive`.** It installs `bh` alone, is not in the
-  matrix, and gets no support beyond best effort. Upgrade with
-  `uv tool install --force 'beadhive[otel]'`.
+- **`uv tool install`, pipx and pip are no longer an install path.** STRONGLY recommended: move
+  off immediately, following [Ad-hoc PyPI](#ad-hoc-pypi--the-managed-path-any-version). The
+  `beadhive` package stays on PyPI (the native `bh` downloads its payload from it), and `uv`
+  itself stays.
 
-## Prepared: bd 1.3.4 → 1.4.0 — the store migration (not run)
+## bd 1.3.4 → 1.4.0 — the store migration
 
-**Status: pin prepared (bh-evydg6), migration not run, not released.** The flake carries two
-toolchains (operator decision 2026-12-17, option A): `packages.<system>.latest` ships bd 1.4.0 and
-`packages.<system>.stable` ships bd 1.3.4, both with Dolt 2.7.7. `default` and `beads` stay on the
-stable toolchain, so upgrading an existing profile never delivers bd 1.4.0; install the latest
+**Status: the pin is released; the migration is per store.** `packages.<system>.latest` ships bd
+1.4.0 (since v0.53.0) and `packages.<system>.stable` ships bd 1.3.4, both with Dolt 2.7.7 (the
+cutover pin, `bh-evydg6`; operator decision 2026-12-17, option A). `default` and `beads` stay on
+the stable toolchain, so upgrading an existing profile never delivers bd 1.4.0; install the latest
 toolchain deliberately (`#latest`). The Docker image and `docker/toolchain-metadata.json` follow
-`latest`. `stable` is promoted by fast-forward from released tags of `main`, so the same `bh`
+`latest`. Installing bd 1.4.0 does not migrate a store: run this section for each store you have.
+`stable` is promoted by fast-forward from released tags of `main`, so the same `bh`
 ships in both: bh therefore never compares `bd` versions to decide anything but the store. It
 refuses a tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the
 bd, the store schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew
@@ -52,14 +54,12 @@ error; on a v66 store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` s
 bd 1.4.0 on a v66 store is bd's own refusal (reads fail with `database is at v66, binary expects
 v74`; migrate and pull refuse on a remote-backed store), which bh does not intercept.
 `scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:
-1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). Do not release the `latest` toolchain
-with the pin before the factory stores are on v74: production stays on bd 1.3.4 until the
-operator's GO on `bh-sdm68x`. This section is the runbook for that day. It
+1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). This section is the runbook. It
 was rehearsed on copies of all 39
 databases of the factory's shared server
 ([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)); the test lane is
-[bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Never run any step below on a live store
-before that GO.
+[bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Back up first (Phase 1) before you run any
+step on a live store.
 
 **Read this first:**
 
@@ -3412,14 +3412,23 @@ mid-command.
 
 ## Ad-hoc PyPI → the managed path (any version)
 
-Not tied to a release. This is for anyone who installed `bh` with `uv tool install` (or pipx,
-pip, brew) and wants the managed toolchain instead — the route
-[INSTALL.md](../INSTALL.md) now recommends. `bh doctor` tells you whether this applies to
-you: it reports the install plane, and `pypi` means this section is for you.
+Not tied to a release. This is for anyone who installed `bh` with `uv tool install` (or pipx or
+pip). **STRONGLY recommended: move off immediately; it is no longer the path forward.** Move to
+the native install (the release Rust `bh`), or to the Nix flake if you also want the pinned
+toolchain. `bh doctor` tells you whether this applies to you: it reports the install plane, and
+`pypi` means this section is for you.
 
-**What you gain:** `bd`, `dolt`, `gh` and `git-workspace` become installed and version-pinned
-together via `flake.lock`, instead of being whatever your machine happened to carry. **What it
-costs:** nix, which needs root — see INSTALL.md's requirements before starting.
+**Native route (first choice):** `brew install beadhive/tap/beadhive`, the attested installer
+script or cargo binstall ([INSTALL.md](../INSTALL.md#default-the-release-rust-bh)). No root and
+no workspace move: sync (step 1), install, then remove the old copy (step 3). Keep `uv`: the
+native `bh` fetches its Python payload with it.
+
+**What the flake adds:** `bd`, `dolt`, `gh` and `git-workspace` become installed and
+version-pinned together via `flake.lock`, instead of being whatever your machine happened to
+carry. **What it costs:** nix, which needs root — see INSTALL.md's requirements before starting.
+
+A host running a daemon or frame moves to the release pointer first (`bh host runtime stage`,
+`switch`, `confirm`; see [HOST-RUNTIME.md](HOST-RUNTIME.md#bootstrap-a-host)).
 
 **Docker is deliberately out of scope here.** The managed path means nix. The container image
 is a different deployment shape with its own guide ([CONTAINER.md](CONTAINER.md)), not a step
@@ -3432,9 +3441,10 @@ won't reorder it:
 
 1. **Sync your beads first**, so nothing exists only on this machine. If a later step goes
    wrong, your work is already durable.
-2. **Archive the old workspace second**, while the old install still works. Archiving before
-   reinstalling means the old tree is intact if the new install misbehaves.
-3. **Install the managed path third.** By now nothing is at risk.
+2. **Archive the old workspace second** (managed path only;
+   skip it for the native route), while the old install still works. Archiving before
+   installing means the old tree is intact if the new install misbehaves.
+3. **Install the new `bh` third.** By now nothing is at risk.
 
 ### 1. Sync beads
 
@@ -3471,20 +3481,39 @@ Two verbs that look like they fit and do **not**:
 **Verify it landed:** the archived tree is still readable at its new path, and the beads you
 synced in step 1 are still listed by `bh hive list`.
 
-### 3. Reinstall on the managed path
+### 3. Install natively (or the flake), then remove the old copy
 
-Follow [INSTALL.md](../INSTALL.md)'s managed path. `bh` itself is reinstalled by the same
-`uv tool install` you already use, so this replaces your existing `bh` in place.
+Follow [INSTALL.md](../INSTALL.md): the native route, or the flake for the managed path. After
+the installer script or cargo binstall, add the `bh-mcp` link the plugin runs
+(`ln -sf bh ~/.beadhive/bin/bh-mcp`, or in `~/.cargo/bin`).
 
-**Verify it landed:**
+**Never `uv tool uninstall` on a host that has adopted the release pointer**, even when the grep
+below is empty: uv deletes the pointer's links `~/.local/bin/bh`, `bh-mcp` and `bh-host-daemon`,
+because its receipt still lists them. The host has adopted if `ls -l ~/.local/bin/bh*` shows
+links into `.beadhive` (or your `BH_HOME`), or `bh host runtime status` names a `current` release.
+
+**Do NOT uninstall the old copy yet** either on a host with a daemon, a frame or any beadhive
+unit while a unit, drop-in or link still depends on it: units (Frame Bridge, dolt `ExecStartPre`)
+can still run the uv environment's python. Check
+`grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user`
+(macOS: `~/Library/LaunchAgents`). Keep it too while you need the `github` or `xtdb` extra or
+a `--with` plugin package; there is no native or flake replacement yet. A non-frame host runs
+`bh host runtime adopt` (possibly with `--allow-unverified-launcher`) before `stage`, `switch`
+and `confirm`; a frame follows the [adopt runbook](runbooks/adopt-release-pointer.md).
+
+Otherwise remove the old copy so it does not shadow the new one on `PATH`, with whichever of
+`uv tool uninstall beadhive`, `pipx uninstall beadhive` or `pip uninstall beadhive` matches.
+
+**Verify it landed**, in a new shell:
 
 ```sh
-bh setup check     # expect 4 of 4 — this is the whole point of the migration
+bh --version
 bh doctor          # install plane should no longer report pypi
+bh setup check     # 4 of 4 on the flake; on the native route it lists what you install yourself
 ```
 
-If `bh setup check` still reports missing tools, your shell is finding the old `bh` or the nix
-profile is not on `PATH` — `~/.nix-profile/bin` must precede the old locations.
+If `bh doctor` still reports the old copy, your shell is finding it first: check `PATH`, and for
+the flake put `~/.nix-profile/bin` ahead of the old locations.
 
 ### 4. Point the workspace at the internal root
 

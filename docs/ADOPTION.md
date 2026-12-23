@@ -2,7 +2,7 @@
 
 This is the **depth** axis: it works, so what is the next rung and what does it buy? It is not
 about *how* you install `bh` — that is [INSTALL.md](../INSTALL.md)'s route comparison (managed
-path / PyPI / Docker), and this document deliberately does not restate it.
+path / Docker), and this document deliberately does not restate it.
 
 Four rungs. Each one names what it **buys**, what it **costs**, and a **"you are here if"**
 probe you can actually run — so you can jump straight to your rung instead of reading this

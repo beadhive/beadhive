@@ -271,9 +271,10 @@ def test_020_presents_the_fork_by_consequence_not_mechanism() -> None:
     whether the four tools bh drives come with it.
     """
     choice = next(i for i in _step(20)["interactions"] if i["kind"] == "choice")
-    assert len(choice["choices"]) == 3
+    assert len(choice["choices"]) == 2, "PyPI is not offered to a new user (bh-xl9udo)"
     assert choice["choices"][0].startswith("Native"), "the supported default is offered first"
     joined = " ".join(choice["choices"])
+    assert "PyPI" not in joined
     for tool in ("bd", "dolt", "gh", "git-workspace"):
         assert tool in joined, f"the fork's consequence is stated in terms of {tool}"
     # Mechanism must not be the headline: neither install command appears in the choice text.
@@ -1071,7 +1072,7 @@ def test_the_rescue_guide_never_offers_to_install_a_harness_or_nix() -> None:
 
 
 def test_the_guide_names_the_release_pointer_for_long_running_hosts() -> None:
-    """bh-b2uvm1: a host upgrades through the pointer; `uv tool install` stays the fallback."""
+    """bh-b2uvm1: a host upgrades through the pointer; uv/pipx/pip users move off (bh-xl9udo)."""
     guide = (_GUIDE_DIR / "GUIDE.md").read_text(encoding="utf-8")
     route = (_STEPS_DIR / "020-choose-route.md").read_text(encoding="utf-8")
     for text in (guide, route):
@@ -1079,5 +1080,46 @@ def test_the_guide_names_the_release_pointer_for_long_running_hosts() -> None:
         assert "release pointer" in flat
         assert "`confirm`" in flat
     assert route.index("release Rust `bh`") < route.index("`uv tool install beadhive`")
+    assert "no longer the path forward" in " ".join(route.split())
+    assert "uv tool uninstall beadhive" in (_STEPS_DIR / "030-install-bh.md").read_text(
+        encoding="utf-8"
+    )
     install = (_STEPS_DIR / "030-install-bh.md").read_text(encoding="utf-8")
     assert install.index("brew install beadhive/tap/beadhive") < install.index("uv tool install")
+
+
+@pytest.mark.parametrize(
+    ("layout", "expected_exit"),
+    [("native", 2), ("uv", 0), ("pip-user", 0)],
+)
+def test_the_version_check_ignores_a_leftover_uv_copy_beside_a_native_bh(
+    tmp_path, layout, expected_exit
+) -> None:
+    """bh-xl9udo: a new native `bh` beside an old uv tool copy is not a MISMATCH."""
+    import os
+    import subprocess
+
+    env_dir = tmp_path / layout
+    bin_dir = env_dir / "bin"
+    stubs = tmp_path / "stubs"
+    bin_dir.mkdir(parents=True)
+    stubs.mkdir()
+    reported = "0.54.9" if layout == "native" else "0.54.5"
+    if layout == "uv":
+        (env_dir / "uv-receipt.toml").write_text("")
+    if layout == "pip-user":
+        (env_dir / "lib/python3.12/site-packages/beadhive-0.54.5.dist-info").mkdir(parents=True)
+    for path, body in (
+        (bin_dir / "bh", f"echo {reported}"),
+        (stubs / "uv", "echo 'beadhive v0.54.5'"),
+        (stubs / "brew", "exit 0"),
+        (stubs / "pipx", "exit 0"),
+        (stubs / "pip", "echo 'Version: 0.54.5'"),
+    ):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{stubs}:/usr/bin:/bin"}
+    done = subprocess.run(
+        ["sh", str(_SCRIPTS_DIR / "verify-bh-version.sh")], env=env, capture_output=True
+    )
+    assert done.returncode == expected_exit, done.stderr

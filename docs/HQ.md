@@ -1815,7 +1815,9 @@ without the table behaves exactly as before.
   "..."` appends a tombstone. A PyPI yank never revokes. `--bundle`/`--wheel` import local files (air-gapped)
   and `--trusted-root` verifies offline against a pinned `trusted_root.json`.
 - **Verification is an optional extra**: `uv tool install --force 'beadhive[release-verify]'` (sigstore,
-  Apache-2.0). The native routes install no extras, so this one needs the best-effort uv fallback.
+  Apache-2.0). The Nix flake already includes it, and a release-pointer host adds it with
+  `bh host runtime stage <version> --extra release-verify`; the other native routes need the legacy
+  uv fallback.
   Core, frames and every other command import without it.
 - **Identity policy**: issuer `https://token.actions.githubusercontent.com`; SAN
   `https://github.com/beadhive/beadhive/.github/workflows/release.yml@refs/tags/v<version>`; a

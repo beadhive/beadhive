@@ -29,12 +29,17 @@ step:
          the managed route — offer the nix installer command below, explain
          what it does to the machine, and WAIT. Do not run it. If they run
          it, re-probe and continue on `managed`. If they decline, fall
-         through to `pypi` and say plainly that declining costs rung 3 (the
+         through to `native` and say plainly that declining costs rung 3 (the
          pinned toolchain), not rung 1 (a working loop).
       3. Otherwise present the `route` choice and take the user's answer.
          `native` (the supported default, the release Rust bh) is listed
          first and is the answer when the user has no preference; it needs
-         neither nix nor root.
+         neither nix nor root. `pypi` is NOT offered here: `uv tool
+         install`, pipx and pip are no longer the path forward.
+
+      If `bh` is already on this machine from `uv tool`, pipx or pip, say
+      that moving off immediately is STRONGLY recommended, resolve one of
+      the routes above, and remove the old copy at step 030.
 
       The nix installer command to OFFER, never to run:
 
@@ -52,13 +57,12 @@ step:
       when: before
       kind: choice
       prompt: |
-        Three ways to install. They differ in what happens to the four other
+        Two ways to install. They differ in what happens to the four other
         tools `bh` drives (`bd`, `dolt`, `gh`, `git-workspace`) and in what is
         supported. Which do you want?
       choices:
         - "Native (the supported default) — the release Rust bh, from Homebrew, the attested installer script or cargo binstall. No nix, no root. Installs bh only: bd, dolt, gh and git-workspace stay whatever this machine already has, so `bh setup check` may report gaps, and that is expected rather than broken."
         - "Managed (second supported path, the Nix flake) — bd, dolt, gh and git-workspace installed and pinned together with bh, so `bh setup check` reports all four present. Costs: nix, which needs root, and about 130 seconds and 2-3 GB the first time."
-        - "PyPI (best-effort fallback) — bh only, in seconds, no toolchain. The four tools it drives stay whatever this machine already has, which may be nothing. Costs: `bh setup check` will report gaps, and that is expected rather than broken."
     - id: nix-install-handoff
       when: before
       kind: confirm
@@ -67,7 +71,7 @@ step:
         you — that needs root, and on macOS creates an encrypted APFS volume
         for /nix. Run the installer command above yourself in another
         terminal, then confirm here. Answering no is fine: this Guide falls
-        through to the PyPI route, which is exactly who that route is for.
+        through to the native route, which needs no nix.
       required: false
   on_failure:
     strategy: ask
@@ -82,7 +86,7 @@ reverse once tools are on disk.
 
 ## The support statement this fork sits inside
 
-Three install paths are supported, in this order (README, ONBOARDING Phase 2 and UPGRADING say the
+Two install paths are supported, in this order (README, ONBOARDING Phase 2 and UPGRADING say the
 same; the evidence is [`docs/spikes/bh-62jgil-install-matrix.md`](https://github.com/beadhive/beadhive/blob/main/docs/spikes/bh-62jgil-install-matrix.md)):
 
 1. **Default: the release Rust `bh`** by the installer script, Homebrew or cargo binstall. The
@@ -91,23 +95,25 @@ same; the evidence is [`docs/spikes/bh-62jgil-install-matrix.md`](https://github
    `workflow_run` triggers have not yet been exercised by a real run.
 2. **Second: the Nix flake** (`nix profile add github:beadhive/beadhive/stable#stable` or
    `.../latest#latest`; `bh --version --json` prints the channel; `stable` ships bd 1.3.4 and
-   `latest` bd 1.4.0 from the cutover release (`bh-evydg6`); see the
+   `latest` bd 1.4.0 since v0.53.0 (`bh-evydg6`); see the
    [release channels ADR](https://github.com/beadhive/beadhive/blob/main/docs/design/release-channels-adr.md)).
    This is the Guide's **managed** route.
-3. **Best-effort fallback: `uv tool install beadhive`.** This is the Guide's **pypi** route.
+
+`uv tool install beadhive`, pipx and pip (the Guide's **pypi** route) are **no longer the path
+forward**. Do not offer that route to a new user; it is recorded only when rule 1 below forces
+it. A user who already has such a copy is STRONGLY recommended to move off immediately.
 
 A long-running host (daemon, frame) takes route 1 once and then upgrades through the release
 pointer (`bh host runtime stage <version>`, `switch`, `confirm`; see
 `docs/HOST-RUNTIME.md`, "Bootstrap a host"), not by running an installer again.
 
-The fork below offers all three, because the default is now a route this Guide installs
-(`native`, step 030) alongside the two it already did (`managed`, `pypi`). The default is read
-like the PyPI route at step 040: it installs `bh` alone, so the four tools are not installed by it
-and gaps are the expected reading. Offer it first when the user has no preference.
+The fork below offers the two supported routes. The default is read like the PyPI route at step
+040: it installs `bh` alone, so the four tools are not installed by it and gaps are the expected
+reading. Offer it first when the user has no preference.
 
 ## Present it by consequence, not by mechanism
 
-"nix profile install" and "uv tool install" are mechanisms. A user choosing between them is
+"nix profile install" and "brew install" are mechanisms. A user choosing between them is
 being asked to have an opinion about package managers. The consequence is the thing they can
 actually judge:
 
@@ -117,15 +123,12 @@ actually judge:
 - **Managed** — `bh` *and* the four tools it drives, installed and version-pinned together by
   `flake.lock`. `bh setup check` reports all four present. Costs root (once, for nix) and about
   130 seconds and 2–3 GB cold, measured on Apple Silicon, almost all of it download.
-- **PyPI** — `bh` alone, from a prebuilt wheel, in seconds. The four tools it drives stay
-  whatever this machine already has. `bh setup check` will report gaps, and on this route that
-  is the expected reading, not a fault.
 
 That difference is the whole of the choice. Say it that way.
 
 ## The order is read from `INSTALL.md`, not re-argued here
 
-Release Rust `bh` first, the Nix flake second, PyPI a labelled best-effort fallback.
+Release Rust `bh` first, the Nix flake second; `INSTALL.md` lists no PyPI method.
 `INSTALL.md`'s `methods:` block is ordered by preference and its comment block carries the
 entire reasoning. Do not re-rank the routes here, and do not restate the argument:
 a second copy is correct on the day it is written and wrong the day `INSTALL.md` changes. See
@@ -160,8 +163,8 @@ it was invited onto to install a CLI.
 
 So: **offer the command, explain what it does, and wait.** If the user runs it, re-run
 `scripts/preflight.sh` and continue on the managed route. If they decline — or cannot, on a
-corporate-managed machine that forbids a root daemon — fall through to PyPI and say what that
-costs. It costs rung 3, the pinned toolchain, which `docs/ADOPTION.md` records as **orthogonal**:
+corporate-managed machine that forbids a root daemon — fall through to the native route and say
+what that costs. It costs rung 3, the pinned toolchain, which `docs/ADOPTION.md` records as **orthogonal**:
 takeable later, or never. It does not cost rung 1, which is where this Guide is going.
 
 ## What can go wrong

@@ -109,7 +109,7 @@ docker stop xtdb-beadlog             # about 1 s, exit 143: this is the clean st
 Everything is under `plugins.beadlog-xtdb`, **host-owned**, and **off by default**.
 
 ```sh
-# The native routes install no extras, so this one needs the best-effort uv fallback:
+# The native routes install no extras, so this one needs the legacy uv fallback:
 uv tool install --force 'beadhive[xtdb]'   # adds psycopg (LGPL-3.0); in a checkout: uv sync --extra xtdb
 bh config set plugins.beadlog-xtdb.enabled true
 bh config set plugins.beadlog-xtdb.data_dir /data/<real-disk>/xtdb

@@ -23,11 +23,12 @@ integration then reports unavailable.
 
 The native routes ([INSTALL.md](../INSTALL.md): the installer script, Homebrew or cargo binstall)
 put the core `bh` on the host, and the MCP server is part of it. The `[otel]` extra is a Python
-extra and **needs the best-effort uv fallback** today, because the native routes install the
+extra and **needs the legacy uv fallback** today
+(no longer the path forward), because the native routes install the
 core payload only and give you no way to add an extra to it:
 
 ```sh
-uv tool install --force 'beadhive[otel]'   # best-effort fallback; or: pip install --upgrade 'beadhive[otel]'
+uv tool install --force 'beadhive[otel]'   # legacy fallback, for this extra only; or: pip install --upgrade 'beadhive[otel]'
 ```
 
 A long-running host (daemon, frame) on the release pointer does not use this command to upgrade;

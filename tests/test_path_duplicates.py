@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -40,7 +41,13 @@ def _probes(calls=None):
         v = p.resolve().parent / "version"
         return v.read_text() if v.exists() else None
 
-    return pd.Probes(identity=pd._identity, kind=pd._kind, tool_env=pd._tool_env, version=version)
+    return pd.Probes(
+        identity=pd._identity,
+        kind=pd._kind,
+        tool_env=pd._tool_env,
+        version=version,
+        package_env=pd._package_env,
+    )
 
 
 @pytest.fixture
@@ -131,46 +138,52 @@ def test_channels(host):
     assert pd.detect([stray], _probes()).winner.channel == pd.OTHER
 
 
-def test_shim_wins_over_wheel_warns_and_says_how_to_fix(host):
-    shim, wheel = _shim(host), _wheel(host)
-    rep = pd.detect([shim, wheel], _probes())
-    assert rep.duplicate and rep.warn
-    assert rep.winner.path == shim
-    assert str(shim) in rep.message and "wins" in rep.message
-    assert rep.fixes == [f"{shim}: rm {shim}"]
-    text = "\n".join(pd.render_lines(rep))
-    assert "⚠" in text and "fix:" in text
+def _uv_fix(host, wheel):
+    return f"{wheel}: UV_TOOL_DIR={host / 'share/uv/tools'} uv tool uninstall beadhive"
 
 
-def test_wheel_wins_same_version_is_a_note_not_a_warning(host):
+def test_wheel_wins_over_shim_warns_and_says_to_drop_the_wheel(host):
+    """bh-xl9udo: a uv tool copy is no longer the path forward, so it is the one to remove."""
     wheel, shim = _wheel(host), _shim(host)
     rep = pd.detect([wheel, shim], _probes())
+    assert rep.duplicate and rep.warn
+    assert rep.winner.path == wheel
+    assert str(wheel) in rep.message and "wins" in rep.message
+    assert rep.fixes == [pd.HOST_CAVEAT, _uv_fix(host, wheel)]
+    text = "\n".join(pd.render_lines(rep))
+    assert "⚠" in text and "fix:" in text and "uv tool install" not in text
+
+
+def test_shim_wins_same_version_is_a_note_not_a_warning(host):
+    shim, wheel = _shim(host), _wheel(host)
+    rep = pd.detect([shim, wheel], _probes())
     assert rep.duplicate and not rep.warn
-    assert rep.fixes == [f"{shim}: rm {shim}"]
+    assert rep.fixes == [pd.HOST_CAVEAT, _uv_fix(host, wheel)]
     assert pd.render_lines(rep)[0].startswith("note:")
 
 
-def test_stale_uv_tool_install_behind_newer_shim(host):
+def test_stale_uv_tool_install_ahead_of_newer_brew_drops_the_uv_copy(host):
     old = _wheel(host, version="bh 0.40.0")
     brew = _plant(host, "opt/homebrew/Cellar/beadhive/0.43.0/bin/bh", ELF, "bh 0.43.0")
     rep = pd.detect([old, brew], _probes())
     assert rep.warn and "stale" in rep.message
-    assert any("brew uninstall beadhive" in f for f in rep.fixes)
+    assert rep.fixes == [pd.HOST_CAVEAT, _uv_fix(host, old)]
 
 
-def test_three_copies_list_a_fix_for_every_non_wheel_copy(host):
+def test_three_copies_list_a_fix_for_every_non_native_copy(host):
     shim = _shim(host)
     brew = _plant(host, "opt/homebrew/Cellar/beadhive/0.43.0/bin/bh", ELF, "bh 0.43.0")
-    rep = pd.detect([shim, _wheel(host), brew], _probes())
-    assert len(rep.fixes) == 2 and ".;" not in rep.message and ")." not in rep.message
+    stray = _plant(host, "venv/bin/bh", SCRIPT, "bh 0.43.0")
+    rep = pd.detect([shim, _wheel(host), brew, stray], _probes())
+    assert len(rep.fixes) == 3 and ".;" not in rep.message and ")." not in rep.message
 
 
-def test_wheel_in_front_of_stale_wheel_is_reported_with_uv_fix(host):
+def test_without_a_native_copy_every_shadowed_one_gets_a_fix(host):
     new = _plant(host, "venv/bin/bh", SCRIPT, "bh 0.43.0")
     old = _wheel(host, body=SCRIPT, version="bh 0.40.0")
     rep = pd.detect([new, old], _probes())
     assert rep.warn
-    assert len(rep.fixes) == 1 and rep.fixes[0].startswith(f"{new}: remove {new}")
+    assert rep.fixes == [pd.HOST_CAVEAT, _uv_fix(host, old)]
 
 
 def test_path_candidates_uses_the_given_path_only(host):
@@ -197,14 +210,14 @@ def test_setup_check_payload_carries_the_advisory(host, monkeypatch):
 
 
 def test_doctor_warning_reports_winner_and_fix(host, monkeypatch):
-    shim, wheel = _shim(host), _wheel(host)
-    _patched_path(monkeypatch, pd.detect([shim, wheel], _probes()))
+    wheel, shim = _wheel(host), _shim(host)
+    _patched_path(monkeypatch, pd.detect([wheel, shim], _probes()))
     (warning,) = doctor._duplicate_bh_warnings()
-    assert str(shim) in warning and "wins" in warning and "fix:" in warning
+    assert str(wheel) in warning and "wins" in warning and "fix:" in warning
 
 
-def test_doctor_silent_when_wheel_wins_with_same_version(host, monkeypatch):
-    _patched_path(monkeypatch, pd.detect([_wheel(host), _shim(host)], _probes()))
+def test_doctor_silent_when_the_shim_wins_with_same_version(host, monkeypatch):
+    _patched_path(monkeypatch, pd.detect([_shim(host), _wheel(host)], _probes()))
     assert doctor._duplicate_bh_warnings() == []
 
 
@@ -216,17 +229,17 @@ def test_doctor_silent_without_duplicates(host, monkeypatch):
 def test_install_section_reports_a_non_warning_duplicate_in_json_and_text(
     host, monkeypatch, capsys
 ):
-    wheel, shim = _wheel(host), _shim(host)
-    _patched_path(monkeypatch, pd.detect([wheel, shim], _probes()))
+    shim, wheel = _shim(host), _wheel(host)
+    _patched_path(monkeypatch, pd.detect([shim, wheel], _probes()))
     data = doctor._data_install({})
     dup = data["duplicate_bh"]
     assert dup["duplicate"] and not dup["warn"]
-    assert dup["winner"] == str(wheel)
-    assert [c["path"] for c in dup["candidates"]] == [str(wheel), str(shim)]
-    assert dup["fixes"] == [f"{shim}: rm {shim}"]
+    assert dup["winner"] == str(shim)
+    assert [c["path"] for c in dup["candidates"]] == [str(shim), str(wheel)]
+    assert dup["fixes"] == [pd.HOST_CAVEAT, _uv_fix(host, wheel)]
     doctor._render_install(data)
     out = capsys.readouterr().out
-    assert "note: duplicate bh on PATH" in out and str(wheel) in out and f"fix: {shim}: rm" in out
+    assert "note: duplicate bh on PATH" in out and str(shim) in out and "fix: " in out
     assert "⚠ duplicate" not in out
     assert doctor._duplicate_bh_warnings() == []
 
@@ -251,4 +264,46 @@ def test_shadowed_wheel_in_another_tool_dir_gets_uv_tool_dir_prefix(host):
     new = _wheel(host)
     other = _plant(host, "alt-tools/beadhive/bin/bh", ELF, "bh 0.43.0", receipt=True)
     rep = pd.detect([new, other], _probes())
-    assert rep.fixes == [f"{other}: UV_TOOL_DIR={host / 'alt-tools'} uv tool uninstall beadhive"]
+    uv_fix = f"{other}: UV_TOOL_DIR={host / 'alt-tools'} uv tool uninstall beadhive"
+    assert rep.fixes == [pd.HOST_CAVEAT, uv_fix]
+
+
+def _wheel_env(host, rel, marker=None):
+    bh = _plant(host, f"{rel}/bin/bh", ELF, "bh 0.43.0")
+    info = host / rel / "lib/python3.12/site-packages/beadhive-0.43.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "RECORD").write_text("../../../bin/bh,sha256=x,1\n")
+    if marker:
+        (host / rel / marker).write_text("")
+    return bh
+
+
+@pytest.mark.parametrize("marker", [None, "pipx_metadata.json"])
+def test_a_pip_or_pipx_platform_wheel_is_not_a_native_shim(host, marker):
+    wheel = _wheel_env(host, "venvs/beadhive", marker)
+    rep = pd.detect([wheel, _shim(host)], _probes())
+    assert rep.candidates[0].channel == pd.PYTHON_PACKAGE and rep.warn
+    assert rep.fixes[0] == pd.HOST_CAVEAT
+    assert "uninstall beadhive" in rep.fixes[1] and ": rm " not in rep.fixes[1]
+
+
+@pytest.mark.parametrize("marker", [".bh-release", ".bh-stamp"])
+def test_a_wheel_installed_by_a_native_route_stays_native(host, marker):
+    bh = _wheel_env(host, "releases/0.43.0", marker)
+    assert pd.detect([bh], _probes()).winner.channel == pd.STANDALONE_SHIM
+
+
+def test_a_nix_store_copy_is_never_removed_with_rm():
+    store = "/nix/store/abc-beadhive/bin/bh"
+    c = pd.Candidate(Path(store), store, pd.KIND_BINARY, pd.STANDALONE_SHIM, None)
+    assert pd._fix_for(c).startswith("`nix profile remove`")
+
+
+@pytest.mark.parametrize("venv", [True, False])
+def test_the_pip_fix_names_a_python_that_exists(host, venv):
+    wheel = _wheel_env(host, "prefix")
+    if venv:
+        (host / "prefix/pyvenv.cfg").write_text("")
+    rep = pd.detect([wheel, _shim(host)], _probes())
+    python = str(host / "prefix/bin/python") if venv else "python3"
+    assert rep.fixes[1] == f"{wheel}: {python} -m pip uninstall beadhive"

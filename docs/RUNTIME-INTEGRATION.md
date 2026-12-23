@@ -153,7 +153,7 @@ refuses them (`runtime_conflict`) rather than dropping them.
 1. **Install the package** that provides the runtime, into the environment of the `bh` that is on
    `PATH`: the loop claims each bead through a `bh work next` subprocess found on `PATH`, so a
    plugin installed anywhere else is invisible to it. For example
-   `uv tool install --force --with gc-runtime beadhive` (best-effort uv fallback: the native routes
+   `uv tool install --force --with gc-runtime beadhive` (legacy uv fallback: the native routes
    install no plugin packages, so a plugin package needs the Python environment; or
    `pip install gc-runtime` into that same environment), where `gc-runtime` stands for your package.
 2. **Declare the entry point** in that package's `pyproject.toml`. The entry-point *name* is the

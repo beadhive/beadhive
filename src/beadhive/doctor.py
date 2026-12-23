@@ -2189,7 +2189,7 @@ def _render_install(d: dict) -> None:
 
 
 def _render_legacy_plane(legacy: dict | None) -> None:
-    """The posture-2 line: you are on the unmanaged path, here is what managed buys YOU.
+    """The posture-2 line: move off PyPI to the native install, and what managed buys YOU.
 
     ONE place, ONCE per invocation — it hangs off the Install section rather than repeating
     per-section, because advice a reader meets three times reads as nagging and gets skipped the
@@ -2202,6 +2202,8 @@ def _render_legacy_plane(legacy: dict | None) -> None:
     if legacy is None:
         return
     typer.echo("  ⚠ unmanaged install path (PyPI) — bh is installed, its dependencies are not")
+    for line in install_plane.MOVE_OFF_PYPI:
+        typer.echo(f"    {line.strip()}")
     if legacy["unmanaged"]:
         typer.echo(f"    missing on this machine: {', '.join(legacy['unmanaged'])}")
     else:
@@ -2209,7 +2211,7 @@ def _render_legacy_plane(legacy: dict | None) -> None:
         # does not apply to me" — which is the reading that keeps a partially-migrated host
         # where it is.
         typer.echo("    all four present, but unpinned — versions are whatever this machine has")
-    typer.echo("    the managed path installs and pins bd, dolt, gh and git-workspace together")
+    typer.echo("    the Nix flake (managed path) also pins bd, dolt, gh and git-workspace")
     typer.echo("    migrate: docs/UPGRADING.md — 'Ad-hoc PyPI → the managed path'")
 
 
@@ -2241,7 +2243,10 @@ def _render_observability(d: dict) -> None:
     if d["otel_libs"]:
         typer.echo("  otel libs: available")
     else:
-        typer.echo("  otel libs: unavailable (install: pip install 'beadhive[otel]')")
+        typer.echo(
+            "  otel libs: unavailable (beadhive[otel]: the Nix flake includes it; a "
+            "release-pointer host stages with --extra otel)"
+        )
     typer.echo(f"  endpoint: {d['endpoint'] or '(not set)'}")
 
 
@@ -3909,7 +3914,7 @@ def _duplicate_bh_warnings() -> list[str]:
         report = path_duplicates.detect_on_path()
     except Exception:  # a warning source must never take doctor down
         return []
-    # A shadowed copy behind the wheel's own matching `bh` is a setup-check note, not a doctor
+    # A shadowed copy behind a native matching `bh` is a setup-check note, not a doctor
     # warning: doctor's list is for things to act on.
     if not report.duplicate or not report.warn:
         return []

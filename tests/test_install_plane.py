@@ -12,6 +12,7 @@ call sites. The TOOL was right — bh comes from uv on every plane — but the a
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -77,7 +78,7 @@ def test_a_provisioned_upgrade_names_both_halves_and_keeps_the_pin():
     reinstall silently moves the host off the version its tag established."""
     steps = install_plane.upgrade_steps(install_plane.PROVISIONED, pin="0.8.0")
 
-    assert steps == ["nix profile upgrade", "uv tool install --force 'beadhive[otel]==0.8.0'"]
+    assert steps == ["nix profile upgrade --all", "uv tool install --force 'beadhive[otel]==0.8.0'"]
 
 
 def test_an_unknown_pin_yields_an_honest_unpinned_command():
@@ -97,16 +98,49 @@ def test_a_container_is_never_told_to_reinstall():
     assert "rebuild the image" in described
 
 
-def test_the_pypi_path_still_gets_a_command_and_a_caveat():
-    """DISCOURAGED, not refused: it installs bh and none of its dependencies. Telling an operator
-    their install is wrong while withholding how to update it helps nobody, so the command is
-    given and the gap named once — pointing at the verb that shows it rather than restating a
-    tool list that would drift."""
+def test_the_pypi_path_is_told_to_move_off():
+    """bh-xl9udo: uv tool, pipx and pip are no longer the path forward, so the advice is how to
+    leave, never how to upgrade in place."""
     described = "\n".join(install_plane.describe(install_plane.PYPI))
 
-    assert "uv tool upgrade beadhive" in described
-    assert "bh setup check" in described
-    assert "ONLY" in described
+    assert "move off" in described
+    assert "uv tool upgrade" not in described
+    assert "brew install beadhive/tap/beadhive" in described
+    assert "uv tool uninstall beadhive" in described
+    assert "release pointer" in described
+    command = described.index("otherwise: uv tool uninstall")
+    assert described.index("NEVER uv tool uninstall on a host that adopted") < command
+    assert described.index("do NOT uninstall") < command
+    assert "~/Library/LaunchAgents" in described
+    assert "bh-mcp" in described and "bh host runtime adopt" in described
+
+
+@pytest.mark.parametrize("plane", [install_plane.NATIVE, install_plane.FLAKE])
+def test_a_moved_host_is_never_told_to_move_or_to_use_uv_tool(plane):
+    described = "\n".join(install_plane.describe(plane))
+
+    assert described.startswith("upgrade:")
+    assert "move off" not in described
+    assert "uv tool" not in described
+
+
+def test_a_stamped_native_payload_and_a_nix_store_package_are_not_pypi(
+    installed_not_editable, tmp_path
+):
+    env = tmp_path / "payload" / "0.54.9"
+    pkg = env / "lib" / "python3.12" / "site-packages" / "beadhive"
+    pkg.mkdir(parents=True)
+    profile = tmp_path / "profile"
+    profile.mkdir()
+
+    absent = tmp_path / "absent"
+    assert install_plane.detect(package_dir=pkg, profile_bin=absent) == install_plane.PYPI
+    (env / ".bh-stamp").write_text("{}")
+    for bin_dir in (absent, profile):
+        assert install_plane.detect(package_dir=pkg, profile_bin=bin_dir) == install_plane.NATIVE
+
+    store = Path("/nix/store/x-beadhive/lib/python3.12/site-packages/beadhive")
+    assert install_plane.detect(package_dir=store, profile_bin=absent) == install_plane.FLAKE
 
 
 def test_an_undetermined_plane_lists_candidates_instead_of_guessing():
@@ -115,8 +149,9 @@ def test_an_undetermined_plane_lists_candidates_instead_of_guessing():
     described = "\n".join(install_plane.describe(install_plane.UNKNOWN, pin="0.8.0"))
 
     assert "could not determine" in described
-    assert "nix profile upgrade" in described  # the provisioned candidate
-    assert "uv tool upgrade beadhive" in described  # the pypi candidate
+    assert "nix profile upgrade --all" in described  # the provisioned candidate
+    assert "brew install beadhive/tap/beadhive" in described  # the pypi candidate
+    assert "uninstall beadhive" not in described
     assert "just install" in described  # the editable candidate
 
 
@@ -329,19 +364,13 @@ def test_an_undetermined_plane_lists_the_release_pointer_with_its_condition():
             install_plane.PROVISIONED,
             [
                 "upgrade (both steps — the toolchain and bh are pinned separately):",
-                "           nix profile upgrade",
+                "           nix profile upgrade --all",
                 "           uv tool install --force 'beadhive[otel]==0.8.0'",
             ],
         ),
         (
             install_plane.PYPI,
-            [
-                "upgrade: uv tool upgrade beadhive",
-                "         note: this path installs bh ONLY — bd, dolt, gh and git-workspace "
-                "are not",
-                "         pinned with it (the provisioned plane pins all four via flake.lock).",
-                "         `bh setup check` reports which are missing.",
-            ],
+            list(install_plane.MOVE_OFF_PYPI),
         ),
     ],
 )
@@ -384,3 +413,39 @@ def test_an_unreadable_host_config_means_could_not_tell(monkeypatch):
     monkeypatch.setattr(host, "frame_enrolled", _boom)
 
     assert install_plane._frame_enrolled() is None
+
+
+@pytest.mark.parametrize("metadata", ["uv-receipt.toml", "pipx_metadata.json"])
+def test_a_uv_or_pipx_env_is_pypi_even_with_a_nix_profile(
+    installed_not_editable, tmp_path, metadata
+):
+    env, profile = tmp_path / "env", tmp_path / "profile"
+    env.mkdir()
+    profile.mkdir()
+    pkg = env / "lib" / "python3.12" / "site-packages" / "beadhive"
+
+    def plane():
+        return install_plane.detect(package_dir=pkg, profile_bin=profile, prefix=env)
+
+    assert plane() == install_plane.PROVISIONED
+    (env / metadata).write_text("")
+    assert plane() == install_plane.PYPI
+
+
+@pytest.mark.parametrize(
+    ("direct_url", "source"),
+    [
+        ('{"url": "file:///src/beadhive", "dir_info": {}}', True),
+        ('{"url": "https://x/beadhive.whl", "archive_info": {}}', False),
+        (None, False),
+    ],
+)
+def test_a_just_install_source_build_is_not_told_to_move_off(monkeypatch, direct_url, source):
+    import importlib.metadata as md
+
+    class _Dist:
+        def read_text(self, _name):
+            return direct_url
+
+    monkeypatch.setattr(md, "distribution", lambda _name: _Dist())
+    assert install_plane._is_source_build() is source

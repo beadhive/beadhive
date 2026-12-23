@@ -387,6 +387,11 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("host_runtime_stage.py", "write_seal", ".bh-release")
     | _owned("host_runtime_stage.py", "_build", ".inuse")
     | _owned("host_runtime_stage.py", "unused", ".inuse")
+    # The native shim's payload stamp inside $BH_HOME/payload/<v> (crates/beadhive/src/stamp.rs),
+    # read to tell a native install from a PyPI one; an environment directory, not a repo.
+    | _owned("install_plane.py", "_is_native_payload", ".bh-stamp")
+    # Same stamp, and the release seal, read on a PATH candidate's environment directory.
+    | _owned("path_duplicates.py", "_package_env", ".bh-release", ".bh-stamp")
     # uv's own cache lock file inside the uv cache directory (not repo-private state); the
     # reclaim probe only flocks it non-blocking to see whether a uv process holds the cache.
     | _owned("validation_uv_reclaim.py", "cache_in_use", ".lock")

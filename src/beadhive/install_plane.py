@@ -20,14 +20,15 @@ cannot see:
                 healthy. `uv tool upgrade` there upgrades a uv env nothing runs. A frame switches
                 only in a declared rollout, through the launcher with `--rollout`
                 (docs/runbooks/adopt-release-pointer.md 8.3), so its advice names that path.
-  PYPI          `uv tool upgrade beadhive` — the original install path, and now DISCOURAGED. It
+  NATIVE        the release Rust `bh` (installer, Homebrew, cargo binstall) running its payload
+                from $BH_HOME/payload/<v>. Upgraded by running the same route again.
+  FLAKE         a Nix flake bundle (the running package is in the Nix store). Upgraded by
+                installing the same output again.
+  PYPI          MOVE OFF (bh-xl9udo) — `uv tool install`, pipx and pip are no longer the path
+                forward, so the advice is how to leave, never `uv tool upgrade`. It
                 installs bh and nothing else: bd, dolt, gh and git-workspace are whatever the
-                machine happens to carry, where the provisioned plane pins all four through
-                flake.lock. So an upgrade here moves bh and leaves its dependencies wherever they
-                were. The command is still given — an operator on this path needs to be able to
-                upgrade — with one line naming what it does not cover and the verb that shows the
-                gap (`bh setup check`). Discouraged, not refused: telling someone their existing
-                install is wrong while withholding how to update it helps nobody.
+                machine happens to carry. `uv` itself stays: the native bh fetches its Python
+                payload with it.
 
 WHY A VERSION IS NEVER SPELLED HERE. `scripts/release-pin.sh` derives the pin from the checkout
 so that "the tag names the PyPI release" holds by construction rather than by discipline; its
@@ -55,6 +56,8 @@ PROVISIONED = "provisioned"
 EDITABLE = "editable"
 RELEASE_POINTER = "release-pointer"
 PYPI = "pypi"
+NATIVE = "native"
+FLAKE = "flake"
 UNKNOWN = "unknown"
 
 #: The runbook every release-pointer hint cites: section 5 (switch), 6 (rollback), 8.3 (a frame).
@@ -64,6 +67,15 @@ RUNBOOK = "docs/runbooks/adopt-release-pointer.md"
 #: `doctor._devshell_only_warnings` already treats as "the PATH that survives leaving the
 #: devshell". Its presence is what distinguishes a provisioned host from an ad-hoc PyPI install.
 _NIX_PROFILE_BIN = Path.home() / ".nix-profile" / "bin"
+
+#: Where a flake bundle's package resolves.
+_NIX_STORE = Path("/nix/store")
+
+#: The stamp the native shim writes into each payload environment (crates/beadhive/src/stamp.rs).
+_PAYLOAD_STAMP = ".bh-stamp"
+
+#: What uv tool and pipx leave at the root of the environments they manage.
+_TOOL_ENV_METADATA = ("uv-receipt.toml", "pipx_metadata.json")
 
 
 @dataclass(frozen=True)
@@ -126,7 +138,9 @@ def _current_release(home: Path, is_version: Callable[[object], bool]) -> str | 
     return target.name
 
 
-def detect(*, package_dir: Path | None = None, profile_bin: Path | None = None) -> str:
+def detect(
+    *, package_dir: Path | None = None, profile_bin: Path | None = None, prefix: Path | None = None
+) -> str:
     """Which plane this bh is running under.
 
     Order IS the policy, so it is stated rather than left to if/elif accident. A host can satisfy
@@ -142,23 +156,60 @@ def detect(*, package_dir: Path | None = None, profile_bin: Path | None = None) 
          PROVISIONED, because an adopted host usually still has its nix profile — the factory
          does — and the nix answer there upgrades a uv env nothing runs. Under ``releases/<v>``
          without the seal or the pointer is a host mid-stage or mid-adopt: UNKNOWN, not a guess.
-      4. PROVISIONED vs PYPI last, and only these two need a filesystem tell — the nix toolchain
-         profile that `just local-install` step 1 creates.
+      4. NATIVE and FLAKE next (bh-xl9udo): a stamped ``$BH_HOME/payload/<v>`` environment, or a
+         package in the Nix store. Both come before PROVISIONED and PYPI, so a user who has
+         already moved is never told to move, or to `uv tool install`.
+      5. PROVISIONED vs PYPI last. uv tool or pipx metadata on `sys.prefix` is PYPI whatever
+         else is there; otherwise the tell is the nix toolchain profile.
 
-    `package_dir`/`profile_bin` are injected for tests; production passes neither.
+    A source build (`just install`) reads as EDITABLE, and a `sys.prefix` holding uv tool or
+    pipx metadata is PYPI even with a nix profile present.
+
+    `package_dir`/`profile_bin`/`prefix` are injected for tests; production passes none.
     """
     from .compose import in_container  # lazy: compose pulls in typer/run
 
     if in_container():
         return CONTAINER
-    if _is_editable(package_dir):
+    if _is_editable(package_dir) or _is_source_build():
         return EDITABLE
     pointer = release_pointer(package_dir or Path(__file__).resolve().parent)
     if pointer is not None:
         return RELEASE_POINTER if pointer.adopted else UNKNOWN
+    resolved = package_dir or Path(__file__).resolve().parent
+    if _is_native_payload(resolved):
+        return NATIVE
+    if resolved.is_relative_to(_NIX_STORE):
+        return FLAKE
+    env = prefix or Path(sys.prefix)
+    if any((env / name).is_file() for name in _TOOL_ENV_METADATA):
+        return PYPI
     if (profile_bin or _NIX_PROFILE_BIN).is_dir():
         return PROVISIONED
     return PYPI
+
+
+def _is_source_build() -> bool:
+    """True for a non-editable install built from a directory: `just install` from a checkout.
+
+    PEP 610 records `dir_info` for a directory and `archive_info` for a downloaded wheel.
+    """
+    import importlib.metadata as md
+    import json
+
+    try:
+        info = json.loads(md.distribution("beadhive").read_text("direct_url.json") or "{}")
+        return "dir_info" in info and not info["dir_info"].get("editable")
+    except Exception:  # noqa: BLE001 - absent or malformed metadata is "not a source build"
+        return False
+
+
+def _is_native_payload(package_dir: Path) -> bool:
+    """True when `package_dir` is inside a stamped ``payload/<v>`` environment."""
+    return any(
+        anc.parent.name == "payload" and (anc / _PAYLOAD_STAMP).is_file()
+        for anc in package_dir.parents
+    )
 
 
 def _is_editable(package_dir: Path | None = None) -> bool:
@@ -218,9 +269,15 @@ def upgrade_steps(
     if plane == PROVISIONED:
         # BOTH halves. flake.lock and the release pin move independently, so naming only the uv
         # step leaves the toolchain behind — silently, until a verb wants a bd the profile lacks.
-        return ["nix profile upgrade", f"uv tool install --force {spec}"]
+        return ["nix profile upgrade --all", f"uv tool install --force {spec}"]
+    if plane == NATIVE:
+        return ["brew upgrade beadhive"]
+    if plane == FLAKE:
+        return ["nix profile upgrade --all"]
     if plane == PYPI:
-        return ["uv tool upgrade beadhive"]
+        # Leaving, not upgrading. No uninstall step here: removing the old copy is destructive
+        # on a host that still depends on it, so only MOVE_OFF_PYPI names it, after the caveat.
+        return ["brew install beadhive/tap/beadhive"]
     return []
 
 
@@ -238,8 +295,15 @@ CONDITIONS = {
         "if bh resolves under $BH_HOME/releases/<v> through `current` (an adopted host; "
         f"a frame switches with --rollout, {RUNBOOK} 8.3)"
     ),
-    PROVISIONED: "if `just local-install` provisioned it (a ~/.nix-profile toolchain)",
-    PYPI: "if it came from a plain `uv tool install beadhive` (no nix profile)",
+    PROVISIONED: (
+        "if it has a ~/.nix-profile toolchain and bh is not a uv tool or pipx install (those "
+        "read as pypi, `just local-install` from PyPI included)"
+    ),
+    PYPI: (
+        "if it came from `uv tool install`, pipx or pip: move off, it is no longer the path "
+        "forward (never `uv tool uninstall` on a host that adopted the release pointer, nor "
+        "while a unit or link depends on it)"
+    ),
     EDITABLE: "if bh runs from a source checkout",
 }
 
@@ -280,6 +344,29 @@ def _describe_release_pointer(
     return lines
 
 
+#: The advice on the PyPI plane: leave it. The one place this text is written.
+MOVE_OFF_PYPI = (
+    "move off: this bh came from uv tool, pipx or pip, which is no longer the path forward.",
+    "         STRONGLY recommended: move to the native install now.",
+    "           1. brew install beadhive/tap/beadhive",
+    "              (or the attested installer script, or the Nix flake; see INSTALL.md)",
+    "              installer and cargo binstall ship no bh-mcp; add it next to bh:",
+    "              ln -sf bh ~/.beadhive/bin/bh-mcp",
+    "           2. NEVER uv tool uninstall on a host that adopted the release pointer",
+    "              (`ls -l ~/.local/bin/bh*` shows links into .beadhive): uv deletes them.",
+    "              do NOT uninstall yet on another daemon, frame or beadhive-unit host",
+    "              while a unit, drop-in or link depends on this copy. Check:",
+    "              grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user",
+    "              (macOS: ~/Library/LaunchAgents)",
+    "              nor while you need the github or xtdb extra or a --with plugin package.",
+    "           3. otherwise: uv tool uninstall beadhive",
+    "              (or: pipx uninstall / pip uninstall beadhive)",
+    "         hosts: `bh host runtime adopt` (non-frame; may need --allow-unverified-launcher),",
+    "         then `stage`, `switch`, `confirm`; see docs/HOST-RUNTIME.md.",
+    "         keep `uv` itself: the native bh uses it to fetch its Python payload.",
+)
+
+
 def describe(
     plane: str, *, pin: str = "", frame: bool | None = False, home: Path | None = None
 ) -> list[str]:
@@ -307,19 +394,21 @@ def describe(
             lines.append(f"           {p:<16} {' && '.join(upgrade_steps(p, pin=pin))}")
             lines.append(f"           {'':<16} {CONDITIONS[p]}")
         return lines
+    if plane == NATIVE:
+        return [
+            "upgrade: run the route you installed with again: `brew upgrade beadhive`, or the",
+            "         attested installer script or `cargo binstall` for the new release.",
+        ]
+    if plane == FLAKE:
+        return [
+            "upgrade: install the same flake output again (`stable#stable` or `latest#latest`),",
+            "         or `nix profile upgrade --all`.",
+        ]
     steps = upgrade_steps(plane, pin=pin)
     if not steps:
         return []
     if plane == PYPI:
-        # The original install path, now discouraged: it carries bh and none of its dependencies.
-        # Still answered — someone on it needs to upgrade — with the gap named once, and pointing
-        # at the verb that shows it rather than restating a list that would drift.
-        return [
-            f"upgrade: {steps[0]}",
-            "         note: this path installs bh ONLY — bd, dolt, gh and git-workspace are not",
-            "         pinned with it (the provisioned plane pins all four via flake.lock).",
-            "         `bh setup check` reports which are missing.",
-        ]
+        return list(MOVE_OFF_PYPI)
     if len(steps) == 1:
         return [f"upgrade: {steps[0]}"]
     return ["upgrade (both steps — the toolchain and bh are pinned separately):"] + [
