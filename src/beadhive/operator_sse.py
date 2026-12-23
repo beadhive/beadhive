@@ -981,7 +981,8 @@ class OperatorEventRelay:
 
         ``asyncio`` cannot stop a thread-pool function once it has begun. Shielding and then
         draining the future makes the relay's observer lifetime cover every source install the
-        worker can still perform.
+        worker can still perform. A cancelled call ends as cancelled even when the drained worker
+        failed: the pump retries source errors, so reporting one would leave it polling forever.
         """
 
         if self._feed_runner is not None:
@@ -1005,6 +1006,10 @@ class OperatorEventRelay:
             if cancelled:
                 raise asyncio.CancelledError
             return result
+        except Exception as exc:
+            if cancelled:
+                raise asyncio.CancelledError from exc
+            raise
         finally:
             with self._lock:
                 self._workers.discard(future)

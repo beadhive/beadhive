@@ -1330,6 +1330,34 @@ def test_close_drains_blocking_source_worker_before_removing_feed_observers(
     asyncio.run(exercise())
 
 
+def test_cancelled_feed_call_ends_as_cancelled_when_its_worker_fails(tmp_path: Path) -> None:
+    _provider, _feed, _runtime, relay = _relay(tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def failing_read() -> None:
+        entered.set()
+        release.wait(30)
+        raise operator_sources.OperatorSourceError(
+            "snapshot_source_unavailable", "The source failed.", status_code=503
+        )
+
+    async def exercise() -> None:
+        call = asyncio.create_task(relay._run_feed_call(failing_read))
+        try:
+            assert await asyncio.to_thread(entered.wait, 30)
+            call.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+        await asyncio.wait({call})
+        # A source error here would be retried by the pump, which would then outlive its cancel.
+        assert call.cancelled()
+        assert relay.retained_state()["inFlightFeedCalls"] == 0
+
+    asyncio.run(exercise())
+
+
 def test_production_process_owner_terminates_blocked_backend_within_shutdown_budget(
     tmp_path: Path, monkeypatch
 ) -> None:
