@@ -1,0 +1,18 @@
+{
+  "bead": "bh-ptoze",
+  "commit": "f75235300522dc1c18093a7636e9127924b16342",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "131c341460b69d33f37d190c9a42078a2288b03b"
+}
