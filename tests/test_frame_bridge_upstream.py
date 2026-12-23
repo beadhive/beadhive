@@ -33,6 +33,7 @@ from beadhive import (
     state_stream,
 )
 from beadhive import frame_bridge_upstream as upstream
+from harness.waits import waits_held
 
 NOW = 1_800_000_000
 REQUEST_ID = "req_" + "A" * 22
@@ -1337,12 +1338,9 @@ def test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources
                 transport=httpx.ASGITransport(app=fixture.app),
                 base_url="http://frame-bridge.invalid",
             ) as client:
-                # Stop the loop clock: the pinned headers carry a 1s deadline, which a loaded host
-                # must not turn into a 504. Order, not speed, is what this test is about.
-                loop = asyncio.get_running_loop()
-                stopped_at = loop.time()
-                with monkeypatch.context() as clock:
-                    clock.setattr(loop, "time", lambda: stopped_at)
+                # Holding the waits also stops the loop clock: the pinned headers carry a 1s
+                # deadline, which a loaded host must not turn into a 504.
+                with waits_held(monkeypatch) as outlasted:
                     response = await client.get(
                         target,
                         headers=_headers(
@@ -1350,6 +1348,7 @@ def test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources
                         ),
                     )
                 assert not gave_up.is_set(), "the directory waited for a hive source"
+                assert outlasted == [], "the directory waited a bounded time"
                 assert await asyncio.to_thread(entered.wait, 30), "no source was ever read"
                 return response
         finally:

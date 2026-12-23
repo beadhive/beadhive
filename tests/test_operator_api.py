@@ -31,6 +31,7 @@ from beadhive import (
 )
 from beadhive.agent_run_summary import Freshness
 from beadhive.public_readers import AgentRunSnapshot, Coverage
+from harness.waits import waits_held
 
 NOW = datetime(2026, 8, 24, tzinfo=UTC).isoformat().replace("+00:00", "Z")
 HIVE = "github/beadhive/beadhive"
@@ -811,17 +812,21 @@ def _fleet_cfg(count: int) -> dict:
     }
 
 
-def test_factory_directory_never_waits_on_slow_hive_sources(tmp_path: Path) -> None:
+def test_factory_directory_never_waits_on_slow_hive_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     provider = SlowHiveProvider()
     fleet = operator_sources.HIVE_REFRESH_CONCURRENCY + 4
 
     async def action(client, app):
         sources = app.state.operator_feed.sources
         try:
-            reads = await asyncio.gather(
-                *(client.get("/api/v1/factory/hives", params={"limit": 200}) for _ in range(5))
-            )
+            with waits_held(monkeypatch) as outlasted:
+                reads = await asyncio.gather(
+                    *(client.get("/api/v1/factory/hives", params={"limit": 200}) for _ in range(5))
+                )
             assert not provider.gave_up, "a directory read waited for a hive source"
+            assert outlasted == [], "a directory read waited a bounded time"
             # The pool starts its workers as refreshes are submitted, so every worker it will
             # use exists by now; once each one is held in a source, nothing more can enter.
             pool = sources.hive_summaries._executor
@@ -986,7 +991,7 @@ def test_hive_summary_cache_coalesces_dirty_storm_into_one_trailing_refresh() ->
 
 
 def test_gateway_and_frame_bridge_directory_relays_return_promptly_with_slow_sources(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     provider = SlowHiveProvider()
     cfg = _fleet_cfg(operator_sources.HIVE_REFRESH_CONCURRENCY + 2)
@@ -1018,11 +1023,13 @@ def test_gateway_and_frame_bridge_directory_relays_return_promptly_with_slow_sou
                 client=client,
             )
             try:
-                listed = await gateway.list_hives(
-                    frame_bridge.LOCAL_DESKTOP_SUBJECT, limit=50, after=None
-                )
-                directory = await bridge.directory(limit=50, cursor=None)
+                with waits_held(monkeypatch) as outlasted:
+                    listed = await gateway.list_hives(
+                        frame_bridge.LOCAL_DESKTOP_SUBJECT, limit=50, after=None
+                    )
+                    directory = await bridge.directory(limit=50, cursor=None)
                 assert not provider.gave_up, "a directory relay waited for a hive source"
+                assert outlasted == [], "a directory relay waited a bounded time"
                 # The sources really were slow: a full pool of refreshes is held in them.
                 assert await asyncio.to_thread(
                     provider.wait_active, operator_sources.HIVE_REFRESH_CONCURRENCY

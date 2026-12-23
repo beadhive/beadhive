@@ -41,6 +41,7 @@ from beadhive.daemon_contract import AuthScope
 from beadhive.public_readers import AgentRunSnapshot, Coverage
 from harness.clock import FakeClock, patch_module_time
 from harness.readiness import ReadyFifo
+from harness.waits import waits_charged
 
 NOW = datetime(2026, 8, 24, tzinfo=UTC).isoformat().replace("+00:00", "Z")
 HIVE = "github/beadhive/beadhive"
@@ -1361,8 +1362,11 @@ def test_cancelled_feed_call_ends_as_cancelled_when_its_worker_fails(tmp_path: P
 def test_production_process_owner_terminates_blocked_backend_within_shutdown_budget(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Process timeouts and the termination grace run on this clock, so the shutdown budget is
-    # checked against the time the daemon chose to spend, not the time a loaded host took.
+    # Process timeouts and the termination grace run on this clock, and so does every wait that
+    # waits_charged sees while the relay closes (loop timers, time.sleep, timed Condition and
+    # Event waits). The shutdown budget is then checked against the time the daemon chose to
+    # spend, not the time a loaded host took. A delay that harness.waits cannot see, such as a
+    # Lock.acquire(timeout=) or a select, is NOT counted here.
     clock = FakeClock()
     processes = VirtualTimeoutProcesses(clock)
     monkeypatch.setattr(state_stream_process, "subprocess", processes)
@@ -1427,7 +1431,8 @@ def test_production_process_owner_terminates_blocked_backend_within_shutdown_bud
         relay._start_pump(HIVE)
         pid = await started.await_pid()
         closing = clock.monotonic()
-        await relay.close()
+        with waits_charged(monkeypatch, clock):
+            await relay.close()
         return client, clock.monotonic() - closing, pid
 
     client, spent, pid = asyncio.run(exercise())
