@@ -38,7 +38,6 @@ def _build_product_application(**kwargs):
     )
 
 
-pytest_plugins = ["pytester"]
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "host_daemon" / "v1" / "live-contract.json"
 DOC = ROOT / "docs" / "HOST-DAEMON.md"
@@ -786,50 +785,107 @@ def test_checked_handoff_pins_the_exact_ui_endpoint_recipe_and_release_boundary(
 
 
 @pytest.mark.reads_repo(paths=["pyproject.toml", "tests/harness/test_durations.json"])
-def test_every_live_contract_cell_links_to_an_exact_collected_test(pytester, monkeypatch) -> None:
+def test_every_live_contract_cell_links_to_an_exact_collected_test() -> None:
     contract = json.loads(FIXTURE.read_text())
     evidence = contract["executableEvidence"]
 
     assert set(evidence) == EVIDENCE_CELLS
     nodes = sorted({node for cell in evidence.values() for node in cell})
     assert all(evidence.values())
-    collected = _collect_node_ids(pytester, monkeypatch, nodes)
+    collected = _collect_node_ids(nodes)
     for node in nodes:
         assert any(actual == node or actual.startswith(f"{node}[") for actual in collected), node
 
 
-class _Collector:
-    def __init__(self) -> None:
-        self.nodeids: list[str] = []
-
-    def pytest_collection_modifyitems(self, items) -> None:
-        self.nodeids.extend(item.nodeid for item in items)
-
-
-def _collect_node_ids(pytester, monkeypatch, nodes: list[str]) -> list[str]:
-    """Real pytest collection of ``nodes`` in this process, one call. pytester snapshots and
-    restores ``sys.modules``/``sys.path``; a collection error or an unknown node fails the run."""
-    monkeypatch.chdir(ROOT)
-    collector = _Collector()
-    run = pytester.inline_run(
-        "--collect-only", "-q", "-p", "no:cacheprovider", *nodes, plugins=[collector]
+def _collect(nodes: list[str]) -> subprocess.CompletedProcess[str]:
+    """Real pytest collection of ``nodes``, one call, in a fresh interpreter. An in-process run
+    (``pytester.inline_run``) restores ``sys.modules`` but not the submodule attributes it sets on
+    packages that stay loaded, so a later ``import beadhive.cli`` got stale modules (bh-n294mv)."""
+    env = {name: value for name, value in os.environ.items() if name != "PYTEST_ADDOPTS"}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *nodes],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    assert run.ret == 0, run.ret
-    return collector.nodeids
+
+
+def _collect_node_ids(nodes: list[str]) -> list[str]:
+    """The collected node ids; a collection error or an unknown node fails the run."""
+    run = _collect(nodes)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return [line for line in run.stdout.splitlines() if line.startswith("tests/") and "::" in line]
 
 
 @pytest.mark.reads_repo(paths=["pyproject.toml", "tests/harness/test_durations.json"])
-def test_the_in_process_collection_fails_on_what_collection_would_not_find(
-    pytester, monkeypatch
-) -> None:
+def test_the_collection_fails_on_what_collection_would_not_find(tmp_path: Path) -> None:
     here = "tests/test_daemon_live_contract.py"
-    ok = f"{here}::test_the_in_process_collection_fails_on_what_collection_would_not_find"
-    assert _collect_node_ids(pytester, monkeypatch, [ok]) == [ok]
-    for bad in (f"{here}::test_no_such_test", "tests/test_no_such_file.py::test_x"):
-        pytester_run = pytester.inline_run(
-            "--collect-only", "-q", "-p", "no:cacheprovider", bad, plugins=[_Collector()]
-        )
-        assert pytester_run.ret != 0, bad
+    ok = f"{here}::test_the_collection_fails_on_what_collection_would_not_find"
+    assert _collect_node_ids([ok]) == [ok]
+    broken = tmp_path / "test_broken.py"
+    broken.write_text("import no_such_module_bh_n294mv\n")
+    for bad, reason in (
+        (f"{here}::test_no_such_test", "not found"),
+        ("tests/test_no_such_file.py::test_x", "not found"),
+        (str(broken), "No module named 'no_such_module_bh_n294mv'"),
+    ):
+        run = _collect([bad])
+        assert run.returncode != 0, bad
+        assert reason in run.stdout + run.stderr, run.stdout + run.stderr
+
+
+# Loaded with ``-p`` into the child session of the test below, around its one test.
+_LATER_IMPORT_PROBE = """
+import importlib
+import sys
+
+import pytest
+
+
+def _beadhive_state():
+    return {
+        (name, attr): id(value)
+        for name, module in list(sys.modules.items())
+        if name.split(".")[0] == "beadhive"
+        for attr, value in list(vars(module).items())
+    }
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    assert "beadhive.cli" not in sys.modules, "the not-loaded case needs beadhive.cli unloaded"
+    before = _beadhive_state()
+    result = yield
+    after = _beadhive_state()
+    importlib.import_module("beadhive.cli")
+    keys = before.keys() | after.keys()
+    changed = sorted(key for key in keys if before.get(key) != after.get(key))
+    assert not changed, f"the collection changed beadhive module state: {changed[:20]}"
+    return result
+"""
+
+
+@pytest.mark.reads_repo(paths=["pyproject.toml", "tests/harness/test_durations.json"])
+def test_the_collection_leaves_no_beadhive_module_state_behind(tmp_path: Path) -> None:
+    """The case where nothing has loaded ``beadhive.cli`` yet needs its own interpreter."""
+    (tmp_path / "later_import_probe.py").write_text(_LATER_IMPORT_PROBE)
+    node = (
+        "tests/test_daemon_live_contract.py"
+        f"::{test_every_live_contract_cell_links_to_an_exact_collected_test.__name__}"
+    )
+    path = os.pathsep.join(filter(None, [str(tmp_path), os.environ.get("PYTHONPATH")]))
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-n0", "-q", "-p", "no:cacheprovider"]
+        + ["-p", "later_import_probe", node],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": path},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
 
 
 @pytest.mark.reads_repo(paths=["docs/HOST-DAEMON.md"])
