@@ -314,6 +314,11 @@ dev = [
     # operator-approved as DEV-ONLY (2026-10-17); MinIO is end-of-life and is not used. The
     # tests that need it are `integration`-marked and skip (never fail) when it is absent.
     "moto[server]>=5.1",
+    # The Dolt store backend for UNFENCED runs (bh-ry0i0n, isolation-fence-retirement ADR track
+    # B): one `dolt sql-server` container per xdist worker, reaped by Ryuk on a SIGKILL.
+    # Apache-2.0, DEV-ONLY. tests/harness/dolt_containers.py imports it lazily and the
+    # Dolt-backed tests skip with the reason when it, or Docker, is missing.
+    "testcontainers>=4.15",
     # The XTDB BeadLog loader library (beadlog-format-adr.md amendment A6), editable from the
     # workspace for DEV/CI ONLY, so the offline package gate finds its psycopg wheels in the uv
     # cache. psycopg is LGPL-3.0, outside `license_allow`: `--no-dev` keeps it out of the license
