@@ -63,12 +63,6 @@ def _stop_shared_server_best_effort(_hive_path=None) -> None:
         reap_dolt_server(server_dir)
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @contextlib.contextmanager
 def _occupy_port(port: int):
     """Bind and hold *port* on 127.0.0.1 for the duration of the block, so bd's own attempt to

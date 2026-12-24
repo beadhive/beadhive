@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +30,7 @@ from beadhive.backup_scratch import (
 from beadhive.dolt_remote import RegistryEntry, RegistryKind, RegistrySnapshot
 from beadhive.run import run
 from harness.beads import embedded_env, skip_if_no_bd
-from harness.world import reap_dolt_server
+from harness.world import free_port, reap_dolt_server
 
 NOW = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)
 SLUG = "local/org/repo"
@@ -707,20 +706,12 @@ def test_real_snapshot_with_no_prior_slot_leaves_the_registry_exactly_as_found(t
     assert res.slot.restored
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 @pytest.fixture
 def private_server(tmp_path, monkeypatch):
     """A PRIVATE bd shared server (own dir, own port): never the fleet's."""
     shared = tmp_path / "shared-server"
     monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(shared))
-    monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(_free_port()))
+    monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(free_port()))
     monkeypatch.setenv("BH_HOME", str(tmp_path / "bhhome"))
     monkeypatch.setenv("BD_NON_INTERACTIVE", "1")
     yield shared

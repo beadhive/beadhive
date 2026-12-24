@@ -39,7 +39,7 @@ import pytest
 from beadhive import dolt_health
 from beadhive.run import run
 from harness.beads import skip_if_no_bd
-from harness.world import reap_dolt_server
+from harness.world import free_port, reap_dolt_server
 
 # `dolt_server`: both cases here spawn a real server — one externally, one through bd — so each
 # holds one of the run-wide slots `conftest._bound_concurrent_dolt_servers` hands out (bh-wa3ch).
@@ -47,17 +47,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.dolt_server, skip_if_no_bd]
 
 _STARTUP_TIMEOUT = 30.0  # seconds to wait for a freshly spawned server to accept connections
 _INIT_TIMEOUT = 60
-
-
-def _free_port() -> int:
-    """Bind an OS-assigned ephemeral port, then release it. There's an inherent, small,
-    accepted TOCTOU race between release and the real server binding it — the same tradeoff
-    the unit suite's own ``_free_port`` makes."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
 
 
 def _wait_until_accepting(host: str, port: int, *, timeout: float) -> None:
@@ -81,7 +70,7 @@ def test_probe_endpoint_reachable_against_a_real_standalone_external_dolt_server
     (bd never touches it — genuinely external), answering real queries."""
     data_dir = tmp_path / "external-data"
     data_dir.mkdir()
-    port = _free_port()
+    port = free_port()
     proc = subprocess.Popen(
         [
             "dolt",
@@ -124,7 +113,7 @@ def isolated_shared_server(tmp_path, monkeypatch):
     shared_dir = tmp_path / "shared-server-dir"
     project_dir = tmp_path / "shared-hive"
     project_dir.mkdir()
-    port = _free_port()
+    port = free_port()
 
     monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(shared_dir))
     monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(port))

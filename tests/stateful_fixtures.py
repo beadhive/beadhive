@@ -694,16 +694,17 @@ def _sandbox_shared_server(tmp_path_factory, monkeypatch):
     to that real server and leave scratch databases on it — measured, not hypothetical: this
     is exactly what happened during this bead's own review cycle.
 
-    A fresh ephemeral port per test also means concurrent `-n auto` workers, and a test run
+    A fresh reserved port per test also means concurrent `-n auto` workers, and a test run
     alongside a real fleet server already listening on 3308, never collide. Tests that need
     their OWN specific shared-server instance (the real-bd `integration` suite) still set
     their own `isolated_shared_server`-style fixture, which simply overrides this default the
     same way `BH_CONFIG` overrides `_sandbox_bh_home`'s seeded config."""
-    from harness.world import free_port, reap_dolt_server
+    from harness.world import free_port, reap_dolt_server, release_port
 
+    port = free_port()
     shared = sandbox_dir(tmp_path_factory, "bh-shared-server")
     monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(shared))
-    monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(free_port()))
+    monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(port))
     yield
     # Isolating the TARGET is only half of it (bh-cbou): a test that actually starts a server
     # here leaves it running, holding this port and this tmpdir after pytest deletes the dir
@@ -712,6 +713,7 @@ def _sandbox_shared_server(tmp_path_factory, monkeypatch):
     # statfile check. A finalizer, not a happy-path call, so a failing or interrupted test
     # cleans up too.
     reap_dolt_server(shared)
+    release_port(port)
 
 
 @pytest.fixture
