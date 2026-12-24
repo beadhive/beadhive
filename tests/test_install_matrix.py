@@ -690,6 +690,69 @@ def test_a_formula_that_lands_as_the_run_is_seen_failed_is_green() -> None:
     assert check.reason is None
 
 
+def _run(run_id: int, created: str, conclusion: str | None = None, **more: object) -> dict:
+    status = "completed" if conclusion else "in_progress"
+    entry = {"id": run_id, "created_at": created, "status": status, "conclusion": conclusion}
+    return {**entry, **more}
+
+
+OLDER_FAILED = _run(1, "2026-12-23T22:10:58Z", "failure")
+
+
+class Listings(Tap):
+    """A Tap whose bump-run listing changes between polls, repeating the last one."""
+
+    def __init__(self, *listings: list, **kwargs: object) -> None:
+        super().__init__(_formula("9.9.8"), _formula("9.9.8"), _formula(VERSION), runs=[], **kwargs)
+        self.listings = list(listings)
+
+    def __call__(self, path: str) -> str:
+        if "/workflows/bump.yml/runs" in path and self.listings:
+            self.runs = self.listings.pop(0) if len(self.listings) > 1 else self.listings[0]
+        return super().__call__(path)
+
+
+def test_an_older_releases_failed_run_does_not_stop_the_wait() -> None:
+    ours = _run(RUN_ID, "2026-12-24T00:43:00Z")
+    check, clock = _check(Listings([OLDER_FAILED], [ours, OLDER_FAILED]))
+    assert (check.reason, clock.slept) == (None, [20, 20])
+
+
+def test_the_newest_run_since_publishing_wins() -> None:
+    first = _run(2, "2026-12-24T00:43:00Z", "failure")
+    second = _run(RUN_ID, "2026-12-24T00:50:00Z")
+    check, clock = _check(Listings([second, first, OLDER_FAILED]))
+    assert (check.reason, clock.slept) == (None, [20, 20])
+
+    # And the other way round: the newest one failed, so it is the one reported.
+    first = _run(2, "2026-12-24T00:43:00Z")
+    second = _run(RUN_ID, "2026-12-24T00:50:00Z", "failure")
+    check, clock = _check(Listings([first, second], jobs=POUR_FAILED_JOBS))
+    assert check.reason == "homebrew-formula-behind" and clock.slept == []
+    assert RUN_URL in check.message
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+def test_a_failed_run_being_re_run_does_not_stop_the_wait(status: str) -> None:
+    again = _run(RUN_ID, "2026-12-24T00:43:00Z", status=status, run_attempt=2)
+    check, clock = _check(Listings([again, OLDER_FAILED]))
+    assert (check.reason, clock.slept) == (None, [20, 20])
+
+
+@pytest.mark.parametrize(
+    ("runner_id", "steps"),
+    [(1000007558, [{"name": "Set up job"}]), (0, [{"name": "Set up job"}]), (1000007558, [])],
+)
+def test_a_cancelled_job_that_had_a_runner_or_a_step_is_not_unassigned(
+    runner_id: int, steps: list
+) -> None:
+    ran = {**_job(MACOS, "cancelled", 2), "runner_id": runner_id, "steps": steps}
+    for jobs in ([ran], [ran, _job("pour (other)", "cancelled", 5, ran=False)]):
+        check, _ = _check(Tap(run="cancelled", jobs=jobs))
+        assert f"`{MACOS}`" in check.message and "was cancelled" in check.message
+        assert "no runner" not in check.message and "gh run rerun" not in check.message
+
+
 @pytest.mark.parametrize("answer", [OSError("503"), "class Beadhive < Formula\nend\n"])
 def test_a_formula_never_read_is_unreadable_not_behind(answer: object) -> None:
     check, clock = _check(Tap(answer), timeout=40)
