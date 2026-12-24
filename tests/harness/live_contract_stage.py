@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import faulthandler
+import hashlib
 import json
 import os
 import signal
 import subprocess
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -191,6 +192,77 @@ def _scenario_environment(tmp_path: Path) -> tuple[Path, Path]:
     os.environ["GIT_WORKSPACE"] = str(workspace)
     os.environ["OTEL_SDK_DISABLED"] = "true"
     return home, workspace
+
+
+_VIEW_KEY = os.urandom(32)
+
+
+def _digest(value: bytes) -> bytes:
+    return hashlib.blake2b(value, key=_VIEW_KEY).digest()
+
+
+def _environment_view() -> tuple[dict[str, bytes], dict[bytes, bytes]]:
+    """``os.environ``, and what a child started without ``env`` inherits (native ``setenv`` too).
+
+    The values are secrets and pytest prints the arguments of failing frames, so a view holds
+    names and keyed digests only.
+    """
+
+    inherited = {
+        name: _digest(value)
+        for name, _, value in (
+            entry.partition(b"=")
+            for entry in subprocess.run(
+                ["env", "-0"], capture_output=True, check=True
+            ).stdout.split(b"\0")
+            if entry
+        )
+    }
+    return {name: _digest(os.fsencode(value)) for name, value in os.environ.items()}, inherited
+
+
+def _environment_changes(before: Mapping[Any, Any], after: Mapping[Any, Any]) -> set[str]:
+    """``added|changed|removed NAME`` for every difference. Names only, never values."""
+
+    def label(name: str | bytes) -> str:
+        return os.fsdecode(name)
+
+    return (
+        {f"added {label(name)}" for name in after.keys() - before.keys()}
+        | {f"removed {label(name)}" for name in before.keys() - after.keys()}
+        | {
+            f"changed {label(name)}"
+            for name in before.keys() & after.keys()
+            if before[name] != after[name]
+        }
+    )
+
+
+def _assert_environment_unchanged(before: tuple[dict[str, bytes], dict[bytes, bytes]]) -> None:
+    """Direct access runs in a fresh process, so it would not inherit what the daemon process
+    did to its own environment: any such change fails here."""
+
+    changes = set().union(*map(_environment_changes, before, _environment_view()))
+    if changes:
+        raise AssertionError(f"the daemon process changed its environment: {sorted(changes)}")
+
+
+async def _hold_for_parent(
+    control: Any,
+    release: Any,
+    diagnostics: dict[str, Any],
+    *,
+    result: Any,
+) -> None:
+    """Hand ``result`` to the parent, then keep this process, and all it holds, until released.
+
+    No deadline: the parent's release, or the end of its pipe, is the event.
+    """
+
+    control.send(
+        {"kind": "held", "diagnostics": _diagnostic_snapshot(diagnostics), "result": result}
+    )
+    await asyncio.to_thread(release.recv)
 
 
 def _scenario_stage_process(

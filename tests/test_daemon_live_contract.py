@@ -40,7 +40,10 @@ from beadhive.daemon_config import HostDaemonConfig
 from beadhive.daemon_contract import AuthScope
 from harness import live_contract_stage
 from harness.live_contract_stage import (
+    _assert_environment_unchanged,
     _conclude_clientside_stage,
+    _environment_view,
+    _hold_for_parent,
     _non_main_threads,
     _run,
     _run_seed_stage_body,
@@ -295,11 +298,11 @@ def _live_server_cleanup_report(
 
 
 def _conclude_live_stage(state: dict[str, Any]) -> dict[str, Any]:
-    """Assert the daemon process quiescent; hand the outage stage what it compares against."""
+    """Assert the daemon process quiescent, after the outage stage has run beside it."""
 
-    report = _live_server_cleanup_report(**state["cleanup"])
+    report = _live_server_cleanup_report(**state)
     _assert_live_server_cleanup(report)
-    return {"report": report, **state["handoff"]}
+    return {"report": report}
 
 
 def _parent_pid(pid: int) -> int:
@@ -383,6 +386,10 @@ def _wait_for_live_scenario_process(
                 liveness_deadline = clock() + liveness_seconds
                 continue
             message = candidate
+            if message.get("kind") == "held":
+                # The child lives on until released, so there is nothing to reap yet.
+                message["watched_seconds"] = clock() - started_at
+                return message, forced
     except (EOFError, OSError) as exc:
         message = {
             "kind": "failed",
@@ -670,6 +677,8 @@ def test_live_scenario_builds_every_client_without_a_deadline() -> None:
             _stdio_transport,
             _step_publishers,
             _scenario_environment,
+            _environment_view,
+            _hold_for_parent,
         )
         for node in ast.walk(ast.parse(inspect.getsource(function)))
         if isinstance(node, ast.Call)
@@ -688,6 +697,26 @@ def test_scenario_child_processes_wait_for_exit_and_die_with_the_scenario(
 
     assert seen.get("timeout") is None
     assert seen["preexec_fn"] is run_mod._die_with_parent
+
+
+def test_daemon_environment_changes_are_reported_by_name_and_never_by_value(monkeypatch) -> None:
+    monkeypatch.setenv("LC_PLANTED_CHANGED", "planted-old-value")
+    monkeypatch.setenv("LC_PLANTED_REMOVED", "planted-removed-value")
+    monkeypatch.delenv("LC_PLANTED_ADDED", raising=False)
+    before = _environment_view()
+    _assert_environment_unchanged(before)
+    holds_a_value = "planted-" in repr(before)
+    assert not holds_a_value  # a bare bool: a rewritten assert would print the view
+
+    monkeypatch.setenv("LC_PLANTED_CHANGED", "planted-new-value")
+    monkeypatch.delenv("LC_PLANTED_REMOVED")
+    monkeypatch.setenv("LC_PLANTED_ADDED", "planted-added-value")
+    with pytest.raises(AssertionError) as failure:
+        _assert_environment_unchanged(before)
+
+    assert str(failure.value).endswith(
+        "['added LC_PLANTED_ADDED', 'changed LC_PLANTED_CHANGED', 'removed LC_PLANTED_REMOVED']"
+    )
 
 
 def test_hive_seed_leaves_the_event_loop_free_and_names_each_child(
@@ -1092,7 +1121,7 @@ async def _run_outage_stage_body(
     port: int,
     stdio_names: list[str],
 ) -> None:
-    """Direct CLI and stdio MCP while the daemon, and the process that ran it, are gone."""
+    """Direct CLI and stdio MCP while the daemon is gone and its process only holds on."""
 
     set_step, set_phase = _step_publishers(control, diagnostics, tasks)
     set_phase("daemon-outage")
@@ -1124,8 +1153,10 @@ async def _run_live_contract_scenario_body(
     tasks: dict[str, asyncio.Task[Any]],
     hive: str,
     bead_id: str,
+    release: Any,
 ) -> dict[str, Any]:
-    """Run server, clients, overlap proof, and shutdown in one event loop."""
+    """Run server, clients, overlap proof, and shutdown in one event loop, then hold the
+    stopped daemon's process while the parent runs the outage stage."""
 
     set_step, set_phase = _step_publishers(control, diagnostics, tasks)
 
@@ -1137,6 +1168,7 @@ async def _run_live_contract_scenario_body(
 
     set_phase("daemon-composition")
     home, _workspace = _scenario_environment(tmp_path)
+    environment = _environment_view()
     cfg = {
         "schema_version": 1,
         "providers": ["github"],
@@ -1539,19 +1571,22 @@ async def _run_live_contract_scenario_body(
     # Refused by the closed listener itself, while the process that served it still runs.
     set_step("GET /health after daemon shutdown")
     await _assert_daemon_refuses(f"http://127.0.0.1:{port}")
+    # Direct access runs now, while this process still holds whatever it did not give up.
+    set_step("daemon process held for the outage stage")
+    await _hold_for_parent(
+        control, release, diagnostics, result={"port": port, "stdio_names": list(stdio_names)}
+    )
+    _assert_environment_unchanged(environment)
     set_phase("scenario-complete")
     diagnostics["task_states"] = _task_states(tasks)
     return {
-        "cleanup": {
-            "runtime": runtime,
-            "app": app,
-            "settings": settings,
-            "server": server,
-            "listener": listener,
-            "proof_order": proof_order,
-            "product_read_limits": product_read_limits,
-        },
-        "handoff": {"port": port, "stdio_names": list(stdio_names)},
+        "runtime": runtime,
+        "app": app,
+        "settings": settings,
+        "server": server,
+        "listener": listener,
+        "proof_order": proof_order,
+        "product_read_limits": product_read_limits,
     }
 
 
@@ -1629,12 +1664,22 @@ def _run_stage(
     body: Callable[..., Awaitable[Any]],
     conclude: Callable[[Any], Any],
     tmp_path: Path,
+    *,
+    while_held: Callable[[dict[str, Any]], Any] | None = None,
     **inputs: Any,
 ) -> dict[str, Any]:
-    """Run one stage in a process of its own, under its own watchdog."""
+    """Run one stage in a process of its own, under its own watchdog.
+
+    With ``while_held``, the stage hands over a result and waits, alive, while that runs. The
+    watchdog does not count the wait: it bounds the stage's own time before and after it.
+    """
 
     ctx = process_context()
     parent_control, child_control = ctx.Pipe(duplex=False)
+    release = None
+    if while_held is not None:
+        child_release, release = ctx.Pipe(duplex=False)
+        inputs["release"] = child_release
     scenario_process = ctx.Process(
         target=_scenario_stage_process,
         args=(body, conclude, str(tmp_path), inputs, child_control),
@@ -1642,13 +1687,32 @@ def _run_stage(
     )
     scenario_process.start()
     child_control.close()
+    if release is not None:
+        child_release.close()
+    held = False
     try:
         terminal, forced_cleanup = _wait_for_live_scenario_process(
             scenario_process,
             control=parent_control,
         )
+        held = terminal["kind"] == "held"
+        if held:
+            assert while_held is not None and release is not None
+            while_held(terminal["result"])
+            release.send(None)
+            terminal, forced_cleanup = _wait_for_live_scenario_process(
+                scenario_process,
+                control=parent_control,
+                watchdog_seconds=LIVE_SCENARIO_WATCHDOG_SECONDS - terminal["watched_seconds"],
+            )
+            held = False
     finally:
         parent_control.close()
+        if release is not None:
+            release.close()
+        if held:  # what ran beside it failed: end the waiting process, which holds no child
+            scenario_process.kill()
+            scenario_process.join()
 
     # Surface the scenario's primary phase/task traceback before process cleanup assertions.
     if terminal["kind"] != "passed":
@@ -1668,28 +1732,33 @@ def _run_stage(
 def test_real_product_app_composes_concurrent_cli_stdio_http_operator_and_activity(
     tmp_path: Path,
 ) -> None:
-    # Three processes in turn over one hive, BH_HOME and port: seeding, the live daemon, and
-    # direct access after that daemon is gone. Each is bounded by its own watchdog.
+    # Three processes over one hive, BH_HOME and port: seeding, the live daemon, and direct
+    # access after that daemon stopped, beside its still-living process. Each is bounded by its
+    # own watchdog.
     seeded = _run_stage("seed", _run_seed_stage_body, _conclude_clientside_stage, tmp_path)
+
+    def outage(stopped: dict[str, Any]) -> None:
+        _run_stage(
+            "outage",
+            _run_outage_stage_body,
+            _conclude_clientside_stage,
+            tmp_path,
+            bead_id=seeded["result"]["bead_id"],
+            hive=seeded["result"]["hive"],
+            port=stopped["port"],
+            stdio_names=stopped["stdio_names"],
+        )
+
     live = _run_stage(
         "scenario",
         _run_live_contract_scenario_body,
         _conclude_live_stage,
         tmp_path,
+        while_held=outage,
         **seeded["result"],
     )
     assert live["diagnostics"]["blocked_publication_heartbeats"] >= 1
     _assert_live_server_cleanup(live["result"]["report"])
-    _run_stage(
-        "outage",
-        _run_outage_stage_body,
-        _conclude_clientside_stage,
-        tmp_path,
-        bead_id=seeded["result"]["bead_id"],
-        hive=seeded["result"]["hive"],
-        port=live["result"]["port"],
-        stdio_names=live["result"]["stdio_names"],
-    )
 
 
 async def _read_sse_events(
