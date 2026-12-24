@@ -667,6 +667,9 @@ def test_live_scenario_builds_every_client_without_a_deadline() -> None:
             _run_live_contract_scenario_body,
             _run_outage_stage_body,
             _assert_daemon_refuses,
+            _stdio_transport,
+            _step_publishers,
+            _scenario_environment,
         )
         for node in ast.walk(ast.parse(inspect.getsource(function)))
         if isinstance(node, ast.Call)
