@@ -8,10 +8,12 @@ Hypothesis with no deadline, and the cross-process test asserts only the final s
 
 from __future__ import annotations
 
+import fcntl
 import itertools
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -607,3 +609,85 @@ def test_two_processes_writing_the_same_key_leave_a_consistent_index(root) -> No
     assert _row_count(index) == 2 * count + 1
     _same(fs, index)
     assert len(index.runs(RunQuery(command_hash="hash", tree="tree"))) == 2 * count + 1
+
+
+@pytest.mark.usefixtures("runtime_test_scope")  # starts two threads
+def test_a_write_waits_for_a_creator_holding_the_new_index_write_lock(root, monkeypatch) -> None:
+    """Two writers meet while one is half way into WAL (bh-4a4new), forced by events.
+
+    The first stops just before ``PRAGMA journal_mode = WAL`` holding the new file's write lock,
+    as the switch itself does. SQLite refuses the other's switch at once, without the busy
+    timeout, so it has to wait for its turn instead: it is released only after the second writer
+    was seen to block on a file lock, or to give up."""
+    holding, release, second_stopped = (threading.Event() for _ in range(3))
+    refused: list[str] = []
+    real_connect, real_flock = sqlite3.connect, fcntl.flock
+
+    class Observed(sqlite3.Connection):
+        def execute(self, sql, *args):
+            first = threading.current_thread().name == "first"
+            if first and sql == "PRAGMA journal_mode = WAL" and not holding.is_set():
+                super().execute("BEGIN IMMEDIATE")
+                holding.set()
+                release.wait()
+                super().execute("ROLLBACK")
+            try:
+                return super().execute(sql, *args)
+            except sqlite3.OperationalError as exc:
+                if "locked" in str(exc):
+                    refused.append(f"{sql}: {exc}")
+                raise
+
+    def flock(fd, operation):
+        if threading.current_thread().name == "second" and not operation & fcntl.LOCK_NB:
+            try:
+                return real_flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                second_stopped.set()
+        return real_flock(fd, operation)
+
+    monkeypatch.setattr(
+        run_store_index.sqlite3,
+        "connect",
+        lambda *args, **kwargs: real_connect(*args, factory=Observed, **kwargs),
+    )
+    monkeypatch.setattr(fcntl, "flock", flock)
+
+    def write(run_id: str, done: threading.Event) -> None:
+        try:
+            _index(root).write_manifest(_manifest(run_id))
+        finally:
+            done.set()
+
+    first = threading.Thread(target=write, args=("run-first", holding), name="first")
+    second = threading.Thread(target=write, args=("run-second", second_stopped), name="second")
+    first.start()
+    holding.wait()
+    second.start()
+    second_stopped.wait()
+    release.set()
+    first.join()
+    second.join()
+
+    assert (_index(root).verify(), refused) == ([], [])
+    assert _row_count(_index(root)) == 2
+
+
+def test_an_existing_index_opens_under_the_shared_lock_alone(root, monkeypatch) -> None:
+    index = _index(root)
+    index.write_manifest(_manifest("run-a"))
+    taken: list[tuple[str, int]] = []
+    real_flock = fcntl.flock
+    lock_files = {path.stat().st_ino: path.name for path in index.index_path.parent.iterdir()}
+
+    def flock(fd, operation):
+        if name := lock_files.get(os.fstat(fd).st_ino):  # not the manifest store's own locks
+            taken.append((name, operation))
+        return real_flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+
+    index.write_manifest(_manifest("run-b"))
+    assert [run["run_id"] for run in index.runs(RunQuery(tree="tree"))] == ["run-a", "run-b"]
+
+    assert taken == [("runs.sqlite3.lock", fcntl.LOCK_SH)] * 2

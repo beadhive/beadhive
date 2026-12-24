@@ -44,6 +44,13 @@ last transaction to commit always records the manifest current when it read it, 
 idempotent. A ``.lock`` file beside the index is held shared by every connection and exclusively
 only while a corrupt index is removed, so no process ever opens a new index beside an old WAL.
 
+Creating the schema takes turns on a second file, ``.create.lock`` (bh-4a4new): SQLite answers
+``PRAGMA journal_mode = WAL`` with ``SQLITE_BUSY`` at once, without the busy timeout, while
+another connection holds the new file's write lock. Only a connection that finds no schema takes
+it, and it looks again once it has the turn. The order is always ``.lock`` then ``.create.lock``
+and ``.lock`` is never upgraded in place, so the two cannot deadlock: removal wants only
+``.lock``, and whoever holds the turn already has its shared ``.lock`` and wants no other flock.
+
 Stdlib only (``sqlite3``, ``fcntl``); it never resolves a hive and never reads a clock.
 """
 
@@ -501,10 +508,21 @@ class SqliteIndexRunStore:
                 # A derived cache: WAL's NORMAL sync never corrupts it, at worst it loses the
                 # last commits on power loss, which verification and reconcile then redo.
                 db.execute("PRAGMA synchronous = NORMAL")
-                _ensure_schema(db)
+                if not _has_schema(db):  # an existing index goes on without another lock
+                    with self._creation_turn():
+                        _ensure_schema(db)
                 yield db
             finally:
                 db.close()
+
+    @contextmanager
+    def _creation_turn(self) -> Iterator[None]:
+        """Wait until no other connection is creating this index's schema (under ``.lock``)."""
+        import fcntl
+
+        with open(self.index_path.with_name(self.index_path.name + ".create.lock"), "a+") as turn:
+            fcntl.flock(turn.fileno(), fcntl.LOCK_EX)
+            yield
 
     def _reset(self, *, blocking: bool) -> bool:
         """Remove the index files under the exclusive lock; whether they were removed."""
@@ -628,17 +646,23 @@ def _where(query: RunQuery | None) -> tuple[str, tuple[str, ...]] | None:
     return " AND ".join(f"{field} = ?" for field, _ in wanted), tuple(v for _f, v in wanted)
 
 
-def _ensure_schema(db: sqlite3.Connection) -> None:
+def _has_schema(db: sqlite3.Connection) -> bool:
+    """Whether the index holds this version's schema; :class:`IndexUnusable` for another's."""
     try:
         version = _meta(db, "schema")
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc):
             raise
-        version = None
-    if version == SCHEMA_VERSION:
-        return
-    if version is not None:
+        return False
+    if version is not None and version != SCHEMA_VERSION:
         raise IndexUnusable(f"run index schema {version!r}, expected {SCHEMA_VERSION!r}")
+    return version is not None
+
+
+def _ensure_schema(db: sqlite3.Connection) -> None:
+    """Create the schema unless the previous creation turn already did."""
+    if _has_schema(db):
+        return
     if db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchone()[
         0
     ] and not _has_table(db, "meta"):
