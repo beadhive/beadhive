@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import socket
 import subprocess
 import tempfile
 import time
@@ -14,11 +13,7 @@ from pathlib import Path
 # resolve.  Declaring that fact keeps repo-wide Pants peek usable as the impact oracle.
 import pymysql
 
-
-def _unused_loopback_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+from beadhive_hq_storage_dolt.server_ports import reserve_server_port
 
 
 def main() -> int:
@@ -30,8 +25,12 @@ def main() -> int:
         parser.error("--trials must be positive")
 
     dolt = args.dolt.resolve(strict=True)
-    port = _unused_loopback_port()
-    with tempfile.TemporaryDirectory(prefix="dolt-fresh-reset-") as scratch:
+    # The reservation keeps the port from other processes until Dolt listens on it.
+    with (
+        reserve_server_port() as reserved,
+        tempfile.TemporaryDirectory(prefix="dolt-fresh-reset-") as scratch,
+    ):
+        port = reserved.getsockname()[1]
         scratch_path = Path(scratch)
         data_dir = scratch_path / "data"
         cfg_dir = scratch_path / "cfg"
