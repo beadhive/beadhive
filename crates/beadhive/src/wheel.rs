@@ -196,15 +196,18 @@ const NIX_STORE: &str = "/nix/store";
 
 /// The repair for refusal 70 in `env`. A Nix store environment is immutable, so nothing
 /// can be reinstalled into it: the shim and the payload of one store path come from one
-/// build, and a mismatch there is a build defect, repaired by installing the flake output
-/// again (bh-6wfosk.3). Anywhere else, reinstall the package into the environment.
+/// build, and a mismatch there is a build defect (bh-6wfosk.3): report it. `nix profile
+/// upgrade` of the entry repairs it only once its ref has moved to another build, and
+/// adding the same output again keeps the old one (bh-ccrnkn). Anywhere else, reinstall
+/// the package into the environment.
 fn mismatch_repair(env: &Path, package: &str) -> String {
     if env.starts_with(NIX_STORE) {
         format!(
             "this environment is a read-only Nix store path, so nothing can be reinstalled into it: \
-             install the flake output again from a beadhive {package} release \
-             (`nix profile upgrade <entry>`, or `nix profile install` its `#stable` / `#latest`), \
-             and report the build if the mismatch persists"
+             report the beadhive {package} build, then run `nix profile list` and \
+             `nix profile upgrade <name>` (if the ref has not moved, the store path is identical \
+             and nothing is repaired). A tag or commit entry never moves: \
+             `nix profile remove <name>`, then `nix profile add` a different release"
         )
     } else {
         format!(
@@ -551,8 +554,25 @@ mod tests {
         let hint = mismatch_repair(env, "0.43.0");
         assert!(!hint.contains("uv tool"), "{hint}");
         assert!(hint.contains("read-only Nix store path"), "{hint}");
-        assert!(hint.contains("nix profile upgrade"), "{hint}");
-        assert!(hint.contains("beadhive 0.43.0 release"), "{hint}");
+        // Upgrading the named entry is the repair; adding the output again keeps the old
+        // version (bh-ccrnkn).
+        for said in [
+            "`nix profile list`",
+            "`nix profile upgrade <name>`",
+            "the store path is identical and nothing is repaired",
+            "`nix profile remove <name>`",
+            "report the beadhive 0.43.0 build",
+        ] {
+            assert!(hint.contains(said), "missing {said:?}: {hint}");
+        }
+        for wrong in [
+            "install the flake output again",
+            "nix profile install",
+            "#stable",
+            "#latest",
+        ] {
+            assert!(!hint.contains(wrong), "says {wrong:?}: {hint}");
+        }
         // Elsewhere the environment is writable and the uv reinstall is the repair.
         let hint = mismatch_repair(
             Path::new("/home/u/.local/share/uv/tools/beadhive"),

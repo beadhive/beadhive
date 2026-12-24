@@ -24,6 +24,9 @@ step:
       toolchain. Install the stable channel bundle, never the toolchain-only
       `#default` (it carries no bh):
         nix profile add github:beadhive/beadhive/stable#stable
+      That is the first install. If `nix profile list` already shows the
+      bundle, upgrade it with `nix profile upgrade <name>` (the name that
+      list prints); adding it again keeps the old version and exits 0.
 
       pypi — ONLY when 020 forced it (no other route can run). It is no
       longer the path forward. Pick the FIRST installer preflight found on
@@ -108,6 +111,11 @@ The managed route installs the channel bundle, not the toolchain-only `#default`
 `bh` in it, and the bundle brings `bh` and the pinned toolchain in one command, stamped with its
 release channel (`bh --version --json`). Both are offered before they run — this is the first step
 that changes the machine.
+
+On a machine that already has the bundle, `nix profile add` warns that it is already added, exits
+`0` and keeps the old version. Run `nix profile list` for the entry's name, then
+`nix profile upgrade <name>`. An entry added from a release tag or an exact commit does not move:
+`nix profile remove <name>`, then add the new ref.
 
 ## `--force` is load-bearing
 
