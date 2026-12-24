@@ -150,6 +150,12 @@ nix profile add github:beadhive/beadhive/latest#latest   # follows every release
 bh --version --json                                      # "release_channel" is "stable" or "latest"
 ```
 
+**Upgrading an existing flake install is a different command.** Run `nix profile list` to find
+the entry's name (`stable` or `latest` after the lines above), then
+`nix profile upgrade <name>`. Running `nix profile add` again warns that the entry is already
+added, exits 0 and keeps the old version. An entry added from a release tag or an exact commit
+does not move: `nix profile remove <name>`, then add the new ref. Check `bh --version`.
+
 The branch picks the release and the output picks the channel (`stable#stable`, `latest#latest`);
 the build stamps `bh` with its channel, which `bh --version --json` and `bh doctor` report. Each
 channel ships its own bd (the cutover pin, `bh-evydg6`): `stable` ships bd 1.3.4 and never takes

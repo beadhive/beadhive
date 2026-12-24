@@ -23,7 +23,8 @@ cannot see:
   NATIVE        the release Rust `bh` (installer, Homebrew, cargo binstall) running its payload
                 from $BH_HOME/payload/<v>. Upgraded by running the same route again.
   FLAKE         a Nix flake bundle (the running package is in the Nix store). Upgraded by
-                installing the same output again.
+                `nix profile list`, then `nix profile upgrade <name>` (bh-ccrnkn: adding the
+                output again keeps the old version and exits 0).
   PYPI          MOVE OFF (bh-xl9udo) — `uv tool install`, pipx and pip are no longer the path
                 forward, so the advice is how to leave, never `uv tool upgrade`. It
                 installs bh and nothing else: bd, dolt, gh and git-workspace are whatever the
@@ -273,7 +274,7 @@ def upgrade_steps(
     if plane == NATIVE:
         return ["brew upgrade beadhive"]
     if plane == FLAKE:
-        return ["nix profile upgrade --all"]
+        return ["nix profile list", "nix profile upgrade <name>"]
     if plane == PYPI:
         # Leaving, not upgrading. No uninstall step here: removing the old copy is destructive
         # on a host that still depends on it, so only MOVE_OFF_PYPI names it, after the caveat.
@@ -400,9 +401,12 @@ def describe(
             "         attested installer script or `cargo binstall` for the new release.",
         ]
     if plane == FLAKE:
+        listing, upgrade = upgrade_steps(plane)
         return [
-            "upgrade: install the same flake output again (`stable#stable` or `latest#latest`),",
-            "         or `nix profile upgrade --all`.",
+            f"upgrade: `{listing}` to find the entry's name, then `{upgrade}`.",
+            "         Adding it again is not an upgrade: it exits 0 and keeps the old version.",
+            "         An entry added from a release tag or commit does not move: run",
+            "         `nix profile remove <name>`, then add the new ref.",
         ]
     steps = upgrade_steps(plane, pin=pin)
     if not steps:
@@ -530,7 +534,7 @@ def describe_release_channel(info: dict[str, str | None]) -> str:
     if info["release_channel_stamp"] == UNKNOWN_STAMP:
         return (
             f"⚠ release channel stamp {info['release_channel_raw']!r} is not one of "
-            f"{', '.join(RELEASE_CHANNELS)}: treated as unstamped (a build defect; reinstall "
-            "from `#stable` or `#latest`)"
+            f"{', '.join(RELEASE_CHANNELS)}: treated as unstamped (a build defect; move to "
+            "a fixed build with `nix profile list`, then `nix profile upgrade <name>`)"
         )
     return "release channel: unstamped (not installed from a flake channel bundle)"

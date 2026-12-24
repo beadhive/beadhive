@@ -25,7 +25,12 @@ and the setup Guide say the same.
   bd 1.3.4, `latest` bd 1.4.0 from the cutover release. `#default` is the toolchain only, on
   bd 1.3.x. See the
   [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
-  To upgrade, install the same output again.
+  To upgrade, run `nix profile list` to find the entry's name (a channel bundle added with the
+  commands above is `stable` or `latest`; the toolchain-only `#default` is `beadhive`), then
+  `nix profile upgrade <name>`. Running `nix profile add` again is not an upgrade: it warns that
+  the entry is already added, exits 0 and keeps the old version. A name that matches no entry
+  also exits 0, with a warning, so check `bh --version`. An entry added from a release tag or an
+  exact commit does not move: `nix profile remove <name>`, then add the new ref.
 - **A long-running host (daemon, frame) upgrades through the release pointer**, not by
   reinstalling. After `bh host runtime adopt` (the one step that needs root, on a system unit) the
   upgrade is `bh host runtime stage <version>`, `bh host runtime switch <version>` and
@@ -375,9 +380,10 @@ Frames that are being retired can be retired instead.
 1. Stop its writers and `bd serve` (Phase 1 step 1), and the store server (Phase 1 step 5).
 2. Move the migrated database aside (do not delete it) and copy the cold copy back:
    `mv "$SRV/<db>" "$SRV/<db>.migrated-$STAMP" && cp -a "$BK/<db>" "$SRV/<db>"`.
-3. Go back to bd 1.3.4: `nix profile rollback` (the whole toolchain goes back), or re-add the
-   previous release; check `bd version` prints `1.3.4`. gc 1.5.2 works with bd 1.3.x and can
-   stay.
+3. Go back to bd 1.3.4: `nix profile rollback` (the whole toolchain goes back), or replace the
+   toolchain entry with the previous release: `nix profile list` for its name,
+   `nix profile remove <name>`, then `nix profile add github:beadhive/beadhive/<tag>#default`.
+   Check `bd version` prints `1.3.4`. gc 1.5.2 works with bd 1.3.x and can stay.
 4. Start the server and the services; check `bd count --json` equals the Phase 0 count and
    `SELECT MAX(version) FROM schema_migrations` is 66.
 
@@ -4047,7 +4053,8 @@ retesting: still hung.
 Two escapes:
 
 ```sh
-# 1. a released bd 1.3.x (the managed Nix path pins one)
+# 1. a released bd 1.3.x (the managed Nix path pins one). First install of the toolchain only:
+#    if `nix profile list` already shows it, use `nix profile upgrade <name>` instead.
 nix profile add github:beadhive/beadhive/latest#default
 
 # 2. run bd against an external dolt sql-server (version: DOLT.md#supported-dolt-version)
