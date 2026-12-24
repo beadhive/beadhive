@@ -34,7 +34,6 @@ import json
 import os
 import selectors
 import shutil
-import socket
 import subprocess
 import tempfile
 import threading
@@ -63,6 +62,7 @@ from ._fence import DoltHiveFence, SqlConnectionFenceEngine
 from ._hq import DoltHqStorage, Role
 from ._schema import COMMENT_STAMP_FORMAT
 from ._values import aware, quote
+from .server_ports import reserve_server_port
 
 __all__ = [
     "DEFAULT_SLOTS",
@@ -185,23 +185,23 @@ class DoltSqlServer:
                 }
             )
         )
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
-        config = self.base / "server.yaml"
-        config.write_text(
-            f"data_dir: {self.base / 'data'}\nlistener:\n  host: 127.0.0.1\n  port: {self.port}\n"
-            "  max_connections: 256\n"
-        )
         env = {**os.environ, "DOLT_ROOT_PATH": str(root), "HOME": str(self.base / "home")}
-        self._process = subprocess.Popen(
-            [dolt, "sql-server", "--config", str(config)],
-            cwd=self.base,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        self._await_ready()
+        # Held until Dolt listens, so no other process can take the port meanwhile.
+        with reserve_server_port() as hold:
+            self.port = hold.getsockname()[1]
+            config = self.base / "server.yaml"
+            config.write_text(
+                f"data_dir: {self.base / 'data'}\nlistener:\n  host: 127.0.0.1\n"
+                f"  port: {self.port}\n  max_connections: 256\n"
+            )
+            self._process = subprocess.Popen(
+                [dolt, "sql-server", "--config", str(config)],
+                cwd=self.base,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            self._await_ready()
 
     def _await_ready(self) -> None:
         """Read the server's output until its "Server ready" line (a handshake, no polling),
@@ -217,10 +217,14 @@ class DoltSqlServer:
             while _READY.encode() not in buffered:
                 remaining = give_up - time.monotonic()
                 if remaining <= 0 or not selector.select(timeout=remaining):
-                    raise RuntimeError(f"dolt sql-server not ready within {_START_BUDGET_S}s")
+                    said = buffered.decode(errors="replace")
+                    raise RuntimeError(
+                        f"dolt sql-server not ready within {_START_BUDGET_S}s:\n{said}"
+                    )
                 chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:
-                    raise RuntimeError("dolt sql-server exited before it was ready")
+                    said = buffered.decode(errors="replace")
+                    raise RuntimeError(f"dolt sql-server exited before it was ready:\n{said}")
                 log.write(chunk)
                 buffered = (buffered + chunk)[-4096:]
         finally:
