@@ -1661,7 +1661,9 @@ part of that lane at check and submit instead:
 - It runs through the manifest's `cmd` with the selected paths appended. Here that is
   `just stateful-probe`: the stateful lane's marker expression, fence and
   `BH_DATA_READ_GUARD=enforce`, on `BH_STATEFUL_PROBE_WORKERS` workers (default 4), with the
-  registered root-composition tests dropped as that lane drops them.
+  registered root-composition tests dropped as that lane drops them. The exceptions are
+  `PROBE_TESTS` in `scripts/root_composition_tests.py`: `tests/test_bd_cli_boundary.py`, which
+  refuses a new inline `bd` call, runs for every change under `src/`.
 - It is one more required key of the gate, named `stateful-probe`, and it always runs locally.
   Its command names the exact selection, so its ledger verdict is keyed by the tree and that
   selection, and `submit` reuses a green `check` of the same tree.

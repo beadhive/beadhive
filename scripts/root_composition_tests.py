@@ -21,6 +21,13 @@ from beadhive.adapters.impact_paths import PACKAGE_TESTS
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_SHELL_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 
+# Registered root-composition tests the stateful probe also runs (bh-bw4s3b): a whole-repo policy
+# that no check-phase key reaches, so a violation used to surface only at finish. The probe's
+# manifest (tests/stateful_probe.toml) decides which changes select one; this only stops
+# ``stateful_only`` from dropping it. A test listed here must pass under the enforcing data-read
+# guard, which its own lane does not use.
+PROBE_TESTS = ("tests/test_bd_cli_boundary.py",)
+
 
 class UnsafeRootCompositionPath(ValueError):
     """A selected test path would be split or interpreted by command substitution."""
@@ -120,12 +127,12 @@ def validate(root: Path = ROOT) -> tuple[str, ...]:
 
 
 def stateful_only(paths: list[str], root: Path = ROOT) -> tuple[str, ...]:
-    """The given test paths the stateful lane collects: those not registered here.
+    """The given test paths the stateful probe runs: those not registered here, and PROBE_TESTS.
 
     ``stateful-native`` ``--ignore``s every registered root-composition test (they run in their
     own lane, unguarded), but pytest never applies ``--ignore`` to a path named on its command
     line, so a selected subset of the stateful lane (``just stateful-probe``) filters here."""
-    registered = set(selected_tests(root=root))
+    registered = set(selected_tests(root=root)) - set(PROBE_TESTS)
     return _validate_safe_paths(tuple(path for path in paths if path not in registered))
 
 
@@ -139,7 +146,7 @@ def main() -> int:
         "--stateful-only",
         nargs="*",
         metavar="PATH",
-        help="print the given test paths that are not root-composition tests",
+        help="print the given test paths that the stateful probe runs",
     )
     args = parser.parse_args()
     validate()

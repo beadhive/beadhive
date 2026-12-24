@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from scripts.root_composition_tests import stateful_only
 
 from beadhive import selective_validation
 from beadhive.config_work_settings import gate_stateful_probe
@@ -717,6 +718,49 @@ def test_incident_2_selects_both_modules_the_guard_rejected() -> None:
         path.startswith(("tests/fixtures/", "tests/harness/")) for path in selection.tests
     )
     assert "private-path-policy" in dict(selection.groups)
+
+
+_BD_BOUNDARY = "tests/test_bd_cli_boundary.py"
+
+
+def _run_by_the_recipe(changed):
+    """What `just stateful-probe` runs for ``changed``: bh's selection, then the recipe's filter."""
+    return stateful_only(
+        list(stateful_probe.select(_repo_manifest(), changed, lambda _p: True).tests)
+    )
+
+
+# The two late reds (bh-glo8e3.6, bh-semkfu.3) were an unlisted raw `bd` call in a `src` module.
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ("src/beadhive/release.py",),
+        ("src/beadhive/modules/work/application/new_module.py", "docs/WORK.md"),
+        ("src/beadhive/release.py", _BD_BOUNDARY),
+    ],
+)
+@pytest.mark.reads_repo(paths=["tests/stateful_probe.toml", "tests/contracts/**"])
+def test_a_src_change_runs_the_raw_bd_boundary_test(changed) -> None:
+    assert _BD_BOUNDARY in _run_by_the_recipe(changed)
+
+
+@pytest.mark.reads_repo(paths=["tests/stateful_probe.toml", "tests/contracts/**"])
+def test_a_change_outside_src_does_not_run_the_raw_bd_boundary_test() -> None:
+    changed = (
+        "crates/beadhive/src/main.rs",
+        "docs/WORK.md",
+        "justfile",
+        "packages/beadhive-bd-cli/src/beadhive_bd_cli/routes.py",
+        "scripts/root_composition_tests.py",
+        "tests/harness/oracle_corpus.py",
+        "tests/test_bd_cli.py",
+        _BD_BOUNDARY,
+    )
+
+    ran = _run_by_the_recipe(changed)
+
+    assert "tests/test_private_path_policy.py" in ran  # the change does run the probe
+    assert _BD_BOUNDARY not in ran
 
 
 # bh-0c2k1i's container before bh-0c2k1i.5: two tests it changed read the checkout without a

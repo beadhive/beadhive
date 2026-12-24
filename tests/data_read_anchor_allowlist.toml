@@ -24,7 +24,6 @@ modules = [
     "tests/test_backfill_bd.py",
     "tests/test_backfill_commit_linkage.py",
     "tests/test_bd_cli.py",
-    "tests/test_bd_cli_boundary.py",
     "tests/test_beadlog_store_import_isolation.py",
     "tests/test_cache_locality_benchmark.py",
     "tests/test_check_declared_dependencies.py",

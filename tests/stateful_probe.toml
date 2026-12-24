@@ -6,11 +6,13 @@
 schema = 1
 key = "stateful"
 # bh appends the selected repo-relative test paths. The recipe runs them as stateful-native does:
-# BH_DATA_READ_GUARD=enforce, the same marker expression and fence, root-composition tests dropped.
+# BH_DATA_READ_GUARD=enforce, the same marker expression and fence, root-composition tests dropped
+# except the PROBE_TESTS of scripts/root_composition_tests.py.
 cmd = "just stateful-probe"
 # A test module the change adds or modifies selects itself.
 tests = ["tests/test_*.py", "tests/*/test_*.py"]
-exclude = ["tests/fixtures/*"]
+# The raw-bd boundary test scans src only, so only the bd-cli-boundary group below selects it.
+exclude = ["tests/fixtures/*", "tests/test_bd_cli_boundary.py"]
 
 # Whole-repo tripwires: each scans the tree (its reads_repo marker names what), so a new literal
 # or pattern anywhere under the paths it scans can turn it red without touching the test.
@@ -28,6 +30,13 @@ tests = [
     # Diffs the fleet config schema against a pinned copy: a new key needs a reader floor.
     "tests/test_fleet_reader_guard.py",
 ]
+
+# No new inline `bd` call in src outside the test's allow-list (bh-bw4s3b). A root-composition test
+# that the recipe keeps because PROBE_TESTS names it.
+[[policy]]
+name = "bd-cli-boundary"
+when = ["src/*"]
+tests = ["tests/test_bd_cli_boundary.py"]
 
 # The private-path policy's own rules: the policy module and its tests.
 [[policy]]

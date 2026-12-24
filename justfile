@@ -992,7 +992,8 @@ stateful-native: root-composition-validate
 # the gate's profile leaves the stateful key out. bh appends the test modules it selected from
 # tests/stateful_probe.toml (the change's own test modules plus the repo-policy groups it
 # triggers). Same marker expression, data-read guard default and fence as stateful-native; the
-# registered root-composition tests are dropped as that lane `--ignore`s them, and on fewer workers
+# registered root-composition tests are dropped as that lane `--ignore`s them (except PROBE_TESTS
+# in scripts/root_composition_tests.py, bh-bw4s3b), and on fewer workers
 # because the selection is small. NOTHING TO RUN (bh-v8umvw) exits 5, pytest's "no tests
 # collected": every selected module is a root-composition test, or no selected test is in the
 # lane's marker selection (e.g. all integration-marked). bh reports exit 5 from this key as a
