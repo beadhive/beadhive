@@ -40,7 +40,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -164,8 +164,15 @@ class DoltSqlServer:
         try:
             self._start(dolt)
         except BaseException:
-            if self._slot is not None:
-                self._slot.__exit__(None, None, None)
+            # ``__exit__`` will not run, so the child is stopped here, before the slot goes.
+            try:
+                with suppress(Exception):  # the start's own error is the one to raise
+                    self._stop()
+                    if self._process is not None and self._process.stdout is not None:
+                        self._process.stdout.close()
+            finally:
+                if self._slot is not None:
+                    self._slot.__exit__(None, None, None)
             raise
         return self
 
@@ -227,6 +234,9 @@ class DoltSqlServer:
                     raise RuntimeError(f"dolt sql-server exited before it was ready:\n{said}")
                 log.write(chunk)
                 buffered = (buffered + chunk)[-4096:]
+        except BaseException:
+            log.close()  # no drain thread will take it over
+            raise
         finally:
             selector.close()
 
@@ -237,15 +247,20 @@ class DoltSqlServer:
 
         threading.Thread(target=drain, name="dolt-server-drain", daemon=True).start()
 
+    def _stop(self) -> None:
+        """Terminate and reap the child, if one was started."""
+        if self._process is None:
+            return
+        self._process.terminate()
+        try:
+            self._process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait(timeout=30)
+
     def __exit__(self, *exc: object) -> None:
         try:
-            if self._process is not None:
-                self._process.terminate()
-                try:
-                    self._process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    self._process.kill()
-                    self._process.wait(timeout=30)
+            self._stop()
         finally:
             if self._slot is not None:
                 self._slot.__exit__(None, None, None)
