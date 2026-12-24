@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+from functools import cached_property
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).parents[1]
 SOURCE = ROOT / "src" / "beadhive"
@@ -112,11 +115,42 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
-def _bd_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+class _Module:
+    """One parsed module: its nodes, walked once, and the enclosing function of any of them.
+
+    The three rules below share it, so the scan parses and walks each source file once."""
+
+    def __init__(self, source: str, relative: str) -> None:
+        self.relative = relative
+        self.nodes: list[ast.AST] = [ast.parse(source, filename=relative)]
+        for node in self.nodes:  # grows while iterating: the breadth-first order of ast.walk
+            for value in vars(node).values():
+                if isinstance(value, list):
+                    self.nodes.extend(item for item in value if isinstance(item, ast.AST))
+                elif isinstance(value, ast.AST):
+                    self.nodes.append(value)
+
+    @cached_property
+    def _parents(self) -> dict[ast.AST, ast.AST]:
+        return {child: parent for parent in self.nodes for child in ast.iter_child_nodes(parent)}
+
+    def scope(self, node: ast.AST) -> str:
+        """The name of the function enclosing ``node``."""
+        while node in self._parents:
+            node = self._parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return node.name
+        return "<module>"
+
+    def finding(self, node: ast.expr, what: str) -> str:
+        return f"{self.relative}:{node.lineno}: {what} in {self.scope(node)}"
+
+
+def _bd_aliases(nodes: list[ast.AST]) -> tuple[set[str], set[str]]:
     """Module and callable names bound to ``beadhive.bd`` routes, including alias chains."""
     modules: set[str] = set()
     callables: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.ImportFrom) and node.module in {None, "beadhive"}:
             for imported in node.names:
                 if imported.name == "bd":
@@ -131,7 +165,9 @@ def _bd_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
                     modules.add(imported.asname or imported.name)
 
     route_attributes = {f"{module}.{method}" for module in modules for method in ("run", "json")}
-    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    if not route_attributes and not callables:
+        return modules, callables  # no route is bound here, so no assignment can alias one
+    assignments = [node for node in nodes if isinstance(node, (ast.Assign, ast.AnnAssign))]
     changed = True
     while changed:
         changed = False
@@ -150,66 +186,47 @@ def _bd_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
     return modules, callables
 
 
-def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
-    current = node
-    while current in parents:
-        current = parents[current]
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return current.name
-    return "<module>"
+def _direct_bd_calls(module: _Module) -> list[str]:
+    modules, callables = _bd_aliases(module.nodes)
+    routes = {f"{name}.{method}" for name in modules for method in ("run", "json")} | callables
+    if not routes or module.relative in DIRECT_BD_ADMIN:
+        return []
+    allowed_scopes = DIRECT_BD_ADMIN_SCOPES.get(module.relative, set())
+    return [
+        module.finding(node, name)
+        for node in module.nodes
+        if isinstance(node, ast.Call)
+        and (name := _dotted(node.func)) in routes
+        and module.scope(node) not in allowed_scopes
+    ]
 
 
-def _direct_bd_calls(source: str, relative: str) -> list[str]:
-    tree = ast.parse(source, filename=relative)
-    modules, callables = _bd_aliases(tree)
-    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    allowed_scopes = DIRECT_BD_ADMIN_SCOPES.get(relative, set())
-    direct = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        name = _dotted(node.func)
-        module_routes = {f"{module}.{method}" for module in modules for method in ("run", "json")}
-        if name not in module_routes and name not in callables:
-            continue
-        scope = _enclosing_function(node, parents)
-        if relative not in DIRECT_BD_ADMIN and scope not in allowed_scopes:
-            direct.append(f"{relative}:{node.lineno}:{name}")
-    return direct
+def _raw_bd_argv(module: _Module) -> list[str]:
+    if module.relative in RAW_BD_INFRASTRUCTURE:
+        return []
+    allowed_scopes = RAW_BD_INFRASTRUCTURE_SCOPES.get(module.relative, set())
+    return [
+        module.finding(node, "raw bd argv")
+        for node in module.nodes
+        if isinstance(node, (ast.List, ast.Tuple))
+        and node.elts
+        and isinstance(node.elts[0], ast.Constant)
+        and node.elts[0].value == "bd"
+        and module.scope(node) not in allowed_scopes
+    ]
 
 
-def _raw_bd_argv(source: str, relative: str) -> list[str]:
-    tree = ast.parse(source, filename=relative)
-    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    allowed_scopes = RAW_BD_INFRASTRUCTURE_SCOPES.get(relative, set())
-    raw = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts:
-            continue
-        first = node.elts[0]
-        if not isinstance(first, ast.Constant) or first.value != "bd":
-            continue
-        scope = _enclosing_function(node, parents)
-        if relative not in RAW_BD_INFRASTRUCTURE and scope not in allowed_scopes:
-            raw.append(f"{relative}:{node.lineno}")
-    return raw
-
-
-def _generic_forward_calls(source: str, relative: str) -> list[str]:
+def _generic_forward_calls(module: _Module) -> list[str]:
     """Generic package forwarding would let arbitrary bd argv bypass named-route ownership."""
-    tree = ast.parse(source, filename=relative)
-    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    allowed_scopes = GENERIC_FORWARD_SCOPES.get(relative, set())
-    calls = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
-        if node.func.attr not in {"forward", "json_forward"}:
-            continue
-        scope = _enclosing_function(node, parents)
-        if scope not in allowed_scopes:
-            calls.append(f"{relative}:{node.lineno}:{node.func.attr}")
-    return calls
+    allowed_scopes = GENERIC_FORWARD_SCOPES.get(module.relative, set())
+    return [
+        module.finding(node, node.func.attr)
+        for node in module.nodes
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"forward", "json_forward"}
+        and module.scope(node) not in allowed_scopes
+    ]
 
 
 def test_bd_module_import_aliases_cannot_hide_inline_routes() -> None:
@@ -220,9 +237,9 @@ def test_bd_module_import_aliases_cannot_hide_inline_routes() -> None:
         "    bd_mod.run([\"ready\"], '.')\n"
         "    beadhive.bd.json([\"list\"], '.')\n"
     )
-    assert _direct_bd_calls(source, "application.py") == [
-        "application.py:5:bd_mod.run",
-        "application.py:6:beadhive.bd.json",
+    assert _direct_bd_calls(_Module(source, "application.py")) == [
+        "application.py:5: bd_mod.run in application",
+        "application.py:6: beadhive.bd.json in application",
     ]
 
 
@@ -236,17 +253,19 @@ def test_bd_callable_and_assignment_aliases_cannot_hide_inline_routes() -> None:
         "    invoke([\"ready\"], '.')\n"
         "    chained([\"list\"], '.')\n"
     )
-    assert _direct_bd_calls(source, "application.py") == [
-        "application.py:7:invoke",
-        "application.py:8:chained",
+    assert _direct_bd_calls(_Module(source, "application.py")) == [
+        "application.py:7: invoke in application",
+        "application.py:8: chained in application",
     ]
 
 
 def test_cli_raw_bd_literal_exception_is_function_scoped() -> None:
     source = 'def application():\n    command = ["bd", "ready"]\n'
-    assert _raw_bd_argv(source, "cli_root.py") == ["cli_root.py:2"]
+    assert _raw_bd_argv(_Module(source, "cli_root.py")) == [
+        "cli_root.py:2: raw bd argv in application"
+    ]
     vocabulary = 'def _resolve_hive_routing_mode():\n    names = ("bd", "git")\n'
-    assert _raw_bd_argv(vocabulary, "cli_root.py") == []
+    assert _raw_bd_argv(_Module(vocabulary, "cli_root.py")) == []
 
 
 def test_generic_package_forwarders_cannot_hide_arbitrary_routes() -> None:
@@ -255,22 +274,22 @@ def test_generic_package_forwarders_cannot_hide_arbitrary_routes() -> None:
         "    routes.forward(args)\n"
         "    routes.json_forward(['ready'])\n"
     )
-    assert _generic_forward_calls(source, "application.py") == [
-        "application.py:2:forward",
-        "application.py:3:json_forward",
+    assert _generic_forward_calls(_Module(source, "application.py")) == [
+        "application.py:2: forward in application",
+        "application.py:3: json_forward in application",
     ]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_root_bd_argv_is_package_routed_or_an_explicit_admin_boundary() -> None:
     direct: list[str] = []
     raw: list[str] = []
     generic: list[str] = []
     for path in sorted(SOURCE.rglob("*.py")):
-        relative = path.relative_to(SOURCE).as_posix()
-        source = path.read_text()
-        direct.extend(_direct_bd_calls(source, relative))
-        raw.extend(_raw_bd_argv(source, relative))
-        generic.extend(_generic_forward_calls(source, relative))
+        module = _Module(path.read_text(), path.relative_to(SOURCE).as_posix())
+        direct.extend(_direct_bd_calls(module))
+        raw.extend(_raw_bd_argv(module))
+        generic.extend(_generic_forward_calls(module))
 
     assert direct == [], "inline bd adapter calls must move to beadhive-bd-cli:\n" + "\n".join(
         direct

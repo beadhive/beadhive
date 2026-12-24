@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from scripts.root_composition_tests import (
     PACKAGE_TESTS,
+    PROBE_TESTS,
     UnsafeRootCompositionPath,
     contract_tests,
     selected_tests,
@@ -95,8 +96,19 @@ def test_discovered_contract_path_rejects_shell_unsafe_names(tmp_path: Path) -> 
 def test_stateful_only_drops_registered_root_composition_tests() -> None:
     """`just stateful-probe` names its paths, which pytest never `--ignore`s (bh-k4g7z0)."""
     registered = selected_tests()[0]
+    assert registered not in PROBE_TESTS
     assert stateful_only([registered, "tests/test_private_path_policy.py"]) == (
         "tests/test_private_path_policy.py",
     )
     with pytest.raises(UnsafeRootCompositionPath):
         stateful_only(["tests/test_$(x).py"])
+
+
+@pytest.mark.reads_repo(paths=["tests/contracts/**"])
+def test_stateful_only_keeps_the_raw_bd_boundary_and_its_lane_still_runs_it() -> None:
+    """The probe runs the boundary test at check; root-composition runs it as before (bh-bw4s3b)."""
+    boundary = "tests/test_bd_cli_boundary.py"
+
+    assert stateful_only([boundary, "tests/test_bd_cli.py"]) == (boundary,)
+    assert boundary in selected_tests()
+    assert boundary in selected_tests("beadhive-bd-cli")
