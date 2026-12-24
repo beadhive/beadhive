@@ -17,6 +17,7 @@ from . import (
 )
 from .modules.work.application import container_probe as work_container_probe
 from .modules.work.application import finish_exact as work_finish_exact
+from .modules.work.application import land_proof as work_land_proof
 
 
 def impl__delete_branch(api, main, branch):
@@ -49,15 +50,18 @@ def impl__teardown_coordinator_seat(api, cfg, hive, epic):
         )
 
 
-def impl__rollback_or_keep(api, entry, main, base, pre, slot_attrs):
+def impl__rollback_or_keep(api, entry, main, base, pre, slot_attrs, merged):
     """Handle a RED post-merge re-validation while still holding the slot: roll `base` back to its
-    pre-merge sha `pre` IFF the branch is safe to rewrite (local/unpushed), else leave the merge
+    pre-merge sha `pre` IFF the branch is safe to rewrite (local/unpushed) and that undoes this
+    land's own merge `merged` and nothing else (`worktree.undo_issue`), else leave the merge
     bubble standing (a shared/pushed branch is fixed FORWARD, never reset). Emits the
     rolled_back/red_kept merge-outcome metric. Returns True iff the tip was rolled back — the caller
     renders the (site-specific) message and any bead bounce."""
     base_clone = api.worktree.clone_for_branch(entry, base)
     rolled = (
-        api.worktree.safe_to_rewrite(main, base) and api.worktree.reset_hard(base_clone, pre) == 0
+        api.worktree.safe_to_rewrite(main, base)
+        and not api.worktree.undo_issue(base_clone, base, merged, pre)
+        and api.worktree.reset_hard(base_clone, pre) == 0
     )
     how = "rolled_back" if rolled else "red_kept"
     api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": how})
@@ -395,16 +399,48 @@ def impl__postland_revalidate_molecule(
     unrecoverable red result. Reuses an exact-tree verdict (Decision 4, see
     `_validate_molecule_checkout`): a land onto an UNMOVED base produces a merge commit whose tree
     is byte-identical to the molecule's, which the pre-land run just proved — and the `stale` arm
-    above is exactly the case where the base MOVED, so that tree is new and the lookup misses."""
-    vrc = _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch)
+    above is exactly the case where the base MOVED, so that tree is new and the lookup misses.
+
+    A run that raises (refused, interrupted) gave no verdict, so it is settled as such rather than
+    left looking like a validated land (`work_land_proof.no_verdict`, bh-fb9e9r)."""
+    merged = api.worktree.merged_tip(main, base, pre)
+    try:
+        vrc = _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch)
+    except BaseException as exc:
+        work_land_proof.no_verdict(
+            api,
+            entry,
+            main,
+            base=base,
+            pre=pre,
+            merged=merged,
+            subject=epic,
+            verb=f"finish {epic}",
+            slot_attrs=slot_attrs,
+            exc=exc,
+        )
+        raise
     if vrc != 0:
-        if api._rollback_or_keep(entry, main, base, pre, slot_attrs):
+        if api._rollback_or_keep(entry, main, base, pre, slot_attrs, merged):
             api.typer.echo(
                 f"✗ post-land validation failed (exit {vrc}) — the integration tip is RED "
                 f"after landing {epic} (main moved underneath it). Rolled {base} back to "
                 f"{pre[:7]}; {mol_branch} preserved, epic still open. Rebase the molecule "
                 f"on {base} and re-run the wrap-up.",
                 err=True,
+            )
+        elif api.worktree.safe_to_rewrite(main, base):
+            work_land_proof.landed_red(
+                api,
+                main,
+                base=base,
+                merged=merged,
+                subject=epic,
+                verb=f"finish {epic}",
+                rc=vrc,
+                kept=api.worktree.undo_issue(
+                    api.worktree.clone_for_branch(entry, base), base, merged, pre
+                ),
             )
         else:
             api.typer.echo(
@@ -417,12 +453,17 @@ def impl__postland_revalidate_molecule(
         raise api.typer.Exit(vrc)
 
 
+def _postland_molecule_due(mode, stale):
+    """Whether ``work.validation`` owes a molecule land its post-land run."""
+    return mode == "conservative" or (mode != "loose" and stale)
+
+
 def _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch):
     """The post-land validation exit code for a molecule land onto `base` (0 = green or skipped
     by ``work.validation``), counted; the red handling is the caller's. Shared by the local land
     (:func:`impl__postland_revalidate_molecule`) and the shared land (``work_shared_land``), so
     both run it under exactly the same mode and staleness conditions."""
-    if mode == "conservative" or (mode != "loose" and stale):
+    if _postland_molecule_due(mode, stale):
         command = api.config.validate_cmd(cfg, entry, "postland")
         if api.selective_validation.configured(cfg, entry) and (
             api.config.gate_model(cfg, entry) == "keys"
@@ -523,11 +564,57 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
     the old path could re-run forever, reporting nothing wrong while the epic stayed open and its
     seat worktree and container branch stayed alive. Reconcile does the tail the first run missed —
     close the epic, ride the origin reports and swarm bead down with it, tear the seat down, delete
-    the container — and exits 0."""
+    the container — and exits 0.
+
+    A land whose validation never gave a verdict looks the same, so the epic is closed only once a
+    green verdict covers the landed tree; without one the owed validation runs first
+    (`work_land_proof.settle`, bh-fb9e9r). `loose` owes none."""
     origin_reports = api._guard_molecule_children(epic, main)
-    with api.work_group.merge_slot(
-        main, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}, cfg=cfg, entry=entry
-    ):
+    slot_attrs = {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}
+    mode = api.config.validation_mode(cfg, entry)
+    with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
+        if not api.worktree.is_merged(entry, mol_branch, base):
+            api.typer.echo(
+                f"✗ {epic}: {mol_branch} is no longer contained by {base} (a concurrent finish "
+                "completed or rolled it back) — nothing closed; re-run finish",
+                err=True,
+            )
+            raise api.typer.Exit(1)
+        why = "work.validation=loose owes it no validation"
+        if _landed_by_pr(api, cfg, entry, base):
+            why = "a PR landing is validated by its PR"
+        elif mode != "loose":
+            landed = work_land_proof.locate(api, main, branch=mol_branch, base=base)
+            gates = work_land_proof.molecule_gates(
+                api,
+                cfg,
+                entry,
+                main,
+                epic=epic,
+                mol_branch=mol_branch,
+                base=base,
+                mode=mode,
+                landed=landed,
+            )
+            why = work_land_proof.settle(
+                api,
+                cfg,
+                entry,
+                main,
+                landed=landed,
+                base=base,
+                subject=epic,
+                verb=f"finish {epic}",
+                slot_attrs=slot_attrs,
+                gates=[gates],
+                revalidate=lambda _parent: _postland_molecule_rc(
+                    api, cfg, entry, base, mode, True, epic, mol_branch
+                ),
+                rolled_back=lambda: (
+                    f"{mol_branch} preserved, epic still open. Rebase the molecule on {base} and "
+                    "re-run the wrap-up."
+                ),
+            )
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
         closed, kept = api.work_logic.close_merged_outcome(
             epic, main, "molecule landed", data=epic_data
@@ -563,7 +650,8 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
         raise api.typer.Exit(1)
     api.typer.echo(
         f"✓ molecule {epic} was already landed ({mol_branch} → {base}) — reconciled "
-        f"bookkeeping (closed {epic}, tore down the seat, deleted the container; no re-merge)"
+        f"bookkeeping (closed {epic}, tore down the seat, deleted the container; no re-merge); "
+        f"{why}"
     )
     _durable_push(api, cfg, main, f"finish {epic}")
 
@@ -606,7 +694,7 @@ def _land_shared_molecule(
     """The molecule's shared land (``work_shared_land``): merge onto the fetched tip, revalidate
     exactly as a local land would (always under ``conservative``, when the target moved under
     ``relaxed``), push under the lease, retry a lost race. Returns the fetched tip the pushed
-    bubble sits on; the epic is closed by the caller only after that push landed."""
+    bubble sits on, and that bubble; the caller closes the epic only after that push landed."""
     stale = [False]  # whether the current attempt's fetched tip moved past the container's base
 
     def merge(fetched):
@@ -616,11 +704,11 @@ def _land_shared_molecule(
     def validate(_fetched):
         return _postland_molecule_rc(api, cfg, entry, base, mode, stale[0], epic, mol_branch)
 
-    def on_red(fetched, vrc):
+    def on_red(dropped, vrc):
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "rolled_back"})
         api.typer.echo(
             f"✗ post-land validation failed (exit {vrc}) — {epic} on the fetched {base} tip is "
-            f"RED in combination. Nothing pushed; {base} reset to {fetched[:7]}, {mol_branch} "
+            f"RED in combination. Nothing pushed; {dropped}, {mol_branch} "
             f"preserved, epic still open. Rebase the molecule on {base} and re-run the wrap-up.",
             err=True,
         )
@@ -638,7 +726,7 @@ def _land_shared_molecule(
         validate=validate,
         on_red=on_red,
     )
-    return landed.fetched
+    return landed.fetched, landed.merged
 
 
 def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_actor=""):
@@ -674,8 +762,8 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     if api.already_landed(entry, mol_branch, base):
         if override_reason:
             api.typer.echo(
-                "✗ validation override requested, but the molecule is already landed and has no "
-                "validation boundary",
+                "✗ validation override requested, but the molecule is already landed: a re-run "
+                "closes it on a green verdict only, never on an override",
                 err=True,
             )
             raise api.typer.Exit(1)
@@ -882,7 +970,7 @@ def _land_molecule(
         if validated and work_finish_exact.land(
             api, cfg, entry, main, exact, base=base, mol_branch=mol_branch
         ):
-            pre = exact.parent  # the exact-tree path: no postland stale arm (1b.3 step 9)
+            pre, landed = exact.parent, base  # no postland stale arm (1b.3 step 9)
         else:
             if override is not None:
                 api._validate_molecule_checkout(
@@ -891,7 +979,7 @@ def _land_molecule(
             else:
                 api._validate_molecule_checkout(entry, mol_branch, cfg, mode, target_ref=base)
             if shared:
-                pre = _land_shared_molecule(
+                pre, landed = _land_shared_molecule(
                     api,
                     cfg,
                     entry,
@@ -904,8 +992,21 @@ def _land_molecule(
                     merge_container,
                 )
             else:
-                pre = api.worktree._ref_sha(main, base)
+                pre, landed = api.worktree._ref_sha(main, base), base
                 stale = api.worktree.base_of(entry, mol_branch, base) != pre
+                if _postland_molecule_due(mode, stale):
+                    work_land_proof.preflight(
+                        api,
+                        cfg,
+                        entry,
+                        main,
+                        gate=work_land_proof.postland_gate(api, cfg, entry, mol_branch=mol_branch),
+                        branch=mol_branch,
+                        base=base,
+                        pre=pre,
+                        subject=epic,
+                        verb=f"finish {epic}",
+                    )
                 merge_container()
                 if exact is not None and exact.variant == "shadow":
                     work_finish_exact.record_reproduction(
@@ -914,7 +1015,7 @@ def _land_molecule(
                 api._postland_revalidate_molecule(
                     cfg, entry, main, base, pre, mode, stale, epic, mol_branch, slot_attrs
                 )
-        api._record_merge_commit(epic, main, base)
+        api._record_merge_commit(epic, main, landed)
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "no_ff"})
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
         closed, kept = api.work_logic.close_merged_outcome(
@@ -1260,8 +1361,8 @@ def _names_own_bubble(row, bead):
     return bool(match) and match.group("id") == bead
 
 
-def _landing_attributed(api, entry, base, bead, bead_data, branch=""):
-    """Whether ``bead`` owns a no-ff bubble on ``base`` that attributes its landed history.
+def _own_bubbles(api, entry, base, bead, bead_data, branch=""):
+    """The no-ff bubbles on ``base`` that attribute landed history to ``bead``, as commit shas.
 
     Ancestry alone cannot identify the owner of a commit: two reviewed children can produce the
     same commit object when their tree, parent, identity, message, and second-resolution timestamp
@@ -1284,19 +1385,20 @@ def _landing_attributed(api, entry, base, bead, bead_data, branch=""):
     for anchor in anchors:
         if not api.worktree.is_merged(entry, anchor, base):
             continue
-        if any(
-            row.get("sha") == anchor and _names_own_bubble(row, bead)
-            for row in api.worktree.commit_rows(entry, f"{anchor}^", anchor)
-        ):
-            return True
+        for row in api.worktree.commit_rows(entry, f"{anchor}^", anchor):
+            if row.get("sha") == anchor and _names_own_bubble(row, bead):
+                yield anchor
         evidence = linked | {anchor}
-        if any(
-            _names_own_bubble(row, bead)
-            and (row.get("sha") in linked or row["parents"][1] in evidence)
-            for row in api.worktree.commit_rows(entry, anchor, base)
-        ):
-            return True
-    return False
+        for row in api.worktree.commit_rows(entry, anchor, base):
+            if _names_own_bubble(row, bead) and (
+                row.get("sha") in linked or row["parents"][1] in evidence
+            ):
+                yield row["sha"]
+
+
+def _landing_attributed(api, entry, base, bead, bead_data, branch=""):
+    """Whether ``bead`` owns a bubble on ``base`` (:func:`_own_bubbles`)."""
+    return any(_own_bubbles(api, entry, base, bead, bead_data, branch))
 
 
 def _closed_merged_base(api, entry, bead, bead_data, branch, integration):
@@ -1371,10 +1473,15 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
     work. Re-running merge used to report that as "nothing to submit". This makes the verb
     IDEMPOTENT instead: do exactly the steps the first run missed and exit 0.
 
-    Deliberately does NOT re-merge, re-validate, or re-emit merge-outcome metrics — the merge is
-    not happening now, it happened then, and counting it twice would corrupt the very telemetry an
-    operator would use to spot this failure. The merge slot is still held around the close so a
-    concurrent merger cannot interleave with the reconcile."""
+    Deliberately does NOT re-merge or re-emit merge-outcome metrics — the merge is not happening
+    now, it happened then, and counting it twice would corrupt the very telemetry an operator would
+    use to spot this failure. The merge slot is still held around the close so a concurrent merger
+    cannot interleave with the reconcile.
+
+    A merge whose validation never gave a verdict (refused, interrupted, killed) looks the same, so
+    the bead is closed only once a green verdict covers the landed tree or a later one containing
+    it. A validated land has one, and nothing runs; without one the owed validation runs first, and
+    red or refused leaves the bead open (`work_land_proof.settle`, bh-fb9e9r)."""
     slot_attrs = {"bh.merge.kind": "bead", "bh.hive": api._hive(entry)}
     with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
         # Re-read under the slot: a concurrent run that landed this bead may have closed it while
@@ -1390,6 +1497,7 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
                 err=True,
             )
             raise api.typer.Exit(1)
+        why = _settle_landed_bead(api, cfg, entry, main, bead, fresh, branch, base, slot_attrs)
         _pair_container_or_exit(api, cfg, entry, main, bead, base)
         closed, kept = api.work_logic.close_merged_outcome(bead, main, "merged", data=fresh)
         api._clear_review_label(bead, fresh, main)
@@ -1416,7 +1524,80 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
     _reap_backups_after_land(api, cfg, entry, main, [bead], base)
     api.typer.echo(
         f"✓ {bead} was already merged ({branch} → {base}) — reconciled bookkeeping "
-        "(closed the bead; no re-merge)"
+        f"(closed the bead; no re-merge); {why}"
+    )
+
+
+def _landed_by_pr(api, cfg, entry, base):
+    """Whether a land onto `base` goes through a pull request, whose checks validate it."""
+    return api.config.work_landing(cfg, entry) == "pr" and base == api.config.integration_branch(
+        cfg, entry
+    )
+
+
+def _bead_revalidates(mode, on_main):
+    """Whether ``work.validation`` validates a bead's merge: always under `conservative`, onto the
+    integration branch unless `loose`."""
+    return mode == "conservative" or (on_main and mode != "loose")
+
+
+def _settle_landed_bead(api, cfg, entry, main, bead, bead_data, branch, base, slot_attrs):
+    """Why a landed bead may be closed now (`work_land_proof.settle`), or raise with it open.
+
+    It owes what its first run did: the union validation when the union tier resolved its merge,
+    and the post-merge one where ``work.validation`` asks for it. Both, when both apply."""
+    mode = api.config.validation_mode(cfg, entry)
+    on_main = base == api.config.integration_branch(cfg, entry)
+    if _landed_by_pr(api, cfg, entry, base):
+        return "a PR landing is validated by its PR"
+    revalidates = _bead_revalidates(mode, on_main)
+    landed = work_land_proof.locate(
+        api,
+        main,
+        branch=branch,
+        base=base,
+        own=sorted(set(_own_bubbles(api, entry, base, bead, bead_data, branch))),
+    )
+    union = work_land_proof.landed_by_union(api, main, landed)
+    if not union and not revalidates:
+        return f"work.validation={mode} owes a merge into {base} no validation"
+    gates = []
+    if union:
+        gates.append([work_land_proof.union_gate(api, cfg, entry, pre=landed.parent)])
+    if revalidates:
+        merge_gate = work_land_proof.bead_gate(
+            api, cfg, entry, pre=landed.parent, on_main=on_main, bead=bead
+        )
+        gates.append([merge_gate])
+
+    def rolled_back():
+        bounced = api.work_logic.bounce_review_state(
+            main,
+            bead,
+            "the owed validation of the landed merge is red — may be an interaction with "
+            "already-merged siblings; rebase on the current tip and fix",
+        )
+        return _bounce_tail(api, bead, bounced)
+
+    def revalidate(parent):
+        union_rc = _union_rc(api, cfg, entry, parent, base) if union else 0
+        if union_rc != 0 or not revalidates:
+            return union_rc
+        return _postland_bead_rc(api, cfg, entry, main, base, parent, bead, on_main)
+
+    return work_land_proof.settle(
+        api,
+        cfg,
+        entry,
+        main,
+        landed=landed,
+        base=base,
+        subject=bead,
+        verb=f"merge {bead}",
+        slot_attrs=slot_attrs,
+        gates=gates,
+        revalidate=revalidate,
+        rolled_back=rolled_back,
     )
 
 
@@ -1466,6 +1647,22 @@ def _union_key_validator(api, cfg, entry):
     return validate
 
 
+def _union_rc(api, cfg, entry, pre, base):
+    """The union tier's own re-validation of the `base` tip, for a re-run that still owes it."""
+    keyed = _union_key_validator(api, cfg, entry)
+    if keyed is not None:
+        return keyed(pre, base, base)
+    return api.worktree.clean_checkout(
+        entry,
+        base,
+        api.config.validate_cmd(cfg, entry, "union"),
+        cfg=cfg,
+        reuse=True,
+        phase="union",
+        target_ref=base,
+    )
+
+
 def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, slot_attrs):
     """rebase-then-retry the merge: a replay-resolvable conflict (a coupled sibling's change
     already landed on the base — e.g. both beads added the same boilerplate line) is recovered by
@@ -1479,6 +1676,7 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
     `review=changes-requested` naming the conflicted paths), not just this stderr transcript."""
     prof = api.config.work_identity(cfg, entry)
     agent = prof["mode"] == "agent"
+    before = api.worktree._ref_sha(main, base)
     try:
         rc, out, how = api.worktree.try_merge_rebase(
             entry,
@@ -1497,6 +1695,41 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
     except api.worktree.MergePreconditionError as exc:
         api.typer.echo(f"✗ workspace precondition failed — nothing landed: {exc}", err=True)
         raise api.typer.Exit(1) from None
+    except api.worktree.UnionStandsRed as exc:
+        api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "red_kept"})
+        work_land_proof.landed_red(
+            api,
+            main,
+            base=base,
+            merged="",
+            subject=bead,
+            verb=f"merge {bead}",
+            rc=exc.returncode,
+            kept=str(exc),
+        )
+        raise api.typer.Exit(exc.returncode) from None
+    except Exception as exc:
+        # The union tier's validation was refused. It undid its own merge, unless that could have
+        # discarded work the merge did not make.
+        if api.worktree.is_merged(entry, branch, base):
+            work_land_proof.landed_unvalidated(
+                api,
+                main,
+                base=base,
+                merged="",
+                subject=bead,
+                verb=f"merge {bead}",
+                exc=exc,
+                kept=f"{base} also holds work this merge did not make",
+            )
+        elif before and api.worktree._ref_sha(main, base) == before:
+            api.typer.echo(
+                f"✗ the merge of {bead} stopped before its validation gave a verdict — nothing "
+                f"landed: {base} is still at {before[:7]} and {bead} stays approved. Re-run "
+                f"`{api.config.BINARY_ALIAS} work merge {bead}` once validation can run",
+                err=True,
+            )
+        raise
     if rc != 0:
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "conflict"})
         where, bounced = api.work_logic.record_merge_conflict_outcome(
@@ -1623,26 +1856,50 @@ def impl__postland_revalidate_bead(
     on_main,
     override_reason="",
     override_actor="",
+    restore_branch=None,
 ):
     """Re-test the integration tip after a clean bead merge — green in isolation at submit, but
     the COMBINATION with what's already on the tip may be red. Still holding the slot, so on red
     we reset a safe-to-rewrite tip (the private mol/<epic>, or an unpushed main) to its pre-merge
     sha and bounce the bead to changes-requested; a shared (pushed) tip is left standing and
     fixed forward. Returns a nonzero exit for red kept on a shared tip so the caller can finish
-    landed bookkeeping before reporting the failure; a rollback still raises immediately.
+    landed bookkeeping before reporting the failure; a rollback still raises immediately. So does
+    a private tip that by then holds work this merge did not make: the merge stands, and the bead
+    stays open for the re-run.
 
     "The COMBINATION may be red" is precisely a statement about the TREE: a merge onto a base that
     moved since the branch forked produces a tree neither parent has, the (tree, cmd_hash) lookup
     misses, and this runs in full. When the base did NOT move the merge tree is byte-identical to
     the branch tip submit already validated, so there is no combination to test — that is ADR
     Decision 4 (bh-ku9n9.17), and the ledger key is the entire test for it (see
-    `_validate_molecule_checkout` for why no second tree comparison exists)."""
-    vrc = _postland_bead_rc(
-        api, cfg, entry, main, base, pre, bead, on_main, override_reason, override_actor
-    )
+    `_validate_molecule_checkout` for why no second tree comparison exists).
+
+    A run that raises (refused, interrupted) gave no verdict: `work_land_proof.no_verdict` undoes
+    the merge or marks it landed but not validated, and the bead is not bounced (bh-fb9e9r).
+    ``restore_branch()`` then puts a branch the merge replayed back to its approved tip."""
+    merged = api.worktree.merged_tip(main, base, pre)
+    try:
+        vrc = _postland_bead_rc(
+            api, cfg, entry, main, base, pre, bead, on_main, override_reason, override_actor
+        )
+    except BaseException as exc:
+        work_land_proof.no_verdict(
+            api,
+            entry,
+            main,
+            base=base,
+            pre=pre,
+            merged=merged,
+            subject=bead,
+            verb=f"merge {bead}",
+            slot_attrs=slot_attrs,
+            exc=exc,
+            restore_branch=restore_branch,
+        )
+        raise
     if vrc == 0:
         return 0
-    rolled = api._rollback_or_keep(entry, main, base, pre, slot_attrs)
+    rolled = api._rollback_or_keep(entry, main, base, pre, slot_attrs, merged)
     if rolled:
         bounced = api.work_logic.bounce_review_state(
             main,
@@ -1654,6 +1911,20 @@ def impl__postland_revalidate_bead(
             f"✗ {bead} merged clean but the {base} tip is RED in combination (exit "
             f"{vrc}) — rolled {base} back to {pre[:7]} and " + _bounce_tail(api, bead, bounced),
             err=True,
+        )
+        raise api.typer.Exit(vrc)
+    if api.worktree.safe_to_rewrite(main, base):
+        work_land_proof.landed_red(
+            api,
+            main,
+            base=base,
+            merged=merged,
+            subject=bead,
+            verb=f"merge {bead}",
+            rc=vrc,
+            kept=api.worktree.undo_issue(
+                api.worktree.clone_for_branch(entry, base), base, merged, pre
+            ),
         )
         raise api.typer.Exit(vrc)
     merge_sha = api.worktree._ref_sha(main, base)
@@ -1679,6 +1950,46 @@ def impl__record_merge_commit(api, bead, main, base):
             api.git_linkage.record_commits(bead, main, [merge_sha])
     except Exception as exc:
         api.typer.echo(f"⚠ failed to record commit linkage for {bead}: {exc}", err=True)
+
+
+class _BeadBranch:
+    """What a land did to the bead's ``branch``, so that undoing the land undoes that and nothing
+    else. A land undone without a verdict leaves the bead approved, so a branch its merge replayed
+    goes back to the approved tip: the one ``branch`` has when this is made, before the merge."""
+
+    def __init__(self, api, main, bead, branch, target):
+        self.api, self.main, self.bead = api, main, bead
+        self.branch, self.target = branch, target
+        self.approved = self.made = api.worktree._ref_sha(main, branch)
+
+    def merged(self, how):
+        """Note a merge right after it. A replay moves the branch once, so its previous tip (the
+        reflog's) must be the one this land knew; if not, someone else's commit is in there."""
+        if how != "rebased":
+            return
+        tip = self.api.worktree._ref_sha(self.main, self.branch)
+        start = self.api.worktree._ref_sha(self.main, f"{self.branch}@{{1}}")
+        self.made = tip if self.made and start == self.made else ""
+
+    def restore(self):
+        """Undo the replay, or say why the branch is left as it is."""
+        api, branch, approved = self.api, self.branch, self.approved
+        now = api.worktree._ref_sha(self.main, branch)
+        if now == approved:
+            return
+        if self.made == approved:
+            issue = "this merge did not move it there"
+        else:
+            issue = api.worktree.undo_issue(self.target, branch, self.made, approved)
+        if not issue:
+            if api.worktree.reset_hard(self.target, approved) == 0:
+                return
+            issue = "git could not reset it"
+        api.typer.echo(
+            f"⚠ {branch} is left at {now[:12]}, not at {approved[:12]}, the tip approved for "
+            f"{self.bead}: {issue}",
+            err=True,
+        )
 
 
 def _record_rebased_commits(api, bead, main, entry, branch, base_before, how):
@@ -1724,9 +2035,11 @@ def _land_shared_bead(
     for good, so even when a later attempt merges it cleanly the landed ``how`` stays
     ``rebased`` and the replayed SHAs (over the final fetched tip) enter the linkage."""
     rebased = [False]
+    bead_branch = _BeadBranch(api, main, bead, branch, target)
 
     def merge(_fetched):
         how = api._merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs)
+        bead_branch.merged(how)
         rebased[0] = rebased[0] or how == "rebased"
         return "rebased" if rebased[0] else how
 
@@ -1737,7 +2050,7 @@ def _land_shared_bead(
             api, cfg, entry, main, base, fetched, bead, on_main, override_reason, override_actor
         )
 
-    def on_red(fetched, vrc):
+    def on_red(dropped, vrc):
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "rolled_back"})
         bounced = api.work_logic.bounce_review_state(
             main,
@@ -1747,8 +2060,7 @@ def _land_shared_bead(
         )
         api.typer.echo(
             f"✗ {bead} merged clean but the fetched {base} tip is RED in combination (exit "
-            f"{vrc}) — nothing pushed; reset {base} to {fetched[:7]} and "
-            + _bounce_tail(api, bead, bounced),
+            f"{vrc}) — nothing pushed; {dropped} and " + _bounce_tail(api, bead, bounced),
             err=True,
         )
         raise api.typer.Exit(vrc)
@@ -1764,6 +2076,7 @@ def _land_shared_bead(
         merge=merge,
         validate=validate,
         on_red=on_red,
+        restore_branch=bead_branch.restore,
         single_attempt=bool(override_reason),
     )
 
@@ -1813,8 +2126,8 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
     ):
         if override_reason:
             api.typer.echo(
-                "✗ validation override requested, but the bead is already landed and has no "
-                "validation boundary",
+                "✗ validation override requested, but the bead is already landed: a re-run "
+                "closes it on a green verdict only, never on an override",
                 err=True,
             )
             raise api.typer.Exit(1)
@@ -1834,7 +2147,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
     slot_attrs = {"bh.merge.kind": "bead", "bh.hive": api._hive(entry)}
     mode = api.config.validation_mode(cfg, entry)
     on_main = base == integration
-    revalidate = mode == "conservative" or (on_main and mode != "loose")
+    revalidate = _bead_revalidates(mode, on_main)
     if override_reason and not revalidate:
         api.typer.echo(
             "✗ validation override requested, but this merge has no validation boundary under "
@@ -1842,7 +2155,6 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             err=True,
         )
         raise api.typer.Exit(1)
-    pre = api.worktree._ref_sha(main, base) if revalidate else ""
     with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
         if shared:
             # The push is confirmed before any linkage or close below (condition 18 ordering).
@@ -1861,11 +2173,31 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
                 override_reason=override_reason,
                 override_actor=override_actor,
             )
-            base_before, how = landed.fetched, landed.how
+            base_before, how, tip = landed.fetched, landed.how, landed.merged
             shared_base, postland_rc = False, 0
         else:
-            base_before = api.worktree._ref_sha(main, base)
+            # Read under the slot: a merge that landed while this one waited is part of `base`, and
+            # a red combination must roll back this bead's merge only.
+            base_before = pre = api.worktree._ref_sha(main, base)
+            tip = base
+            if revalidate and not override_reason:
+                work_land_proof.preflight(
+                    api,
+                    cfg,
+                    entry,
+                    main,
+                    gate=work_land_proof.bead_gate(
+                        api, cfg, entry, pre=pre, on_main=on_main, bead=bead
+                    ),
+                    branch=branch,
+                    base=base,
+                    pre=pre,
+                    subject=bead,
+                    verb=f"merge {bead}",
+                )
+            bead_branch = _BeadBranch(api, main, bead, branch, target)
             how = api._merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs)
+            bead_branch.merged(how)
             # A shared tip cannot be rolled back. Persist its bead linkage before a potentially
             # red post-land gate so a crash or red verdict cannot strand already-landed history.
             shared_base = not api.worktree.safe_to_rewrite(main, base)
@@ -1885,14 +2217,23 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
                         on_main,
                         override_reason,
                         override_actor,
+                        restore_branch=bead_branch.restore,
                     )
                 else:
                     postland_rc = api._postland_revalidate_bead(
-                        cfg, entry, main, base, pre, bead, slot_attrs, on_main
+                        cfg,
+                        entry,
+                        main,
+                        base,
+                        pre,
+                        bead,
+                        slot_attrs,
+                        on_main,
+                        restore_branch=bead_branch.restore,
                     )
         _record_rebased_commits(api, bead, main, entry, branch, base_before, how)
         if not shared_base:
-            api._record_merge_commit(bead, main, base)
+            api._record_merge_commit(bead, main, tip)
         if not postland_rc:
             api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": how})
         _pair_container_or_exit(api, cfg, entry, main, bead, base)

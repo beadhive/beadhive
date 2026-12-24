@@ -20,12 +20,14 @@ import platformdirs
 import typer
 
 from . import otel, validation_disk, validation_memory, validation_records, validation_uv_reclaim
-from .modules.work.contracts.validation_admission import IdentityBusy, Permit
+from .modules.work.contracts.validation_admission import IdentityBusy, Permit, Refusal
 
 __all__ = [
     "FlockHostSlots",
     "IdentityBusy",
     "Permit",
+    "Refusal",
+    "admission_refusal",
     "configured_slots",
     "host_slot",
     "identity_lock",
@@ -64,12 +66,42 @@ def _admit_disk(cfg: dict) -> dict:
             record["uv_reclaim"] = reclaim
         return record
     except validation_disk.DiskFloorBreach as exc:
-        typer.echo(
-            f"✗ validation not started: {exc}. {validation_disk.hint()} Tune "
-            "work.validation_disk (BH_VALIDATION_DISK_FLOOR=0 skips it).",
-            err=True,
+        refusal = _disk_refusal(exc)
+        typer.echo(refusal.message, err=True)
+        raise typer.Exit(refusal.exit_code) from None
+
+
+def _disk_refusal(exc: validation_disk.DiskFloorBreach) -> Refusal:
+    return Refusal(
+        f"✗ validation not started: {exc}. {validation_disk.hint()} Tune "
+        "work.validation_disk (BH_VALIDATION_DISK_FLOOR=0 skips it).",
+        2,
+    )
+
+
+def admission_refusal(cfg: dict, entry=None) -> Refusal | None:
+    """What :func:`host_slot` would refuse with right now, or None (bh-fb9e9r).
+
+    Covers every refusal that needs no wait: a filesystem below its floor and a setting that does
+    not parse. The uv cache is reclaimed first, exactly as :func:`host_slot` does, so a shortage
+    it can clear is not reported. A full slot only queues, and the memory floor refuses only after
+    a wait, so neither is a refusal yet.
+    """
+    try:
+        validation_uv_reclaim.maybe_reclaim(
+            cfg,
+            statvfs=_statvfs,
+            slot_root=slot_root(),
+            echo=lambda line: typer.echo(line, err=True),
         )
-        raise typer.Exit(2) from None
+        validation_disk.admit(cfg, statvfs=_statvfs)
+        configured_slots(cfg, entry)
+        validation_memory.settings(cfg)
+    except validation_disk.DiskFloorBreach as exc:
+        return _disk_refusal(exc)
+    except ValueError as exc:
+        return Refusal(f"✗ validation not started: {exc}", 2)
+    return None
 
 
 def _statvfs(path: str):
@@ -223,6 +255,9 @@ class FlockHostSlots:
         if self._root is None:
             return host_slot(cfg, entry, phase=phase)
         return host_slot(cfg, entry, phase=phase, root=self._root)
+
+    def refusal(self, cfg, entry=None) -> Refusal | None:
+        return admission_refusal(cfg, entry)
 
     def identity_lock(self, hive: str | Path, tree: str, command_hash: str, *, blocking=True):
         wait = {} if blocking else {"blocking": False}

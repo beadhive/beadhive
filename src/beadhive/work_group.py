@@ -619,7 +619,12 @@ def _reconcile_landed_group(
     leaves N beads stranded rather than one, and the message this replaces told the operator to go
     hunting for the commits on another branch and cherry-pick them back — advice that would
     duplicate work already sitting on `base`. No re-merge, no re-validation, no merge-outcome
-    metric: the merge is not happening now."""
+    metric: the merge is not happening now.
+
+    Unlike a bead merge or a molecule finish, it owes no validation check first (bh-fb9e9r):
+    `merge_group` validates the pinned head BEFORE it merges, and requires `base` to be that
+    head's ancestor, so the merge tree is the validated tree and no refused or interrupted
+    validation can leave a merge behind."""
     from . import bd, work_logic  # lazy: mirrors merge_group's own import placement
 
     datas = {m: bd.show(m, main) for m in members}

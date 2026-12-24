@@ -1365,16 +1365,39 @@ Two properties hold regardless of mode:
 - **Always-green rollback — for branches safe to rewrite.** If a re-validation fails, the
   integration tip is reset to its pre-merge sha *while the merge slot is still held* — no broken
   tip is observable — **but only when the branch is safe to rewrite**: a private `mol/<epic>`
-  branch, or an integration branch with no upstream (unpushed). A per-bead combined-state failure
-  also bounces the bead to `review=changes-requested`. A **shared (pushed)** integration branch is
-  never rewritten — the land was intentional; bh escalates loudly and leaves the bubble for a
-  **forward fix** (revert or follow-up), with the epic left open. The source branch is always
-  preserved either way.
+  branch, or an integration branch with no upstream (unpushed). A reset undoes the land's own merge
+  and nothing else: if something was committed on the branch, or edited in its clone, while the
+  validation ran, the merge stands and the work stays open with a note. A per-bead combined-state
+  failure that was rolled back also bounces the bead to `review=changes-requested`. A **shared
+  (pushed)** integration branch is never rewritten — the land was intentional; bh escalates loudly
+  and leaves the bubble for a **forward fix** (revert or follow-up), with the epic left open. The
+  source branch is always preserved either way.
 - **Staleness backstop.** If `main` advanced since the molecule was cut, the `--no-ff` land
   combines validated-mol content with newer-main content — a tree that was never validated.
   `relaxed` and `conservative` re-validate that landed tip even though `relaxed` skips post-land
   re-tests otherwise; on red the safe-to-rewrite rule above applies (roll back if unpushed, else
   escalate to forward-fix). The cost is paid only when `main` actually moved.
+
+- **No verdict is not a pass.** A post-merge validation can also be refused before it starts (the
+  [free-disk floor](CONFIGURATION.md#work-validation-disk)), interrupted, or killed:
+  - *Refused before the merge.* Admission is asked first. If the host would refuse a run the land
+    certainly needs, nothing lands and the command exits with the refusal.
+  - *Refused after the merge* (the host changed in between). A base that is safe to rewrite goes
+    back to its pre-merge tip and the bead stays approved, not bounced; if the merge replayed the
+    bead's branch, the branch goes back to its approved tip too, unless it has new commits or
+    uncommitted changes: then it is left as it is, with a warning. A shared base, or one with other
+    new work on it, keeps the merge; the bead stays open with a note that it is landed but not
+    validated.
+  - *Interrupted or killed after the merge.* The merge stands and the bead stays open.
+  - *Re-running `merge` / `finish` over landed work* closes it only when a green verdict covers the
+    landed tree, or a later tree of the base that contains it. Then nothing runs again. Otherwise
+    the owed validation runs first, on the base's current tip. A merge the union tier resolved
+    owes its `union` validation as well as the post-merge one. Red rolls back where the rule above
+    allows it (the tip is this work's own merge, and the clone holds no uncommitted change); if
+    not, or if it is refused again, the bead stays open and the message says what is owed. A
+    verdict older than `work.ledger_ttl` covers nothing.
+
+  A batch merge validates its pinned head before it merges, so none of this applies to it.
 
 **Tiered test commands.** Each boundary's command is overridable per-point via
 `work.validate.<phase>` (phases: `submit`, `merge`, `molecule`, `postland`, `union`,

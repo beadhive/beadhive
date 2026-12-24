@@ -1052,6 +1052,81 @@ def run(
         )
 
 
+class _NeedsRun(Exception):
+    """A dry gate (:func:`unproven_command`) reached a command it would have to run."""
+
+
+def unproven_command(entry, cfg, *, head_rev: str, legacy_cmd: str, **gate) -> str | None:
+    """The first command this gate would have to run for ``head_rev``, or ``None`` when recorded
+    proof already makes it green (bh-fb9e9r).
+
+    The gate is :func:`run` itself, with the caller's own arguments, so its phase profile, key
+    selection, carries, attested reuse and policies decide exactly as they do for a real run. Only
+    the runner differs: it answers a command with a fresh green verdict at this tree (the reuse a
+    clean checkout makes) and stops the gate at the first one without. Nothing is executed and
+    nothing is routed. Proofs the gate carries by receipt are recorded, as any gate records them.
+    """
+
+    def on_record(cmd: str) -> int:
+        if validation_ledger.green_verdict(entry, head_rev, cmd, cfg=cfg) is None:
+            raise _NeedsRun(cmd)
+        return 0
+
+    try:
+        rc = run(
+            entry,
+            cfg,
+            head_rev=head_rev,
+            legacy_cmd=legacy_cmd,
+            runner=on_record,
+            routed=False,
+            **gate,
+        )
+    except _NeedsRun as need:
+        return str(need)
+    return None if rc == 0 else legacy_cmd
+
+
+def keys_on_record(entry, cfg, rev: str, phase: str, *, main_gate: bool = False) -> bool:
+    """Whether every required key of the phase already has its own green or carried verdict at
+    ``rev``: a cheap filter over ledger reads, before :func:`unproven_command` decides."""
+    keys = [
+        key
+        for key in required_keys(entry, cfg, phase, main_gate=main_gate)
+        if not key.is_disabled() and key.policy == "required"
+    ]
+    states = validation_ledger.KeyVerdictState
+    verdicts = validation_ledger.key_verdicts(entry, rev, tuple(keys), cfg=cfg)
+    return bool(verdicts) and all(
+        verdict.state == states.CARRIED
+        or (
+            verdict.state == states.CURRENT
+            and validation_ledger.is_qualifying_green(verdict.record or {})
+        )
+        for verdict in verdicts.values()
+    )
+
+
+def takes_host_slot(entry, cfg, cmd: str) -> bool:
+    """Whether a gate that has to run ``cmd`` certainly asks host admission for it.
+
+    A command that is no catalog key (the precheck, the legacy command after a catalog drift)
+    always runs in its own clean checkout. A key does under the ``slots`` engine unless routing
+    may place it remotely; the local broker grants its own capacity. False means "not certain"."""
+    keys = [k for k in attest_keys(config.attest_config(cfg, entry)) if k.cmd == cmd]
+    if not keys:
+        return True
+    from . import validation_broker_engine
+
+    try:
+        if validation_broker_engine.configured_engine(cfg, None, entry) != "slots":
+            return False
+    except ValueError:
+        pass  # an invalid engine name falls back to slots
+    remote_for = _remote_entry_for(cfg, entry, keys)
+    return all(remote_for(key.name)[0] is None for key in keys)
+
+
 def hive_trust_settings(cfg, entry, *, create: bool = False):
     """The hive settings the trust seam's edge reads (``HiveTrustSettings``): the integration
     branch, the effective ``work.landing`` / ``work.validation``, the verdict TTL (the shorter
@@ -2514,6 +2589,7 @@ __all__ = [
     "high_water_carry",
     "historical_costs",
     "hive_trust_settings",
+    "keys_on_record",
     "precheck_cmd",
     "run",
     "record_full_gate_keys",
@@ -2523,5 +2599,7 @@ __all__ = [
     "required_keys",
     "reverify_finish",
     "source_without_proof",
+    "takes_host_slot",
+    "unproven_command",
     "warn_impact_fallback",
 ]

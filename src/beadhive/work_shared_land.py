@@ -145,10 +145,16 @@ def sync_base(api, cfg, entry, base: str) -> str:
     return fetched.sha
 
 
-def _reset(api, entry, base: str, fetched: str) -> None:
-    """Drop the unpushed merge: `base` back to the fetched tip. Never a pushed tip — the merge
-    commit being dropped was refused by the remote or never offered to it."""
-    api.worktree.reset_hard(api.worktree.clone_for_branch(entry, base), fetched)
+def _drop(api, entry, base: str, fetched: str, merged: str) -> tuple[bool, str]:
+    """Drop the unpushed merge `merged`: `base` back to the fetched tip. Never a pushed tip — the
+    merge commit being dropped was refused by the remote or never offered to it. Never anyone
+    else's work either (`worktree.undo_issue`): then `base` stays as it is, and `sync_base` refuses
+    the next land by name. Returns whether it was dropped, and the words that say so."""
+    clone = api.worktree.clone_for_branch(entry, base)
+    issue = api.worktree.undo_issue(clone, base, merged, fetched)
+    if not issue and api.worktree.reset_hard(clone, fetched) == 0:
+        return True, f"reset {base} to {fetched[:12]}"
+    return False, f"left the unpushed merge on {base} ({issue or 'git could not reset it'})"
 
 
 def land(
@@ -163,16 +169,19 @@ def land(
     merge: Callable[[str], object],
     validate: Callable[[str], int],
     on_red: Callable[[str, int], None],
+    restore_branch: Callable[[], None] | None = None,
     single_attempt: bool = False,
 ) -> Landed:
     """Run the shared land loop (module docstring) for `subject` and return once the push landed.
 
     `merge(fetched)` merges onto the fetched tip and raises on a conflict (after its own bounce);
     `validate(fetched)` returns the post-merge validation exit code under ``work.validation``
-    (0 when the mode skips it); `on_red(fetched, rc)` reports a red combination after the merge
-    was reset and must raise. `single_attempt` stops at the first lost race instead of retrying
-    (a validation override is bound to one exact candidate). Every refusal resets the unpushed
-    merge and raises with the bead untouched: it stays approved and unlanded."""
+    (0 when the mode skips it); `on_red(dropped, rc)` reports a red combination, with the words
+    for what became of the merge, and must raise. `restore_branch()` runs once a merge without a
+    verdict was dropped: the branch it replayed goes back to its approved tip. `single_attempt`
+    stops at the first lost race instead of retrying (a validation override is bound to one exact
+    candidate). Every refusal drops the unpushed merge (`_drop`) and raises with the bead
+    untouched: it stays approved and unlanded."""
     budget = max_retries(api, cfg, entry)
     policy = work_pairing_policy.read(main)
     rerun = f"`{api.config.BINARY_ALIAS} work {verb}`"
@@ -180,19 +189,40 @@ def land(
     while True:
         fetched = sync_base(api, cfg, entry, base)
         how = merge(fetched)
-        vrc = validate(fetched)
-        if vrc != 0:
-            _reset(api, entry, base, fetched)
-            on_red(fetched, vrc)
-            raise api.typer.Exit(vrc)
         clone = api.worktree.clone_for_branch(entry, base)
-        merged = api.worktree._ref_sha(clone, base)
+        merged = api.worktree.merged_tip(clone, base, fetched)
+        if not merged:
+            api.typer.echo(
+                f"✗ {base} got other commits than the merge of {subject} — nothing pushed; "
+                f"re-run {rerun} once {base} holds only what its remote does",
+                err=True,
+            )
+            raise api.typer.Exit(1)
+        try:
+            vrc = validate(fetched)
+        except Exception:
+            # No verdict (admission refused the run): drop the unpushed merge, as a red one is, so
+            # a re-run starts clean. An interrupt keeps it (the slot is already released), and
+            # sync_base then refuses the re-run by name.
+            undone, dropped = _drop(api, entry, base, fetched, merged)
+            if undone and restore_branch is not None:
+                restore_branch()
+            api.typer.echo(
+                f"✗ the validation of {subject} on {base} gave no verdict — nothing pushed; "
+                f"{dropped}; {subject} stays approved and unlanded. Re-run {rerun} once "
+                "validation can run",
+                err=True,
+            )
+            raise
+        if vrc != 0:
+            on_red(_drop(api, entry, base, fetched, merged)[1], vrc)
+            raise api.typer.Exit(vrc)
         clean, why = work_backup.secret_scan(policy, clone, f"{fetched}..{merged}")
         if not clean:
-            _reset(api, entry, base, fetched)
+            _undone, dropped = _drop(api, entry, base, fetched, merged)
             api.typer.echo(
                 f"✗ secret scan refused publishing {subject} onto {base}: {why} — nothing "
-                f"pushed, {base} reset to {fetched[:12]}; {subject} stays approved and unlanded",
+                f"pushed; {dropped}; {subject} stays approved and unlanded",
                 err=True,
             )
             raise api.typer.Exit(1)
@@ -204,11 +234,11 @@ def land(
                 f"lease{after}"
             )
             return Landed(fetched, merged, how, lost)
-        _reset(api, entry, base, fetched)
+        _undone, dropped = _drop(api, entry, base, fetched, merged)
         if pushed.status == api.worktree.SHARED_UNREACHABLE:
             api.typer.echo(
                 f"✗ pushing {base} to {pushed.remote} returned no verdict for {base}: "
-                f"{pushed.detail} — push outcome unknown; {base} reset to {fetched[:12]} locally "
+                f"{pushed.detail} — push outcome unknown; {dropped} locally "
                 f"and {subject} left unclosed. Re-run {rerun} to reconcile: it refetches "
                 f"{base}, and a merge that did reach {pushed.remote} is recorded as landed",
                 err=True,
@@ -217,7 +247,7 @@ def land(
         if pushed.status != api.worktree.SHARED_STALE:
             api.typer.echo(
                 f"✗ pushing {base} to {pushed.remote} {pushed.status}: {pushed.detail} — "
-                f"nothing landed, {base} reset to {fetched[:12]}; {subject} stays approved and "
+                f"nothing landed; {dropped}; {subject} stays approved and "
                 f"unlanded. Re-run {rerun} once the remote accepts the push",
                 err=True,
             )
@@ -235,7 +265,7 @@ def land(
             api.typer.echo(
                 f"✗ lost the push race for {base} {lost} time(s) "
                 f"(work.integration.max_retries={budget}) — nothing landed; {subject} stays "
-                f"approved and unlanded, {base} reset to the last fetched tip {fetched[:12]}. "
+                f"approved and unlanded; {dropped}. "
                 f"Re-run {rerun} to try again",
                 err=True,
             )

@@ -31,8 +31,10 @@ from test_work import (
     _commit,
     _git,
     _land_two_bead_molecule,
+    _set_line,
     _submit_and_approve_batch,
     _take_to_approved,
+    _wt,
     fakebd,
     hive,
 )
@@ -294,6 +296,197 @@ def test_a_failed_state_write_on_a_conflict_bounce_warns_and_keeps_the_merge_fai
     assert "⚠" in err and "mr-11" in err and "STILL marked approved" in err
     assert "work bounce mr-11" in err
     assert fakebd.states["mr-11"]["review"] == "approved"
+
+
+def test_a_refused_validation_drops_the_unpushed_merge_and_the_rerun_lands(
+    hive, fakebd, monkeypatch, capsys
+):
+    """bh-fb9e9r: admission refuses the run after the local merge. Nothing is pushed and nothing
+    is left for the next fetch to trip over; the bead stays approved and a re-run lands it."""
+    _share(hive, monkeypatch)
+    fakebd.seed("mr-12", title="t")
+    _take_to_approved(hive, fakebd, "mr-12")
+    before = _sha(hive.remote)
+    real = worktree.clean_checkout
+
+    def refused(*_args, **_kwargs):
+        raise typer.Exit(2)
+
+    monkeypatch.setattr(worktree, "clean_checkout", refused)
+    with pytest.raises(typer.Exit) as exc:
+        work.merge(bead="mr-12", hive="myrepo", rm=False, molecule=False)
+
+    assert exc.value.exit_code == 2
+    assert _sha(hive.remote) == before and _sha(hive.main) == before
+    assert fakebd.beads["mr-12"]["status"] != "closed"
+    assert fakebd.states["mr-12"].get("review") != "changes-requested"
+    assert "gave no verdict" in capsys.readouterr().err
+    monkeypatch.setattr(worktree, "clean_checkout", real)
+
+    work.merge(bead="mr-12", hive="myrepo", rm=False, molecule=False)
+
+    assert _sha(hive.remote) == _sha(hive.main) != before
+    assert fakebd.beads["mr-12"]["status"] == "closed"
+
+
+def test_a_refused_validation_restores_a_branch_the_merge_replayed(hive, fakebd, monkeypatch):
+    """bh-fb9e9r: the bead stays approved, so its branch goes back to the approved tip."""
+    _set_line(hive.main, "L0\n")
+    _share(hive, monkeypatch)
+    for bead in ("mr-24", "mr-25"):
+        fakebd.seed(bead, title="t")
+        work.claim(bead=bead, as_="", hive="myrepo")
+        _commit(_wt(hive, bead), f"feat: {bead}", fname=f"{bead}.txt")  # never one commit object
+        _set_line(_wt(hive, bead), "L0\nsame\n")
+    _set_line(_wt(hive, "mr-25"), "L0\nsame\nown\n")
+    for bead in ("mr-24", "mr-25"):
+        work.submit(bead=bead, hive="myrepo")
+        fakebd.approve(bead)
+    work.merge(bead="mr-24", hive="myrepo", rm=False, molecule=False)
+    before = _sha(hive.remote)
+    branch = "wt/bead/issue/mr-25"
+    approved = _git("rev-parse", branch, cwd=hive.main).stdout.strip()
+    replayed = []
+    real = worktree.clean_checkout
+
+    def refused(*_args, **_kwargs):
+        replayed.append(_git("rev-parse", branch, cwd=hive.main).stdout.strip())
+        raise typer.Exit(2)
+
+    monkeypatch.setattr(worktree, "clean_checkout", refused)
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-25", hive="myrepo", rm=False, molecule=False)
+    monkeypatch.setattr(worktree, "clean_checkout", real)
+
+    assert replayed and replayed[0] != approved
+    assert _git("rev-parse", branch, cwd=hive.main).stdout.strip() == approved
+    assert _sha(hive.remote) == before and _sha(hive.main) == before
+
+    work.merge(bead="mr-25", hive="myrepo", rm=False, molecule=False)
+
+    assert _sha(hive.remote) == _sha(hive.main) != before
+    assert fakebd.beads["mr-25"]["status"] == "closed"
+
+
+def _others_work(where, edit: bool) -> None:
+    """Someone else commits in ``where`` or edits a file there."""
+    if edit:
+        (where / "README.md").write_text("someone else's edit\n")
+    else:
+        _commit(where, "feat: someone else's work", fname="operator.txt")
+
+
+def _keeps(where, edit: bool) -> bool:
+    if edit:
+        return (where / "README.md").read_text() == "someone else's edit\n"
+    subjects = _git("log", "--format=%s", "HEAD", cwd=where).stdout
+    return "feat: someone else's work" in subjects and (where / "operator.txt").exists()
+
+
+def _approved_pair(hive, fakebd, *, replayed: bool) -> None:
+    """mr-24 has landed and mr-25 is approved; ``replayed`` makes them add the same line, so mr-25
+    lands only once the merge has replayed its branch."""
+    _set_line(hive.main, "L0\n")
+    _git("push", "-q", "origin", "main", cwd=hive.main)
+    for bead in ("mr-24", "mr-25"):
+        fakebd.seed(bead, title="t")
+        work.claim(bead=bead, as_="", hive="myrepo")
+        _commit(_wt(hive, bead), f"feat: {bead}", fname=f"{bead}.txt")  # never one commit object
+        if replayed:
+            _set_line(_wt(hive, bead), "L0\nsame\n")
+    if replayed:
+        _set_line(_wt(hive, "mr-25"), "L0\nsame\nown\n")
+    for bead in ("mr-24", "mr-25"):
+        work.submit(bead=bead, hive="myrepo")
+        fakebd.approve(bead)
+    work.merge(bead="mr-24", hive="myrepo", rm=False, molecule=False)
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["commit", "edit"])
+@pytest.mark.parametrize("replayed", [False, True], ids=["clean", "replayed"])
+def test_a_refused_validation_never_drops_new_work_on_the_bead_branch(
+    hive, fakebd, monkeypatch, capsys, replayed, edit
+):
+    """bh-fb9e9r: work goes on in the bead's worktree while the validation starts. Undoing the
+    merge undoes its own replay only, and none at all when that would take the work along."""
+    _share(hive, monkeypatch)
+    _approved_pair(hive, fakebd, replayed=replayed)
+    before, tree, branch = _sha(hive.remote), _wt(hive, "mr-25"), "wt/bead/issue/mr-25"
+    seen = []
+
+    def refused(*_args, **_kwargs):
+        seen.append(_sha(hive.main, branch))
+        _others_work(tree, edit)
+        raise typer.Exit(2)
+
+    monkeypatch.setattr(worktree, "clean_checkout", refused)
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-25", hive="myrepo", rm=False, molecule=False)
+
+    assert _keeps(tree, edit)
+    assert [_sha(hive.main, branch if edit else f"{branch}^")] == seen
+    assert _sha(hive.remote) == before == _sha(hive.main)
+    # a clean merge moved nothing: with only an edit there, the branch is still the approved one
+    assert ("is left at" in capsys.readouterr().err) is (replayed or not edit)
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["commit", "edit"])
+@pytest.mark.parametrize("stop", ["refused", "red", "push", "scan", "race"])
+def test_dropping_the_unpushed_merge_never_drops_others_work(
+    hive, fakebd, monkeypatch, capsys, stop, edit
+):
+    """bh-fb9e9r: an operator commits on the local ``main``, or edits a file there, while the land
+    runs. Whatever stops the land, that work stays, nothing is pushed and the bead is open."""
+    _share(hive, monkeypatch)
+    fakebd.seed("mr-12", title="t")
+    _take_to_approved(hive, fakebd, "mr-12")
+    before = _sha(hive.remote)
+
+    def validate(*_args, **_kwargs):
+        _others_work(hive.main, edit)
+        if stop == "refused":
+            raise typer.Exit(2)
+        return 1 if stop == "red" else 0
+
+    monkeypatch.setattr(worktree, "clean_checkout", validate)
+    _configure(hive, validate_cmd='"true again"')  # submit's verdict does not count
+    if stop == "scan":
+        monkeypatch.setattr(work_backup, "secret_scan", Scans(finding="leak at change.txt:1"))
+    status = worktree.SHARED_STALE if stop == "race" else worktree.SHARED_REFUSED
+    monkeypatch.setattr(
+        worktree, "shared_push", lambda *_a: worktree.SharedPush(status, "origin", "no")
+    )
+
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-12", hive="myrepo", rm=False, molecule=False)
+
+    assert _keeps(hive.main, edit) and _sha(hive.remote) == before
+    assert _sha(hive.main, "main^1" if edit else "main^1^1") == before
+    assert fakebd.beads["mr-12"]["status"] != "closed"
+    err = capsys.readouterr().err
+    assert stop == "race" or "left the unpushed merge on main" in err
+
+
+def test_a_land_pushes_its_own_merge_and_not_a_commit_made_meanwhile(hive, fakebd, monkeypatch):
+    """bh-fb9e9r: the pushed tip is the validated merge, the one a refused push would drop."""
+    _share(hive, monkeypatch)
+    fakebd.seed("mr-12", title="t")
+    _take_to_approved(hive, fakebd, "mr-12")
+    _configure(hive, validate_cmd='"true again"')  # submit's verdict does not count
+    before = _sha(hive.remote)
+
+    def validate(*_args, **_kwargs):
+        _others_work(hive.main, edit=False)
+        return 0
+
+    monkeypatch.setattr(worktree, "clean_checkout", validate)
+
+    work.merge(bead="mr-12", hive="myrepo", rm=False, molecule=False)
+
+    assert _sha(hive.remote, "main^1") == before
+    assert _sha(hive.remote) == _sha(hive.main, "main^1") and _keeps(hive.main, edit=False)
+    assert _sha(hive.remote) in fakebd.beads["mr-12"]["metadata"]["git.commits"]
+    assert fakebd.beads["mr-12"]["status"] == "closed"
 
 
 def test_a_refused_push_leaves_the_bead_unclosed_and_the_remote_untouched(
