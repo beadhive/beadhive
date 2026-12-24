@@ -159,6 +159,10 @@ main carries an ID while protected fleet config still needs its matching v2 publ
 Unavailable authority returns an error rather than a guessed legacy state. The separate
 identity view leaves the published `bh hq status --json` v1 shape unchanged.
 
+On an `hq.route: api` host, inspection reads the hq-service config snapshot (`api` backend)
+and never a local Git HQ; a malformed or duplicated identity document is an error. hq-service
+has no adoption route, so the adoption steps below do not apply to the `api` backend.
+
 Legacy adoption is an explicit operator operation. After recording the revision from
 inspection, use `bh hq beadyard-adopt --expected-revision <original> --confirm`; protected
 Git also requires `--operator-key <approved-ssh-private-key>`. Git adoption checks and signs

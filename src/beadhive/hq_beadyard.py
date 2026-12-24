@@ -190,12 +190,19 @@ def _finish_git_adoption(root: Path) -> None:
 
 
 def _selected_store(hq_dir: Path):
-    from .hq_control_plane import SqlControlPlane, control_plane
+    from .hq_control_plane import ApiControlPlane, SqlControlPlane, control_plane
 
     plane = control_plane(hq_dir)
     if isinstance(plane, SqlControlPlane):
         return "dolt-server", plane.config_store()
+    if isinstance(plane, ApiControlPlane):
+        return "api", plane.config_store()
     return "git", plane.config_store()
+
+
+def _committed_status(backend: str, snapshot, owner: str | None) -> BeadyardStatus:
+    """A committed config snapshot's identity; no identity document is explicit legacy."""
+    return BeadyardStatus(backend, "bound" if owner else "legacy", owner, snapshot.commit_revision)
 
 
 def inspect(hq_dir: Path | None = None) -> BeadyardStatus:
@@ -204,10 +211,23 @@ def inspect(hq_dir: Path | None = None) -> BeadyardStatus:
     backend, store = _selected_store(root)
     if backend == "dolt-server":
         snapshot = store.load_snapshot()
-        owner = snapshot.beadyard_id
-        return BeadyardStatus(
-            backend, "bound" if owner else "legacy", owner, snapshot.commit_revision
-        )
+        return _committed_status(backend, snapshot, snapshot.beadyard_id)
+    if backend == "api":
+        # The service's snapshot is the only authority here: never read a local Git HQ.
+        snapshot = store.load_snapshot()
+        try:
+            owner = snapshot.beadyard_id
+        except BeadyardIdentityError:
+            raise BeadyardOperationError(
+                "hq-service config snapshot has an invalid beadyard identity document"
+            ) from None
+        return _committed_status(backend, snapshot, owner)
+    return _inspect_git(root)
+
+
+def _inspect_git(root: Path) -> BeadyardStatus:
+    """Status of the Git HQ checkout at ``root``."""
+    backend = "git"
     if not (root / ".git").exists():
         return BeadyardStatus(backend, "absent", None, None)
     from .hq import _git
@@ -549,7 +569,7 @@ def _completed_git_adoption(
             protected[0], protected[1], owner, intent
         ):
             raise BeadyardOperationError("HQ adoption receipt lacks protected config witness")
-    status = inspect(root)
+    status = _inspect_git(root)
     if status.state != "bound" or status.beadyard_id != owner:
         raise BeadyardOperationError("HQ adoption receipt bound readback differs")
     return status
@@ -709,7 +729,10 @@ def adopt_legacy(
     """
     root = Path(hq_dir or config.hq_dir())
     backend, store = _selected_store(root)
-    if backend == "git":
+    # An api host keeps the Git adoption path it had before inspect() learned the api
+    # backend: hq-service has no adoption route, and changing this write is the operator's
+    # decision (bh-yni5mv.2 comments).
+    if backend in ("git", "api"):
         if operator_key is None or not Path(operator_key).is_file():
             raise BeadyardOperationError("Git identity adoption requires an operator signing key")
         with _git_adoption_lock(root):
@@ -720,7 +743,7 @@ def adopt_legacy(
                 return _completed_git_adoption(
                     root, expected_revision, Path(operator_key), completed
                 )
-            status = inspect(root)
+            status = _inspect_git(root)
             if status.state not in {"legacy", "pending"}:
                 raise BeadyardOperationError("legacy HQ identity required for one-time adoption")
             if expected_revision != status.revision:
@@ -749,7 +772,7 @@ def adopt_legacy(
                 _ensure_identity_index(root, adopted_commit)
             _publish_protected_git_identity(root, owner, Path(operator_key), intent)
             _finish_git_adoption(root)
-            current = inspect(root)
+            current = _inspect_git(root)
             if current.state != "bound" or current.beadyard_id != owner:
                 raise BeadyardOperationError("HQ identity adoption readback differs")
             return current

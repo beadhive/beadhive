@@ -423,3 +423,54 @@ def test_a_frame_with_no_active_grant_has_a_missing_observation_and_no_desired(a
         frame_manifest()
     )
     assert desired == {} and observation.status == "missing" and not observation.fresh
+
+
+# ---- `bh hq beadyard` reports the api snapshot's identity (bh-yni5mv.2) ----------------------
+
+BEADYARD_ID = "4f9b1c2e-8d3a-4b7f-9a10-2c6e5d8f1a34"
+BEADYARD_DOCUMENT = f'{{"beadyard_id":"{BEADYARD_ID}"}}\n'
+
+
+def _beadyard(service, *documents: str):
+    from beadhive.cli import app
+
+    service.reads["/config"] = config_body(
+        [("fleet.yaml", FLEET_YAML), *(("beadyard.json", body) for body in documents)]
+    )
+    return CliRunner().invoke(app, ["hq", "beadyard", "--json"])
+
+
+@pytest.mark.parametrize(
+    "documents, state, owner",
+    [((BEADYARD_DOCUMENT,), "bound", BEADYARD_ID), ((), "legacy", None)],
+)
+def test_hq_beadyard_reports_the_api_snapshot_identity(
+    api_host, service, no_sql, documents, state, owner
+):
+    home, _built = api_host
+    (home / "hq" / ".git").mkdir()  # a leftover checkout is not the api host's authority
+
+    result = _beadyard(service, *documents)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "backend": "api",
+        "state": state,
+        "beadyard_id": owner,
+        "revision": CROSSREF[2],
+    }
+    assert ("read", "/config") in service.seen
+    assert not no_sql
+
+
+@pytest.mark.parametrize(
+    "documents",
+    [('{"beadyard_id":"not-a-uuid"}\n',), (BEADYARD_DOCUMENT, BEADYARD_DOCUMENT)],
+    ids=["malformed", "duplicate"],
+)
+def test_hq_beadyard_refuses_a_bad_api_snapshot_identity(api_host, service, documents):
+    result = _beadyard(service, *documents)
+
+    assert result.exit_code == 1
+    assert "hq-service config snapshot has an invalid beadyard identity" in result.output
+    assert "HQ beadyard:" not in result.output and '"backend"' not in result.output
