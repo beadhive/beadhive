@@ -116,6 +116,8 @@ MergePreconditionError = worktree_merge.MergePreconditionError
 UnionStandsRed = worktree_merge.UnionStandsRed
 merged_tip = worktree_merge.merged_tip
 undo_issue = worktree_merge.undo_issue
+BranchMoved = worktree_merge.BranchMoved
+replayed_from = worktree_merge.replayed_from
 merge_conflict_paths = worktree_merge.merge_conflict_paths
 merge_with_union = worktree_merge.merge_with_union
 try_merge_rebase = worktree_merge.try_merge_rebase
@@ -3002,6 +3004,7 @@ def status_cmd(hive: str = "", as_json: bool = False) -> None:
 # Implementation modules load after the facade is defined, avoiding circular imports while
 # keeping every historical worktree.* symbol and monkeypatch seam intact.
 _worktree_git = importlib.import_module(".worktree_git", __package__)
+MERGE_REPLAY = _worktree_git.MERGE_REPLAY
 _worktree_verify = importlib.import_module(".worktree_verify", __package__)
 _worktree_inventory = importlib.import_module(".worktree_inventory", __package__)
 _worktree_cleanup = importlib.import_module(".worktree_cleanup", __package__)

@@ -577,14 +577,22 @@ def impl_rebase_autosquash(target_wt, base) -> tuple[int, str]:
     return res.returncode, (res.stdout or "") + (res.stderr or "")
 
 
+#: What a merge's own replay writes in the reflog of the branch it moves, so that a later run can
+#: tell that replay from a rebase made by hand (``worktree_merge.replayed_from``).
+MERGE_REPLAY = "bh merge replay"
+
+
 def impl_rebase_onto(target_wt, base) -> tuple[int, str]:
     """Plain `git rebase <base>` in the worktree (the branch is checked out there) — replay the
     branch's commits onto a newer base. Used by `try_merge_rebase`'s conflict recovery; a clean
     replay needs no editor, and on conflict git stops non-zero so the caller can abort. (rc, out)"""
     # rerere off for the same reason as merge_no_ff: don't let a cached resolution mask a real
     # replay conflict. Cherry-pick de-duplication (the actual replay win) is independent of rerere.
-    res = _run_git(
+    # `_run_git` scrubs every GIT_*, so the reflog action needs the env seam; same index retry.
+    res = retry_on_index_lock(
+        run,
         ["git", "-C", str(target_wt), "-c", "rerere.enabled=false", "rebase", str(base)],
+        env=_rebase_env(GIT_REFLOG_ACTION=MERGE_REPLAY),
         check=False,
         capture=True,
     )

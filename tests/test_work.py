@@ -2266,6 +2266,9 @@ def test_landing_misses_the_same_patch_on_a_new_base(hive, fakebd, monkeypatch, 
     _git("rebase", "main", cwd=wt)  # same patch, replayed onto a different base
     assert _git("show", "--format=", "HEAD", cwd=wt).stdout == patch_before  # identical patch
     assert _tree("HEAD", cwd=wt) != old_tree  # …different tree
+    # The rebased commit is what review sees and approves, with no second submit run (bh-ayaytq).
+    rebased = _git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+    work_logic.ensure_review_gate(hive.main, "mr-181", rebased, "human")
     capsys.readouterr()
 
     fakebd.approve("mr-181")

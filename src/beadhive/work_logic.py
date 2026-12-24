@@ -92,6 +92,15 @@ def is_approved_review_gate(gate: dict) -> bool:
     return str(gate.get("close_reason") or "").strip().lower().startswith("approved")
 
 
+def standing_approval(gates: list[dict]) -> dict:
+    """The newest of a bead's resolved review ``gates`` that approval closed, or ``{}``. Only that
+    one stands: an older one approved a version that a later submit replaced."""
+    from . import work_next
+
+    approved = work_next.chronological_rows(g for g in gates if is_approved_review_gate(g))
+    return dict(approved[-1]) if approved else {}
+
+
 # ---- release-hint reconcile (bh-k2j8.5) -------------------------------------
 # A submit-time, NON-BLOCKING cross-check: the planner's `release:` hint (breaking|feature|fix)
 # vs what the branch actually landed. A `release:feature`/`release:fix` bead that ships a breaking
@@ -595,6 +604,15 @@ def _container_refresh_errors(entry, branch: str, upstream: str) -> list[str]:
         for row in candidates
         for error in _refresh_identity_errors(entry, row, branch, upstream)
     ]
+
+
+def refreshed_from(entry, sha: str, branch: str, upstream: str) -> str:
+    """The commit of ``branch`` that a clean refresh from ``upstream`` turned into ``sha``; ``""``
+    when ``sha`` is not such a refresh, by the same audit that guards every container."""
+    row = next((r for r in worktree.commit_rows(entry, f"{sha}^", sha) if r.get("sha") == sha), {})
+    if not str(row.get("subject") or "").startswith(_REFRESH_PREFIX):
+        return ""
+    return "" if _refresh_identity_errors(entry, row, branch, upstream) else row["parents"][0]
 
 
 def guard_container_refresh(entry, branch: str, integration: str, *, action: str) -> None:
