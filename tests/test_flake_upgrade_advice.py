@@ -15,7 +15,15 @@ import pytest
 
 from beadhive import install_plane
 
-pytestmark = pytest.mark.reads_repo(paths=["INSTALL.md", "README.md", "docs/**", "src/beadhive/**"])
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "INSTALL.md",
+        "README.md",
+        "docs/**",
+        "src/beadhive/**",
+        "crates/beadhive/src/wheel.rs",
+    ]
+)
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -32,6 +40,9 @@ _WRONG = (
     r"re-?add (the )?previous release",
     r"reinstall from `?#(stable|latest)",
 )
+
+#: The exit 70 repair the native ``bh`` prints in a Nix store environment.
+_NATIVE_HINT = "crates/beadhive/src/wheel.rs"
 
 #: A release note that reports what a shipped refusal message said. A record, not advice.
 _RECORDS = ("says to install the flake output again, not `uv tool install --reinstall`",)
@@ -64,6 +75,16 @@ def test_no_live_text_says_adding_the_output_again_upgrades_it():
             for m in re.finditer(pattern, text, re.I)
         ]
     assert not offenders, offenders
+
+
+def test_the_native_refusal_does_not_say_to_add_the_output_again():
+    # Only the code before the Rust tests, which quote the wrong wording to forbid it.
+    source = (_REPO / _NATIVE_HINT).read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    text = _flat(re.sub(r"\\\n\s*", "", source))
+
+    assert not [p for p in (*_WRONG, r"`nix profile install`") if re.search(p, text, re.I)]
+    assert "`nix profile list`" in text
+    assert "`nix profile upgrade <name>`" in text
 
 
 @pytest.mark.parametrize("rel", _UPGRADE_SURFACES)
