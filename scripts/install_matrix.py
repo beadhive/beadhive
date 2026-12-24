@@ -17,10 +17,18 @@ on each native target against ONE published release tag.  Every leg is the same 
               check that needs the payload, the config schema and the hive probes but no
               credentials and no tracker.
 
-Subcommands: `leg` runs one (route, target) and writes `<out>/<route>--<target>.json`;
-`summary` renders each leg's latest-attempt JSON under a directory as a markdown table and exits 1
-if any leg is red.  Pure logic, injected runner, fetcher and clock:
-tests/test_install_matrix.py drives it with fakes.
+Subcommands: `formula` waits, with a bound, for the Homebrew tap's formula to name the tag's
+version and exits 1 with a named reason and its cause when it does not (bh-ge7tmv); `leg` runs one
+(route, target) and writes `<out>/<route>--<target>.json`; `summary` renders each leg's
+latest-attempt JSON under a directory as a markdown table and exits 1 if any leg is red.  Pure
+logic, injected runner, fetcher, GitHub API and clock: tests/test_install_matrix.py drives it with
+fakes.
+
+The formula is bumped by a run in the tap repo (`bump.yml`, started by the release's
+`repository_dispatch`).  Its display title does not carry the version, so the run is found by
+TIME CORRELATION only: the newest `repository_dispatch` run created at or after the GitHub
+release was published.  A later release's run would be taken instead of an older one's.  Nothing
+here re-runs or writes anything.
 
 Secrets: only `GH_TOKEN` (the workflow's default GITHUB_TOKEN, for `gh`) reaches the install
 stage; every `bh` runs in a constructed environment (`PATH`, `HOME`, `BH_HOME`, `LANG`, ...) and
@@ -75,6 +83,20 @@ UV_ACCEPT = (
 UV_ACCEPT_ENCODING = "gzip, deflate, zstd"
 ABSENT_ON_LEG = "pypi-version-absent-on-leg"
 UNREACHABLE_ON_LEG = "pypi-index-unreachable-on-leg"
+
+TAP_REPO = "beadhive/homebrew-tap"
+FORMULA_PATH = f"repos/{TAP_REPO}/contents/Formula/beadhive.rb"
+BUMP_PAGE = f"https://github.com/{TAP_REPO}/actions/workflows/bump.yml"
+#: GitHub's annotation on a job that was cancelled because no hosted runner ever took it.
+NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
+FORMULA_BEHIND = "homebrew-formula-behind"
+FORMULA_UNREADABLE = "homebrew-formula-unreadable"
+FORMULA_AHEAD = "homebrew-formula-ahead"
+#: The class's own release `url` (two spaces): a `resource` url is indented further.
+_FORMULA_URL = re.compile(
+    rf'^  url "https://github\.com/{REPO}/releases/download/v(\d+\.\d+\.\d+)/', re.MULTILINE
+)
+_REAL_FAILURES = ("failure", "timed_out")
 
 _TAG = re.compile(r"v\d+\.\d+\.\d+")
 _NOT_READY = re.compile(r"hive '[^']+' (?:not ready|ready)\b")
@@ -137,6 +159,219 @@ class PyPIWait:
     sleep: Callable[[float], None] = time.sleep
 
 
+#: Reads one GitHub API path and returns the body; raises OSError when it cannot be read.
+ApiGet = Callable[[str], str]
+
+
+def gh_api(env: Mapping[str, str]) -> ApiGet:
+    """The GitHub API through `gh` (the formula comes raw, not from the CDN's raw URL)."""
+
+    def get(path: str) -> str:
+        argv = ["gh", "api", path]
+        if "/contents/" in path:
+            argv += ["-H", "Accept: application/vnd.github.raw+json"]
+        try:
+            proc = subprocess.run(  # noqa: S603 - argv is built by this module, no shell
+                argv, env=dict(env), capture_output=True, text=True, check=False, timeout=60
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise OSError("gh api timed out") from exc
+        if proc.returncode != 0:
+            raise OSError(f"gh api exit {proc.returncode}")
+        return proc.stdout
+
+    return get
+
+
+def no_api(path: str) -> str:
+    raise OSError("no GitHub API configured")
+
+
+@dataclass(frozen=True)
+class FormulaWait:
+    """The bound on waiting for the formula (the workflow's FORMULA_WAIT_* settings)."""
+
+    timeout: int
+    interval: int
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+
+
+@dataclass(frozen=True)
+class FormulaCheck:
+    reason: str | None  # None: the formula names the version
+    message: str
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def formula_version(api: ApiGet) -> str | None:
+    """The version the formula installs, or None when it cannot be read."""
+    try:
+        found = _FORMULA_URL.search(api(FORMULA_PATH))
+    except OSError:
+        return None
+    return found.group(1) if found else None
+
+
+@dataclass(frozen=True)
+class BumpRun:
+    state: str  # found | none | unreadable
+    id: int = 0
+    status: str = ""
+    conclusion: str = ""
+
+    @property
+    def url(self) -> str:
+        return f"https://github.com/{TAP_REPO}/actions/runs/{self.id}" if self.id else BUMP_PAGE
+
+    @property
+    def unsuccessful(self) -> bool:
+        return self.status == "completed" and self.conclusion != "success"
+
+
+def find_bump_run(api: ApiGet, tag: str) -> BumpRun:
+    """The bump run of this release, by time correlation (see the module docstring)."""
+    try:
+        published = json.loads(api(f"repos/{REPO}/releases/tags/{tag}"))["published_at"]
+        listed = json.loads(
+            api(
+                f"repos/{TAP_REPO}/actions/workflows/bump.yml/runs"
+                "?event=repository_dispatch&per_page=20"
+            )
+        )["workflow_runs"]
+        # Both are the API's UTC `YYYY-MM-DDTHH:MM:SSZ`, so the text order is the time order.
+        since = [run for run in listed if run["created_at"] >= published]
+        if not since:
+            return BumpRun("none")
+        run = max(since, key=lambda r: r["created_at"])
+        return BumpRun("found", int(run["id"]), str(run["status"]), str(run["conclusion"] or ""))
+    except (OSError, ValueError, KeyError, TypeError):
+        return BumpRun("unreadable")
+
+
+def _no_runner_note(api: ApiGet, job_id: int) -> str:
+    try:
+        notes = json.loads(api(f"repos/{TAP_REPO}/check-runs/{job_id}/annotations"))
+        confirmed = any(NOT_ACQUIRED in str(note["message"]) for note in notes)
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no runner assigned (annotation unreadable)"
+    if confirmed:
+        return "no runner assigned"
+    return "cancelled before any step ran (not confirmed: the annotation does not say no runner)"
+
+
+def bump_cause(api: ApiGet, run: BumpRun) -> tuple[str, str]:
+    """(why the formula did not move, what a person does next)."""
+    again = "then re-run the failed jobs of this install-matrix run"
+    look = f"open the bump run and find why, {again}"
+    rerun = (
+        f"re-run the failed jobs of the bump run (`gh run rerun {run.id} --repo {TAP_REPO} "
+        f"--failed`), {again}"
+    )
+    if run.state == "none":
+        return (
+            "no bump run was found for this release",
+            f"check the release run's `homebrew-tap` job (the dispatch) and the bump workflow, "
+            f"{again}",
+        )
+    unreadable = (
+        "the bump run could not be read",
+        f"open the bump workflow, find this release's run, fix or re-run it as its jobs show, "
+        f"{again}",
+    )
+    if run.state == "unreadable":
+        return unreadable
+    try:
+        jobs = json.loads(api(f"repos/{TAP_REPO}/actions/runs/{run.id}/jobs?per_page=100"))["jobs"]
+        failed = [str(j["name"]) for j in jobs if j["conclusion"] in _REAL_FAILURES]
+        cancelled = [j for j in jobs if j["conclusion"] == "cancelled"]
+        unassigned = [j for j in cancelled if not j["runner_id"] and not j["steps"]]
+        # A really failed job wins: the pour matrix is fail-fast, so it can cancel a sibling.
+        if failed:
+            named = ", ".join(f"`{name}`" for name in failed)
+            if any(name.startswith("pour") for name in failed):
+                return (
+                    f"the pour test failed in {named}",
+                    "fix the formula or bottle in the tap (do not just re-run), land it, " + again,
+                )
+            fix = f"fix the cause in the job log before any re-run, {again}"
+            return (f"job {named} failed", fix)
+        if run.status != "completed":
+            return (
+                "the bump run is still queued or running",
+                f"wait for it to finish, {again}",
+            )
+        if run.conclusion == "success":
+            return (
+                "the bump run succeeded but the formula is still behind",
+                f"check Formula/beadhive.rb and the run's commit in {TAP_REPO}, {again}",
+            )
+        if unassigned and len(unassigned) == len(cancelled):
+            said = [f"`{j['name']}`: {_no_runner_note(api, int(j['id']))}" for j in unassigned]
+            confirmed = all(text.endswith("no runner assigned") for text in said)
+            return ("; ".join(said), rerun if confirmed else look)
+        if cancelled:
+            named = ", ".join(f"`{j['name']}`" for j in cancelled)
+            return (f"job {named} was cancelled", look)
+    except (OSError, ValueError, KeyError, TypeError):
+        return unreadable
+    return (f"the bump run concluded {run.conclusion}", look)
+
+
+def formula_verdict(api: ApiGet, tag: str, seen: str | None, run: BumpRun) -> FormulaCheck:
+    """The judgement on the formula as last seen; the bump run explains a red one."""
+    version = version_of(tag)
+    if seen is not None and _numbers(seen) == _numbers(version):
+        return FormulaCheck(None, f"the formula names {version}")
+    if seen is not None and _numbers(seen) > _numbers(version):
+        return FormulaCheck(
+            FORMULA_AHEAD,
+            f"the formula names {seen}, newer than {version}: brew cannot install {version}",
+        )
+    cause, next_step = bump_cause(api, run)
+    if seen is None:
+        reason = FORMULA_UNREADABLE
+        says = f"the formula was never read, so whether it names {version} is unknown"
+    else:
+        reason = FORMULA_BEHIND
+        says = f"Homebrew is behind {version}: the formula names {seen}"
+    return FormulaCheck(reason, f"{says}. Cause: {cause}. Bump run: {run.url}. Next: {next_step}.")
+
+
+def check_formula(tag: str, api: ApiGet, wait: FormulaWait) -> FormulaCheck:
+    """Wait for the formula to name the tag's version.
+
+    Ends on what is observed: the formula names it (or a newer one), this release's bump run
+    concluded unsuccessfully (the formula is read once more first), or the deadline.
+    """
+    version = version_of(tag)
+    deadline = wait.clock() + wait.timeout
+    seen: str | None = None
+
+    def reached() -> bool:
+        return seen is not None and _numbers(seen) >= _numbers(version)
+
+    while True:
+        seen = formula_version(api) or seen
+        if reached():
+            return formula_verdict(api, tag, seen, BumpRun("none"))
+        run = find_bump_run(api, tag)
+        if run.unsuccessful:
+            seen = formula_version(api) or seen
+            return formula_verdict(api, tag, seen, run)
+        if wait.clock() + wait.interval > deadline:
+            return formula_verdict(api, tag, seen, run)
+        wait.sleep(wait.interval)
+
+
+def _command_data(text: str) -> str:
+    """Escape for a workflow command: job names come from another repo."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def index_lists(body: str, version: str) -> bool:
     """True when the JSON simple index holds an unyanked file of this version."""
     name = re.compile(rf"beadhive-{re.escape(version)}(-|\.tar\.gz$)")
@@ -158,7 +393,7 @@ def is_index_miss(output: str, version: str) -> bool:
 @dataclass
 class StageRecord:
     name: str
-    result: str  # pass | fail | skipped
+    result: str  # pass | fail | formula-behind | formula-ahead | skipped
     seconds: float = 0.0
     detail: str = ""
 
@@ -173,7 +408,9 @@ class Leg:
 
     @property
     def result(self) -> str:
-        return "pass" if self.stages and all(s.result == "pass" for s in self.stages) else "fail"
+        if not self.stages:
+            return "fail"
+        return next((s.result for s in self.stages if s.result not in ("pass", "skipped")), "pass")
 
     @property
     def seconds(self) -> float:
@@ -192,7 +429,9 @@ class Leg:
 
 
 class StageFailure(Exception):
-    pass
+    def __init__(self, detail: str, result: str = "fail") -> None:
+        super().__init__(detail)
+        self.result = result
 
 
 @dataclass(frozen=True)
@@ -207,6 +446,7 @@ class Context:
     wait: PyPIWait
     attempt: int = 1  # the workflow's run attempt
     base_path: str = "/usr/bin:/bin"
+    api: ApiGet = no_api  # the brew leg's formula read
 
     @property
     def version(self) -> str:
@@ -278,7 +518,23 @@ def install_installer(ctx: Context) -> str:
     return "attestation verified; installer ran"
 
 
+def require_formula(ctx: Context) -> None:
+    """One read, no wait: fail apart from an install failure when brew would get another version.
+
+    An unreadable formula decides nothing; the install and the version check do.
+    """
+    seen = formula_version(ctx.api)
+    if seen is None or seen == ctx.version:
+        return
+    behind = _numbers(seen) < _numbers(ctx.version)
+    run = find_bump_run(ctx.api, ctx.tag) if behind else BumpRun("none")
+    verdict = formula_verdict(ctx.api, ctx.tag, seen, run)
+    result = "formula-behind" if behind else "formula-ahead"
+    raise StageFailure(f"{verdict.reason}: {verdict.message}", result)
+
+
 def install_brew(ctx: Context) -> str:
+    require_formula(ctx)
     brew_env = dict(ctx.gh_env)
     brew_env.update(
         {
@@ -483,7 +739,7 @@ def run_leg(ctx: Context, clock: Callable[[], float] = time.monotonic) -> Leg:
             detail = fn()
             leg.stages.append(StageRecord(name, "pass", round(clock() - start, 1), detail))
         except StageFailure as exc:
-            leg.stages.append(StageRecord(name, "fail", round(clock() - start, 1), str(exc)))
+            leg.stages.append(StageRecord(name, exc.result, round(clock() - start, 1), str(exc)))
             failed = True
     return leg
 
@@ -522,7 +778,7 @@ def render_summary(legs: Sequence[Mapping[str, object]], tag: str) -> str:
             )
             for name in STAGES:
                 st = stages.get(name)
-                if st is not None and st["result"] == "fail":
+                if st is not None and st["result"] not in ("pass", "skipped"):
                     red.append(f"{route} / {target}: stage `{name}`: {st['detail']}")
     lines.append("")
     if red:
@@ -550,13 +806,38 @@ def load_legs(directory: Path, tag: str) -> list[dict[str, object]]:
     return list(latest.values())
 
 
+def _gh_env() -> dict[str, str]:
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")}
+    if os.environ.get("GH_TOKEN"):
+        env["GH_TOKEN"] = os.environ["GH_TOKEN"]
+    return env
+
+
+def _step_summary(text: str) -> None:
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
+def _cmd_formula(args: argparse.Namespace) -> int:
+    wait = FormulaWait(args.wait_timeout, args.wait_interval)
+    check = check_formula(args.tag, gh_api(_gh_env()), wait)
+    if check.reason is None:
+        text = f"Homebrew formula: {check.message}.\n"
+        print(text)
+    else:
+        level = "warning" if check.reason == FORMULA_AHEAD else "error"
+        print(f"::{level} title={check.reason}::{_command_data(check.message)}")
+        text = f"### {check.reason}: `{args.tag}`\n\n{check.message}\n"
+    _step_summary(text)
+    return 0 if check.reason in (None, FORMULA_AHEAD) else 1
+
+
 def _cmd_leg(args: argparse.Namespace) -> int:
     version_of(args.tag)
     scratch = Path(args.scratch)
     scratch.mkdir(parents=True, exist_ok=True)
-    gh_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")}
-    if os.environ.get("GH_TOKEN"):
-        gh_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
+    gh_env = _gh_env()
     ctx = Context(
         args.route,
         args.target,
@@ -567,20 +848,19 @@ def _cmd_leg(args: argparse.Namespace) -> int:
         gh_env,
         PyPIWait(args.pypi_wait_timeout, args.pypi_wait_interval),
         args.attempt,
+        api=gh_api(gh_env),
     )
     leg = run_leg(ctx)
     for stage in leg.stages:
-        for reason in (ABSENT_ON_LEG, UNREACHABLE_ON_LEG):
+        for reason in (ABSENT_ON_LEG, UNREACHABLE_ON_LEG, FORMULA_BEHIND, FORMULA_AHEAD):
             if stage.detail.startswith(reason):
-                print(f"::error title={reason}::{' '.join(stage.detail.split())}")
+                print(f"::error title={reason}::{_command_data(' '.join(stage.detail.split()))}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{leg.route}--{leg.target}.json").write_text(json.dumps(leg.to_json(), indent=2) + "\n")
     text = render_summary([leg.to_json()], args.tag)
     print(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-            fh.write(text)
+    _step_summary(text)
     return 0 if leg.result == "pass" else 1
 
 
@@ -590,9 +870,7 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     print(text)
     if args.markdown_out:
         Path(args.markdown_out).write_text(text)
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-            fh.write(text)
+    _step_summary(text)
     bad = len(legs) != len(ROUTES) * len(TARGETS) or any(leg["result"] != "pass" for leg in legs)
     return 1 if bad else 0
 
@@ -613,6 +891,11 @@ def _interval(text: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    formula = sub.add_parser("formula", help="wait for the Homebrew formula to name the tag")
+    formula.add_argument("--tag", required=True)
+    formula.add_argument("--wait-timeout", type=_whole_seconds, required=True)
+    formula.add_argument("--wait-interval", type=_interval, required=True)
+    formula.set_defaults(fn=_cmd_formula)
     leg = sub.add_parser("leg", help="run one (route, target) leg")
     leg.add_argument("--route", choices=ROUTES, required=True)
     leg.add_argument("--target", choices=TARGETS, required=True)

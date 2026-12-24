@@ -6,6 +6,7 @@ path and the summary are proved locally without the network or a real install.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -537,3 +538,290 @@ def test_workflow_keeps_every_attempt_and_bounds_the_leg_wait() -> None:
         assert f"inputs.pypi_wait_{key.lower()}_seconds || env.PYPI_WAIT_{key}_SECONDS" in leg
     job = int(re.search(r"timeout-minutes:\s*(\d+)", leg).group(1)) * 60
     assert job - int(re.search(r'PYPI_WAIT_TIMEOUT_SECONDS: "(\d+)"', text).group(1)) >= 1500
+
+
+# --- the Homebrew formula behind the release (bh-ge7tmv) ----------------------------------------
+
+PUBLISHED = "2026-12-24T00:42:44Z"
+RUN_ID = 51475580836
+RUN_URL = f"https://github.com/beadhive/homebrew-tap/actions/runs/{RUN_ID}"
+BUMP_PAGE = "https://github.com/beadhive/homebrew-tap/actions/workflows/bump.yml"
+NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+
+def _formula(version: str) -> str:
+    root = f"https://github.com/beadhive/beadhive/releases/download/v{version}"
+    return (
+        "class Beadhive < Formula\n"
+        f'  url "{root}/sha256.sum"\n'
+        "  on_macos do\n"
+        '    resource "shim" do\n'
+        '      url "https://github.com/beadhive/beadhive/releases/download/v0.0.1/a.tar.xz"\n'
+        "    end\n  end\nend\n"
+    )
+
+
+def _job(name: str, conclusion: str, job_id: int = 1, ran: bool = True) -> dict:
+    """A jobs-API entry shaped like the real ones of bump runs 51475580836 and 51252511772."""
+    return {
+        "id": job_id,
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "runner_id": 1000007558 if ran else 0,
+        "steps": [{"name": "Set up job"}] if ran else [],
+    }
+
+
+MACOS, LINUX = "pour (macos-26)", "pour (ubuntu-latest, ghcr.io/homebrew/brew:main, --privileged)"
+NO_RUNNER_JOBS = [
+    _job("render", "success", 1),
+    _job(MACOS, "cancelled", 2, ran=False),
+    _job(LINUX, "success", 3),
+    _job("commit", "skipped", 4, ran=False),
+]
+POUR_FAILED_JOBS = [_job("render", "success", 1), _job(LINUX, "failure", 3)]
+SIBLING_JOBS = [_job(MACOS, "cancelled", 2, ran=False), _job(LINUX, "failure", 3)]
+
+
+class Tap:
+    """Fake GitHub API.  `formula` and `runs` answer in order, repeating the last answer."""
+
+    def __init__(
+        self,
+        *formula: str | Exception,
+        run: str | None = "in_progress",
+        jobs: list | None = None,
+        notes: str | Exception = NOT_ACQUIRED,
+        runs: list | None = None,
+    ) -> None:
+        self.formula = Index(*(formula or (_formula("9.9.8"),)))
+        entry = {
+            "id": RUN_ID,
+            "created_at": "2026-12-24T00:43:00Z",
+            "status": "in_progress" if run == "in_progress" else "completed",
+            "conclusion": None if run == "in_progress" else run,
+        }
+        older = {**entry, "id": 1, "created_at": "2026-12-23T22:10:58Z"}
+        older.update(status="completed", conclusion="failure")
+        self.runs = runs if runs is not None else ([] if run is None else [entry, older])
+        self.jobs, self.notes = jobs if jobs is not None else NO_RUNNER_JOBS, notes
+        self.paths: list[str] = []
+
+    def __call__(self, path: str) -> str:
+        self.paths.append(path)
+        if path.endswith("/contents/Formula/beadhive.rb"):
+            return self.formula()
+        if path.endswith(f"/releases/tags/{TAG}"):
+            return json.dumps({"published_at": PUBLISHED})
+        if "/workflows/bump.yml/runs" in path:
+            assert "event=repository_dispatch" in path
+            return json.dumps({"workflow_runs": self.runs})
+        if "/jobs" in path:
+            assert f"/actions/runs/{RUN_ID}/" in path
+            return json.dumps({"jobs": self.jobs})
+        if path.endswith("/annotations"):
+            if isinstance(self.notes, Exception):
+                raise self.notes
+            return json.dumps([{"message": self.notes}])
+        raise AssertionError(f"unexpected API path {path}")
+
+
+def _check(tap: Tap, timeout: int = 1200):
+    clock = Clock()
+    return im.check_formula(TAG, tap, im.FormulaWait(timeout, 20, clock, clock.sleep)), clock
+
+
+def test_a_formula_that_already_names_the_version_is_green_at_once() -> None:
+    tap = Tap(_formula(VERSION))
+    check, clock = _check(tap)
+    assert (check.reason, clock.slept, len(tap.paths)) == (None, [], 1)
+
+
+def test_the_formula_lands_late() -> None:
+    tap = Tap(_formula("9.9.8"), _formula("9.9.8"), _formula(VERSION))
+    check, clock = _check(tap)
+    assert (check.reason, clock.slept) == (None, [20, 20])
+
+
+def test_the_formula_never_lands() -> None:
+    check, clock = _check(Tap(), timeout=60)
+    assert check.reason == "homebrew-formula-behind"
+    assert clock.now == 60  # the bound, no more
+    for text in (VERSION, "the formula names 9.9.8", "still queued or running", RUN_URL):
+        assert text in check.message
+    assert "re-run the failed jobs of this install-matrix run" in check.message
+
+
+def test_no_runner_assigned_is_red_at_once_and_says_so() -> None:
+    check, clock = _check(Tap(run="cancelled"))
+    assert check.reason == "homebrew-formula-behind" and clock.slept == []
+    assert "no runner assigned" in check.message and MACOS in check.message
+    assert "not confirmed" not in check.message
+    assert f"gh run rerun {RUN_ID} --repo beadhive/homebrew-tap --failed" in check.message
+    assert RUN_URL in check.message
+
+
+@pytest.mark.parametrize("jobs", [POUR_FAILED_JOBS, SIBLING_JOBS])
+def test_a_real_pour_failure_is_named_and_is_not_a_rerun(jobs: list) -> None:
+    check, clock = _check(Tap(run="failure", jobs=jobs))
+    assert check.reason == "homebrew-formula-behind" and clock.slept == []
+    assert f"the pour test failed in `{LINUX}`" in check.message
+    assert "no runner" not in check.message and "gh run rerun" not in check.message
+    assert "do not just re-run" in check.message
+
+
+def test_a_failed_commit_job_is_named() -> None:
+    check, _ = _check(Tap(run="failure", jobs=[_job("commit", "failure")]))
+    assert "job `commit` failed" in check.message
+
+
+@pytest.mark.parametrize(
+    ("notes", "expect"),
+    [(OSError("403"), "annotation unreadable"), ("The operation was canceled.", "not confirmed")],
+)
+def test_an_unconfirmed_no_runner_is_said_as_such(notes: object, expect: str) -> None:
+    check, _ = _check(Tap(run="cancelled", notes=notes))
+    assert expect in check.message
+
+
+def test_a_formula_that_lands_as_the_run_is_seen_failed_is_green() -> None:
+    check, _ = _check(Tap(_formula("9.9.8"), _formula(VERSION), run="failure"))
+    assert check.reason is None
+
+
+@pytest.mark.parametrize("answer", [OSError("503"), "class Beadhive < Formula\nend\n"])
+def test_a_formula_never_read_is_unreadable_not_behind(answer: object) -> None:
+    check, clock = _check(Tap(answer), timeout=40)
+    assert check.reason == "homebrew-formula-unreadable" and clock.now == 40
+    assert "behind" not in check.message and "never read" in check.message
+
+
+def test_a_later_read_failure_does_not_forget_the_formula_was_behind() -> None:
+    check, _ = _check(Tap(_formula("9.9.8"), OSError("503")), timeout=40)
+    assert check.reason == "homebrew-formula-behind"
+
+
+def test_a_newer_formula_is_ahead() -> None:
+    check, clock = _check(Tap(_formula("9.9.10")))
+    assert check.reason == "homebrew-formula-ahead" and clock.slept == []
+    assert "9.9.10" in check.message
+
+
+@pytest.mark.parametrize(
+    ("tap", "expect"),
+    [
+        (Tap(run=None), "no bump run was found"),
+        (Tap(run="success"), "succeeded but the formula is still behind"),
+        (Tap(run="startup_failure", jobs=[]), "concluded startup_failure"),
+    ],
+)
+def test_other_causes_are_named(tap: Tap, expect: str) -> None:
+    check, _ = _check(tap, timeout=40)
+    assert check.reason == "homebrew-formula-behind" and expect in check.message
+
+
+def test_an_unreadable_run_links_the_bump_workflow() -> None:
+    class NoRuns(Tap):
+        def __call__(self, path: str) -> str:
+            if "/actions/" in path:
+                raise OSError("403")
+            return super().__call__(path)
+
+    check, _ = _check(NoRuns(), timeout=40)
+    assert "could not be read" in check.message and BUMP_PAGE in check.message
+
+
+def test_the_formula_command_annotates_summarises_and_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    argv = ["formula", "--tag", TAG, "--wait-timeout", "0", "--wait-interval", "20"]
+    monkeypatch.setattr(im, "gh_api", lambda env: Tap(run="cancelled"))
+    assert im.main(argv) == 1
+    assert "::error title=homebrew-formula-behind::" in capsys.readouterr().out
+    assert RUN_URL in summary.read_text()
+    monkeypatch.setattr(im, "gh_api", lambda env: Tap(_formula("9.9.10")))
+    assert im.main(argv) == 0
+    assert "::warning title=homebrew-formula-ahead::" in capsys.readouterr().out
+    monkeypatch.setattr(im, "gh_api", lambda env: Tap(_formula(VERSION)))
+    assert im.main(argv) == 0
+
+
+def _brew_leg(tmp: Path, host: FakeHost, tap: Tap):
+    ctx = _ctx(tmp, "brew", im.TARGETS[2], host)
+    return im.run_leg(dataclasses.replace(ctx, api=tap))
+
+
+def _installed(host: FakeHost) -> bool:
+    return any(a[:2] == ["brew", "install"] for a, _ in host.calls)
+
+
+@pytest.mark.parametrize(
+    ("version", "result"), [("9.9.8", "formula-behind"), ("9.9.10", "formula-ahead")]
+)
+def test_a_brew_leg_reports_a_wrong_formula_apart_from_a_failed_install(
+    tmp_path: Path, version: str, result: str
+) -> None:
+    host = FakeHost(tmp_path)
+    tap = Tap(_formula(version), run="cancelled")
+    leg = _brew_leg(tmp_path, host, tap)
+    assert leg.result == result and not _installed(host)
+    assert [s.result for s in leg.stages] == [result, "skipped", "skipped", "skipped"]
+    assert leg.stages[0].detail.startswith(f"homebrew-{result}: ")
+    assert tap.formula.polls == 1  # one read, no wait on the runner
+    text = im.render_summary([leg.to_json()], TAG)
+    assert f"**{result}**" in text and f"stage `install`: homebrew-{result}" in text
+    if result == "formula-behind":
+        assert "no runner assigned" in leg.stages[0].detail
+
+
+@pytest.mark.parametrize("formula", [_formula(VERSION), OSError("503")])
+def test_a_real_brew_failure_is_a_plain_fail(tmp_path: Path, formula: object) -> None:
+    host = FakeHost(tmp_path, fail="brew install")
+    leg = _brew_leg(tmp_path, host, Tap(formula))
+    assert leg.result == "fail" and leg.stages[0].result == "fail"
+    assert "homebrew-formula" not in leg.stages[0].detail
+
+
+def test_an_unreadable_formula_lets_the_version_check_decide(tmp_path: Path) -> None:
+    good = _brew_leg(tmp_path / "a", FakeHost(tmp_path / "a"), Tap(OSError("503")))
+    assert good.result == "pass"
+    bad = _brew_leg(tmp_path / "b", FakeHost(tmp_path / "b", version="9.9.8"), Tap(OSError("503")))
+    assert bad.result == "fail" and bad.stages[1].result == "fail"
+
+
+def _jobs() -> dict[str, str]:
+    body = WORKFLOW.read_text().split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([a-z]+):\n", body, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def test_only_the_brew_legs_wait_on_homebrew() -> None:
+    jobs = _jobs()
+    assert set(jobs) == {"resolve", "formula", "leg", "brew", "report"}
+    assert "route: [installer, binstall]" in jobs["leg"]
+    assert "needs: resolve\n" in jobs["leg"] and "formula" not in jobs["leg"]
+    assert "needs: resolve\n" in jobs["formula"] and "needs: [resolve, formula]" in jobs["brew"]
+    assert "if: ${{ !cancelled() && needs.resolve.result == 'success' }}" in jobs["brew"]
+    assert "needs: [resolve, leg, brew]" in jobs["report"]
+    assert "name: brew (${{ matrix.target }})" in jobs["brew"]
+    assert "name: leg-brew--${{ matrix.target }}--attempt-${{ github.run_attempt }}" in jobs["brew"]
+    assert '--attempt "$GITHUB_RUN_ATTEMPT"' in jobs["brew"]
+    for target in im.TARGETS:
+        assert target in jobs["brew"]
+
+
+def test_the_formula_job_is_bounded_and_outlives_its_wait() -> None:
+    text = WORKFLOW.read_text()
+    head, job = text.split("\njobs:\n", 1)[0], _jobs()["formula"]
+    bound = int(re.search(r'FORMULA_WAIT_TIMEOUT_SECONDS: "(\d+)"', head).group(1))
+    assert bound == 1200
+    assert int(re.search(r"timeout-minutes:\s*(\d+)", job).group(1)) * 60 >= bound + 300
+    for key in ("TIMEOUT", "INTERVAL"):
+        assert f"inputs.formula_wait_{key.lower()}_seconds || env.FORMULA_WAIT_{key}_SECONDS" in job
+    assert 'formula --tag "$TAG" --wait-timeout "$TIMEOUT" --wait-interval "$INTERVAL"' in job
+    for body in _jobs().values():  # untrusted values reach script text only through env
+        for script in re.findall(r"run: \|\n((?:          .*\n|\n)+)", body):
+            assert "${{" not in script

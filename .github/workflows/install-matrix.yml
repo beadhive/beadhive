@@ -12,12 +12,18 @@ name: install-matrix
 #
 # Triggers:
 # - workflow_dispatch (default branch only, as GitHub requires): `tag` input, empty = latest release.
-# - workflow_run: after `release` completes on a `v*` tag push, the run installs that tag.  The
-#   Homebrew tap bump is dispatched by the release's last job and lands in the tap repo a little
-#   later, so the brew legs can still see the previous formula right after a release; a brew leg
-#   whose `bh --version` is not the tag is RED, never waived (re-run the workflow once the tap lands).
+# - workflow_run: after `release` completes on a `v*` tag push, the run installs that tag.
 # - push to `validate/install-matrix/**`: rehearsal of a branch's copy of this file before it is on
 #   the default branch (the branch ref is the only thing pushed; tag = latest release).
+#
+# Homebrew (bh-ge7tmv): the release only dispatches the formula bump; a run in
+# beadhive/homebrew-tap lands it, later, and can fail.  The `formula` job waits, with a bound, for
+# the formula to name the tag and is RED with the cause and the bump run when it does not
+# (`homebrew-formula-behind`, or `homebrew-formula-unreadable` if it was never read).  The brew legs
+# wait for that job; a formula naming another version makes them `formula-behind`/`formula-ahead`,
+# never a pass.  The installer and binstall legs never wait on Homebrew, and the release itself is
+# already published.  Nothing is re-run automatically: once the tap is right, re-run the failed
+# jobs of this run.
 #
 # Read-only: contents: read, no secrets (the default GITHUB_TOKEN only authenticates `gh` for the
 # public release and attestation lookups).  Every action is pinned by commit sha.  Each leg runs `bh`
@@ -37,6 +43,14 @@ on:
         description: "Seconds between PyPI index polls (default PYPI_WAIT_INTERVAL_SECONDS)"
         type: string
         default: ""
+      formula_wait_timeout_seconds:
+        description: "Bound on waiting for the Homebrew formula to name the tag (default FORMULA_WAIT_TIMEOUT_SECONDS)"
+        type: string
+        default: ""
+      formula_wait_interval_seconds:
+        description: "Seconds between formula polls (default FORMULA_WAIT_INTERVAL_SECONDS)"
+        type: string
+        default: ""
   workflow_run:
     workflows: [release]
     types: [completed]
@@ -53,6 +67,10 @@ env:
   PYPI_PROJECT: beadhive
   PYPI_WAIT_TIMEOUT_SECONDS: "900"
   PYPI_WAIT_INTERVAL_SECONDS: "20"
+  # The `formula` job's wait (bh-ge7tmv): a healthy bump takes about 80 s, and one whose pour job
+  # gets no runner is cancelled after about 15 minutes.
+  FORMULA_WAIT_TIMEOUT_SECONDS: "1200"
+  FORMULA_WAIT_INTERVAL_SECONDS: "20"
 
 concurrency:
   group: install-matrix-${{ github.event.workflow_run.head_sha || github.ref }}
@@ -124,6 +142,25 @@ jobs:
           echo "Failed: ${reason} (${detail}); legs not started." >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
+  formula:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Wait for the Homebrew formula to name the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          TIMEOUT: ${{ inputs.formula_wait_timeout_seconds || env.FORMULA_WAIT_TIMEOUT_SECONDS }}
+          INTERVAL: ${{ inputs.formula_wait_interval_seconds || env.FORMULA_WAIT_INTERVAL_SECONDS }}
+        run: |
+          set -euo pipefail
+          python3 scripts/install_matrix.py formula --tag "$TAG" --wait-timeout "$TIMEOUT" --wait-interval "$INTERVAL"
+
   leg:
     name: ${{ matrix.route }} (${{ matrix.target }})
     needs: resolve
@@ -132,7 +169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        route: [installer, brew, binstall]
+        route: [installer, binstall]
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin]
         include:
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
@@ -145,10 +182,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-
-      - name: Put Homebrew on PATH (Linux runners keep it under linuxbrew)
-        if: matrix.route == 'brew' && runner.os == 'Linux'
-        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
 
       - name: Run the leg
         env:
@@ -176,8 +209,60 @@ jobs:
           path: ${{ runner.temp }}/legs/*.json
           if-no-files-found: warn
 
+  brew:
+    name: brew (${{ matrix.target }})
+    needs: [resolve, formula]
+    # After the formula wait, red or green: a leg reports a wrong formula itself.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin]
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-26 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Put Homebrew on PATH (Linux runners keep it under linuxbrew)
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+
+      - name: Run the leg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          # The leg waits on its own runner for the index form uv reads (bh-c6aurh).
+          TIMEOUT: ${{ inputs.pypi_wait_timeout_seconds || env.PYPI_WAIT_TIMEOUT_SECONDS }}
+          INTERVAL: ${{ inputs.pypi_wait_interval_seconds || env.PYPI_WAIT_INTERVAL_SECONDS }}
+        run: |
+          set -euo pipefail
+          python3 scripts/install_matrix.py leg --route brew --target "$TARGET" --tag "$TAG" \
+            --scratch "$RUNNER_TEMP/scratch-home" --out "$RUNNER_TEMP/legs" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --pypi-wait-timeout "$TIMEOUT" --pypi-wait-interval "$INTERVAL"
+
+      - name: Keep the leg result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # One name per attempt: download-artifact keeps the highest artifact id per name,
+          # and ids do not follow creation order, so a shared name can yield an old attempt.
+          name: leg-brew--${{ matrix.target }}--attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/legs/*.json
+          if-no-files-found: warn
+
   report:
-    needs: [resolve, leg]
+    needs: [resolve, leg, brew]
     if: always() && needs.resolve.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
