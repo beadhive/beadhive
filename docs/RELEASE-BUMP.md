@@ -398,6 +398,23 @@ receipt and every key runs.
   pour were proved locally on bh-3tjsnq (Homebrew 7.0.18, Linux x86_64); how the tap tests and
   lands a bump PR is the tap's process (an operator decision).
 
+**When Homebrew does not get the release (bh-ge7tmv).** A green release run means the bump was
+dispatched, not that the formula moved. The `install-matrix` run that follows the release shows it:
+its `formula` job waits (default 1200 s) for `Formula/beadhive.rb` to name the tag and goes red
+with `homebrew-formula-behind` (or `homebrew-formula-unreadable`), the cause and the bump run, in an
+error annotation and the step summary. The brew legs then report `formula-behind` (not `fail`); the
+installer and binstall legs, PyPI, the GitHub release and `latest` are not held up. The bump run is
+matched to the release by time only (the newest `repository_dispatch` run of the tap's `bump.yml`
+created since the release was published). Nothing is re-run automatically:
+
+- pour job got no runner: `gh run rerun <bump-run-id> --repo beadhive/homebrew-tap --failed`, then
+  **Re-run failed jobs** on the `install-matrix` run.
+- pour test failed: fix the formula or bottle in the tap first, do not just re-run; then re-run the
+  failed `install-matrix` jobs.
+
+A manual `install-matrix` dispatch for a tag older than the formula warns
+`homebrew-formula-ahead`; its brew legs report `formula-ahead` and do not pass.
+
 **Rehearsal.** A push to a `release-rehearsal/**` branch, or `gh workflow run release.yml --ref
 <ref>` (its `rehearsal` input defaults to true), runs every build, attest, verify and smoke job
 and publishes nothing: `publish` runs only for a `v*` tag pushed, or dispatched with

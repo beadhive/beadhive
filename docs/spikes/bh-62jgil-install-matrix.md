@@ -52,8 +52,9 @@ success, all nine legs green, no red legs.
   only a validate ref. Only the `push` rehearsal ran. First dispatch after this lands is the
   remaining real-run item.
 - After a release, the Homebrew tap bump is dispatched by the last release job and lands in the tap
-  repo later, so a `workflow_run` brew leg can see the previous formula; such a leg is red on the
-  `version` stage (never waived) and a re-run after the tap lands clears it.
+  repo later. Since bh-ge7tmv the workflow's `formula` job waits for it, and a brew leg that finds
+  another version reports `formula-behind` or `formula-ahead`, never a pass (see
+  [RELEASE-BUMP.md](../RELEASE-BUMP.md)).
 - The smoke is `bh hive ready` on an un-onboarded scratch hive (verdict "not ready for AGF", exit 1)
   because a fully ready hive needs bd, dolt and credentials.
 - Validator digest: unchanged. The new files are not in
