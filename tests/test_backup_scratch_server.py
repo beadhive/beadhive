@@ -8,7 +8,6 @@ Real-server tests use a PRIVATE bd shared server (own dir, ephemeral port), neve
 
 from __future__ import annotations
 
-import socket
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +19,7 @@ from beadhive import engine
 from beadhive import native_backup as nb
 from beadhive.run import run
 from harness.beads import skip_if_no_bd
-from harness.world import reap_dolt_server
+from harness.world import free_port, reap_dolt_server
 
 URL = "file:///backups/set/dolt-native"
 
@@ -152,19 +151,11 @@ def test_a_failure_with_nothing_left_reports_it_and_never_drops(tmp_path, monkey
 # ---- a real, PRIVATE server --------------------------------------------------------------
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 @pytest.fixture
 def private_server(tmp_path, monkeypatch):
     shared = tmp_path / "shared-server"
     monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(shared))
-    monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(_free_port()))
+    monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(free_port()))
     monkeypatch.setenv("BH_HOME", str(tmp_path / "bhhome"))
     monkeypatch.setenv("BD_NON_INTERACTIVE", "1")
     yield shared

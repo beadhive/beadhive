@@ -10,7 +10,9 @@ GIT_CONFIG_GLOBAL, so global config is unreliable for bh-driven ops — repo-loc
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
+import itertools
 import json
 import os
 import signal
@@ -27,16 +29,51 @@ from beadhive.run import ps_argv, run
 from harness.dolt_root import seed_dolt_root
 from harness.git_quiet import QUIET_GIT_CONFIG
 
+#: The ports tests give to the servers they start (bh-mnmq26). They sit OUTSIDE the ephemeral range
+#: (Linux 32768+, macOS 49152+) because a port the kernel hands out can be lost while nothing
+#: listens on it: to any outgoing connection, or to a process that asked for a free port, closed
+#: it and is about to start its own server on the number -- what :func:`free_port` used to do, and
+#: what bd still does for a store that owns its server.
+SERVER_PORTS = range(20000, 30000)
+
+_held_ports: dict[int, socket.socket] = {}
+_start = os.getpid() * 1009 % len(SERVER_PORTS)  # neighbouring workers scan different stretches
+_candidates = itertools.cycle([*SERVER_PORTS[_start:], *SERVER_PORTS[:_start]])
+
 
 def free_port() -> int:
-    """An ephemeral port the kernel says is free right now. Anything that starts a dolt
-    sql-server under test binds one of these instead of a literal — a hardcoded port is only
-    free until something else (a parallel worker, or a stray server a crashed run or a manual
-    spike left behind) takes it, and then that test fails forever on that machine for a reason
-    that has nothing to do with what it tests."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port RESERVED for the caller: it stays this process's until :func:`release_port` or exit,
+    so a server started on it later -- or stopped and started again -- cannot lose it.
+
+    Neither bd nor dolt can pick its own port here (bd takes port 0 as "unset" and goes to the
+    fleet's 3308, dolt 2.7 refuses it), so the number is chosen up front and a socket bound to it
+    keeps it. The bind is exclusive, so of all processes in this network namespace (xdist workers,
+    other runs, other worktrees) one gets the port; a port already in use is passed over. Only
+    then does the socket allow ``SO_REUSEADDR``: it never listens, so the kernel lets a server that
+    sets the option (every Go listener, so bd and dolt) listen beside it, and a client finds the
+    port closed until one does. The one process that could still take the port is one that was
+    GIVEN this very number and sets the option; nothing hands the number out."""
+    for port in itertools.islice(_candidates, len(SERVER_PORTS)):
+        hold = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            hold.bind(("", port))
+        except OSError as exc:
+            hold.close()
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            continue
+        hold.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        _held_ports[port] = hold
+        return port
+    raise RuntimeError(f"every test server port in {SERVER_PORTS} is taken")
+
+
+def release_port(port: int) -> None:
+    """Give up a :func:`free_port` reservation. Only a fixture that runs for every test needs this;
+    any other reservation can last until the process exits."""
+    hold = _held_ports.pop(port, None)
+    if hold is not None:
+        hold.close()
 
 
 #: How many tests may hold a real dolt sql-server AT THE SAME TIME across the whole run (bh-wa3ch).

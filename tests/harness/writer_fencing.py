@@ -8,7 +8,7 @@ stand-in, all under a single tmp root and nothing else:
   with one commit on ``main`` because Dolt refuses a branchless Git remote.
 * **Frames** — each with its own HOME, Git/Dolt identity, ``PATH`` shim and driver:
   ``dolt-cli`` (a ``dolt clone``), ``bd-embedded`` (bd's in-process Dolt) or ``bd-server`` (bd's
-  shared-server mode against a frame-private ``dolt sql-server`` on an ephemeral port). Every
+  shared-server mode against a frame-private ``dolt sql-server`` on a reserved port). Every
   frame command runs inside that frame's own agent process (``harness.processes``, spawn), in a
   fresh session, so killing a frame takes its whole process group with it.
 * **HQ** — :class:`HQ`, a flock-guarded JSON placement authority (writer + epoch, CAS-bumped),
@@ -819,10 +819,12 @@ def wait_exited(pids: Sequence[int], timeout: float) -> list[int]:
 
 
 def port_free(port: int) -> bool:
-    """Whether a listener could bind ``127.0.0.1:port`` right now."""
+    """Whether a server could listen on ``127.0.0.1:port`` right now. ``SO_REUSEADDR`` as every Go
+    listener sets it: without it our own reservation of the port would read as taken."""
     import socket
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:

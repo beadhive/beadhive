@@ -13,6 +13,7 @@ so the test holds one of the run-wide slots ``_bound_concurrent_dolt_servers`` h
 from __future__ import annotations
 
 import shutil
+import socket
 
 import pytest
 
@@ -184,3 +185,36 @@ def test_fixture_starts_partitions_kills_and_orders_barriers_on_one_cluster(tmp_
         agents = [f._proc.pid for f in cluster.frames.values()]
         server = b.server_pid()
     assert not any(pid_alive(pid) for pid in [*agents, server])
+
+
+def test_a_frames_first_start_keeps_the_port_it_picked(tmp_path):
+    """bh-mnmq26: a frame picks its port when the cluster is described and starts its server much
+    later. Another process that wants the port in between used to get it, and ``bd init`` then
+    failed with "port N is in use"."""
+    cluster = Cluster(tmp_path / "cl", [("b", BD_SERVER)])
+    port = cluster["b"].port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+        try:
+            other.bind(("127.0.0.1", port))
+            other.listen(1)
+            taken = True
+        except OSError:
+            taken = False
+        with cluster:  # starts the server; the other process holds whatever it got
+            assert not taken
+            assert cluster["b"].port == port
+            assert (cluster["b"].server_dir / "dolt-server.port").read_text().strip() == str(port)
+            assert cluster["b"].bd("list", "--json").ok
+
+
+def test_a_frame_that_cannot_start_fails_with_bds_own_message(tmp_path):
+    """Nothing retries or moves a first start. A listener that was given the number and sets
+    ``SO_REUSEADDR`` is the one thing that still gets onto a reserved port, so it stands in for
+    any real start failure."""
+    cluster = Cluster(tmp_path / "cl", [("b", BD_SERVER)])
+    port = cluster["b"].port
+    with socket.create_server(("127.0.0.1", port)):
+        with pytest.raises(AssertionError, match=f"cannot start dolt server on port {port}"):
+            with cluster:
+                pass
+    assert cluster["b"].port == port

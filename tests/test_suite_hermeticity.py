@@ -108,7 +108,7 @@ def test_the_shared_server_target_is_sandboxed_away_from_the_real_one(tmp_path_f
     assert _is_sandboxed(Path(server_dir), tmp_path_factory.getbasetemp()), (
         f"the shared-server dir resolves outside pytest's tmp root: {server_dir}"
     )
-    assert port and port.isdigit(), "$BEADS_DOLT_SERVER_PORT must be set to an ephemeral port"
+    assert port and port.isdigit(), "$BEADS_DOLT_SERVER_PORT must be set to a reserved port"
     assert int(port) != 3308, "3308 is bd's own shared-server default — never bind it under test"
 
 
