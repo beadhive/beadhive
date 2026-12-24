@@ -1,0 +1,14 @@
+{
+  "bead": "bh-swbesr",
+  "commit": "e7d33039ad9f066f989b06a46de36e8389fa97bb",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "db960105ed5441edd3a52af24e9c55d414e7e732"
+}
