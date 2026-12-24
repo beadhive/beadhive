@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
-import faulthandler
 import functools
 import inspect
 import json
@@ -39,6 +38,21 @@ from beadhive import (
 from beadhive import run as run_mod
 from beadhive.daemon_config import HostDaemonConfig
 from beadhive.daemon_contract import AuthScope
+from harness import live_contract_stage
+from harness.live_contract_stage import (
+    _assert_environment_unchanged,
+    _conclude_clientside_stage,
+    _environment_view,
+    _hold_for_parent,
+    _non_main_threads,
+    _run,
+    _run_seed_stage_body,
+    _scenario_environment,
+    _scenario_stage_process,
+    _seed_real_hive_off_loop,
+    _step_publishers,
+    _task_states,
+)
 from harness.processes import process_context, wait_all_exited
 
 _raw_build_product_application = host_daemon.build_product_application
@@ -58,7 +72,6 @@ HIVE = "github/beadhive/live-contract"
 # being written to that connection then dies with ReadError before the daemon sees it (bh-zvpc8).
 # The live clients idle for seconds between requests, so none of them reuses an idle connection.
 NO_IDLE_REUSE = httpx.Limits(max_keepalive_connections=0)
-LIVE_SCENARIO_HEARTBEAT_SECONDS = 2.0
 LIVE_SCENARIO_LIVENESS_SECONDS = 30.0
 LIVE_SCENARIO_WATCHDOG_SECONDS = 90.0
 assert LIVE_SCENARIO_LIVENESS_SECONDS < LIVE_SCENARIO_WATCHDOG_SECONDS
@@ -190,68 +203,6 @@ async def _wait_for_child_heartbeat(diagnostics: dict[str, Any], *, after: int) 
     return int(diagnostics["heartbeat_count"])
 
 
-def _run(
-    *argv: str, cwd: Path, env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    # No deadline: the exit is the event. The parent watchdog ends a hang, and the death
-    # signal keeps a hung child from outliving the terminated scenario process.
-    return subprocess.run(
-        argv,
-        cwd=cwd,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=True,
-        preexec_fn=run_mod._die_with_parent,
-    )
-
-
-def _seed_real_hive(workspace: Path, *, on_step: Callable[[str], None]) -> tuple[Path, str]:
-    hive = workspace / "github" / "beadhive" / "live-contract"
-    hive.mkdir(parents=True)
-
-    def run(*argv: str) -> subprocess.CompletedProcess[str]:
-        on_step("seed hive: " + " ".join(argv[:3]))
-        return _run(*argv, cwd=hive)
-
-    run("git", "init", "-q")
-    run("git", "config", "user.name", "Live Contract")
-    run("git", "config", "user.email", "live-contract@example.invalid")
-    run(
-        "bd",
-        "init",
-        "--non-interactive",
-        "--prefix",
-        "lc",
-        "--skip-agents",
-        "--skip-hooks",
-    )
-    created = run(
-        "bd",
-        "create",
-        "Live contract seed",
-        "--type",
-        "task",
-        "--priority",
-        "1",
-        "--json",
-    )
-    return hive, json.loads(created.stdout)["id"]
-
-
-async def _seed_real_hive_off_loop(
-    workspace: Path, diagnostics: dict[str, Any]
-) -> tuple[Path, str]:
-    """Seed from a worker thread: heartbeats continue, so a slow child is not a liveness
-    failure. The next heartbeat publishes the step the seed is on."""
-
-    return await asyncio.to_thread(
-        _seed_real_hive,
-        workspace,
-        on_step=lambda step: diagnostics.__setitem__("step", step),
-    )
-
-
 def _control_record(home: Path, port: int) -> host_daemon.ControlRecord:
     return host_daemon.ControlRecord(
         contract=host_daemon.CONTRACT_VERSION,
@@ -342,124 +293,16 @@ def _live_server_cleanup_report(
             "force_exit": server.force_exit,
             "listener_closed": listener.fileno() == -1,
         },
-        "non_main_threads": sorted(
-            thread.name
-            for thread in threading.enumerate()
-            if thread is not threading.main_thread() and thread.is_alive()
-        ),
+        "non_main_threads": _non_main_threads(),
     }
 
 
-def _set_scenario_phase(diagnostics: dict[str, Any], phase: str) -> None:
-    diagnostics["phase"] = phase
-    diagnostics.setdefault("phase_history", []).append(phase)
+def _conclude_live_stage(state: dict[str, Any]) -> dict[str, Any]:
+    """Assert the daemon process quiescent, after the outage stage has run beside it."""
 
-
-def _task_states(tasks: dict[str, asyncio.Task[Any]]) -> dict[str, dict[str, Any]]:
-    states: dict[str, dict[str, Any]] = {}
-    for name, task in tasks.items():
-        state: dict[str, Any] = {
-            "done": task.done(),
-            "cancelled": task.cancelled(),
-        }
-        if task.done() and not task.cancelled():
-            exception = task.exception()
-            state["exception"] = None if exception is None else repr(exception)
-        states[name] = state
-    return states
-
-
-def _diagnostic_snapshot(
-    diagnostics: dict[str, Any], tasks: dict[str, asyncio.Task[Any]] | None = None
-) -> dict[str, Any]:
-    snapshot = dict(diagnostics)
-    if tasks is not None:
-        snapshot["task_states"] = _task_states(tasks)
-    return snapshot
-
-
-def _publish_child_diagnostics(
-    control: Any,
-    diagnostics: dict[str, Any],
-    *,
-    kind: str,
-    tasks: dict[str, asyncio.Task[Any]] | None = None,
-) -> None:
-    try:
-        control.send(
-            {
-                "kind": kind,
-                "diagnostics": _diagnostic_snapshot(diagnostics, tasks),
-            }
-        )
-    except (BrokenPipeError, EOFError, OSError):
-        # The parent owns the watchdog and may already be reaping this process.
-        pass
-
-
-async def _publish_live_scenario_heartbeats(
-    control: Any,
-    diagnostics: dict[str, Any],
-    tasks: dict[str, asyncio.Task[Any]],
-) -> None:
-    while True:
-        await asyncio.sleep(LIVE_SCENARIO_HEARTBEAT_SECONDS)
-        diagnostics["heartbeat_count"] = int(diagnostics.get("heartbeat_count", 0)) + 1
-        diagnostics["heartbeat_phase"] = diagnostics["phase"]
-        _publish_child_diagnostics(
-            control,
-            diagnostics,
-            kind="heartbeat",
-            tasks=tasks,
-        )
-
-
-def _live_contract_scenario_process(tmp_path_text: str, control: Any) -> None:
-    """Own the complete async live scenario and publish one terminal envelope."""
-
-    import traceback
-
-    if hasattr(signal, "SIGUSR1"):
-        faulthandler.register(signal.SIGUSR1, all_threads=True)
-    diagnostics: dict[str, Any] = {
-        "heartbeat_count": 0,
-        "phase": "child-bootstrap",
-        "phase_history": ["child-bootstrap"],
-        "task_states": {},
-    }
-    _publish_child_diagnostics(control, diagnostics, kind="progress")
-    try:
-        state = asyncio.run(
-            _run_live_contract_scenario(
-                Path(tmp_path_text),
-                diagnostics,
-                control=control,
-            )
-        )
-        report = _live_server_cleanup_report(**state)
-        _assert_live_server_cleanup(report)
-        control.send(
-            {
-                "kind": "passed",
-                "diagnostics": _diagnostic_snapshot(diagnostics),
-                "report": report,
-            }
-        )
-    except BaseException:
-        diagnostics.setdefault("failure_phase", diagnostics["phase"])
-        try:
-            control.send(
-                {
-                    "kind": "failed",
-                    "diagnostics": _diagnostic_snapshot(diagnostics),
-                    "traceback": traceback.format_exc(),
-                }
-            )
-        finally:
-            control.close()
-        raise SystemExit(1) from None
-    else:
-        control.close()
+    report = _live_server_cleanup_report(**state)
+    _assert_live_server_cleanup(report)
+    return {"report": report}
 
 
 def _parent_pid(pid: int) -> int:
@@ -543,6 +386,10 @@ def _wait_for_live_scenario_process(
                 liveness_deadline = clock() + liveness_seconds
                 continue
             message = candidate
+            if message.get("kind") == "held":
+                # The child lives on until released, so there is nothing to reap yet.
+                message["watched_seconds"] = clock() - started_at
+                return message, forced
     except (EOFError, OSError) as exc:
         message = {
             "kind": "failed",
@@ -822,7 +669,18 @@ def test_live_scenario_builds_every_client_without_a_deadline() -> None:
 
     calls = [
         node
-        for node in ast.walk(ast.parse(inspect.getsource(_run_live_contract_scenario_body)))
+        for function in (
+            _run_seed_stage_body,
+            _run_live_contract_scenario_body,
+            _run_outage_stage_body,
+            _assert_daemon_refuses,
+            _stdio_transport,
+            _step_publishers,
+            _scenario_environment,
+            _environment_view,
+            _hold_for_parent,
+        )
+        for node in ast.walk(ast.parse(inspect.getsource(function)))
         if isinstance(node, ast.Call)
     ]
     assert not {ast.unparse(call.func) for call in calls} & {"Client", "httpx.AsyncClient"}
@@ -841,6 +699,26 @@ def test_scenario_child_processes_wait_for_exit_and_die_with_the_scenario(
     assert seen["preexec_fn"] is run_mod._die_with_parent
 
 
+def test_daemon_environment_changes_are_reported_by_name_and_never_by_value(monkeypatch) -> None:
+    monkeypatch.setenv("LC_PLANTED_CHANGED", "planted-old-value")
+    monkeypatch.setenv("LC_PLANTED_REMOVED", "planted-removed-value")
+    monkeypatch.delenv("LC_PLANTED_ADDED", raising=False)
+    before = _environment_view()
+    _assert_environment_unchanged(before)
+    holds_a_value = "planted-" in repr(before)
+    assert not holds_a_value  # a bare bool: a rewritten assert would print the view
+
+    monkeypatch.setenv("LC_PLANTED_CHANGED", "planted-new-value")
+    monkeypatch.delenv("LC_PLANTED_REMOVED")
+    monkeypatch.setenv("LC_PLANTED_ADDED", "planted-added-value")
+    with pytest.raises(AssertionError) as failure:
+        _assert_environment_unchanged(before)
+
+    assert str(failure.value).endswith(
+        "['added LC_PLANTED_ADDED', 'changed LC_PLANTED_CHANGED', 'removed LC_PLANTED_REMOVED']"
+    )
+
+
 def test_hive_seed_leaves_the_event_loop_free_and_names_each_child(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -851,7 +729,7 @@ def test_hive_seed_leaves_the_event_loop_free_and_names_each_child(
         children.append((threading.get_ident(), diagnostics["step"]))
         return subprocess.CompletedProcess(argv, 0, '{"id": "lc-1"}', "")
 
-    monkeypatch.setattr(sys.modules[__name__], "_run", record)
+    monkeypatch.setattr(live_contract_stage, "_run", record)
 
     async def scenario() -> int:
         await _seed_real_hive_off_loop(tmp_path, diagnostics)
@@ -1209,28 +1087,62 @@ def test_operator_runbook_checks_install_credentials_migration_outage_and_rollba
         assert required in text
 
 
-async def _run_live_contract_scenario(
+def _stdio_transport(tmp_path: Path, hive: str, log_name: str) -> StdioTransport:
+    home, workspace = tmp_path / "home", tmp_path / "workspace"
+    return StdioTransport(
+        command=sys.executable,
+        args=["-m", "beadhive.mcp"],
+        cwd=hive,
+        env={
+            **os.environ,
+            "BH_HOME": str(home),
+            "GIT_WORKSPACE": str(workspace),
+            "OTEL_SDK_DISABLED": "true",
+        },
+        keep_alive=False,
+        log_file=tmp_path / log_name,
+    )
+
+
+async def _assert_daemon_refuses(base_url: str) -> None:
+    async with _connection_per_request_client(base_url=base_url) as stopped_client:
+        with pytest.raises(httpx.ConnectError):
+            await stopped_client.get("/health")
+
+
+async def _run_outage_stage_body(
     tmp_path: Path,
     diagnostics: dict[str, Any],
     *,
     control: Any,
-) -> dict[str, Any]:
-    tasks: dict[str, asyncio.Task[Any]] = {}
-    heartbeat = asyncio.create_task(
-        _publish_live_scenario_heartbeats(control, diagnostics, tasks),
-        name="live-contract-diagnostics-heartbeat",
-    )
-    try:
-        return await _run_live_contract_scenario_body(
-            tmp_path,
-            diagnostics,
-            control=control,
-            tasks=tasks,
-        )
-    finally:
-        heartbeat.cancel()
-        with suppress(asyncio.CancelledError):
-            await heartbeat
+    tasks: dict[str, asyncio.Task[Any]],
+    hive: str,
+    bead_id: str,
+    port: int,
+    stdio_names: list[str],
+) -> None:
+    """Direct CLI and stdio MCP while the daemon is gone and its process only holds on."""
+
+    set_step, set_phase = _step_publishers(control, diagnostics, tasks)
+    set_phase("daemon-outage")
+    _scenario_environment(tmp_path)
+    base_url = f"http://127.0.0.1:{port}"
+    # The real TCP listener is now gone. Neither fresh direct CLI nor fresh stdio MCP
+    # consults it, auto-starts it, or silently substitutes an embedded HTTP application.
+    set_step("outage: GET /health before direct access")
+    await _assert_daemon_refuses(base_url)
+    set_step("outage: MCP stdio connect")
+    async with _live_mcp_client(_stdio_transport(tmp_path, hive, "stdio-outage.log")) as mcp:
+        set_step("outage: MCP stdio list_tools")
+        outage_stdio_names = sorted(tool.name for tool in await mcp.list_tools())
+        set_step("outage: MCP stdio disconnect")
+    set_step("outage: bh work list")
+    outage_direct = await asyncio.to_thread(_run, "bh", "work", "list", "--json", cwd=Path(hive))
+    set_step("outage: GET /health after direct access")
+    await _assert_daemon_refuses(base_url)
+    assert outage_stdio_names == stdio_names
+    assert any(item["id"] == bead_id for item in json.loads(outage_direct.stdout))
+    set_phase("scenario-complete")
 
 
 async def _run_live_contract_scenario_body(
@@ -1239,23 +1151,14 @@ async def _run_live_contract_scenario_body(
     *,
     control: Any,
     tasks: dict[str, asyncio.Task[Any]],
+    hive: str,
+    bead_id: str,
+    release: Any,
 ) -> dict[str, Any]:
-    """Run server, clients, overlap proof, outage proof, and shutdown in one event loop."""
+    """Run server, clients, overlap proof, and shutdown in one event loop, then hold the
+    stopped daemon's process while the parent runs the outage stage."""
 
-    def set_step(label: str) -> None:
-        """Name the wait about to start, so that a watchdog expiry can report it."""
-
-        diagnostics["step"] = label
-        _publish_child_diagnostics(
-            control,
-            diagnostics,
-            kind="progress",
-            tasks=tasks,
-        )
-
-    def set_phase(phase: str) -> None:
-        _set_scenario_phase(diagnostics, phase)
-        set_step(phase)
+    set_step, set_phase = _step_publishers(control, diagnostics, tasks)
 
     async def step(
         label: str, awaitable: Awaitable[ResultT], peers: Mapping[str, asyncio.Task[Any]]
@@ -1263,15 +1166,9 @@ async def _run_live_contract_scenario_body(
         set_step(label)
         return await _await_harness(awaitable, label=label, peers=peers)
 
-    set_phase("scenario-setup")
-    home = tmp_path / "home"
-    workspace = tmp_path / "workspace"
-    home.mkdir()
-    os.environ["BH_HOME"] = str(home)
-    os.environ["GIT_WORKSPACE"] = str(workspace)
-    os.environ["OTEL_SDK_DISABLED"] = "true"
-    hive, bead_id = await _seed_real_hive_off_loop(workspace, diagnostics)
-    set_step("daemon-composition")
+    set_phase("daemon-composition")
+    home, _workspace = _scenario_environment(tmp_path)
+    environment = _environment_view()
     cfg = {
         "schema_version": 1,
         "providers": ["github"],
@@ -1372,21 +1269,6 @@ async def _run_live_contract_scenario_body(
         )
     )
 
-    def stdio_transport(log_name: str) -> StdioTransport:
-        return StdioTransport(
-            command=sys.executable,
-            args=["-m", "beadhive.mcp"],
-            cwd=str(hive),
-            env={
-                **os.environ,
-                "BH_HOME": str(home),
-                "GIT_WORKSPACE": str(workspace),
-                "OTEL_SDK_DISABLED": "true",
-            },
-            keep_alive=False,
-            log_file=tmp_path / log_name,
-        )
-
     async def exercise_live() -> tuple[str, ...]:
         set_phase("live-clients")
         auth = {"Authorization": f"Bearer {bearer}"}
@@ -1397,7 +1279,7 @@ async def _run_live_contract_scenario_body(
             httpx_client_factory=_connection_per_request_client,
         )
 
-        stdio_mcp = stdio_transport("stdio-concurrent.log")
+        stdio_mcp = _stdio_transport(tmp_path, hive, "stdio-concurrent.log")
         activity = {
             "schemaVersion": 1,
             "runId": journal.run_id,
@@ -1533,7 +1415,7 @@ async def _run_live_contract_scenario_body(
                                     "work",
                                     "list",
                                     "--json",
-                                    cwd=hive,
+                                    cwd=Path(hive),
                                 ),
                                 name="live-contract-direct-cli",
                             ),
@@ -1638,29 +1520,6 @@ async def _run_live_contract_scenario_body(
         assert any(item["id"] == bead_id for item in json.loads(direct.stdout))
         return tuple(stdio_names)
 
-    async def exercise_outage(stdio_names: tuple[str, ...]) -> None:
-        set_phase("daemon-outage")
-        base_url = f"http://127.0.0.1:{port}"
-        # The real TCP listener is now gone. Neither fresh direct CLI nor fresh stdio MCP
-        # consults it, auto-starts it, or silently substitutes an embedded HTTP application.
-        async with _connection_per_request_client(base_url=base_url) as stopped_client:
-            set_step("outage: GET /health before direct access")
-            with pytest.raises(httpx.ConnectError):
-                await stopped_client.get("/health")
-        set_step("outage: MCP stdio connect")
-        async with _live_mcp_client(stdio_transport("stdio-outage.log")) as mcp:
-            set_step("outage: MCP stdio list_tools")
-            outage_stdio_names = sorted(tool.name for tool in await mcp.list_tools())
-            set_step("outage: MCP stdio disconnect")
-        set_step("outage: bh work list")
-        outage_direct = await asyncio.to_thread(_run, "bh", "work", "list", "--json", cwd=hive)
-        async with _connection_per_request_client(base_url=base_url) as stopped_again:
-            set_step("outage: GET /health after direct access")
-            with pytest.raises(httpx.ConnectError):
-                await stopped_again.get("/health")
-        assert outage_stdio_names == list(stdio_names)
-        assert any(item["id"] == bead_id for item in json.loads(outage_direct.stdout))
-
     primary_error: BaseException | None = None
     cleanup_error: BaseException | None = None
     stdio_names: tuple[str, ...] = ()
@@ -1709,7 +1568,15 @@ async def _run_live_contract_scenario_body(
     if cleanup_error is not None:
         raise cleanup_error.with_traceback(cleanup_error.__traceback__)
 
-    await exercise_outage(stdio_names)
+    # Refused by the closed listener itself, while the process that served it still runs.
+    set_step("GET /health after daemon shutdown")
+    await _assert_daemon_refuses(f"http://127.0.0.1:{port}")
+    # Direct access runs now, while this process still holds whatever it did not give up.
+    set_step("daemon process held for the outage stage")
+    await _hold_for_parent(
+        control, release, diagnostics, result={"port": port, "stdio_names": list(stdio_names)}
+    )
+    _assert_environment_unchanged(environment)
     set_phase("scenario-complete")
     diagnostics["task_states"] = _task_states(tasks)
     return {
@@ -1792,40 +1659,106 @@ def _assert_live_server_cleanup(cleanup: dict[str, Any]) -> None:
     }
 
 
-@pytest.mark.integration
-def test_real_product_app_composes_concurrent_cli_stdio_http_operator_and_activity(
+def _run_stage(
+    name: str,
+    body: Callable[..., Awaitable[Any]],
+    conclude: Callable[[Any], Any],
     tmp_path: Path,
-) -> None:
+    *,
+    while_held: Callable[[dict[str, Any]], Any] | None = None,
+    **inputs: Any,
+) -> dict[str, Any]:
+    """Run one stage in a process of its own, under its own watchdog.
+
+    With ``while_held``, the stage hands over a result and waits, alive, while that runs. The
+    watchdog does not count the wait: it bounds the stage's own time before and after it.
+    """
+
     ctx = process_context()
     parent_control, child_control = ctx.Pipe(duplex=False)
+    release = None
+    if while_held is not None:
+        child_release, release = ctx.Pipe(duplex=False)
+        inputs["release"] = child_release
     scenario_process = ctx.Process(
-        target=_live_contract_scenario_process,
-        args=(str(tmp_path), child_control),
-        name="live-contract-scenario",
+        target=_scenario_stage_process,
+        args=(body, conclude, str(tmp_path), inputs, child_control),
+        name=f"live-contract-{name}",
     )
     scenario_process.start()
     child_control.close()
+    if release is not None:
+        child_release.close()
+    held = False
     try:
         terminal, forced_cleanup = _wait_for_live_scenario_process(
             scenario_process,
             control=parent_control,
         )
+        held = terminal["kind"] == "held"
+        if held:
+            assert while_held is not None and release is not None
+            while_held(terminal["result"])
+            release.send(None)
+            terminal, forced_cleanup = _wait_for_live_scenario_process(
+                scenario_process,
+                control=parent_control,
+                watchdog_seconds=LIVE_SCENARIO_WATCHDOG_SECONDS - terminal["watched_seconds"],
+            )
+            held = False
     finally:
         parent_control.close()
+        if release is not None:
+            release.close()
+        if held:  # what ran beside it failed: end the waiting process, which holds no child
+            scenario_process.kill()
+            scenario_process.join()
 
     # Surface the scenario's primary phase/task traceback before process cleanup assertions.
     if terminal["kind"] != "passed":
         pytest.fail(
-            "live-contract child failed\n"
+            f"live-contract {name} child failed\n"
             f"diagnostics={json.dumps(terminal['diagnostics'], sort_keys=True)}\n"
             f"{terminal['traceback']}",
             pytrace=False,
         )
-    assert terminal["diagnostics"]["blocked_publication_heartbeats"] >= 1
     assert not forced_cleanup
     assert not scenario_process.is_alive()
     assert scenario_process.exitcode == 0
-    _assert_live_server_cleanup(terminal["report"])
+    return terminal
+
+
+@pytest.mark.integration
+def test_real_product_app_composes_concurrent_cli_stdio_http_operator_and_activity(
+    tmp_path: Path,
+) -> None:
+    # Three processes over one hive, BH_HOME and port: seeding, the live daemon, and direct
+    # access after that daemon stopped, beside its still-living process. Each is bounded by its
+    # own watchdog.
+    seeded = _run_stage("seed", _run_seed_stage_body, _conclude_clientside_stage, tmp_path)
+
+    def outage(stopped: dict[str, Any]) -> None:
+        _run_stage(
+            "outage",
+            _run_outage_stage_body,
+            _conclude_clientside_stage,
+            tmp_path,
+            bead_id=seeded["result"]["bead_id"],
+            hive=seeded["result"]["hive"],
+            port=stopped["port"],
+            stdio_names=stopped["stdio_names"],
+        )
+
+    live = _run_stage(
+        "scenario",
+        _run_live_contract_scenario_body,
+        _conclude_live_stage,
+        tmp_path,
+        while_held=outage,
+        **seeded["result"],
+    )
+    assert live["diagnostics"]["blocked_publication_heartbeats"] >= 1
+    _assert_live_server_cleanup(live["result"]["report"])
 
 
 async def _read_sse_events(

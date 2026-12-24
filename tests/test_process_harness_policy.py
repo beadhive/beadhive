@@ -12,6 +12,7 @@ from harness import processes
 ROOT = Path(__file__).resolve().parents[1]
 FORK_POLICY = ROOT / "tests" / "harness" / "processes.py"
 DAEMON_LIVE_CONTRACT = ROOT / "tests" / "test_daemon_live_contract.py"
+DAEMON_LIVE_STAGE = ROOT / "tests" / "harness" / "live_contract_stage.py"
 
 
 def _unsafe_process_calls(path: Path) -> list[tuple[int, str]]:
@@ -106,20 +107,25 @@ def test_ordinary_process_policy_is_spawn_on_every_platform() -> None:
     assert processes.process_context().get_start_method() == "spawn"
 
 
-@pytest.mark.reads_repo(paths=["tests/test_daemon_live_contract.py"])
+@pytest.mark.reads_repo(
+    paths=["tests/test_daemon_live_contract.py", "tests/harness/live_contract_stage.py"]
+)
 def test_daemon_live_server_isolated_from_the_xdist_worker_thread() -> None:
     source = DAEMON_LIVE_CONTRACT.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(DAEMON_LIVE_CONTRACT))
+    stage = DAEMON_LIVE_STAGE.read_text(encoding="utf-8")
 
     worker_threads = [
-        node.lineno
-        for node in ast.walk(tree)
+        (path.name, node.lineno)
+        for path, text in ((DAEMON_LIVE_CONTRACT, source), (DAEMON_LIVE_STAGE, stage))
+        for node in ast.walk(ast.parse(text, filename=str(path)))
         if isinstance(node, ast.Call) and ast.unparse(node.func) == "threading.Thread"
     ]
     assert worker_threads == []
     assert "process_context()" in source
-    assert "target=_live_contract_scenario_process" in source
-    assert "ctx.Event()" not in source
+    assert "target=_scenario_stage_process" in source
+    assert "ctx.Event()" not in source + stage
+    assert 'kind="progress"' in stage
+    assert 'kind="heartbeat"' in stage
     assert '"kind": "progress"' in source
     assert '"kind": "heartbeat"' in source
     assert "LIVE_SCENARIO_LIVENESS_SECONDS < LIVE_SCENARIO_WATCHDOG_SECONDS" in source
