@@ -35,6 +35,14 @@ class MergePreconditionError(RuntimeError):
     """The integration workspace cannot start a merge; no content was compared."""
 
 
+class UnionStandsRed(RuntimeError):
+    """A union merge validated red, and undoing it could discard work it did not make."""
+
+    def __init__(self, returncode: int, issue: str) -> None:
+        super().__init__(issue)
+        self.returncode = returncode
+
+
 def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     """Describe workspace changes that would make checkout or merge unsafe.
 
@@ -102,6 +110,30 @@ def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     if collisions:
         return "untracked path collides with the incoming merge: " + ", ".join(collisions[:10])
     return ""
+
+
+def merged_tip(clone: Path, base: str, pre: str) -> str:
+    """The merge a land has just put on ``base``: its tip, when that sits directly on ``pre``.
+    ``""`` when it does not, so something else landed too. Read it right after the merge; it is
+    what :func:`undo_issue` compares the tip with later."""
+    tip = _ref_sha(clone, base)
+    return tip if pre and _ref_sha(clone, f"{tip}^1") == pre else ""
+
+
+def undo_issue(clone: Path, branch: str, made: str, back: str) -> str:
+    """Why ``git reset --hard back`` in ``clone`` could discard work the land did not make
+    (bh-fb9e9r); ``""`` when all it undoes is the land's own move of ``branch`` to ``made``.
+
+    A validation runs for minutes between the two, and others can commit or edit meanwhile. So
+    ``branch`` must still be at ``made`` and checked out in ``clone``, with no uncommitted change
+    and no operator file on a path of ``back``."""
+    tip = _ref_sha(clone, branch)
+    if not (made and back) or tip != made:
+        return f"{branch} is at {tip[:12] or 'an unreadable tip'}, which this land did not make"
+    if worktree.current_branch(clone) != branch:
+        return f"{clone} no longer has {branch} checked out"
+    issue = merge_workspace_issue(clone, back, made)
+    return f"{clone} holds uncommitted work ({issue})" if issue else ""
 
 
 def merge_command(
@@ -329,8 +361,11 @@ def _try_union_tier(
     branch sits at `backup` (its pre-merge tip). Returns (rc, out, how):
       - ("union") only when EVERY conflicted path is whitelisted, the union-driver merge lands,
         AND mandatory re-validation (clean_checkout with validate_cmd) passes.
-      - ("conflict") on any other outcome, having restored BOTH the integration branch (hard
-        reset to its pre-union tip) and the bead branch (reset to `backup`) — work is never lost.
+      - ("conflict") on any other outcome, with the integration branch hard reset to its pre-union
+        tip and the bead branch still at `backup` — work is never lost.
+    A validation that is red or refused undoes the union merge only while that discards nothing
+    else (`undo_issue`). Otherwise the merge stands: red raises `UnionStandsRed`, and a refusal
+    propagates as it is. The bead branch is not reset after a validation: this tier never moved it.
     A no-op (returns conflict immediately) when `union_globs` is empty."""
     if not union_globs:
         return 1, "", "conflict"
@@ -351,20 +386,28 @@ def _try_union_tier(
         worktree.reset_hard(target, backup)
         return rc, dout + out, "conflict"
 
-    if union_validate is not None:
-        # Key model: the evaluator runs only the keys the union result invalidates, carrying the
-        # rest from the pre-union tip; red resets exactly as the command path does.
-        vrc = union_validate(pre_union, base, base)
-        if vrc != 0:
+    made = merged_tip(main, base, pre_union)
+    vrc = 0
+    try:
+        if union_validate is not None:
+            # Key model: the evaluator runs only the keys the union result invalidates, carrying
+            # the rest from the pre-union tip; red resets exactly as the command path does.
+            vrc = union_validate(pre_union, base, base)
+        elif validate_cmd:
+            vrc = worktree.clean_checkout(entry, base, validate_cmd, phase="union", target_ref=base)
+    except Exception:
+        # Refused before it started: no verdict, so no union result lands either (bh-fb9e9r). An
+        # interrupt has already released the merge slot, so it resets nothing; the re-run finds
+        # the unproven union merge and owes its validation.
+        if not undo_issue(main, base, made, pre_union):
             worktree.reset_hard(main, pre_union)
-            worktree.reset_hard(target, backup)
-            return vrc, dout + out, "conflict"
-    elif validate_cmd:
-        vrc = worktree.clean_checkout(entry, base, validate_cmd, phase="union", target_ref=base)
-        if vrc != 0:
-            worktree.reset_hard(main, pre_union)  # never land a union result that fails validation
-            worktree.reset_hard(target, backup)
-            return vrc, dout + out, "conflict"
+        raise
+    if vrc != 0:
+        issue = undo_issue(main, base, made, pre_union)
+        if issue:
+            raise UnionStandsRed(vrc, issue)
+        worktree.reset_hard(main, pre_union)  # never land a union result that fails validation
+        return vrc, dout + out, "conflict"
     return 0, dout + out, "union"
 
 

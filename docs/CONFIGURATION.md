@@ -2309,7 +2309,8 @@ molecule container stays local. For each land, holding the local merge slot:
    ([validation modes](WORK.md#validation-modes--keeping-the-integration-branch-green)): a
    bead's combined tip under `relaxed` and `conservative`, a molecule's post-land run under
    `conservative` or when the tip moved. A red result resets the unpushed merge and bounces the
-   bead; the epic stays open.
+   bead; the epic stays open. A validation refused before it starts resets the merge too, and the
+   bead stays approved.
 4. Run the secret scan (`bh.pairing.secret_scan.*`) over the new commits. A finding refuses the
    push. So does a missing scanner: when `bh.pairing.secret_scan.command` is not installed,
    every shared land is refused (nothing pushed) until you install it or set
@@ -2323,12 +2324,13 @@ molecule container stays local. For each land, holding the local merge slot:
    unclosed, and re-running the verb reconciles it, recording the land if the merge did reach
    the remote.
 
-Only the local, unpushed merge is ever reset; a pushed tip is never rewritten and nothing is
-force-pushed. The bead is closed (and its commit linkage written) only after the push is
-confirmed, so a refused or exhausted land leaves it approved and unlanded with a message saying
-why; re-run the same verb. With the pairing backup on, the backup is still pushed before that
-state. `bh work merge --group` onto the integration branch is refused in shared mode; land a batch
-through its molecule container instead.
+Only the local, unpushed merge is ever reset, and only while nothing else was committed on the local
+branch or edited in its clone meanwhile (then it stays, and the message says so); a pushed tip is
+never rewritten and nothing is force-pushed. The bead is closed (and its commit linkage written)
+only after the push is confirmed, so a refused or exhausted land leaves it approved and unlanded
+with a message saying why; re-run the same verb. With the pairing backup on, the backup is still
+pushed before that state. `bh work merge --group` onto the integration branch is refused in shared
+mode; land a batch through its molecule container instead.
 
 **Measuring verbs.** In shared mode a bead that forks from the integration branch itself is
 measured against the remote-tracking `origin/<branch>`, not local `<branch>`, which lags when

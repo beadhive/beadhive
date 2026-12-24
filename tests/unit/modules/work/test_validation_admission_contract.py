@@ -13,7 +13,11 @@ import threading
 import pytest
 
 from beadhive.modules.work.application.validation_admission_fake import InMemoryAdmission
-from beadhive.modules.work.contracts.validation_admission import Permit, ValidationAdmission
+from beadhive.modules.work.contracts.validation_admission import (
+    Permit,
+    Refusal,
+    ValidationAdmission,
+)
 
 threaded = pytest.mark.usefixtures("runtime_test_scope")
 
@@ -52,6 +56,14 @@ def test_host_slot_hands_out_distinct_permits_and_releases_them():
         ("host-exit", ("submit", second.slot)),
         ("host-exit", ("check", first.slot)),
     ]
+
+
+def test_a_refusal_is_answered_without_taking_a_permit():
+    admission = InMemoryAdmission(1)
+    assert admission.refusal({}) is None
+    admission.refuses = Refusal("no", 2)
+    assert admission.refusal({}) == Refusal("no", 2)
+    assert admission.held == 0 and admission.events == []
 
 
 def test_zero_slots_disables_admission():

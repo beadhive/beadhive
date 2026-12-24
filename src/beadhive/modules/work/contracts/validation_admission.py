@@ -1,11 +1,14 @@
 """The validation-admission port (bh-62a5yj): host permits and exact-identity serialization.
 
-A :class:`ValidationAdmission` answers three things for the validation lifecycle, and no others:
+A :class:`ValidationAdmission` answers four things for the validation lifecycle, and no others:
 
 * ``configured_slots(cfg, entry)`` is the host's capacity: how many permits ``host_slot`` can
   hand out at once.  ``0`` disables admission, so ``host_slot`` admits every caller at once.
 * ``host_slot(cfg, entry, phase=...)`` is a context manager that blocks until one host permit
   is held, yields its :class:`Permit`, and releases the permit on exit.
+* ``refusal(cfg, entry)`` says, without waiting and without taking a permit, whether
+  ``host_slot`` would refuse outright right now (bh-fb9e9r). ``None`` promises nothing: the
+  host can change before the permit is asked for, and a wait may still end in a refusal.
 * ``identity_lock(hive, tree, command_hash, blocking=True)`` is a context manager that
   serializes one hive/tree/command identity WITHOUT taking a host permit.  With
   ``blocking=False`` it never waits: entering it raises :class:`IdentityBusy` when another
@@ -54,7 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-__all__ = ["IdentityBusy", "Permit", "ValidationAdmission"]
+__all__ = ["IdentityBusy", "Permit", "Refusal", "ValidationAdmission"]
 
 
 class IdentityBusy(RuntimeError):
@@ -81,6 +84,14 @@ class Permit:
         return self.queue_seconds + float((self.memory or {}).get("wait_seconds") or 0.0)
 
 
+@dataclass(frozen=True)
+class Refusal:
+    """Why ``host_slot`` would refuse to admit a run right now, and the exit code it would use."""
+
+    message: str
+    exit_code: int
+
+
 @runtime_checkable
 class ValidationAdmission(Protocol):
     """Host admission for validation runs; see the module docstring for the contract."""
@@ -93,6 +104,10 @@ class ValidationAdmission(Protocol):
         self, cfg: Mapping[str, Any], entry: Any = None, *, phase: str = "validation"
     ) -> AbstractContextManager[Permit]:
         """Block until one host permit is held; yield it and release it on exit."""
+        ...
+
+    def refusal(self, cfg: Mapping[str, Any], entry: Any = None) -> Refusal | None:
+        """The refusal ``host_slot`` would raise right now, or None; waits for nothing."""
         ...
 
     def identity_lock(

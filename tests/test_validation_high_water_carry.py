@@ -428,7 +428,9 @@ def _land_api(hive: Hive, cfg: dict, *, red: frozenset = frozenset()):
         config=selective_validation.config,
         selective_validation=selective_validation,
         worktree=SimpleNamespace(
-            clean_checkout=clean_checkout, clone_for_branch=lambda *_a: hive.repo
+            clean_checkout=clean_checkout,
+            clone_for_branch=lambda *_a: hive.repo,
+            merged_tip=lambda *_a: "",
         ),
         otel=SimpleNamespace(count_validation=lambda *_a, **_k: None),
         typer=SimpleNamespace(

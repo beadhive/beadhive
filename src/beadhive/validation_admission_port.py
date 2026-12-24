@@ -44,6 +44,7 @@ from . import validation_admission as _flock
 from .modules.work.contracts.validation_admission import (
     IdentityBusy,
     Permit,
+    Refusal,
     ValidationAdmission,
 )
 
@@ -52,6 +53,7 @@ __all__ = [
     "IdentityBusy",
     "LockOrderViolation",
     "Permit",
+    "Refusal",
     "ValidationAdmission",
     "admission",
     "held_host_permit",
@@ -356,6 +358,9 @@ class _Ordered:
                 f"({phase}, bh-cesc7)"
             )
         return self._adapter.host_slot(cfg, entry, phase=phase)
+
+    def refusal(self, cfg, entry=None) -> Refusal | None:
+        return self._adapter.refusal(cfg, entry)
 
     def identity_lock(
         self, hive: str | Path, tree: str, command_hash: str, *, blocking: bool = True

@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ..contracts.validation_admission import IdentityBusy, Permit
+from ..contracts.validation_admission import IdentityBusy, Permit, Refusal
 
 __all__ = ["InMemoryAdmission"]
 
@@ -27,6 +27,8 @@ class InMemoryAdmission:
         if slots < 0:
             raise ValueError("validation slots must be a non-negative integer")
         self.slots = slots
+        #: What :meth:`refusal` answers; a test sets it to make the host refuse up front.
+        self.refuses: Refusal | None = None
         #: ``(event, detail)`` in the order they happened: ``host-enter``/``host-exit`` carry
         #: ``(phase, slot)``, ``identity-enter``/``identity-exit`` carry the identity key, and so
         #: does ``identity-busy``: a non-blocking ``identity_lock`` that found it held.
@@ -68,6 +70,9 @@ class InMemoryAdmission:
                 self._held.discard(index)
                 self.events.append(("host-exit", (phase, index)))
                 self._state.notify_all()
+
+    def refusal(self, cfg: Mapping[str, Any], entry: Any = None) -> Refusal | None:
+        return self.refuses
 
     @contextmanager
     def identity_lock(

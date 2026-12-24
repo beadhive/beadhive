@@ -265,6 +265,45 @@ def _verdict_state(hive, rev, item) -> str:
     return validation_ledger.key_verdict(item["entry"], rev, item["key"]).state
 
 
+@pytest.mark.parametrize("attested", [True, False], ids=["accepted", "no-longer-verifies"])
+def test_a_landed_m_that_was_never_closed_is_proven_by_its_own_candidate(
+    hive, fakebd, tmp_path, attested
+):
+    """bh-fb9e9r: M landed, the finish died before the close. The re-run asks for the proof M
+    landed on: the accepted key's attestation for that candidate and the local key's verdict.
+    With both nothing runs; an attestation that no longer verifies leaves the validation owed."""
+    log = tmp_path / "attest.log"
+    _ready(hive, fakebd, log)
+    real_run = selective_validation.run
+    gate = Gate(hive.monkeypatch, Reuse())
+    with hive.monkeypatch.context() as died:
+
+        def die(*_args, **_kwargs):
+            raise KeyboardInterrupt
+
+        died.setattr(work.work_logic, "close_merged_outcome", die)
+        with pytest.raises(KeyboardInterrupt):
+            work.finish(epic=EPIC, hive="myrepo")
+    m = gate.candidate
+    assert _sha(hive, "main") == m.merge and fakebd.beads[EPIC]["status"] != "closed"
+    asked = []
+
+    def attested_reuse(entry, cfg, phase, target_ref, candidate=None):
+        asked.append((phase, candidate))
+        hit = SimpleNamespace(entry=SimpleNamespace(name="gh-m"), binding=None)
+        found = hit if attested and candidate is not None else None
+        return SimpleNamespace(boundary="finish-exact", lookup=lambda *_a: found)
+
+    hive.monkeypatch.setattr(selective_validation, "run", real_run)
+    hive.monkeypatch.setattr(selective_validation, "_attested_reuse", attested_reuse)
+
+    work.finish(epic=EPIC, hive="myrepo")
+
+    assert ("molecule", m) in asked
+    assert _lines(log) == (["beta"] if attested else ["beta", "alpha"])
+    assert fakebd.beads[EPIC]["status"] == "closed" and _sha(hive, "main") == m.merge
+
+
 # ---- fallbacks ---------------------------------------------------------------------------------
 
 

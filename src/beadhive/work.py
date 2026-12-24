@@ -57,6 +57,7 @@ from . import (
     store_target,
     test_report,  # noqa: F401 - injected submission collaborator
     triage_store,  # noqa: F401 - injected submission collaborator
+    validation_admission_port,  # noqa: F401 - injected merge collaborator
     validation_ledger,  # noqa: F401 - injected submission collaborator
     validation_records,  # noqa: F401 - injected submission collaborator
     work_assignment,
@@ -1493,14 +1494,15 @@ def _teardown_coordinator_seat(cfg, hive, epic) -> None:
     return work_merge.impl__teardown_coordinator_seat(sys.modules[__name__], cfg, hive, epic)
 
 
-def _rollback_or_keep(entry, main, base, pre, slot_attrs) -> bool:
+def _rollback_or_keep(entry, main, base, pre, slot_attrs, merged) -> bool:
     """Handle a RED post-merge re-validation while still holding the slot: roll `base` back to its
-    pre-merge sha `pre` IFF the branch is safe to rewrite (local/unpushed), else leave the merge
-    bubble standing (a shared/pushed branch is fixed FORWARD, never reset). Emits the
+    pre-merge sha `pre` IFF the branch is safe to rewrite (local/unpushed) and that undoes this
+    land's own merge `merged` and nothing else, else leave the merge bubble standing (a
+    shared/pushed branch is fixed FORWARD, never reset). Emits the
     rolled_back/red_kept merge-outcome metric. Returns True iff the tip was rolled back — the caller
     renders the (site-specific) message and any bead bounce."""
     return work_merge.impl__rollback_or_keep(
-        sys.modules[__name__], entry, main, base, pre, slot_attrs
+        sys.modules[__name__], entry, main, base, pre, slot_attrs, merged
     )
 
 
@@ -1935,10 +1937,11 @@ def _reconcile_landed_bead(cfg, entry, main, bead, bead_data, branch, base, hive
     work. Re-running merge used to report that as "nothing to submit". This makes the verb
     IDEMPOTENT instead: do exactly the steps the first run missed and exit 0.
 
-    Deliberately does NOT re-merge, re-validate, or re-emit merge-outcome metrics — the merge is
-    not happening now, it happened then, and counting it twice would corrupt the very telemetry an
-    operator would use to spot this failure. The merge slot is still held around the close so a
-    concurrent merger cannot interleave with the reconcile."""
+    Deliberately does NOT re-merge or re-emit merge-outcome metrics — the merge is not happening
+    now, it happened then, and counting it twice would corrupt the very telemetry an operator would
+    use to spot this failure. The merge slot is still held around the close so a concurrent merger
+    cannot interleave with the reconcile. The bead is closed only once a green verdict covers the
+    landed code; without one the owed validation runs first (bh-fb9e9r)."""
     return work_merge.impl__reconcile_landed_bead(
         sys.modules[__name__], cfg, entry, main, bead, bead_data, branch, base, hive, rm
     )
@@ -1979,6 +1982,7 @@ def _postland_revalidate_bead(
     on_main,
     override_reason="",
     override_actor="",
+    restore_branch=None,
 ) -> None:
     """Re-test the integration tip after a clean bead merge — green in isolation at submit, but
     the COMBINATION with what's already on the tip may be red. Still holding the slot, so on red
@@ -2004,6 +2008,7 @@ def _postland_revalidate_bead(
         on_main,
         override_reason,
         override_actor,
+        restore_branch,
     )
 
 

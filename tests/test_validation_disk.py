@@ -126,6 +126,31 @@ def test_host_slot_refuses_with_exit_2_before_starting(monkeypatch, paths, tmp_p
     assert "2.0G free" in captured and "uv cache clean" in captured
 
 
+def test_a_refusal_is_known_before_asking_for_a_slot(monkeypatch, paths, tmp_path, capsys):
+    """bh-fb9e9r: the same words and exit code ``host_slot`` would refuse with, without waiting
+    for a slot or printing them; None on an admitting host, even with every slot taken."""
+    _admission(monkeypatch, paths, {str(paths["uv_cache"]): 2 * GIB})
+    refusal = validation_admission.FlockHostSlots(tmp_path / "slots").refusal({})
+    assert refusal is not None and refusal.exit_code == 2
+    assert capsys.readouterr().err == ""
+    with pytest.raises(typer.Exit):
+        with validation_admission.host_slot({}, root=tmp_path / "slots"):
+            pass
+    assert capsys.readouterr().err.strip() == refusal.message
+
+    _admission(monkeypatch, paths, {})
+    slots = validation_admission.FlockHostSlots(tmp_path / "slots")
+    with slots.host_slot({"work": {"validation_slots": 1}}):
+        assert slots.refusal({"work": {"validation_slots": 1}}) is None
+
+
+def test_a_setting_that_does_not_parse_is_a_refusal(monkeypatch, paths):
+    _admission(monkeypatch, paths, {})
+    monkeypatch.delenv("BH_VALIDATION_SLOTS", raising=False)
+    refusal = validation_admission.admission_refusal({"work": {"validation_slots": "many"}})
+    assert refusal is not None and "non-negative integer" in refusal.message
+
+
 def test_host_slot_above_floor_admits_and_records_disk(monkeypatch, paths, tmp_path):
     _admission(monkeypatch, paths, {})
     with validation_admission.host_slot({}, root=tmp_path / "slots") as permit:
