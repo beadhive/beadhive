@@ -156,16 +156,23 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           ROUTE: ${{ matrix.route }}
           TARGET: ${{ matrix.target }}
+          # The leg waits on its own runner for the index form uv reads (bh-c6aurh).
+          TIMEOUT: ${{ inputs.pypi_wait_timeout_seconds || env.PYPI_WAIT_TIMEOUT_SECONDS }}
+          INTERVAL: ${{ inputs.pypi_wait_interval_seconds || env.PYPI_WAIT_INTERVAL_SECONDS }}
         run: |
           set -euo pipefail
           python3 scripts/install_matrix.py leg --route "$ROUTE" --target "$TARGET" --tag "$TAG" \
-            --scratch "$RUNNER_TEMP/scratch-home" --out "$RUNNER_TEMP/legs"
+            --scratch "$RUNNER_TEMP/scratch-home" --out "$RUNNER_TEMP/legs" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --pypi-wait-timeout "$TIMEOUT" --pypi-wait-interval "$INTERVAL"
 
       - name: Keep the leg result
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: leg-${{ matrix.route }}--${{ matrix.target }}
+          # One name per attempt: download-artifact keeps the highest artifact id per name,
+          # and ids do not follow creation order, so a shared name can yield an old attempt.
+          name: leg-${{ matrix.route }}--${{ matrix.target }}--attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/legs/*.json
           if-no-files-found: warn
 
@@ -183,7 +190,8 @@ jobs:
         with:
           pattern: leg-*
           path: legs
-          merge-multiple: true
+          # A directory per artifact: every attempt's file has the same name, and the summary
+          # picks each leg's latest one.
 
       - name: Per-route, per-target summary (red when any of the nine legs is not green)
         env:

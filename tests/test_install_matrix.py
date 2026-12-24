@@ -89,7 +89,47 @@ class FakeHost:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _ctx(tmp: Path, route: str, target: str, host: FakeHost) -> object:
+def _index(*versions: str, yanked: bool = False) -> str:
+    names = [f"beadhive-{v}-py3-none-any.whl" for v in versions]
+    return json.dumps({"files": [{"filename": n, "yanked": yanked} for n in names]})
+
+
+class Clock:
+    """Injected time: `sleep` is the only thing that moves it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class Index:
+    """Answers the polls in order, repeating the last answer; an exception is raised."""
+
+    def __init__(self, *answers: str | Exception) -> None:
+        self.answers = list(answers) or [_index(VERSION)]
+        self.polls = 0
+
+    def __call__(self) -> str:
+        answer = self.answers[min(self.polls, len(self.answers) - 1)]
+        self.polls += 1
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _wait(index: Index | None = None, clock: Clock | None = None, timeout: int = 60):
+    clock = clock or Clock()
+    return im.PyPIWait(timeout, 20, index or Index(), clock, clock.sleep)
+
+
+def _ctx(tmp: Path, route: str, target: str, host: FakeHost, wait=None) -> object:
     return im.Context(
         route,
         target,
@@ -98,6 +138,7 @@ def _ctx(tmp: Path, route: str, target: str, host: FakeHost) -> object:
         tmp / "work",
         host,
         {"PATH": "/usr/bin", "GH_TOKEN": "planted-dummy"},
+        wait or _wait(),
     )
 
 
@@ -121,6 +162,7 @@ def test_every_route_and_target_goes_green(tmp_path: Path, route: str, target: s
             tmp_path / "w",
             host := FakeHost(tmp_path),
             {"PATH": "/usr/bin", "GH_TOKEN": "d"},
+            _wait(),
         ),
         clock=iter(range(100)).__next__,
     )
@@ -202,7 +244,8 @@ def test_bh_never_sees_the_token_or_the_runner_env(tmp_path: Path) -> None:
     for argv, env in host.calls:
         if argv[0].endswith("/bh"):
             assert "GH_TOKEN" not in env
-            assert set(env) == {
+            payload = {"UV_NO_CACHE"} if argv[1:] == ["config", "path"] else set()
+            assert set(env) == payload | {
                 "PATH",
                 "HOME",
                 "BH_HOME",
@@ -230,6 +273,7 @@ def test_summary_and_exit_code(tmp_path: Path, capsys: pytest.CaptureFixture[str
                     tmp_path / route / target / "w",
                     host,
                     {"PATH": "/usr/bin"},
+                    _wait(),
                 )
             )
             (tmp_path / f"{route}--{target}.json").write_text(json.dumps(leg.to_json()))
@@ -247,7 +291,14 @@ def test_all_green_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
             sub = tmp_path / "x" / route / target
             leg = im.run_leg(
                 im.Context(
-                    route, target, TAG, sub / "h", sub / "w", FakeHost(sub), {"PATH": "/usr/bin"}
+                    route,
+                    target,
+                    TAG,
+                    sub / "h",
+                    sub / "w",
+                    FakeHost(sub),
+                    {"PATH": "/usr/bin"},
+                    _wait(),
                 )
             )
             (tmp_path / f"{route}--{target}.json").write_text(json.dumps(leg.to_json()))
@@ -303,3 +354,186 @@ def test_resolve_waits_for_the_pypi_index_before_legs() -> None:
     assert wait.index("curl -fsSL") < wait.index("then sleep")
     m = re.search(r"timeout-minutes:\s*(\d+)", resolve)
     assert m and int(m.group(1)) * 60 > 900
+
+
+#: uv 0.12.1's output when the index it read lacks the pin, and a newer uv's (Homebrew's).
+UV_MISS = (
+    "  × No solution found when resolving dependencies:\n"
+    f"  ╰─▶ Because there is no version of beadhive=={VERSION} and you require\n"
+    f"      beadhive=={VERSION}, we can conclude that your requirements are\n"
+    "      unsatisfiable.\n"
+)
+UV_MISS_NEW = (
+    "error: No solution found when resolving dependencies\n"
+    f"  cause: Because there is no version of beadhive=={VERSION} and you require "
+    f"beadhive=={VERSION}, we can conclude that your requirements are unsatisfiable.\n"
+)
+UV_WRAPPED = f"  ╰─▶ Because there is no version\n      of\n      beadhive=={VERSION} and you\n"
+UV_REAL = (
+    "  × No solution found when resolving dependencies:\n"
+    "  ╰─▶ Because there is no version of pydantic==99.0 and beadhive=="
+    f"{VERSION} depends on pydantic==99.0, we can conclude that beadhive=={VERSION}\n"
+    "      cannot be used.\n"
+)
+
+
+class UvHost(FakeHost):
+    """A healthy host whose first `len(failures)` payload fetches fail with that output."""
+
+    def __init__(self, tmp: Path, *failures: str) -> None:
+        super().__init__(tmp)
+        self.failures = list(failures)
+        self.fetches = 0
+
+    def __call__(self, argv, env, cwd):  # noqa: ANN001
+        if list(argv)[1:] == ["config", "path"]:
+            self.fetches += 1
+            if self.failures:
+                self.calls.append((list(argv), dict(env)))
+                return im.Result(69, self.failures.pop(0))
+        return super().__call__(argv, env, cwd)
+
+
+def _payload(tmp: Path, host: FakeHost, wait: object) -> object:
+    leg = im.run_leg(_ctx(tmp, "binstall", im.TARGETS[0], host, wait))
+    return leg.stages[2]
+
+
+def test_a_served_version_is_installed_without_sleeping(tmp_path: Path) -> None:
+    clock, index, host = Clock(), Index(), UvHost(tmp_path)
+    assert _payload(tmp_path, host, _wait(index, clock)).result == "pass"
+    assert (clock.slept, index.polls, host.fetches) == ([], 1, 1)
+    env = next(e for a, e in host.calls if a[1:] == ["config", "path"])
+    assert env["UV_NO_CACHE"] == "1"
+
+
+def test_the_leg_waits_for_its_own_index_before_uv_runs(tmp_path: Path) -> None:
+    clock, host = Clock(), UvHost(tmp_path)
+    index = Index(_index("9.9.8"), OSError("reset"), _index("9.9.8", VERSION))
+    assert _payload(tmp_path, host, _wait(index, clock)).result == "pass"
+    assert (clock.slept, index.polls, host.fetches) == ([20, 20], 3, 1)
+
+
+@pytest.mark.parametrize("miss", [UV_MISS, UV_MISS_NEW, UV_WRAPPED])
+def test_uv_behind_the_polled_index_is_retried_within_the_bound(tmp_path: Path, miss: str) -> None:
+    clock, host = Clock(), UvHost(tmp_path, miss)
+    assert _payload(tmp_path, host, _wait(clock=clock)).result == "pass"
+    assert (clock.slept, host.fetches) == ([20], 2)
+
+
+def test_a_lasting_stale_index_is_named_and_red(tmp_path: Path) -> None:
+    clock, host = Clock(), UvHost(tmp_path, *[UV_MISS] * 9)
+    stage = _payload(tmp_path, host, _wait(clock=clock))
+    assert stage.result == "fail"
+    assert stage.detail.startswith("pypi-version-absent-on-leg: ")
+    assert "there is no version of beadhive==9.9.9" in stage.detail
+    assert (clock.slept, host.fetches) == ([20, 20, 20], 4)  # 60 s bound, no more
+
+
+@pytest.mark.parametrize(
+    ("index", "reason"),
+    [
+        (Index(_index("9.9.8")), "pypi-version-absent-on-leg: "),
+        (Index(_index(VERSION, yanked=True)), "pypi-version-absent-on-leg: "),
+        (Index(OSError("down")), "pypi-index-unreachable-on-leg: "),
+        (Index("<html>"), "pypi-index-unreachable-on-leg: "),
+    ],
+)
+def test_a_version_the_leg_never_sees_is_never_installed(
+    tmp_path: Path, index: Index, reason: str
+) -> None:
+    clock, host = Clock(), UvHost(tmp_path)
+    stage = _payload(tmp_path, host, _wait(index, clock))
+    assert stage.result == "fail" and stage.detail.startswith(reason)
+    assert host.fetches == 0 and clock.now == 60
+
+
+@pytest.mark.parametrize("output", [UV_REAL, "error: connection reset by peer\n"])
+def test_a_real_install_failure_is_red_at_once_with_uvs_message(
+    tmp_path: Path, output: str
+) -> None:
+    clock, host = Clock(), UvHost(tmp_path, output)
+    stage = _payload(tmp_path, host, _wait(clock=clock))
+    assert stage.result == "fail" and "pypi-" not in stage.detail
+    assert stage.detail.startswith("bh config path (payload fetch): exit 69: ")
+    assert output.strip()[-60:] in stage.detail
+    assert (clock.slept, host.fetches) == ([], 1)
+
+
+def test_the_poll_asks_the_way_uv_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+
+    def run(argv, **_):  # noqa: ANN001
+        seen.append(argv)
+        return im.subprocess.CompletedProcess(argv, 0, _index(VERSION), "")
+
+    monkeypatch.setattr(im.subprocess, "run", run)
+    assert im.index_lists(im.curl_index(), VERSION)
+    assert (
+        f"Accept: {im.UV_ACCEPT}" in seen[0] and "Accept-Encoding: gzip, deflate, zstd" in seen[0]
+    )
+    assert im.UV_ACCEPT.startswith("application/vnd.pypi.simple.v1+json,")
+    assert seen[0][-1] == "https://pypi.org/simple/beadhive/"
+
+
+def _result(directory: Path, route: str, target: str, attempt: int, result: str, tag: str = TAG):
+    """One leg artifact as download-artifact lays it out: a directory per artifact name."""
+    out = directory / f"leg-{route}--{target}--attempt-{attempt}"
+    out.mkdir(parents=True)
+    stages = [{"name": "version", "result": result, "seconds": 1.0, "detail": f"a{attempt}"}]
+    leg = im.Leg(route, target, tag, attempt=attempt).to_json()
+    leg.update(result=result, stages=stages)
+    (out / f"{route}--{target}.json").write_text(json.dumps(leg))
+
+
+def _summary(directory: Path) -> int:
+    return im.main(["summary", "--dir", str(directory), "--tag", TAG])
+
+
+def _all_but(directory: Path, skip: tuple[str, str]) -> None:
+    for route in im.ROUTES:
+        for target in im.TARGETS:
+            if (route, target) != skip:
+                _result(directory, route, target, 1, "pass")
+
+
+def test_a_partial_rerun_reads_each_legs_latest_attempt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rerun = ("brew", im.TARGETS[0])
+    _all_but(tmp_path, rerun)  # the legs the re-run did not repeat still count
+    _result(tmp_path, *rerun, 1, "fail")
+    _result(tmp_path, *rerun, 2, "pass")
+    assert _summary(tmp_path) == 0
+    assert "All nine legs are green." in capsys.readouterr().out
+    _result(tmp_path, *rerun, 10, "fail")  # numeric order, not the directory names'
+    assert _summary(tmp_path) == 1
+    assert "stage `version`: a10" in capsys.readouterr().out
+
+
+def test_a_leg_with_no_result_for_this_tag_stays_red(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    absent = ("installer", im.TARGETS[2])
+    _all_but(tmp_path, absent)
+    assert _summary(tmp_path) == 1
+    _result(tmp_path, *absent, 1, "pass", tag="v9.9.8")
+    assert _summary(tmp_path) == 1
+    assert "no result" in capsys.readouterr().out
+
+
+def test_workflow_keeps_every_attempt_and_bounds_the_leg_wait() -> None:
+    text = WORKFLOW.read_text()
+    leg = text.split("\n  leg:\n", 1)[1].split("\n  report:\n", 1)[0]
+    report = text.split("\n  report:\n", 1)[1]
+    assert (
+        "name: leg-${{ matrix.route }}--${{ matrix.target }}--attempt-${{ github.run_attempt }}"
+        in leg
+    )
+    assert "pattern: leg-*" in report and "merge-multiple" not in report
+    assert '--attempt "$GITHUB_RUN_ATTEMPT"' in leg
+    assert '--pypi-wait-timeout "$TIMEOUT" --pypi-wait-interval "$INTERVAL"' in leg
+    for key in ("TIMEOUT", "INTERVAL"):
+        assert f"inputs.pypi_wait_{key.lower()}_seconds || env.PYPI_WAIT_{key}_SECONDS" in leg
+    job = int(re.search(r"timeout-minutes:\s*(\d+)", leg).group(1)) * 60
+    assert job - int(re.search(r'PYPI_WAIT_TIMEOUT_SECONDS: "(\d+)"', text).group(1)) >= 1500

@@ -7,7 +7,9 @@ on each native target against ONE published release tag.  Every leg is the same 
     install   the route's own install (the installer route also fetches and attestation-verifies)
     version   `bh --version` equals the tag's version
     payload   the first payload fetch: `bh config path` installs the exact-version Python payload
-              with uv (the shim downloads its pinned uv when none is on PATH, or uses brew's)
+              with uv (the shim downloads its pinned uv when none is on PATH, or uses brew's).
+              It first waits, on the leg's own runner, for PyPI to list the version in the form
+              uv asks for; a stale index is reported as `pypi-version-absent-on-leg` (bh-c6aurh)
     smoke     a scratch hive: `bh config init`, `bh config validate`, then `bh hive ready` in a
               scratch git repo under the scratch workspace.  A fresh, un-onboarded hive is
               reported "not ready for AGF" (exit 1) by design: the stage passes when the verdict
@@ -16,8 +18,9 @@ on each native target against ONE published release tag.  Every leg is the same 
               credentials and no tracker.
 
 Subcommands: `leg` runs one (route, target) and writes `<out>/<route>--<target>.json`;
-`summary` renders every leg JSON in a directory as a markdown table and exits 1 if any leg is
-red.  Pure logic, injected runner and clock: tests/test_install_matrix.py drives it with fakes.
+`summary` renders each leg's latest-attempt JSON under a directory as a markdown table and exits 1
+if any leg is red.  Pure logic, injected runner, fetcher and clock:
+tests/test_install_matrix.py drives it with fakes.
 
 Secrets: only `GH_TOKEN` (the workflow's default GITHUB_TOKEN, for `gh`) reaches the install
 stage; every `bh` runs in a constructed environment (`PATH`, `HOME`, `BH_HOME`, `LANG`, ...) and
@@ -62,6 +65,17 @@ BINSTALL_ASSETS: Mapping[str, tuple[str, str]] = {
     ),
 }
 
+#: The index request uv 0.12.1 makes (observed against a local index).  PyPI answers
+#: `Vary: Accept, Accept-Encoding`, so another pair of headers reads another CDN cache object.
+INDEX_URL = "https://pypi.org/simple/beadhive/"
+UV_ACCEPT = (
+    "application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html;q=0.2, "
+    "text/html;q=0.01"
+)
+UV_ACCEPT_ENCODING = "gzip, deflate, zstd"
+ABSENT_ON_LEG = "pypi-version-absent-on-leg"
+UNREACHABLE_ON_LEG = "pypi-index-unreachable-on-leg"
+
 _TAG = re.compile(r"v\d+\.\d+\.\d+")
 _NOT_READY = re.compile(r"hive '[^']+' (?:not ready|ready)\b")
 
@@ -97,6 +111,50 @@ def subprocess_runner(
     return Result(proc.returncode, (proc.stdout + proc.stderr)[-4000:])
 
 
+def curl_index() -> str:
+    """The simple index as uv asks for it; raises OSError when it cannot be read."""
+    argv = ["curl", "-fsSL", "--compressed", "--max-time", "30"]
+    argv += ["-H", f"Accept: {UV_ACCEPT}", "-H", f"Accept-Encoding: {UV_ACCEPT_ENCODING}"]
+    try:
+        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [*argv, INDEX_URL], capture_output=True, text=True, check=False, timeout=60
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("curl timed out") from exc
+    if proc.returncode != 0:
+        raise OSError(f"curl exit {proc.returncode}")
+    return proc.stdout
+
+
+@dataclass(frozen=True)
+class PyPIWait:
+    """The bound on waiting for the index (the workflow's PYPI_WAIT_* settings)."""
+
+    timeout: int
+    interval: int
+    fetch: Callable[[], str] = curl_index
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+
+
+def index_lists(body: str, version: str) -> bool:
+    """True when the JSON simple index holds an unyanked file of this version."""
+    name = re.compile(rf"beadhive-{re.escape(version)}(-|\.tar\.gz$)")
+    files = json.loads(body)["files"]
+    return any(name.match(f["filename"]) and not f.get("yanked") for f in files)
+
+
+def is_index_miss(output: str, version: str) -> bool:
+    """True when uv says the index it read does not have the pinned payload at all.
+
+    Any other resolver failure (a dependency, the platform, a yank) is a real one.  uv wraps
+    its message and draws a tree beside it, so both are folded away before matching.
+    """
+    text = " ".join(re.sub(r"[│╰├─▶]", " ", output).split())
+    pin = rf"beadhive=={re.escape(version)}(?![\w.+])"
+    return re.search(rf"there is no version of {pin}", text) is not None
+
+
 @dataclass
 class StageRecord:
     name: str
@@ -111,6 +169,7 @@ class Leg:
     target: str
     tag: str
     stages: list[StageRecord] = field(default_factory=list)
+    attempt: int = 1
 
     @property
     def result(self) -> str:
@@ -125,6 +184,7 @@ class Leg:
             "route": self.route,
             "target": self.target,
             "tag": self.tag,
+            "attempt": self.attempt,
             "result": self.result,
             "seconds": self.seconds,
             "stages": [vars(s) for s in self.stages],
@@ -144,6 +204,8 @@ class Context:
     work: Path  # downloads and the scratch hive
     runner: Runner
     gh_env: Mapping[str, str]  # PATH + GH_TOKEN for the fetch stages (nothing else)
+    wait: PyPIWait
+    attempt: int = 1  # the workflow's run attempt
     base_path: str = "/usr/bin:/bin"
 
     @property
@@ -315,9 +377,50 @@ def stage_version(ctx: Context, bh: Path, extra: str) -> str:
     return got
 
 
+def _await_listing(ctx: Context, deadline: float, last_miss: str) -> None:
+    """Wait until this runner's index lists the version; no sleep when it already does."""
+    wait = ctx.wait
+    reachable = False
+    while True:
+        try:
+            listed = index_lists(wait.fetch(), ctx.version)
+            reachable = True
+        except (OSError, ValueError, KeyError, TypeError):
+            listed = False
+        if listed:
+            return
+        if wait.clock() + wait.interval > deadline:
+            break
+        wait.sleep(wait.interval)
+    if reachable or last_miss:
+        why = f"{ABSENT_ON_LEG}: beadhive {ctx.version} was not listed at {INDEX_URL}"
+    else:
+        why = f"{UNREACHABLE_ON_LEG}: {INDEX_URL} was unreadable on every poll"
+    said = f"; uv said: {last_miss}" if last_miss else ""
+    raise StageFailure(f"{why} within {wait.timeout}s{said}")
+
+
 def stage_payload(ctx: Context, bh: Path, extra: str) -> str:
-    env = ctx.bh_env(extra)
-    _must(ctx.runner([str(bh), "config", "path"], env, None), "bh config path (payload fetch)")
+    # No uv cache: uv keeps a "no version" index answer for its max-age, so a second install
+    # would not ask PyPI again.
+    env = {**ctx.bh_env(extra), "UV_NO_CACHE": "1"}
+    wait = ctx.wait
+    deadline = wait.clock() + wait.timeout  # one bound for every wait and install below
+    miss = ""
+    while True:
+        _await_listing(ctx, deadline, miss)
+        res = ctx.runner([str(bh), "config", "path"], env, None)
+        if res.rc == 0 or not is_index_miss(res.out, ctx.version):
+            _must(res, "bh config path (payload fetch)")
+            break
+        # The CDN node uv reached is behind the one the poll reached.
+        miss = res.out.strip()[-600:]
+        if wait.clock() + wait.interval > deadline:
+            raise StageFailure(
+                f"{ABSENT_ON_LEG}: the index lists beadhive {ctx.version}, but uv still did not "
+                f"see it within {wait.timeout}s; uv said: {miss}"
+            )
+        wait.sleep(wait.interval)
     python = ctx.bh_home / "payload" / ctx.version / "bin" / "python"
     if not python.exists():
         raise StageFailure(f"the payload for {ctx.version} is not at {python}")
@@ -349,7 +452,7 @@ def stage_smoke(ctx: Context, bh: Path, extra: str) -> str:
 
 
 def run_leg(ctx: Context, clock: Callable[[], float] = time.monotonic) -> Leg:
-    leg = Leg(ctx.route, ctx.target, ctx.tag)
+    leg = Leg(ctx.route, ctx.target, ctx.tag, attempt=ctx.attempt)
     state: dict[str, object] = {}
 
     def install() -> str:
@@ -430,8 +533,21 @@ def render_summary(legs: Sequence[Mapping[str, object]], tag: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def load_legs(directory: Path) -> list[dict[str, object]]:
-    return [json.loads(p.read_text()) for p in sorted(directory.glob("*--*.json"))]
+def load_legs(directory: Path, tag: str) -> list[dict[str, object]]:
+    """Each leg's result for `tag` from its latest run attempt.
+
+    A partial re-run leaves the legs it did not repeat with only an earlier attempt's result,
+    which still counts.  Artifact ids do not order attempts; the recorded attempt does.
+    """
+    latest: dict[tuple[str, str], dict[str, object]] = {}
+    for path in sorted(directory.rglob("*--*.json")):
+        leg = json.loads(path.read_text())
+        if leg["tag"] != tag:
+            continue
+        key = (leg["route"], leg["target"])
+        if key not in latest or leg["attempt"] > latest[key]["attempt"]:
+            latest[key] = leg
+    return list(latest.values())
 
 
 def _cmd_leg(args: argparse.Namespace) -> int:
@@ -449,8 +565,14 @@ def _cmd_leg(args: argparse.Namespace) -> int:
         scratch.parent / (scratch.name + "-work"),
         subprocess_runner,
         gh_env,
+        PyPIWait(args.pypi_wait_timeout, args.pypi_wait_interval),
+        args.attempt,
     )
     leg = run_leg(ctx)
+    for stage in leg.stages:
+        for reason in (ABSENT_ON_LEG, UNREACHABLE_ON_LEG):
+            if stage.detail.startswith(reason):
+                print(f"::error title={reason}::{' '.join(stage.detail.split())}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{leg.route}--{leg.target}.json").write_text(json.dumps(leg.to_json(), indent=2) + "\n")
@@ -463,7 +585,7 @@ def _cmd_leg(args: argparse.Namespace) -> int:
 
 
 def _cmd_summary(args: argparse.Namespace) -> int:
-    legs = load_legs(Path(args.dir))
+    legs = load_legs(Path(args.dir), args.tag)
     text = render_summary(legs, args.tag)
     print(text)
     if args.markdown_out:
@@ -475,6 +597,19 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+def _whole_seconds(text: str) -> int:
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError(f"want whole seconds: {text!r}")
+    return int(text)
+
+
+def _interval(text: str) -> int:
+    seconds = _whole_seconds(text)
+    if seconds == 0:
+        raise argparse.ArgumentTypeError("poll interval must be > 0")
+    return seconds
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -484,6 +619,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     leg.add_argument("--tag", required=True)
     leg.add_argument("--scratch", required=True, help="scratch HOME for every bh run")
     leg.add_argument("--out", required=True)
+    leg.add_argument("--attempt", type=int, required=True, help="the workflow run attempt")
+    leg.add_argument("--pypi-wait-timeout", type=_whole_seconds, required=True)
+    leg.add_argument("--pypi-wait-interval", type=_interval, required=True)
     leg.set_defaults(fn=_cmd_leg)
     summ = sub.add_parser("summary", help="aggregate leg JSONs; exit 1 unless all nine are green")
     summ.add_argument("--dir", required=True)
