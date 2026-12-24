@@ -177,7 +177,7 @@ kind = "sleep"
 reason = "in-process event-loop yield or short poll inside a bounded async exercise; waits for another task to reach a state, with no wall-clock assertion"
 
 [[allow]]
-path = "tests/test_daemon_live_contract.py"
+path = "tests/harness/live_contract_stage.py"
 anchor = "_publish_live_scenario_heartbeats"
 kind = "sleep"
 reason = "in-process event-loop yield or short poll inside a bounded async exercise; waits for another task to reach a state, with no wall-clock assertion"
