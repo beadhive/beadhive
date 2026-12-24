@@ -1,0 +1,18 @@
+{
+  "bead": "bh-yni5mv.2",
+  "commit": "f9a61e275e77f67dde6de2644d501f97c90c92b2",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "66a1eb5ccf3a2ddf913b772629e67649d781ab1f"
+}
