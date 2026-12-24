@@ -376,7 +376,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # Git-owned store detection and operator-owned bare protection metadata;
     # these exact reads never authorize worker-private state outside .bh/.
     _owned("hq.py", "init_store", ".git")
-    | _owned("hq_beadyard.py", "inspect", ".git")
+    | _owned("hq_beadyard.py", "_inspect_git", ".git")
     # The explicit SQL adoption journal is server-local beside the HQ path;
     # this lock is confined to that private, custody-checked journal.
     | _owned("hq_beadyard.py", "_sql_adoption_lock", ".lock")
