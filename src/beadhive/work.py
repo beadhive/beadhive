@@ -1955,7 +1955,7 @@ def _guard_signed_history(entry, branch, base, cfg) -> None:
     return work_merge.impl__guard_signed_history(sys.modules[__name__], entry, branch, base, cfg)
 
 
-def _merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs) -> str:
+def _merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs, tip="") -> str:
     """rebase-then-retry the merge: a replay-resolvable conflict (a coupled sibling's change
     already landed on the base — e.g. both beads added the same boilerplate line) is recovered by
     rebasing this bead onto the newer base; a genuinely divergent conflict still fails cleanly
@@ -1967,7 +1967,7 @@ def _merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs) 
     made RECORDED + ROUTABLE state (`work_logic.record_merge_conflict`: a note + bounce to
     `review=changes-requested` naming the conflicted paths), not just this stderr transcript."""
     return work_merge.impl__merge_bead_no_ff(
-        sys.modules[__name__], entry, branch, base, target, cfg, bead, main, slot_attrs
+        sys.modules[__name__], entry, branch, base, target, cfg, bead, main, slot_attrs, tip
     )
 
 

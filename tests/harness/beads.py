@@ -162,7 +162,8 @@ def resolve_gates(repo: Path, bead: str):
     """Approve: resolve any open gate blocking `bead` (the gate names it in its description)."""
     for g in bd_json("gate", "list", cwd=repo) or []:
         if g.get("status") == "open" and bead in (g.get("description") or ""):
-            bd("gate", "resolve", g["id"], cwd=repo, check=False, capture=True)
+            reason = ("--reason", "approved by review/test")  # what `bh work approve` writes
+            bd("gate", "resolve", g["id"], *reason, cwd=repo, check=False, capture=True)
 
 
 def close(repo: Path, bead: str, *, actor: str = "", reason: str = "merged"):

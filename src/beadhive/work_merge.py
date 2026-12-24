@@ -1314,6 +1314,74 @@ def impl__guard_bead_merge_gates(api, bead, main, landing_pr):
         raise api.typer.Exit(1)
 
 
+def _approved_state(api, entry, main, branch, base, head, approved) -> bool:
+    """Whether ``head`` is ``approved``, or only what bh itself made of it: a merge's own replay
+    onto a newer base (left by an interrupted or unpublished land), or a clean refresh from
+    ``base``. Neither adds a commit that no one reviewed."""
+    seen = set()
+    while head and head != approved and head not in seen:
+        seen.add(head)
+        head = api.work_logic.refreshed_from(
+            entry, head, branch, base
+        ) or api.worktree.replayed_from(main, branch, head)
+    return bool(approved) and head == approved
+
+
+def _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, target) -> str:
+    """Under human review: the head of ``branch``, proven to be the commit its approval names, for
+    the land to merge that commit and no other. Refuses otherwise, before anything is written
+    (bh-ayaytq). ``""`` when there is nothing to compare: another review gate decides, or the branch
+    is missing or empty, which the history guard refuses.
+
+    A batch asks the same of its shared branch (`work_group.merge_group`)."""
+    if api.config.review_gate(cfg, entry) != "human":
+        return ""
+    head = api.worktree._ref_sha(main, f"refs/heads/{branch}")
+    if not head:
+        return ""
+    gate = api.work_logic.standing_approval(api.work_logic.review_gates(bead, main)[1])
+    named = str(gate.get("description") or "")
+    approved = api.work_logic.resolved_review_gate_sha(named, main)
+    if _approved_state(api, entry, main, branch, base, head, approved):
+        return head
+    empty = api.worktree.history(entry, branch, base)[0] == 0
+    if empty and not approved:
+        return ""
+    if gate:
+        marker = approved or f"{api.work_logic.review_gate_sha(named)} (not found in this clone)"
+        why = (
+            f"review approved commit {marker} (gate {gate.get('id') or '?'}), but {branch} is now "
+            f"at {head}. What it holds now was not reviewed"
+        )
+    else:
+        why = (
+            f"no approved review gate records which commit was reviewed, so {branch} at {head} "
+            "cannot be shown to be approved work"
+        )
+    alias = api.config.BINARY_ALIAS
+    merge = f"{alias} work merge {bead}"
+    if empty:
+        back = (
+            f"git -C {target} reset --keep {approved}"
+            if target.exists()
+            else f"git -C {main} branch -f {branch} {approved}"
+        )
+        way = (
+            f"The branch holds no commit of its own over {base}, so there is nothing to resubmit. "
+            f"Put the approved commit back and merge it:\n      {back}\n      {merge}"
+        )
+    else:
+        author = str((bead_data or {}).get("assignee") or "").strip()
+        way = (
+            "Submit the branch again as it is now, have it approved, then merge:\n"
+            f"      {alias} work submit {bead}{f' --as {author}' if author else ''}\n"
+            f"      {alias} work approve {bead}   # a reviewer, not the author\n"
+            f"      {merge}"
+        )
+    api.typer.echo(f"✗ {bead}: {why}. Nothing was merged or changed.\n  {way}", err=True)
+    raise api.typer.Exit(1)
+
+
 def impl__guard_bead_land_base(api, entry, bead, integration):
     """Recursive land (xn3o.7): guard a container parent-link ambiguity and a closed-epic land
     target, then resolve `bead`'s land base one tier up via the integration_base climb."""
@@ -1663,7 +1731,7 @@ def _union_rc(api, cfg, entry, pre, base):
     )
 
 
-def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, slot_attrs):
+def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, slot_attrs, tip=""):
     """rebase-then-retry the merge: a replay-resolvable conflict (a coupled sibling's change
     already landed on the base — e.g. both beads added the same boilerplate line) is recovered by
     rebasing this bead onto the newer base; a genuinely divergent conflict still fails cleanly
@@ -1673,7 +1741,10 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
     On a real conflict the merger has no write authority to hand-resolve it (bh-2p6w — the
     merger seat is 'not implement' per `docs/design/roles-rbac-matrix.md`), so the bounce is
     made RECORDED + ROUTABLE state (`work_logic.record_merge_conflict`: a note + bounce to
-    `review=changes-requested` naming the conflicted paths), not just this stderr transcript."""
+    `review=changes-requested` naming the conflicted paths), not just this stderr transcript.
+
+    `tip` is the approved commit (`_guard_approved_head`): that commit is merged, and a branch that
+    has moved off it since the check refuses with nothing landed (bh-ayaytq)."""
     prof = api.config.work_identity(cfg, entry)
     agent = prof["mode"] == "agent"
     before = api.worktree._ref_sha(main, base)
@@ -1691,7 +1762,15 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
             union_globs=tuple(api.config.union_globs(cfg, entry)),
             validate_cmd=api.config.validate_cmd(cfg, entry, "union"),
             union_validate=_union_key_validator(api, cfg, entry),
+            tip=tip,
         )
+    except api.worktree.BranchMoved as exc:
+        api.typer.echo(
+            f"✗ {bead}: {exc}. What it holds now was not checked against the approval, so nothing "
+            f"landed. Re-run `{api.config.BINARY_ALIAS} work merge {bead}`: it says how to go on",
+            err=True,
+        )
+        raise api.typer.Exit(1) from None
     except api.worktree.MergePreconditionError as exc:
         api.typer.echo(f"✗ workspace precondition failed — nothing landed: {exc}", err=True)
         raise api.typer.Exit(1) from None
@@ -1711,7 +1790,7 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
     except Exception as exc:
         # The union tier's validation was refused. It undid its own merge, unless that could have
         # discarded work the merge did not make.
-        if api.worktree.is_merged(entry, branch, base):
+        if api.worktree.is_merged(entry, tip or branch, base):
             work_land_proof.landed_unvalidated(
                 api,
                 main,
@@ -2025,6 +2104,7 @@ def _land_shared_bead(
     on_main,
     override_reason="",
     override_actor="",
+    tip="",
 ):
     """A bead's shared land (``work_shared_land``): the local land's own rebase-retry merge and
     post-merge validation, run against the fetched integration tip, then the lease push with a
@@ -2033,13 +2113,19 @@ def _land_shared_bead(
 
     ``rebased`` is sticky across attempts: an attempt that replayed the bead rewrote its branch
     for good, so even when a later attempt merges it cleanly the landed ``how`` stays
-    ``rebased`` and the replayed SHAs (over the final fetched tip) enter the linkage."""
+    ``rebased`` and the replayed SHAs (over the final fetched tip) enter the linkage. ``tip`` is
+    the approved commit: an attempt merges it, or what the attempt before it replayed it into."""
     rebased = [False]
+    checked = [tip]
     bead_branch = _BeadBranch(api, main, bead, branch, target)
 
     def merge(_fetched):
-        how = api._merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs)
+        how = api._merge_bead_no_ff(
+            entry, branch, base, target, cfg, bead, main, slot_attrs, tip=checked[0]
+        )
         bead_branch.merged(how)
+        if checked[0]:
+            checked[0] = api.worktree._ref_sha(main, f"{base}^2") or checked[0]
         rebased[0] = rebased[0] or how == "rebased"
         return "rebased" if rebased[0] else how
 
@@ -2106,12 +2192,15 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
     # recording review=changes-requested.  A branch already contained by its base needs only
     # bookkeeping, so it is detected BEFORE review-state gating; ordinary bounced work that is
     # not landed still takes the gate refusal.
-    already_contained = api.worktree.history(entry, branch, base)[0] == 0 and (
-        api.already_landed(entry, branch, base)
-        or _landing_attributed(api, entry, base, bead, bead_data, branch)
-    )
-    if not already_contained:
+    contained = api.worktree.history(entry, branch, base)[0] == 0
+    landed_here = contained and _landing_attributed(api, entry, base, bead, bead_data, branch)
+    if not (landed_here or (contained and api.already_landed(entry, branch, base))):
         api._guard_bead_merge_gates(bead, main, landing_pr)
+    tip = (
+        ""
+        if landed_here
+        else _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, target)
+    )
     api.work_logic.guard_container_refresh(
         entry, base, integration, action=f"merge {bead} into {base}"
     )
@@ -2172,14 +2261,15 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
                 on_main=on_main,
                 override_reason=override_reason,
                 override_actor=override_actor,
+                tip=tip,
             )
-            base_before, how, tip = landed.fetched, landed.how, landed.merged
+            base_before, how, merge_tip = landed.fetched, landed.how, landed.merged
             shared_base, postland_rc = False, 0
         else:
             # Read under the slot: a merge that landed while this one waited is part of `base`, and
             # a red combination must roll back this bead's merge only.
             base_before = pre = api.worktree._ref_sha(main, base)
-            tip = base
+            merge_tip = base
             if revalidate and not override_reason:
                 work_land_proof.preflight(
                     api,
@@ -2196,7 +2286,9 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
                     verb=f"merge {bead}",
                 )
             bead_branch = _BeadBranch(api, main, bead, branch, target)
-            how = api._merge_bead_no_ff(entry, branch, base, target, cfg, bead, main, slot_attrs)
+            how = api._merge_bead_no_ff(
+                entry, branch, base, target, cfg, bead, main, slot_attrs, tip=tip
+            )
             bead_branch.merged(how)
             # A shared tip cannot be rolled back. Persist its bead linkage before a potentially
             # red post-land gate so a crash or red verdict cannot strand already-landed history.
@@ -2233,7 +2325,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
                     )
         _record_rebased_commits(api, bead, main, entry, branch, base_before, how)
         if not shared_base:
-            api._record_merge_commit(bead, main, tip)
+            api._record_merge_commit(bead, main, merge_tip)
         if not postland_rc:
             api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": how})
         _pair_container_or_exit(api, cfg, entry, main, bead, base)

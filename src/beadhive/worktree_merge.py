@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,10 @@ class UnionStandsRed(RuntimeError):
     def __init__(self, returncode: int, issue: str) -> None:
         super().__init__(issue)
         self.returncode = returncode
+
+
+class BranchMoved(RuntimeError):
+    """The branch left the commit the caller checked, so merging it would land unchecked work."""
 
 
 def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
@@ -134,6 +139,51 @@ def undo_issue(clone: Path, branch: str, made: str, back: str) -> str:
         return f"{clone} no longer has {branch} checked out"
     issue = merge_workspace_issue(clone, back, made)
     return f"{clone} holds uncommitted work ({issue})" if issue else ""
+
+
+#: The reflog line of a finished rebase, after its action (``worktree.MERGE_REPLAY``).
+_REPLAYED = re.compile(r"(?P<action>.+) \(finish\): \S+ onto (?P<onto>[0-9a-f]{40})")
+
+
+def _authored(main: Path, onto: str, tip: str) -> Counter:
+    """Who wrote what, and when, in ``onto..tip``. A replay keeps all of it for every commit."""
+    log = worktree._run_git(
+        ["git", "-C", str(main), "log", "--format=%an%x1f%ae%x1f%at%x1f%s", f"{onto}..{tip}"],
+        check=False,
+        capture=True,
+    )
+    return Counter((log.stdout or "").splitlines())
+
+
+def replayed_from(main: Path, branch: str, made: str) -> str:
+    """The commit that a merge's own replay (:func:`try_merge_rebase`) turned into ``made``; ``""``
+    when no replay made it, or when it also holds a commit the replay did not start from.
+
+    The proof is the reflog line git writes as it moves ``branch``, so it survives an interrupted
+    merge. A rebase by hand, or an expired line, proves nothing."""
+    log = worktree._run_git(
+        ["git", "-C", str(main), "log", "-g", "--format=%H %gs", f"refs/heads/{branch}", "--"],
+        check=False,
+        capture=True,
+    )
+    moves = [line.partition(" ")[::2] for line in (log.stdout or "").splitlines()]
+    for (sha, said), (before, _said) in zip(moves, moves[1:], strict=False):
+        replay = _REPLAYED.fullmatch(said)
+        if sha != made or replay is None or replay.group("action") != worktree.MERGE_REPLAY:
+            continue
+        onto = replay.group("onto")
+        if not _authored(main, onto, made) - _authored(main, onto, before):
+            return before
+    return ""
+
+
+def _guard_unmoved(main: Path, branch: str, tip: str) -> None:
+    now = _ref_sha(main, branch)
+    if now != tip:
+        raise BranchMoved(
+            f"{branch} moved from {tip} to {now or 'an unreadable commit'} while the merge was "
+            f"under way; it is left at {now[:12]}"
+        )
 
 
 def merge_command(
@@ -425,6 +475,7 @@ def try_merge_rebase(
     union_globs: tuple[str, ...] = (),
     validate_cmd: str = "",
     union_validate=None,
+    tip: str = "",
 ) -> tuple[int, str, str]:
     """Integration merge with a bounded **rebase-then-retry** conflict recovery and an optional
     **bounded union tier**, returning (rc, output, how) where how ∈ {"clean", "rebased", "union"}
@@ -465,20 +516,31 @@ def try_merge_rebase(
     `target` is the bead branch's worktree (where the branch is checked out) — the rebase runs
     there since a branch can only be rebased where it lives. `union_globs` defaults to empty
     (union disabled ⇒ behaviour identical to before). Identity/signing kwargs match
-    `merge_no_ff`."""
+    `merge_no_ff`.
+
+    `tip` is the commit of `branch` the caller checked (its review approved it): then that commit,
+    or the bead's own replay of it, is what every step merges, never whatever the branch has become
+    meanwhile. A branch that left it raises :class:`BranchMoved` with nothing landed and the branch
+    where it is. Empty merges the branch as it is."""
     idkw = dict(name=name, email=email, signing_key=signing_key, sign=sign, message=message)
-    rc, out = merge_no_ff(entry, branch, base, **idkw)
+    main = registry.hive_dir(entry)
+    if tip:
+        _guard_unmoved(main, branch, tip)
+    checked = tip or branch
+    rc, out = merge_no_ff(entry, checked, base, **idkw)
     if rc == 0:
         return 0, out, "clean"
 
     # Conflict: main is already aborted/clean on `base`. Snapshot, rebase, retry.
+    if tip:
+        _guard_unmoved(main, branch, tip)
     backup = worktree.backup_branch(entry, branch, worktree._session_id(), label="premerge")
     rrc, rout = worktree.rebase_onto(target, base)
     if rrc != 0:
         worktree.rebase_abort(target)
         worktree.reset_hard(target, backup)
         urc, uout, uhow = _try_union_tier(
-            entry, branch, base, target, backup, union_globs, validate_cmd, idkw, union_validate
+            entry, checked, base, target, backup, union_globs, validate_cmd, idkw, union_validate
         )
         if uhow == "union":
             return urc, out + rout + uout, "union"
@@ -502,15 +564,26 @@ def try_merge_rebase(
             "conflict",
         )
 
+    replayed = branch
+    if tip:
+        # The replay moved whatever the branch held when it began, and also a commit made in its
+        # worktree while it ran. Only a replay of the checked commit alone may land.
+        replayed = _ref_sha(main, branch)
+        if replayed_from(main, branch, replayed) != tip:
+            raise BranchMoved(
+                f"{branch} got other commits than {tip} while the merge replayed it; it is left "
+                f"at {replayed[:12]}"
+            )
+
     try:
-        rc2, out2 = merge_no_ff(entry, branch, base, **idkw)
+        rc2, out2 = merge_no_ff(entry, replayed, base, **idkw)
     except MergePreconditionError:
         worktree.reset_hard(target, backup)
         raise
     if rc2 != 0:
         worktree.reset_hard(target, backup)  # restore the pre-rebase bead branch — never drop work
         urc, uout, uhow = _try_union_tier(
-            entry, branch, base, target, backup, union_globs, validate_cmd, idkw, union_validate
+            entry, checked, base, target, backup, union_globs, validate_cmd, idkw, union_validate
         )
         if uhow == "union":
             return urc, out + rout + out2 + uout, "union"

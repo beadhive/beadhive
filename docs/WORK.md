@@ -1399,6 +1399,33 @@ Two properties hold regardless of mode:
 
   A batch merge validates its pinned head before it merges, so none of this applies to it.
 
+### What a bead merge lands
+
+Under `work.review_gate: human`, `bh work merge <bead>` lands the commit that the bead's newest
+approved review gate names, or nothing. A batch merge asks the same of its shared branch.
+
+| The bead branch, compared with the approved commit | `bh work merge <bead>` |
+|---|---|
+| unchanged | merges it |
+| a commit added, amended, squashed, rebased by hand, or removed | refused, with both commits named and nothing changed |
+| replayed onto a newer base by the merge itself (an earlier run was interrupted, or its push failed) | merges it |
+| refreshed from its container by `bh work refresh` / `assign` / `claim` (a nested epic) | merges it |
+| already landed | reconciles, as described above |
+| no approved gate names a commit (an older gate, or no review at all) | refused; the message says that no gate records what was reviewed |
+| moves between the check and the merge commit | the approved commit is merged, or nothing is |
+
+The way on from a refusal is another review of the branch as it is. `submit` takes an approved bead
+as it stands; `resume` does not, because it only takes a bead that review sent back:
+
+```bash
+bh work submit <id> --as <its assignee>
+bh work approve <id>                    # a reviewer, not the author
+bh work merge <id>
+```
+
+A branch that no longer holds any work of its own has nothing to submit. The message then gives the
+`git reset --keep` command that puts the approved commit back.
+
 **Tiered test commands.** Each boundary's command is overridable per-point via
 `work.validate.<phase>` (phases: `submit`, `merge`, `molecule`, `postland`, `union`,
 `push-main`). A
