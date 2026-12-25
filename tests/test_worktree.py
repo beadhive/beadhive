@@ -566,7 +566,7 @@ def test_is_merged_returns_false_when_branch_is_not_ancestor(tmp_path, monkeypat
     assert worktree.is_merged(entry, "wt/bead/issue/my-bead", "main") is False
 
 
-# ---- is_landed: GitHub squash-merge detection via gh (bh-v0wu) ---------------
+# ---- unlanded_reason: GitHub squash-merge detection via gh (bh-v0wu) ---------
 
 
 def _squash_landed_hive(tmp_path, monkeypatch):
@@ -583,7 +583,13 @@ def _squash_landed_hive(tmp_path, monkeypatch):
     _git("commit", "-qm", "feature (#7)", cwd=repo)
     # sanity: the squash defeats plain ancestry
     assert worktree.is_merged(entry, "wt/bead/issue/my-bead", "main") is False
+    _bead_metadata(monkeypatch, {})
     return entry, repo
+
+
+def _bead_metadata(monkeypatch, metadata):
+    lookup = worktree.worktree_state_adapters.BEAD_STATE_LOOKUP
+    monkeypatch.setattr(lookup, "show", lambda _bead, _main: {"metadata": metadata})
 
 
 def _fake_gh(monkeypatch, rows):
@@ -599,39 +605,67 @@ def _fake_gh(monkeypatch, rows):
     return calls
 
 
-def test_is_landed_detects_github_squash_merge_via_gh(tmp_path, monkeypatch):
-    """No close_reason, no ancestry, no patch-id match — but GitHub reports a MERGED PR with
-    this head, so the seat classifies LANDED (the bh-v0wu 'UNMERGED forever' fix)."""
-    entry, _repo = _squash_landed_hive(tmp_path, monkeypatch)
-    pr = {"number": 7, "url": "https://github.com/myorg/myrepo/pull/7", "state": "MERGED"}
+@pytest.mark.parametrize("field", ["headRefOid", "commits", "other"])
+def test_unlanded_reason_accepts_the_commits_of_a_merged_pr(tmp_path, monkeypatch, field):
+    """No close_reason, no ancestry, no patch-id match — but a MERGED PR contained the branch's
+    tip, so the seat classifies LANDED (the bh-v0wu 'UNMERGED forever' fix). A PR that merged
+    without that commit proves nothing about it (bh-h6qhet)."""
+    entry, repo = _squash_landed_hive(tmp_path, monkeypatch)
+    branch = "wt/bead/issue/my-bead"
+    tip = worktree._ref_sha(repo, branch)
+    pr = {"number": 7, "state": "MERGED", "headRefOid": "0" * 40, "commits": [{"oid": "1" * 40}]}
+    if field != "other":
+        pr[field] = tip if field == "headRefOid" else [{"oid": tip}]
     calls = _fake_gh(monkeypatch, [pr])
 
-    assert worktree.is_landed(entry, "wt/bead/issue/my-bead", "main", close_reason="") is True
+    reason = worktree.unlanded_reason(entry, branch, "main")
+
+    assert bool(reason) is (field == "other")
     (call,) = calls  # exactly one gh probe: pr list --state merged --head <branch>
     assert call[call.index("--state") + 1] == "merged"
     assert call[call.index("--head") + 1] == "wt/bead/issue/my-bead"
 
 
-def test_is_landed_stays_unmerged_without_any_signal(tmp_path, monkeypatch):
+def test_unlanded_reason_without_any_signal(tmp_path, monkeypatch):
     """Same squash shape but GitHub has no merged PR for the head → conservative UNMERGED."""
     entry, _repo = _squash_landed_hive(tmp_path, monkeypatch)
     _fake_gh(monkeypatch, [])
 
-    assert worktree.is_landed(entry, "wt/bead/issue/my-bead", "main", close_reason="") is False
+    reason = worktree.unlanded_reason(entry, "wt/bead/issue/my-bead", "main")
+
+    assert "holds commits not shown to have landed on main" in reason
+    assert "worktree mark-landed my-bead --hive" in reason and "worktree rm my-bead" in reason
 
 
-def test_is_landed_close_reason_short_circuits_gh(tmp_path, monkeypatch):
-    """The authoritative merge-event check never reaches for gh (fast path preserved)."""
+@pytest.mark.parametrize("failure", ["absent", "failed", "unreadable"])
+def test_unlanded_reason_says_when_github_could_not_be_checked(tmp_path, monkeypatch, failure):
     entry, _repo = _squash_landed_hive(tmp_path, monkeypatch)
+    answer = SimpleNamespace(returncode=int(failure == "failed"), stdout="not json", stderr="")
+    monkeypatch.setattr(ghpr, "run", lambda *_a, **_k: answer)
+    monkeypatch.setattr(ghpr, "available", lambda: failure != "absent")
+
+    reason = worktree.unlanded_reason(entry, "wt/bead/issue/my-bead", "main")
+
+    assert reason.startswith("GitHub could not be checked for its merged pull request")
+    assert "not shown to have landed" not in reason
+
+
+def test_unlanded_reason_recorded_tip_short_circuits_git_cherry_and_gh(tmp_path, monkeypatch):
+    """The tip that `mark-landed` recorded is enough: neither git cherry nor gh is asked."""
+    entry, repo = _squash_landed_hive(tmp_path, monkeypatch)
 
     def boom(*_a, **_k):
-        raise AssertionError("gh probed despite an authoritative close_reason")
+        raise AssertionError("asked despite a recorded tip")
 
     monkeypatch.setattr(ghpr, "run", boom)
-    assert worktree.is_landed(entry, "wt/bead/issue/my-bead", "main", close_reason="merged") is True
+    monkeypatch.setattr(worktree, "_all_cherry_landed", boom)
+    branch = "wt/bead/issue/my-bead"
+    _bead_metadata(monkeypatch, {"git.landed_tip": worktree._ref_sha(repo, branch)})
+
+    assert worktree.unlanded_reason(entry, branch, "main", "merged") == ""
 
 
-def test_is_landed_gh_probe_only_for_github_backed_hives(tmp_path, monkeypatch):
+def test_unlanded_reason_gh_probe_only_for_github_backed_hives(tmp_path, monkeypatch):
     """A non-GitHub hive never shells out to gh — the probe is guarded, best-effort."""
     entry, _repo = _squash_landed_hive(tmp_path, monkeypatch)
     entry = {**entry, "provider": "gitlab"}
@@ -641,7 +675,7 @@ def test_is_landed_gh_probe_only_for_github_backed_hives(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ghpr, "run", boom)
     monkeypatch.setattr(ghpr, "available", lambda: True)
-    assert worktree.is_landed(entry, "wt/bead/issue/my-bead", "main", close_reason="") is False
+    assert worktree.unlanded_reason(entry, "wt/bead/issue/my-bead", "main")
 
 
 def test_bead_and_parent_primary_parses_id_from_real_ref(tmp_path, monkeypatch):
@@ -3446,10 +3480,55 @@ def _prune_hive(tmp_path, monkeypatch):
         merged=True,
         dirty=False,
         safe=True,
+        tip=worktree._ref_sha(repo, branch),
     )
     monkeypatch.setattr(worktree, "managed", lambda cfg: [("mr", str(target), branch)])
     monkeypatch.setattr(worktree, "_classify_entry", lambda entry, rows, cfg: [st])
     return entry, repo, target, branch
+
+
+@pytest.mark.parametrize("change", ["commit", "edit"])
+def test_prune_keeps_a_worktree_that_changed_since_it_was_checked(
+    tmp_path, monkeypatch, capsys, change
+):
+    _entry, repo, target, branch = _prune_hive(tmp_path, monkeypatch)
+    (target / "late.txt").write_text("late")
+    if change == "commit":
+        _git("add", "late.txt", cwd=target)
+        _git("commit", "-qm", "feat: late", cwd=target)
+
+    worktree.prune(hive="mr")
+
+    assert (target / "late.txt").exists() and worktree._branch_exists(repo, branch)
+    assert f"kept {target}" in capsys.readouterr().out
+
+
+def test_prune_keeps_a_branch_that_another_worktree_has_checked_out(tmp_path, monkeypatch, capsys):
+    _entry, repo, target, branch = _prune_hive(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    _git("worktree", "add", "--force", str(other), branch, cwd=repo)
+
+    worktree.prune(hive="mr")
+
+    assert not target.exists()
+    assert worktree._branch_exists(repo, branch) and worktree.is_clean(other)
+    assert f"kept branch {branch}" in capsys.readouterr().out
+
+
+def test_prune_keeps_a_branch_that_moves_during_the_removal(tmp_path, monkeypatch):
+    _entry, repo, target, branch = _prune_hive(tmp_path, monkeypatch)
+    classified = worktree._ref_sha(repo, branch)
+    remove = worktree._remove_worktree
+
+    def move_then_remove(*args, **kwargs):
+        _git("commit", "--allow-empty", "-qm", "feat: late", cwd=target)
+        return remove(*args, **kwargs)
+
+    monkeypatch.setattr(worktree, "_remove_worktree", move_then_remove)
+
+    worktree.prune(hive="mr")
+
+    assert not target.exists() and worktree._ref_sha(repo, branch) not in ("", classified)
 
 
 def test_prune_native_deletes_merged_branch_after_removal(tmp_path, monkeypatch):

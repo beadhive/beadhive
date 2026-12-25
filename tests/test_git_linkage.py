@@ -188,3 +188,20 @@ def test_record_commits_raises_on_bd_failure(store):
 
     with pytest.raises(RuntimeError, match="mr-1"):
         git_linkage.record_commits("mr-1", "/hive", [_SHA_A])
+
+
+def test_record_landed_tip_replaces_the_earlier_one_and_leaves_the_commits(store):
+    store.seed("mr-1")
+    git_linkage.record_commits("mr-1", "/hive", [_SHA_A])
+
+    for sha in (_SHA_B, _SHA_C, _SHA_C):
+        git_linkage.record_landed_tip("mr-1", "/hive", sha)
+
+    assert git_linkage.landed_tip_from_data(bd_mod.show("mr-1", "/hive")) == _SHA_C
+    assert git_linkage.read_commits("mr-1", "/hive") == [_SHA_A]
+    assert len(store.set_metadata_calls()) == 3  # the repeat wrote nothing
+
+
+def test_a_null_metadata_reads_as_nothing_recorded():
+    assert git_linkage.commits_from_data({"metadata": None}) == []
+    assert git_linkage.landed_tip_from_data({"metadata": None}) == ""

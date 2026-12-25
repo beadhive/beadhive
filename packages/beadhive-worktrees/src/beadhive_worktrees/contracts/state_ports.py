@@ -64,14 +64,14 @@ class ClaimRecords(Protocol):
 class MergeEvidence(Protocol):
     """External, network-backed proof that a branch landed without patch-id equivalence.
 
-    The squash-proof last resort in the ``is_landed`` cascade: a PR-governed land squash-merged
-    on GitHub leaves neither a bh close_reason nor patch-id-matching commits, so the only
-    remaining signal is whether a MERGED pull request has this branch as its head.
+    The squash-proof last resort of landed detection: a PR-governed land squash-merged on
+    GitHub leaves no patch-id-matching commits, so the only remaining signal is whether a
+    MERGED pull request from this branch contained the commit in question.
     """
 
-    def merged_pr(self, entry: Any, branch: str) -> Any | None:
-        """The MERGED pull request whose head is ``branch``, or ``None`` (no PR, a non-GitHub
-        hive, or the ``gh`` CLI unavailable — always best-effort, never raises)."""
+    def merged_pr_commits(self, entry: Any, branch: str) -> frozenset[str] | None:
+        """The commits of the MERGED pull request whose head is ``branch``: empty when there is
+        none (or the hive is not on GitHub), ``None`` when GitHub could not be asked."""
         ...
 
 

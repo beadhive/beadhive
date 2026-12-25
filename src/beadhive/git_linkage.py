@@ -23,6 +23,8 @@ from . import bd, bd_cli
 
 #: The flat metadata key name — literally "git.commits", never a nested {"git": {"commits": …}}.
 METADATA_KEY = "git.commits"
+#: The one commit an operator vouched for with ``worktree mark-landed`` (a full sha, not a list).
+LANDED_TIP_KEY = "git.landed_tip"
 
 
 def commits_from_data(data: dict | None) -> list[str]:
@@ -33,7 +35,7 @@ def commits_from_data(data: dict | None) -> list[str]:
     potentially drifting reads.  Keep the tolerant wire-format parser here with the writer's
     contract and let :func:`read_commits` remain the one-id convenience wrapper.
     """
-    raw = (data or {}).get("metadata", {}).get(METADATA_KEY)
+    raw = ((data or {}).get("metadata") or {}).get(METADATA_KEY)
     if not isinstance(raw, str):
         return []
     try:
@@ -78,8 +80,24 @@ def record_commits(bead_id: str, main: Path, shas: list[str]) -> bool:
     if not new:
         return False
     merged = existing + new
-    value = f"{METADATA_KEY}={json.dumps(merged)}"
-    res = bd_cli.routes(main).issue_set_metadata(bead_id, value)
+    _set(bead_id, main, METADATA_KEY, json.dumps(merged))
+    return True
+
+
+def landed_tip_from_data(data: dict | None) -> str:
+    """The commit ``worktree mark-landed`` recorded on an already-loaded bead row, or ""."""
+    value = ((data or {}).get("metadata") or {}).get(LANDED_TIP_KEY)
+    return value if isinstance(value, str) else ""
+
+
+def record_landed_tip(bead_id: str, main: Path, sha: str) -> None:
+    """Record ``sha`` as the commit an operator vouched for, replacing an earlier one. Raises on a
+    ``bd`` failure; writes nothing when it is already recorded."""
+    if landed_tip_from_data(bd.show(bead_id, main)) != sha:
+        _set(bead_id, main, LANDED_TIP_KEY, sha)
+
+
+def _set(bead_id: str, main: Path, key: str, value: str) -> None:
+    res = bd_cli.routes(main).issue_set_metadata(bead_id, f"{key}={value}")
     if res.returncode != 0:
         raise RuntimeError(f"bd update --set-metadata failed for {bead_id}: {bd.err_line(res)}")
-    return True

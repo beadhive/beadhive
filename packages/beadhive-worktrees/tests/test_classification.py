@@ -498,7 +498,7 @@ def test_rebase_landed_closed_branch_classifies_landed_rebased():
         merged=False,
         dirty=False,
         is_landed_fn=_make_landed_fn(True),  # simulates: all commits cherry-marked as "-"
-        bead_close_reasons={_BEAD_ID: ""},  # no merge event; falls through to patch-id
+        bead_close_reasons={_BEAD_ID: ""},  # no landed reason; falls through to patch-id
     )
     assert st.classification == WtClassification.LANDED_REBASED
     assert st.safe is True
@@ -507,10 +507,8 @@ def test_rebase_landed_closed_branch_classifies_landed_rebased():
 def test_squash_landed_with_merge_event_classifies_landed_rebased():
     """Closed bead + not an ancestor + close_reason='merged' → LANDED_REBASED, safe=True.
 
-    Squash-merges collapse N commits into one, so patch-id won't match; the AGF lifecycle
-    close_reason='merged' is the authoritative signal.  is_landed_fn returns True because
-    the merge-event is present (simulated here by the landed stub always returning True,
-    which represents what is_landed does when close_reason='merged').
+    Squash-merges collapse N commits into one, so patch-id won't match; is_landed_fn proves the
+    tip another way (simulated here by the landed stub always returning True).
     """
     st = _run(
         bead_status="closed",

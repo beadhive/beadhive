@@ -37,6 +37,8 @@ def status_tags(st: Any) -> str:
         tags += f"  reason={st.disposition_reason}"
     if getattr(st, "citing_bead", ""):
         tags += f"  citing={st.citing_bead}"
+    if getattr(st, "unlanded_reason", ""):
+        tags += f"  {st.unlanded_reason}"
     if getattr(st, "binding_gaps", ()):
         tags += f"  binding-gap={','.join(st.binding_gaps)}"
     return tags

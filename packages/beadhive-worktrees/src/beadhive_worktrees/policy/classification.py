@@ -47,8 +47,8 @@ class WtClassification(StrEnum):
     LANDED_REBASED = "landed-rebased"
     """Closed bead whose branch is **not** a git ancestor of its parent, but whose content
     is effectively present in the parent under different SHAs (rebase/squash-integrated
-    molecule).  The AGF lifecycle ``close_reason`` event or ``git cherry`` patch-id
-    equivalence confirms the work has landed.  Auto-prune eligible (``safe=True``): the
+    molecule).  Patch-id equivalence, the bead's commit linkage or its merged pull request
+    confirms that this very tip has landed.  Auto-prune eligible (``safe=True``): the
     content is confirmed in the parent even though the original per-bead tip is not an
     ancestor."""
 
@@ -58,7 +58,7 @@ class WtClassification(StrEnum):
 
     SUPERSEDED = "superseded"
     """A terminal branch explicitly replaced by another bead and proven content-equivalent
-    to its parent through the same ``is_landed`` predicate used by ``LANDED_REBASED``.
+    to its parent through the same landed predicate used by ``LANDED_REBASED``.
     Auto-prune eligible."""
 
     STALE = "stale"
@@ -180,6 +180,12 @@ class WtStatus:
 
     citing_bead: str = ""
     """Queryable bead that retains or supersedes this branch, when one was recorded."""
+
+    tip: str = ""
+    """Commit the branch was at when this row was classified; prune removes nothing else."""
+
+    unlanded_reason: str = ""
+    """Why a closed branch's commits are not proven to have landed, and what to do (else "")."""
 
     legacy_root: bool = False
     """True when Git registers this worktree outside the currently configured worktree root."""
@@ -347,13 +353,13 @@ def classify(
         The hive's integration branch name (e.g. ``main``).
     is_landed_fn:
         Optional callable ``(entry, branch, base, close_reason) -> bool`` — the second-stage
-        check for closed+non-ancestor rows (the historical UNMERGED set). Combines bead merge-event
-        and ``git cherry`` patch-id equivalence.  When ``None`` the second stage is skipped and
-        closed+non-ancestor branches classify conservatively as STALE.
+        check for closed+non-ancestor rows (the historical UNMERGED set): whether the
+        branch's present tip is proven to have landed.  When ``None`` the second stage is
+        skipped and closed+non-ancestor branches classify conservatively as STALE.
     bead_close_reasons:
         Optional mapping ``bead_id -> close_reason`` string (e.g. ``"merged"``,
-        ``"molecule landed"``).  Passed to ``is_landed_fn`` so the merge-event check does not
-        require a git call.  Ignored when ``is_landed_fn`` is ``None``.
+        ``"molecule landed"``).  Passed to ``is_landed_fn``, which trusts what the bead records
+        about its land only with a landed reason.  Ignored when ``is_landed_fn`` is ``None``.
     bead_unknown_reasons:
         Optional mapping ``bead_id -> reason`` for ids the caller could not resolve (bh-167s0).
         The caller knows WHY a lookup came back empty — it made the call — and the classifier
@@ -457,7 +463,7 @@ def classify(
         #   4. SAFE            — closed + merged + clean (ancestry fast-path)
         #   5. REVIEW          — merged + clean but bead is not yet closed
         #   6a.LANDED_REBASED  — closed + clean + content confirmed in parent via
-        #                        merge-event or patch-id (rebase/squash-landed molecule)
+        #                        its recorded merge or tip, patch-id or a merged PR
         #   6b.UNMERGED        — closed + not ancestor + content NOT confirmed → real signal
         #   7. ACTIVE          — open/in-progress bead.  A POSITIVE answer now: everything that
         #                        could not be resolved left at 3b.
@@ -500,7 +506,7 @@ def classify(
             cls = WtClassification.REVIEW
         elif bead_closed and not merged:
             # Second-stage check: run only for closed+non-ancestor rows (historical UNMERGED
-            # set).  Cheap: is_landed_fn tries the merge-event first, then patch-id.
+            # set).  Cheap: is_landed_fn tries the bead's own record first, the network last.
             if is_landed_fn is not None:
                 cls = (
                     WtClassification.LANDED_REBASED

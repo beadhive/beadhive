@@ -80,6 +80,10 @@ _INVENTORY_SCHEMA_VERSION = 1
 _INVENTORY_DEFAULT_LIMIT = 50
 
 
+def _ref_sha(*args, **kwargs):
+    return _call_facade("_ref_sha", *args, **kwargs)
+
+
 def _managed_for_entry(*args, **kwargs):
     return _call_facade("_managed_for_entry", *args, **kwargs)
 
@@ -188,8 +192,8 @@ def bead_and_parent(*args, **kwargs):
     return _call_facade("bead_and_parent", *args, **kwargs)
 
 
-def is_landed(*args, **kwargs):
-    return _call_facade("is_landed", *args, **kwargs)
+def unlanded_reason(*args, **kwargs):
+    return _call_facade("unlanded_reason", *args, **kwargs)
 
 
 def is_merged(*args, **kwargs):
@@ -561,7 +565,8 @@ def impl__classify_entries(
 def impl__wt_dirty(path: str) -> bool:
     """True iff the worktree has uncommitted changes beyond bead-store JSONL exports.
 
-    Runs ``git status --porcelain`` directly in the worktree directory — the only reliable
+    Runs ``git status --porcelain`` directly in the worktree directory (with explicit flags: the
+    user's config can hide untracked files and submodule changes) — the only reliable
     approach for linked worktrees, since the main clone's ``RepoMetadata.branches`` dirty flag
     only reflects the main clone's checked-out branch.  Best-effort: if the path does not exist
     or git fails, treated as clean (not dirty) so a missing worktree is never blocked by I/O.
@@ -570,7 +575,8 @@ def impl__wt_dirty(path: str) -> bool:
         from . import hive
 
         if hive._jsonl_is_authoritative(path):
-            res = _run_git(["git", "-C", path, "status", "--porcelain"], check=False, capture=True)
+            flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
+            res = _run_git(["git", "-C", path, "status", *flags], check=False, capture=True)
             return res.returncode == 0 and bool((res.stdout or "").strip())
         # A legacy branch can still track exported JSONL even after the hive's main branch
         # stops tracking it. Exclude only files directly under .beads; --no-renames leaves a
@@ -584,6 +590,7 @@ def impl__wt_dirty(path: str) -> bool:
                 "--porcelain",
                 "--no-renames",
                 "--untracked-files=all",
+                "--ignore-submodules=none",
                 "--",
                 ".",
                 ":(top,exclude,glob).beads/*.jsonl",
@@ -674,8 +681,8 @@ def impl__bead_statuses_for_entry(
     ``BeadStateLookup`` port.
 
     Returns ``(statuses, close_reasons, unknown_reasons, store_reason)``.  ``close_reasons``
-    holds the AGF lifecycle close_reason (e.g. ``"merged"``, ``"molecule landed"``) — used by
-    ``is_landed`` to confirm rebase/squash-landed branches.
+    holds the AGF lifecycle close_reason (e.g. ``"merged"``, ``"molecule landed"``) — without a
+    landed one, ``unlanded_reason`` does not trust the merge or tip recorded on the bead.
 
     ``unknown_reasons`` / ``store_reason`` are bh-167s0: an id that does not resolve is reported
     WITH ITS REASON rather than silently becoming an empty status the classifier reads as "open".
@@ -785,7 +792,12 @@ def impl__classify_entry(
         for _, path, _ in rows
     }
 
-    # Closures capture the full entry so bead_and_parent / is_merged / is_landed receive
+    # Read before anything is classified, so prune can refuse a branch that moved since.
+    main = registry.hive_dir(entry)
+    tips = {branch: _ref_sha(main, f"refs/heads/{branch}") for _, _, branch in rows}
+    unlanded: dict[str, str] = {}
+
+    # Closures capture the full entry so bead_and_parent / is_merged / unlanded_reason receive
     # the correct provider/org/repo context; the classify signature's `entry` param is ignored.
     def _merged_fn(_e, branch, base):
         return is_merged(entry, branch, base)
@@ -794,7 +806,8 @@ def impl__classify_entry(
         return bead_and_parent(entry, path, integ, br)
 
     def _landed_fn(_e, branch, base, close_reason):
-        return is_landed(entry, branch, base, close_reason)
+        unlanded[branch] = unlanded_reason(entry, branch, base, close_reason)
+        return not unlanded[branch]
 
     statuses = wt_status.classify(
         hive_prefix=str(entry.get("prefix", "")),
@@ -813,6 +826,10 @@ def impl__classify_entry(
         bead_disposition_relations=disposition_relations,
         batch_evidence=batch_evidence,
     )
+    statuses = [
+        replace(st, tip=tips.get(st.branch, ""), unlanded_reason=unlanded.get(st.branch, ""))
+        for st in statuses
+    ]
     return flag_legacy_root(statuses, config.worktrees_root(cfg))
 
 

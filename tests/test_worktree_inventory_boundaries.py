@@ -199,20 +199,34 @@ def test_classify_entry_partial_state_outcome_matrix(
     )
     monkeypatch.setattr(
         worktree,
-        "is_landed",
-        lambda _entry, branch, base, reason: (branch, base, reason),
+        "unlanded_reason",
+        lambda _entry, branch, base, reason: f"{branch} {base} {reason}",
+    )
+    monkeypatch.setattr(worktree, "_ref_sha", lambda _main, ref: f"sha of {ref}")
+    row = worktree.wt_status.WtStatus(
+        hive="mr",
+        leaf="a",
+        branch="wt/bead/issue/a",
+        path="/wt/a",
+        bead_id="a",
+        classification=worktree.wt_status.WtClassification.STALE,
+        merged=False,
+        dirty=False,
+        safe=False,
     )
 
     def classify(**kwargs):
         captured.update(kwargs)
         captured["merged_result"] = kwargs["is_merged_fn"](None, "topic", "main")
         captured["parent_result"] = kwargs["parent_fn"](None, "/wt/a", "main", "topic")
-        captured["landed_result"] = kwargs["is_landed_fn"](None, "topic", "main", "merged")
-        return ["classification-result"]
+        captured["landed_result"] = kwargs["is_landed_fn"](None, row.branch, "main", "merged")
+        return [row]
 
     monkeypatch.setattr(worktree.wt_status, "classify", classify)
 
-    assert worktree._classify_entry(entry, rows, {"cfg": True}) == ["classification-result"]
+    (status,) = worktree._classify_entry(entry, rows, {"cfg": True})
+    assert status.tip == "sha of refs/heads/wt/bead/issue/a"
+    assert status.unlanded_reason == "wt/bead/issue/a main merged"
     assert fleet_reads == [({"cfg": True}, ["github/acme/repo"], 0)]
     assert captured["hive_prefix"] == "mr"
     assert captured["integration"] == "main"
@@ -242,7 +256,7 @@ def test_classify_entry_partial_state_outcome_matrix(
     ]
     assert captured["merged_result"] == ("topic", "main")
     assert captured["parent_result"] == ("/wt/a", "main", "topic")
-    assert captured["landed_result"] == ("topic", "main", "merged")
+    assert captured["landed_result"] is False
 
 
 def _git(repo: Path, *args: str) -> None:

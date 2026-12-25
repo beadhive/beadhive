@@ -144,6 +144,7 @@ def _invoke(hive: Path, args):
         (["gate", "list"], "other"),
         (LINKAGE, "commit-linkage"),
         (["update", "os-1", f'--set-metadata=git.commits=["{SHA}"]', "--json"], "commit-linkage"),
+        (["update", "os-1", "--set-metadata", f"git.landed_tip={SHA}"], "commit-linkage"),
         (["update", "os-1", "--set-metadata", "bh.outcome.s1=x"], "other"),
         (["update", "os-1", "--set-metadata", "git.commits=[]", "--status", "open"], "other"),
         (["update", "os-1", "--set-metadata", "git.commits=[]", "--set-metadata", "x=1"], "other"),
@@ -156,7 +157,10 @@ def test_classify_the_shared_operations(args, kind):
 
 
 def test_the_linkage_keys_are_the_ones_the_lifecycle_writes():
-    assert write_policy.COMMIT_LINKAGE_KEYS == (git_linkage.METADATA_KEY,)
+    assert write_policy.COMMIT_LINKAGE_KEYS == (
+        git_linkage.METADATA_KEY,
+        git_linkage.LANDED_TIP_KEY,
+    )
 
 
 # ---- row: not open, or open + local; non-writer; any lease -> refused exactly as today ------
