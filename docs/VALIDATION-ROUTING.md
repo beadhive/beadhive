@@ -232,12 +232,12 @@ So a remote verdict and a local one for the same tree can come from different bd
 real-bd tests are green on both: where bd 1.3.4 and 1.4.0 behave differently, a test gates on the
 measured bd version and asserts each version's behaviour; it never loosens an assertion
 (bh-6thfou). To run them on each bd by hand: `just test-bd-next all all` runs them on the bd
-1.4.0 test binary, and `just test-bd-next all all 4 production`, with the bd 1.3.4 pin first on
+1.4.2 test binary, and `just test-bd-next all all 4 production`, with the bd 1.3.4 pin first on
 `PATH`, runs them on 1.3.4. The stateful lane takes the bd from `BH_TEST_BD`
 (`BH_TEST_BD=<bd> just attest-stateful`). The two tests that need both bds at once
 (`tests/test_bd_floor_real_store_int.py` and the v66 migration in `tests/test_fence_v74_int.py`)
 skip in both lanes; they run with the bd 1.3.4 pin first on `PATH`, `BH_TEST_BD` unset and the
-1.4.0 test binary in its own prefix.
+1.4.2 test binary in its own prefix.
 
 ## Known limits
 

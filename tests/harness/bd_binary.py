@@ -1,6 +1,6 @@
 """Which ``bd`` the real-bd tests run: the production one on PATH, or a TEST binary (bh-2jtgy2).
 
-``BH_TEST_BD=/abs/path/to/bd`` names a test binary (the bd 1.4.0 test lane, ``just test-bd-next``,
+``BH_TEST_BD=/abs/path/to/bd`` names a test binary (the bd 1.4.x test lane, ``just test-bd-next``,
 installs one into its own prefix with ``scripts/install_toolchain.py --tool bd-test``; it is never
 on PATH). Unset, every helper here answers with the ``bd`` on PATH, exactly as before.
 
@@ -9,7 +9,7 @@ shim directory (``bd`` -> the test binary) first on ``PATH``, so the fixtures, t
 under test, ``bd serve`` and every ``bh`` child they spawn resolve the same binary. The root
 ``conftest`` calls it at configure time; xdist workers inherit the shimmed ``PATH`` and find it
 already active. A set-but-unusable value is refused, never silently replaced by the production
-``bd``: a lane that meant to test 1.4.0 must not pass on 1.3.4.
+``bd``: a lane that meant to test 1.4.x must not pass on 1.3.4.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def activate(environ: MutableMapping[str, str] | None = None) -> Path | None:
 def production_bd(environ: MutableMapping[str, str] | None = None) -> str | None:
     """The first ``bd`` on PATH that is NOT the ``BH_TEST_BD`` binary (bh-qnsuoj), or ``None``.
 
-    In the bd test lane the test binary is first on PATH, so ``shutil.which("bd")`` answers 1.4.0;
+    In the bd test lane the test binary is first on PATH, so ``shutil.which("bd")`` answers 1.4.x;
     a test that needs the production 1.3.x bd as well (the store-aware refusal) walks past it.
     Unset ``BH_TEST_BD``, this is plain ``shutil.which``."""
     env = os.environ if environ is None else environ

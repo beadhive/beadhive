@@ -193,9 +193,9 @@ def test_the_released_bd_advice_covers_the_stable_pin_the_claim_floor_and_the_mi
         f"a released bd {major}.{minor}.x, {major}.{minor}.4 or newer; "
         f"a store migrated to schema v{schema} needs bd {needed} or newer"
     )
-    # the stable toolchain ships the 1.3 line the advice names, and the latest ships the 1.4.0
+    # the stable toolchain ships the 1.3 line the advice names, and latest a later 1.4.x patch
     assert f'stable = "{major}.{minor}.4";' in flake
-    assert f'latest = "{needed}";' in flake
+    assert 'latest = "1.4.2";' in flake
     assert dolt_fix_advisory(f"bd version {major}.{minor}.4") is None
 
 

@@ -17,7 +17,7 @@ that is a release decision.
 - **Supported:** Gas City 1.5.1 with its **tmux** session provider, bd 1.3.4, Dolt 2.3.5, tmux
   3.8 (what ran in the sandbox, with stand-in seats; bd 1.3.0 also ran there, but bh's bd floor
   is 1.3.4 since the release-channels ADR, OD5, so 1.3.0 to 1.3.3 are refused). With the `latest`
-  channel's bd 1.4.0 (schema v74) a city needs **Gas City 1.5.2**: gc 1.5.1 cannot open a v74
+  channel's bd 1.4.2 (schema v74) a city needs **Gas City 1.5.2**: gc 1.5.1 cannot open a v74
   store, and gc 1.5.2 works with bd 1.3.0 up to, but not including, 1.5.0 and never migrates by
   itself. Every other
   session provider is unsupported, and the runtime's pre-claim check refuses them.

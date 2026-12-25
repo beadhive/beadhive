@@ -113,7 +113,10 @@ CONDITION = "ADR condition 9 (bh-sieai R5, bh-jbb6r E6)"
 #: This matches :data:`DOLT_PROFILES`, which also selects by exact measured version only. bd keeps
 #: a band plus the one 1.4 release proved (bh-2jtgy2, bh-evydg6): a bd bump inside it needs no
 #: edit (bd versions have no per-version profile).
-DEFAULT_RANGES: dict[str, str] = {"dolt": "===2.3.5 || ===2.7.7", "bd": ">=1.3.0,<1.4 || ===1.4.0"}
+DEFAULT_RANGES: dict[str, str] = {
+    "dolt": "===2.3.5 || ===2.7.7",
+    "bd": ">=1.3.0,<1.4 || ===1.4.0 || ===1.4.2",
+}
 RANGE_ENV: dict[str, str] = {
     "dolt": "BH_FENCE_CANARY_DOLT_RANGE",
     "bd": "BH_FENCE_CANARY_BD_RANGE",
@@ -216,8 +219,8 @@ def pin_mismatch(installed: Mapping[str, str | None], root: Path = REPO_ROOT) ->
 
 
 def proof_line(versions: Mapping[str, str | None], ranges: Mapping[str, CanaryRange]) -> str:
-    """``bd 1.4.0 (in <1.4,>=1.3.0 || ===1.4.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)``: the
-    exact versions proved."""
+    """``bd 1.4.2 (in <1.4,>=1.3.0 || ===1.4.0 || ===1.4.2), dolt 2.7.7 (in ...)``: the exact
+    versions proved."""
     return ", ".join(f"{tool} {versions.get(tool)} (in {ranges[tool]})" for tool in sorted(ranges))
 
 

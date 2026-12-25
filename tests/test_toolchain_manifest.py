@@ -462,8 +462,8 @@ def test_the_bd_test_binary_never_moves_the_production_pin() -> None:
     # [tools.bd] is the STABLE toolchain's bd (flake.nix beadsChannel.stable): 1.3.4, bh-evydg6
     assert tools["bd"]["version"] == "1.3.4"
     test = tools["bd-test"]
-    assert test["version"] == "1.4.0"  # the latest toolchain's bd, as a test binary
-    assert test["own_prefix"] == "bd-test-1.4.0" and not test.get("default", False)
+    assert test["version"] == "1.4.2"  # the latest toolchain's bd, as a test binary
+    assert test["own_prefix"] == "bd-test-1.4.2" and not test.get("default", False)
     assert test["flake"] == "beads-latest" and "mise" not in test
     manifest = _manifest()
     assert "bd-test" not in installer.select_tools(manifest, [], False)
@@ -490,22 +490,22 @@ def test_own_prefix_installs_into_its_own_directory_never_the_prefix(tmp_path: P
 
 def test_drift_when_a_test_binary_would_shadow_the_pin_on_path(tree: Path) -> None:
     manifest = tree / "scripts/toolchain.toml"
-    _edit(manifest, 'own_prefix = "bd-test-1.4.0"\n', "")
+    _edit(manifest, 'own_prefix = "bd-test-1.4.2"\n', "")
     errors = drift.check(tree)
     assert any("'bd' is installed by bd, bd-test" in e for e in errors), errors
     _edit(manifest, "[tools.bd-test]\n", '[tools.bd-test]\nown_prefix = "a/b"\n')
     assert any("own_prefix must be one plain directory name" in e for e in drift.check(tree))
 
 
-def test_drift_when_the_bd_test_hash_or_version_leaves_the_flakes_1_4_0_pin(tree: Path) -> None:
+def test_drift_when_the_bd_test_hash_or_version_leaves_the_flakes_latest_pin(tree: Path) -> None:
     """bh-qnsuoj: [tools.bd-test] is checked against flake.nix's `latest` bd, not left unchecked."""
     assert drift.check(tree) == []
     manifest = tree / "scripts" / "toolchain.toml"
     text = manifest.read_text(encoding="utf-8")
-    good = "aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d"
+    good = "14b7d8edd3c45a1799f45bdfdfcf1a57dd85a83ec05432d9bcc8f4eb434d676b"
     _edit(manifest, good, "0" * 64)
     assert any("bd-test linux-x86_64" in e and "beads-latest" in e for e in drift.check(tree))
     manifest.write_text(text, encoding="utf-8")
-    head = 'version = "1.4.0"\nkind = "archive"\ndefault = false'
-    _edit(manifest, head, head.replace("1.4.0", "1.4.1"))
-    assert any("beads-latest is '1.4.0'" in e for e in drift.check(tree))
+    head = 'version = "1.4.2"\nkind = "archive"\ndefault = false'
+    _edit(manifest, head, head.replace("1.4.2", "1.4.3"))
+    assert any("beads-latest is '1.4.2'" in e for e in drift.check(tree))

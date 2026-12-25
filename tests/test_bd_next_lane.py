@@ -33,7 +33,7 @@ def test_unset_means_the_production_bd_on_path(tmp_path: Path) -> None:
 
 def test_activate_puts_the_test_binary_first_on_path(tmp_path: Path) -> None:
     production = _fake_bd(tmp_path / "prod", "1.3.4")
-    test = _fake_bd(tmp_path / "lib" / "bd-test-1.4.0", "1.4.0")
+    test = _fake_bd(tmp_path / "lib" / "bd-test-1.4.2", "1.4.2")
     env = {"PATH": str(production.parent), bd_binary.TEST_BD_ENV: str(test)}
     assert bd_binary.bd_executable(env) == str(test)
     assert bd_binary.activate(env) == test
@@ -51,15 +51,15 @@ def test_an_unusable_test_binary_is_refused_never_replaced(value: str) -> None:
 
 def test_the_lane_reads_its_binary_from_the_manifest_entry(tmp_path: Path) -> None:
     tool = lane.manifest_tool()
-    assert tool["version"] == "1.4.0"
+    assert tool["version"] == "1.4.2"
     default = lane.default_binary(tool, {"BH_TEST_BD_PREFIX": str(tmp_path)})
-    assert default == tmp_path / "bd-test-1.4.0" / "bd"
+    assert default == tmp_path / "bd-test-1.4.2" / "bd"
     with pytest.raises(lane.LaneError, match="install_toolchain.py --tool bd-test"):
         lane.resolve_binary(tool, {"BH_TEST_BD_PREFIX": str(tmp_path)})
-    _fake_bd(default.parent, "1.4.0")
+    _fake_bd(default.parent, "1.4.2")
     assert lane.resolve_binary(tool, {"BH_TEST_BD_PREFIX": str(tmp_path)}) == default
-    assert lane.version_matches(lane.bd_version(default), "1.4.0")
-    assert not lane.version_matches("bd version 1.4.01", "1.4.0")
+    assert lane.version_matches(lane.bd_version(default), "1.4.2")
+    assert not lane.version_matches("bd version 1.4.21", "1.4.2")
 
 
 def test_the_inside_half_refuses_to_run_unfenced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,7 +102,7 @@ def test_rust_is_opt_in_and_needs_the_real_service_suite() -> None:
         lane.parse(["--rust-only", "--suite", "fence-canary"])
     inside = lane.parse(["--inside", "real-service", "--rust-only", "--log-dir", "x"])
     assert inside.rust_only and inside.suite is None
-    command = lane.inside_command("real-service", only, Path("logs"), "1.4.0")
+    command = lane.inside_command("real-service", only, Path("logs"), "1.4.2")
     assert command[-1] == "--rust-only"
     assert "--rust-only" not in lane.inside_command("real-service", lane.parse([]), Path("l"), "v")
 
@@ -135,7 +135,7 @@ def test_the_rust_build_names_the_real_service_executable_only() -> None:
 def test_production_bd_walks_past_the_lane_test_binary(tmp_path: Path) -> None:
     """bh-qnsuoj: in the lane `bd` on PATH is the test binary; the 1.3.x one is still findable."""
     production = _fake_bd(tmp_path / "prod", "1.3.4")
-    test = _fake_bd(tmp_path / "next", "1.4.0")
+    test = _fake_bd(tmp_path / "next", "1.4.2")
     env = {"PATH": os.pathsep.join([str(test.parent), str(production.parent)])}
     assert bd_binary.production_bd(env) == str(test)  # unset: plain PATH lookup
     env[bd_binary.TEST_BD_ENV] = str(test)

@@ -134,7 +134,7 @@ required**:
 2. **Your own `bd` and `dolt` on `PATH`**.
 3. **The Nix flake** below, which pins both.
 
-Needs `bd` 1.3.4 or newer that matches your store (1.4.0 cannot read an unmigrated store, 1.3.x
+Needs `bd` 1.3.4 or newer that matches your store (1.4.x cannot read an unmigrated store, 1.3.x
 cannot open a migrated one, and migration is one way) and Dolt 2.7.7. Details, `brew pin` and
 checks: [bd and dolt: three choices](INSTALL.md#bd-and-dolt-three-choices). Long-running hosts:
 see [docs/HOST-RUNTIME.md](docs/HOST-RUNTIME.md).
@@ -146,7 +146,7 @@ pinned toolchain, in one command per channel:
 
 ```sh
 nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
-nix profile add github:beadhive/beadhive/latest#latest   # follows every release (bd 1.4.0)
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release (bd 1.4.2)
 bh --version --json                                      # "release_channel" is "stable" or "latest"
 ```
 
@@ -159,7 +159,7 @@ does not move: `nix profile remove <name>`, then add the new ref. Check `bh --ve
 The branch picks the release and the output picks the channel (`stable#stable`, `latest#latest`);
 the build stamps `bh` with its channel, which `bh --version --json` and `bh doctor` report. Each
 channel ships its own bd (the cutover pin, `bh-evydg6`): `stable` ships bd 1.3.4 and never takes
-bd 1.4.0, and `latest` ships bd 1.4.0 (since v0.53.0). The channel rules, floors and
+bd 1.4.x, and `latest` ships bd 1.4.2. The channel rules, floors and
 promotion are in the [release channels ADR](docs/design/release-channels-adr.md). `#default` is
 the toolchain only, on bd 1.3.x (the ADR's OD6); `#bh-native` is the Python environment holding
 the platform wheel, so `bh` runs its own Python with no `uv` and no first-run download. Both

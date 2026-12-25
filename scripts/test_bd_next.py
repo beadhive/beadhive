@@ -207,7 +207,7 @@ def inside_command(
 
 def select_binary(args: argparse.Namespace, environ: Mapping[str, str]) -> tuple[Path, str]:
     """``(binary, pinned version)``: the TEST bd, or with ``--against production`` the bd on PATH
-    (the control run: the same suites on the pin, to tell a 1.4.0 change from a test problem)."""
+    (the control run: the same suites on the pin, to tell a 1.4.x change from a test problem)."""
     if args.against == "production":
         production = shutil.which("bd", path=environ.get("PATH"))
         if production is None:
@@ -596,8 +596,10 @@ def run_inside(args: argparse.Namespace) -> int:
             env.update(stack.enter_context(fresh_service_store(scratch / "service")))
             env.update(dict.fromkeys(SCRATCH_OPT_INS, "1"))
         if args.inside == "fence-canary":
-            base = os.environ.get("BH_FENCE_CANARY_BD_RANGE", ">=1.3.0,<1.4 || ===1.4.0")
-            # The default range already names the pinned 1.4.0 (bh-evydg6); add the version only
+            base = os.environ.get(
+                "BH_FENCE_CANARY_BD_RANGE", ">=1.3.0,<1.4 || ===1.4.0 || ===1.4.2"
+            )
+            # The default range already names the pinned 1.4.2 (bh-jwmdl7); add the version only
             # when a different test binary is under test.
             env["BH_FENCE_CANARY_BD_RANGE"] = (
                 base if f"==={version}" in base else f"{base} || ==={version}"

@@ -177,21 +177,25 @@
       #          `stable` toolchain, and so `default` and `beads` (the unchanged install path of
       #          an existing profile), ship it. It is the 1.3.x refuge for a host whose stores
       #          are not migrated.
-      #   1.4.0  Beads v1.4.0 was cut at 98652e20e06d6e1f5d20c54533dd5640119f6bc2. It migrates the
-      #          store schema from v66 to v74 (`bd migrate schema`, one-way: a 1.3.x bd cannot
+      #   1.4.2  Beads v1.4.2 was cut at 581c4b783230bee1a89d4f4818922f19881697cc. A 1.4.x bd
+      #          migrates the store schema from v66 to v74 (`bd migrate schema`, one-way: a 1.3.x bd cannot
       #          open a migrated store; the bh-wu4iq3 rehearsal and the runbook in
       #          docs/UPGRADING.md). Only the `latest` toolchain, and the image, ship it.
+      #          1.4.1 and 1.4.2 add no migration over 1.4.0 (all are at schema v74, ignored schema
+      #          v31), and 1.4.0 and 1.4.2 clients share one server both ways (bh-jwmdl7).
       #
       # bh itself does not compare versions to choose: it refuses a 1.3.x bd by name only on a
       # store already at v74 (bd_floor.require_atomic_claim). The claim floor stays 1.3.0
       # (bd_floor.MIN_ATOMIC_CLAIM_BD). scripts/check-channel-toolchain.py --channel holds each
-      # channel's bd to its own range (stable: 1.3.4 up to but excluding 1.4.0; latest: 1.4.0).
+      # channel's bd to its own range (stable: 1.3.4 up to but excluding 1.4.0; latest: 1.4.0 or
+      # newer).
       #
       # PIN BUMP => TRIGGER CANARY (ADR condition 9, bh-p07dv). The hive write guard is shaped by
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving a bd version here
       # (then `just toolchain-metadata`) fails `just check` only if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0; docs/CONFIGURATION.md). Then
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0 || ===1.4.2;
+      # docs/CONFIGURATION.md). Then
       # run `just fence-canary` on the new binary and widen the range deliberately. A bump inside
       # the range needs no test edit; the canary still runs on every integration land and prints
       # the versions it proved.
@@ -213,20 +217,20 @@
             };
           };
         };
-        "1.4.0" = {
-          commit = "98652e20e06d6e1f5d20c54533dd5640119f6bc2";
+        "1.4.2" = {
+          commit = "581c4b783230bee1a89d4f4818922f19881697cc";
           assets = {
             x86_64-linux = {
-              asset = "beads_1.4.0_linux_amd64.tar.gz";
-              hash = "sha256-qhXtBkWtVszM+xUtY2yIh3o7hxXFwMSlF9py2rC4HF0=";
+              asset = "beads_1.4.2_linux_amd64.tar.gz";
+              hash = "sha256-FLfY7dPEWheZ9Fvf388aV92FqD7AVDLZvMj060NNZ2s=";
             };
             aarch64-linux = {
-              asset = "beads_1.4.0_linux_arm64.tar.gz";
-              hash = "sha256-rus63zvsXW2FpoLW5F20L2dND4dOTdF7jMdQR90jOtA=";
+              asset = "beads_1.4.2_linux_arm64.tar.gz";
+              hash = "sha256-mEu4clXLopQ0OyLMLng1Me3y4IhCoetLVWgxPdgPMxg=";
             };
             aarch64-darwin = {
-              asset = "beads_1.4.0_darwin_arm64.tar.gz";
-              hash = "sha256-K7aMZbpEdnySyJWK11+qs2sFhtoAglQwx/sK8lJyADk=";
+              asset = "beads_1.4.2_darwin_arm64.tar.gz";
+              hash = "sha256-eEVrHo2x93Azs2I3rct3ISxoiC1XFI6ufVMK8HWOdnM=";
             };
           };
         };
@@ -234,7 +238,7 @@
       # Which bd each channel's toolchain ships. `default` follows `stable` (ADR OD6 a).
       beadsChannel = {
         stable = "1.3.4";
-        latest = "1.4.0";
+        latest = "1.4.2";
       };
       beadsReleaseFor = version: pkgs:
         let
@@ -287,8 +291,9 @@
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the Dolt version here
       # (then `just toolchain-metadata`) fails `just check` if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0; docs/CONFIGURATION.md) or names a Dolt version no
-      # trigger profile was measured on (exact versions only, bh-i9pfdm: an unrun patch release
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4 || ===1.4.0 || ===1.4.2;
+      # docs/CONFIGURATION.md) or names a Dolt version no trigger profile was measured on
+      # (exact versions only, bh-i9pfdm: an unrun patch release
       # inside the range fails too). Run `just fence-canary` on the new binary, add the version to
       # DOLT_PROFILES (tests/harness/trigger_canary.py) and widen the range deliberately. The
       # other measured-version tables fail closed on an unrun version too, so run their files on
@@ -467,7 +472,7 @@
       # `bh` stamped with the channel and that channel's toolchain. `toolchain` is passed in, so
       # the toolchain each channel ships is chosen where the outputs are listed: each channel
       # takes its own toolchain (`toolchainFor <channel>`, bh-evydg6), so `stable` ships bd 1.3.4
-      # and only `latest` ever ships bd 1.4.0.
+      # and only `latest` ever ships a bd 1.4.x.
       #
       # The env NAME is the toolchain's on purpose: `setup.TOOLCHAIN_ENV_NAME` is the idempotence
       # probe of `just local-install` and `bh setup`, and a bundle carries that toolchain, so a
@@ -493,11 +498,11 @@
           beads = beadsRelease pkgs;
           bh = bhFor pkgs;
           # The channel bundles (bh-6wfosk.3, above). Each names its channel twice: once for the
-          # stamp, once for the toolchain it ships (bh-evydg6): stable bd 1.3.4, latest bd 1.4.0.
+          # stamp, once for the toolchain it ships (bh-evydg6): stable bd 1.3.4, latest bd 1.4.2.
           stable = channelBundleFor "stable" (toolchainFor "stable" pkgs) pkgs;
           latest = channelBundleFor "latest" (toolchainFor "latest" pkgs) pkgs;
           # ADR OD6 (a): `default` stays the stable toolchain without bh, so upgrading an
-          # existing profile never delivers bd 1.4.0 (whose store migration is one-way).
+          # existing profile never delivers a bd 1.4.x (whose store migration is one-way).
           default = toolchainEnv "stable" pkgs;
           image = pkgs.buildEnv {
             name = "beadhive-image-toolchain";
