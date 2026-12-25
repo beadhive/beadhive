@@ -121,7 +121,9 @@ Three mechanisms keep the live count bounded; the branch is always the durable a
 - **After a merge.** `bh work merge` / `bh work finish` remove the merged bead's worktree
   (`worktrees.reclaim_on_merge`, default on; `--rm` forces it for one call). A tree with
   uncommitted or untracked changes is **never** removed — it is kept with a warning. The same
-  goes for an epic's worktree after `finish` / `land`; its container branch is kept with it.
+  goes for a tree [holding ignored files worth keeping](#what-is-kept-and-what-is-deleted) and
+  for an epic's worktree after `finish` / `land`; its container branch is kept with it. The
+  merge still lands and the bead still closes.
 - **Abandoned `verify-*` checkouts.** A clean-validation checkout is removed when its run
   ends (including on an exception or interrupt); one left behind by a killed run is reaped by the
   next validation run, `bh worktree prune`, or a provision that hits the cap.
@@ -748,6 +750,44 @@ counts `active` sees a plausible answer either way.
 
 The command **always repopulates fresh metadata** before classifying — it never reads stale
 cache data.
+
+### What is kept and what is deleted
+
+Removing a worktree deletes its ignored files. `status`, `prune`, the prune that the live cap
+runs, `merge` and `finish` use one check for what must not go that way. A worktree that fails
+it shows as `HELD`, and `merge` / `finish` keep it and name the files.
+
+**Kept**, when git ignores it:
+
+- A file whose name is in `work.precious_names` (env files, private keys and certificates,
+  SQLite and DuckDB databases), at the root or in any folder, `dist/`, `build/`, `target/`,
+  `__pycache__/`, `.venv/` and `node_modules/` included.
+- A nested repository (a `.git`, or a bare repository) in any ignored folder.
+- What matches `work.precious_globs`, and any other path of at least
+  `work.precious_min_bytes` outside `work.junk_globs`.
+- An ignored folder that cannot be read, or a worktree with more ignored entries than one
+  scan lists (500,000).
+
+**Deleted** with the worktree:
+
+- Junk folders (`work.junk_globs`) apart from the names and repositories above. Their size
+  does not count, and neither does the size of a folder holding a `CACHEDIR.TAG` (cargo's
+  `target/`, tool caches) or of `.repowise/`.
+- Files of installed packages, whatever their names: inside a package folder of a
+  virtualenv's `site-packages`, or inside a `node_modules/<package>/` that has a
+  `package.json`. **A file you put inside a package folder is deleted too.** A file directly
+  in `.venv/`, `site-packages/` or `node_modules/` is kept.
+- What tools generate: mypy's `.mypy_cache/<python>/cache*.db`, the seeded
+  `.repowise` databases and `.bh/otel.env`.
+- Symbolic links. They are never followed, so what they point to is untouched.
+
+The check reads names and file types only. It does not see ignored files inside submodules.
+
+**To override:** `bh worktree rm <leaf> --hive <prefix> --force` removes the worktree whatever
+it holds. To stop holding a kind of file, set `work.precious_names` (per hive or global; the
+list replaces the default, and `[]` leaves only nested repositories, `precious_globs` and the
+size threshold). A `junk_globs` entry that names a file (`scratch.db`) releases it; an entry
+for a whole folder (`dist/**`) does not release the names inside it.
 
 ### `bh worktree prune` — SAFE-set removal
 

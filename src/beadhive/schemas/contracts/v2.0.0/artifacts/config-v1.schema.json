@@ -6998,6 +6998,14 @@
           "title": "Precious Min Bytes",
           "type": "integer"
         },
+        "precious_names": {
+          "description": "File names that hold a worktree wherever they are among its ignored files, junk folders included; installed packages do not count (per-hive replaces global).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Precious Names",
+          "type": "array"
+        },
         "push_remote": {
           "default": "origin",
           "description": "Remote branch pushes target (submit gh:* publish + landing: pr).",

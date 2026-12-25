@@ -377,8 +377,8 @@ worktrees:
 #     - outputs/**
 #     - "*.pem"
 #     - "*.key"
-#   junk_globs:                    # dropped before stat or directory traversal; bd backup paths
-#                                  # stay excluded even when this list is customized
+#   junk_globs:                    # not counted or matched by precious_globs (names in
+#                                  # precious_names still hold); bd backup paths stay excluded
 #     - .beads/backup/**
 #     - .beads/backup.*/**
 #     - node_modules/**
@@ -391,6 +391,25 @@ worktrees:
 #     - build/**
 #     - .mypy_cache/**
 #   precious_min_bytes: 1048576   # unknown ignored/untracked paths at least this large need review
+#   precious_names:                # file names that hold a worktree wherever they are among its
+#                                  # ignored files; installed packages do not count
+#     - .env
+#     - .env.*
+#     - "*.env"
+#     - "*.pem"
+#     - "*.key"
+#     - "*.p12"
+#     - "*.pfx"
+#     - "*.jks"
+#     - "*.keystore"
+#     - id_rsa
+#     - id_dsa
+#     - id_ecdsa
+#     - id_ed25519
+#     - "*.db"
+#     - "*.sqlite"
+#     - "*.sqlite3"
+#     - "*.duckdb"
 #   dispatch:                      # How the dispatcher dispatches ready beads
 #     mode: fanout                 # fanout (one dev per bead) | collapsed (batch beads) | auto (choose by budget)
 #     max_depth: 2                 # Max nesting depth for sub-agent dispatch: 0 | 1 | 2

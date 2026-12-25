@@ -19,7 +19,7 @@ from beadhive_worktrees import (
     withhold_untrustworthy,
 )
 
-from . import registry, worktree_state_adapters, wt_status
+from . import precious, registry, worktree_state_adapters, wt_status
 from .config_consumer_ports import work_settings as config
 
 
@@ -298,7 +298,7 @@ def impl__prune_report_skipped(skipped: list) -> None:
         typer.echo(f"  {len(skipped)} skipped (not SAFE):")
         for s in skipped:
             if getattr(s, "precious", ()):
-                paths = ", ".join(f"{item.path} ({item.bytes} bytes)" for item in s.precious)
+                paths = precious.describe(s.precious)
                 base = s.underlying or s.classification
                 typer.echo(f"    {s.leaf}  HELD (base: {base}; precious: {paths})")
             else:
@@ -466,8 +466,10 @@ def impl_prune(hive=""):
 def impl_reclaim_merged(hive, ref) -> bool:
     """Remove a MERGED bead's or epic's worktree after a clean ``work merge`` / ``finish`` /
     ``land``. The branch stays; an epic's caller deletes it, and only when this returned True.
-    Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``;
-    ignored caches like ``.venv`` do not count) or an unreadable status is kept with a warning.
+    Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``)
+    or an unreadable status is kept with a warning, and so is one holding ignored files worth
+    keeping (``precious.scan_worktree``, as ``prune``; ordinary output like ``.venv`` does not
+    count) or one that cannot be scanned.
     Returns True iff the worktree was removed or already absent."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
@@ -477,11 +479,22 @@ def impl_reclaim_merged(hive, ref) -> bool:
     # Explicit flags: the user's git config can hide untracked files and submodule edits.
     flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
     res = _run_git(["git", "-C", str(target), "status", *flags], check=False, capture=True)
+    why = ""
     if res.returncode != 0 or (getattr(res, "stdout", "") or "").strip():
+        why = "uncommitted changes (or unreadable status)"
+    else:
+        try:
+            held = precious.scan_worktree(target, config, cfg, entry)
+        except Exception as exc:  # noqa: BLE001 — the merge succeeded; in doubt, keep the tree
+            why = f"its ignored files could not be scanned ({type(exc).__name__})"
+        else:
+            if held:
+                why = f"it holds files that may exist nowhere else: {precious.describe(held)}"
+    if why:
         typer.echo(
-            f"⚠ kept {target} and its branch: uncommitted changes (or unreadable status); the "
-            f"branch is merged — save what you need, then `{config.BINARY_ALIAS} worktree rm "
-            f"{target.name} --hive {entry['prefix']} --force`",
+            f"⚠ kept {target} and its branch: {why}; the branch is merged — save what you need, "
+            f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']} "
+            "--force`",
             err=True,
         )
         return False

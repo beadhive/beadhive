@@ -779,17 +779,8 @@ def impl__classify_entry(
     )
     disposition_relations = _bead_disposition_relations_for_entry(entry, bead_close_reasons)
     dirty_by_path = {path: _wt_dirty(path) for _, path, _ in rows}
-    precious_globs = config.precious_globs(cfg, entry)
-    junk_globs = config.junk_globs(cfg, entry)
-    precious_min_bytes = config.precious_min_bytes(cfg, entry)
     precious_by_path = {
-        path: precious.scan_precious(
-            path,
-            precious_globs=precious_globs,
-            junk_globs=junk_globs,
-            min_bytes=precious_min_bytes,
-        )
-        for _, path, _ in rows
+        path: precious.scan_worktree(path, config, cfg, entry) for _, path, _ in rows
     }
 
     # Read before anything is classified, so prune can refuse a branch that moved since.

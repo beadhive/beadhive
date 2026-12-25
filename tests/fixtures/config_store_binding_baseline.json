@@ -1524,6 +1524,25 @@
               "*.key"
             ],
             "precious_min_bytes": 1048576,
+            "precious_names": [
+              ".env",
+              ".env.*",
+              "*.env",
+              "*.pem",
+              "*.key",
+              "*.p12",
+              "*.pfx",
+              "*.jks",
+              "*.keystore",
+              "id_rsa",
+              "id_dsa",
+              "id_ecdsa",
+              "id_ed25519",
+              "*.db",
+              "*.sqlite",
+              "*.sqlite3",
+              "*.duckdb"
+            ],
             "push_remote": "origin",
             "review_gate": "gh:pr",
             "routing": {

@@ -22,7 +22,7 @@ def test_precious_file_is_frozen() -> None:
         item.bytes = 4  # type: ignore[misc]
 
 
-def test_scan_precious_classifies_ignored_and_untracked_content(tmp_path, monkeypatch) -> None:
+def test_scan_precious_classifies_ignored_and_untracked_content(tmp_path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -50,13 +50,6 @@ def test_scan_precious_classifies_ignored_and_untracked_content(tmp_path, monkey
     (repo / "unknown-dir").mkdir()
     (repo / "unknown-dir" / "payload.bin").write_bytes(b"d" * 64)
 
-    real_scandir = precious.os.scandir
-
-    def scandir_without_junk(path):
-        assert Path(path).name != "node_modules", "junk directory was walked"
-        return real_scandir(path)
-
-    monkeypatch.setattr(precious.os, "scandir", scandir_without_junk)
     found = scan_precious(
         repo,
         precious_globs=[".env", "*.db"],
@@ -109,26 +102,34 @@ def test_bd_backup_store_is_always_excluded_even_with_custom_taxonomy(tmp_path) 
     )
 
 
-def test_junk_is_rejected_before_any_filesystem_measurement(monkeypatch, tmp_path) -> None:
-    result = subprocess.CompletedProcess(
-        args=["git"], returncode=0, stdout="!! node_modules/\0!! .env\0", stderr=""
+def test_a_junk_folder_is_not_measured_but_the_names_in_it_hold(tmp_path) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("node_modules/\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "payload.bin").write_bytes(b"x" * 4096)
+    (tmp_path / "node_modules" / ".env").write_bytes(b"x")
+
+    found = scan_precious(
+        tmp_path, precious_globs=[], junk_globs=["node_modules/**"], min_bytes=1024
     )
-    monkeypatch.setattr(precious, "_run_git", lambda *_args, **_kwargs: result)
-    measured: list[Path] = []
 
-    def measure(path: Path, _min_bytes: int) -> int:
-        measured.append(path)
-        return 1
+    assert [item.path for item in found] == ["node_modules/.env"]
 
-    monkeypatch.setattr(precious, "_bounded_bytes", measure)
 
-    assert scan_precious(
-        tmp_path,
-        precious_globs=[".env"],
-        junk_globs=["node_modules/**"],
-        min_bytes=1024,
-    ) == [PreciousFile(".env", 1, "precious", ".env")]
-    assert measured == [tmp_path / ".env"]
+@pytest.mark.parametrize(
+    ("junk", "held"), [(["local.db"], []), (["dist/**"], ["dist/local.db", "local.db"])]
+)
+def test_only_a_junk_glob_naming_the_file_releases_a_high_value_name(tmp_path, junk, held) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("*.db\n")
+    (tmp_path / "local.db").write_bytes(b"x")
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "local.db").write_bytes(b"x")
+    _git(tmp_path, "add", ".gitignore")
+
+    found = scan_precious(tmp_path, precious_globs=[], junk_globs=junk, min_bytes=1024)
+
+    assert [item.path for item in found] == held
 
 
 def test_directory_measurement_is_bounded_and_conservative(tmp_path, monkeypatch) -> None:
@@ -189,7 +190,7 @@ def test_scan_fails_closed_when_git_cannot_describe_the_path(tmp_path) -> None:
 
 def test_status_parser_accepts_only_untracked_and_ignored_records() -> None:
     output = "x\0!!\0!! ignored name\0?? untracked\0 M tracked\0R  renamed\0old-name\0"
-    assert precious._status_paths(output) == ["ignored name", "untracked"]
+    assert precious._status_records(output) == [("!!", "ignored name"), ("??", "untracked")]
 
 
 def test_glob_matching_supports_nested_basenames_and_collapsed_directories() -> None:

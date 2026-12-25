@@ -1,15 +1,22 @@
 """Detect local-only content that needs protection before a worktree is removed.
 
 Git owns enumeration: ``status --ignored`` already applies the repository's ignore rules and
-collapses ignored directories.  This module only classifies those bounded records.  In
-particular, junk is rejected before any filesystem metadata call so dependency/build trees are
-never traversed merely to decide that they are disposable.
+collapses ignored directories.  Because one record can stand for a whole tree, every ignored
+folder is walked once, junk folders included, for high-value names (``precious_names``) and
+nested repositories.  Only names and file types are read, never contents, links are never
+followed, and a walk that cannot finish holds the worktree.
+
+A name does not hold the worktree when the file is part of an installed package or is a database
+that a tool generates (see :func:`_is_generated`).  Junk folders are never measured against
+the size threshold, and neither are folders that declare themselves a cache.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import functools
 import os
+import re
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -21,6 +28,7 @@ from .modules.config.contracts import (
     DEFAULT_JUNK_GLOBS,
     DEFAULT_PRECIOUS_GLOBS,
     DEFAULT_PRECIOUS_MIN_BYTES,
+    DEFAULT_PRECIOUS_NAMES,
 )
 
 # A directory that remains below the byte threshold must still have a hard work bound.  Reaching
@@ -28,6 +36,24 @@ from .modules.config.contracts import (
 # must prefer a false-positive review over silently declaring an incompletely measured tree safe.
 _DIRECTORY_ENTRY_LIMIT = 4096
 _DIRECTORY_DEPTH_LIMIT = 32
+# The most entries one worktree scan lists.  The largest worktree measured for bh-a5kqf7 had
+# under 40,000 ignored entries.
+_SCAN_ENTRY_LIMIT = 500_000
+
+# Written into a worktree by bh and its plugins, from data that lives elsewhere.
+_GENERATED_FILES = frozenset(
+    {
+        ".bh/otel.env",
+        ".bh/observability/otel.env",
+        ".repowise/wiki.db",
+        ".repowise/episodes/episodes.db",
+        ".repowise/sessions/sessions.db",
+    }
+)
+_GENERATED_FOLDERS = frozenset({".repowise"})  # the seeded index: not measured by size
+# https://bford.info/cachedir/ -- recognised by name, since contents are never read.
+_CACHE_TAG = "CACHEDIR.TAG"
+_UNREADABLE = "folder cannot be read"
 
 
 @dataclass(frozen=True)
@@ -36,8 +62,17 @@ class PreciousFile:
 
     path: str
     bytes: int
-    category: Literal["precious", "review"]
+    category: Literal["precious", "review", "unscanned"]
     matched_glob: str | None
+    note: str = ""  # why it is held, where the path and size do not say
+
+
+def describe(found: list[PreciousFile] | tuple[PreciousFile, ...], limit: int = 20) -> str:
+    """The held paths of one worktree, for a message."""
+    shown = [f"{item.path} ({item.note or f'{item.bytes} bytes'})" for item in found[:limit]]
+    if len(found) > limit:
+        shown.append(f"and {len(found) - limit} more")
+    return ", ".join(shown)
 
 
 def _run_git(*args, **kwargs):
@@ -144,13 +179,158 @@ def _bounded_bytes(path: Path, min_bytes: int) -> int:
     return metadata.st_size
 
 
-def _status_paths(output: str) -> list[str]:
+def _status_records(output: str) -> list[tuple[str, str]]:
     """Parse only ignored/untracked records from porcelain-v1's NUL format."""
-    paths: list[str] = []
+    records: list[tuple[str, str]] = []
     for record in output.split("\0"):
         if len(record) >= 4 and record[:2] in {"!!", "??"} and record[2] == " ":
-            paths.append(record[3:])
-    return paths
+            records.append((record[:2], record[3:]))
+    return records
+
+
+def _unreadable_paths(errors: str) -> list[str]:
+    """Folders ``git status`` could not open: whatever is in them is in no record."""
+    marker = "warning: could not open directory '"
+    return [
+        line[len(marker) :].rsplit("'", 1)[0]
+        for line in errors.splitlines()
+        if line.startswith(marker)
+    ]
+
+
+def _in_installed_package(root: Path, parts: tuple[str, ...]) -> bool:
+    """Whether a package manager put this file here: inside a package folder of a virtualenv's
+    ``site-packages``, or inside a ``node_modules`` package that has a ``package.json``.  A file
+    directly in ``.venv``, ``site-packages``, ``node_modules`` or a scope folder is not."""
+    for index in range(len(parts) - 3, 1, -1):
+        if (
+            parts[index] == "site-packages"
+            and parts[index - 1].startswith("python")
+            and parts[index - 2] in {"lib", "lib64"}
+            and root.joinpath(*parts[: index - 2], "pyvenv.cfg").is_file()
+        ):
+            return True
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index] == "node_modules":
+            scoped = any(part.startswith("@") for part in parts[index + 1 : index + 2])
+            end = index + (3 if scoped else 2)
+            return len(parts) > end and root.joinpath(*parts[:end], "package.json").is_file()
+    return False
+
+
+def _is_generated(root: Path, relative: str) -> bool:
+    """Whether a file with a high-value name is ordinary tool output all the same."""
+    parts = tuple(relative.split("/"))
+    if relative in _GENERATED_FILES:
+        return True
+    # mypy's SQLite cache: .mypy_cache/<python>/cache.db, or one cache.<n>.db per shard.
+    if (
+        len(parts) >= 3
+        and parts[-3] == ".mypy_cache"
+        and fnmatch.fnmatchcase(parts[-1], "cache*.db")
+    ):
+        return True
+    return _in_installed_package(root, parts)
+
+
+def _high_value(
+    root: Path, relative: str, names: tuple[str, ...], released: tuple[str, ...]
+) -> str | None:
+    """Return the name pattern that makes this file worth keeping, if one does.  *released* are
+    the junk globs that name files; those for whole folders do not release a name."""
+    basename = relative.rsplit("/", 1)[-1]
+    if _any_of(names).match(basename) is None or _is_generated(root, relative):
+        return None
+    if _glob_match(relative, released) is not None:
+        return None
+    return next(item for item in names if fnmatch.fnmatchcase(basename, item))
+
+
+@functools.lru_cache(maxsize=16)
+def _any_of(names: tuple[str, ...]) -> re.Pattern[str]:
+    """One expression for the whole name list: the walk tests every file against it."""
+    return re.compile("|".join(map(fnmatch.translate, names)) or r"(?!)")
+
+
+def _is_repository(entries: list[os.DirEntry]) -> bool:
+    """A checkout has ``.git``; a bare repository has ``HEAD``, ``objects`` and ``refs``."""
+    named = {entry.name: entry for entry in entries}
+    if ".git" in named:
+        return True
+    return {"HEAD", "objects", "refs"} <= named.keys() and all(
+        named[name].is_dir(follow_symlinks=False) for name in ("objects", "refs")
+    )
+
+
+def _printable(relative: str) -> str:
+    """A file name that is not valid text must not break the message that names it."""
+    return relative.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _walk_ignored(
+    root: Path,
+    top: str,
+    *,
+    names: tuple[str, ...],
+    released: tuple[str, ...],
+    measure: bool,
+    min_bytes: int,
+    budget: list[int],
+) -> tuple[list[PreciousFile], int]:
+    """Walk one ignored folder once: what in it holds the worktree, and its size.
+
+    The size is only counted when *measure*, and keeps the older work bound: a folder past the
+    entry or depth limit is treated as threshold-sized.  Cache folders do not count towards it.
+    *budget* is the number of entries the whole scan may still list.
+    """
+    found: list[PreciousFile] = []
+    total = visited = 0
+    stack: list[tuple[str, int, bool]] = [(top, 0, measure)]
+    while stack:
+        relative, depth, counting = stack.pop()
+        try:
+            with os.scandir(root / relative) as listing:
+                entries = []
+                for entry in listing:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        note = f"scan limit of {_SCAN_ENTRY_LIMIT} entries reached"
+                        return [*found, PreciousFile(f"{top}/", 0, "unscanned", None, note)], total
+                    entries.append(entry)
+            if _is_repository(entries):
+                note = "nested git repository"
+                found.append(PreciousFile(_printable(f"{relative}/"), 0, "precious", None, note))
+                continue
+            counting = counting and all(entry.name != _CACHE_TAG for entry in entries)
+            if counting:
+                visited += len(entries)
+                if visited > _DIRECTORY_ENTRY_LIMIT or depth > _DIRECTORY_DEPTH_LIMIT:
+                    total = max(total, min_bytes)
+            for entry in entries:
+                try:
+                    child = f"{relative}/{entry.name}"
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append((child, depth + 1, counting))
+                        continue
+                    pattern = (
+                        None if entry.is_symlink() else _high_value(root, child, names, released)
+                    )
+                    if pattern is None and not counting:
+                        continue
+                    size = entry.stat(follow_symlinks=False).st_size
+                    if counting:
+                        total += size
+                    if pattern is not None:
+                        found.append(PreciousFile(_printable(child), size, "precious", pattern))
+                except FileNotFoundError:
+                    continue  # raced a deletion: the rest of the folder still counts
+        except FileNotFoundError:
+            continue  # raced a deletion: nothing left here to protect
+        except OSError:
+            found.append(
+                PreciousFile(_printable(f"{relative}/"), 0, "unscanned", None, _UNREADABLE)
+            )
+    return found, total
 
 
 def scan_precious(
@@ -159,12 +339,16 @@ def scan_precious(
     precious_globs: list[str] | tuple[str, ...],
     junk_globs: list[str] | tuple[str, ...],
     min_bytes: int,
+    precious_names: list[str] | tuple[str, ...] = DEFAULT_PRECIOUS_NAMES,
 ) -> list[PreciousFile]:
-    """Return precious/review ignored and untracked content below *path*.
+    """Return what in *path* holds its worktree; an empty list means nothing does.
 
-    Precious globs win regardless of size.  Unknown paths are returned for review only when the
-    bounded measurement reaches ``min_bytes``.  Junk wins before either rule and, load-bearingly,
-    before any ``lstat`` or directory scan.
+    High-value names and nested repositories inside ignored content win over everything.  Junk
+    wins over the precious globs and the size threshold, except that a junk glob for a whole
+    folder (``dir/**``) does not hide the names inside it.  Precious globs win regardless of
+    size.  Unknown paths are returned for review when the bounded measurement reaches
+    ``min_bytes``.  A folder that cannot be read, or a scan past its bound, is returned as
+    ``unscanned``.
     """
     if min_bytes < 0:
         raise ValueError("min_bytes must be non-negative")
@@ -182,31 +366,91 @@ def scan_precious(
             "--untracked-files=normal",
         ],
         capture=True,
+        env={**os.environ, "LC_ALL": "C"},  # the warnings below are matched by their text
     )
     precious_patterns = tuple(str(item) for item in precious_globs)
+    names = tuple(str(item) for item in precious_names)
     # bd's native backup is a regenerable artifact, never user data the worktree retention
     # scanner should hold. Keep this mandatory even when a per-hive junk_globs override replaces
     # the normal defaults; an operator opting into backups should not make every seat unprunable.
     junk_patterns = tuple(dict.fromkeys((*map(str, junk_globs), *BD_BACKUP_STORE_GLOBS)))
-    found: list[PreciousFile] = []
+    found: list[PreciousFile] = [
+        PreciousFile(item, 0, "unscanned", None, _UNREADABLE)
+        for item in _unreadable_paths(result.stderr or "")
+    ]
+    released = tuple(item for item in junk_patterns if not item.endswith("/**"))
+    budget = [_SCAN_ENTRY_LIMIT]
 
-    for relative in _status_paths(result.stdout or ""):
-        if _glob_match(relative, junk_patterns) is not None:
+    for code, relative in _status_records(result.stdout or ""):
+        name = relative.rstrip("/")
+        if _glob_match(relative, BD_BACKUP_STORE_GLOBS) is not None:
             continue
+        junk = _glob_match(relative, junk_patterns)
         matched = _glob_match(relative, precious_patterns)
-        size = _bounded_bytes(root / relative.rstrip("/"), min_bytes)
+        if code == "??":  # not ignored: git and the dirty check already see it
+            if junk is not None:
+                continue
+            size = _bounded_bytes(root / name, min_bytes)
+        else:
+            try:
+                metadata = (root / name).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                found.append(PreciousFile(relative, 0, "unscanned", None, _UNREADABLE))
+                continue
+            if stat.S_ISLNK(metadata.st_mode):
+                continue  # removing a link loses nothing behind it
+            if stat.S_ISDIR(metadata.st_mode):
+                inside, size = _walk_ignored(
+                    root,
+                    name,
+                    names=names,
+                    released=released,
+                    measure=junk is None and name not in _GENERATED_FOLDERS,
+                    min_bytes=min_bytes,
+                    budget=budget,
+                )
+                found.extend(inside)
+                if junk is not None or any(item.path == relative for item in inside):
+                    continue
+            else:
+                if name in _GENERATED_FILES:
+                    continue
+                size = metadata.st_size
+                pattern = _high_value(root, name, names, released)
+                if pattern is not None:
+                    found.append(PreciousFile(relative, size, "precious", pattern))
+                    continue
+                if junk is not None:
+                    continue
         if matched is not None:
             found.append(PreciousFile(relative, size, "precious", matched))
         elif size >= min_bytes:
             found.append(PreciousFile(relative, size, "review", None))
 
-    return sorted(found, key=lambda item: item.path)
+    return sorted(set(found), key=lambda item: item.path)
+
+
+def scan_worktree(path: str | Path, settings, cfg, entry) -> list[PreciousFile]:
+    """The one check of whether a worktree holds something worth keeping, with the hive's
+    configured lists.  ``status``, ``prune``, ``merge`` and ``finish`` all use it."""
+    return scan_precious(
+        path,
+        precious_globs=settings.precious_globs(cfg, entry),
+        junk_globs=settings.junk_globs(cfg, entry),
+        min_bytes=settings.precious_min_bytes(cfg, entry),
+        precious_names=settings.precious_names(cfg, entry),
+    )
 
 
 __all__ = [
     "DEFAULT_JUNK_GLOBS",
     "DEFAULT_PRECIOUS_GLOBS",
     "DEFAULT_PRECIOUS_MIN_BYTES",
+    "DEFAULT_PRECIOUS_NAMES",
     "PreciousFile",
+    "describe",
     "scan_precious",
+    "scan_worktree",
 ]
