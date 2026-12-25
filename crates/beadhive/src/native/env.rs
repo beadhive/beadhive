@@ -23,7 +23,7 @@ pub(crate) struct Env {
 /// implements itself, variables shown not to change the output or the effects of a
 /// read-only command, and variables every port they reach implements itself or delegates
 /// on. Anything else named `BH_*` delegates.
-const ALLOWED_BH_VARS: [&str; 20] = [
+const ALLOWED_BH_VARS: [&str; 21] = [
     // The shim's own (src/lib.rs, src/guard.rs, src/process.rs, src/uv.rs).
     "BH_NATIVE",
     // The fallback counter's opt-in (src/native/counter.rs): read by the shim only.
@@ -64,6 +64,11 @@ const ALLOWED_BH_VARS: [&str; 20] = [
     "BH_DEV",
     "BH_BD_PASS_ENABLED",
     "BH_DEBUG",
+    // Pass-through (bh-7l8l28): agent sessions export it. The payload reads it in one place,
+    // `cache_locality.resolve_cache`, to choose where a framework's dependency cache goes
+    // when a command is provisioned or validated. No native-owned operation reaches that
+    // (`docs/NATIVE.md`, the seat and session variables).
+    "BH_DURABLE_CACHE_DIR",
 ];
 
 impl Env {

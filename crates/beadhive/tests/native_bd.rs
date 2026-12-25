@@ -16,7 +16,7 @@
 //! - The switch's variables (bh-8snmro): with `BH_BD_PASS_ENABLED`, `BH_DEBUG` or
 //!   `BH_DEV` set, the shim answers exactly as the payload does (run through
 //!   `tests/fixtures/config_parity.py` in the same world), or delegates where the payload
-//!   refuses.
+//!   refuses. `BH_DURABLE_CACHE_DIR` (bh-7l8l28) is one more such case.
 //!
 //! - Hive routing (bh-huzz9g): `bh --hive <hive> bd ...` and `bh -a bd ...` answer
 //!   exactly as the payload does in the same world (frames, skip lines, the summary, the
@@ -413,6 +413,12 @@ fn switch_cases() -> Vec<SwitchCase> {
         case("dev-seat", true, &[("BH_DEV", "dev/x")], true),
         case("controller-seat", true, &[("BH_DEV", "ctrl/watch")], true),
         case("dev-seat-over-off", false, &[("BH_DEV", "dev/x")], false),
+        case(
+            "durable-cache-dir",
+            true,
+            &[("BH_DURABLE_CACHE_DIR", "/nonexistent/planted-cache")],
+            true,
+        ),
     ]
 }
 
