@@ -668,6 +668,22 @@ fn a_verified_entry_answers_what_python_serves_from_it_and_both_sides_agree_on_i
             "{case:?}"
         );
     }
+    // A variable the ports are indifferent to (bh-7l8l28) still hits, with the same bytes.
+    let (package, purelib) = payload(&report);
+    let mut cached = env.clone();
+    cached.push(("BH_DURABLE_CACHE_DIR".into(), world.text("planted-cache")));
+    for (case, python) in CASES.iter().zip(served(&report, &CASES)) {
+        let args: Vec<OsString> = case.argv.iter().map(OsString::from).collect();
+        let cwd = world.root.join(case.cwd);
+        let (stdout, _, _) =
+            decide_for_conformance(&args, os_pairs(&cached), &cwd, NOW, &package, &purelib)
+                .unwrap_or_else(|reason| panic!("{case:?} delegated: {reason}"));
+        assert_eq!(
+            String::from_utf8(stdout).unwrap(),
+            at(&python, "stdout").as_str().unwrap(),
+            "{case:?}"
+        );
+    }
     // The hive context names the hive: the answer is not Python's silent exit.
     let python = served(&report, &CASES);
     let context = at(python.get(6).unwrap(), "stdout")

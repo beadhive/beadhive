@@ -414,6 +414,32 @@ fn the_seat_variables_answer_natively() {
     }
 }
 
+/// `BH_DURABLE_CACHE_DIR` places a framework cache at provisioning (bh-7l8l28): `config
+/// get` does not read it, so it answers as it does unset. Another spelling of it, and the
+/// cache variables beside it, stay Python's.
+#[test]
+fn the_durable_cache_variable_answers_natively_and_its_neighbours_do_not() {
+    let w = World::new("durable-cache-env");
+    let args = ["config", "get", "work.max_commits"];
+    answered(
+        &w.run(
+            &args,
+            &[("BH_DURABLE_CACHE_DIR", Some("/nonexistent/planted-cache"))],
+        ),
+        "4\n",
+        "",
+        0,
+    );
+    for name in [
+        "bh_durable_cache_dir",
+        "BH_DURABLE_CACHE_DIRS",
+        "BH_TMPFS_CACHE_DIR",
+        "BH_CACHE_MIN_FREE_BYTES",
+    ] {
+        delegated(&w.run(&args, &[(name, Some("planted"))]), name);
+    }
+}
+
 #[test]
 fn recognise_or_delegate() {
     let w = World::new("argv");

@@ -61,6 +61,23 @@ row to Python in planted worlds:
   non-ASCII letter, a validation command with a tab, a null `kind`), each written into a real
   answerable entry by Python, and every op delegates.
 
+## Seat and session variables {#session-variables}
+
+A `BH_*` variable the ports have not been shown to be indifferent to delegates every native
+operation. These, which seats and agent sessions export, pass
+(`crates/beadhive/src/native/env.rs` holds the whole list):
+
+- `BH_DEV`, `BH_BD_PASS_ENABLED`, `BH_DEBUG` (bh-8snmro): the passthrough port implements the
+  switch's precedence, and `config set`/`unset` delegate on a controller seat.
+- `BH_DURABLE_CACHE_DIR` (bh-7l8l28). Audit: the payload reads it in one place,
+  `resolve_cache` in `src/beadhive/cache_locality.py`, to choose the durable cache root for a
+  framework's dependencies (its only other appearance there is the text of a refusal). That
+  runs when a command is provisioned in a worktree (`worktree_init_adapters`), in a
+  validation run and in the module's own command line. None of the native-owned operations
+  reaches any of them, so neither their output nor their effects depend on it. `bd` and `git`
+  inherit it on both sides alike. Any other spelling of it, and the other cache variables
+  (`BH_TMPFS_CACHE_DIR`, `BH_CACHE_MIN_FREE_BYTES`, ...), still delegate.
+
 ## Section 6, row by row {#section-6}
 
 `every_section_6_row_answers_as_python_serves_or_delegates` writes one real entry with Python,
