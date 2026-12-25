@@ -1117,7 +1117,13 @@ class BdEngine:
         fsck_timeout = int(info.fsck)
         push_env = transfer_env(args, cwd, env=layered, info=info)
         started = time.monotonic()
-        pushed = self._state_call(args, cwd, actor=actor, timeout=fsck_timeout + 60.0, env=push_env)
+        # the claim's pull record follows what this push sends (bh-izfwlg)
+        pull_skip = importlib.import_module("beadhive.modules.work.adapters.state_pull")
+        with pull_skip.pushing(cwd) as sent:
+            pushed = self._state_call(
+                args, cwd, actor=actor, timeout=fsck_timeout + 60.0, env=push_env
+            )
+            sent(pushed.returncode == 0)
         elapsed = time.monotonic() - started
         stderr = (getattr(pushed, "stderr", "") or "").lower()
         if pushed.returncode and "fsck" in stderr and "timed out" in stderr:
@@ -1273,8 +1279,15 @@ class BdEngine:
             else None
         )
         if store is None:
-            return run_pull()
-        return replica.replica_pull(store, run_pull, remote=remote or "origin", where=str(cwd))
+            pulled = run_pull()
+        else:
+            pulled = replica.replica_pull(
+                store, run_pull, remote=remote or "origin", where=str(cwd)
+            )
+        if pulled.returncode != 0 and cwd is not None:
+            # a failed pull of any origin voids the claim's skip proof (bh-izfwlg)
+            importlib.import_module("beadhive.state_push").forget_pull_record(cwd)
+        return pulled
 
     # ---- remote lifecycle (bh-b1scz.3; docs/design/hq-dolt-remote-descriptor-adr.md) ----
 
@@ -1772,7 +1785,14 @@ class BdEngine:
     def backup_restore(self, cwd, source, *, actor=""):
         # `bd backup restore <source> --force` — the connection-oriented counterpart to
         # `backup` above, so restore works regardless of which mode is serving `cwd` too.
-        return self._state_call(["backup", "restore", str(source), "--force"], cwd, actor=actor)
+        # a restored store may hold less than the remote, so the next claim pulls (bh-izfwlg);
+        # removed again afterwards, for a pull that finished while the restore ran
+        state_push = importlib.import_module("beadhive.state_push")
+        state_push.forget_pull_record(cwd)
+        try:
+            return self._state_call(["backup", "restore", str(source), "--force"], cwd, actor=actor)
+        finally:
+            state_push.forget_pull_record(cwd)
 
     def bootstrap(self, cwd, *, env=None):
         # Extracted from hub.py's `_fetch_cache()` ("bootstrap pulls refs/dolt/data"). Same

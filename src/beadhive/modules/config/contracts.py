@@ -3404,6 +3404,23 @@ class WorkConfig(_Section):
             "of CPU per verb."
         ),
     )
+    state_pull: Literal["auto", "always"] = Field(
+        "auto",
+        description=(
+            "Whether claim/resume/next may skip their bead-state pull: auto (skip only when the "
+            "hive is single-writer, this host is proven its current writer and a pull has "
+            "succeeded since it became that) | always (pull every time). The pull is a refresh, "
+            "not a lock."
+        ),
+    )
+    state_pull_hq_timeout: float = Field(
+        5.0,
+        gt=0,
+        description=(
+            "Total seconds work.state_pull: auto may wait for HQ to show the hive's lease; "
+            "past it the claim pulls."
+        ),
+    )
     integration_branch: str = Field(
         "main", description="Base the bead branch merges back to / is measured against."
     )
