@@ -26,9 +26,8 @@
 //!    working directory or any directory above it, a pending `~/.ws` migration, `--help`,
 //!    `-h`, `--dry-run`, `-V` or `--version` anywhere in argv, the setup gate (a gated
 //!    verb needs `<home>/setup-state.json` saying `setup: true`), and the
-//!    unpublished-state line (it delegates unless argv silences the line,
-//!    `hive.sync.unpublished_after` is `off`, or neither the push log's tail nor the
-//!    unpushed markers hold anything it could report).
+//!    unpublished-state line (it delegates unless argv silences the line, or
+//!    [`super::unpublished`] shows Python would print none).
 //! 5. **The entry**: each `<32 hex>.json` file of the directory that is an owner-only
 //!    regular file (opened `O_NOFOLLOW`, checked with `fstat`) and parses as a JSON
 //!    object of schema 2 is a candidate. It verifies when it sits under the name Python's
@@ -57,7 +56,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -67,7 +66,7 @@ use rustix::fs::{Mode, OFlags};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::{absent, Paths, Refusal};
+use super::{absent, unpublished, Paths, Refusal};
 use crate::native::Env;
 
 /// The entry directory under `<home>/state` (`config_store.SHARED_EFFECTIVE_DIR`).
@@ -183,14 +182,6 @@ const CHANGES_STARTUP: [&str; 5] = ["--help", "-h", "--dry-run", "-V", "--versio
 /// argv tokens that silence the unpublished-state line
 /// (`_warn_unpublished_state_best_effort`).
 const SILENCES_UNPUBLISHED: [&str; 4] = ["--json", "-j", "--quiet", "-q"];
-/// `state_unpublished.LOG_NAME` under `<home>/logs`, the tail it reads and the bytes
-/// every failed-push line it could report holds.
-const PUSH_LOG: [&str; 2] = ["logs", "state-push.log"];
-const PUSH_LOG_TAIL: u64 = 256 * 1024;
-const FAILED_PUSH: &str = "⚠ state push";
-/// `state_unpublished.default_marker_dir` and `FLUSH_SUFFIX`.
-const PUSH_MARKERS: [&str; 2] = ["run", "state-push"];
-const PUSH_MARKER_SUFFIX: &str = ".flush.json";
 /// `observaloop_env._ENV_REL` and `_LEGACY_ENV_REL`.
 const TELEMETRY_OVERLAYS: [&str; 2] = [".bh/observability/otel.env", ".bh/otel.env"];
 /// The writer keeps 16 entries and 8 verdict files; a directory far past that is doubt.
@@ -297,7 +288,7 @@ pub(crate) fn read(
         .iter()
         .any(|a| SILENCES_UNPUBLISHED.contains(&a.as_str()))
     {
-        nothing_unpublished(&home, &doc)?;
+        unpublished::check(&home, &doc, inputs.now()?)?;
     }
     let stderr: Vec<u8> = lines
         .iter()
@@ -425,7 +416,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Python's `str.isspace`: Unicode whitespace and the four ASCII separators Rust omits.
-fn py_space(c: char) -> bool {
+pub(super) fn py_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
@@ -596,55 +587,6 @@ fn telemetry_off(doc: &Value) -> Result<(), Refusal> {
     }
 }
 
-/// Python's startup would print no unpublished-state line: the line is `off`, or nothing
-/// it could report exists (no unpushed marker, no failed push in the push log's tail).
-fn nothing_unpublished(home: &Path, doc: &Value) -> Result<(), Refusal> {
-    const MAY_PRINT: Refusal = "unpublished state Python's startup may report";
-    let off = doc
-        .pointer("/hive/sync/unpublished_after")
-        .and_then(Value::as_str)
-        .is_some_and(|v| v.is_ascii() && v.trim_matches(py_space).eq_ignore_ascii_case("off"));
-    if off {
-        return Ok(());
-    }
-    match fs::read_dir(
-        PUSH_MARKERS
-            .iter()
-            .fold(home.to_path_buf(), |p, s| p.join(s)),
-    ) {
-        Err(error) if absent(error.kind()) => {}
-        Err(_) => return Err(MAY_PRINT),
-        Ok(listing) => {
-            for item in listing {
-                let name = item.map_err(|_| MAY_PRINT)?.file_name();
-                if name
-                    .to_str()
-                    .is_none_or(|n| n.ends_with(PUSH_MARKER_SUFFIX))
-                {
-                    return Err(MAY_PRINT);
-                }
-            }
-        }
-    }
-    let mut log = match File::open(PUSH_LOG.iter().fold(home.to_path_buf(), |p, s| p.join(s))) {
-        Err(error) if absent(error.kind()) => return Ok(()),
-        Err(_) => return Err(MAY_PRINT),
-        Ok(log) => log,
-    };
-    let size = log.metadata().map_err(|_| MAY_PRINT)?.len();
-    log.seek(SeekFrom::Start(size.saturating_sub(PUSH_LOG_TAIL)))
-        .map_err(|_| MAY_PRINT)?;
-    let mut tail = Vec::new();
-    log.read_to_end(&mut tail).map_err(|_| MAY_PRINT)?;
-    if tail
-        .windows(FAILED_PUSH.len())
-        .any(|w| w == FAILED_PUSH.as_bytes())
-    {
-        return Err(MAY_PRINT);
-    }
-    Ok(())
-}
-
 /// A name the writer gives an entry: 32 lower-case hex digits and `.json`.
 fn entry_name(name: &str) -> bool {
     name.strip_suffix(".json").is_some_and(|stem| {
@@ -797,7 +739,7 @@ fn verify(
     }
 }
 
-const NOT_THIS_ROUTE: Refusal = "an entry not on the api route in trusted mode";
+const NOT_THIS_ROUTE: Refusal = "an entry not on the api or sql route in trusted mode";
 
 /// The entry's route agrees with the one Python would key on for this host, read from the
 /// effective config's `hq` section (the HOST layer wins the merge, and `BH_HQ_ROUTE`
@@ -829,7 +771,7 @@ fn route_holds(
         };
     }
     if !sql_host {
-        return Err(NOT_THIS_ROUTE);
+        return Err("an sql-route entry on a host not on the SQL route");
     }
     if hq("/sql/floor_path").and_then(Value::as_str) != Some(floor_path) {
         return Err("a restore floor the host config does not name");
@@ -1214,7 +1156,10 @@ mod tests {
         api.edit(|e| {
             e.insert("route".into(), json!("sql"));
         });
-        assert_eq!(api.refusal(), NOT_THIS_ROUTE);
+        assert_eq!(
+            api.refusal(),
+            "an sql-route entry on a host not on the SQL route"
+        );
         // An SQL entry whose floor is not the one the host config names.
         let other = w.path("bh/state/other-floor.json");
         private(&other, &sql_floor(HEAD));
@@ -1288,7 +1233,10 @@ mod tests {
         w.edit(|e| {
             e.insert("route".into(), json!("sql"));
         });
-        assert_eq!(w.refusal(), "an entry not on the api route in trusted mode");
+        assert_eq!(
+            w.refusal(),
+            "an sql-route entry on a host not on the SQL route"
+        );
     }
 
     #[test]
@@ -1317,7 +1265,10 @@ mod tests {
         w.edit(|e| {
             e.insert("authority_mode".into(), json!("signed"));
         });
-        assert_eq!(w.refusal(), "an entry not on the api route in trusted mode");
+        assert_eq!(
+            w.refusal(),
+            "an entry not on the api or sql route in trusted mode"
+        );
         let env = w.env_with(&[("BH_HQ_AUTHORITY_MODE", "signed")], &[]);
         assert!(w.read_as(&env, &GET, NOW).is_err());
     }
@@ -1779,13 +1730,13 @@ mod tests {
         let log = w.path("bh/logs/state-push.log");
         fs::write(
             &log,
-            "2026-12-15T00:00:00+00:00 pid=1 ✓ state pushed store=ab\n",
+            "1970-01-02T00:00:00+00:00 pid=1 ✓ state pushed in 1s store=ab\n",
         )
         .unwrap();
         assert!(w.read().is_ok());
         fs::write(
             &log,
-            "2026-12-15T00:00:00+00:00 pid=1 ⚠ state push failed store=ab: x\n",
+            "1970-01-02T00:00:00+00:00 pid=1 ⚠ state push failed store=ab: x\n",
         )
         .unwrap();
         assert_eq!(w.refusal(), "unpublished state Python's startup may report");

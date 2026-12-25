@@ -60,6 +60,8 @@ pub mod edit;
 #[cfg(unix)]
 pub mod entry;
 pub mod subset;
+#[cfg(unix)]
+pub mod unpublished;
 mod yaml;
 
 /// Off Unix there is no entry reader (it needs `O_NOFOLLOW` and the owning uid): every
