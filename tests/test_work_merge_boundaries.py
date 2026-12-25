@@ -11,7 +11,6 @@ from beadhive import work, work_group, work_logic, work_merge, work_refine, work
 
 MERGE_OPERATIONS = (
     "_delete_branch",
-    "_teardown_coordinator_seat",
     "_rollback_or_keep",
     "_pr_ref",
     "_close_swarm_bead",

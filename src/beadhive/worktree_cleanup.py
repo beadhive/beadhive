@@ -437,10 +437,11 @@ def impl_prune(hive=""):
 
 
 def impl_reclaim_merged(hive, ref) -> bool:
-    """Remove a MERGED bead's worktree after a clean ``work merge`` / ``work finish`` (the branch
-    stays the durable artifact). Never loses work: a tree with uncommitted or untracked changes
-    (``git status --porcelain``; ignored caches like ``.venv`` do not count) or an unreadable
-    status is kept with a warning. Returns True iff the worktree was removed or already absent."""
+    """Remove a MERGED bead's or epic's worktree after a clean ``work merge`` / ``finish`` /
+    ``land``. The branch stays; an epic's caller deletes it, and only when this returned True.
+    Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``;
+    ignored caches like ``.venv`` do not count) or an unreadable status is kept with a warning.
+    Returns True iff the worktree was removed or already absent."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
     target = wt_dir(entry, _leaf(ref))
@@ -449,8 +450,10 @@ def impl_reclaim_merged(hive, ref) -> bool:
     res = _run_git(["git", "-C", str(target), "status", "--porcelain"], check=False, capture=True)
     if res.returncode != 0 or (getattr(res, "stdout", "") or "").strip():
         typer.echo(
-            f"⚠ kept {target}: uncommitted changes (or unreadable status); the branch is merged "
-            f"— inspect, then `{config.BINARY_ALIAS} worktree rm` it",
+            f"⚠ kept {target} and its branch: uncommitted changes (or unreadable status); the "
+            f"branch is merged — copy what you need elsewhere (prune deletes commits added here), "
+            f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']} "
+            "--force`",
             err=True,
         )
         return False

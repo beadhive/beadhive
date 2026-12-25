@@ -32,24 +32,6 @@ def impl__delete_branch(api, main, branch):
         api.typer.echo(f"⚠ landed but failed to delete {branch} — delete it manually", err=True)
 
 
-def impl__teardown_coordinator_seat(api, cfg, hive, epic):
-    """Best-effort removal of a coordinator seat worktree after its molecule lands (mirrors
-    `merge --rm`). Runs BEFORE `_delete_branch` so the container branch isn't checked out (a
-    `git branch -d` on a still-attached branch fails). No-op when the seat was never provisioned
-    (a Phase-A / separate-merger land drove from the main clone) — a removal failure only warns,
-    never blocks the completed land."""
-    _entry, _main, target, _branch = api.worktree.locate(cfg, hive, epic, kind="epic")
-    if not target.exists():
-        return
-    try:
-        api.worktree.remove(hive, epic, force=True)
-    except api.typer.Exit:
-        api.typer.echo(
-            f"⚠ landed but failed to remove coordinator seat {target} — remove it manually",
-            err=True,
-        )
-
-
 def impl__rollback_or_keep(api, entry, main, base, pre, slot_attrs, merged):
     """Handle a RED post-merge re-validation while still holding the slot: roll `base` back to its
     pre-merge sha `pre` IFF the branch is safe to rewrite (local/unpushed) and that undoes this
@@ -634,8 +616,10 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
         if not kept:
             api._close_molecule_origin_reports(origin_reports, epic, main)
             api._close_swarm_bead(epic, main)
-            api._teardown_coordinator_seat(cfg, hive, epic)
-            api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+            # The seat goes first: a checked-out branch cannot be deleted, so a kept seat keeps it.
+            reclaimed = api.worktree.reclaim_merged(hive, epic)
+            if reclaimed:
+                api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
     if kept:
         api.typer.echo(api.work_logic.kept_open_line(epic, kept))
         return
@@ -648,10 +632,10 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
             err=True,
         )
         raise api.typer.Exit(1)
+    cleaned = ", tore down the seat, deleted the container" if reclaimed else ""
     api.typer.echo(
         f"✓ molecule {epic} was already landed ({mol_branch} → {base}) — reconciled "
-        f"bookkeeping (closed {epic}, tore down the seat, deleted the container; no re-merge); "
-        f"{why}"
+        f"bookkeeping (closed {epic}{cleaned}; no re-merge); {why}"
     )
     _durable_push(api, cfg, main, f"finish {epic}")
 
@@ -1026,8 +1010,9 @@ def _land_molecule(
         if not kept:
             api._close_molecule_origin_reports(origin_reports, epic, main)
             api._close_swarm_bead(epic, main)
-            api._teardown_coordinator_seat(cfg, hive, epic)
-            api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
+            # The seat goes first: a checked-out branch cannot be deleted, so a kept seat keeps it.
+            if api.worktree.reclaim_merged(hive, epic):
+                api._delete_branch(api.worktree.clone_for_branch(entry, base), mol_branch)
     api.otel.record_merge_duration(api.time.perf_counter() - started, {"bh.merge.kind": "molecule"})
     try:
         api._emit_cycle(epic_data, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)})
@@ -1130,14 +1115,17 @@ def impl_land(api, bead, hive):
         )
         raise api.typer.Exit(1)
     api._clear_review_label(bead, data, main)
+    reclaimed = True
     if api._is_epic(data):
         api._close_land_origin_reports(bead, main)
         api._close_swarm_bead(bead, main)
-        api._teardown_coordinator_seat(cfg, hive, bead)
-    api._prune_landed_hive(entry)
+        reclaimed = api.worktree.reclaim_merged(hive, bead)
+    if reclaimed:  # prune ignores .beads/*.jsonl edits, so it could remove a seat just kept
+        api._prune_landed_hive(entry)
     api.otel.count_bead_transition("pr_landed")
     api.typer.echo(
-        f"✓ {ref} merged — closed {bead} (close_reason: {reason}); reaped any SAFE worktree(s)"
+        f"✓ {ref} merged — closed {bead} (close_reason: {reason})"
+        f"{'; reaped any SAFE worktree(s)' if reclaimed else ''}"
     )
 
 

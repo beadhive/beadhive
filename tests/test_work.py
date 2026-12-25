@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -26,11 +27,13 @@ from unittest.mock import MagicMock
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
 from beadhive import bd as bd_mod
 from beadhive import (
     bd_cli,
     claim_authority,
+    cli,
     config,
     config_store,
     ghpr,
@@ -6879,6 +6882,94 @@ def test_finish_tears_down_coordinator_seat(hive, fakebd):
     assert not seat.exists()  # seat worktree torn down
     assert not worktree._branch_exists(hive.main, "wt/bead/epic/mr-1")  # container branch deleted
     assert fakebd.beads["mr-1"]["status"] == "closed"
+
+
+def _finish_epic(hive, fakebd, fakegh):
+    work.finish(epic=_TEMPLATE_EPIC, hive="myrepo")
+
+
+def _refinish_landed_epic(hive, fakebd, fakegh):
+    """The land happens with the epic held open by a blocker; the re-run reconciles it."""
+    fakebd.beads[_TEMPLATE_EPIC]["dependencies"] = [_blocks("mr-blk")]
+    work.finish(epic=_TEMPLATE_EPIC, hive="myrepo")
+    assert fakebd.beads[_TEMPLATE_EPIC]["status"] != "closed"
+    fakebd.beads[_TEMPLATE_EPIC]["dependencies"][0]["status"] = "closed"
+    work.finish(epic=_TEMPLATE_EPIC, hive="myrepo")
+
+
+def _land_epic_pr(hive, fakebd, fakegh):
+    hive.cfg_path.write_text(CONFIG_YAML_PR)
+    work.finish(epic=_TEMPLATE_EPIC, hive="myrepo")
+    fakegh.prs = [{"number": 8, "url": fakegh.create_url, "state": "MERGED"}]
+    work.land(bead=_TEMPLATE_EPIC, hive="myrepo")
+
+
+_EPIC_LANDS = [_finish_epic, _refinish_landed_epic, _land_epic_pr]
+
+
+def _epic_seat(hive, fakebd):
+    """The worktree of an approved epic that is ready to land."""
+    seat = _restored_landed_children(hive, fakebd, count=1)
+    work.submit(bead=_TEMPLATE_EPIC, as_="disp/lead", hive="myrepo")
+    fakebd.resolve_review(_TEMPLATE_EPIC)
+    assert (seat / "child-1.txt").exists()
+    return seat
+
+
+@pytest.mark.parametrize("land", _EPIC_LANDS)
+@pytest.mark.parametrize("state", ["modified", "untracked", "export", "unreadable"])
+def test_landing_an_epic_keeps_unsaved_work_in_its_worktree(
+    hive, fakebd, fakegh, capsys, land, state
+):
+    """bh-6qoldc: the epic lands and closes, but its worktree and branch stay, reported once
+    with a command that removes the worktree."""
+    seat = _epic_seat(hive, fakebd)
+    if state == "unreadable":
+        saved = Path(_git("rev-parse", "--absolute-git-dir", cwd=seat).stdout.strip()) / "index"
+    else:
+        # `worktree prune`, which a PR land runs next, does not count a bead export as a change
+        names = {"modified": "child-1.txt", "untracked": "notes.md", "export": ".beads/x.jsonl"}
+        saved = seat / names[state]
+        saved.parent.mkdir(exist_ok=True)
+    saved.write_text("not committed")
+    capsys.readouterr()
+
+    land(hive, fakebd, fakegh)
+
+    assert fakebd.beads[_TEMPLATE_EPIC]["status"] == "closed"
+    assert saved.exists() and saved.read_text() == "not committed"
+    assert worktree._branch_exists(hive.main, f"wt/bead/epic/{_TEMPLATE_EPIC}")
+    captured = capsys.readouterr()
+    warnings = [line for line in captured.err.splitlines() if str(seat) in line]
+    assert len(warnings) == 1 and "and its branch" in warnings[0]
+    assert "failed to delete" not in captured.err
+    assert "tore down" not in captured.out and "reaped" not in captured.out
+
+    command = shlex.split(warnings[0].split("`")[1])
+    assert command[0] == config.BINARY_ALIAS
+    result = CliRunner().invoke(cli.app, command[1:])
+    assert result.exit_code == 0, result.output
+    assert not seat.exists()
+
+
+@pytest.mark.parametrize("land", _EPIC_LANDS)
+def test_landing_an_epic_removes_a_worktree_with_only_ignored_files(
+    hive, fakebd, fakegh, capsys, land
+):
+    seat = _epic_seat(hive, fakebd)
+    exclude = hive.main / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(".venv/\n")
+    (seat / ".venv").mkdir()
+    (seat / ".venv" / "cache").write_text("x")
+
+    land(hive, fakebd, fakegh)
+
+    assert fakebd.beads[_TEMPLATE_EPIC]["status"] == "closed"
+    assert not seat.exists()
+    assert "kept" not in capsys.readouterr().err
+    if land is not _land_epic_pr:  # a PR land leaves the pushed branch alone
+        assert not worktree._branch_exists(hive.main, f"wt/bead/epic/{_TEMPLATE_EPIC}")
 
 
 def test_start_rejects_non_epic(hive, fakebd):
