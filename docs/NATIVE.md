@@ -7,12 +7,42 @@ same status. Otherwise the shim delegates: it hands the invocation to the payloa
 nothing has been printed yet. `BH_NATIVE=0` (or any value other than empty) sends every command
 to the payload.
 
-On a trusted `hq.route: api` host the shim can also answer from the payload's own cache of the
-effective config: the schema-2 entry ([HQ.md](HQ.md#config-cache-schema-2), option (b) of
-[the native fleet options spike](spikes/bh-bevbqq-native-fleet-options.md)). This page records
-the audit of that path (bh-6f57nv): what each native op reads of a merged payload, how each row
-of the spike's section 6 behaves on both sides, how a native answer is written, what is still
-not closed, and how to measure the factory's real hit rate.
+On a trusted HQ host (`hq.route: api` or `sql`) the shim can also answer from the payload's own
+cache of the effective config: the schema-2 entry ([HQ.md](HQ.md#config-cache-schema-2), option (b)
+of [the native fleet options spike](spikes/bh-bevbqq-native-fleet-options.md)). This page records
+the audit of that path (bh-6f57nv): what each native op reads of a merged payload, how each row of
+the spike's section 6 behaves on both sides, how a native answer is written, what is still not
+closed, and how to measure the factory's real hit rate.
+
+## The SQL route {#sql-route}
+
+The verdict (bh-9g9b47) is GO: every check Python makes before it serves an entry on the SQL route
+can be made natively, with no SQL client and no new entry format. Python's read is
+`config_store._shared_effective`; its key is `_shared_key`.
+
+| Python checks | How native checks it |
+|---|---|
+| `BH_HQ_CONFIG_CACHE` is not off | the same values refuse before any entry is read |
+| the route (`configured_route`: `BH_HQ_ROUTE`, `hq.route`, `hq.mode: api`, else `sql`) is the entry's | the startup gate refuses any `BH_HQ_ROUTE`; `env_sha256` and `host_sha256` pin the rest, and the entry's route must agree with the payload's `hq` section (`route_holds`): an `sql` entry only where it selects `sql` with `hq.sql.enabled: true`, an `api` entry never there |
+| `hq.sql.floor_path` is absolute and is the entry's `floor_path` | an absolute `floor_path` equal to the payload's `hq.sql.floor_path` |
+| the authority mode is `trusted`, and is the entry's | the entry says `trusted`, under the same `env_sha256`, HOST bytes and learned fleet state files |
+| the code identity | recomputed from the payload the shim would run |
+| the HOST mapping's digest | `host_sha256`, the digest of the HOST file's bytes (stricter), and the entry's file name |
+| the entry is owner-only, of schema 2, with its payload digest | the same, and the directory is owner-only too |
+| the restore floor is owner-only and has the bytes the entry digested | the same |
+| `fetched_at <= now < valid_until`, at most 300 s apart | the same |
+
+Python's writer adds one check on this route (`_remember_shared_effective`): the floor's `head`
+is the revision it read. Python's read does not repeat it, because the floor's bytes are pinned.
+Native repeats it and delegates on a floor that is not a JSON object naming the entry's revision.
+The writer's other conditions (a live read, nothing moved under it) are what the entry's
+existence records.
+
+An entry exists only after a command read HQ live. With the elected-tenure cache on (`hq.sql`
+hosts with `hq.tenure_cache` set or a learned trust profile, [HQ.md](HQ.md#tenure-cache)), a
+command served from the tenure record writes no entry, so such a host is answered only in the
+window after a live read. This reader does not change that. How often it happens on a real host
+is what [the hit-rate procedure](#measure) measures.
 
 ## Per-op audit {#per-op-audit}
 

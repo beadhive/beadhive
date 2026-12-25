@@ -800,7 +800,9 @@ Python's fields (schema 1, unchanged; Python's reader checks every one of them):
   are not followed through symlinks and ``__pycache__`` is skipped), and
   ``"<realpath(purelib)>:<st_mtime_ns>"`` of the interpreter's ``purelib``. A native reader
   recomputes it from the payload the shim would exec, never from paths an entry names.
-* ``route`` (str): the HQ route; a native reader answers only for ``"api"``.
+* ``route`` (str): the HQ route, ``"api"`` or ``"sql"``. A native reader holds it to the route
+  the payload's ``hq`` section selects and, for ``"sql"``, also requires ``floor_path`` to be
+  its ``hq.sql.floor_path`` and that floor's ``head`` to be ``revision``.
 * ``host`` (str): sha256 hex of the validated HOST mapping as compact sorted-key JSON.
 * ``authority_mode`` (str): always ``"trusted"`` (no entry is written or read under ``signed``).
 * ``floor_path`` (str, absolute) and ``floor`` (str): the restore floor file and the sha256 hex

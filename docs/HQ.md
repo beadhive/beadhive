@@ -1339,8 +1339,10 @@ when a per-worktree telemetry overlay (`.bh/observability/otel.env` or the legac
 `.bh/otel.env`) exists in the working directory or any directory above it: inside a managed
 worktree Python's startup loads that file into its own environment before the setup gate and
 every later read, and its content is in no digest. Otherwise it answers only from an owner-only
-entry in an owner-only (`0700`) directory that is not stale, records `0` nudges, is on
-`hq.route: api` and matches every digest now. As before, `signed` mode writes and reads no
+entry in an owner-only (`0700`) directory that is not stale, records `0` nudges, is on the route
+the payload's `hq` section selects (`api` or `sql`; on `sql` its floor is `hq.sql.floor_path` and
+names the entry's revision, [NATIVE.md](NATIVE.md#sql-route)) and matches every digest now. As before,
+`signed` mode writes and reads no
 entry, an input of Python's own key that moves under the read writes no entry, and a prune
 or drop removes the whole file. The per-code HOST verdict file (`host-*.json`) stays schema 1.
 
