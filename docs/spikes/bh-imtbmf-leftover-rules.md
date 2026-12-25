@@ -16,10 +16,12 @@ This does not ask whether deletion should be automatic, or how to judge files no
 
 1. **Labels first.** 129 paths were labelled by hand as `disposable`, `keep` or `unsure` and
    committed before any rule ran (commit subject "hand label leftover paths before running any
-   rule", where the file is `labels.tsv`; it was later converted to JSON). They come from
-   15 hives on one host, the 12 paths in GitHub issue 94 and planted hard cases. Two planted
-   cases, `L130` and `L131`, were added **after** the first scoring run to attack the guards;
-   their reason text says so.
+   rule", where the file is `labels.tsv`; it was later converted to JSON). The labels are in
+   commit `b3fd9b05d`. It was rewritten later to replace one private name (the path of `L055`,
+   now `.app-marker`); no other label or answer changed, and the author date is the original.
+   They come from 15 hives on one host, the 12 paths in GitHub issue 94 and planted hard cases.
+   Two planted cases, `L130` and `L131`, were added **after** the first scoring run to attack
+   the guards; their reason text says so.
 2. **Names only.** Real worktrees and clones were read with `git status --ignored` and directory
    listings. No content of an untracked or ignored file was read except the first 43 bytes of
    `CACHEDIR.TAG`; tracked `.gitignore` files were read for the comparison in section 7. Nothing
