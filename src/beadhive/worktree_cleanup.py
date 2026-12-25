@@ -306,6 +306,15 @@ def impl__prune_report_skipped(skipped: list) -> None:
                 typer.echo(f"    {s.leaf}  {s.classification}{f'  {why}' if why else ''}")
 
 
+def _held_reason(cfg, entry, path) -> str:
+    """Why the ignored files of the worktree at *path* keep it, else ``""``."""
+    try:
+        held = precious.scan_worktree(path, config, cfg, entry)
+    except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+        return f"its ignored files could not be scanned ({type(exc).__name__})"
+    return f"it holds files that may exist nowhere else: {precious.describe(held)}" if held else ""
+
+
 def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool:
     """Remove one SAFE worktree through the selected ``worktrees.manager``, recording telemetry
     and deleting the now-merged branch afterwards. Returns True iff removal succeeded
@@ -317,8 +326,13 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
     prefix = st.hive
     entry = entries_by_prefix.get(prefix)
 
+    why = ""
     if _ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path):
-        typer.echo(f"  kept {st.path}  [{st.branch}]: changed since it was checked")
+        why = "changed since it was checked"
+    elif Path(st.path).exists():  # scanned again: an ignored file may have arrived since
+        why = _held_reason(cfg, entry, st.path)
+    if why:
+        typer.echo(f"  kept {st.path}  [{st.branch}]: {why}")
         return False
 
     started = time.monotonic()
@@ -478,18 +492,13 @@ def impl_reclaim_merged(hive, ref) -> bool:
         return True
     # Explicit flags: the user's git config can hide untracked files and submodule edits.
     flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
-    res = _run_git(["git", "-C", str(target), "status", *flags], check=False, capture=True)
-    why = ""
+    # quotepath: a name that is not UTF-8 must arrive as an escape, not fail to decode.
+    status = ["git", "-C", str(target), "-c", "core.quotepath=true", "status", *flags]
+    res = _run_git(status, check=False, capture=True)
     if res.returncode != 0 or (getattr(res, "stdout", "") or "").strip():
         why = "uncommitted changes (or unreadable status)"
     else:
-        try:
-            held = precious.scan_worktree(target, config, cfg, entry)
-        except Exception as exc:  # noqa: BLE001 — the merge succeeded; in doubt, keep the tree
-            why = f"its ignored files could not be scanned ({type(exc).__name__})"
-        else:
-            if held:
-                why = f"it holds files that may exist nowhere else: {precious.describe(held)}"
+        why = _held_reason(cfg, entry, target)
     if why:
         typer.echo(
             f"⚠ kept {target} and its branch: {why}; the branch is merged — save what you need, "

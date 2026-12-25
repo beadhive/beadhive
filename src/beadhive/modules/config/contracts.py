@@ -110,25 +110,47 @@ DEFAULT_JUNK_GLOBS: tuple[str, ...] = (
     ".mypy_cache/**",
 )
 DEFAULT_PRECIOUS_MIN_BYTES = 1024 * 1024
-# File names that hold a worktree wherever they are among its ignored files.
+# File names that hold a worktree wherever they are among its ignored files, matched without
+# regard to case.
+_DATABASE_NAMES = ("*.db", "*.db3", "*.sqlite", "*.sqlite3", "*.sqlitedb", "*.duckdb")
 DEFAULT_PRECIOUS_NAMES: tuple[str, ...] = (
     ".env",
     ".env.*",
     "*.env",
+    ".envrc",
+    ".dev.vars",
     "*.pem",
     "*.key",
+    "*.p8",
     "*.p12",
     "*.pfx",
+    "*.ppk",
     "*.jks",
     "*.keystore",
+    "*.kdbx",
+    "*.age",
+    "*.gpg",
     "id_rsa",
     "id_dsa",
     "id_ecdsa",
+    "id_ecdsa_sk",
     "id_ed25519",
-    "*.db",
-    "*.sqlite",
-    "*.sqlite3",
-    "*.duckdb",
+    "id_ed25519_sk",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
+    "service-account.json",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "secrets.toml",
+    "*.tfstate",
+    "*.tfstate.backup",
+    "*.tfvars",
+    *(f"{name}{end}" for name in _DATABASE_NAMES for end in ("", "-wal", "-journal")),
+    "*.duckdb.wal",
 )
 
 
@@ -3454,7 +3476,11 @@ class WorkConfig(_Section):
     )
     precious_globs: list[str] = Field(
         default_factory=lambda: list(DEFAULT_PRECIOUS_GLOBS),
-        description="Local-only paths protected regardless of size (per-hive replaces global).",
+        description=(
+            "Local-only paths protected regardless of size, matched against what git lists "
+            "(a file, or a whole ignored folder), never inside a folder: see precious_names "
+            "(per-hive replaces global)."
+        ),
     )
     junk_globs: list[str] = Field(
         default_factory=lambda: list(DEFAULT_JUNK_GLOBS),
@@ -3472,7 +3498,8 @@ class WorkConfig(_Section):
         default_factory=lambda: list(DEFAULT_PRECIOUS_NAMES),
         description=(
             "File names that hold a worktree wherever they are among its ignored files, junk "
-            "folders included; installed packages do not count (per-hive replaces global)."
+            "folders included, matched without regard to case; installed packages do not count "
+            "(per-hive replaces global)."
         ),
     )
     batch_max_size: int = Field(

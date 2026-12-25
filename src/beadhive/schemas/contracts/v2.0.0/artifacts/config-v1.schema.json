@@ -6984,7 +6984,7 @@
           "type": "integer"
         },
         "precious_globs": {
-          "description": "Local-only paths protected regardless of size (per-hive replaces global).",
+          "description": "Local-only paths protected regardless of size, matched against what git lists (a file, or a whole ignored folder), never inside a folder: see precious_names (per-hive replaces global).",
           "items": {
             "type": "string"
           },
@@ -6999,7 +6999,7 @@
           "type": "integer"
         },
         "precious_names": {
-          "description": "File names that hold a worktree wherever they are among its ignored files, junk folders included; installed packages do not count (per-hive replaces global).",
+          "description": "File names that hold a worktree wherever they are among its ignored files, junk folders included, matched without regard to case; installed packages do not count (per-hive replaces global).",
           "items": {
             "type": "string"
           },

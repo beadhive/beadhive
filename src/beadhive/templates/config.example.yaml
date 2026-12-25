@@ -392,24 +392,63 @@ worktrees:
 #     - .mypy_cache/**
 #   precious_min_bytes: 1048576   # unknown ignored/untracked paths at least this large need review
 #   precious_names:                # file names that hold a worktree wherever they are among its
-#                                  # ignored files; installed packages do not count
-#     - .env
-#     - .env.*
+#                                  # ignored files, in any case; installed packages do not count.
+#                                  # precious_globs never looks inside an ignored folder; this
+#                                  # does.  An older bh rejects a config that sets this key.
+#     - ".env"
+#     - ".env.*"
 #     - "*.env"
+#     - ".envrc"
+#     - ".dev.vars"
 #     - "*.pem"
 #     - "*.key"
+#     - "*.p8"
 #     - "*.p12"
 #     - "*.pfx"
+#     - "*.ppk"
 #     - "*.jks"
 #     - "*.keystore"
-#     - id_rsa
-#     - id_dsa
-#     - id_ecdsa
-#     - id_ed25519
+#     - "*.kdbx"
+#     - "*.age"
+#     - "*.gpg"
+#     - "id_rsa"
+#     - "id_dsa"
+#     - "id_ecdsa"
+#     - "id_ecdsa_sk"
+#     - "id_ed25519"
+#     - "id_ed25519_sk"
+#     - ".netrc"
+#     - ".pgpass"
+#     - ".npmrc"
+#     - ".pypirc"
+#     - "credentials.json"
+#     - "service-account.json"
+#     - "secrets.json"
+#     - "secrets.yaml"
+#     - "secrets.yml"
+#     - "secrets.toml"
+#     - "*.tfstate"
+#     - "*.tfstate.backup"
+#     - "*.tfvars"
 #     - "*.db"
+#     - "*.db-wal"
+#     - "*.db-journal"
+#     - "*.db3"
+#     - "*.db3-wal"
+#     - "*.db3-journal"
 #     - "*.sqlite"
+#     - "*.sqlite-wal"
+#     - "*.sqlite-journal"
 #     - "*.sqlite3"
+#     - "*.sqlite3-wal"
+#     - "*.sqlite3-journal"
+#     - "*.sqlitedb"
+#     - "*.sqlitedb-wal"
+#     - "*.sqlitedb-journal"
 #     - "*.duckdb"
+#     - "*.duckdb-wal"
+#     - "*.duckdb-journal"
+#     - "*.duckdb.wal"
 #   dispatch:                      # How the dispatcher dispatches ready beads
 #     mode: fanout                 # fanout (one dev per bead) | collapsed (batch beads) | auto (choose by budget)
 #     max_depth: 2                 # Max nesting depth for sub-agent dispatch: 0 | 1 | 2

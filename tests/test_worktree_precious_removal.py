@@ -323,3 +323,63 @@ def test_the_name_list_is_configurable(hive, fakebd, capsys):
 
     _assert_kept(hive, tree, branch, output, ["other/a.secret"])
     assert "other/.env" not in output
+
+
+@pytest.mark.parametrize("flow", ["prune", "live-cap"])
+def test_a_file_that_arrives_after_the_scan_is_not_pruned(hive, fakebd, capsys, monkeypatch, flow):
+    flow = _flow(flow)
+    tree = flow.set_up(hive, fakebd)
+    remove_one = worktree._prune_remove_one
+
+    def write_then_remove(cfg, entries, main, status):
+        _write(tree, "other/.env")
+        return remove_one(cfg, entries, main, status)
+
+    monkeypatch.setattr(worktree, "_prune_remove_one", write_then_remove)
+    capsys.readouterr()
+
+    flow.remove(hive)
+
+    out = capsys.readouterr().out
+    assert (tree / "other" / ".env").exists(), out
+    assert "it holds files that may exist nowhere else: other/.env" in out
+
+
+def _not_utf8(tree):
+    with open(os.path.join(os.fsencode(tree), b"caf\xe9.db"), "wb"):
+        pass
+
+
+def test_a_name_that_is_not_utf8_keeps_only_its_own_worktree(hive, fakebd, capsys):
+    bad = _flow("prune").set_up(hive, fakebd)
+    fakebd.seed("mr-42", title="t")
+    work.claim(bead="mr-42", as_="", hive="myrepo")
+    good = _wt(hive, "mr-42")
+    _commit(good, "feat: another", fname="another.txt")
+    work.submit(bead="mr-42", hive="myrepo")
+    fakebd.approve("mr-42")
+    work.merge(bead="mr-42", hive="myrepo", rm=False, molecule=False)
+    _not_utf8(bad)
+    capsys.readouterr()
+
+    rows = {row.bead_id: row for row in worktree.status_rows(hive="myrepo")}
+    worktree.prune(hive="myrepo")
+
+    out = capsys.readouterr().out
+    assert not rows[BEAD].safe and rows["mr-42"].safe
+    assert bad.exists() and not good.exists(), out
+    assert "caf\\xe9.db (name is not valid UTF-8)" in out
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_a_merge_keeps_a_worktree_with_a_name_that_is_not_utf8(hive, fakebd, capsys, ignored):
+    _git("config", "core.quotepath", "false", cwd=hive.main)
+
+    def plant(tree):
+        _not_utf8(tree)
+        if not ignored:
+            (hive.main / ".git" / "info" / "exclude").write_text("")
+
+    tree, branch, output = _run(hive, fakebd, capsys, "merge", plant)
+
+    _assert_kept(hive, tree, branch, output, ["UTF-8" if ignored else "uncommitted changes"])
