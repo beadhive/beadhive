@@ -120,7 +120,8 @@ Three mechanisms keep the live count bounded; the branch is always the durable a
 
 - **After a merge.** `bh work merge` / `bh work finish` remove the merged bead's worktree
   (`worktrees.reclaim_on_merge`, default on; `--rm` forces it for one call). A tree with
-  uncommitted or untracked changes is **never** removed — it is kept with a warning.
+  uncommitted or untracked changes is **never** removed — it is kept with a warning. The same
+  goes for an epic's worktree after `finish` / `land`; its container branch is kept with it.
 - **Abandoned `verify-*` checkouts.** A clean-validation checkout is removed when its run
   ends (including on an exception or interrupt); one left behind by a killed run is reaped by the
   next validation run, `bh worktree prune`, or a provision that hits the cap.

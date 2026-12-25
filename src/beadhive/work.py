@@ -1485,15 +1485,6 @@ def _delete_branch(main, branch) -> None:
     return work_merge.impl__delete_branch(sys.modules[__name__], main, branch)
 
 
-def _teardown_coordinator_seat(cfg, hive, epic) -> None:
-    """Best-effort removal of a coordinator seat worktree after its molecule lands (mirrors
-    `merge --rm`). Runs BEFORE `_delete_branch` so the container branch isn't checked out (a
-    `git branch -d` on a still-attached branch fails). No-op when the seat was never provisioned
-    (a Phase-A / separate-merger land drove from the main clone) — a removal failure only warns,
-    never blocks the completed land."""
-    return work_merge.impl__teardown_coordinator_seat(sys.modules[__name__], cfg, hive, epic)
-
-
 def _rollback_or_keep(entry, main, base, pre, slot_attrs, merged) -> bool:
     """Handle a RED post-merge re-validation while still holding the slot: roll `base` back to its
     pre-merge sha `pre` IFF the branch is safe to rewrite (local/unpushed) and that undoes this
