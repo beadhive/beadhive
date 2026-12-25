@@ -1,0 +1,14 @@
+{
+  "bead": "bh-edtjho",
+  "commit": "be88383c7ca3c8d6497c6e23f22672a0b1094cfb",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "19ca17151d7755233e0eed13c47349f5547915be"
+}
