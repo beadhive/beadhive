@@ -928,6 +928,34 @@ def test_ensure_repoints_stale_child_after_container_refresh(tmp_path, monkeypat
     assert (target2 / "mol.txt").read_text() == "v2", "stale empty child should track refreshed tip"
 
 
+def test_a_repointed_child_takes_its_submodule_along_where_git_is_told_to(tmp_path, monkeypatch):
+    """bh-ktxadq: only a reset that undoes a merge leaves the checkout of a submodule alone."""
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    lib = tmp_path / "lib"
+    _git("init", "-q", str(lib), cwd=tmp_path)
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    for text in ("v1", "v2"):
+        (lib / "file").write_text(text)
+        _git("add", "file", cwd=lib)
+        _git(*identity, "commit", "-qm", text, cwd=lib)
+    local = ("-c", "protocol.file.allow=always", "submodule", "--quiet")
+    _git("checkout", "-qb", "wt/bead/epic/ag-epic", cwd=repo)
+    _git(*local, "add", str(lib), "sub", cwd=repo)
+    _git("checkout", "-q", "HEAD~1", cwd=repo / "sub")
+    _git("add", "sub", cwd=repo)
+    _git("commit", "-qm", "container v1", cwd=repo)
+    _, target, _ = worktree.ensure(cfg, "mr", "ag-epic.3")
+    _git(*local, "update", "--init", cwd=target)
+    assert (target / "sub" / "file").read_text() == "v1"
+    _git("checkout", "-q", "-", cwd=repo / "sub")
+    _git("commit", "-qam", "container v2", cwd=repo)
+    _git("config", "submodule.recurse", "true", cwd=repo)
+
+    worktree.ensure(cfg, "mr", "ag-epic.3")
+
+    assert (target / "sub" / "file").read_text() == "v2" and worktree.is_clean(target)
+
+
 def test_ensure_never_repoints_child_with_real_commits(tmp_path, monkeypatch):
     """bh-4wwi: a child carrying its own commits is NEVER re-pointed, even when its container has
     advanced — its work is preserved and the container commit is not forced in."""

@@ -17,6 +17,8 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
+import tempfile
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
@@ -48,7 +50,16 @@ class BranchMoved(RuntimeError):
     """The branch left the commit the caller checked, so merging it would land unchecked work."""
 
 
-def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
+class BeadWorktreeBusy(MergePreconditionError):
+    """The bead's own worktree holds work that the replay, or undoing it, could discard. ``back``
+    is the command that puts the branch back where a replay was left standing."""
+
+    def __init__(self, issue: str, back: str = "") -> None:
+        super().__init__(issue)
+        self.back = back
+
+
+def merge_workspace_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
     """Describe workspace changes that would make checkout or merge unsafe.
 
     Check the index and tracked files separately from operator-owned untracked files. An
@@ -58,24 +69,147 @@ def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     branch's own tree.
     Keep this preflight ahead of validation and let Git make the final merge decision under
     the merge slot.
+
+    ``replay`` asks the same of a rebase of `branch` onto `base`, which also writes what its
+    commits touch on the way.
     """
-    git = lambda *args: worktree._run_git(  # noqa: E731 - all probes share the same cwd
-        ["git", "-C", str(main), *args], check=False, capture=True
-    )
+    git = _reader(main)
     status = git("status", "--porcelain=v1", "-z", "--untracked-files=no")
     if status.returncode != 0:
         return f"cannot inspect tracked changes in {main}: {(status.stderr or '').strip()}"
     if status.stdout:
         paths = [part for part in status.stdout.split("\0") if part]
         return "tracked changes block the merge: " + ", ".join(paths[:10])
+    return _operator_file_issue(main, base, branch, replay=replay)
 
+
+def _reader(clone: Path):
+    """Read-only git in ``clone``. It takes no optional lock, so the index there stays as it is."""
+    return lambda *args: worktree._run_git(
+        ["git", "--no-optional-locks", "-C", str(clone), *args], check=False, capture=True
+    )
+
+
+#: For git on a copy of an index: write a whole one that marks nothing assume-unchanged by itself,
+#: and name every file that is not as git left it, also where the conversion drops the difference.
+_COPY_SETTINGS = (
+    "core.splitIndex=false",
+    "core.ignoreStat=false",
+    "core.quotePath=true",
+    "diff.autoRefreshIndex=false",
+)
+
+
+def _edit_issue(clone: Path, wrote: str, back: str) -> str:
+    """The changes to tracked files in ``clone`` that a hard reset to ``back`` would discard, where
+    git itself last wrote the tree ``wrote``; ``""`` for none (bh-ktxadq).
+
+    ``git status`` is wrong about that both ways. It is silent about a file marked
+    assume-unchanged, which a reset overwrites all the same: ask a copy of the index without the
+    marks. And it reports a file whose content does not survive the conversion back from disk (line
+    endings, a clean filter), though nobody touched it: such a file is no edit while it is exactly
+    what git writes for ``wrote``, or will write for ``back``. Nor is a submodule: git moves its
+    pointer only, and :func:`worktree.reset_hard` leaves alone what is checked out in it."""
+    failed = f"cannot inspect tracked changes in {clone}"
+    where = _reader(clone)("rev-parse", "--path-format=absolute", "--git-path", "index")
+    try:
+        with tempfile.TemporaryDirectory(prefix="bh-edits-") as scratch:
+            index = Path(scratch) / "index"
+            # With its time: git compares the content of a file that is not older than the index.
+            shutil.copy2((where.stdout or "").rstrip("\n"), index)
+            paths, error = _edited_paths(clone, wrote, back, index)
+    except OSError as exc:
+        return f"{failed}: {exc}"
+    if error:
+        return f"{failed}: {error.strip()}"
+    return "tracked changes: " + ", ".join(paths[:10]) if paths else ""
+
+
+def _edited_paths(clone: Path, wrote: str, back: str, index: Path) -> tuple[list[str], str]:
+    """The paths of :func:`_edit_issue`, or what git said when it failed. ``index`` is the copy."""
+    settings = [word for setting in _COPY_SETTINGS for word in ("-c", setting)]
+
+    def git(*args, index=index, **kwargs):
+        return worktree.run(
+            ["git", "-C", str(clone), *settings, *args],
+            env=worktree._rebase_env(GIT_INDEX_FILE=str(index)),
+            check=False,
+            capture=True,
+            **kwargs,
+        )
+
+    marks = git("ls-files", "-v")  # quoted names, which --stdin reads back
+    if marks.returncode != 0:
+        return [], marks.stderr or "git ls-files failed"
+    hidden = [line[2:] for line in marks.stdout.split("\n") if line[:1].islower()]
+    if hidden:
+        shown = git(
+            "update-index", "--no-assume-unchanged", "--stdin", text_input="\n".join(hidden) + "\n"
+        )
+        if shown.returncode != 0:
+            return [], shown.stderr or "git update-index failed"
+
+    # At a conflict git writes the tree AUTO_MERGE and leaves its conflicted paths unmerged.
+    merged = ["--diff-filter=u"] if wrote == "AUTO_MERGE" else []
+    on_disk = git("diff", "--no-renames", "--name-only", "-z", wrote, "--")
+    in_index = git("diff", "--cached", "--no-renames", "--name-only", "-z", *merged, wrote, "--")
+    if on_disk.returncode != 0 or in_index.returncode != 0:
+        return [], on_disk.stderr or in_index.stderr or "git diff failed"
+    staged = set(in_index.stdout.split("\0")) - {""}
+    suspects = set(on_disk.stdout.split("\0")) - {""} - staged
+    if suspects:
+        # Where ``back`` has files instead of the submodule, they would be written into it.
+        listed = git("ls-tree", "-r", "-z", back).stdout.split("\0")
+        links = {line.partition("\t")[2] for line in listed if line.startswith("160000 ")}
+        suspects -= {path for path in suspects & links if _is_directory(clone / path)}
+    # Git leaves a file alone that is the same in both trees, even where their attributes differ.
+    for tree, attributes in ((wrote, ()), (back, (f"--attr-source={back}",))):
+        if not suspects:
+            break
+        with tempfile.TemporaryDirectory(dir=index.parent) as written:
+            # A path that git cannot write is missing there, so it stays an edit.
+            scratch = index.with_name("tree")
+            git("read-tree", tree, index=scratch)
+            names = "".join(f"{path}\0" for path in sorted(suspects))
+            write = ("checkout-index", "-z", "--stdin", f"--prefix={written}/")
+            git(*attributes, *write, index=scratch, text_input=names)
+            suspects = {path for path in suspects if not _same_file(clone, Path(written), path)}
+    return sorted(staged | suspects), ""
+
+
+def _is_directory(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def _same_file(clone: Path, written: Path, path: str) -> bool:
+    """Is ``path`` in ``clone`` the file, or the symbolic link, that ``written`` has there?"""
+    mine, other = clone / path, written / path
+    try:
+        if mine.parent.resolve() != clone.resolve() / Path(path).parent:
+            return False  # reached through a link, so it is not at that path
+        modes = mine.lstat().st_mode, other.lstat().st_mode
+        if all(map(stat.S_ISLNK, modes)):
+            return os.readlink(mine) == os.readlink(other)
+        if not all(map(stat.S_ISREG, modes)) or (modes[0] ^ modes[1]) & stat.S_IXUSR:
+            return False
+        return mine.read_bytes() == other.read_bytes()
+    except OSError:
+        return False
+
+
+def _operator_file_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
+    """The untracked and ignored files half of :func:`merge_workspace_issue`."""
+    git = _reader(main)
     untracked = git("ls-files", "--others", "--exclude-standard", "-z")
     ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
     if untracked.returncode != 0 or ignored.returncode != 0:
         return f"cannot inspect operator files in {main}"
-    local_paths = set((untracked.stdout or "").split("\0")) | set(
-        (ignored.stdout or "").split("\0")
-    )
+    # A repository inside this one is a single entry, with a slash at the end.
+    local_paths = {
+        path.rstrip("/")
+        for listed in (untracked, ignored)
+        for path in (listed.stdout or "").split("\0")
+    }
     local_paths.discard("")
     if not local_paths:
         return ""
@@ -98,6 +232,11 @@ def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     incoming_paths = set((base_tree.stdout or "").split("\0")) | (
         set((changed.stdout or "").split("\0")) & result_paths
     )
+    if replay:
+        touched = git("log", "--format=", "--name-only", "-z", f"{base}..{branch}")
+        if touched.returncode != 0:
+            return f"cannot inspect incoming paths for {branch} onto {base}"
+        incoming_paths |= set((touched.stdout or "").split("\0"))
     incoming_paths.discard("")
     sorted_incoming = sorted(incoming_paths)
 
@@ -131,13 +270,13 @@ def undo_issue(clone: Path, branch: str, made: str, back: str) -> str:
 
     A validation runs for minutes between the two, and others can commit or edit meanwhile. So
     ``branch`` must still be at ``made`` and checked out in ``clone``, with no uncommitted change
-    and no operator file on a path of ``back``."""
+    (:func:`_edit_issue`) and no operator file on a path of ``back``."""
     tip = _ref_sha(clone, branch)
     if not (made and back) or tip != made:
         return f"{branch} is at {tip[:12] or 'an unreadable tip'}, which this land did not make"
     if worktree.current_branch(clone) != branch:
         return f"{clone} no longer has {branch} checked out"
-    issue = merge_workspace_issue(clone, back, made)
+    issue = _edit_issue(clone, made, back) or _operator_file_issue(clone, back, made)
     return f"{clone} holds uncommitted work ({issue})" if issue else ""
 
 
@@ -175,6 +314,85 @@ def replayed_from(main: Path, branch: str, made: str) -> str:
         if not _authored(main, onto, made) - _authored(main, onto, before):
             return before
     return ""
+
+
+def _guard_replay(target: Path, branch: str, base: str, tip: str) -> None:
+    """Refuse a replay of ``branch`` in ``target`` while that worktree holds uncommitted work, or
+    cannot be read (bh-ktxadq): git will not rebase over edits, and what follows a failed rebase
+    would discard them. A worktree that is gone holds none."""
+    if not target.exists():
+        return
+    top = (_reader(target)("rev-parse", "--show-toplevel").stdout or "").rstrip("\n")
+    if not top or Path(top).resolve() != target.resolve():
+        raise BeadWorktreeBusy(
+            f"the merge conflicts, so {branch} has to be replayed onto {base} in its worktree, "
+            f"but the directory {target} is no git worktree any more. Nothing was changed there. "
+            "Save what you want to keep of it, then delete the directory"
+        )
+    issue = undo_issue(target, branch, tip, tip)
+    if not issue:
+        found = merge_workspace_issue(target, base, tip, replay=True)
+        issue = f"{target} holds uncommitted work ({found})" if found else ""
+    if issue:
+        raise BeadWorktreeBusy(
+            f"the merge conflicts, so {branch} has to be replayed onto {base} in its worktree, "
+            f"and {issue}. Nothing was changed there. Commit or remove the edits in {target} "
+            "(move an untracked file away; finish or abort a rebase)"
+        )
+
+
+def _stopped_replay_issue(target: Path, base: str, tip: str) -> str:
+    """What ``git rebase --abort`` in ``target`` would discard besides the stopped replay itself.
+
+    Git records the tree it wrote at a conflict, markers included, as ``AUTO_MERGE``. Without one
+    it stopped before it wrote anything, and what the replay made is all in ``HEAD``."""
+    wrote = "AUTO_MERGE" if _ref_sha(target, "AUTO_MERGE") else "HEAD"
+    issue = _edit_issue(target, wrote, tip)
+    if issue:
+        return f"it holds uncommitted work ({issue})"
+    if _authored(target, base, "HEAD") - _authored(target, base, tip):
+        return "it holds a commit made there meanwhile"
+    return _operator_file_issue(target, tip, tip)
+
+
+def _end_stopped_replay(main: Path, target: Path, branch: str, base: str, tip: str) -> None:
+    """After a rebase that failed: ``branch`` and ``target`` back as they were at ``tip``, or
+    :class:`BeadWorktreeBusy` with everything left there.
+
+    The branch itself moves only when a rebase finishes, so an abort is all there is to undo. A
+    rebase that git refused to start left nothing, but what it refused over is still there."""
+    if not target.exists():
+        return
+    stopped = worktree.current_branch(target) != branch
+    if stopped:
+        issue = _stopped_replay_issue(target, base, tip)
+        if not issue:
+            worktree.rebase_abort(target)
+            if worktree.current_branch(target) != branch:
+                issue = "git could not abort it"
+        if issue:
+            raise BeadWorktreeBusy(
+                f"the replay of {branch} onto {base} stopped in {target}, and {issue}. It is left "
+                f"there as it is, with {branch} still at {tip}. Save what you want to keep, then "
+                f"end the replay, which discards the rest: git -C {target} rebase --abort"
+            )
+    _guard_unmoved(main, branch, tip)
+    if not stopped:
+        _guard_replay(target, branch, base, tip)
+
+
+def _undo_replay(target: Path, branch: str, made: str, tip: str, why: str) -> None:
+    """Put ``branch`` back from its finished replay ``made`` to ``tip``; when that could discard
+    anything else (:func:`undo_issue`), leave it all and raise :class:`BeadWorktreeBusy`."""
+    issue = undo_issue(target, branch, made, tip)
+    if not issue and worktree.reset_hard(target, tip) != 0:
+        issue = "git could not reset it"
+    if issue:
+        raise BeadWorktreeBusy(
+            f"{why}, and its replay is not undone: {issue}. {branch} is left at "
+            f"{_ref_sha(target, branch)}, not at {tip}. Commit or remove the edits in {target}",
+            back=f"git -C {target} reset --keep {tip}",
+        )
 
 
 def _guard_unmoved(main: Path, branch: str, tip: str) -> None:
@@ -405,35 +623,29 @@ def merge_with_union(entry, branch, base, union_globs, **idkw) -> tuple[int, str
 
 
 def _try_union_tier(
-    entry, branch, base, target: Path, backup, union_globs, validate_cmd, idkw, union_validate=None
+    entry, branch, base, union_globs, validate_cmd, idkw, union_validate=None
 ) -> tuple[int, str, str]:
     """The bounded union tier. Precondition: the main clone is clean on `base` and the bead
-    branch sits at `backup` (its pre-merge tip). Returns (rc, out, how):
+    branch sits at its pre-merge tip. Returns (rc, out, how):
       - ("union") only when EVERY conflicted path is whitelisted, the union-driver merge lands,
         AND mandatory re-validation (clean_checkout with validate_cmd) passes.
       - ("conflict") on any other outcome, with the integration branch hard reset to its pre-union
-        tip and the bead branch still at `backup` — work is never lost.
+        tip and the bead branch where it was — work is never lost.
     A validation that is red or refused undoes the union merge only while that discards nothing
     else (`undo_issue`). Otherwise the merge stands: red raises `UnionStandsRed`, and a refusal
-    propagates as it is. The bead branch is not reset after a validation: this tier never moved it.
+    propagates as it is. Neither the bead branch nor its worktree is ever reset: this tier does not
+    touch them. Nor is `base` after a union merge that failed: `merge_no_ff` aborted it already.
     A no-op (returns conflict immediately) when `union_globs` is empty."""
     if not union_globs:
         return 1, "", "conflict"
     main = worktree.clone_for_branch(entry, base)  # reset `base` where it lives (seat or clone)
     paths, dout = merge_conflict_paths(entry, branch, base)
     if not _all_union_eligible(paths, union_globs):
-        worktree.reset_hard(target, backup)  # bead branch back to its pre-merge tip; main clean
         return 1, dout, "conflict"
 
     pre_union = _ref_sha(main, base)  # snapshot integration tip to roll back to on failure
-    try:
-        rc, out = merge_with_union(entry, branch, base, union_globs, **idkw)
-    except MergePreconditionError:
-        worktree.reset_hard(target, backup)
-        raise
+    rc, out = merge_with_union(entry, branch, base, union_globs, **idkw)
     if rc != 0:
-        worktree.reset_hard(main, pre_union)  # union merge itself conflicted — undo partial state
-        worktree.reset_hard(target, backup)
         return rc, dout + out, "conflict"
 
     made = merged_tip(main, base, pre_union)
@@ -503,6 +715,11 @@ def try_merge_rebase(
          backup ref and surface a non-zero failure so the merger bounces it for rework. Work is
          never dropped — neither the integration branch nor the bead branch is left mutated.
 
+    Steps 2-4 never discard uncommitted work in the bead's worktree (bh-ktxadq). The replay does
+    not start over any, and one that finds some later is left as it is: both raise
+    :class:`BeadWorktreeBusy`, with nothing landed and no verdict on the reviewed work. A plain
+    merge (step 1) does not touch that worktree, so it lands whatever is being edited there.
+
     What replay actually fixes: a 3-way `--no-ff` merge resolves conflicts against the *old*
     merge-base, so a sibling's already-landed change (e.g. two coupled beads that both added the
     same import / boilerplate line, or a bead forked off a stale base) collides spuriously.
@@ -534,13 +751,14 @@ def try_merge_rebase(
     # Conflict: main is already aborted/clean on `base`. Snapshot, rebase, retry.
     if tip:
         _guard_unmoved(main, branch, tip)
-    backup = worktree.backup_branch(entry, branch, worktree._session_id(), label="premerge")
+    start = tip or _ref_sha(main, branch)
+    _guard_replay(target, branch, base, start)
+    worktree.backup_branch(entry, branch, worktree._session_id(), label="premerge")
     rrc, rout = worktree.rebase_onto(target, base)
     if rrc != 0:
-        worktree.rebase_abort(target)
-        worktree.reset_hard(target, backup)
+        _end_stopped_replay(main, target, branch, base, start)
         urc, uout, uhow = _try_union_tier(
-            entry, checked, base, target, backup, union_globs, validate_cmd, idkw, union_validate
+            entry, checked, base, union_globs, validate_cmd, idkw, union_validate
         )
         if uhow == "union":
             return urc, out + rout + uout, "union"
@@ -553,37 +771,33 @@ def try_merge_rebase(
     # has no distinct commit left to attribute, and must restore the submitted branch unchanged.
     # Recognising the drop-everything outcome is `beadhive_worktrees.is_zero_delta_rebase`
     # (bh-qdezo.8, moved verbatim); reading the commit shas is git-plumbing mechanics.
-    if is_zero_delta_rebase(worktree.commit_shas(entry, branch, base)):
-        worktree.reset_hard(target, backup)
-        return (
-            1,
-            out
-            + rout
-            + "\nzero-delta rebase dropped every reviewed child commit as already applied; "
-            "refusing to close without an attributable no-ff integration bubble",
-            "conflict",
+    replayed = _ref_sha(main, branch)
+    made = replayed if replayed_from(main, branch, replayed) == start else ""
+    if is_zero_delta_rebase(worktree.commit_shas(entry, replayed, base)):
+        why = (
+            "zero-delta rebase dropped every reviewed child commit as already applied; "
+            "refusing to close without an attributable no-ff integration bubble"
+        )
+        _undo_replay(target, branch, made, start, why)
+        return 1, f"{out}{rout}\n{why}", "conflict"
+
+    # The replay moved whatever the branch held when it began, and also a commit made in its
+    # worktree while it ran. Only a replay of the checked commit alone may land.
+    if tip and not made:
+        raise BranchMoved(
+            f"{branch} got other commits than {tip} while the merge replayed it; it is left "
+            f"at {replayed[:12]}"
         )
 
-    replayed = branch
-    if tip:
-        # The replay moved whatever the branch held when it began, and also a commit made in its
-        # worktree while it ran. Only a replay of the checked commit alone may land.
-        replayed = _ref_sha(main, branch)
-        if replayed_from(main, branch, replayed) != tip:
-            raise BranchMoved(
-                f"{branch} got other commits than {tip} while the merge replayed it; it is left "
-                f"at {replayed[:12]}"
-            )
-
     try:
-        rc2, out2 = merge_no_ff(entry, replayed, base, **idkw)
-    except MergePreconditionError:
-        worktree.reset_hard(target, backup)
+        rc2, out2 = merge_no_ff(entry, replayed if tip else branch, base, **idkw)
+    except MergePreconditionError as exc:
+        _undo_replay(target, branch, made, start, str(exc).strip())
         raise
     if rc2 != 0:
-        worktree.reset_hard(target, backup)  # restore the pre-rebase bead branch — never drop work
+        _undo_replay(target, branch, made, start, f"the replayed {branch} still conflicts")
         urc, uout, uhow = _try_union_tier(
-            entry, checked, base, target, backup, union_globs, validate_cmd, idkw, union_validate
+            entry, checked, base, union_globs, validate_cmd, idkw, union_validate
         )
         if uhow == "union":
             return urc, out + rout + out2 + uout, "union"

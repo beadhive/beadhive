@@ -127,7 +127,7 @@ def test_union_command_tier_passes_its_base(monkeypatch):
     monkeypatch.setattr(worktree_merge, "merge_with_union", lambda *a, **k: (0, ""))
     monkeypatch.setattr(worktree_merge, "_ref_sha", lambda *a: "sha")
     spy.clone_for_branch = lambda *a: Path("/m")
-    worktree_merge._try_union_tier({}, "br", BASE, Path("/t"), "bk", ["*.md"], "cmd", {})
+    worktree_merge._try_union_tier({}, "br", BASE, ["*.md"], "cmd", {})
     assert [c["target_ref"] for c in spy.calls if "target_ref" in c] == [BASE]
 
 
