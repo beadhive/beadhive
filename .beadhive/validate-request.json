@@ -1,0 +1,14 @@
+{
+  "bead": "bh-fs1xmp",
+  "commit": "f30c14c44a4bdc3f036f77171f095680b59e0982",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "1dd56851317c924306bf7dea24592393404bb2ef"
+}
