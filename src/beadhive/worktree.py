@@ -117,6 +117,7 @@ UnionStandsRed = worktree_merge.UnionStandsRed
 merged_tip = worktree_merge.merged_tip
 undo_issue = worktree_merge.undo_issue
 BranchMoved = worktree_merge.BranchMoved
+BeadWorktreeBusy = worktree_merge.BeadWorktreeBusy
 replayed_from = worktree_merge.replayed_from
 merge_conflict_paths = worktree_merge.merge_conflict_paths
 merge_with_union = worktree_merge.merge_with_union

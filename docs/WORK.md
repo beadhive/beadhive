@@ -1426,6 +1426,23 @@ bh work merge <id>
 A branch that no longer holds any work of its own has nothing to submit. The message then gives the
 `git reset --keep` command that puts the approved commit back.
 
+### Uncommitted work in the bead's worktree
+
+A merge that conflicts replays the bead's branch in the bead's own worktree. It never discards
+uncommitted work there:
+
+| Worktree | `bh work merge <bead>` |
+|---|---|
+| edits to tracked files, no conflict | merges; the worktree is not touched |
+| edits to tracked files, or an untracked or ignored file on a path the replay writes, and a conflict | refused before the replay, with nothing changed |
+| cannot be read, or has something else checked out, and a conflict | refused the same way |
+| edited while the replay runs or is stopped at a conflict | refused; the replay is left in the worktree, and the message gives the command that ends it |
+| edited after the replay, when it has to be undone | refused; the branch is left at the replay, and the message gives the `git reset --keep` command that puts it back |
+
+Each refusal names the worktree, lands nothing and is not a bounce: the approval stands. Commit or
+remove the edits, then merge again. A commit is work the approval does not cover, so it needs
+`submit` and `approve` first, as above.
+
 **Tiered test commands.** Each boundary's command is overridable per-point via
 `work.validate.<phase>` (phases: `submit`, `merge`, `molecule`, `postland`, `union`,
 `push-main`). A

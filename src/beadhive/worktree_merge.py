@@ -48,7 +48,11 @@ class BranchMoved(RuntimeError):
     """The branch left the commit the caller checked, so merging it would land unchecked work."""
 
 
-def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
+class BeadWorktreeBusy(MergePreconditionError):
+    """The bead's own worktree holds work that the replay, or undoing it, could discard."""
+
+
+def merge_workspace_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
     """Describe workspace changes that would make checkout or merge unsafe.
 
     Check the index and tracked files separately from operator-owned untracked files. An
@@ -58,17 +62,30 @@ def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     branch's own tree.
     Keep this preflight ahead of validation and let Git make the final merge decision under
     the merge slot.
+
+    ``replay`` asks the same of a rebase of `branch` onto `base`, which also writes what its
+    commits touch on the way.
     """
-    git = lambda *args: worktree._run_git(  # noqa: E731 - all probes share the same cwd
-        ["git", "-C", str(main), *args], check=False, capture=True
-    )
+    git = _reader(main)
     status = git("status", "--porcelain=v1", "-z", "--untracked-files=no")
     if status.returncode != 0:
         return f"cannot inspect tracked changes in {main}: {(status.stderr or '').strip()}"
     if status.stdout:
         paths = [part for part in status.stdout.split("\0") if part]
         return "tracked changes block the merge: " + ", ".join(paths[:10])
+    return _operator_file_issue(main, base, branch, replay=replay)
 
+
+def _reader(clone: Path):
+    """Read-only git in ``clone``. It takes no optional lock, so the index there stays as it is."""
+    return lambda *args: worktree._run_git(
+        ["git", "--no-optional-locks", "-C", str(clone), *args], check=False, capture=True
+    )
+
+
+def _operator_file_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
+    """The untracked and ignored files half of :func:`merge_workspace_issue`."""
+    git = _reader(main)
     untracked = git("ls-files", "--others", "--exclude-standard", "-z")
     ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
     if untracked.returncode != 0 or ignored.returncode != 0:
@@ -98,6 +115,11 @@ def merge_workspace_issue(main: Path, base: str, branch: str) -> str:
     incoming_paths = set((base_tree.stdout or "").split("\0")) | (
         set((changed.stdout or "").split("\0")) & result_paths
     )
+    if replay:
+        touched = git("log", "--format=", "--name-only", "-z", f"{base}..{branch}")
+        if touched.returncode != 0:
+            return f"cannot inspect incoming paths for {branch} onto {base}"
+        incoming_paths |= set((touched.stdout or "").split("\0"))
     incoming_paths.discard("")
     sorted_incoming = sorted(incoming_paths)
 
@@ -175,6 +197,81 @@ def replayed_from(main: Path, branch: str, made: str) -> str:
         if not _authored(main, onto, made) - _authored(main, onto, before):
             return before
     return ""
+
+
+def _guard_replay(target: Path, branch: str, base: str, tip: str) -> None:
+    """Refuse a replay of ``branch`` in ``target`` while that worktree holds uncommitted work, or
+    cannot be read (bh-ktxadq): git will not rebase over edits, and what follows a failed rebase
+    would discard them. A worktree that is gone holds none."""
+    if not target.exists():
+        return
+    issue = undo_issue(target, branch, tip, tip)
+    if not issue:
+        found = merge_workspace_issue(target, base, tip, replay=True)
+        issue = f"{target} holds uncommitted work ({found})" if found else ""
+    if issue:
+        raise BeadWorktreeBusy(
+            f"the merge conflicts, so {branch} has to be replayed onto {base} in its worktree, "
+            f"and {issue}. Nothing was changed there. Commit or remove the edits in {target} "
+            "(move an untracked file away; finish or abort a rebase)"
+        )
+
+
+def _stopped_replay_issue(target: Path, base: str, tip: str) -> str:
+    """What ``git rebase --abort`` in ``target`` would discard besides the stopped replay itself.
+
+    Git records the tree it wrote at a conflict, markers included, as ``AUTO_MERGE``. Without one
+    it stopped before it wrote anything, and what the replay made is all in ``HEAD``."""
+    git = _reader(target)
+    wrote = "AUTO_MERGE" if _ref_sha(target, "AUTO_MERGE") else "HEAD"
+    edited = git("diff", "--name-only", "-z", wrote)
+    staged = git("diff", "--cached", "--name-only", "-z", "--diff-filter=u", wrote)
+    if edited.returncode != 0 or staged.returncode != 0:
+        return f"what it holds cannot be read: {(edited.stderr or staged.stderr or '').strip()}"
+    paths = set((edited.stdout + staged.stdout).split("\0")) - {""}
+    if paths:
+        return "it holds uncommitted work: " + ", ".join(sorted(paths)[:10])
+    if _authored(target, base, "HEAD") - _authored(target, base, tip):
+        return "it holds a commit made there meanwhile"
+    return _operator_file_issue(target, tip, tip)
+
+
+def _end_stopped_replay(main: Path, target: Path, branch: str, base: str, tip: str) -> None:
+    """After a rebase that failed: ``branch`` and ``target`` back as they were at ``tip``, or
+    :class:`BeadWorktreeBusy` with everything left there.
+
+    The branch itself moves only when a rebase finishes, so an abort is all there is to undo, and
+    a rebase that git refused to start left nothing at all."""
+    if not target.exists():
+        return
+    if worktree.current_branch(target) != branch:
+        issue = _stopped_replay_issue(target, base, tip)
+        if not issue:
+            worktree.rebase_abort(target)
+            if worktree.current_branch(target) != branch:
+                issue = "git could not abort it"
+        if issue:
+            raise BeadWorktreeBusy(
+                f"the replay of {branch} onto {base} stopped in {target}, and {issue}. It is left "
+                f"there as it is, with {branch} still at {tip}. Save what you want to keep, then "
+                f"end the replay, which discards the rest: git -C {target} rebase --abort"
+            )
+    _guard_unmoved(main, branch, tip)
+    _guard_replay(target, branch, base, tip)
+
+
+def _undo_replay(target: Path, branch: str, made: str, tip: str, why: str) -> None:
+    """Put ``branch`` back from its finished replay ``made`` to ``tip``; when that could discard
+    anything else (:func:`undo_issue`), leave it all and raise :class:`BeadWorktreeBusy`."""
+    issue = undo_issue(target, branch, made, tip)
+    if not issue and worktree.reset_hard(target, tip) != 0:
+        issue = "git could not reset it"
+    if issue:
+        raise BeadWorktreeBusy(
+            f"{why}, and its replay is not undone: {issue}. {branch} is left at "
+            f"{_ref_sha(target, branch)}, not at {tip}. Commit or remove the edits in {target}; "
+            f"to put the branch back: git -C {target} reset --keep {tip}"
+        )
 
 
 def _guard_unmoved(main: Path, branch: str, tip: str) -> None:
@@ -405,35 +502,29 @@ def merge_with_union(entry, branch, base, union_globs, **idkw) -> tuple[int, str
 
 
 def _try_union_tier(
-    entry, branch, base, target: Path, backup, union_globs, validate_cmd, idkw, union_validate=None
+    entry, branch, base, union_globs, validate_cmd, idkw, union_validate=None
 ) -> tuple[int, str, str]:
     """The bounded union tier. Precondition: the main clone is clean on `base` and the bead
-    branch sits at `backup` (its pre-merge tip). Returns (rc, out, how):
+    branch sits at its pre-merge tip. Returns (rc, out, how):
       - ("union") only when EVERY conflicted path is whitelisted, the union-driver merge lands,
         AND mandatory re-validation (clean_checkout with validate_cmd) passes.
       - ("conflict") on any other outcome, with the integration branch hard reset to its pre-union
-        tip and the bead branch still at `backup` — work is never lost.
+        tip and the bead branch where it was — work is never lost.
     A validation that is red or refused undoes the union merge only while that discards nothing
     else (`undo_issue`). Otherwise the merge stands: red raises `UnionStandsRed`, and a refusal
-    propagates as it is. The bead branch is not reset after a validation: this tier never moved it.
+    propagates as it is. Neither the bead branch nor its worktree is ever reset: this tier does not
+    touch them. Nor is `base` after a union merge that failed: `merge_no_ff` aborted it already.
     A no-op (returns conflict immediately) when `union_globs` is empty."""
     if not union_globs:
         return 1, "", "conflict"
     main = worktree.clone_for_branch(entry, base)  # reset `base` where it lives (seat or clone)
     paths, dout = merge_conflict_paths(entry, branch, base)
     if not _all_union_eligible(paths, union_globs):
-        worktree.reset_hard(target, backup)  # bead branch back to its pre-merge tip; main clean
         return 1, dout, "conflict"
 
     pre_union = _ref_sha(main, base)  # snapshot integration tip to roll back to on failure
-    try:
-        rc, out = merge_with_union(entry, branch, base, union_globs, **idkw)
-    except MergePreconditionError:
-        worktree.reset_hard(target, backup)
-        raise
+    rc, out = merge_with_union(entry, branch, base, union_globs, **idkw)
     if rc != 0:
-        worktree.reset_hard(main, pre_union)  # union merge itself conflicted — undo partial state
-        worktree.reset_hard(target, backup)
         return rc, dout + out, "conflict"
 
     made = merged_tip(main, base, pre_union)
@@ -503,6 +594,11 @@ def try_merge_rebase(
          backup ref and surface a non-zero failure so the merger bounces it for rework. Work is
          never dropped — neither the integration branch nor the bead branch is left mutated.
 
+    Steps 2-4 never discard uncommitted work in the bead's worktree (bh-ktxadq). The replay does
+    not start over any, and one that finds some later is left as it is: both raise
+    :class:`BeadWorktreeBusy`, with nothing landed and no verdict on the reviewed work. A plain
+    merge (step 1) does not touch that worktree, so it lands whatever is being edited there.
+
     What replay actually fixes: a 3-way `--no-ff` merge resolves conflicts against the *old*
     merge-base, so a sibling's already-landed change (e.g. two coupled beads that both added the
     same import / boilerplate line, or a bead forked off a stale base) collides spuriously.
@@ -534,13 +630,14 @@ def try_merge_rebase(
     # Conflict: main is already aborted/clean on `base`. Snapshot, rebase, retry.
     if tip:
         _guard_unmoved(main, branch, tip)
-    backup = worktree.backup_branch(entry, branch, worktree._session_id(), label="premerge")
+    start = tip or _ref_sha(main, branch)
+    _guard_replay(target, branch, base, start)
+    worktree.backup_branch(entry, branch, worktree._session_id(), label="premerge")
     rrc, rout = worktree.rebase_onto(target, base)
     if rrc != 0:
-        worktree.rebase_abort(target)
-        worktree.reset_hard(target, backup)
+        _end_stopped_replay(main, target, branch, base, start)
         urc, uout, uhow = _try_union_tier(
-            entry, checked, base, target, backup, union_globs, validate_cmd, idkw, union_validate
+            entry, checked, base, union_globs, validate_cmd, idkw, union_validate
         )
         if uhow == "union":
             return urc, out + rout + uout, "union"
@@ -553,37 +650,33 @@ def try_merge_rebase(
     # has no distinct commit left to attribute, and must restore the submitted branch unchanged.
     # Recognising the drop-everything outcome is `beadhive_worktrees.is_zero_delta_rebase`
     # (bh-qdezo.8, moved verbatim); reading the commit shas is git-plumbing mechanics.
-    if is_zero_delta_rebase(worktree.commit_shas(entry, branch, base)):
-        worktree.reset_hard(target, backup)
-        return (
-            1,
-            out
-            + rout
-            + "\nzero-delta rebase dropped every reviewed child commit as already applied; "
-            "refusing to close without an attributable no-ff integration bubble",
-            "conflict",
+    replayed = _ref_sha(main, branch)
+    made = replayed if replayed_from(main, branch, replayed) == start else ""
+    if is_zero_delta_rebase(worktree.commit_shas(entry, replayed, base)):
+        why = (
+            "zero-delta rebase dropped every reviewed child commit as already applied; "
+            "refusing to close without an attributable no-ff integration bubble"
+        )
+        _undo_replay(target, branch, made, start, why)
+        return 1, f"{out}{rout}\n{why}", "conflict"
+
+    # The replay moved whatever the branch held when it began, and also a commit made in its
+    # worktree while it ran. Only a replay of the checked commit alone may land.
+    if tip and not made:
+        raise BranchMoved(
+            f"{branch} got other commits than {tip} while the merge replayed it; it is left "
+            f"at {replayed[:12]}"
         )
 
-    replayed = branch
-    if tip:
-        # The replay moved whatever the branch held when it began, and also a commit made in its
-        # worktree while it ran. Only a replay of the checked commit alone may land.
-        replayed = _ref_sha(main, branch)
-        if replayed_from(main, branch, replayed) != tip:
-            raise BranchMoved(
-                f"{branch} got other commits than {tip} while the merge replayed it; it is left "
-                f"at {replayed[:12]}"
-            )
-
     try:
-        rc2, out2 = merge_no_ff(entry, replayed, base, **idkw)
-    except MergePreconditionError:
-        worktree.reset_hard(target, backup)
+        rc2, out2 = merge_no_ff(entry, replayed if tip else branch, base, **idkw)
+    except MergePreconditionError as exc:
+        _undo_replay(target, branch, made, start, str(exc).strip())
         raise
     if rc2 != 0:
-        worktree.reset_hard(target, backup)  # restore the pre-rebase bead branch — never drop work
+        _undo_replay(target, branch, made, start, f"the replayed {branch} still conflicts")
         urc, uout, uhow = _try_union_tier(
-            entry, checked, base, target, backup, union_globs, validate_cmd, idkw, union_validate
+            entry, checked, base, union_globs, validate_cmd, idkw, union_validate
         )
         if uhow == "union":
             return urc, out + rout + out2 + uout, "union"
