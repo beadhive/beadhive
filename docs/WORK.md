@@ -426,6 +426,7 @@ work:
                                  # only under the `open` write policy (see "Multi-writer hives")
     max_retries: 3               # shared land: retries after a lost push race
   state_pull: auto               # auto | always: may claim/resume/next skip their state pull?
+  state_pull_hq_timeout: 5       # total seconds `auto` may wait for HQ before it pulls
   state_push: sync               # sync | background: where assign/submit push bead state.
                                  # background commits inline and pushes in a detached child;
                                  # for single-host or forwarded hives: other hosts may see an

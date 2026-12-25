@@ -6,14 +6,18 @@ network, store or clock is involved. The end-to-end rows drive the real verbs ov
 
 from __future__ import annotations
 
+import json
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import pytest
 
 from beadhive import (
+    bd,
     engine,
+    fence_data,
     fence_data_port,
     fleet_reader_guard,
     guard,
@@ -35,6 +39,7 @@ __all__ = ["fakebd", "hive", "nexthive"]
 REAL_PULL_STATE = work._pull_state
 ME, OTHER = "frame-me", "frame-other"
 HEAD = "a" * 32
+REMOTE = "file:///remote"
 
 
 @dataclass
@@ -47,6 +52,7 @@ class Fakes:
     writes_here: bool = True
     head: str = HEAD
     rewound: bool = False
+    remote: str = REMOTE
     lease: tuple[str, str, int] | None = ("lease-7", ME, 7)
     broken: str = ""
     lease_reads: int = 0
@@ -62,9 +68,9 @@ class Fakes:
             return None
         return proof.Writer("mr", self.frame, self.epoch, self.revision)
 
-    def local_head(self, main, prefix, since=""):
+    def local_head(self, main, prefix, since="", ref="main"):
         self._check("head")
-        return self.head, not (since and self.rewound)
+        return proof.Head(self.head, not (since and self.rewound), self.remote)
 
     def hq(self, prefix):
         self._check("lease")
@@ -159,6 +165,32 @@ def test_an_unreadable_input_pulls(world, broken):
     assert refresh(world) is True
 
 
+def _record_text(**changed) -> str:
+    """A complete record of the current version with ``changed`` fields."""
+    fields = {
+        "version": proof.RECORD_VERSION,
+        "prefix": "mr",
+        "frame": ME,
+        "epoch": 7,
+        "revision": "rev-7",
+        "lease": "lease-7",
+        "head": HEAD,
+        "remote": REMOTE,
+    }
+    return json.dumps({**fields, **changed})
+
+
+@pytest.mark.parametrize("version", [1, proof.RECORD_VERSION + 1])
+def test_a_complete_record_of_another_version_pulls(world, version):
+    refresh(world)
+    path = state_push.pull_record_path(world.main)
+    path.write_text(_record_text())
+    assert refresh(world) is False  # the same record at this version is accepted
+    path.write_text(_record_text(version=version))
+    assert proof.read_record(path) is None
+    assert refresh(world) is True
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -167,11 +199,10 @@ def test_an_unreadable_input_pulls(world, broken):
         "[]",
         "null",
         '{"version": 2}',
-        '{"version": 1, "frame": "frame-me"}',
-        '{"version": 1, "frame": "frame-me", "epoch": "7", "revision": "rev-7", '
-        f'"lease": "lease-7", "head": "{HEAD}"}}',
-        '{"version": 1, "frame": "frame-me", "epoch": 7, "revision": "rev-7", '
-        '"lease": "lease-7", "head": "x\'); DROP TABLE issues; --"}',
+        '{"version": 2, "frame": "frame-me"}',
+        _record_text(epoch="7"),
+        _record_text(head="x'); DROP TABLE issues; --"),
+        _record_text(remote=""),
     ],
 )
 def test_a_corrupt_record_pulls(world, text):
@@ -191,6 +222,20 @@ def test_a_store_rewound_since_the_pull_pulls(world):
     refresh(world)
     world.fakes.rewound = True
     assert refresh(world) is True
+
+
+@pytest.mark.parametrize("url", ["file:///elsewhere", ""])
+def test_a_changed_or_missing_remote_pulls(world, url):
+    refresh(world)
+    world.fakes.remote = url
+    assert refresh(world) is True
+
+
+def test_the_recorded_remote_carries_no_credentials():
+    shown = state_pull.remote_identity("https://user:hunter2@host/org/repo?token=planted")
+    assert "hunter2" not in shown and "planted" not in shown and "user" not in shown
+    assert shown != state_pull.remote_identity("https://host2/org/repo")
+    assert state_pull.remote_identity(None) == ""
 
 
 def test_a_failed_pull_leaves_no_record(world):
@@ -269,11 +314,11 @@ def test_the_local_head_is_checked_for_descent(monkeypatch):
     class Node:
         def query(self, sql):
             asked.append(sql)
-            return [{"head": "b" * 32, "base": HEAD}]
+            return [{"head": "b" * 32, "base": HEAD, "url": REMOTE}]
 
     monkeypatch.setattr(fence_data_port, "fence_data_for", lambda prefix, main: Node())
-    assert state_pull.local_head("/hive", "mr", HEAD) == ("b" * 32, True)
-    assert state_pull.local_head("/hive", "mr", "c" * 32) == ("b" * 32, False)
+    assert state_pull.local_head("/hive", "mr", HEAD) == proof.Head("b" * 32, True, REMOTE)
+    assert state_pull.local_head("/hive", "mr", "c" * 32).descends is False
     assert f"DOLT_MERGE_BASE('{HEAD}', 'main')" in asked[0]
 
 
@@ -283,6 +328,199 @@ def test_the_hq_lease_read_is_live(monkeypatch):
     assert state_pull.hq_lease("mr") == ("sha1", ME, 7)
     monkeypatch.setattr(host_lease, "read_record", lambda remote, prefix, cwd: ("", None))
     assert state_pull.hq_lease("mr") is None
+
+
+# ---- the HQ read's total limit --------------------------------------------------------------
+
+
+@dataclass
+class Clock:
+    """An injected waiter: a wait that "times out" passes its whole limit at once."""
+
+    now: float = 0.0
+    waits: list[float] = field(default_factory=list)
+
+    def never_answers(self, done: threading.Event, seconds: float) -> bool:
+        self.waits.append(seconds)
+        self.now += seconds
+        return False
+
+
+def test_a_hanging_hq_is_waited_for_once_and_only_up_to_the_limit():
+    clock, release = Clock(), threading.Event()
+    with pytest.raises(TimeoutError):
+        state_pull.within(release.wait, 5.0, wait=clock.never_answers)
+    release.set()
+    assert clock.waits == [5.0] and clock.now == 5.0
+
+
+def test_an_answer_or_an_error_within_the_limit_comes_through():
+    def answered(done, seconds):
+        return done.wait()
+
+    def fails():
+        raise ValueError("refused")
+
+    assert state_pull.within(lambda: 3, 5.0, wait=answered) == 3
+    with pytest.raises(ValueError, match="refused"):
+        state_pull.within(fails, 5.0, wait=answered)
+
+
+def test_a_claim_with_hq_past_the_limit_pulls(world, monkeypatch):
+    refresh(world)
+    clock, release = Clock(), threading.Event()
+    bounded = state_pull.within
+    monkeypatch.setattr(
+        state_pull, "within", lambda call, s: bounded(call, s, wait=clock.never_answers)
+    )
+    monkeypatch.setattr(state_pull, "hq_lease", lambda prefix: release.wait())
+    live = state_pull.live_reads(2.5)
+    reads = proof.Reads(world.fakes.writer, world.fakes.local_head, live.lease)
+    assert state_pull.gate({}, world.main, reads=reads).skip is False
+    release.set()
+    assert clock.waits == [2.5]
+    assert not state_push.pull_record_path(world.main).exists()
+
+
+def test_the_limit_is_configurable_and_a_bad_value_reads_as_the_default():
+    assert state_pull.hq_seconds({}, {}) == 5.0
+    assert state_pull.hq_seconds({"work": {"state_pull_hq_timeout": 2}}, {}) == 2.0
+    entry = {"work": {"state_pull_hq_timeout": "1.5"}}
+    assert state_pull.hq_seconds({"work": {"state_pull_hq_timeout": 2}}, entry) == 1.5
+    for bad in ("soon", 0, -1, "inf", "nan", None):
+        assert state_pull.hq_seconds({"work": {"state_pull_hq_timeout": bad}}, {}) == 5.0
+    assert fleet_reader_guard.minimum_for("work.state_pull_hq_timeout") == "0.54.14"
+
+
+# ---- pushes, restores -----------------------------------------------------------------------
+
+NEW = "c" * 32
+
+
+def _push(world, *, ok: bool = True, sends: str = NEW, advances=True, during=None) -> None:
+    """One managed push: local ``main`` moves to ``sends``, the tracking ref names it after."""
+    world.fakes.head = sends
+    order = {HEAD: 0, NEW: 1, "d" * 32: 2}
+    tracking = {"head": sends}
+
+    def head(main, prefix, since="", ref="main"):
+        at = (
+            world.fakes.head
+            if ref == "main"
+            else tracking["head"]
+            if ref == proof.TRACKING
+            else ref
+        )
+        if not advances and ref == proof.TRACKING:
+            at = HEAD
+        return proof.Head(at, not since or order[at] >= order[since], world.fakes.remote)
+
+    with state_pull.pushing(world.main, head=head) as sent:
+        if during:
+            during()
+        sent(ok)
+
+
+def _recorded(world) -> str:
+    record = proof.read_record(state_push.pull_record_path(world.main))
+    return record.head if record else ""
+
+
+def test_a_successful_push_moves_the_record_to_what_it_sent(world):
+    refresh(world)
+    _push(world)
+    assert _recorded(world) == NEW
+
+
+def test_an_older_push_finishing_late_never_moves_the_record_back(world):
+    refresh(world)
+    _push(world, sends="d" * 32)
+    path = state_push.pull_record_path(world.main)
+
+    def older(main, prefix, since="", ref="main"):
+        return proof.Head(NEW, since != "d" * 32, REMOTE)
+
+    proof.push_sent(path, world.main, older, HEAD)
+    assert _recorded(world) == "d" * 32
+
+
+def test_a_push_never_brings_back_a_removed_record(world):
+    refresh(world)
+    _push(world, during=lambda: state_push.forget_pull_record(world.main))
+    assert not _recorded(world)
+    _push(world)
+    assert not _recorded(world)
+
+
+@pytest.mark.parametrize("kind", ["failed", "tracking-unmoved", "remote-changed"])
+def test_a_push_in_doubt_removes_the_record(world, kind):
+    refresh(world)
+    during = None
+    if kind == "remote-changed":
+        during = lambda: setattr(world.fakes, "remote", "file:///elsewhere")  # noqa: E731
+    _push(world, ok=kind != "failed", advances=kind != "tracking-unmoved", during=during)
+    assert not _recorded(world)
+
+
+def test_no_claim_skips_while_a_push_is_in_flight(world):
+    refresh(world)
+    pulled: list[bool] = []
+    _push(world, during=lambda: pulled.append(refresh(world)))
+    assert pulled == [True]
+
+
+def test_a_push_that_never_returned_stops_skips_until_one_completes(world):
+    refresh(world)
+    path = state_push.pull_record_path(world.main)
+    path.with_suffix(".pushing").touch()  # what a killed pusher leaves
+    assert refresh(world) is True
+    assert refresh(world) is True
+    _push(world)
+    assert refresh(world) is False
+
+
+def test_a_successful_bh_bd_dolt_push_removes_the_record(world, monkeypatch):
+    refresh(world)
+    _passthrough(world, monkeypatch, 0)
+    assert not _recorded(world)
+
+
+def test_a_failed_bh_bd_dolt_push_removes_the_record(world, monkeypatch):
+    refresh(world)
+    _passthrough(world, monkeypatch, 1)
+    assert not _recorded(world)
+
+
+def _passthrough(world, monkeypatch, rc: int) -> None:
+    home = state_push.pull_record_path(world.main).parents[2]
+    (home / "config.yaml").write_text("{}\n")
+    monkeypatch.setattr(
+        bd, "run", lambda args, cwd, **kw: subprocess.CompletedProcess(args, rc, "", "")
+    )
+    assert bd._run_one(["dolt", "push"], world.main) == rc
+
+
+def test_a_fence_movers_push_removes_the_record(world):
+    refresh(world)
+    with fence_data._store_push_lock(state_push.store_identity(world.main)):
+        pass
+    assert not _recorded(world)
+
+
+def test_a_restore_through_the_engine_removes_the_record(world, monkeypatch):
+    refresh(world)
+    backend = engine.BdEngine()
+    seen: list[bool] = []
+
+    def restore(args, cwd, **kwargs):
+        seen.append(state_push.pull_record_path(world.main).exists())
+        refresh(world)  # a claim whose pull finishes while the restore runs
+        return subprocess.CompletedProcess(["bd"], 0, "", "")
+
+    monkeypatch.setattr(backend, "_state_call", restore)
+    backend.backup_restore(world.main, "/backup")
+    assert seen == [False]
+    assert not _recorded(world)
 
 
 # ---- what voids a record from outside the claim ---------------------------------------------
@@ -312,7 +550,7 @@ def test_a_failed_or_timed_out_pull_from_anywhere_removes_the_record(world, monk
 def _fakes(monkeypatch, **kwargs) -> Fakes:
     fakes = Fakes(**kwargs)
     reads = fakes.reads()
-    monkeypatch.setattr(state_pull, "live_reads", lambda: reads)
+    monkeypatch.setattr(state_pull, "live_reads", lambda seconds=0: reads)
     return fakes
 
 

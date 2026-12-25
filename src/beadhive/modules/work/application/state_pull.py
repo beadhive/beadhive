@@ -11,36 +11,45 @@ inside one database. A pull may be skipped only when it can bring nothing new, w
    pull saw. The local fence alone cannot show a takeover, because the new writer's bump reaches
    this store only by a pull; every adopt moves the HQ record before it bumps the data
    (:mod:`beadhive.writer_adopt`);
-4. a pull succeeded on this store for exactly this ``bh_writer`` row and HQ record, and local
-   ``main`` still descends from the head that pull left (no restore, reset or re-clone since).
+4. a pull succeeded on this store for exactly this ``bh_writer`` row and HQ record, from the
+   remote it names now, and local ``main`` still contains the record's head: what that pull
+   left, moved forward to what each later push sent (:func:`push_sent`). A store put back to any
+   point before the last push does not contain it;
+5. no push of the store is in flight, or was interrupted (:func:`push_window`).
 
 Anything else, including any read that fails, pulls. The record of the last successful pull is
 ``<bh home>/run/state-pull/<store key>.json``
 (:func:`beadhive.state_push.pull_record_path`). It is removed before a pull starts, so a crashed
-or failed pull leaves none, and on a failed state push.
+or failed pull leaves none, and on a failed push, a restore, and any push whose sent head cannot
+be read back (the fence's own movers and ``bh bd dolt push``).
 
-Not covered: a ``main`` pushed by something outside the writer fence (a raw ``bd dolt push`` of
-a tool that neither adopts nor obeys the guard). The next push then fails and removes the record.
+Not covered, because nothing on the host can show it: a snapshot of the whole host restored
+(record and store rewind together), and a push made outside ``bh`` (a raw ``bd dolt push``)
+followed by a restore that bypasses ``bh``. See docs/CONFIGURATION.md, ``work.state_pull``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
-RECORD_VERSION = 1
+RECORD_VERSION = 2
 SKIP_LINE = (
     "→ state pull skipped: this host is the hive's writer and the remote can hold nothing new "
     "(work.state_pull: auto; `always` pulls every time)"
 )
+#: The ref a push leaves naming what it sent.
+TRACKING = "origin/main"
 _HASH = re.compile(r"[0-9a-v]{32}")
 
 
@@ -58,13 +67,28 @@ class Writer:
 class Record:
     """What held when the last successful pull of a store ran."""
 
+    prefix: str
     frame: str
     epoch: int
     revision: str
     #: The revision of the HQ lease record read BEFORE that pull.
     lease: str
-    #: Local ``main``'s head after it.
+    #: A head local ``main`` must still contain: its own after that pull, then what was pushed.
     head: str
+    #: The remote pulled from, with credentials masked.
+    remote: str
+
+
+@dataclass(frozen=True)
+class Head:
+    """One read of the store."""
+
+    #: The head of the ref asked about.
+    head: str
+    #: Whether it contains the ``since`` commit (``True`` when none was named).
+    descends: bool
+    #: The ``origin`` remote's URL with credentials masked, or ``""``.
+    remote: str
 
 
 def read_record(path: Path) -> Record | None:
@@ -76,19 +100,78 @@ def read_record(path: Path) -> Record | None:
         record = Record(**data)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         return None
-    texts = (record.frame, record.revision, record.lease, record.head)
+    r = record
+    texts = (r.prefix, r.frame, r.revision, r.lease, r.head, r.remote)
     if not all(isinstance(t, str) and t for t in texts) or type(record.epoch) is not int:
         return None
     return record if _HASH.fullmatch(record.head) else None
 
 
+@contextlib.contextmanager
+def _held(path: Path) -> Iterator[None]:
+    """Serialise changes to one record, so that an update never restores a removed one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def forget(path: Path) -> bool:
     """Drop the store's record, so the next decision pulls. ``False`` if one may remain."""
     try:
-        path.unlink(missing_ok=True)
+        with _held(path):
+            path.unlink(missing_ok=True)
     except (OSError, RuntimeError, ValueError):
         return False
     return True
+
+
+def _marker(path: Path) -> Path:
+    return path.with_suffix(".pushing")
+
+
+@contextlib.contextmanager
+def push_window(path: Path) -> Iterator[None]:
+    """Around one push of the record's store, under its push lock. While the marker stands no
+    claim skips; a killed push leaves it, until a later push completes."""
+    marker = _marker(path)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        forget(path)
+    try:
+        yield
+    except BaseException:
+        forget(path)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            marker.unlink(missing_ok=True)
+
+
+def push_sent(path: Path, main: Path, head: Callable[..., Head], before: str) -> None:
+    """A push of ``main`` succeeded: move the record's head forward to what was sent, which the
+    remote-tracking ref names. ``before`` is local ``main`` as the push began. It never creates
+    a record and never moves one back; when the sent head is in doubt the record is removed."""
+    try:
+        with _held(path):
+            record = read_record(path)
+            if record is None:
+                return
+            if before:
+                sent = head(main, record.prefix, before, TRACKING)
+                if sent.descends and sent.remote == record.remote and _HASH.fullmatch(sent.head):
+                    if head(main, record.prefix, record.head, sent.head).descends:
+                        _write_record(path, replace(record, head=sent.head))
+                    return
+            path.unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 - any doubt removes the record
+        _debug("advance", exc)
+        forget(path)
 
 
 def _write_record(path: Path, record: Record) -> None:
@@ -105,8 +188,8 @@ class Reads:
 
     #: ``(cfg, main)`` -> the writer row, when this hive is single-writer and written here.
     writer: Callable[..., Writer | None]
-    #: ``(main, prefix, since="")`` -> ``(head of local main, whether it descends from since)``.
-    head: Callable[..., tuple[str, bool]]
+    #: ``(main, prefix, since="", ref="main")`` -> :class:`Head`.
+    head: Callable[..., Head]
     #: ``(prefix)`` -> ``(record revision, frame, epoch)`` of the HQ lease, read live.
     lease: Callable[[str], tuple[str, str, int] | None]
 
@@ -132,10 +215,14 @@ class Gate:
         try:
             if self.reads.writer(self.cfg, self.main) != self.writer:
                 return
-            head, _ = self.reads.head(self.main, self.writer.prefix)
-            if _HASH.fullmatch(head):
-                w = self.writer
-                _write_record(self.record, Record(w.frame, w.epoch, w.revision, self.lease, head))
+            w = self.writer
+            now = self.reads.head(self.main, w.prefix)
+            if now.remote and _HASH.fullmatch(now.head):
+                record = Record(
+                    w.prefix, w.frame, w.epoch, w.revision, self.lease, now.head, now.remote
+                )
+                with _held(self.record):
+                    _write_record(self.record, record)
         except Exception as exc:  # noqa: BLE001 - no record only means the next claim pulls
             _debug("record", exc)
 
@@ -155,7 +242,8 @@ def gate(cfg, main: Path, record: Path, reads: Reads) -> Gate:
         if writer is None or live is None or live[1:] != (writer.frame, writer.epoch):
             forget(record)
             return pull
-        if last is not None and _still_holds(last, main, writer, live[0], reads):
+        pushing = _marker(record).exists()
+        if last is not None and not pushing and _still_holds(last, main, writer, live[0], reads):
             return Gate(skip=True)
         # removed before the pull: a crashed or failed one must leave none behind
         if not forget(record):
@@ -168,8 +256,8 @@ def gate(cfg, main: Path, record: Path, reads: Reads) -> Gate:
 
 
 def _still_holds(record: Record, main: Path, writer: Writer, lease: str, reads: Reads) -> bool:
-    seen = (record.frame, record.epoch, record.revision, record.lease)
-    if seen != (writer.frame, writer.epoch, writer.revision, lease):
+    seen = (record.prefix, record.frame, record.epoch, record.revision, record.lease)
+    if seen != (writer.prefix, writer.frame, writer.epoch, writer.revision, lease):
         return False
-    _head, descends = reads.head(main, writer.prefix, record.head)
-    return descends
+    now = reads.head(main, writer.prefix, record.head)
+    return now.descends and now.remote == record.remote

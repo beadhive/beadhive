@@ -3413,6 +3413,14 @@ class WorkConfig(_Section):
             "not a lock."
         ),
     )
+    state_pull_hq_timeout: float = Field(
+        5.0,
+        gt=0,
+        description=(
+            "Total seconds work.state_pull: auto may wait for HQ to show the hive's lease; "
+            "past it the claim pulls."
+        ),
+    )
     integration_branch: str = Field(
         "main", description="Base the bead branch merges back to / is measured against."
     )

@@ -7035,6 +7035,13 @@
           "title": "State Pull",
           "type": "string"
         },
+        "state_pull_hq_timeout": {
+          "default": 5.0,
+          "description": "Total seconds work.state_pull: auto may wait for HQ to show the hive's lease; past it the claim pulls.",
+          "exclusiveMinimum": 0,
+          "title": "State Pull Hq Timeout",
+          "type": "number"
+        },
         "state_push": {
           "default": "sync",
           "description": "Where assign/submit run their best-effort bead-state push: sync (inline, the verb waits) | background (a detached child that coalesces with other pushes for the same store and logs to <bh home>/logs/state-push.log). The push's pre-transfer `dolt fsck` scans the whole store, so on a large store it is minutes of CPU per verb.",
