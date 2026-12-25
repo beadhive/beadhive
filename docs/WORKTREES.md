@@ -681,10 +681,10 @@ Each worktree is classified into one of these states:
 | `SAFE` | Bead is **closed**, or every exact batch-label member is closed; branch is merged into its parent; worktree is **clean** | Yes |
 | `REVIEW` | Branch merged into parent, clean, but bead not yet closed (waiting on close) | No |
 | `DIRTY` | Uncommitted changes in the working tree, excluding derived `.beads/*.jsonl` exports | No |
-| `LANDED_REBASED` | Closed, clean branch whose content is proven in the parent under different SHAs | Yes |
+| `LANDED_REBASED` | Closed, clean branch whose **tip** is proven to have landed under different SHAs | Yes |
 | `RETAINED` | Deliberately preserved branch with a queryable consumer and inline reason | No |
-| `SUPERSEDED` | Explicit replacement relation plus content equivalence through landed detection | Yes |
-| `STALE` | Closed terminal branch whose disposition is unknown or unproven | No |
+| `SUPERSEDED` | Explicit replacement relation, and patch-id or a merged pull request proves the tip landed | Yes |
+| `STALE` | Closed terminal branch whose disposition is unknown, or whose tip is not proven to have landed; the reason is shown | No |
 | `UNMERGED` | Legacy conservative vocabulary retained for machine compatibility | No |
 | `ACTIVE` | Bead is open / in-progress | No |
 | `UNKNOWN` | The bead could **not be resolved** — bh cannot say what this worktree holds | No |
@@ -694,7 +694,8 @@ Each worktree is classified into one of these states:
 **SAFE** is a conservative three-way conjunction: a worktree must satisfy *all* three
 conditions — `closed AND merged AND clean` — before `prune` will touch it. For the
 cleanliness check, Git's staged, unstaged, and untracked `.beads/*.jsonl` export
-changes are excluded. Other `.beads/` changes still count as dirty. This lets legacy
+changes are excluded. Other `.beads/` changes still count as dirty, and so do untracked files and
+submodule changes that `.gitmodules` or your git config hides from `git status`. This lets legacy
 worktrees with only bead-store export churn expose their underlying state while furnished
 onboarding removes tracked exports from new branch history. For `wt/batch/<group>`,
 `closed` means a non-empty, exact `batch:<group>` member set in which every
@@ -741,9 +742,9 @@ unresolvable bead from the warning above.
 
 `--json` emits a JSON array of `WtStatus` records (`hive`, `leaf`, `branch`, `path`,
 `bead_id`, `classification`, `merged`, `dirty`, `safe`, `underlying`, `unknown_reason`,
-`disposition_reason`, `citing_bead`) for downstream tooling. The untrustworthy-hive warning is
-written to **stderr** in `--json` mode too: a consumer that only counts `active` sees a plausible
-answer either way.
+`disposition_reason`, `citing_bead`, `tip`, `unlanded_reason`) for downstream tooling. The
+untrustworthy-hive warning is written to **stderr** in `--json` mode too: a consumer that only
+counts `active` sees a plausible answer either way.
 
 The command **always repopulates fresh metadata** before classifying — it never reads stale
 cache data.
@@ -764,27 +765,48 @@ row, exiting non-zero so an unattended caller cannot read a partial run as a com
   not be removed before running prune.
 - For each SAFE worktree removed, prune reports the path and branch.
 - After removal, prune reports the count of SAFE worktrees pruned and lists any skipped
-  non-SAFE worktrees with their classification.
+  non-SAFE worktrees with their classification, and why for a closed branch whose commits are
+  not proven to have landed.
+- A worktree or branch that changed after it was classified is kept and reported.
 - `--hive <id>` limits scope to one hive (same scoping as `status`).
 
-**The SAFE invariant**: `prune` can never leave a hive with lost work because the SAFE
-definition requires the branch to already be a git ancestor of its parent (`mol/<epic>` or
-the integration branch) — the commits are already integrated before the worktree is touched.
+**The SAFE invariant**: `prune` removes a branch only when its present tip is a git ancestor of its
+parent (`mol/<epic>` or the integration branch), or passes one of the checks below. The checks are
+about the bead's own land: a child that was merged into its epic's container passes them even if
+that container was later deleted without landing. A commit made after the land passes none of them.
 
 **Squash-merged / PR-landed branches** (bh-v0wu): a branch landed by a GitHub **squash-merge**
 is never a git ancestor of its parent. The landed detection for closed non-ancestor branches
-therefore accepts, in order: the bead's authoritative close_reason (`merged` /
-`molecule landed` — written by bh's land paths and `bh work land`), patch-id equivalence
-(`git cherry` — rebase/cherry-pick lands), and finally a **merged GitHub PR with the branch as
-head** (`gh pr list --state merged --head …`; GitHub-backed hives with `gh` on PATH,
-best-effort and fail-closed). For a landing with no discoverable signal at all,
-`bh worktree mark-landed <bead-or-branch>` stamps the authoritative close_reason so the seat
-unsticks — an operator assertion; prefer `bh work land` when a PR exists to check.
+therefore looks for proof about the branch's **tip**, in this order:
+
+1. The merge itself: a commit in the bead's [`git.commits`](design/bead-commit-linkage-contract.md)
+   is a merge commit whose second parent is the tip. A tip that is only recorded there was
+   submitted, which proves nothing. Neither does a merge commit that git no longer has.
+2. `bh worktree mark-landed` recorded exactly this tip (`git.landed_tip`).
+
+   These two count only while the bead is closed as `merged` or `molecule landed`: a merge can be
+   reset away, and a mark can be a mistake.
+3. Patch-id equivalence of every commit (`git cherry`: rebase and cherry-pick lands), when none of
+   them is a merge commit, which `git cherry` skips. It compares the diffs only: commits that
+   differ just in whitespace or in their message count as equal.
+4. A **merged GitHub PR from the branch that contains the tip** (`gh pr list --state merged
+   --head …`, one call; GitHub-backed hives with `gh` on PATH).
+
+Without proof the worktree is kept as `STALE`, and `status` and `prune` say why; when GitHub could
+not be asked, they say that instead. A close_reason alone is not proof: it says that the branch
+landed once, not that a later commit did.
+
+`bh worktree mark-landed <bead-or-branch>` releases such a worktree. It asserts that the branch's
+present tip landed: it records that commit in `git.landed_tip`, prints it, and closes the bead as
+`merged` unless it is already closed as landed. It can be repeated, and a commit made afterwards
+is kept again. Without a branch in this clone it records no commit and says so. This is an
+operator assertion; prefer `bh work land` when a PR exists to check. To discard the worktree
+instead, use `bh worktree rm <leaf> --force`.
 
 For a deliberate non-landing, use `bh worktree mark-abandoned <bead-or-branch> --reason
 pivot|superseded|obsolete`. Add `--retained-for <consumer-bead>` to preserve the branch as
-`RETAINED`, or `--superseded-by <replacement-bead>` to make it `SUPERSEDED` only when the existing
-landed-equivalence check also proves the content redundant. The command writes both an
+`RETAINED`, or `--superseded-by <replacement-bead>` to make it `SUPERSEDED` only when patch-id or a
+merged pull request (3 and 4 above) also proves that its commits landed. The command writes both an
 authoritative close reason and a queryable Beads relation; `status` prints the reason and citing
 bead inline. Without either relation option the explicit disposition is conservative `STALE`.
 

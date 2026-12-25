@@ -66,7 +66,7 @@ GIT_OPERATIONS = (
     "on_first_parent_chain",
     "landed_via_merge",
     "_all_cherry_landed",
-    "is_landed",
+    "unlanded_reason",
     "bead_and_parent",
     "diff_range",
     "log_range",

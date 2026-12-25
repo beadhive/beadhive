@@ -25,13 +25,19 @@ def test_claim_and_merge_adapters_pass_straight_through(monkeypatch, tmp_path) -
     removed: list[Path | None] = []
     monkeypatch.setattr(claim_authority, "record_path", lambda target: record)
     monkeypatch.setattr(claim_authority, "remove_record_path", removed.append)
-    monkeypatch.setattr(ghpr, "merged_pr_for", lambda entry, branch: (entry["repo"], branch))
+    monkeypatch.setattr(ghpr, "merged_pr_commits", lambda entry, branch: (entry["repo"], branch))
 
     records = ClaimAuthorityRecords()
     assert records.record_path(tmp_path) == record
     records.remove_record_path(record)
     assert removed == [record]
-    assert GhprMergeEvidence().merged_pr({"repo": "r"}, "wt/x") == ("r", "wt/x")
+    assert GhprMergeEvidence().merged_pr_commits({"repo": "r"}, "wt/x") == ("r", "wt/x")
+
+    def unchecked(_entry, _branch):
+        raise ghpr.PrUnchecked("gh is not installed")
+
+    monkeypatch.setattr(ghpr, "merged_pr_commits", unchecked)
+    assert GhprMergeEvidence().merged_pr_commits({"repo": "r"}, "wt/x") is None
 
 
 class _WireRow:

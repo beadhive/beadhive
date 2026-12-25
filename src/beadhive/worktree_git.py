@@ -17,6 +17,7 @@ import typer
 
 from . import (  # noqa: F401 - ghpr is a compatibility patch seam
     ghpr,
+    git_linkage,
     registry,
     worktree_state_adapters,
 )
@@ -175,8 +176,8 @@ def _all_cherry_landed(*args, **kwargs):
     return _call_facade("_all_cherry_landed", *args, **kwargs)
 
 
-def is_landed(*args, **kwargs):
-    return _call_facade("is_landed", *args, **kwargs)
+def unlanded_reason(*args, **kwargs):
+    return _call_facade("unlanded_reason", *args, **kwargs)
 
 
 def bead_and_parent(*args, **kwargs):
@@ -189,6 +190,14 @@ def diff_range(*args, **kwargs):
 
 def log_range(*args, **kwargs):
     return _call_facade("log_range", *args, **kwargs)
+
+
+def _ref_sha(*args, **kwargs):
+    return _call_facade("_ref_sha", *args, **kwargs)
+
+
+def _leaf(*args, **kwargs):
+    return _call_facade("_leaf", *args, **kwargs)
 
 
 def _bead_id_from_branch(*args, **kwargs):
@@ -728,11 +737,21 @@ def impl__all_cherry_landed(entry, branch: str, parent: str) -> bool:
     Returns ``True`` when all unique commits are ``-`` or there are no unique commits.
     Returns ``False`` on git failure (conservative — prefer UNMERGED over a false positive).
 
+    ``git cherry`` skips merge commits, whose own edits it therefore cannot vouch for: any
+    merge commit among the unique ones returns ``False``.
+
     Limitation: pure squash-merges (N commits collapsed to one) cannot be detected here
-    because the squashed commit will not patch-id-match the individual originals.  Use the
-    merge-event check (``is_landed``) for squash-landed branches.
+    because the squashed commit will not patch-id-match the individual originals; see
+    :func:`unlanded_reason`.
     """
     main = registry.hive_dir(entry)
+    merges = _run_git(
+        ["git", "-C", str(main), "rev-list", "--merges", "-n1", f"{parent}..{branch}"],
+        check=False,
+        capture=True,
+    )
+    if merges.returncode != 0 or (merges.stdout or "").strip():
+        return False
     res = _run_git(
         ["git", "-C", str(main), "cherry", parent, branch],
         check=False,
@@ -746,38 +765,83 @@ def impl__all_cherry_landed(entry, branch: str, parent: str) -> bool:
     return all(ln.startswith("- ") for ln in lines) if lines else True
 
 
-def impl_is_landed(entry, branch: str, parent: str, close_reason: str = "") -> bool:
-    """True iff a closed-but-non-ancestor branch has its content effectively in ``parent``.
+def _merged_as(main: Path, tip: str, linked: list[str]) -> bool:
+    """True iff one of the ``linked`` commits is the merge that landed ``tip``: its second parent.
 
-    Second-stage check for the closed+non-ancestor set (today's UNMERGED rows).  Runs
-    ONLY after the fast-path ``is_merged`` ancestor check has returned ``False``, so the
-    git work here is bounded to the cases that actually need it.
+    An ancestor of a linked commit is not enough, because submit links a branch's own commits. A
+    merge commit that no longer exists proves nothing."""
+    shas = [sha for sha in linked if re.fullmatch(r"[0-9a-f]{40}", sha)]
+    if not shas:
+        return False
+    res = _run_git(
+        ["git", "-C", str(main), "rev-list", "--no-walk", "--parents", "--ignore-missing", *shas],
+        check=False,
+        capture=True,
+    )
+    rows = (res.stdout or "").splitlines() if res.returncode == 0 else []
+    return any(row.split()[2:3] == [tip] for row in rows)
 
-    Three checks in priority order:
 
-    1. **Merge-event** (fast, authoritative, squash-proof): if ``close_reason`` is
-       ``"merged"`` or ``"molecule landed"``, the AGF lifecycle confirms the work landed
-       and the branch is safe to reclaim — regardless of SHA identity.
+def impl_unlanded_reason(entry, branch: str, parent: str, close_reason: str = "") -> str:
+    """Why the tip of a closed, non-ancestor ``branch`` is not proven to have landed, or "".
 
-    2. **Patch-id / cherry equivalence** (fallback for branches without a merge event):
-       ``git cherry <parent> <branch>`` marks commits already in parent with ``-``.  If
-       every unique commit is so marked, the branch was rebase/cherry-pick landed.  Not
-       reliable for pure squash-merges (which have no patch-id match).
+    Runs ONLY after the ``is_merged`` ancestor check returned ``False``. A close reason proves
+    that the branch landed, not that its present tip did: a commit made afterwards exists nowhere
+    else (bh-h6qhet). So each check is about the tip, cheapest first:
 
-    3. **GitHub PR-merged** (squash-proof, network, last — bh-v0wu): a PR-governed land
-       (``work.landing: pr``, or any hand-opened PR) squash-merged ON GitHub leaves neither
-       a bh close_reason nor patch-id-matching commits — the seat would read UNMERGED
-       forever.  Ask gh whether a MERGED PR has this branch as head (``gh pr list --state
-       merged --head``).  Best-effort and fail-closed: GitHub-backed hives only, ``False``
-       when gh is absent or the probe errors.
+    1. **Its merge**: a commit linked to the bead merged exactly this tip.
+    2. **``mark-landed``** recorded exactly this tip.
+    3. **Patch-id** (``git cherry``): every commit is already in ``parent``, as after a rebase.
+    4. **Merged GitHub PR** (network, last): the PR from this branch contained the tip.
 
-    Returns ``False`` on git failure (conservative: prefer UNMERGED over a false positive).
-    """
-    if close_reason in ("merged", "molecule landed"):
-        return True
-    if _all_cherry_landed(entry, branch, parent):
-        return True
-    return worktree_state_adapters.MERGE_EVIDENCE.merged_pr(entry, branch) is not None
+    The first two are records of the past, so they count only while the bead is closed as landed:
+    a merge can be reset away and a mark can be a mistake, and the bead then closed otherwise.
+
+    A git or ``gh`` failure leaves the tip unproven."""
+    main = registry.hive_dir(entry)
+    tip = _ref_sha(main, f"refs/heads/{branch}")
+    bead = _bead_id_from_branch(branch)
+    if tip and bead and close_reason in _facade()._LANDED_REASONS:
+        data = worktree_state_adapters.BEAD_STATE_LOOKUP.show(bead, main)
+        if git_linkage.landed_tip_from_data(data) == tip or _merged_as(
+            main, tip, git_linkage.commits_from_data(data)
+        ):
+            return ""
+    if tip and _all_cherry_landed(entry, branch, parent):
+        return ""
+    in_pr = worktree_state_adapters.MERGE_EVIDENCE.merged_pr_commits(entry, branch)
+    if tip and tip in (in_pr or ()):
+        return ""
+    why = (
+        f"holds commits not shown to have landed on {parent}"
+        if in_pr is not None
+        else "GitHub could not be checked for its merged pull request, and nothing else shows "
+        f"that its commits landed on {parent}"
+    )
+    bh, hive = config.BINARY_ALIAS, entry.get("prefix", "")
+    return (
+        f"{why} (tip {tip[:12] or 'unreadable'}); if they did, `{bh} worktree mark-landed "
+        f"{bead or branch} --hive {hive}`; to discard the worktree, `{bh} worktree rm "
+        f"{_leaf(branch)} --hive {hive} --force`"
+    )
+
+
+def impl__record_landed_tip(bead: str, main: Path, branch: str) -> str:
+    """Record ``branch``'s present tip on ``bead`` as landed and return it; "" without a branch.
+    Exits when the write fails: ``prune`` would otherwise keep the worktree unexplained."""
+    tip = _ref_sha(main, f"refs/heads/{branch}")
+    if not tip:
+        return ""
+    try:
+        git_linkage.record_landed_tip(bead, main, tip)
+    except Exception as exc:  # noqa: BLE001 - every failure means prune keeps the worktree
+        typer.echo(
+            f"✗ could not record {tip} as landed for {bead}: {exc} — `prune` would keep "
+            "the worktree; run this again",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    return tip
 
 
 def impl_bead_and_parent(

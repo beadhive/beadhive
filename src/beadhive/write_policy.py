@@ -87,7 +87,7 @@ SHARED_OPERATIONS: tuple[str, ...] = ("review-gate", "gate-resolve", "commit-lin
 #: The :data:`SHARED_OPERATIONS` whose bd write allocates a top-level id (the gate bead).
 ALLOCATES_IDS = frozenset({"review-gate"})
 #: The metadata keys the lifecycle writes as commit linkage (``beadhive.git_linkage``).
-COMMIT_LINKAGE_KEYS: tuple[str, ...] = ("git.commits",)
+COMMIT_LINKAGE_KEYS: tuple[str, ...] = ("git.commits", "git.landed_tip")
 #: bd's id allocation mode; ``counter`` ids collide across replicas (``bh-xwy5x``).
 ID_MODE_KEY = "issue_id_mode"
 COUNTER_IDS = "counter"

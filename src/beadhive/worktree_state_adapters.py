@@ -174,10 +174,13 @@ class ClaimAuthorityRecords:
 
 
 class GhprMergeEvidence:
-    """``MergeEvidence`` over ``ghpr.merged_pr_for`` (``gh pr list --state merged --head``)."""
+    """``MergeEvidence`` over ``ghpr.merged_pr_commits`` (``gh pr list --state merged --head``)."""
 
-    def merged_pr(self, entry: Any, branch: str) -> Any | None:
-        return ghpr.merged_pr_for(entry, branch)
+    def merged_pr_commits(self, entry: Any, branch: str) -> frozenset[str] | None:
+        try:
+            return ghpr.merged_pr_commits(entry, branch)
+        except ghpr.PrUnchecked:
+            return None
 
 
 #: The composed ``BeadStateLookup``: supervised Beads first, named argv compatibility fallback.

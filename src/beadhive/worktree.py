@@ -2482,9 +2482,14 @@ def _all_cherry_landed(entry, branch: str, parent: str) -> bool:
     return _worktree_git.impl__all_cherry_landed(entry, branch, parent)
 
 
-def is_landed(entry, branch: str, parent: str, close_reason: str = "") -> bool:
-    """Compatibility facade for ``worktree_git.impl_is_landed``."""
-    return _worktree_git.impl_is_landed(entry, branch, parent, close_reason)
+def _record_landed_tip(bead: str, main: Path, branch: str) -> str:
+    """Compatibility facade for ``worktree_git.impl__record_landed_tip``."""
+    return _worktree_git.impl__record_landed_tip(bead, main, branch)
+
+
+def unlanded_reason(entry, branch: str, parent: str, close_reason: str = "") -> str:
+    """Compatibility facade for ``worktree_git.impl_unlanded_reason``."""
+    return _worktree_git.impl_unlanded_reason(entry, branch, parent, close_reason)
 
 
 def bead_and_parent(entry, path: str, integration: str, branch: str = "") -> tuple[str | None, str]:
@@ -2634,7 +2639,7 @@ def remove(hive, ref, force=False, as_json=False):
     return _worktree_cleanup.impl_remove(hive, ref, force, as_json)
 
 
-_LANDED_REASONS = ("merged", "molecule landed")  # the close_reasons is_landed treats as landed
+_LANDED_REASONS = ("merged", "molecule landed")  # the close_reasons that say a bead landed
 _ABANDONED_REASONS = frozenset({"pivot", "superseded", "obsolete"})
 
 
@@ -2644,8 +2649,12 @@ def mark_landed(hive: str, ref: str, as_: str = "") -> None:
     the seat LANDED when no git/gh signal exists to find (hand-squashed from a laptop, landed on
     another machine, a deleted PR, a non-GitHub remote …) and the seat unsticks.
 
+    The assertion covers ONE commit, the branch's present tip: it is recorded on the bead
+    (``git.landed_tip``), where ``prune`` looks for it, so a commit made afterwards still keeps
+    the worktree. Done for an already-landed bead too, and safe to repeat.
+
     ``ref`` is a bead id or its ``wt/bead/<type>/<id>`` branch. An open bead is closed with
-    reason ``merged``; one already closed with a landed reason is a no-op; one closed for
+    reason ``merged``; one already closed with a landed reason stays closed; one closed for
     another reason is reopened + reclosed so the close_reason becomes authoritative (bd has no
     close-reason edit). This ASSERTS a landing — prefer `work land` when a PR exists to check.
 
@@ -2672,10 +2681,12 @@ def mark_landed(hive: str, ref: str, as_: str = "") -> None:
             err=True,
         )
         raise typer.Exit(1)
+    tip = _record_landed_tip(bead, main, branch)
+    vouched = f"vouches for commit {tip}" if tip else f"no branch {branch} here: no commit recorded"
     if str(data.get("status")) == "closed":
         reason = str(data.get("close_reason") or "")
         if reason in _LANDED_REASONS:
-            typer.echo(f"• {bead} already closed with close_reason '{reason}' — nothing to do")
+            typer.echo(f"• {bead} already closed with close_reason '{reason}' — {vouched}")
             return
         if bd.routes(main).issue_reopen(bead).returncode != 0:
             typer.echo(f"✗ cannot reopen {bead} to restamp its close_reason", err=True)
@@ -2689,10 +2700,8 @@ def mark_landed(hive: str, ref: str, as_: str = "") -> None:
     if res.returncode != 0:
         typer.echo(f"✗ failed to close {bead} with close_reason 'merged'", err=True)
         raise typer.Exit(1)
-    typer.echo(
-        f"✓ marked {bead} landed as {actor} (close_reason: merged) — "
-        f"`{config.BINARY_ALIAS} worktree prune` can now reap {branch}"
-    )
+    reap = f"; `{config.BINARY_ALIAS} worktree prune` can now reap {branch}" if tip else ""
+    typer.echo(f"✓ marked {bead} landed as {actor} (close_reason: merged) — {vouched}{reap}")
 
 
 def _has_disposition_edge(data: dict, target: str, relation_type: str) -> bool:

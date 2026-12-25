@@ -1559,13 +1559,13 @@ PR-governed end to end:
   (`molecule landed` for an epic — which also closes adopted origin reports and tears down the
   coordinator seat). It **refuses while the PR is unmerged** — completion is driven by PR
   state, never asserted.
-- **Teardown is squash-proof.** `bh worktree prune`'s landed detection now also asks gh for a
-  MERGED PR with the branch as head (GitHub-backed hives, best-effort, fail-closed), so a seat
-  squash-merged on GitHub classifies LANDED and is reaped even without the `land` close.
+- **Teardown is squash-proof.** `bh worktree prune`'s landed detection also asks gh for a MERGED
+  PR that contains the branch's tip (GitHub-backed hives, best-effort, fail-closed), so a seat
+  squash-merged on GitHub is reaped. A commit added after the PR merged keeps the seat.
 - **Escape hatch:** `bh worktree mark-landed <bead-or-branch>` stamps the authoritative
-  close_reason `merged` so an operator can assert a fully out-of-band landing (hand-squashed,
-  landed from another machine, non-GitHub remote) and unstick a seat. Prefer `work land` when
-  a PR exists to check.
+  close_reason `merged` and records the branch's present tip as landed, so an operator can assert
+  a fully out-of-band landing (hand-squashed, landed from another machine, non-GitHub remote) and
+  unstick a seat. Prefer `work land` when a PR exists to check.
 
 `gh` is required only when the pr mode is actually used (never at import); with
 `landing: local` (the default) behavior is byte-identical to before this mode existed.

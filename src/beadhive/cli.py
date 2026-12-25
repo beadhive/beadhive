@@ -3944,8 +3944,9 @@ def wt_local_reclaim(
 @wt_app.command(
     "mark-landed",
     help=(
-        "operator escape hatch: assert an out-of-band landing — stamp close_reason 'merged' "
-        "on the bead so `prune` reaps its seat/branch. Prefer `work land` when a PR exists."
+        "operator escape hatch: assert that a branch's present commit landed out of band — record "
+        "it on the bead and stamp close_reason 'merged', so `prune` reaps its seat/branch; also "
+        "releases an already-landed bead's kept worktree. Prefer `work land` when a PR exists."
     ),
 )
 def wt_mark_landed(

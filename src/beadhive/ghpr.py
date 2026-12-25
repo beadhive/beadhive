@@ -20,6 +20,10 @@ import shutil
 from .run import run
 
 
+class PrUnchecked(RuntimeError):
+    """GitHub could not be asked about a pull request (gh missing, failed or unreadable)."""
+
+
 def available() -> bool:
     """True iff the `gh` CLI is on PATH (call-time probe — never required at import)."""
     return shutil.which("gh") is not None
@@ -37,12 +41,15 @@ def repo_slug(entry) -> str:
     return f"{org}/{repo}" if org and repo else ""
 
 
-def _pr_list(entry, branch: str, state: str):
+def _pr_list(entry, branch: str, state: str, extra: str = ""):
     """Most recent PR with head ``branch`` in ``state`` (gh's open|merged|closed|all) as a
-    ``{number, url, state, mergedAt}`` row, or None (no PR / non-GitHub / gh absent / error)."""
+    ``{number, url, state, mergedAt}`` row plus the ``extra`` fields, or None (no PR, or a
+    non-GitHub hive). Raises :class:`PrUnchecked` when gh is absent or fails."""
     slug = repo_slug(entry)
-    if not slug or not is_github(entry) or not available():
+    if not slug or not is_github(entry):
         return None
+    if not available():
+        raise PrUnchecked("gh is not installed")
     res = run(
         [
             "gh",
@@ -55,7 +62,7 @@ def _pr_list(entry, branch: str, state: str):
             "--state",
             state,
             "--json",
-            "number,url,state,mergedAt",
+            "number,url,state,mergedAt" + extra,
             "--limit",
             "1",
         ],
@@ -63,28 +70,43 @@ def _pr_list(entry, branch: str, state: str):
         capture=True,
     )
     if res.returncode != 0:
-        return None
+        raise PrUnchecked(f"gh pr list failed ({res.returncode})")
     try:
         rows = json.loads(res.stdout or "[]")
-    except json.JSONDecodeError:
-        return None
+    except json.JSONDecodeError as exc:
+        raise PrUnchecked("gh pr list returned no JSON") from exc
     return rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+
+
+def _pr_or_none(entry, branch: str, state: str):
+    try:
+        return _pr_list(entry, branch, state)
+    except PrUnchecked:
+        return None
 
 
 def pr_for_branch(entry, branch: str):
     """The most recent PR (ANY state) whose head is ``branch``, or None."""
-    return _pr_list(entry, branch, "all")
+    return _pr_or_none(entry, branch, "all")
 
 
 def open_pr_for(entry, branch: str):
     """The OPEN PR whose head is ``branch`` (for idempotent re-runs), or None."""
-    return _pr_list(entry, branch, "open")
+    return _pr_or_none(entry, branch, "open")
 
 
 def merged_pr_for(entry, branch: str):
     """The MERGED PR whose head is ``branch`` — the squash-proof landed signal
     (``gh pr list --state merged --head <branch>``) — or None."""
-    return _pr_list(entry, branch, "merged")
+    return _pr_or_none(entry, branch, "merged")
+
+
+def merged_pr_commits(entry, branch: str) -> frozenset[str]:
+    """The commits of the MERGED PR whose head is ``branch`` (empty without one): which commits a
+    squash or rebase merge covered. Raises :class:`PrUnchecked` when GitHub cannot be asked."""
+    pr = _pr_list(entry, branch, "merged", ",headRefOid,commits") or {}
+    shas = {str(commit.get("oid") or "") for commit in pr.get("commits") or []}
+    return frozenset((shas | {str(pr.get("headRefOid") or "")}) - {""})
 
 
 def create_pr(entry, base: str, head: str, title: str, body: str) -> tuple[int, str]:

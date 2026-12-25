@@ -105,6 +105,14 @@ def _run_git(*args, **kwargs):
     return _call_facade("_run_git", *args, **kwargs)
 
 
+def _ref_sha(*args, **kwargs):
+    return _call_facade("_ref_sha", *args, **kwargs)
+
+
+def _wt_dirty(*args, **kwargs):
+    return _call_facade("_wt_dirty", *args, **kwargs)
+
+
 def wt_dir(*args, **kwargs):
     return _call_facade("wt_dir", *args, **kwargs)
 
@@ -294,7 +302,8 @@ def impl__prune_report_skipped(skipped: list) -> None:
                 base = s.underlying or s.classification
                 typer.echo(f"    {s.leaf}  HELD (base: {base}; precious: {paths})")
             else:
-                typer.echo(f"    {s.leaf}  {s.classification}")
+                why = getattr(s, "unlanded_reason", "")
+                typer.echo(f"    {s.leaf}  {s.classification}{f'  {why}' if why else ''}")
 
 
 def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool:
@@ -308,9 +317,13 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
     prefix = st.hive
     entry = entries_by_prefix.get(prefix)
 
+    if _ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path):
+        typer.echo(f"  kept {st.path}  [{st.branch}]: changed since it was checked")
+        return False
+
     started = time.monotonic()
     # SAFE (closed + merged + clean) → the branch is disposable; the manager removes only the
-    # linked worktree and the `git branch -D` step below retires the branch. A row whose hive
+    # linked worktree and the `git update-ref -d` step below retires the branch. A row whose hive
     # left managed_repos still goes through the same release-then-remove effect (E30).
     result = execute_removal(
         lambda: _remove_worktree(cfg, entry, main, Path(st.path), st.branch, force=True),
@@ -334,8 +347,22 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
         return False
     _rmdir_empty_parents(st.path, cfg)
     # A SAFE tree is already merged, so once its worktree is gone the branch is dead weight.
-    # Best-effort: a stray branch never blocks the prune loop.
-    _run_git(["git", "-C", str(main), "branch", "-D", st.branch], check=False)
+    # Best-effort: a stray branch never blocks the prune loop. Naming the classified tip makes
+    # git refuse when the branch has moved on; unlike `branch -D`, it does not refuse a branch
+    # that another worktree has checked out.
+    ref = f"refs/heads/{st.branch}"
+    users = _run_git(
+        ["git", "-C", str(main), "for-each-ref", "--format=%(worktreepath)", ref],
+        check=False,
+        capture=True,
+    )
+    if users.returncode != 0 or (users.stdout or "").strip():
+        typer.echo(f"  kept branch {st.branch}: another worktree has it checked out")
+        return True
+    _run_git(
+        ["git", "-C", str(main), "update-ref", "-d", ref, st.tip],
+        check=False,
+    )
     return True
 
 
@@ -453,9 +480,8 @@ def impl_reclaim_merged(hive, ref) -> bool:
     if res.returncode != 0 or (getattr(res, "stdout", "") or "").strip():
         typer.echo(
             f"⚠ kept {target} and its branch: uncommitted changes (or unreadable status); the "
-            f"branch is merged — copy what you need elsewhere (prune deletes commits added here), "
-            f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']} "
-            "--force`",
+            f"branch is merged — save what you need, then `{config.BINARY_ALIAS} worktree rm "
+            f"{target.name} --hive {entry['prefix']} --force`",
             err=True,
         )
         return False

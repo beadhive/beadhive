@@ -5966,9 +5966,8 @@ def test_land_prunes_the_newly_safe_worktree(hive, fakebd, fakegh):
     _pr_pending(hive, fakebd, "mr-33")
     target = _wt(hive, "mr-33")
     assert target.exists()
-    fakegh.prs = [
-        {"number": 9, "url": fakegh.create_url, "state": "MERGED", "mergedAt": "2026-07-17T00:00Z"}
-    ]
+    head = _git("rev-parse", "HEAD", cwd=target).stdout.strip()
+    fakegh.prs = [{"number": 9, "url": fakegh.create_url, "state": "MERGED", "headRefOid": head}]
 
     work.land(bead="mr-33", hive="myrepo")
 
@@ -6072,6 +6071,69 @@ def test_mark_landed_noop_when_already_landed(hive, fakebd):
 
     assert fakebd.beads["mr-43"]["close_reason"] == "molecule landed"  # untouched
     assert not fakebd.did("close", "mr-43")
+
+
+def _landed_tip(hive, bead):
+    return git_linkage.landed_tip_from_data(bd_mod.show(bead, hive.main))
+
+
+def test_mark_landed_records_the_tip_of_an_already_landed_bead_once(hive, fakebd, capsys):
+    branch = _two_commit_bead(hive, fakebd, "mr-43")
+    fakebd.beads["mr-43"].update(status="closed", close_reason="molecule landed")
+
+    for _ in range(2):
+        worktree.mark_landed("myrepo", "mr-43")
+        assert f"vouches for commit {_tip(hive, branch)}" in capsys.readouterr().out
+
+    assert _landed_tip(hive, "mr-43") == _tip(hive, branch)
+    assert git_linkage.read_commits("mr-43", hive.main) == []
+    assert len([a for _, a in fakebd.calls if "--set-metadata" in a]) == 1
+    assert fakebd.beads["mr-43"]["close_reason"] == "molecule landed"
+    assert not fakebd.did("close", "mr-43")
+
+
+def test_mark_landed_without_a_branch_records_nothing_and_says_so(hive, fakebd, capsys):
+    fakebd.seed("mr-43", title="t")
+
+    worktree.mark_landed("myrepo", "mr-43")
+
+    assert fakebd.beads["mr-43"]["close_reason"] == "merged"
+    assert _landed_tip(hive, "mr-43") == ""
+    assert "no branch wt/bead/issue/mr-43 here: no commit recorded" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_mark_landed_fails_when_the_commit_cannot_be_recorded(hive, fakebd, capsys, closed):
+    _two_commit_bead(hive, fakebd, "mr-43")
+    if closed:
+        fakebd.beads["mr-43"].update(status="closed", close_reason="merged")
+
+    def refuse(*_args):
+        raise RuntimeError("the store is read-only")
+
+    with hive.monkeypatch.context() as patch:
+        patch.setattr(git_linkage, "record_landed_tip", refuse)
+        with pytest.raises(typer.Exit) as failed:
+            worktree.mark_landed("myrepo", "mr-43")
+
+    assert failed.value.exit_code == 1
+    assert "the store is read-only" in capsys.readouterr().err
+    assert not fakebd.did("close", "mr-43")
+    worktree.mark_landed("myrepo", "mr-43")
+    worktree.prune(hive="myrepo")
+    assert not _wt(hive, "mr-43").exists()
+
+
+def test_mark_landed_releases_a_bead_that_waits_on_a_pull_request(hive, fakebd, fakegh):
+    """The pull request was merged by hand elsewhere: GitHub has no merged one to show."""
+    branch = _squashed_pr(hive, fakebd, fakegh)
+    fakegh.prs = []
+
+    worktree.mark_landed("myrepo", "mr-33")
+
+    worktree.prune(hive="myrepo")
+    assert not _wt(hive, "mr-33").exists()
+    assert not worktree._branch_exists(hive.main, branch)
 
 
 def _close_calls(fakebd, bead):
@@ -7002,6 +7064,507 @@ def test_landing_an_epic_removes_a_worktree_with_only_ignored_files(
     assert "kept" not in capsys.readouterr().err
     if land is not _land_epic_pr:  # a PR land leaves the pushed branch alone
         assert not worktree._branch_exists(hive.main, f"wt/bead/epic/{_TEMPLATE_EPIC}")
+
+
+# ---- commits made after a land survive prune (bh-h6qhet) --------------------
+
+
+def _bead_kept_after_merge(hive, fakebd, fakegh):
+    """A merged bead whose worktree the merge kept because of an unsaved file."""
+    fakebd.seed("mr-10", title="t")
+    _take_to_approved(hive, fakebd, "mr-10")
+    seat = _wt(hive, "mr-10")
+    (seat / "notes.md").write_text("not committed")
+    work.merge(bead="mr-10", hive="myrepo", rm=True, molecule=False)
+    return seat, "wt/bead/issue/mr-10"
+
+
+def _epic_kept_after_finish(hive, fakebd, fakegh):
+    seat = _epic_seat(hive, fakebd)
+    (seat / "notes.md").write_text("not committed")
+    _finish_epic(hive, fakebd, fakegh)
+    return seat, f"wt/bead/epic/{_TEMPLATE_EPIC}"
+
+
+def _on_a_branch(hive, sha):
+    return _git("branch", "--contains", sha, cwd=hive.main).stdout.strip()
+
+
+def _fill_the_live_cap(hive):
+    """Provision one more worktree than the cap allows, which prunes first."""
+    hive.monkeypatch.setenv("BH_WORKTREES_MAX_LIVE", "1")
+    with contextlib.suppress(typer.Exit):
+        worktree.add(hive="myrepo", bead="mr-99")
+
+
+@pytest.mark.parametrize("prune", [lambda hive: worktree.prune(hive="myrepo"), _fill_the_live_cap])
+@pytest.mark.parametrize("landed", [_bead_kept_after_merge, _epic_kept_after_finish])
+def test_prune_keeps_a_commit_made_after_the_land(hive, fakebd, fakegh, capsys, landed, prune):
+    seat, branch = landed(hive, fakebd, fakegh)
+    _commit(seat, "feat: saved after the land", fname="notes.md")
+    sha = _git("rev-parse", "HEAD", cwd=seat).stdout.strip()
+    capsys.readouterr()
+
+    prune(hive)
+
+    assert _on_a_branch(hive, sha), "no branch holds the commit any more"
+    assert seat.exists() and worktree._branch_exists(hive.main, branch)
+
+
+def test_land_keeps_a_commit_made_after_the_pull_request_merged(hive, fakebd, fakegh):
+    _pr_pending(hive, fakebd, "mr-33")
+    seat = _wt(hive, "mr-33")
+    fakegh.prs = [
+        {
+            "number": 9,
+            "state": "MERGED",
+            "headRefOid": _git("rev-parse", "HEAD", cwd=seat).stdout.strip(),
+        }
+    ]
+    _commit(seat, "feat: after the pull request", fname="notes.md")
+    sha = _git("rev-parse", "HEAD", cwd=seat).stdout.strip()
+
+    work.land(bead="mr-33", hive="myrepo")
+
+    assert _on_a_branch(hive, sha), "no branch holds the commit any more"
+    assert seat.exists()
+
+
+def _tip(hive, branch):
+    return _git("rev-parse", branch, cwd=hive.main).stdout.strip()
+
+
+def _squash(hive, branch):
+    """What GitHub's squash merge does to main: one new commit, unrelated to the branch's own.
+    The extra file keeps patch-id from matching a branch with a single commit."""
+    _git("merge", "--squash", branch, cwd=hive.main)
+    (hive.main / "squashed").write_text("x")
+    _git("add", "squashed", cwd=hive.main)
+    _git("commit", "-qm", "squashed (#9)", cwd=hive.main)
+
+
+def _two_commit_bead(hive, fakebd, bead):
+    """A claimed bead with two commits, so that a squash matches neither of them."""
+    fakebd.seed(bead, title="t")
+    work.claim(bead=bead, as_="", hive="myrepo")
+    _commit(_wt(hive, bead), "feat: one", fname="one")
+    _commit(_wt(hive, bead), "feat: two", fname="two")
+    return f"wt/bead/issue/{bead}"
+
+
+def _squashed_pr(hive, fakebd, fakegh):
+    """A bead whose pull request was squash-merged and which `work land` has not completed."""
+    hive.cfg_path.write_text(CONFIG_YAML_PR)
+    branch = _two_commit_bead(hive, fakebd, "mr-33")
+    work.submit(bead="mr-33", hive="myrepo")
+    fakebd.approve("mr-33")
+    work.merge(bead="mr-33", hive="myrepo", rm=False, molecule=False)
+    _squash(hive, branch)
+    fakegh.prs = [{"number": 9, "state": "MERGED", "headRefOid": _tip(hive, branch)}]
+    return branch
+
+
+def _two_beads_merged(hive, fakebd, edit, fname):
+    _commit(hive.main, "chore: base", fname=fname)
+    for bead in ("mr-20", "mr-21"):
+        fakebd.seed(bead, title="t")
+        work.claim(bead=bead, as_="", hive="myrepo")
+        edit(bead, _wt(hive, bead))
+        work.submit(bead=bead, hive="myrepo")
+        fakebd.approve(bead)
+    for bead in ("mr-20", "mr-21"):
+        work.merge(bead=bead, hive="myrepo", rm=False, molecule=False)
+    return "wt/bead/issue/mr-21"
+
+
+def _landed_by_merge(hive, fakebd, fakegh):
+    fakebd.seed("mr-10", title="t")
+    _take_to_approved(hive, fakebd, "mr-10")
+    work.merge(bead="mr-10", hive="myrepo", rm=False, molecule=False)
+    return "wt/bead/issue/mr-10"
+
+
+def _landed_by_replay(hive, fakebd, fakegh):
+    def edit(bead, seat):
+        _append(seat, "shared\n")
+        if bead == "mr-21":
+            _append(seat, "more\n")
+
+    return _two_beads_merged(hive, fakebd, edit, "shared.txt")
+
+
+def _landed_by_union(hive, fakebd, fakegh):
+    hive.cfg_path.write_text(CONFIG_YAML_WITH_UNION)
+    return _two_beads_merged(
+        hive, fakebd, lambda bead, seat: _append(seat, f"{bead}\n", "notes.txt"), "notes.txt"
+    )
+
+
+def _landed_with_its_epic(hive, fakebd, fakegh):
+    _epic_seat(hive, fakebd)
+    _finish_epic(hive, fakebd, fakegh)
+    return f"wt/bead/issue/{_TEMPLATE_EPIC}.1"
+
+
+def _landed_with_its_squashed_epic(hive, fakebd, fakegh):
+    epic = _landed_epic_pr(hive, fakebd, fakegh)
+    _git("worktree", "remove", "--force", str(_wt(hive, _TEMPLATE_EPIC)), cwd=hive.main)
+    _git("branch", "-D", epic, cwd=hive.main)
+    return f"wt/bead/issue/{_TEMPLATE_EPIC}.1"
+
+
+def _landed_epic_pr(hive, fakebd, fakegh):
+    seat = _epic_seat(hive, fakebd)
+    branch = f"wt/bead/epic/{_TEMPLATE_EPIC}"
+    hive.cfg_path.write_text(CONFIG_YAML_PR)
+    work.finish(epic=_TEMPLATE_EPIC, hive="myrepo")
+    _squash(hive, branch)
+    fakegh.prs = [{"number": 8, "state": "MERGED", "headRefOid": _tip(hive, branch)}]
+    with hive.monkeypatch.context() as patch:
+        patch.setattr(worktree, "prune", lambda **_kw: None)
+        patch.setattr(worktree, "reclaim_merged", lambda *_a, **_kw: False)
+        work.land(bead=_TEMPLATE_EPIC, hive="myrepo")
+    assert seat.exists()
+    return branch
+
+
+def _landed_by_pr(hive, fakebd, fakegh):
+    branch = _squashed_pr(hive, fakebd, fakegh)
+    with hive.monkeypatch.context() as patch:
+        patch.setattr(worktree, "prune", lambda **_kw: None)
+        work.land(bead="mr-33", hive="myrepo")
+    return branch
+
+
+def _landed_by_assertion(hive, fakebd, fakegh):
+    branch = _two_commit_bead(hive, fakebd, "mr-40")
+    _squash(hive, branch)
+    worktree.mark_landed("myrepo", "mr-40")
+    return branch
+
+
+@pytest.mark.parametrize(
+    "landed",
+    [
+        _landed_by_merge,
+        _landed_by_replay,
+        _landed_by_union,
+        _landed_with_its_epic,
+        _landed_with_its_squashed_epic,
+        _landed_epic_pr,
+        _landed_by_pr,
+        _landed_by_assertion,
+    ],
+)
+def test_prune_removes_what_landed_and_keeps_a_later_commit(hive, fakebd, fakegh, capsys, landed):
+    """bh-h6qhet: every way to land is still pruned unasked, and none covers a later commit."""
+    branch = landed(hive, fakebd, fakegh)
+    seat = _wt_of(hive, branch.rsplit("/", 1)[1])
+    landed_tip = _tip(hive, branch)
+    _commit(seat, "feat: after the land", fname="later")
+    capsys.readouterr()
+
+    worktree.prune(hive="myrepo")
+
+    out = capsys.readouterr().out
+    assert seat.exists() and worktree._branch_exists(hive.main, branch)
+    assert "holds commits not shown to have landed" in out
+    assert "worktree mark-landed" in out and "worktree rm" in out
+    worktree.status_cmd(hive="myrepo")
+    assert "holds commits not shown to have landed" in capsys.readouterr().out
+
+    _git("reset", "-q", "--hard", landed_tip, cwd=seat)
+    worktree.prune(hive="myrepo")
+
+    assert not seat.exists() and not worktree._branch_exists(hive.main, branch)
+
+
+def test_prune_keeps_a_merge_commit_with_an_edit_made_after_the_land(hive, fakebd, fakegh):
+    """`git cherry` skips merge commits, so patch-id says nothing about this one's own edit."""
+    branch = _landed_by_merge(hive, fakebd, fakegh)
+    seat = _wt(hive, "mr-10")
+    _commit(hive.main, "chore: other", fname="other")
+    _git("merge", "-q", "--no-ff", "--no-commit", "main", cwd=seat)
+    _commit(seat, "chore: merge main with an edit", fname="only-here")
+
+    worktree.prune(hive="myrepo")
+
+    assert (seat / "only-here").exists() and worktree._branch_exists(hive.main, branch)
+
+
+def test_prune_keeps_a_commit_resubmitted_after_the_pull_request_merged(hive, fakebd, fakegh):
+    """Submit links the new commit to the bead, but the merged pull request never had it."""
+    branch = _squashed_pr(hive, fakebd, fakegh)
+    seat = _wt(hive, "mr-33")
+    _commit(seat, "feat: resubmitted", fname="later")
+    work.submit(bead="mr-33", hive="myrepo")
+    assert _tip(hive, branch) in git_linkage.read_commits("mr-33", hive.main)
+
+    work.land(bead="mr-33", hive="myrepo")
+
+    assert fakebd.beads["mr-33"]["close_reason"] == "merged"
+    assert seat.exists() and worktree._branch_exists(hive.main, branch)
+
+
+def _submitted_follow_up(hive, fakebd):
+    """After a land that kept the worktree, the user commits and submits: the closed bead gets a
+    new review gate, and the new commit is linked."""
+    seat, branch = _bead_kept_after_merge(hive, fakebd, None)
+    _commit(seat, "feat: follow-up", fname="notes.md")
+    work.submit(bead="mr-10", hive="myrepo")
+    assert fakebd.beads["mr-10"]["status"] == "closed"
+    assert _tip(hive, branch) in git_linkage.read_commits("mr-10", hive.main)
+    return seat, branch
+
+
+def _reopen_and(review):
+    """`bh work` reviews an open bead only, so it is reopened first, then closed by hand."""
+
+    def follow_up(hive, fakebd):
+        seat, branch = _submitted_follow_up(hive, fakebd)
+        bd_mod.routes(hive.main).issue_reopen("mr-10")
+        review(fakebd)
+        bd_mod.routes(hive.main).issue_close("mr-10", reason="merged")
+        assert fakebd.beads["mr-10"]["close_reason"] == "merged"
+        return seat, branch
+
+    return follow_up
+
+
+def _approved_by_gate(hive, fakebd):
+    """The gate resolved directly: `bh work approve` refuses a closed bead."""
+    seat, branch = _submitted_follow_up(hive, fakebd)
+    fakebd.resolve_review("mr-10")
+    return seat, branch
+
+
+_FOLLOW_UPS = {
+    "submitted": _submitted_follow_up,
+    "approved by its gate": _approved_by_gate,
+    "resubmitted, closed by hand": _reopen_and(
+        lambda fakebd: work.submit(bead="mr-10", hive="myrepo")
+    ),
+    "bounced, closed by hand": _reopen_and(
+        lambda fakebd: work.bounce("mr-10", message="no", as_="rev/other", hive="myrepo")
+    ),
+    "approved, closed by hand": _reopen_and(
+        lambda fakebd: work.approve(bead="mr-10", as_="rev/other", hive="myrepo")
+    ),
+}
+
+
+@pytest.mark.parametrize("prune", [lambda hive: worktree.prune(hive="myrepo"), _fill_the_live_cap])
+@pytest.mark.parametrize("follow_up", _FOLLOW_UPS.values(), ids=_FOLLOW_UPS.keys())
+def test_prune_keeps_a_submitted_follow_up_that_did_not_land(hive, fakebd, follow_up, prune):
+    """Its commit is linked to a bead closed as merged, but linked only means submitted."""
+    seat, branch = follow_up(hive, fakebd)
+
+    prune(hive)
+
+    assert seat.exists() and worktree._branch_exists(hive.main, branch)
+
+
+def test_prune_keeps_a_follow_up_that_merged_main_into_the_branch(hive, fakebd):
+    """Submit links the branch's own merge commit. Only a merge OF the tip proves it landed."""
+    seat, branch = _bead_kept_after_merge(hive, fakebd, None)
+    _commit(seat, "feat: follow-up", fname="notes.md")
+    _commit(hive.main, "chore: other", fname="other")
+    _git("merge", "-q", "--no-ff", "-m", "chore: merge main", "main", cwd=seat)
+    tip = _tip(hive, branch)
+    work.submit(bead="mr-10", hive="myrepo")
+    assert tip in git_linkage.read_commits("mr-10", hive.main)
+
+    worktree.prune(hive="myrepo")
+
+    assert seat.exists() and _tip(hive, branch) == tip
+
+
+def test_prune_keeps_a_child_whose_merge_commit_no_longer_exists(hive, fakebd, fakegh):
+    branch = _landed_with_its_squashed_epic(hive, fakebd, fakegh)
+    pushed = f"refs/remotes/origin/wt/bead/epic/{_TEMPLATE_EPIC}"
+    _git("update-ref", "-d", pushed, cwd=hive.main)
+    _git("reflog", "expire", "--expire=now", "--all", cwd=hive.main)
+    _git("gc", "-q", "--prune=now", cwd=hive.main)
+    merged = git_linkage.read_commits(f"{_TEMPLATE_EPIC}.1", hive.main)[-1]
+    assert not worktree._ref_sha(hive.main, f"{merged}^{{commit}}")
+
+    worktree.prune(hive="myrepo")
+
+    assert worktree._branch_exists(hive.main, branch)
+
+
+def test_prune_keeps_a_commit_made_after_mark_landed(hive, fakebd, fakegh):
+    """Reopened, given a new commit and closed by hand: the recorded commit is not the tip."""
+    branch = _landed_by_assertion(hive, fakebd, fakegh)
+    seat = _wt(hive, "mr-40")
+    bd_mod.routes(hive.main).issue_reopen("mr-40")
+    _commit(seat, "feat: later", fname="later")
+    bd_mod.routes(hive.main).issue_close("mr-40", reason="merged")
+
+    worktree.prune(hive="myrepo")
+    assert seat.exists() and worktree._branch_exists(hive.main, branch)
+
+    worktree.mark_landed("myrepo", "mr-40")  # vouches for the new tip instead
+    worktree.prune(hive="myrepo")
+    assert not seat.exists()
+
+
+def _merge_reset_away(hive, fakebd, fakegh):
+    """A child merged into its epic's container, whose merge was then taken out again."""
+    container = _restored_landed_children(hive, fakebd, count=1)
+    _git("reset", "-q", "--hard", "HEAD^1", cwd=container)
+    return f"{_TEMPLATE_EPIC}.1"
+
+
+def _marked_landed_by_mistake(hive, fakebd, fakegh):
+    _two_commit_bead(hive, fakebd, "mr-40")
+    worktree.mark_landed("myrepo", "mr-40")
+    return "mr-40"
+
+
+@pytest.mark.parametrize("prune", [lambda hive: worktree.prune(hive="myrepo"), _fill_the_live_cap])
+@pytest.mark.parametrize("closed_as", ["superseded", "not planned"])
+@pytest.mark.parametrize("recorded", [_merge_reset_away, _marked_landed_by_mistake])
+def test_prune_keeps_a_recorded_land_that_the_bead_no_longer_claims(
+    hive, fakebd, fakegh, recorded, closed_as, prune
+):
+    """The bead still records the merge or the mark, but was reopened and closed otherwise."""
+    bead = recorded(hive, fakebd, fakegh)
+    branch = f"wt/bead/issue/{bead}"
+    tip = _tip(hive, branch)
+    bd_mod.routes(hive.main).issue_reopen(bead)
+    if closed_as == "superseded":
+        fakebd.seed("mr-new", title="replacement")
+        worktree.mark_abandoned("myrepo", bead, "superseded", superseded_by="mr-new")
+    else:
+        bd_mod.routes(hive.main).issue_close(bead, reason=closed_as)
+    assert fakebd.beads[bead]["status"] == "closed"
+
+    prune(hive)
+
+    assert _wt_of(hive, bead).exists() and worktree._branch_exists(hive.main, branch)
+    assert _on_a_branch(hive, tip)
+
+
+def test_mark_landed_vouches_for_a_submitted_follow_up(hive, fakebd):
+    seat, branch = _submitted_follow_up(hive, fakebd)
+
+    worktree.mark_landed("myrepo", "mr-10")
+
+    worktree.prune(hive="myrepo")
+    assert not seat.exists() and not worktree._branch_exists(hive.main, branch)
+
+
+def test_prune_keeps_a_pull_request_landing_it_cannot_check(hive, fakebd, fakegh, capsys):
+    _landed_by_pr(hive, fakebd, fakegh)
+    hive.monkeypatch.setattr(ghpr, "available", lambda: False)
+    capsys.readouterr()
+
+    worktree.prune(hive="myrepo")
+
+    out = capsys.readouterr().out
+    assert _wt(hive, "mr-33").exists()
+    assert "GitHub could not be checked for its merged pull request" in out
+    assert "not shown to have landed" not in out
+
+
+def test_prune_looks_up_a_pull_request_once(hive, fakebd, fakegh):
+    _landed_by_pr(hive, fakebd, fakegh)
+    fakegh.calls.clear()
+
+    worktree.prune(hive="myrepo")
+
+    assert [call[:3] for call in fakegh.calls] == [["gh", "pr", "list"]]
+
+
+def test_an_epic_pull_request_land_leaves_a_later_commit_on_its_branch(hive, fakebd, fakegh):
+    seat = _epic_seat(hive, fakebd)
+    branch = f"wt/bead/epic/{_TEMPLATE_EPIC}"
+    hive.cfg_path.write_text(CONFIG_YAML_PR)
+    work.finish(epic=_TEMPLATE_EPIC, hive="myrepo")
+    fakegh.prs = [{"number": 8, "state": "MERGED", "headRefOid": _tip(hive, branch)}]
+    _commit(seat, "feat: after the pull request", fname="later")
+    later = _tip(hive, branch)
+
+    work.land(bead=_TEMPLATE_EPIC, hive="myrepo")
+    assert _tip(hive, branch) == later
+
+    worktree.prune(hive="myrepo")
+    assert _tip(hive, branch) == later
+
+
+def test_prune_keeps_an_old_merged_bead_until_mark_landed_vouches(hive, fakebd, capsys):
+    """Closed as merged with no record of which commit landed: kept, and the reason shown names
+    the command that releases it."""
+    branch = _two_commit_bead(hive, fakebd, "mr-10")
+    fakebd.beads["mr-10"].update(status="closed", close_reason="merged")
+    seat = _wt(hive, "mr-10")
+
+    worktree.prune(hive="myrepo")
+
+    assert seat.exists() and worktree._branch_exists(hive.main, branch)
+    command = shlex.split(capsys.readouterr().out.split("if they did, `")[1].split("`")[0])
+    assert command[0] == config.BINARY_ALIAS
+    result = CliRunner().invoke(cli.app, command[1:])
+    assert result.exit_code == 0, result.output
+    assert _tip(hive, branch) in result.output
+
+    worktree.prune(hive="myrepo")
+    assert not seat.exists() and not worktree._branch_exists(hive.main, branch)
+
+
+def test_prune_needs_proof_of_the_tip_for_a_superseded_bead(hive, fakebd):
+    fakebd.seed("mr-new", title="replacement")
+    branch = _two_commit_bead(hive, fakebd, "mr-10")
+    worktree.mark_abandoned("myrepo", "mr-10", "superseded", superseded_by="mr-new")
+
+    worktree.prune(hive="myrepo")
+    assert _wt(hive, "mr-10").exists()
+
+    _git("checkout", "-q", "main", cwd=hive.main)
+    _commit(hive.main, "chore: move main on", fname="other")
+    _git("cherry-pick", f"main..{branch}", cwd=hive.main)
+    worktree.prune(hive="myrepo")
+    assert not _wt(hive, "mr-10").exists()
+
+
+def test_prune_keeps_a_commit_made_after_a_batch_landed(hive, fakebd):
+    seat = _submit_and_approve_batch(hive, fakebd)
+    work.merge(bead="", group="mr-1.1,mr-1.2", hive="myrepo", rm=False)
+    _commit(seat, "feat: after the land", fname="later")
+
+    worktree.prune(hive="myrepo")
+
+    assert (seat / "later").exists()
+    assert worktree._branch_exists(hive.main, "wt/batch/samefile")
+
+
+@pytest.mark.parametrize("hidden_by", ["gitmodules", "config"])
+def test_prune_keeps_a_submodule_change_that_git_hides(hive, fakebd, hidden_by):
+    fakebd.seed("mr-10", title="t")
+    work.claim(bead="mr-10", as_="", hive="myrepo")
+    seat = _wt(hive, "mr-10")
+    sub = seat / "sub"
+    sub.mkdir()
+    _git("init", "-q", cwd=sub)
+    _git("config", "user.email", "human@example.com", cwd=sub)
+    _git("config", "user.name", "human", cwd=sub)
+    _commit(sub, "chore: init", fname="a")
+    if hidden_by == "gitmodules":
+        (seat / ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n'
+        )
+    else:
+        _git("config", "diff.ignoreSubmodules", "all", cwd=hive.main)
+    _commit(seat, "feat: the change")
+    work.submit(bead="mr-10", hive="myrepo")
+    fakebd.approve("mr-10")
+    work.merge(bead="mr-10", hive="myrepo", rm=False, molecule=False)
+    (sub / "a").write_text("not committed")
+
+    worktree.prune(hive="myrepo")
+
+    assert (sub / "a").exists() and (sub / "a").read_text() == "not committed"
 
 
 def test_start_rejects_non_epic(hive, fakebd):

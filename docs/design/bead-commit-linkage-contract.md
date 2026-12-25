@@ -138,6 +138,14 @@ an append. This is accepted rather than solved, because concurrent writers to on
 are not expected: `submit` and `merge` are actor-scoped to the bead's own owner, and merges are
 already serialized by the hive's single merge slot.
 
+## The sibling key `git.landed_tip`
+
+`bh worktree mark-landed` records the one commit an operator vouches for: "this commit's content
+landed", with no evidence that bh could find. It is a second flat key under the same rules, but its
+value is **one full 40-character SHA**, not a list, and each `mark-landed` replaces it. Only
+`mark-landed` writes it, and it fails when the write fails, because `prune` would otherwise keep the
+worktree. `prune` and `status` accept it only when it is exactly the branch's present tip.
+
 ## Not gated on the bv plugin flag
 
 **This write is deliberately NOT gated on the bv integration flag.** An earlier revision of the
@@ -163,6 +171,7 @@ epic blocks on that ask landing.**
 |bh-1b0rc.2|**Writer.** `bh work submit` records the SHA(s) it produced; `bh work merge` records the merge commit onto the bead(s) it merged. A metadata write failure is surfaced as a warning, never fatal — linkage must not block work landing.|
 |bh-1b0rc.3|**Writer.** The idempotent full-history backfill, for beads that closed before the write verbs shipped. Consumes the canonical matcher in [`../../scripts/bead_commit_correlation.py`](../../scripts/bead_commit_correlation.py) rather than reimplementing a pattern.|
 |bh-1b0rc.4|**Operator path.** Manual correction — see the section below.|
+|bh-h6qhet|**Consumer.** `bh worktree prune` and `status`: a linked merge commit whose second parent is the branch's present tip proves that this tip landed. A linked tip alone does not: `submit` links commits before they land.|
 
 Future consumers (a bv correlation method, an overlay UI) read the key per **The value** above:
 `json.loads()`, and treat missing/unparseable as `[]`.
