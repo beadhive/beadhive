@@ -6917,7 +6917,7 @@ def _epic_seat(hive, fakebd):
 
 
 @pytest.mark.parametrize("land", _EPIC_LANDS)
-@pytest.mark.parametrize("state", ["modified", "untracked", "export", "unreadable"])
+@pytest.mark.parametrize("state", ["modified", "untracked", "hidden", "export", "unreadable"])
 def test_landing_an_epic_keeps_unsaved_work_in_its_worktree(
     hive, fakebd, fakegh, capsys, land, state
 ):
@@ -6928,10 +6928,12 @@ def test_landing_an_epic_keeps_unsaved_work_in_its_worktree(
         saved = Path(_git("rev-parse", "--absolute-git-dir", cwd=seat).stdout.strip()) / "index"
     else:
         # `worktree prune`, which a PR land runs next, does not count a bead export as a change
-        names = {"modified": "child-1.txt", "untracked": "notes.md", "export": ".beads/x.jsonl"}
-        saved = seat / names[state]
+        names = {"modified": "child-1.txt", "export": ".beads/x.jsonl"}
+        saved = seat / names.get(state, "notes.md")
         saved.parent.mkdir(exist_ok=True)
     saved.write_text("not committed")
+    if state == "hidden":
+        _git("config", "status.showUntrackedFiles", "no", cwd=hive.main)
     capsys.readouterr()
 
     land(hive, fakebd, fakegh)
@@ -6950,6 +6952,36 @@ def test_landing_an_epic_keeps_unsaved_work_in_its_worktree(
     result = CliRunner().invoke(cli.app, command[1:])
     assert result.exit_code == 0, result.output
     assert not seat.exists()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "path"),
+    [("status.showUntrackedFiles", "no", "notes.md"), ("diff.ignoreSubmodules", "all", "sub/a")],
+)
+def test_merging_a_bead_keeps_unsaved_work_that_git_config_hides(
+    hive, fakebd, capsys, setting, value, path
+):
+    """bh-6qoldc: the user's git config must not make a worktree with changes look clean."""
+    fakebd.seed("mr-10", title="t")
+    work.claim(bead="mr-10", as_="", hive="myrepo")
+    seat = _wt(hive, "mr-10")
+    sub = seat / "sub"  # an embedded repository, committed as a submodule entry
+    sub.mkdir()
+    _git("init", "-q", cwd=sub)
+    _git("config", "user.email", "human@example.com", cwd=sub)
+    _git("config", "user.name", "human", cwd=sub)
+    _commit(sub, "chore: init", fname="a")
+    _commit(seat, "feat: the change")
+    work.submit(bead="mr-10", hive="myrepo")
+    fakebd.approve("mr-10")
+    (seat / path).write_text("not committed")
+    _git("config", setting, value, cwd=hive.main)
+
+    work.merge(bead="mr-10", hive="myrepo", rm=True, molecule=False)
+
+    assert fakebd.beads["mr-10"]["status"] == "closed"
+    assert (seat / path).exists() and (seat / path).read_text() == "not committed"
+    assert f"kept {seat}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("land", _EPIC_LANDS)

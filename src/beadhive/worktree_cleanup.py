@@ -447,7 +447,9 @@ def impl_reclaim_merged(hive, ref) -> bool:
     target = wt_dir(entry, _leaf(ref))
     if not target.exists():
         return True
-    res = _run_git(["git", "-C", str(target), "status", "--porcelain"], check=False, capture=True)
+    # Explicit flags: the user's git config can hide untracked files and submodule edits.
+    flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
+    res = _run_git(["git", "-C", str(target), "status", *flags], check=False, capture=True)
     if res.returncode != 0 or (getattr(res, "stdout", "") or "").strip():
         typer.echo(
             f"⚠ kept {target} and its branch: uncommitted changes (or unreadable status); the "
