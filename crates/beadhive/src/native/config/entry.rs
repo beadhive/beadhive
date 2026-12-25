@@ -1,14 +1,14 @@
 //! The schema-2 cross-process effective-config entry, read only (M4 tier 1, option (b) of
 //! `docs/spikes/bh-bevbqq-native-fleet-options.md`; bh-rl4txx).
 //!
-//! On a trusted `hq.route: api` host Python keeps the effective config it derived from a
-//! live, verified HQ read in `<home>/state/hq-effective-config/<name>.json`, and since
-//! schema 2 (bh-dxg2hd) stamps each entry with what a native reader needs to prove that
-//! Python, run instead, would serve that same entry. The contract is
-//! `SHARED_EFFECTIVE_SCHEMA_DOC` in `src/beadhive/config_store.py` (and
-//! `docs/HQ.md#config-cache-schema-2`). [`read`] follows it all-or-nothing: a rule that
-//! does not hold is a refusal, and a refusal delegates, so a native answer is never one
-//! Python would not give. In order:
+//! On a trusted HQ host (`hq.route: api` or `sql`) Python keeps the effective config it
+//! derived from a live, verified HQ read in
+//! `<home>/state/hq-effective-config/<name>.json`, and since schema 2 (bh-dxg2hd) stamps
+//! each entry with what a native reader needs to prove that Python, run instead, would
+//! serve that same entry. The contract is `SHARED_EFFECTIVE_SCHEMA_DOC` in
+//! `src/beadhive/config_store.py` (and `docs/HQ.md#config-cache-schema-2`). [`read`]
+//! follows it all-or-nothing: a rule that does not hold is a refusal, and a refusal
+//! delegates, so a native answer is never one Python would not give. In order:
 //!
 //! 1. **The native startup gate**, [`Env::startup_doubt`], re-checked first: the rules
 //!    below are in addition to it.
@@ -32,14 +32,18 @@
 //! 5. **The entry**: each `<32 hex>.json` file of the directory that is an owner-only
 //!    regular file (opened `O_NOFOLLOW`, checked with `fstat`) and parses as a JSON
 //!    object of schema 2 is a candidate. It verifies when it sits under the name Python's
-//!    own reader computes (`sha256(code|host)[:32]`), is on the `api` route in `trusted`
-//!    mode, is not stale, its writer recorded `0` nudges, its payload is not editable,
-//!    `env_sha256` is this environment's, the HOST file and every listed fleet-state
-//!    input it names are still at their digests (an input it does not know refuses), the
-//!    restore floor is the same owner-only bytes, the payload matches its digest, the
-//!    clock is inside its window (at most 300 s), and `code` is the identity of the
-//!    payload the shim would exec ([`code_identity`], recomputed from that payload, never
-//!    from a path the entry names). The effective config must not turn telemetry on.
+//!    own reader computes (`sha256(code|host)[:32]`), is on the `api` or `sql` route in
+//!    `trusted` mode, agrees with the route the effective config's `hq` section selects
+//!    ([`route_holds`]), is not stale, its writer recorded `0` nudges, its payload is not
+//!    editable, `env_sha256` is this environment's, the HOST file and every listed
+//!    fleet-state input it names are still at their digests (an input it does not know
+//!    refuses), the restore floor is the same owner-only bytes, the payload matches its
+//!    digest, the clock is inside its window (at most 300 s), and `code` is the identity
+//!    of the payload the shim would exec ([`code_identity`], recomputed from that
+//!    payload, never from a path the entry names). The effective config must not turn
+//!    telemetry on. A `sql` entry further needs its floor to be the one at
+//!    `hq.sql.floor_path` and that floor's `head` to name the entry's revision, as
+//!    Python's writer requires before it writes one.
 //!
 //! The payload is parsed with [`crate::wire::parse`]: an integer wider than 64 bits
 //! refuses ([`WIDE_INTEGER`]) rather than reading as a float. What a hit answers with is
@@ -724,8 +728,9 @@ fn verify(
     {
         return Err("an entry under another name than Python's reader reads");
     }
-    if text("route")? != "api" || text("authority_mode")? != "trusted" {
-        return Err("an entry not on the api route in trusted mode");
+    let route = text("route")?;
+    if !matches!(route, "api" | "sql") || text("authority_mode")? != "trusted" {
+        return Err(NOT_THIS_ROUTE);
     }
     if entry.get("stale") != Some(&Value::Bool(false)) {
         return Err("a stale entry");
@@ -777,10 +782,64 @@ fn verify(
     // `wire::parse`, not `serde_json`: an integer wider than 64 bits would come back as a
     // float, and a container holding it would print differently from Python's `int`.
     match crate::wire::parse(payload) {
-        Ok(doc @ Value::Object(_)) => Ok((doc, lines, host_path)),
+        Ok(doc @ Value::Object(_)) => {
+            route_holds(
+                route,
+                &doc,
+                text("floor_path")?,
+                &floor,
+                entry.get("revision"),
+            )?;
+            Ok((doc, lines, host_path))
+        }
         Err(crate::wire::ParseError::WideInteger(_)) => Err(WIDE_INTEGER),
         _ => Err("a payload that is not a JSON object"),
     }
+}
+
+const NOT_THIS_ROUTE: Refusal = "an entry not on the api route in trusted mode";
+
+/// The entry's route agrees with the one Python would key on for this host, read from the
+/// effective config's `hq` section (the HOST layer wins the merge, and `BH_HQ_ROUTE`
+/// never reaches here: the startup gate refuses it). A `sql` entry also needs what Python
+/// checks for that route: its floor is the one at `hq.sql.floor_path`, and that floor's
+/// `head` names the entry's revision.
+fn route_holds(
+    route: &str,
+    doc: &Value,
+    floor_path: &str,
+    floor: &[u8],
+    revision: Option<&Value>,
+) -> Result<(), Refusal> {
+    let hq = |pointer: &str| doc.get("hq").and_then(|hq| hq.pointer(pointer));
+    // `hq_port.configured_route`: `hq.route`, else `api` under `hq.mode: api`, else `sql`.
+    let configured = match hq("/route") {
+        None | Some(Value::Null) if hq("/mode").and_then(Value::as_str) == Some("api") => {
+            Some("api")
+        }
+        None | Some(Value::Null) => Some("sql"),
+        Some(value) => value.as_str(),
+    };
+    let sql_host = configured == Some("sql") && hq("/sql/enabled") == Some(&Value::Bool(true));
+    if route == "api" {
+        return if sql_host {
+            Err("an api-route entry on an SQL-route host")
+        } else {
+            Ok(())
+        };
+    }
+    if !sql_host {
+        return Err(NOT_THIS_ROUTE);
+    }
+    if hq("/sql/floor_path").and_then(Value::as_str) != Some(floor_path) {
+        return Err("a restore floor the host config does not name");
+    }
+    let floor = serde_json::from_slice::<Value>(floor).ok();
+    let head = floor.as_ref().and_then(|f| f.get("head")?.as_str());
+    if head.is_none() || head != revision.and_then(Value::as_str) {
+        return Err("a restore floor that does not name the entry's revision");
+    }
+    Ok(())
 }
 
 /// Why a payload holding an integer wider than 64 bits is refused.
@@ -1044,6 +1103,150 @@ mod tests {
         assert_eq!(hit.paths.config, w.path("bh/config.yaml"));
         // The window's first instant is inside it.
         assert!(w.read_as(&w.env(), &GET, FETCHED).is_ok());
+    }
+
+    // ---- the SQL route: one test per way it delegates -----------------------------------
+
+    const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SQL_FLOOR: &str = "bh/state/sql-floor.json";
+    const SQL_HOST: &str = "hq:\n  sql:\n    enabled: true\n";
+    const NOT_NAMED: &str = "a restore floor that does not name the entry's revision";
+
+    /// A floor as the SQL store writes one, naming `head`.
+    fn sql_floor(head: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({"backend": "b", "generation": "g", "head": head, "sequence": 2}))
+            .unwrap()
+    }
+
+    impl World {
+        /// [`World::new`] made an SQL-route host: its HOST file, floor and entry.
+        fn sql(name: &str) -> Self {
+            let w = Self::new(name);
+            fs::write(w.path("bh/config.yaml"), SQL_HOST).unwrap();
+            private(&w.path(SQL_FLOOR), &sql_floor(HEAD));
+            w.edit_sql(|_| {});
+            w
+        }
+
+        /// The entry the writer would leave on an SQL-route host, changed by `change`.
+        fn edit_sql(&self, change: impl FnOnce(&mut Map<String, Value>)) {
+            let floor = self.path(SQL_FLOOR);
+            let floor_path = floor.to_str().unwrap();
+            let payload = json!({
+                "hq": {"sql": {"enabled": true, "floor_path": floor_path}},
+                "work": {"max_commits": 3},
+            })
+            .to_string();
+            self.edit(|e| {
+                e.insert("route".into(), json!("sql"));
+                e.insert("floor_path".into(), json!(floor_path));
+                e.insert("floor".into(), json!(file_digest(&floor).ok().flatten()));
+                e.insert(
+                    "payload_sha256".into(),
+                    json!(sha256_hex(payload.as_bytes())),
+                );
+                e.insert("payload".into(), json!(payload));
+                change(e);
+            });
+        }
+    }
+
+    #[test]
+    fn sql_route_a_fresh_entry_answers() {
+        let w = World::sql("sql-hit");
+        assert_eq!(w.read().unwrap().stderr, format!("{BANNER}\n").into_bytes());
+    }
+
+    #[test]
+    fn sql_route_a_floor_naming_another_revision_delegates() {
+        let w = World::sql("sql-head");
+        // The floor moved after the entry was written.
+        private(&w.path(SQL_FLOOR), &sql_floor(&"b".repeat(40)));
+        assert_eq!(w.refusal(), "a restore floor that moved");
+        // An entry that digests that floor still gets no answer from it.
+        w.edit_sql(|_| {});
+        assert_eq!(w.refusal(), NOT_NAMED);
+        // Nor does an entry naming no revision.
+        private(&w.path(SQL_FLOOR), &sql_floor(HEAD));
+        w.edit_sql(|e| {
+            e.insert("revision".into(), Value::Null);
+        });
+        assert_eq!(w.refusal(), NOT_NAMED);
+    }
+
+    #[test]
+    fn sql_route_a_missing_or_malformed_floor_delegates() {
+        let w = World::sql("sql-floor");
+        for body in ["", "{not json", "[1]", "{}", "{\"head\": null}"] {
+            private(&w.path(SQL_FLOOR), &sql_floor(HEAD));
+            w.edit_sql(|_| {});
+            private(&w.path(SQL_FLOOR), body.as_bytes());
+            assert_eq!(w.refusal(), "a restore floor that moved", "{body}");
+            w.edit_sql(|_| {});
+            assert_eq!(w.refusal(), NOT_NAMED, "{body}");
+        }
+        fs::remove_file(w.path(SQL_FLOOR)).unwrap();
+        assert_eq!(
+            w.refusal(),
+            "a restore floor that is not an owner-only regular file"
+        );
+    }
+
+    #[test]
+    fn sql_route_an_expired_entry_delegates() {
+        let w = World::sql("sql-window");
+        assert_eq!(
+            w.read_as(&w.env(), &GET, FETCHED + 30.0).unwrap_err(),
+            "outside the entry's validity window"
+        );
+    }
+
+    #[test]
+    fn sql_route_an_entry_from_another_route_delegates() {
+        // An api entry, every digest matching, on an SQL-route host.
+        let w = World::sql("sql-route");
+        w.edit_sql(|e| {
+            e.insert("route".into(), json!("api"));
+        });
+        assert_eq!(w.refusal(), "an api-route entry on an SQL-route host");
+        // An SQL entry on an api-route host.
+        let api = World::new("sql-route-api");
+        api.edit(|e| {
+            e.insert("route".into(), json!("sql"));
+        });
+        assert_eq!(api.refusal(), NOT_THIS_ROUTE);
+        // An SQL entry whose floor is not the one the host config names.
+        let other = w.path("bh/state/other-floor.json");
+        private(&other, &sql_floor(HEAD));
+        w.edit_sql(|e| {
+            e.insert("floor_path".into(), json!(other.to_str().unwrap()));
+        });
+        assert_eq!(w.refusal(), "a restore floor the host config does not name");
+    }
+
+    #[test]
+    fn sql_route_an_edited_host_file_delegates() {
+        let w = World::sql("sql-host");
+        fs::write(w.path("bh/config.yaml"), format!("{SQL_HOST}# a comment\n")).unwrap();
+        assert_eq!(w.refusal(), "HOST file bytes that are not the entry's");
+    }
+
+    #[test]
+    fn sql_route_signed_mode_delegates() {
+        let w = World::sql("sql-signed");
+        w.edit_sql(|e| {
+            e.insert("authority_mode".into(), json!("signed"));
+        });
+        assert_eq!(w.refusal(), NOT_THIS_ROUTE);
+        w.edit_sql(|_| {});
+        let env = w.env_with(&[("BH_HQ_AUTHORITY_MODE", "signed")], &[]);
+        assert!(w.read_as(&env, &GET, NOW).is_err());
+        fs::write(
+            w.path("bh/state/hq-fleet-authority-mode.json"),
+            "{\"mode\": \"signed\"}",
+        )
+        .unwrap();
+        assert_eq!(w.refusal(), "a fleet state input that changed");
     }
 
     // ---- the spike's section 6 table: one row each -------------------------------------

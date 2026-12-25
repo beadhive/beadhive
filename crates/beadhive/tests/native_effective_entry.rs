@@ -1,10 +1,10 @@
 //! The native schema-2 effective-config entry reader against its oracle, the Python
 //! payload (bh-rl4txx; Rust ADR Decision 9).
 //!
-//! A planted trusted `hq.route: api` host: a temp `HOME` and `BH_HOME`, a host
-//! `config.yaml` with an `hq` section (outside the strict native subset, R6), an HQ
-//! checkout directory (R4), a learned fleet authority mode (R5), an owner-only restore
-//! floor and a complete setup cache. The helper
+//! A planted trusted `hq.route: api` host (and, for the SQL route, [`World::sql`]): a
+//! temp `HOME` and `BH_HOME`, a host `config.yaml` with an `hq` section (outside the
+//! strict native subset, R6), an HQ checkout directory (R4), a learned fleet authority
+//! mode (R5), an owner-only restore floor and a complete setup cache. The helper
 //! (`tests/fixtures/effective_entry_oracle.py`, this checkout's environment through
 //! `uv run --locked --offline`, as `tests/native_config_parity.rs` runs its helper) runs
 //! each `bh config get` case twice as fresh processes with the wall clock fixed: the
@@ -637,6 +637,76 @@ fn skipped() {
          payload environment); the effective-entry oracle runs from the workspace only",
         env!("CARGO_MANIFEST_DIR")
     );
+}
+
+impl World {
+    /// [`World::new`] made an SQL-route host: its host `config.yaml` and a restore floor
+    /// naming the revision the planted snapshot reads.
+    fn sql(name: &str) -> Self {
+        let world = Self::new(name, "");
+        let floor = world.root.join("bh/state/sql-floor.json");
+        private(
+            &floor,
+            format!(
+                "{{\"backend\": \"api:planted\", \"generation\": \"planted\", \
+                 \"head\": \"{}\", \"sequence\": 1}}",
+                "a".repeat(40)
+            )
+            .as_bytes(),
+        );
+        fs::write(
+            world.root.join("bh/config.yaml"),
+            format!(
+                "hq:\n  route: sql\n  authority_mode: trusted\n  sql:\n    \
+                 enabled: true\n    floor_path: {}\n    backend_identity: planted\n    \
+                 generation: planted\n    initial_revision: {}\n    reader:\n      \
+                 host: hq.test\n      database: hq\n      user: reader\n      \
+                 tls_mode: disabled\n      credential:\n        config_path: {}\n        \
+                 profile: planted\n        key: PLANTED\n",
+                floor.display(),
+                "a".repeat(32),
+                world.text("bh/planted-fnox.toml")
+            ),
+        )
+        .unwrap();
+        world
+    }
+}
+
+/// The SQL route (bh-9g9b47): Python writes and serves the entry on a planted SQL host,
+/// and `config get` and `worktree path` answer its bytes natively.
+#[test]
+fn a_verified_sql_route_entry_answers_what_python_serves_from_it() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::sql("sql-hit");
+    let report = oracle(&root, &world, FLEET, &CASES, &[]);
+    let written = at(&report, "entries")
+        .as_array()
+        .unwrap()
+        .first()
+        .and_then(|e| e.as_array()?.first())
+        .unwrap();
+    assert_eq!(at(written, "route"), &json!("sql"));
+    for (case, python) in CASES.iter().zip(served(&report, &CASES)) {
+        assert_eq!(at(&python, "code"), &json!(0), "{case:?}: {python}");
+        let (stdout, stderr, code) = native(&world, &report, case, NOW)
+            .unwrap_or_else(|reason| panic!("{case:?} delegated: {reason}"));
+        assert_eq!(
+            (
+                String::from_utf8(stdout).unwrap(),
+                String::from_utf8(stderr).unwrap(),
+                json!(code),
+            ),
+            (
+                at(&python, "stdout").as_str().unwrap().to_string(),
+                at(&python, "stderr").as_str().unwrap().to_string(),
+                at(&python, "code").clone(),
+            ),
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
