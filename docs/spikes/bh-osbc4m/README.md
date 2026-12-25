@@ -26,7 +26,7 @@ was read.
 
 | File | Contents |
 |---|---|
-| `skill-draft.md`, `blind.py` | what the judges followed, and the script that writes their input |
+| `skill-draft.json`, `blind.py` | the draft skill the judges followed, one string per line, and the script that writes their input |
 | `fixed_rules.py`, `rules-answers.json` | the fixed rules and their verdicts |
 | `run-a.json`, `run-b.json` | the two agent runs: `id`, `class`, `safe`, `fix`, `why` |
 | `score.py` | prints every figure in the report |

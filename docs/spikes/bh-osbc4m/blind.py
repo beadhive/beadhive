@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import shutil
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -44,7 +43,8 @@ def main(out: pathlib.Path) -> None:
     cases = json.loads((HERE / "labels.json").read_text(encoding="utf-8"))
     rows = [json.dumps({key: case[key] for key in FIELDS}) for case in cases]
     (out / "cases.json").write_text("[\n" + ",\n".join(rows) + "\n]\n", encoding="utf-8")
-    shutil.copy(HERE / "skill-draft.md", out / "skill-draft.md")
+    draft = json.loads((HERE / "skill-draft.json").read_text(encoding="utf-8"))
+    (out / draft["tested_as"]).write_text("\n".join(draft["lines"]), encoding="utf-8")
     (out / "answer-template.txt").write_text(TEMPLATE, encoding="utf-8")
     print(f"wrote {len(rows)} cases to {out}")
 

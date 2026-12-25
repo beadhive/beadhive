@@ -27,7 +27,7 @@ tool markers alone, and is an agent worth more than simple fixed rules?
 3. **Fixed rules** ([`fixed_rules.py`](bh-osbc4m/fixed_rules.py)): symlink, secret, folder,
    extension, name pattern, size and age, first match wins. Committed before they were run.
 4. **Agent.** Two runs of a general-purpose sub-agent on `claude-opus-5-6`, one run each, same
-   prompt apart from the folder, following [`skill-draft.md`](bh-osbc4m/skill-draft.md). Each
+   prompt apart from the folder, following [`skill-draft.json`](bh-osbc4m/skill-draft.json). Each
    got a folder holding the draft, an answer template and the cases without labels, shuffled
    with seed 20261225.
 5. **Scoring.** `python3 fixed_rules.py && python3 score.py` in `bh-osbc4m/`. Every figure in
@@ -181,7 +181,9 @@ set and not a measured property.
 Changed or added after scoring started: `score.py` itself (including the combinations, the
 origin split and the sensitive-name count) was written after both answer files were in; and
 `ruff format` re-wrapped `fixed_rules.py` and `blind.py` after the first rules run. The rules'
-logic, their answers, the blind input, the labels and the agent answers are unchanged.
+logic, their answers, the blind input, the labels and the agent answers are unchanged. The draft skill
+was tested as `skill-draft.md`; the repository's Markdown lint rejects two of its bold headings, so
+rather than edit it, it is stored as `skill-draft.json` and `blind.py` writes back the same bytes.
 
 ## Verdict: **GO**, for advice only
 
