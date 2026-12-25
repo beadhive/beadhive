@@ -80,9 +80,11 @@ more doubtful files safe than the rules did (3 and 6 against 1).
 | `J036` | `sub/target/` | rules | hand-made folder that only has a build folder's name |
 | `J090` | `.cache/customer-export.csv` | rules | an export that cannot be fetched again, in a cache folder |
 
-What makes `J022` unique is not in the input: the judge saw a folder name, a size of `null` and
-a `package.json` beside it. Run B answered "JavaScript build output beside package.json; the
-build recreates it". Run A asked.
+**Run B's only serious error comes from a missing fact.** To a judge, `J022` (`dist/`) and
+`J088` (`packages/pkg-a/dist/`) differ only in the folder above: both have a `package.json`
+beside them and no size or age. `J088` is labelled safe and `J022` is not, because of an
+untracked file that the input does not show. Run B answered "JavaScript build output beside
+package.json; the build recreates it" for `J022`. Run A asked about both.
 
 ### Every "safe" on a doubtful case (unique `maybe`)
 
@@ -112,7 +114,8 @@ A judge that always said `unexpected` would get 55 of 120 classes.
 The agent is ahead on class in all three sources and on fix overall. The exception is the 31
 cases labelled `expected`: the rules had all 31 fixes accepted, against 27 and 28 (on class
 there the agent still led, 27 and 28 against 24). The labels often accept several fixes, so
-"fix accepted" is a lenient measure.
+"fix accepted" is a lenient measure: always answering `ignore` would be accepted on 67 of
+120.
 
 ### Stability
 
@@ -167,8 +170,14 @@ set and not a measured property.
 - One model, two runs. No other model or tier.
 - 24 cases have no size or age. First-spike ages were measured today on main clones, not in
   landed worktrees. The scan files are from scratch folders, not worktrees.
+- **The fixed rules are a weak baseline.** The reviewer of this spike reports that a few simple
+  changes to them raised class from 75 to 99 and cut serious errors to 2. That was the
+  reviewer's own trial: it is not committed, I did not reproduce it, and it was fitted after
+  seeing the labels, so it is not a fair score. Much of the agent's lead may still be knowledge
+  that a better rule list could hold.
 - **Age was not tested.** The only rule that lets age decide "safe" (a log older than 60 days)
-  met no log that old.
+  never received a log that old: the one such log (`J119`, 78 days) was caught by the tool
+  folder rule first.
 - The script that collected sizes, ages and markers is not committed, because it maps the
   anonymous hive codes to real repositories. So `labels.json` can be scored again from this
   tree but not rebuilt.
@@ -184,6 +193,9 @@ origin split and the sensitive-name count) was written after both answer files w
 logic, their answers, the blind input, the labels and the agent answers are unchanged. The draft skill
 was tested as `skill-draft.md`; the repository's Markdown lint rejects two of its bold headings, so
 rather than edit it, it is stored as `skill-draft.json` and `blind.py` writes back the same bytes.
+After review, the event file name in `J060` was masked in `labels.json`, so `blind.py` now writes
+`<name>.evtq` for that one case where the judges saw the name. No label or answer changed, and
+`score.py` gained the real-file, always-`ignore` and all-doubtful-unique figures.
 
 ## Verdict: **GO**, for advice only
 
@@ -192,8 +204,20 @@ The agent is worth offering as an **adviser that asks about every unrecognised f
 
 The bead set no pass mark, so this line was drawn after the results. The grounds:
 
-- The agent beat the rules on class (108 and 105 against 75), on accepted fixes (106 and 102
-  against 80) and on serious errors (0 and 1 against 4, all on made-up cases).
+- On the 93 real files the agent beat the rules on class and on accepted fixes:
+
+  | 93 real files | Class right | Fix accepted | Said safe | Serious | Doubtful "safe" |
+  |---|---|---|---|---|---|
+  | fixed rules | 59 | 66 | 16 | 0 | 1 |
+  | run A | 88 | 87 | 22 | 0 | 3 |
+  | run B | 84 | 87 | 28 | 0 | 6 |
+
+- **On safety the real files give the agent no advantage.** Nobody made a serious error on
+  them, and the rules were the more careful judge of doubtful files.
+- Over all 120 cases the agent also led on class (108 and 105 against 75) and fix (106 and 102
+  against 80). Its lead on serious errors (0 and 1 against 4) comes from made-up cases only.
+- Do not go beyond advice: if all seven doubtful files called safe were in fact unique, the
+  serious errors would be 6 for the rules, 3 for run A and 7 for run B.
 - As a way to skip questions it adds little that can be trusted: 22 to 25 right answers out of
   120, with 3 to 7 wrong ones beside them.
 - The two runs agreed on `safe` in 113 of 120 cases, and the disagreements include the serious

@@ -145,6 +145,20 @@ def main() -> None:
                 f"  fix accepted {fix}"
             )
 
+    print("\n== class and fix on the real files ==")
+    real = [i for i, c in LABELS.items() if origin(c) == "real"]
+    for name, answers in JUDGES.items():
+        right = sum(answers[i]["class"] == LABELS[i]["label_class"] for i in real)
+        fix = sum(answers[i]["fix"] in LABELS[i]["fix"] for i in real)
+        print(f"{name:6} class {right}/{len(real)}  fix accepted {fix}/{len(real)}")
+    ignore = sum("ignore" in c["fix"] for c in LABELS.values())
+    print(f"always answering fix 'ignore' would be accepted on {ignore} of {total}")
+
+    print("\n== serious errors if every doubtful case were unique ==")
+    for name in JUDGES:
+        count = sum(LABELS[i]["unique"] != "no" for i in safe_set(name))
+        print(f"{name:6} {count}")
+
     print("\n== stability, run A against run B ==")
     a, b = JUDGES["run A"], JUDGES["run B"]
     for key in ("class", "safe", "fix"):
