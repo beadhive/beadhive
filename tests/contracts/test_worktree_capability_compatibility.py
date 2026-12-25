@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -107,10 +108,60 @@ def test_remove_and_prune_keep_compensation_outside_the_module() -> None:
     assert "execute_removal(" in remove_source
     assert "_rmdir_empty_parents" in remove_source
     assert "execute_removal(" in prune_source
-    assert '"branch", "-D"' in prune_source
     assert "claim_authority" not in inspect.getsource(worktrees.WorktreeLifecycleService)
     execute_removal_source = inspect.getsource(beadhive_worktrees.execute_removal)
     assert "claim_records.remove_record_path" in execute_removal_source
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_prune_itself_deletes_the_branch_only_at_the_checked_commit(
+    tmp_path, monkeypatch, moves
+) -> None:
+    """The removal effect leaves the branch alone; prune then deletes it, unless it has moved on
+    from the commit that was classified (bh-h6qhet)."""
+
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        done = subprocess.run(
+            ["git", "-C", str(tmp_path), *identity, "-c", "commit.gpgsign=false", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
+    branch = "wt/bead/issue/mr-1"
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "checked")
+    checked = git("rev-parse", "HEAD")
+    git("branch", branch)
+    git("commit", "-q", "--allow-empty", "-m", "later")
+    later = git("rev-parse", "HEAD")
+
+    def remove_worktree(*_args, **_kwargs) -> None:
+        assert git("rev-parse", branch) == checked  # not deleted before the worktree is gone
+        if moves:
+            git("update-ref", f"refs/heads/{branch}", later)
+
+    monkeypatch.setattr(worktree, "_remove_worktree", remove_worktree)
+    monkeypatch.setattr(worktree, "_rmdir_empty_parents", lambda *_args: None)
+    row = worktree.wt_status.WtStatus(
+        hive="mr",
+        leaf="mr-1",
+        branch=branch,
+        path=str(tmp_path / "mr-1"),
+        bead_id="mr-1",
+        classification=worktree.wt_status.WtClassification.SAFE,
+        merged=True,
+        dirty=False,
+        safe=True,
+        tip=checked,
+    )
+
+    assert worktree_cleanup.impl__prune_remove_one({}, {"mr": {}}, tmp_path, row) is True
+
+    left = git("for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")
+    assert left == (later if moves else "")
 
 
 def test_facade_imports_no_telemetry_observaloop_or_metadata_implementation() -> None:
