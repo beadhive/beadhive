@@ -13,6 +13,26 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.12 (2026-12-25)
+
+### Fix
+
+- **work**: refuse a bead merge when the branch moved after approval
+- **work**: close a landed merge only on a green verdict for the landed code
+- **hq**: report the beadyard from the api snapshot on an api host
+- **hq-storage-dolt**: stop a Dolt test server that fails to become ready
+- **validation**: run the raw-bd boundary test at check
+- **native**: upgrade a store entry by name in the version-mismatch repair
+- **install**: upgrade a flake install by entry name, not by adding again
+- **tests**: keep the daemon process and its environment checked across the outage stage
+- **tests**: split the live daemon scenario into three watched stages
+- **hq-storage-dolt**: hold the contract server's port until Dolt listens
+- **release**: go red with the cause when the Homebrew formula misses a release
+- **validation**: take turns creating the run-store index schema
+- **tests**: plan the template-churn setups in a fresh interpreter
+- **tests**: reserve a test server's port until its server runs
+- **ci**: wait per leg for the PyPI index uv reads, and report each leg's latest attempt
+
 ## v0.54.11 (2026-12-23)
 
 ### Feat
