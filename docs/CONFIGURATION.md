@@ -2212,14 +2212,15 @@ does not answer within `work.state_pull_hq_timeout` all pull as before. The reco
 successful pull is `<bh home>/run/state-pull/<store>.json`; deleting it only costs one pull. It
 names the remote with credentials masked.
 
-**Two people can still hold one bead** in the cases no check on the host can see: a restored
-memory snapshot of the whole host, or a raw `bd dolt push` (outside `bh`) followed by a restore
-that bypasses `bh` and puts the old `origin/main` tracking ref back too. In those cases,
-claiming without first deleting `<bh home>/run/state-pull/` can lead to two people holding one
-bead, and `bd update --claim` does not prevent it, because it is atomic only inside this host's
-database. Delete that directory, or set `work.state_pull: always`, before the next claim after
-such a restore. A restored disk snapshot needs no step: the host boots again, and the boot id
-no longer matches.
+**Two people can still hold one bead** in the cases no check on the host can see: a restore that
+puts the record back along with the store without rebooting the host (a memory snapshot, or
+copying both the bd data and the bh home back), or a raw `bd dolt push` (outside `bh`) followed
+by a restore that bypasses `bh` and puts the old `origin/main` tracking ref back too. In those
+cases, claiming without first deleting `<bh home>/run/state-pull/` can lead to two people holding
+one bead, and `bd update --claim` does not prevent it, because it is atomic only inside this
+host's database. Delete that directory, or set `work.state_pull: always`, before the next claim
+after such a restore. A restored disk snapshot needs no step: the host boots again, and the boot
+id no longer matches.
 
 During an HQ outage each claim waits for the limit and then pulls.
 

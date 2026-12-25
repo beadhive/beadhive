@@ -25,9 +25,10 @@ Anything else, including any read that fails, pulls. The record of the last succ
 or failed pull leaves none, and on a failed push, a restore, and any push whose sent head cannot
 be read back (the fence's own movers and ``bh bd dolt push``).
 
-Not covered, because nothing on the host can show it: a restored memory snapshot of the whole
-host, and a push made outside ``bh`` (a raw ``bd dolt push``) followed by a restore that
-bypasses ``bh`` and puts the old tracking ref back too. See docs/CONFIGURATION.md,
+Not covered, because nothing on the host can show it: a restore without a reboot that puts the
+record back with the store (a memory snapshot, or copying the bd data and the bh home back), and
+a push made outside ``bh`` (a raw ``bd dolt push``) followed by a restore that bypasses ``bh``
+and puts the old tracking ref back too. See docs/CONFIGURATION.md,
 ``work.state_pull``.
 """
 
