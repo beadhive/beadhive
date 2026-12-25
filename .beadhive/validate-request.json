@@ -1,0 +1,14 @@
+{
+  "bead": "bh-hoxky7.3",
+  "commit": "f20d91de7b78f30c3418346c0332c80414fef3c8",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "543ed8ad0c1ce29683f59f0cf164303f0874bcfe"
+}
