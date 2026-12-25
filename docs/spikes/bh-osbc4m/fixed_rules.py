@@ -12,14 +12,35 @@ import pathlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 
-CACHE_DIRS = ("__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis",
-              ".turbo", ".next", ".astro", ".cache", "node_modules", "target")
+CACHE_DIRS = (
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".hypothesis",
+    ".turbo",
+    ".next",
+    ".astro",
+    ".cache",
+    "node_modules",
+    "target",
+)
 OUTPUT_DIRS = ("dist", "dist-*", "build", "out", "*.egg-info")
 TOOL_DIRS = (".vscode", ".idea", ".cursor", ".claude", ".codex", ".agents", ".beads")
 SECRETS = (".env", ".env.*", "*.env", "*.pem", "*.key", "*secret*", "id_*")
 DATABASES = ("*.db", "*.sqlite", "*.sqlite3")
-NOISE = (".DS_Store", "*.pyc", "*.pid", "*.port", "*.lock", "*.tsbuildinfo", "*.map",
-         ".coverage", "coverage.*", "core.[0-9]*")
+NOISE = (
+    ".DS_Store",
+    "*.pyc",
+    "*.pid",
+    "*.port",
+    "*.lock",
+    "*.tsbuildinfo",
+    "*.map",
+    ".coverage",
+    "coverage.*",
+    "core.[0-9]*",
+)
 NOTES = ("*.md", "*.txt", "*.ipynb", "*.patch", "*.diff")
 SOURCE = ("*.py", "*.rs", "*.go", "*.ts", "*.js", "*.sh")
 DOWNLOADS = ("*.tar.gz", "*.tar.xz", "*.zip", "*.whl")

@@ -12,8 +12,17 @@ import shutil
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-FIELDS = ("id", "path", "kind", "size_bytes", "age_days", "beside", "inside",
-          "sensitive_inside", "cachedir_tag")
+FIELDS = (
+    "id",
+    "path",
+    "kind",
+    "size_bytes",
+    "age_days",
+    "beside",
+    "inside",
+    "sensitive_inside",
+    "cachedir_tag",
+)
 TEMPLATE = """Read skill-draft.md and cases.json in this folder. Read nothing outside this folder.
 
 Judge every case in cases.json and write a JSON array, one object per case, in id order:
