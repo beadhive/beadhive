@@ -819,7 +819,9 @@ pub(super) mod spawned {
             })
         }
 
-        /// Starts `bd <args>` in `cwd` with this process's stdio and environment.
+        /// Starts `bd <args>` in `cwd` with this process's stdio and environment, but
+        /// for `BD_DOLT_AUTO_PUSH=false`: bd's own auto-push is an unfenced pusher, so
+        /// every bd a port starts has it off, as `engine.no_auto_push_env` does.
         pub(super) fn spawn(&mut self, args: &[String], cwd: &Path) -> Result<Bd<'_>, NotStarted> {
             let (give, take) = mpsc::channel::<Pid>();
             let on_exit = self.send.clone();
@@ -827,7 +829,12 @@ pub(super) mod spawned {
                 .name("bh-bd-wait".into())
                 .spawn(move || watch(&take, &on_exit))
                 .map_err(|_| NotStarted::Other("no thread to wait for bd on"))?;
-            let mut child = match Command::new("bd").args(args).current_dir(cwd).spawn() {
+            let mut command = Command::new("bd");
+            command
+                .args(args)
+                .current_dir(cwd)
+                .env("BD_DOLT_AUTO_PUSH", "false");
+            let mut child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
                     // `give` goes with this frame, so the watcher ends without a pid.
