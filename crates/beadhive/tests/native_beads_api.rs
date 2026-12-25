@@ -22,9 +22,12 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -350,6 +353,11 @@ impl World {
 
     /// `bh <args>` in the hive's clone, run to the end.
     fn bh(&self, args: &[&str]) -> Ran {
+        self.run(self.command(args))
+    }
+
+    /// `bh <args>` in the hive's clone with a cleared environment, not yet started.
+    fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bh"));
         cmd.env_clear()
             .env("PATH", self.root.join("bin"))
@@ -365,6 +373,11 @@ impl World {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .args(args);
+        cmd
+    }
+
+    /// Runs `cmd` to the end.
+    fn run(&self, mut cmd: Command) -> Ran {
         let mut child = support::spawning(|| cmd.spawn()).unwrap();
         let mut stdout = String::new();
         child
@@ -687,4 +700,71 @@ fn check_reads_through_bd(world: &World) {
         (ran.stdout.as_str(), ran.stderr.as_str(), ran.code),
         ("", "✗ no such bead: fx-zzz\n", Some(1))
     );
+}
+
+/// A fake bd that records the environment it was exec'd with, then answers as bd would
+/// for the reads below.
+const ENV_BD: &str =
+    "#!/bin/sh\n/bin/cat \"/proc/$$/environ\" > \"$FAKE_BD_ENV\"\necho '[{\"id\":\"fx-abc\",\
+                      \"title\":\"T\",\"status\":\"open\",\"issue_type\":\"task\"}]'\n";
+
+/// bd's own auto-push is an unfenced pusher, so every bd the shim starts gets
+/// `BD_DOLT_AUTO_PUSH=false`, as `engine.no_auto_push_env` gives Python's (bh-qai376):
+/// whatever the caller's environment says, and with every other variable as it was.
+#[test]
+fn every_native_bd_gets_auto_push_false_and_otherwise_the_callers_environment() {
+    let world = World::new("auto-push", "cli");
+    support::write_script(&world.root.join("bin/bd"), ENV_BD);
+    let seen = world.root.join("bd.env");
+    let runs: [&[&str]; 8] = [
+        &["bd", "show", "fx-abc", "--json"],
+        &["--hive", "fx", "bd", "show", "fx-abc", "--json"],
+        &["-a", "bd", "list", "--json"],
+        &["work", "issue", "fx-abc", "--json"],
+        &["work", "issue", "fx-abc"],
+        &["work", "brief", "fx-abc"],
+        &["work", "list"],
+        &["work", "ready"],
+    ];
+    let mut problems = Vec::new();
+    for args in runs {
+        for caller in [None, Some("true"), Some("false"), Some("")] {
+            let _ = fs::remove_file(&seen);
+            let mut cmd = world.command(args);
+            cmd.env("FAKE_BD_ENV", &seen)
+                .env("PLANTED_OTHER", "planted value");
+            if let Some(value) = caller {
+                cmd.env("BD_DOLT_AUTO_PUSH", value);
+            }
+            let mut expected: BTreeMap<OsString, OsString> = cmd
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
+                .collect();
+            expected.insert("BD_DOLT_AUTO_PUSH".into(), "false".into());
+            let ran = world.run(cmd);
+            assert!(!ran.delegated(), "{args:?}: {ran:?}");
+            let block = fs::read(&seen)
+                .unwrap_or_else(|err| panic!("{args:?}: bd did not start ({err}): {ran:?}"));
+            let got: BTreeMap<OsString, OsString> = block
+                .split(|byte| *byte == 0)
+                .filter(|pair| !pair.is_empty())
+                .map(|pair| {
+                    let mut parts = pair.splitn(2, |byte| *byte == b'=');
+                    let name = parts.next().unwrap_or_default().to_vec();
+                    let value = parts.next().unwrap().to_vec();
+                    (OsString::from_vec(name), OsString::from_vec(value))
+                })
+                .collect();
+            if got != expected {
+                // Names only: a value is never printed.
+                let differ: std::collections::BTreeSet<_> = got
+                    .keys()
+                    .chain(expected.keys())
+                    .filter(|name| got.get(*name) != expected.get(*name))
+                    .collect();
+                problems.push(format!("{args:?} caller {caller:?}: {differ:?} differ"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

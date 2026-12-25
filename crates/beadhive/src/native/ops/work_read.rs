@@ -584,7 +584,8 @@ pub(super) enum Shown {
 }
 
 /// Runs `bd -C <dir> <args>` as `bd.run(..., capture=True)` does: stdin inherited, and
-/// the 120 s bound covering bd's exit and both pipes' ends ([`capture::capture`]).
+/// the 120 s bound covering bd's exit and both pipes' ends ([`capture::capture`]). bd's
+/// own auto-push is off, as `engine.no_auto_push_env` sets it for every bd.
 pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured, Refusal> {
     not_forwarded(dir)?;
     let out = capture::capture(
@@ -592,6 +593,7 @@ pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured,
             .arg("-C")
             .arg(dir)
             .args(args)
+            .env("BD_DOLT_AUTO_PUSH", "false")
             .stdin(Stdio::inherit()),
         BD_TIMEOUT,
     );
