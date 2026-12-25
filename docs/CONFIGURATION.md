@@ -2175,6 +2175,46 @@ A lane whose keeper is gone is stale: the next reader clears it, says so, and do
 `scripts/release_lane.py status` shows the lane. Set the keys with `--scope host`; `--scope fleet`
 is refused, and a value in `fleet.yaml` or a per-hive `release` override is ignored.
 
+## `work.state_pull` — whether claim may skip its state pull {#work-state-pull}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.state_pull` | `auto` | `auto`, `always`; per hive or global | `bh work claim`, `resume` and `next` start with `bd dolt pull` of the hive's bead state. `auto` skips it, printing one line, only when it can bring nothing new. `always` pulls every time. Any other value reads as `always`. |
+
+**The pull is a refresh, not a lock.** It never made a claim exclusive: a failed pull only warns,
+and nothing stops another host claiming between the pull and the claim. Exclusivity comes from
+`bd update --claim`, which is atomic inside one database. So two frames of an `open` hive can
+still claim one bead, whatever this key says.
+
+`auto` skips only when every one of these is proven on the call, and pulls otherwise:
+
+1. the hive is single-writer (effective `hive.write_policy` is not `open`) and the checkout does
+   not forward;
+2. the local `bh_writer` (the in-data writer fence) names this frame;
+3. the HQ lease, read over the network on this call, names this frame at that epoch and is the
+   same record the last pull saw. The local fence alone cannot show that another frame took the
+   hive over: its bump reaches this store only through a pull. Every adopt moves the HQ record
+   first;
+4. a pull succeeded on this store for that `bh_writer` row and HQ record, and local `main` still
+   descends from the head it left.
+
+So the first claim after becoming the writer pulls, as does the first after a failed or crashed
+pull or a failed state push. A hive with no writer fence, a replica, a forwarded checkout and an
+unreachable HQ all pull as before. The record of the last successful pull is
+`<bh home>/run/state-pull/<store>.json`; deleting it only costs one pull.
+
+Not covered: commits pushed to the remote by a tool outside the writer fence, such as a raw
+`bd dolt push` that neither adopts the hive nor obeys the guard. They arrive with the next pull,
+which a failing push of this store forces.
+
+The HQ read costs about 1.6 s on a signed hive-lease SQL HQ (measured 2026-12-25), against about
+14 s for the pull of a large store on an S3 remote. There is no cheaper check of the remote head
+for every remote type: `git ls-remote <url> refs/dolt/data` answers for a git remote, but Dolt
+offers none for S3.
+
+To force one pull, delete that record file. Rollback: `always`. A release before 0.54.14 rejects a
+fleet document that carries the key.
+
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
 | Key | Default | Values | Effect |

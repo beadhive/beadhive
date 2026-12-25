@@ -1,0 +1,417 @@
+"""When claim, resume and next may skip their state pull (bh-izfwlg).
+
+The three reads of the proof (the local writer row, the local head, the HQ lease) are fakes; no
+network, store or clock is involved. The end-to-end rows drive the real verbs over the fake bd.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+
+import pytest
+
+from beadhive import (
+    engine,
+    fence_data_port,
+    fleet_reader_guard,
+    guard,
+    host_lease,
+    registry,
+    state_push,
+    work,
+    write_policy,
+)
+from beadhive.modules.work.adapters import state_pull
+from beadhive.modules.work.application import state_pull as proof
+from test_work import _wt, fakebd, hive
+from test_work_next import FakeBd as NextBd
+from test_work_next import _fake_bd, _open, _run_next, nexthive
+
+__all__ = ["fakebd", "hive", "nexthive"]
+
+#: Some fixtures stub the refresh out; the rows about it put the real one back.
+REAL_PULL_STATE = work._pull_state
+ME, OTHER = "frame-me", "frame-other"
+HEAD = "a" * 32
+
+
+@dataclass
+class Fakes:
+    """The hive as the proof sees it: local ``bh_writer``, local head, HQ lease record."""
+
+    frame: str = ME
+    epoch: int = 7
+    revision: str = "rev-7"
+    writes_here: bool = True
+    head: str = HEAD
+    rewound: bool = False
+    lease: tuple[str, str, int] | None = ("lease-7", ME, 7)
+    broken: str = ""
+    lease_reads: int = 0
+    writer_reads: list[str] = field(default_factory=list)
+
+    def _check(self, step: str) -> None:
+        if self.broken == step:
+            raise RuntimeError(f"{step} unreadable")
+
+    def writer(self, cfg, main):
+        self._check("writer")
+        if not self.writes_here:
+            return None
+        return proof.Writer("mr", self.frame, self.epoch, self.revision)
+
+    def local_head(self, main, prefix, since=""):
+        self._check("head")
+        return self.head, not (since and self.rewound)
+
+    def hq(self, prefix):
+        self._check("lease")
+        self.lease_reads += 1
+        return self.lease
+
+    def reads(self) -> proof.Reads:
+        return proof.Reads(writer=self.writer, head=self.local_head, lease=self.hq)
+
+    def adopt(self, frame: str, epoch: int, *, pulled: bool = True) -> None:
+        """``frame`` adopts. HQ moves at once; the local row only with ``pulled``."""
+        self.lease = (f"lease-{epoch}", frame, epoch)
+        if pulled:
+            self.epoch, self.revision, self.writes_here = epoch, f"rev-{epoch}", frame == ME
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "bhhome"))
+    monkeypatch.setattr(registry, "entry_for_dir", lambda cfg, main: {"prefix": "mr"})
+    main = tmp_path / "hive"
+    main.mkdir()
+    return SimpleNamespace(main=main, fakes=Fakes())
+
+
+def refresh(world, *, ok: bool = True, cfg=None) -> bool:
+    """One claim refresh; returns whether it pulled."""
+    gate = state_pull.gate(cfg or {}, world.main, reads=world.fakes.reads())
+    if not gate.skip and ok:
+        gate.succeeded()
+    return not gate.skip
+
+
+# ---- the outcome table ----------------------------------------------------------------------
+
+
+def test_the_writer_skips_once_a_pull_has_succeeded(world):
+    assert refresh(world) is True
+    assert refresh(world) is False
+    assert refresh(world) is False
+
+
+def test_the_first_claim_after_becoming_writer_pulls_then_skips(world):
+    refresh(world)
+    world.fakes.adopt(ME, 8)
+    assert refresh(world) is True
+    assert refresh(world) is False
+
+
+def test_a_takeover_this_store_has_not_seen_pulls_every_time(world):
+    """The local row still names this frame; only HQ shows the other writer."""
+    refresh(world)
+    world.fakes.adopt(OTHER, 8, pulled=False)
+    assert refresh(world) is True
+    assert refresh(world) is True
+    assert not state_push.pull_record_path(world.main).exists()
+
+
+def test_writer_changed_to_another_host_and_back_pulls(world):
+    refresh(world)
+    world.fakes.adopt(OTHER, 8, pulled=False)
+    world.fakes.adopt(ME, 9)
+    assert refresh(world) is True
+    assert refresh(world) is False
+
+
+def test_a_rewritten_hq_record_at_the_same_epoch_pulls(world):
+    refresh(world)
+    world.fakes.lease = ("lease-7-again", ME, 7)
+    assert refresh(world) is True
+
+
+def test_another_hosts_hive_pulls_and_never_reads_hq(world):
+    world.fakes.writes_here = False
+    assert refresh(world) is True
+    assert refresh(world) is True
+    assert world.fakes.lease_reads == 0
+
+
+@pytest.mark.parametrize("lease", [None, ("l", OTHER, 7), ("l", ME, 8), ("l", ME, 6), ("l", "", 7)])
+def test_an_hq_lease_that_is_not_this_writer_pulls(world, lease):
+    refresh(world)
+    world.fakes.lease = lease
+    assert refresh(world) is True
+    assert refresh(world) is True
+
+
+@pytest.mark.parametrize("broken", ["writer", "lease", "head"])
+def test_an_unreadable_input_pulls(world, broken):
+    refresh(world)
+    world.fakes.broken = broken
+    assert refresh(world) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "not json",
+        "[]",
+        "null",
+        '{"version": 2}',
+        '{"version": 1, "frame": "frame-me"}',
+        '{"version": 1, "frame": "frame-me", "epoch": "7", "revision": "rev-7", '
+        f'"lease": "lease-7", "head": "{HEAD}"}}',
+        '{"version": 1, "frame": "frame-me", "epoch": 7, "revision": "rev-7", '
+        '"lease": "lease-7", "head": "x\'); DROP TABLE issues; --"}',
+    ],
+)
+def test_a_corrupt_record_pulls(world, text):
+    refresh(world)
+    state_push.pull_record_path(world.main).write_text(text)
+    assert proof.read_record(state_push.pull_record_path(world.main)) is None
+    assert refresh(world) is True
+
+
+def test_a_missing_record_pulls(world):
+    refresh(world)
+    state_push.pull_record_path(world.main).unlink()
+    assert refresh(world) is True
+
+
+def test_a_store_rewound_since_the_pull_pulls(world):
+    refresh(world)
+    world.fakes.rewound = True
+    assert refresh(world) is True
+
+
+def test_a_failed_pull_leaves_no_record(world):
+    refresh(world)
+    world.fakes.adopt(ME, 8)
+    assert refresh(world, ok=False) is True
+    assert refresh(world) is True
+
+
+def test_a_crashed_pull_leaves_no_record(world):
+    refresh(world)
+    world.fakes.rewound = True
+    state_pull.gate({}, world.main, reads=world.fakes.reads())  # the pull never returns
+    world.fakes.rewound = False
+    assert refresh(world) is True
+
+
+def test_a_writer_that_changes_during_the_pull_is_not_recorded(world):
+    gate = state_pull.gate({}, world.main, reads=world.fakes.reads())
+    world.fakes.adopt(ME, 8)
+    gate.succeeded()
+    assert not state_push.pull_record_path(world.main).exists()
+
+
+def test_setting_always_pulls_every_time(world):
+    refresh(world)
+    cfg = {"work": {"state_pull": "always"}}
+    assert refresh(world, cfg=cfg) is True
+    assert refresh(world, cfg=cfg) is True
+
+
+def test_the_setting_is_layered_per_hive_and_a_typo_reads_as_always():
+    cfg = {"work": {"state_pull": "always"}}
+    assert state_pull.mode({}, {}) == "auto"
+    assert state_pull.mode(cfg, {}) == "always"
+    assert state_pull.mode(cfg, {"work": {"state_pull": "auto"}}) == "auto"
+    assert state_pull.mode({"work": {"state_pull": "Auto"}}, {}) == "auto"
+    assert state_pull.mode({"work": {"state_pull": "atuo"}}, {}) == "always"
+
+
+def test_the_new_fleet_key_has_a_reader_floor():
+    assert fleet_reader_guard.minimum_for("work.state_pull") == "0.54.14"
+
+
+# ---- the live reads -------------------------------------------------------------------------
+
+
+def _writer_row(frame=ME):
+    return SimpleNamespace(frame=frame, epoch=7, revision="rev-7")
+
+
+@pytest.mark.parametrize(
+    ("forwarded", "policy_open", "state", "writes"),
+    [
+        (False, False, ("mr", ME, _writer_row()), True),
+        (True, False, ("mr", ME, _writer_row()), False),  # forwarded checkout
+        (False, True, ("mr", ME, _writer_row()), False),  # open, on the writer
+        (False, True, ("mr", ME, _writer_row(OTHER)), False),  # open, off the writer
+        (False, None, ("mr", ME, _writer_row()), False),  # no registered policy
+        (False, False, ("mr", ME, _writer_row(OTHER)), False),  # replica
+        (False, False, ("mr", "", _writer_row("")), False),  # no frame identity
+        (False, False, None, False),  # no writer fence
+    ],
+)
+def test_who_counts_as_the_single_writer(monkeypatch, forwarded, policy_open, state, writes):
+    policy = None if policy_open is None else SimpleNamespace(open=policy_open)
+    monkeypatch.setattr(engine, "forwarded", lambda main: forwarded)
+    monkeypatch.setattr(write_policy, "for_dir", lambda main, cfg: policy)
+    monkeypatch.setattr(guard, "writer_state", lambda **kw: state)
+    assert (state_pull.local_writer({}, "/hive") is not None) is writes
+
+
+def test_the_local_head_is_checked_for_descent(monkeypatch):
+    asked = []
+
+    class Node:
+        def query(self, sql):
+            asked.append(sql)
+            return [{"head": "b" * 32, "base": HEAD}]
+
+    monkeypatch.setattr(fence_data_port, "fence_data_for", lambda prefix, main: Node())
+    assert state_pull.local_head("/hive", "mr", HEAD) == ("b" * 32, True)
+    assert state_pull.local_head("/hive", "mr", "c" * 32) == ("b" * 32, False)
+    assert f"DOLT_MERGE_BASE('{HEAD}', 'main')" in asked[0]
+
+
+def test_the_hq_lease_read_is_live(monkeypatch):
+    lease = SimpleNamespace(host_id=ME, epoch=7)
+    monkeypatch.setattr(host_lease, "read_record", lambda remote, prefix, cwd: ("sha1", lease))
+    assert state_pull.hq_lease("mr") == ("sha1", ME, 7)
+    monkeypatch.setattr(host_lease, "read_record", lambda remote, prefix, cwd: ("", None))
+    assert state_pull.hq_lease("mr") is None
+
+
+# ---- what voids a record from outside the claim ---------------------------------------------
+
+
+def test_a_failed_state_push_removes_the_record(world):
+    refresh(world)
+    failed = subprocess.CompletedProcess(["bd"], 1, "", "non-fast-forward")
+    state_push.record(world.main, "msg", failed, elapsed=0.0, waited=0.0)
+    assert refresh(world) is True
+
+
+@pytest.mark.parametrize("rc", [1, 124])
+def test_a_failed_or_timed_out_pull_from_anywhere_removes_the_record(world, monkeypatch, rc):
+    refresh(world)
+    backend = engine.BdEngine()
+    monkeypatch.setattr(
+        backend, "_state_call", lambda *a, **k: subprocess.CompletedProcess(["bd"], rc, "", "x")
+    )
+    backend.pull_state(world.main)
+    assert refresh(world) is True
+
+
+# ---- claim, resume and next -----------------------------------------------------------------
+
+
+def _fakes(monkeypatch, **kwargs) -> Fakes:
+    fakes = Fakes(**kwargs)
+    reads = fakes.reads()
+    monkeypatch.setattr(state_pull, "live_reads", lambda: reads)
+    return fakes
+
+
+def test_claim_skips_with_one_line(hive, fakebd, monkeypatch, capsys):
+    _fakes(monkeypatch)
+    for bead in ("mr-1", "mr-2"):
+        fakebd.seed(bead, title="t")
+    work.claim(bead="mr-1", as_="", hive="myrepo")
+    assert fakebd.did("dolt", "pull")
+    capsys.readouterr()
+    fakebd.calls.clear()
+
+    work.claim(bead="mr-2", as_="", hive="myrepo")
+    assert not fakebd.did("dolt", "pull")
+    assert fakebd.beads["mr-2"]["status"] == "in_progress"
+    assert capsys.readouterr().err.count("state pull skipped") == 1
+
+
+def test_claim_pulls_after_a_failed_pull(hive, fakebd, monkeypatch):
+    _fakes(monkeypatch)
+    for bead in ("mr-1", "mr-2"):
+        fakebd.seed(bead, title="t")
+    fakebd.dolt_pull_rc, fakebd.dolt_pull_err = 1, "connection refused"
+    work.claim(bead="mr-1", as_="", hive="myrepo")
+    fakebd.dolt_pull_rc = 0
+    fakebd.calls.clear()
+    work.claim(bead="mr-2", as_="", hive="myrepo")
+    assert fakebd.did("dolt", "pull")
+
+
+def test_a_skipped_pull_still_refuses_another_actors_bead(hive, fakebd, monkeypatch):
+    _fakes(monkeypatch)
+    fakebd.seed("mr-1", title="t")
+    fakebd.seed("mr-2", title="t", assignee="dev/other", status="in_progress")
+    work.claim(bead="mr-1", as_="", hive="myrepo")
+    fakebd.calls.clear()
+    with pytest.raises(work.typer.Exit):
+        work.claim(bead="mr-2", as_="", hive="myrepo")
+    assert not fakebd.did("dolt", "pull")
+    assert not fakebd.did("update", "mr-2", "--claim")
+
+
+def test_two_local_actors_racing_without_a_pull_exactly_one_wins(hive, fakebd, monkeypatch):
+    """Both read the bead open; the second lands its lease inside the first's claim. The fake
+    refuses a claim on a held bead as ``bd update --claim`` does (proven on a real store by
+    ``test_two_concurrent_claimers_exactly_one_wins_and_the_loser_declines_cleanly``)."""
+    _fakes(monkeypatch)
+    fakebd.seed("mr-0", title="t")
+    fakebd.seed("mr-1", title="t")
+    work.claim(bead="mr-0", as_="", hive="myrepo")
+    fakebd.calls.clear()
+    real = fakebd._dispatch
+    won: list[str] = []
+
+    def atomic(actor, args):
+        if args[:2] == ["update", "mr-1"] and "--claim" in args:
+            if not won:
+                won.append("dev/b")
+                real("dev/b", args)
+            if fakebd.beads["mr-1"]["assignee"] != actor:
+                return subprocess.CompletedProcess(args, 1, "", "already claimed")
+        return real(actor, args)
+
+    monkeypatch.setattr(fakebd, "_dispatch", atomic)
+    with pytest.raises(work.typer.Exit):
+        work.claim(bead="mr-1", as_="dev/a", hive="myrepo")
+
+    assert fakebd.beads["mr-1"]["assignee"] == "dev/b"
+    assert not fakebd.did("dolt", "pull")
+    assert not _wt(hive, "mr-1").exists()
+
+
+def test_resume_follows_the_same_rule(hive, fakebd, monkeypatch, capsys):
+    fakes = _fakes(monkeypatch)
+    fakebd.seed("mr-6", title="t")
+    work.claim(bead="mr-6", as_="", hive="myrepo")
+    fakebd.states["mr-6"] = {"review": "changes-requested"}
+    fakebd.calls.clear()
+    work.resume(bead="mr-6", as_="", hive="myrepo")
+    assert not fakebd.did("dolt", "pull")
+
+    fakes.adopt(OTHER, 8, pulled=False)
+    work.resume(bead="mr-6", as_="", hive="myrepo")
+    assert fakebd.did("dolt", "pull")
+
+
+def test_next_follows_the_same_rule(nexthive, monkeypatch, capsys):
+    monkeypatch.setattr(work, "_pull_state", REAL_PULL_STATE)
+    _fakes(monkeypatch)
+    fake = _fake_bd(monkeypatch, NextBd(ready=[_open("b1"), _open("b2")]))
+    pulls: list[str] = []
+
+    def pull_state(self, cwd, **kwargs):
+        pulls.append(str(cwd))
+        return subprocess.CompletedProcess(["bd"], 0, "", "")
+
+    monkeypatch.setattr(engine.BdEngine, "pull_state", pull_state)
+    assert _run_next(capsys)[0] == 0
+    assert len(pulls) == 1
+    assert _run_next(capsys)[0] == 0
+    assert len(pulls) == 1
+    assert fake.claims == ["b1", "b2"]

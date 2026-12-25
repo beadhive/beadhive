@@ -102,6 +102,9 @@ KEY_MIN_READER: dict[str, str] = {
     "work.agent_admission": "0.54.7",
     # The post-landing container probe (bh-bqx9k2): enabled, auto_refresh and generated_globs.
     "work.container_probe": "0.54.7",
+    # Keys of the 0.54.14 cycle (absent from the v0.54.13 config schema): whether claim may skip
+    # its state pull (bh-izfwlg).
+    "work.state_pull": "0.54.14",
 }
 
 #: Mappings whose next dotted segment is a user-chosen entry name (``work.validation_trust.

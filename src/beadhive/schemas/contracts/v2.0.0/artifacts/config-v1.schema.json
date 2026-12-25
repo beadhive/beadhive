@@ -7025,6 +7025,16 @@
           "title": "Runtime",
           "type": "string"
         },
+        "state_pull": {
+          "default": "auto",
+          "description": "Whether claim/resume/next may skip their bead-state pull: auto (skip only when the hive is single-writer, this host is proven its current writer and a pull has succeeded since it became that) | always (pull every time). The pull is a refresh, not a lock.",
+          "enum": [
+            "auto",
+            "always"
+          ],
+          "title": "State Pull",
+          "type": "string"
+        },
         "state_push": {
           "default": "sync",
           "description": "Where assign/submit run their best-effort bead-state push: sync (inline, the verb waits) | background (a detached child that coalesces with other pushes for the same store and logs to <bh home>/logs/state-push.log). The push's pre-transfer `dolt fsck` scans the whole store, so on a large store it is minutes of CPU per verb.",

@@ -1273,8 +1273,15 @@ class BdEngine:
             else None
         )
         if store is None:
-            return run_pull()
-        return replica.replica_pull(store, run_pull, remote=remote or "origin", where=str(cwd))
+            pulled = run_pull()
+        else:
+            pulled = replica.replica_pull(
+                store, run_pull, remote=remote or "origin", where=str(cwd)
+            )
+        if pulled.returncode != 0 and cwd is not None:
+            # a failed pull of any origin voids the claim's skip proof (bh-izfwlg)
+            importlib.import_module("beadhive.state_push").forget_pull_record(cwd)
+        return pulled
 
     # ---- remote lifecycle (bh-b1scz.3; docs/design/hq-dolt-remote-descriptor-adr.md) ----
 

@@ -149,6 +149,20 @@ def store_key(cwd) -> str:
     return identity_key(store_identity(cwd))
 
 
+def pull_record_path(cwd) -> Path:
+    """The store's record of its last successful pull (bh-izfwlg): while one stands, claim may
+    skip the next (:mod:`beadhive.modules.work.application.state_pull`)."""
+    return config.home() / "run" / "state-pull" / f"{store_key(cwd)}.json"
+
+
+def forget_pull_record(cwd) -> None:
+    """Drop it, so the next claim pulls. Best effort, like the push log."""
+    try:
+        pull_record_path(cwd).unlink(missing_ok=True)
+    except (OSError, RuntimeError, ValueError):
+        pass
+
+
 def worker_argv(main, actor: str, message: str) -> list[str]:
     """`-P` keeps the working directory off ``sys.path``, so no file in a hive can shadow a
     module the child imports."""
@@ -638,6 +652,9 @@ def record(cwd, message: str, result, *, elapsed: float, waited: float) -> None:
             settle_unpushed(store_key(cwd), _wall() - elapsed)
         except (OSError, RuntimeError, ValueError):
             pass
+    else:
+        # the remote may hold something this store lacks: the next claim pulls
+        forget_pull_record(where)
 
 
 def _push_once(main: str, actor: str, message: str) -> int:
