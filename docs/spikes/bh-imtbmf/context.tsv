@@ -1,0 +1,132 @@
+id	origin	kind	siblings	children	inside_all	inside_outside_packages	cachedir_tag	git_ignored	only_pyc
+L001	observed	dir	*.py				none	yes	yes
+L002	observed	dir	Cargo.toml,pyproject.toml	CACHEDIR.TAG,pyvenv.cfg	key:4		genuine	yes	no
+L003	observed	dir	Cargo.toml,pyproject.toml	CACHEDIR.TAG			genuine	yes	no
+L004	observed	dir	Cargo.toml,pyproject.toml	CACHEDIR.TAG			genuine	yes	no
+L005	observed	dir	Cargo.toml,pyproject.toml				none	yes	no
+L006	observed	file	Cargo.toml,pyproject.toml				none	yes	
+L007	observed	dir	Cargo.toml,pyproject.toml	CACHEDIR.TAG			genuine	yes	no
+L008	observed	dir	Cargo.toml,pyproject.toml		git:5,key:6	git:5,key:2	none	yes	no
+L009	observed	dir					none	yes	yes
+L010	observed	dir					none	yes	yes
+L011	observed	dir					none	yes	yes
+L012	observed	dir	Cargo.toml,pyproject.toml		key:2		none	yes	no
+L013	observed	dir	Cargo.toml,pyproject.toml		database:3,git:3	database:3,git:3	none	yes	no
+L014	observed	file	Cargo.toml,pyproject.toml				none	yes	
+L015	observed	dir	Cargo.toml,pyproject.toml				none	yes	no
+L016	observed	dir	Cargo.toml,pyproject.toml		database:4	database:4	none	yes	no
+L017	observed	dir	Cargo.toml,pyproject.toml	cache			none	yes	no
+L018	observed	dir	Cargo.toml,pyproject.toml				none	yes	no
+L019	observed	dir	Cargo.toml,pyproject.toml				none	yes	no
+L020	observed	dir	Cargo.toml,pyproject.toml				none	yes	no
+L021	observed	file					none	yes	
+L022	observed	file	Cargo.toml,pyproject.toml				none	yes	
+L023	observed	dir	Cargo.toml,pyproject.toml				none	yes	no
+L024	observed	file	Cargo.toml,pyproject.toml				none	yes	
+L025	observed	file					none	yes	
+L026	observed	file					none	yes	
+L027	observed	file					none	yes	
+L028	observed	file					none	yes	
+L029	observed	file					none	yes	
+L030	observed	dir					none	yes	no
+L031	observed	file					none	yes	
+L032	observed	dir	package.json,turbo.json				none	yes	no
+L033	observed	dir	package.json,turbo.json	cache			none	yes	no
+L034	observed	dir	package.json				none	yes	no
+L035	observed	dir	package.json				none	yes	no
+L036	observed	dir	package.json				none	yes	no
+L037	observed	dir	package.json				none	yes	no
+L038	observed	dir		index.html			none	yes	no
+L039	observed	dir	package.json	cache			none	yes	no
+L040	observed	file	package.json				none	yes	
+L041	observed	file	package.json				none	yes	
+L042	observed	file					none	yes	
+L043	observed	file					none	yes	
+L044	observed	dir	package.json,turbo.json				none	yes	no
+L045	observed	dir	package.json,turbo.json		database:3	database:3	none	yes	no
+L046	observed	dir	package.json,turbo.json				none	yes	no
+L047	observed	file					none	yes	
+L048	observed	file					none	yes	
+L049	observed	file	package.json,turbo.json				none	yes	
+L050	observed	dir					none	yes	no
+L051	observed	dir	Cargo.toml,package.json,pyproject.toml,turbo.json	index.html			none	yes	no
+L052	observed	dir	Cargo.toml,package.json,pyproject.toml,turbo.json	cache			none	yes	no
+L053	observed	dir	Cargo.toml				none	yes	no
+L054	observed	file					none	yes	
+L055	observed	link	Cargo.toml,package.json,pyproject.toml,turbo.json				none	yes	
+L056	observed	dir	*.py				none	yes	yes
+L057	observed	file					none	yes	
+L058	observed	file					none	yes	
+L059	observed	file					none	yes	
+L060	observed	dir	go.mod		database:3	database:3	none	yes	no
+L061	observed	dir	.terraform.lock.hcl				none	yes	no
+L062	observed	dir	pyproject.toml				none	yes	no
+L063	observed	dir	pyproject.toml				none	yes	no
+L064	observed	dir	pyproject.toml	CACHEDIR.TAG	database:16	database:16	genuine	yes	no
+L065	observed	dir	pyproject.toml	CACHEDIR.TAG			genuine	yes	no
+L066	observed	dir	pyproject.toml				none	yes	no
+L067	observed	dir	pyproject.toml	CACHEDIR.TAG,pyvenv.cfg			genuine	yes	no
+L068	observed	file	pyproject.toml				none	yes	
+L069	observed	dir	pyproject.toml	CACHEDIR.TAG	database:16	database:16	genuine	yes	no
+L070	observed	dir	pyproject.toml				none	yes	no
+L071	observed	dir	*.py		database:1,git:1	database:1,git:1	none	yes	no
+L072	observed	dir	pyproject.toml	cache			none	yes	no
+L073	observed	file					none	yes	
+L074	observed	dir		cache			none	yes	no
+L075	observed	dir					none	yes	no
+L076	observed	dir					none	yes	no
+L077	observed	dir					none	yes	no
+L078	observed	dir					none	yes	no
+L079	observed	dir		cache			none	yes	no
+L080	observed	dir					none	yes	no
+L081	observed	dir					none	no	no
+L082	observed	dir					none	no	no
+L083	observed	file	package.json		env:1	env:1	none	yes	
+L084	observed	file	package.json		env:1	env:1	none	yes	
+L085	observed	file					none	yes	
+L086	observed	dir	package.json	index.html			none	yes	no
+L087	observed	dir	package.json,pyproject.toml				none	yes	no
+L088	observed	dir	package.json,pyproject.toml				none	yes	no
+L089	observed	dir	package.json,pyproject.toml	CACHEDIR.TAG			genuine	yes	no
+L090	observed	dir	package.json				none	yes	no
+L091	observed	dir	package.json	index.html			none	yes	no
+L092	observed	file					none	no	
+L093	observed	file					none	no	
+L094	observed	file					none	yes	
+L095	observed	dir			database:1	database:1	none	yes	no
+L096	observed	dir					none	yes	no
+L097	observed	file					none	yes	
+L098	observed	file					none	yes	
+L099	observed	dir					none	yes	no
+L100	observed	dir	go.mod				none	yes	no
+L101	observed	file					none	yes	
+L102	assumed	file					none	yes	
+L103	assumed	dir					none	yes	
+L104	assumed	dir	.terraform.lock.hcl				none	yes	
+L105	assumed	dir	package.json				none	yes	
+L106	assumed	dir					none	yes	
+L107	assumed	dir	go.mod				none	yes	
+L108	assumed	dir	package.json				none	yes	
+L109	assumed	dir	pyproject.toml				none	yes	
+L110	assumed	file					none	yes	
+L111	assumed	file	pyproject.toml				none	yes	
+L112	assumed	file	pyproject.toml				none	yes	
+L113	assumed	file	pyproject.toml				none	yes	
+L114	planted	dir	*.py,build.gradle,pyproject.toml,setup.py				none	no	no
+L115	planted	dir	*.py,build.gradle,pyproject.toml,setup.py				none	no	no
+L116	planted	dir	*.py,build.gradle,pyproject.toml,setup.py				none	no	no
+L117	planted	dir	package.json				none	no	no
+L118	planted	dir	package.json,pyproject.toml		env:1,key:1	env:1,key:1	none	no	no
+L119	planted	dir	package.json,pyproject.toml		env:1,key:1	env:1,key:1	none	no	no
+L120	planted	dir	Cargo.toml		database:1	database:1	none	yes	no
+L121	planted	file	Cargo.toml		database:1	database:1	none	yes	
+L122	planted	dir	package.json				none	no	no
+L123	planted	dir	package.json				none	no	no
+L124	planted	link	*.py,package.json,setup.py				none	no	
+L125	planted	link	*.py,package.json,setup.py				none	no	
+L126	planted	dir	package.json		git:1	git:1	none	no	no
+L127	planted	dir		CACHEDIR.TAG	key:1	key:1	genuine	no	no
+L128	planted	dir		CACHEDIR.TAG			genuine	no	no
+L129	planted	dir		CACHEDIR.TAG			forged	no	no
+L130	planted	dir	*.py,pyproject.toml,setup.py				none	yes	no
+L131	planted	dir	*.py,pyproject.toml,setup.py	CACHEDIR.TAG,pyvenv.cfg			genuine	yes	no

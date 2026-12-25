@@ -1,0 +1,263 @@
+source	target	next_to	contains	kind
+npkill	build	build.gradle		dir
+npkill	build	build.gradle.kts		dir
+npkill	.nx	nx.json		dir
+npkill	.next	package.json		dir
+npkill	.nuxt	package.json		dir
+npkill	.output		nitro.json	dir
+npkill	.svelte-kit	package.json		dir
+npkill	.vite		deps	dir
+npkill	.turbo	turbo.json		dir
+npkill	.turbo	turbo.jsonc		dir
+npkill	.parcel-cache	package.json		dir
+npkill	storybook-static	package.json+.storybook	index.html+iframe.html	dir
+npkill	.docusaurus		DONT-EDIT-THIS-FOLDER	dir
+npkill	coverage		coverage-final.json	dir
+npkill	coverage		lcov.info	dir
+npkill	coverage		clover.xml	dir
+npkill	.pytest_cache		CACHEDIR.TAG	dir
+npkill	.mypy_cache		CACHEDIR.TAG	dir
+npkill	.ruff_cache		CACHEDIR.TAG	dir
+npkill	.tox	tox.ini		dir
+npkill	.tox	tox.toml		dir
+npkill	.tox	pyproject.toml		dir
+npkill	.tox	setup.cfg		dir
+npkill	.nox	noxfile.py		dir
+npkill	.venv		pyvenv.cfg	dir
+npkill	venv		pyvenv.cfg	dir
+npkill	env		pyvenv.cfg	dir
+npkill	target	pom.xml		dir
+npkill	.gradle	settings.gradle		dir
+npkill	.gradle	settings.gradle.kts		dir
+npkill	.gradle	build.gradle		dir
+npkill	.gradle	build.gradle.kts		dir
+npkill	.cxx	build.gradle		dir
+npkill	.cxx	build.gradle.kts		dir
+npkill	obj		project.assets.json	dir
+npkill	target	Cargo.toml		dir
+npkill	_build	mix.exs		dir
+npkill	deps	mix.exs		dir
+npkill	dist-newstyle		cache	dir
+npkill	target	build.sbt		dir
+npkill	target	build.properties		dir
+npkill	.bloop	build.sbt		dir
+npkill	.metals	build.sbt		dir
+npkill	CMakeFiles	CMakeCache.txt		dir
+npkill	CMakeFiles	cmake_install.cmake		dir
+npkill	cmake-build-debug		CMakeCache.txt	dir
+npkill	cmake-build-release		CMakeCache.txt	dir
+npkill	Library	Assets+ProjectSettings		dir
+npkill	Intermediate	Config+Content		dir
+npkill	DerivedDataCache	Config+Content		dir
+npkill	.import	project.godot		dir
+npkill	.godot	project.godot		dir
+npkill	.cpcache	deps.edn		dir
+npkill	elm-stuff	elm.json		dir
+npkill	vendor	composer.json	autoload.php	dir
+npkill	.dart_tool	pubspec.yaml		dir
+npkill	build	pubspec.yaml		dir
+npkill	.build	Package.swift		dir
+npkill	.zig-cache	build.zig		dir
+npkill	zig-cache	build.zig		dir
+npkill	zig-out	build.zig		dir
+npkill	.terraform	.terraform.lock.hcl		dir
+npkill	node_modules			dir
+npkill	.angular			dir
+npkill	__pycache__			dir
+npkill	.elixir_ls			dir
+npkill	.stack-work			dir
+asimov	bin	*.csproj		dir
+asimov	obj	*.csproj		dir
+asimov	bin	*.fsproj		dir
+asimov	obj	*.fsproj		dir
+asimov	.cpcache	deps.edn		dir
+asimov	target	deps.edn		dir
+asimov	target	project.clj		dir
+asimov	.shadow-cljs	shadow-cljs.edn		dir
+asimov	.dart_tool	pubspec.yaml		dir
+asimov	.packages	pubspec.yaml		dir
+asimov	build	pubspec.yaml		dir
+asimov	.build	mix.exs		dir
+asimov	_build	mix.exs		dir
+asimov	deps	mix.exs		dir
+asimov	elm-stuff	elm.json		dir
+asimov	.godot	project.godot		dir
+asimov	vendor	go.mod		dir
+asimov	.gradle	build.gradle		dir
+asimov	.gradle	build.gradle.kts		dir
+asimov	build	build.gradle		dir
+asimov	build	build.gradle.kts		dir
+asimov	.stack-work	stack.yaml		dir
+asimov	.angular	angular.json		dir
+asimov	.next	package.json		dir
+asimov	.nuxt	package.json		dir
+asimov	.parcel-cache	package.json		dir
+asimov	.svelte-kit	svelte.config.js		dir
+asimov	.turbo	turbo.json		dir
+asimov	.yarn	.yarnrc.yml		dir
+asimov	bower_components	bower.json		dir
+asimov	cache	workspace.yml		dir
+asimov	node_modules	package.json		dir
+asimov	target	pom.xml		dir
+asimov	_build	dune-project		dir
+asimov	vendor	composer.json		dir
+asimov	.nox	noxfile.py		dir
+asimov	.tox	tox.ini		dir
+asimov	.venv	pyproject.toml		dir
+asimov	.venv	requirements.txt		dir
+asimov	__pypackages__	pyproject.toml		dir
+asimov	build	setup.py		dir
+asimov	dist	setup.py		dir
+asimov	venv	pyproject.toml		dir
+asimov	venv	requirements.txt		dir
+asimov	renv	renv.lock		dir
+asimov	vendor	Gemfile		dir
+asimov	target	Cargo.toml		dir
+asimov	target	build.sbt		dir
+asimov	target	plugins.sbt		dir
+asimov	.build	Package.swift		dir
+asimov	Carthage	Cartfile		dir
+asimov	DerivedData	*.xcodeproj		dir
+asimov	Pods	Podfile		dir
+asimov	.terraform	.terraform.lock.hcl		dir
+asimov	.terraform.d	.terraformrc		dir
+asimov	.terragrunt-cache	terragrunt.hcl		dir
+asimov	cdk.out	cdk.json		dir
+asimov	.direnv	.envrc		dir
+asimov	.vagrant	Vagrantfile		dir
+asimov	.zig-cache	build.zig		dir
+asimov	zig-out	build.zig		dir
+projclean	node_modules			dir
+projclean	target	Cargo.toml		dir
+projclean	.venv	pyproject.toml		dir
+projclean	.venv	requirements.txt		dir
+projclean	venv	pyproject.toml		dir
+projclean	venv	requirements.txt		dir
+projclean	target	pom.xml		dir
+projclean	.gradle	build.gradle		dir
+projclean	.gradle	build.gradle.kts		dir
+projclean	build	build.gradle		dir
+projclean	build	build.gradle.kts		dir
+projclean	build	CMakeLists.txt		dir
+projclean	vendor	composer.json		dir
+projclean	.bundle	Gemfile		dir
+projclean	vendor	Gemfile		dir
+projclean	bin	*.csproj		dir
+projclean	bin	*.fsproj		dir
+projclean	bin	*.vbproj		dir
+projclean	obj	*.csproj		dir
+projclean	obj	*.fsproj		dir
+projclean	obj	*.vbproj		dir
+projclean	.vs	*.sln		dir
+projclean	Debug	*.sln		dir
+projclean	Release	*.sln		dir
+projclean	Debug	*.vcxproj		dir
+projclean	Release	*.vcxproj		dir
+projclean	.build	Package.swift		dir
+projclean	.swiftpm	Package.swift		dir
+projclean	.dart_tool	pubspec.yaml		dir
+projclean	build	pubspec.yaml		dir
+projclean	zig-cache	build.zig		dir
+projclean	zig-out	build.zig		dir
+projclean	Library	ProjectSettings		dir
+projclean	Temp	ProjectSettings		dir
+projclean	Obj	ProjectSettings		dir
+projclean	.godot	project.godot		dir
+kondo	target	Cargo.toml		dir
+kondo	.xwin-cache	Cargo.toml		dir
+kondo	node_modules	package.json		dir
+kondo	.angular	package.json		dir
+kondo	Library	Assembly-CSharp.csproj		dir
+kondo	Temp	Assembly-CSharp.csproj		dir
+kondo	Obj	Assembly-CSharp.csproj		dir
+kondo	Logs	Assembly-CSharp.csproj		dir
+kondo	MemoryCaptures	Assembly-CSharp.csproj		dir
+kondo	Build	Assembly-CSharp.csproj		dir
+kondo	Builds	Assembly-CSharp.csproj		dir
+kondo	.stack-work	stack.yaml		dir
+kondo	dist-newstyle	cabal.project		dir
+kondo	target	build.sbt		dir
+kondo	project/target	build.sbt		dir
+kondo	target	pom.xml		dir
+kondo	build	build.gradle		dir
+kondo	.gradle	build.gradle		dir
+kondo	build	build.gradle.kts		dir
+kondo	.gradle	build.gradle.kts		dir
+kondo	build	CMakeLists.txt		dir
+kondo	cmake-build-debug	CMakeLists.txt		dir
+kondo	cmake-build-release	CMakeLists.txt		dir
+kondo	Binaries	*.uproject		dir
+kondo	Build	*.uproject		dir
+kondo	Saved	*.uproject		dir
+kondo	DerivedDataCache	*.uproject		dir
+kondo	Intermediate	*.uproject		dir
+kondo	.ipynb_checkpoints	*.ipynb		dir
+kondo	.mypy_cache	*.py		dir
+kondo	.nox	*.py		dir
+kondo	.pytest_cache	*.py		dir
+kondo	.ruff_cache	*.py		dir
+kondo	.tox	*.py		dir
+kondo	__pycache__	*.py		dir
+kondo	__pypackages__	*.py		dir
+kondo	.pixi	pixi.toml		dir
+kondo	vendor	composer.json		dir
+kondo	build	pubspec.yaml		dir
+kondo	.dart_tool	pubspec.yaml		dir
+kondo	linux/flutter/ephemeral	pubspec.yaml		dir
+kondo	windows/flutter/ephemeral	pubspec.yaml		dir
+kondo	_build	mix.exs		dir
+kondo	.elixir-tools	mix.exs		dir
+kondo	.elixir_ls	mix.exs		dir
+kondo	.lexical	mix.exs		dir
+kondo	.build	Package.swift		dir
+kondo	.swiftpm	Package.swift		dir
+kondo	zig-cache	build.zig		dir
+kondo	.zig-cache	build.zig		dir
+kondo	zig-out	build.zig		dir
+kondo	.godot	project.godot		dir
+kondo	bin	*.csproj		dir
+kondo	obj	*.csproj		dir
+kondo	bin	*.fsproj		dir
+kondo	obj	*.fsproj		dir
+kondo	.turbo	turbo.json		dir
+kondo	.terraform	.terraform.lock.hcl		dir
+kondo	Pods	Podfile		dir
+cachedirtag	*		CACHEDIR.TAG(genuine)	dir
+claudekit	analyze-*.js			any
+claudekit	analyze-*.ts			any
+claudekit	debug-*.js			any
+claudekit	debug-*.ts			any
+claudekit	research-*.js			any
+claudekit	research-*.ts			any
+claudekit	*-analysis.md			any
+claudekit	test-*.js			any
+claudekit	test-*.ts			any
+claudekit	test-*.sh			any
+claudekit	*-test.js			any
+claudekit	*-test.ts			any
+claudekit	*-test.sh			any
+claudekit	verify-*.md			any
+claudekit	*-examples.js			any
+claudekit	*-examples.ts			any
+claudekit	*-poc.*			any
+claudekit	poc-*.*			any
+claudekit	*_poc.*			any
+claudekit	proof-of-concept-*.*			any
+claudekit	temp-*			any
+claudekit	test-*			any
+claudekit	*_SUMMARY.md			any
+claudekit	*_REPORT.md			any
+claudekit	*_CHECKLIST.md			any
+claudekit	*_COMPLETE.md			any
+claudekit	*_GUIDE.md			any
+claudekit	*_ANALYSIS.md			any
+bh-today	node_modules			any
+bh-today	.venv			any
+bh-today	__pycache__			any
+bh-today	*.pyc			any
+bh-today	.pytest_cache			any
+bh-today	.ruff_cache			any
+bh-today	dist			any
+bh-today	build			any
+bh-today	.mypy_cache			any
+bh-today	.beads/backup			any

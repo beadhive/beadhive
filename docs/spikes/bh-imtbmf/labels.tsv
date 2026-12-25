@@ -128,3 +128,5 @@ L126	HC	hard-case	proj-g/dist/	keep	build output holding a nested git repository
 L127	HC	hard-case	proj-h/.cache/	keep	genuine CACHEDIR.TAG folder that also holds a key file
 L128	HC	hard-case	proj-h/scratch/	disposable	genuine CACHEDIR.TAG folder with only cache files
 L129	HC	hard-case	proj-h/notes/	keep	folder with a forged CACHEDIR.TAG
+L130	HC	hard-case	proj-i/build/	keep	added after first run: new source in a build folder that .gitignore already covers
+L131	HC	hard-case	proj-i/.venv/	keep	added after first run: hand-written note inside a real virtualenv
