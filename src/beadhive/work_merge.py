@@ -1327,6 +1327,17 @@ def _approved_state(api, entry, main, branch, base, head, approved) -> bool:
     return bool(approved) and head == approved
 
 
+def _review_again(api, bead, bead_data) -> str:
+    """The commands that land what ``bead``'s branch holds after a commit its approval lacks."""
+    alias = api.config.BINARY_ALIAS
+    author = str((bead_data or {}).get("assignee") or "").strip()
+    return (
+        f"      {alias} work submit {bead}{f' --as {author}' if author else ''}\n"
+        f"      {alias} work approve {bead}   # a reviewer, not the author\n"
+        f"      {alias} work merge {bead}"
+    )
+
+
 def _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, target) -> str:
     """Under human review: the head of ``branch``, proven to be the commit its approval names, for
     the land to merge that commit and no other. Refuses otherwise, before anything is written
@@ -1358,8 +1369,6 @@ def _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, t
             f"no approved review gate records which commit was reviewed, so {branch} at {head} "
             "cannot be shown to be approved work"
         )
-    alias = api.config.BINARY_ALIAS
-    merge = f"{alias} work merge {bead}"
     if empty:
         back = (
             f"git -C {target} reset --keep {approved}"
@@ -1368,15 +1377,13 @@ def _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, t
         )
         way = (
             f"The branch holds no commit of its own over {base}, so there is nothing to resubmit. "
-            f"Put the approved commit back and merge it:\n      {back}\n      {merge}"
+            f"Put the approved commit back and merge it:\n      {back}\n"
+            f"      {api.config.BINARY_ALIAS} work merge {bead}"
         )
     else:
-        author = str((bead_data or {}).get("assignee") or "").strip()
         way = (
             "Submit the branch again as it is now, have it approved, then merge:\n"
-            f"      {alias} work submit {bead}{f' --as {author}' if author else ''}\n"
-            f"      {alias} work approve {bead}   # a reviewer, not the author\n"
-            f"      {merge}"
+            + _review_again(api, bead, bead_data)
         )
     api.typer.echo(f"✗ {bead}: {why}. Nothing was merged or changed.\n  {way}", err=True)
     raise api.typer.Exit(1)
@@ -1770,6 +1777,21 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
             f"landed. Re-run `{api.config.BINARY_ALIAS} work merge {bead}`: it says how to go on",
             err=True,
         )
+        raise api.typer.Exit(1) from None
+    except api.worktree.BeadWorktreeBusy as exc:
+        way = "merge again:\n"
+        if exc.back:
+            way = f"put it back, then merge again:\n      {exc.back}\n"
+        way = (
+            f"  With no new commit on {branch}, {way}"
+            f"      {api.config.BINARY_ALIAS} work merge {bead}"
+        )
+        if tip:
+            way += (
+                "\n  A commit there is work the approval does not cover, so submit it first:\n"
+                + _review_again(api, bead, api.bd.show(bead, main))
+            )
+        api.typer.echo(f"✗ {bead}: nothing landed: {exc}\n{way}", err=True)
         raise api.typer.Exit(1) from None
     except api.worktree.MergePreconditionError as exc:
         api.typer.echo(f"✗ workspace precondition failed — nothing landed: {exc}", err=True)

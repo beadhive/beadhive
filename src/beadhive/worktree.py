@@ -117,6 +117,7 @@ UnionStandsRed = worktree_merge.UnionStandsRed
 merged_tip = worktree_merge.merged_tip
 undo_issue = worktree_merge.undo_issue
 BranchMoved = worktree_merge.BranchMoved
+BeadWorktreeBusy = worktree_merge.BeadWorktreeBusy
 replayed_from = worktree_merge.replayed_from
 merge_conflict_paths = worktree_merge.merge_conflict_paths
 merge_with_union = worktree_merge.merge_with_union
@@ -908,7 +909,7 @@ def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
             err=True,
         )
         return
-    if reset_hard(target, base) == 0:
+    if reset_hard(target, base, submodules=True) == 0:
         typer.echo(f"✓ re-pointed stale child {branch} to refreshed {base} ({behind} commit(s))")
 
 
@@ -2446,9 +2447,9 @@ def rebase_abort(target_wt) -> None:
     return _worktree_git.impl_rebase_abort(target_wt)
 
 
-def reset_hard(target_wt, ref) -> int:
+def reset_hard(target_wt, ref, *, submodules=False) -> int:
     """Compatibility facade for ``worktree_git.impl_reset_hard``."""
-    return _worktree_git.impl_reset_hard(target_wt, ref)
+    return _worktree_git.impl_reset_hard(target_wt, ref, submodules=submodules)
 
 
 def safe_to_rewrite(clone, branch) -> bool:
