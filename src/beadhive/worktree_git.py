@@ -588,10 +588,19 @@ def impl_rebase_onto(target_wt, base) -> tuple[int, str]:
     replay needs no editor, and on conflict git stops non-zero so the caller can abort. (rc, out)"""
     # rerere off for the same reason as merge_no_ff: don't let a cached resolution mask a real
     # replay conflict. Cherry-pick de-duplication (the actual replay win) is independent of rerere.
+    # The other settings: a rebase over edits is refused, never stashed; the merge backend records
+    # the tree it stopped at, which tells an edit from its own work; no other branch moves along.
     # `_run_git` scrubs every GIT_*, so the reflog action needs the env seam; same index retry.
+    settings = (
+        "rerere.enabled=false",
+        "rebase.autoStash=false",
+        "rebase.backend=merge",
+        "rebase.updateRefs=false",
+    )
+    options = [word for setting in settings for word in ("-c", setting)]
     res = retry_on_index_lock(
         run,
-        ["git", "-C", str(target_wt), "-c", "rerere.enabled=false", "rebase", str(base)],
+        ["git", "-C", str(target_wt), *options, "rebase", str(base)],
         env=_rebase_env(GIT_REFLOG_ACTION=MERGE_REPLAY),
         check=False,
         capture=True,
