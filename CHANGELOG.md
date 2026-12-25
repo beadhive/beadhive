@@ -13,6 +13,12 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.13 (2026-12-25)
+
+### Fix
+
+- **work**: keep uncommitted edits when a bead merge conflicts
+
 ## v0.54.12 (2026-12-25)
 
 ### Fix
