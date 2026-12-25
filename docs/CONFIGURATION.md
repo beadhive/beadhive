@@ -2200,7 +2200,10 @@ still claim one bead, whatever this key says.
    remote it names now, and local `main` still contains the record's head. A pull sets that head,
    and every successful state push moves it to what was sent, so a store put back to any point
    before the last push does not contain it;
-5. no push of the store is in flight or was interrupted.
+5. no push of the store is in flight or was interrupted;
+6. the host has not rebooted since that pull, and local `main` contains the `origin/main`
+   tracking ref. The boot id is read on Linux and macOS; where it cannot be read, every claim
+   pulls.
 
 So the first claim after becoming the writer pulls, as does the first after a failed or crashed
 pull, a failed state push, `bh bd dolt push`, a push by the writer fence, a restore by `bh`, or a
@@ -2209,11 +2212,14 @@ does not answer within `work.state_pull_hq_timeout` all pull as before. The reco
 successful pull is `<bh home>/run/state-pull/<store>.json`; deleting it only costs one pull. It
 names the remote with credentials masked.
 
-**After restoring a whole host** (a VM or disk snapshot, a copy of both the bd data and the bh
-home), delete `<bh home>/run/state-pull/` before the next claim, or set `work.state_pull: always`
-for it. The record is restored along with the store, so nothing on the host can tell that the
-remote has moved on. The same applies after a raw `bd dolt push` (outside `bh`) followed by a
-restore that bypasses `bh`, because the record never learned what that push sent.
+**Two people can still hold one bead** in the cases no check on the host can see: a restored
+memory snapshot of the whole host, or a raw `bd dolt push` (outside `bh`) followed by a restore
+that bypasses `bh` and puts the old `origin/main` tracking ref back too. In those cases,
+claiming without first deleting `<bh home>/run/state-pull/` can lead to two people holding one
+bead, and `bd update --claim` does not prevent it, because it is atomic only inside this host's
+database. Delete that directory, or set `work.state_pull: always`, before the next claim after
+such a restore. A restored disk snapshot needs no step: the host boots again, and the boot id
+no longer matches.
 
 During an HQ outage each claim waits for the limit and then pulls.
 

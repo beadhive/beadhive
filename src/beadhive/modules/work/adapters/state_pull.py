@@ -6,6 +6,8 @@ to the writer fence, the local store and HQ."""
 from __future__ import annotations
 
 import contextlib
+import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -88,9 +90,29 @@ def local_head(main: Path, prefix: str, since: str = "", ref: str = "main") -> s
     node = fence_data_port.fence_data_for(prefix, main)
     base = f", DOLT_MERGE_BASE('{since}', '{ref}') AS base" if since else ""
     url = "(SELECT url FROM dolt_remotes WHERE name = 'origin') AS url"
-    row = node.query(f"SELECT HASHOF('{ref}') AS head, {url}{base}")[0]
-    descends = not since or str(row["base"]) == since
-    return state_pull.Head(str(row["head"]), descends, remote_identity(row.get("url")))
+    tracking = state_pull.TRACKING
+    tracked = f"HASHOF('{tracking}') AS tip, DOLT_MERGE_BASE('{tracking}', '{ref}') AS under"
+    row = node.query(f"SELECT HASHOF('{ref}') AS head, {url}, {tracked}{base}")[0]
+    return state_pull.Head(
+        str(row["head"]),
+        not since or str(row["base"]) == since,
+        remote_identity(row.get("url")),
+        str(row["under"]) == str(row["tip"]),
+    )
+
+
+def host_boot_id(platform: str = sys.platform) -> str:
+    """This boot of the host, or ``""`` where it cannot be read (every claim then pulls)."""
+    try:
+        if platform.startswith("linux"):
+            return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        if platform == "darwin":
+            read = ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]
+            done = subprocess.run(read, capture_output=True, text=True, timeout=5, check=True)
+            return done.stdout.strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return ""
 
 
 def remote_identity(url) -> str:
@@ -113,7 +135,7 @@ def live_reads(seconds: float = HQ_SECONDS) -> state_pull.Reads:
     def lease(prefix: str):
         return within(lambda: hq_lease(prefix), seconds)
 
-    return state_pull.Reads(writer=local_writer, head=local_head, lease=lease)
+    return state_pull.Reads(writer=local_writer, head=local_head, lease=lease, boot=host_boot_id)
 
 
 def gate(cfg, main, *, reads: state_pull.Reads | None = None) -> state_pull.Gate:

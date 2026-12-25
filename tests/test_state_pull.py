@@ -40,6 +40,7 @@ REAL_PULL_STATE = work._pull_state
 ME, OTHER = "frame-me", "frame-other"
 HEAD = "a" * 32
 REMOTE = "file:///remote"
+BOOT = "boot-1"
 
 
 @dataclass
@@ -53,6 +54,8 @@ class Fakes:
     head: str = HEAD
     rewound: bool = False
     remote: str = REMOTE
+    tracked: bool = True
+    boot: str = BOOT
     lease: tuple[str, str, int] | None = ("lease-7", ME, 7)
     broken: str = ""
     lease_reads: int = 0
@@ -70,7 +73,8 @@ class Fakes:
 
     def local_head(self, main, prefix, since="", ref="main"):
         self._check("head")
-        return proof.Head(self.head, not (since and self.rewound), self.remote)
+        descends = not (since and self.rewound)
+        return proof.Head(self.head, descends, self.remote, self.tracked)
 
     def hq(self, prefix):
         self._check("lease")
@@ -78,7 +82,9 @@ class Fakes:
         return self.lease
 
     def reads(self) -> proof.Reads:
-        return proof.Reads(writer=self.writer, head=self.local_head, lease=self.hq)
+        return proof.Reads(
+            writer=self.writer, head=self.local_head, lease=self.hq, boot=lambda: self.boot
+        )
 
     def adopt(self, frame: str, epoch: int, *, pulled: bool = True) -> None:
         """``frame`` adopts. HQ moves at once; the local row only with ``pulled``."""
@@ -176,6 +182,7 @@ def _record_text(**changed) -> str:
         "lease": "lease-7",
         "head": HEAD,
         "remote": REMOTE,
+        "boot": BOOT,
     }
     return json.dumps({**fields, **changed})
 
@@ -228,6 +235,31 @@ def test_a_store_rewound_since_the_pull_pulls(world):
 def test_a_changed_or_missing_remote_pulls(world, url):
     refresh(world)
     world.fakes.remote = url
+    assert refresh(world) is True
+
+
+def test_a_reboot_since_the_pull_pulls(world):
+    refresh(world)
+    world.fakes.boot = "boot-2"
+    assert refresh(world) is True
+    assert refresh(world) is False
+
+
+def test_an_unreadable_boot_id_pulls_every_time(world):
+    refresh(world)
+    world.fakes.boot = ""
+    assert refresh(world) is True
+    assert refresh(world) is True
+    assert not state_push.pull_record_path(world.main).exists()
+
+
+def test_the_boot_id_is_empty_where_it_cannot_be_read():
+    assert state_pull.host_boot_id("sunos5") == ""
+
+
+def test_a_tracking_ref_ahead_of_local_main_pulls(world):
+    refresh(world)
+    world.fakes.tracked = False
     assert refresh(world) is True
 
 
@@ -314,10 +346,11 @@ def test_the_local_head_is_checked_for_descent(monkeypatch):
     class Node:
         def query(self, sql):
             asked.append(sql)
-            return [{"head": "b" * 32, "base": HEAD, "url": REMOTE}]
+            row = {"head": "b" * 32, "base": HEAD, "url": REMOTE}
+            return [{**row, "tip": "d" * 32, "under": "d" * 32}]
 
     monkeypatch.setattr(fence_data_port, "fence_data_for", lambda prefix, main: Node())
-    assert state_pull.local_head("/hive", "mr", HEAD) == proof.Head("b" * 32, True, REMOTE)
+    assert state_pull.local_head("/hive", "mr", HEAD) == proof.Head("b" * 32, True, REMOTE, True)
     assert state_pull.local_head("/hive", "mr", "c" * 32).descends is False
     assert f"DOLT_MERGE_BASE('{HEAD}', 'main')" in asked[0]
 
@@ -375,7 +408,7 @@ def test_a_claim_with_hq_past_the_limit_pulls(world, monkeypatch):
     )
     monkeypatch.setattr(state_pull, "hq_lease", lambda prefix: release.wait())
     live = state_pull.live_reads(2.5)
-    reads = proof.Reads(world.fakes.writer, world.fakes.local_head, live.lease)
+    reads = proof.Reads(world.fakes.writer, world.fakes.local_head, live.lease, lambda: BOOT)
     assert state_pull.gate({}, world.main, reads=reads).skip is False
     release.set()
     assert clock.waits == [2.5]
@@ -413,7 +446,7 @@ def _push(world, *, ok: bool = True, sends: str = NEW, advances=True, during=Non
         )
         if not advances and ref == proof.TRACKING:
             at = HEAD
-        return proof.Head(at, not since or order[at] >= order[since], world.fakes.remote)
+        return proof.Head(at, not since or order[at] >= order[since], world.fakes.remote, True)
 
     with state_pull.pushing(world.main, head=head) as sent:
         if during:
@@ -438,7 +471,7 @@ def test_an_older_push_finishing_late_never_moves_the_record_back(world):
     path = state_push.pull_record_path(world.main)
 
     def older(main, prefix, since="", ref="main"):
-        return proof.Head(NEW, since != "d" * 32, REMOTE)
+        return proof.Head(NEW, since != "d" * 32, REMOTE, True)
 
     proof.push_sent(path, world.main, older, HEAD)
     assert _recorded(world) == "d" * 32
@@ -459,6 +492,35 @@ def test_a_push_in_doubt_removes_the_record(world, kind):
     if kind == "remote-changed":
         during = lambda: setattr(world.fakes, "remote", "file:///elsewhere")  # noqa: E731
     _push(world, ok=kind != "failed", advances=kind != "tracking-unmoved", during=during)
+    assert not _recorded(world)
+
+
+def test_a_push_that_raises_removes_the_record(world):
+    refresh(world)
+
+    def raises():
+        raise RuntimeError("push died")
+
+    with pytest.raises(RuntimeError, match="push died"):
+        _push(world, during=raises)
+    assert not _recorded(world)
+
+
+def test_a_marker_that_cannot_be_written_removes_the_record(world, monkeypatch):
+    refresh(world)
+
+    def refused(path, *args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(proof.Path, "touch", refused)
+    with proof.push_window(state_push.pull_record_path(world.main)):
+        assert not _recorded(world)
+
+
+def test_a_push_with_no_starting_head_removes_the_record(world):
+    refresh(world)
+    path = state_push.pull_record_path(world.main)
+    proof.push_sent(path, world.main, world.fakes.local_head, "")
     assert not _recorded(world)
 
 

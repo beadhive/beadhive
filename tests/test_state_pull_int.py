@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beadhive import engine, fence_data, fence_data_port, registry
+from beadhive import engine, fence_data, fence_data_port, registry, work
 from beadhive.modules.work.adapters import state_pull
 from beadhive.modules.work.application import state_pull as proof
 from harness.writer_fencing import BD_SERVER, Cluster
@@ -61,6 +61,7 @@ def world(tmp_path, monkeypatch):
         writer=lambda cfg, main: proof.Writer("mr", ME, 7, "rev-7"),
         head=state_pull.local_head,
         lease=lambda prefix: ("lease-7", ME, 7),
+        boot=lambda: "boot-1",
     )
 
     def claim() -> bool:
@@ -133,3 +134,58 @@ def test_bd_dolt_push_leaves_the_tracking_ref_naming_what_it_sent(tmp_path, monk
     assert local.head != before.head
     assert sent.head == local.head and sent.descends
     assert local.remote
+
+
+@pytest.mark.dolt_server
+@pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
+def test_a_raw_push_then_a_hard_reset_pulls_and_refuses_the_second_claim(tmp_path, monkeypatch):
+    """Nothing told the record about that push, and the store still holds the record's head:
+    only the tracking ref, left ahead of ``main``, shows the remote has more."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "bhhome"))
+    (tmp_path / "bhhome").mkdir()
+    (tmp_path / "bhhome" / "config.yaml").write_text("{}\n")
+    monkeypatch.setattr(registry, "entry_for_dir", lambda cfg, main: {"prefix": "mr"})
+    with Cluster(tmp_path / "cl", [("w", BD_SERVER)]) as cluster:
+        w = cluster["w"]
+        bead = json.loads(w.create_issue("contested").check().stdout)["id"]
+        w.push().check()
+        for key, value in engine.no_auto_push_env(w.env).items():
+            monkeypatch.setenv(key, value)
+        node = fence_data.FenceNode(
+            fence_data.BdServerEngine(w.hive, env=engine.no_auto_push_env(w.env))
+        )
+        monkeypatch.setattr(fence_data_port, "fence_data_for", lambda _prefix, _main: node)
+        reads = proof.Reads(
+            writer=lambda cfg, main: proof.Writer("mr", ME, 7, "rev-7"),
+            head=state_pull.local_head,
+            lease=lambda prefix: ("lease-7", ME, 7),
+            boot=lambda: "boot-1",
+        )
+        monkeypatch.setattr(state_pull, "live_reads", lambda seconds=0: reads)
+        pulls: list[str] = []
+        real_pull = engine.BdEngine.pull_state
+
+        def pull_state(self, cwd, **kwargs):
+            pulls.append(str(cwd))
+            return real_pull(self, cwd, **kwargs)
+
+        monkeypatch.setattr(engine.BdEngine, "pull_state", pull_state)
+
+        def claim(actor: str):
+            """The claim's refresh, then the claim itself."""
+            work._pull_state({}, w.hive)
+            return w.bd("update", bead, "--claim", "--actor", actor)
+
+        work._pull_state({}, w.hive)
+        before = state_pull.local_head(w.hive, "mr").head
+        claim("dev/a").check()
+        w.bd("dolt", "push").check()
+        assert len(pulls) == 1  # A's claim skipped its pull
+        w.sql(f"CALL DOLT_RESET('--hard', '{before}')").check()
+        assert state_pull.local_head(w.hive, "mr", before).descends  # the record's head is here
+
+        second = claim("dev/b")
+
+        assert len(pulls) == 2
+        assert second.returncode != 0, second.stdout
+        assert json.loads(w.bd("show", bead, "--json").check().stdout)[0]["assignee"] == "dev/a"
