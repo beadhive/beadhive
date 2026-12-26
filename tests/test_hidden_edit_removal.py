@@ -41,6 +41,8 @@ pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 __all__ = ["beads", "fakebd", "git_env", "hive", "reclaim_hive_tree"]
 
 MARKS = ["assume-unchanged", "skip-worktree"]
+#: how a refusal that ``git status`` cannot explain says to go on
+WAY_ON = "`git update-index --no-assume-unchanged <file>` or `--no-skip-worktree <file>`"
 
 
 @pytest.fixture(autouse=True)
@@ -201,6 +203,9 @@ def repo(tmp_path, git_env):
     root = tmp_path / "repo"
     root.mkdir()
     _git("init", "-q", cwd=root)
+    # the gate's isolated home has no identity to inherit
+    _git("config", "user.name", "Test", cwd=root)
+    _git("config", "user.email", "test@example.invalid", cwd=root)
     for name in ("app.cfg", "dir/in.txt", "out/side.txt"):
         (root / name).parent.mkdir(exist_ok=True)
         (root / name).write_bytes(b"one\ntwo\n")
@@ -357,7 +362,8 @@ def test_a_stale_child_with_a_hidden_edit_is_not_re_pointed(behind, monkeypatch,
     worktree._repoint_if_stale({}, {}, behind, "work", behind, "mr-1")
 
     assert (behind / "app.cfg").read_text() == DUMMY
-    assert "app.cfg" in _output(capsys)
+    output = _output(capsys)
+    assert "app.cfg" in output and WAY_ON in output
 
 
 def test_a_seat_with_a_hidden_edit_is_not_refreshed(behind, monkeypatch, capsys):
@@ -367,6 +373,7 @@ def test_a_seat_with_a_hidden_edit_is_not_refreshed(behind, monkeypatch, capsys)
     outcome = worktree.refresh_container({}, "work", "ahead")
 
     assert outcome.status == "dirty" and "app.cfg" in outcome.detail
+    assert WAY_ON in outcome.detail
     assert (behind / "app.cfg").read_text() == DUMMY
     assert (behind / "dir" / "in.txt").read_bytes() == b"one\ntwo\n"
 
@@ -379,4 +386,85 @@ def test_a_refine_refuses_a_hidden_edit(hive, fakebd, capsys):
     with pytest.raises(typer.Exit):
         work.refine(bead=BEAD, plan="", autosquash=True, since="", dry_run=False, hive="myrepo")
 
-    assert "change.txt" in _output(capsys)
+    output = _output(capsys)
+    assert "change.txt" in output and WAY_ON in output
+
+
+# -- file modes -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mark", MARKS)
+def test_a_mode_change_on_a_marked_file_is_named(repo, mark):
+    _mark(repo, mark, "app.cfg")
+    (repo / "app.cfg").chmod(0o755)
+
+    assert tracked_edits.hidden_edits(repo) == ["app.cfg"]
+
+
+@pytest.mark.parametrize("mark", MARKS)
+def test_a_lost_exec_bit_is_no_edit_where_git_ignores_modes(repo, mark):
+    (repo / "app.cfg").chmod(0o755)
+    _git("commit", "-qam", "executable", cwd=repo)
+    _git("config", "core.fileMode", "false", cwd=repo)
+    _mark(repo, mark, "app.cfg")
+    (repo / "app.cfg").chmod(0o644)
+    os.utime(repo / "app.cfg", ns=(1, 1))  # stat differs, so git has to look at the file again
+
+    assert tracked_edits.hidden_edits(repo) == []
+
+    (repo / "app.cfg").write_text(DUMMY)
+    assert tracked_edits.hidden_edits(repo) == ["app.cfg"]
+
+
+# -- a check that cannot answer keeps the tree -----------------------------------------------------
+
+
+def _broken(monkeypatch):
+    def cannot(*_args, **_kwargs):
+        raise OSError("planted failure")
+
+    monkeypatch.setattr(tracked_edits, "hidden_edits", cannot)
+
+
+def test_a_merge_keeps_a_tree_whose_marked_files_cannot_be_checked(
+    hive, fakebd, capsys, monkeypatch
+):
+    tree = _bead(hive, fakebd)
+    _broken(monkeypatch)
+    capsys.readouterr()
+
+    work.merge(bead=BEAD, hive="myrepo", rm=None, molecule=False)
+
+    assert tree.exists()
+    assert "could not be checked (OSError)" in _output(capsys)
+
+
+def test_a_local_reclaim_keeps_a_tree_whose_marked_files_cannot_be_checked(
+    reclaim_hive_tree, monkeypatch
+):
+    _broken(monkeypatch)
+
+    rows = _reclaim(reclaim_hive_tree)
+
+    assert rows["landed-a"]["status"] == lr.KEPT and "ambiguous" in rows["landed-a"]["reasons"]
+    assert "planted failure" in rows["landed-a"]["detail"]
+    assert reclaim_hive_tree.leaves["landed-a"].exists()
+
+
+def test_a_stale_child_that_cannot_be_checked_is_not_re_pointed(behind, monkeypatch, capsys):
+    monkeypatch.setattr(worktree, "measuring_base", lambda *_a: "ahead")
+    monkeypatch.setattr(worktree, "history", lambda *_a: (0, []))
+    _broken(monkeypatch)
+
+    worktree._repoint_if_stale({}, {}, behind, "work", behind, "mr-1")
+
+    assert (behind / "dir" / "in.txt").read_bytes() == b"one\ntwo\n"
+    assert "could not be checked (OSError)" in _output(capsys)
+
+
+def test_a_comparison_that_fails_raises(repo, monkeypatch):
+    _mark(repo, "assume-unchanged", "app.cfg")
+    monkeypatch.setattr(tracked_edits, "edited_paths", lambda *_a, **_k: ([], "planted failure"))
+
+    with pytest.raises(OSError, match="planted failure"):
+        tracked_edits.hidden_edits(repo)

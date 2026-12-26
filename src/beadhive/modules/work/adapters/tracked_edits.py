@@ -31,10 +31,13 @@ Git = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
 def edited_paths(
-    clone: Path, wrote: str, back: str, index: Path, run: Git
+    clone: Path, wrote: str, back: str, index: Path, run: Git, *, heed_file_mode: bool = False
 ) -> tuple[list[str], str]:
     """The tracked paths of ``clone`` that are neither what git wrote for the tree ``wrote`` nor
-    what it will write for ``back``, or what git said when it failed. ``index`` is a copy."""
+    what it will write for ``back``, or what git said when it failed. ``index`` is a copy.
+
+    The exec bit counts, also under ``core.fileMode=false``, because a reset writes the file again.
+    With ``heed_file_mode``, for a removal, it counts only where git reads it."""
 
     def git(*args, index=index, **kwargs):
         return run(*args, index=index, **kwargs)
@@ -62,6 +65,9 @@ def edited_paths(
         # Where ``back`` has files instead of the submodule, they would be written into it.
         links = submodules(git("ls-tree", "-r", "-z", back).stdout)
         suspects -= {path for path in suspects & links if _is_directory(clone / path)}
+    modes = not (
+        heed_file_mode and git("config", "--type=bool", "core.fileMode").stdout.strip() == "false"
+    )
     # Git leaves a file alone that is the same in both trees, even where their attributes differ.
     for tree, attributes in ((wrote, ()), (back, (f"--attr-source={back}",))):
         if not suspects:
@@ -73,7 +79,9 @@ def edited_paths(
             names = "".join(f"{path}\0" for path in sorted(suspects))
             write = ("checkout-index", "-z", "--stdin", f"--prefix={written}/")
             git(*attributes, *write, index=scratch, text_input=names)
-            suspects = {path for path in suspects if not _same_file(clone, Path(written), path)}
+            suspects = {
+                path for path in suspects if not _same_file(clone, Path(written), path, modes)
+            }
     return sorted(staged | suspects), ""
 
 
@@ -87,7 +95,7 @@ def _is_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
-def _same_file(clone: Path, written: Path, path: str) -> bool:
+def _same_file(clone: Path, written: Path, path: str, exec_bit: bool) -> bool:
     """Is ``path`` in ``clone`` the file, or the symbolic link, that ``written`` has there?"""
     mine, other = clone / path, written / path
     try:
@@ -96,7 +104,7 @@ def _same_file(clone: Path, written: Path, path: str) -> bool:
         modes = mine.lstat().st_mode, other.lstat().st_mode
         if all(map(stat.S_ISLNK, modes)):
             return os.readlink(mine) == os.readlink(other)
-        if not all(map(stat.S_ISREG, modes)) or (modes[0] ^ modes[1]) & stat.S_IXUSR:
+        if not all(map(stat.S_ISREG, modes)) or (exec_bit and (modes[0] ^ modes[1]) & stat.S_IXUSR):
             return False
         return mine.read_bytes() == other.read_bytes()
     except OSError:
@@ -145,7 +153,7 @@ def hidden_edits(clone: Path, *, timeout: float | None = None) -> list[str]:
         names = "".join(f"{path}\0" for path in present)
         for unmark in ("--no-assume-unchanged", "--no-skip-worktree"):
             answer("update-index", unmark, "-z", "--stdin", index=index, text_input=names)
-        paths, error = edited_paths(clone, "HEAD", "HEAD", index, git)
+        paths, error = edited_paths(clone, "HEAD", "HEAD", index, git, heed_file_mode=True)
     if error:
         raise OSError(error.strip()[:200])
     return sorted(set(paths) & set(present))

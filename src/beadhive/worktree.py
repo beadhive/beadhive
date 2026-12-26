@@ -897,7 +897,12 @@ def hidden_edit_note(target: Path) -> str:
         return f"its files hidden from git status could not be checked ({type(exc).__name__})"
     if not edited:
         return ""
-    return "edited, hidden from git status: " + ", ".join(map(precious._printable, edited[:10]))
+    names = ", ".join(map(precious._printable, edited[:10]))
+    return (
+        f"edited, hidden from git status: {names}; "
+        "`git update-index --no-assume-unchanged <file>` or `--no-skip-worktree <file>` "
+        "shows the edit to git, then commit or discard it"
+    )
 
 
 def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
