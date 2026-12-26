@@ -8,6 +8,7 @@ Hypothesis with no deadline, and the cross-process test asserts only the final s
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import itertools
 import json
@@ -571,6 +572,28 @@ def test_a_locked_index_costs_a_lookup_the_short_wait_then_the_scan_answers(
     finally:
         holder.close()
     assert waits == [0]
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_manifest_read_that_failed_is_read_again(root, monkeypatch, failures) -> None:
+    """One failed read must not hide a red run for good: the row is not taken as current."""
+    fs, index = _green_then(root)
+    fs.write_manifest(_red())
+    manifest, failed = str(fs.manifest_path("run-b")), []
+
+    def flaky_open(path, *args, **kwargs):
+        if str(path) == manifest and len(failed) < failures:
+            failed.append(path)
+            raise OSError(errno.EMFILE, "planted: too many open files")
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(run_store_index, "open", flaky_open, raising=False)
+
+    _newest(index)  # the lookup the failure lands in
+    assert len(failed) == failures
+    assert _newest(index) == "run-b"
+    assert _newest(_index(root)) == "run-b"
+    assert index.verify() == []
 
 
 # ---- rebuild and the audit trail ---------------------------------------------------------------

@@ -478,8 +478,10 @@ class SqliteIndexRunStore:
     def _read(self, run_id: str) -> tuple[ManifestIdentity | None, dict | None]:
         """The manifest and the identity of exactly the version read; the scan's acceptance
         rules (a regular file holding a JSON object for this run, decoded as ``read_text``
-        decodes it). An unreadable file still reports its identity, so it is re-read only once
-        it changes; a special file is never opened (the scan skips it too)."""
+        decodes it). A file with unusable content still reports its identity, so it is re-read
+        only once it changes. A failed read (``OSError``, such as too many open files) says
+        nothing about the content and reports no identity, so the next check reads it again. A
+        special file is never opened (the scan skips it too)."""
         path = self._manifest(run_id)
         identity = self._stat(run_id)
         if identity is None:
@@ -491,7 +493,9 @@ class SqliteIndexRunStore:
                     return None, None
                 identity = _identity_of(st)
                 text = stream.read()
-        except (OSError, ValueError):
+        except OSError:
+            return None, None
+        except ValueError:
             return identity, None
         try:
             value = json.loads(text)
