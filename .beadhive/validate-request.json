@@ -1,0 +1,22 @@
+{
+  "bead": "bh-kynhns",
+  "commit": "b4e177e91e96160eab698a53f70e013333916091",
+  "keys": [
+    {
+      "key": "rust",
+      "shards": 1
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "6511bbfd3b6069f8ce5dc8118bb95c5a2861509e"
+}
