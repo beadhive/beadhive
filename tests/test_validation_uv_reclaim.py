@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from beadhive import validation_disk
 from beadhive import validation_uv_reclaim as reclaim
 
 REPO = Path(__file__).resolve().parent.parent
@@ -431,8 +432,9 @@ NOW = 1_000_000.0
 class _Disk:
     """A fake cache filesystem and clock: each clean gains ``gain`` bytes of free space."""
 
-    def __init__(self, free: int = 11 * GIB, gain: int = 0, status: int = 0):
+    def __init__(self, free: int = 11 * GIB, gain: int = 0, status: int = 0, hang: bool = False):
         self.free, self.gain, self.status, self.now, self.cleans = free, gain, status, NOW, []
+        self.hang = hang
         self.lines: list[str] = []
 
     def statvfs(self, path):
@@ -440,6 +442,8 @@ class _Disk:
 
     def runner(self, argv, timeout):
         self.cleans.append(argv[argv.index("--cache-dir") + 1])
+        if self.hang:
+            raise subprocess.TimeoutExpired(argv, timeout)
         self.free += self.gain
         return SimpleNamespace(returncode=self.status, stdout="", stderr="")
 
@@ -480,10 +484,17 @@ def test_an_old_clean_is_repeated(armed, state, gain):
     assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 2
 
 
-def test_a_failed_clean_is_rate_limited_too(armed, state):
-    disk = _Disk(status=1)
-    assert disk.admit(armed, state)["status"] == "failed"
-    assert disk.admit(armed, state)["status"] == "skipped" and len(disk.cleans) == 1
+@pytest.mark.parametrize(
+    ("kwargs", "status", "ended"),
+    [({"status": 1}, "failed", "failed"), ({"hang": True}, "timeout", "timed out")],
+)
+def test_a_failed_clean_is_rate_limited_and_not_called_a_clean(armed, state, kwargs, status, ended):
+    disk = _Disk(**kwargs)
+    assert disk.admit(armed, state)["status"] == status
+    again = disk.admit(armed, state)
+    assert again["status"] == "skipped" and len(disk.cleans) == 1
+    assert f"had a clean 0 min ago that {ended}" in again["note"]
+    assert "freed" not in again["note"] and "was cleaned" not in again["note"]
 
 
 def _entry(armed, **entry) -> str:
@@ -498,15 +509,18 @@ def _entry(armed, **entry) -> str:
         b"\xff\xfe",
         b"[1]",
         b"[" * 100_000,
-        {"cleaned_at": "soon", "freed_bytes": 0},
-        {"cleaned_at": NOW},
-        {"cleaned_at": NOW, "freed_bytes": -1},
-        {"cleaned_at": NOW, "freed_bytes": float("inf")},
-        {"cleaned_at": float("nan"), "freed_bytes": 0},
-        {"cleaned_at": True, "freed_bytes": 0},
-        {"cleaned_at": 10**400, "freed_bytes": 0},
-        {"cleaned_at": NOW, "freed_bytes": 10**400},
-        {"cleaned_at": NOW + 1, "freed_bytes": 0},  # in the future
+        {"cleaned_at": "soon", "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": NOW, "status": "ok"},
+        {"cleaned_at": NOW, "freed_bytes": -1, "status": "ok"},
+        {"cleaned_at": NOW, "freed_bytes": float("inf"), "status": "ok"},
+        {"cleaned_at": float("nan"), "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": True, "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": 10**400, "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": NOW, "freed_bytes": 10**400, "status": "ok"},
+        {"cleaned_at": NOW + 1, "freed_bytes": 0, "status": "ok"},  # in the future
+        {"cleaned_at": NOW, "freed_bytes": 0},
+        {"cleaned_at": NOW, "freed_bytes": 0, "status": ["ok"]},
+        {"cleaned_at": NOW, "freed_bytes": 0, "status": "deferred"},
     ],
 )
 def test_a_bad_record_costs_a_clean_never_a_skip(armed, state, text):
@@ -541,7 +555,7 @@ def test_a_record_for_another_cache_folder_does_not_apply(armed, state, tmp_path
     [
         (9 * GIB, {}),
         (11 * GIB, {"work": {"validation_disk": {"floor": "12G"}}}),
-        (11 * GIB, {"work": {"validation_disk": {"floors": {"worktree": "12G"}}}}),
+        (11 * GIB, {"work": {"validation_disk": {"floors": {"uv_cache": "12G"}}}}),
     ],
 )
 def test_below_a_disk_floor_the_record_is_ignored(armed, state, free, cfg):
@@ -615,3 +629,102 @@ def test_an_unmeasured_clean_still_reports_ok_and_is_not_remembered(armed, state
 
     disk.statvfs = statvfs
     assert disk.admit(armed, state)["status"] == "ok" and not state.exists()
+
+
+def test_a_productive_clean_is_repeated_before_a_later_run_would_be_refused(armed, state):
+    """Finish 1 frees 5G; finish 2 is quiet at 10.2G; finish 3 finds a slot held."""
+    slot = armed["slot_root"] / "slot-0"
+    slot.touch()
+    disk = _Disk(free=11 * GIB, gain=5 * GIB)
+    disk.admit(armed, state)
+    assert disk.free == 16 * GIB
+    disk.now += HOUR
+    disk.free, disk.gain = int(10.2 * GIB), 3 * GIB
+    assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 2
+    disk.free -= GIB // 2  # run 2 writes, and holds its slot
+    with _held(slot):
+        assert disk.admit(armed, state)["status"] == "deferred"
+    validation_disk.admit(
+        {},
+        statvfs=disk.statvfs,
+        paths=dict.fromkeys(validation_disk.TARGETS, armed["paths"]["uv_cache"]),
+    )  # raises DiskFloorBreach if finish 3 were refused
+
+
+@pytest.mark.parametrize(
+    ("gain", "free", "status"),
+    [
+        (5 * GIB, 15 * GIB, "skipped"),
+        (5 * GIB, 15 * GIB - 1, "ok"),
+        (GIB, 11 * GIB - 1, "ok"),
+        (GIB - 1, 10 * GIB, "skipped"),  # a low yield is honoured down to the floor
+        (GIB - 1, 10 * GIB - 1, "ok"),
+    ],
+)
+def test_the_room_a_skip_needs_grows_with_a_productive_yield(armed, state, gain, free, status):
+    disk = _Disk(gain=gain)
+    disk.admit(armed, state)
+    disk.free = free
+    assert disk.admit(armed, state)["status"] == status
+
+
+def test_the_min_freed_override_decides_what_is_productive(armed, state, monkeypatch):
+    disk = _Disk(gain=5 * GIB)
+    disk.admit(armed, state)
+    disk.free = 11 * GIB
+    monkeypatch.setenv(reclaim.MIN_FREED_ENV, "8G")
+    assert disk.admit(armed, state)["status"] == "skipped"
+    monkeypatch.delenv(reclaim.MIN_FREED_ENV)
+    assert disk.admit(armed, state)["status"] == "ok"
+
+
+@pytest.mark.parametrize("via", ["env", "disabled", "zero"])
+def test_without_a_disk_floor_the_default_one_still_applies(armed, state, monkeypatch, via):
+    cfg: dict = {}
+    if via == "env":
+        monkeypatch.setenv("BH_VALIDATION_DISK_FLOOR", "0")
+    else:
+        off = {"enabled": False} if via == "disabled" else {"floor": "none"}
+        cfg = {"work": {"validation_disk": off}}
+    disk = _Disk(free=9 * GIB)
+    disk.admit(armed, state, cfg)
+    assert disk.admit(armed, state, cfg)["status"] == "ok" and len(disk.cleans) == 2
+    disk.free = 11 * GIB
+    assert disk.admit(armed, state, cfg)["status"] == "skipped"
+
+
+@pytest.mark.parametrize(("tmp_device", "status"), [("tmpfs", "skipped"), ("disk", "ok")])
+def test_only_floors_on_the_caches_own_filesystem_apply(armed, state, tmp_path, tmp_device, status):
+    ram = tmp_path / "ram"
+    armed["paths"]["tmpdir"] = ram
+    cfg = {"work": {"validation_disk": {"floors": {"tmpdir": "50G"}}}}
+    device = lambda path: tmp_device if path == ram else "disk"  # noqa: E731
+    disk = _Disk()
+    disk.admit(armed, state, cfg, device=device)
+    assert disk.admit(armed, state, cfg, device=device)["status"] == status
+
+
+@pytest.mark.parametrize("second", ["failed", "deferred"])
+def test_a_skip_does_not_hide_a_worse_second_cache(armed, state, tmp_path, second):
+    managed = tmp_path / "bh-home" / "framework-cache" / "uv"
+    managed.mkdir(parents=True)
+    disk = _Disk()
+    disk.admit(armed, state)  # only the default cache has a record
+    disk.status = 1
+    busy = os.path.realpath(managed) if second == "deferred" else None
+    rec = disk.admit(
+        armed, state, managed_caches=[managed], cache_busy=lambda cache: str(cache) == busy
+    )
+    assert [c["status"] for c in rec["caches"]] == ["skipped", second]
+    assert rec["status"] == second
+
+
+def test_the_record_is_replaced_whole_never_rewritten_in_place(tmp_path):
+    """A reader of the old file keeps the old, complete record: a plain write would change it."""
+    state, seen = tmp_path / "uv-reclaim.json", tmp_path / "open-by-a-reader"
+    reclaim.write_record(state, tmp_path / "a", now=NOW, freed=0, status="ok")
+    before = state.read_text(encoding="utf-8")
+    os.link(state, seen)
+    reclaim.write_record(state, tmp_path / "b", now=NOW, freed=0, status="ok")
+    assert seen.read_text(encoding="utf-8") == before
+    assert set(reclaim.read_records(state)) == {str(tmp_path / "a"), str(tmp_path / "b")}
