@@ -237,6 +237,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_process_host.py",
         "tests/test_plugin_sdk_host.py",
         "tests/test_plugin_wire_schemas.py",
+        "tests/test_removal_discard.py",
         "tests/test_retire.py",
         "tests/test_source_compiles_clean.py",
         "tests/test_worktree.py",
