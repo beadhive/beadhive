@@ -5,16 +5,19 @@ drops what no check named, and as a record judged empty that was not."""
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 import typer
 
-from beadhive import archive, retire, work, worktree, worktree_cleanup
+from beadhive import archive, precious, retire, work, worktree, worktree_cleanup
 from test_hive_retire import _add_managed_worktree, _make_clone, _register
 from test_removal_discard import beads
 from test_work import _git, fakebd, hive
 from test_worktree_gone import (
+    _gone,
     _nothing,
     _output,
     _record,
@@ -24,7 +27,7 @@ from test_worktree_gone import (
     seat,
 )
 from test_worktree_precious_removal import BEAD, _minted_host_identity
-from test_worktree_submodules import _commit_in
+from test_worktree_submodules import SUB, _add_submodule, _commit_in
 
 pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 
@@ -206,3 +209,148 @@ def test_rm_discard_keeps_a_record_no_check_named(hive, seat):
         worktree.remove("myrepo", BEAD, force=True, discard=True)
 
     assert (record / "config.worktree").is_file()
+
+
+# -- 4: records that were judged empty ---------------------------------------------------------
+
+
+def _notes_merge(tree):
+    for ref, text in (("refs/notes/commits", "ours"), ("refs/notes/other", "theirs")):
+        _git("notes", f"--ref={ref}", "add", "-f", "-m", text, "HEAD", cwd=tree)
+    with pytest.raises(subprocess.CalledProcessError):
+        _git("notes", "merge", "other", cwd=tree)
+
+
+def _unreached_commit(tree) -> str:
+    _commit_in(tree)
+    sha = _git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+    _git("reset", "-q", "--hard", "HEAD~1", cwd=tree)
+    return sha
+
+
+def _hand_made_ref(tree):
+    _git("update-ref", "MY_HEAD", _unreached_commit(tree), cwd=tree)
+
+
+def _submodule_linked_worktree(tree):
+    _add_submodule(tree)
+    linked = tree.parent / "sub-linked"
+    _git("worktree", "add", "-q", "--detach", str(linked), cwd=tree / SUB)
+    (linked / "only-here.txt").write_text("planted\n")
+    _git("add", "only-here.txt", cwd=linked)
+
+
+@pytest.mark.parametrize(
+    "plant, named",
+    [
+        (_notes_merge, "operation in progress (NOTES_MERGE"),
+        (_hand_made_ref, "MY_HEAD"),
+        (_submodule_linked_worktree, "staged changes"),
+    ],
+    ids=["notes-merge", "hand-made-ref", "submodule-linked-worktree"],
+)
+def test_a_record_with_work_is_held(hive, seat, plant, named):
+    _gone(seat, plant)
+
+    [gone] = precious.gone_worktrees(hive.main)
+    holds = precious.record_holds(gone)
+
+    assert named in " ".join(holds.found)
+
+
+def _notes_merge_aborted(tree):
+    _notes_merge(tree)
+    _git("notes", "merge", "--abort", cwd=tree)
+
+
+def _notes_merge_committed(tree):
+    _notes_merge(tree)
+    gitdir = _record(tree)
+    for conflicted in (gitdir / "NOTES_MERGE_WORKTREE").iterdir():
+        conflicted.write_text("settled\n")
+    _git("notes", "merge", "--commit", cwd=tree)
+
+
+def _refs_git_leaves(tree):
+    sha = _unreached_commit(tree)  # ``reset`` leaves ORIG_HEAD on it
+    _git("update-ref", "REBASE_HEAD", sha, cwd=tree)
+    _git("fetch", "-q", ".", "HEAD", cwd=tree)
+
+
+def _resolved_merge_and_rebase(tree):
+    """Real conflicts, settled: git leaves ``AUTO_MERGE`` and ``REBASE_HEAD`` behind."""
+
+    def write(text):
+        (tree / "both.txt").write_text(text)
+        _git("add", "both.txt", cwd=tree)
+        _git("commit", "-q", "-m", text.strip(), cwd=tree)
+
+    branch = _git("branch", "--show-current", cwd=tree).stdout.strip()
+    _git("checkout", "-q", "-b", "side", cwd=tree)
+    write("theirs\n")
+    _git("checkout", "-q", branch, cwd=tree)
+    write("ours\n")
+    start = _git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+    for command, onward in (("merge", ("commit",)), ("rebase", ("rebase", "--continue"))):
+        _git("reset", "-q", "--hard", start, cwd=tree)
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(command, "side", cwd=tree)
+        (tree / "both.txt").write_text(f"settled by {command}\n")
+        _git("add", "both.txt", cwd=tree)
+        _git("-c", "core.editor=true", *onward, cwd=tree)
+
+
+def _ref_a_branch_reaches(tree):
+    _git("update-ref", "MY_HEAD", "HEAD", cwd=tree)
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        _notes_merge_aborted,
+        _notes_merge_committed,
+        _refs_git_leaves,
+        _resolved_merge_and_rebase,
+        _ref_a_branch_reaches,
+    ],
+    ids=["notes-aborted", "notes-committed", "refs-left", "settled", "ref-a-branch-reaches"],
+)
+def test_what_is_left_after_normal_work_does_not_hold(hive, seat, plant):
+    _gone(seat, plant)
+
+    [gone] = precious.gone_worktrees(hive.main)
+
+    assert not precious.record_holds(gone)
+
+
+def _reftable(tmp_path):
+    main, tree = tmp_path / "m", tmp_path / "w"
+    _git("init", "-q", "--ref-format=reftable", "-b", "main", str(main), cwd=tmp_path)
+    _git("config", "user.name", "t", cwd=main)
+    _git("config", "user.email", "t@example.invalid", cwd=main)
+    _git("commit", "-qm", "i", "--allow-empty", cwd=main)
+    _git("worktree", "add", "-q", "-b", "wt/a", str(tree), cwd=main)
+    return main, tree
+
+
+@pytest.mark.parametrize("ref", ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MY_HEAD"])
+def test_a_reftable_record_with_a_root_ref_is_held(tmp_path, ref):
+    main, tree = _reftable(tmp_path)
+    sha = _git("commit-tree", "-m", "only here", "HEAD^{tree}", cwd=tree).stdout.strip()
+    _git("update-ref", ref, sha, cwd=tree)
+    shutil.rmtree(tree)
+
+    [gone] = precious.gone_worktrees(main)
+
+    assert ref in " ".join(precious.record_holds(gone).found)
+
+
+def test_a_plain_reftable_record_does_not_hold(tmp_path):
+    main, tree = _reftable(tmp_path)
+    _git("commit", "-qm", "two", "--allow-empty", cwd=tree)
+    _git("reset", "-q", "--hard", "HEAD~1", cwd=tree)
+    shutil.rmtree(tree)
+
+    [gone] = precious.gone_worktrees(main)
+
+    assert not precious.record_holds(gone)

@@ -885,8 +885,9 @@ drops one record at a time, and only a **plainly empty** one: all of
   progress in a submodule store;
 - `HEAD` names a branch that exists, or a commit a branch, tag, stash or remote reaches;
 - the index equals `HEAD`;
-- no merge, rebase, cherry-pick, revert, sequencer or bisect in progress;
-- no refs of its own (`refs/worktree/`, `refs/bisect/`, `refs/rewritten/`);
+- no merge, rebase, cherry-pick, revert, sequencer, bisect or notes merge in progress;
+- no refs of its own (`refs/worktree/`, `refs/bisect/`, `refs/rewritten/`), and no hand-made ref
+  beside `HEAD` (such as `MY_HEAD`) naming a commit no branch, tag, stash or remote reaches;
 - `config.worktree` has nothing beyond sparse checkout and what `bh` writes when it stamps a
   worktree (`user.*`, signing, `beadhive.*`).
 
