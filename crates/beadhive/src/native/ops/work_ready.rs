@@ -76,6 +76,10 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
     let host = work_read::bd_read_prelude(invocation, ctx)?;
+    // `work ready` stays the payload's on a verified entry hit (bh-gpn7mz: NO-GO).
+    if host.from_entry {
+        return Err(Stop::Delegate(work_read::BD_READ_ON_A_HIT));
+    }
     let interpreter = work_read::forward_interpreter(ctx)?;
     let args = widen(&invocation.extras);
     if has_flag(&args, &["--claim", "--strategy"]) {

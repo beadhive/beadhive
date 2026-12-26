@@ -19,6 +19,7 @@ mod config_set;
 mod config_unset;
 mod config_write;
 mod hive_context;
+mod roots;
 mod work_brief;
 mod work_issue;
 mod work_list;

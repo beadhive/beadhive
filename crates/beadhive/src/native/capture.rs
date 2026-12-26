@@ -37,6 +37,41 @@ pub const UNREADABLE: Refusal = "a child pipe that could not be read";
 /// caller delegates, unless it reads one as the payload reads it.
 #[doc(hidden)]
 pub fn capture(command: &mut Command, bound: Duration) -> Result<Output, Refusal> {
+    match capture_watched(command, bound, &mut || None)? {
+        Watched::Done(output) => Ok(output),
+        Watched::Interrupted(_) => Err(UNREADABLE),
+    }
+}
+
+/// How a watched run ended.
+#[derive(Debug)]
+pub(crate) enum Watched {
+    /// The child ended and both pipes reached their end.
+    Done(Output),
+    /// This signal arrived first: the child is killed and reaped.
+    Interrupted(i32),
+}
+
+/// SIGINT's number, which XSI fixes at 2 on every Unix.
+const SIGINT: i32 = 2;
+
+/// How long a SIGINT leaves the child to end by itself before it is killed (`Popen`'s
+/// `_sigint_wait_secs`).
+const SIGINT_GRACE: Duration = Duration::from_millis(250);
+
+/// How often a wait on a pipe looks for a signal.
+const LOOK: Duration = Duration::from_millis(5);
+
+/// [`capture`], asking `interrupt` between waits whether a signal arrived.
+///
+/// # Errors
+///
+/// As [`capture`].
+pub(crate) fn capture_watched(
+    command: &mut Command,
+    bound: Duration,
+    interrupt: &mut dyn FnMut() -> Option<i32>,
+) -> Result<Watched, Refusal> {
     let start = Instant::now();
     // A bound too large to add is no bound at all: wait as long as it takes.
     let deadline = start.checked_add(bound);
@@ -53,12 +88,36 @@ pub fn capture(command: &mut Command, bound: Duration) -> Result<Output, Refusal
         })?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let status = wait_until(&mut child, deadline).ok_or(OVERRAN)?;
-    Ok(Output {
+    let status = match wait_until(&mut child, deadline, interrupt) {
+        Ok(status) => status.ok_or(OVERRAN)?,
+        Err(signal) => return Ok(Watched::Interrupted(end_on(&mut child, signal))),
+    };
+    let mut both = Vec::with_capacity(2);
+    for reader in [stdout, stderr] {
+        match collected(reader, deadline, interrupt)? {
+            Ok(bytes) => both.push(bytes),
+            Err(signal) => return Ok(Watched::Interrupted(signal)),
+        }
+    }
+    let stderr = both.pop().unwrap_or_default();
+    Ok(Watched::Done(Output {
         status,
-        stdout: collected(stdout, deadline)?,
-        stderr: collected(stderr, deadline)?,
-    })
+        stdout: both.pop().unwrap_or_default(),
+        stderr,
+    }))
+}
+
+/// Ends the child for `signal`, as `subprocess.run` ends it on a `KeyboardInterrupt`
+/// (a SIGINT leaves it a moment first), and hands the signal back.
+fn end_on(child: &mut Child, signal: i32) -> i32 {
+    if signal == SIGINT {
+        let deadline = Instant::now().checked_add(SIGINT_GRACE);
+        // Ignore a second interrupt here: the child is killed either way.
+        let _ = wait_until(child, deadline, &mut || None);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    signal
 }
 
 /// A pipe's reader thread: it sends the pipe's bytes once the pipe reaches its end.
@@ -77,36 +136,52 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> Reader {
     })
 }
 
-/// The pipe's bytes once it reached its end, if that happens by `deadline`.
-fn collected(reader: Reader, deadline: Option<Instant>) -> Result<Vec<u8>, Refusal> {
+/// The pipe's bytes once it reached its end, if that happens by `deadline`; the inner
+/// `Err` is a signal that arrived first.
+fn collected(
+    reader: Reader,
+    deadline: Option<Instant>,
+    interrupt: &mut dyn FnMut() -> Option<i32>,
+) -> Result<Result<Vec<u8>, i32>, Refusal> {
     let reader = reader.ok_or(UNREADABLE)?;
-    let read = match deadline {
-        None => reader.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        Some(deadline) => reader.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-    };
-    match read {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Err(RecvTimeoutError::Timeout) => Err(PIPE_OPEN),
-        Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => Err(UNREADABLE),
+    loop {
+        if let Some(signal) = interrupt() {
+            return Ok(Err(signal));
+        }
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        match reader.recv_timeout(left.map_or(LOOK, |left| left.min(LOOK))) {
+            Ok(Ok(bytes)) => return Ok(Ok(bytes)),
+            Err(RecvTimeoutError::Timeout) if left != Some(Duration::ZERO) => {}
+            Err(RecvTimeoutError::Timeout) => return Err(PIPE_OPEN),
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Err(UNREADABLE),
+        }
     }
 }
 
 /// Waits for `child` until `deadline`; past it the child is killed and reaped, and the
-/// answer is `None` (as it is when waiting fails).
-fn wait_until(child: &mut Child, deadline: Option<Instant>) -> Option<ExitStatus> {
+/// answer is `None` (as it is when waiting fails). `Err` is a signal that arrived, the
+/// child still running.
+fn wait_until(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    interrupt: &mut dyn FnMut() -> Option<i32>,
+) -> Result<Option<ExitStatus>, i32> {
     let mut pause = Duration::from_millis(1);
     loop {
+        if let Some(signal) = interrupt() {
+            return Err(signal);
+        }
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
+            Ok(Some(status)) => return Ok(Some(status)),
             Ok(None) if left != Some(Duration::ZERO) => {
                 thread::sleep(left.map_or(pause, |left| pause.min(left)));
-                pause = (pause * 2).min(Duration::from_millis(5));
+                pause = (pause * 2).min(LOOK);
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Ok(None);
             }
         }
     }
@@ -129,7 +204,10 @@ mod tests {
         let reader = drain(Some(pipe));
         writer.write_all(b"partial").unwrap();
         // The deadline has passed and the writer is still open: no answer, no hang.
-        assert_eq!(collected(reader, Some(Instant::now())), Err(PIPE_OPEN));
+        assert_eq!(
+            collected(reader, Some(Instant::now()), &mut || None),
+            Err(PIPE_OPEN)
+        );
         drop(writer);
     }
 
@@ -140,11 +218,22 @@ mod tests {
         writer.write_all(b"all of it").unwrap();
         drop(writer);
         // No deadline: the answer is whatever arrives, however long it takes.
-        assert_eq!(collected(reader, None).unwrap(), b"all of it");
+        assert_eq!(
+            collected(reader, None, &mut || None).unwrap(),
+            Ok(b"all of it".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_signal_ends_the_wait_on_an_open_pipe() {
+        let (pipe, writer) = io::pipe().unwrap();
+        let reader = drain(Some(pipe));
+        assert_eq!(collected(reader, None, &mut || Some(2)), Ok(Err(2)));
+        drop(writer);
     }
 
     #[test]
     fn a_pipe_that_was_not_captured_refuses() {
-        assert_eq!(collected(None, None), Err(UNREADABLE));
+        assert_eq!(collected(None, None, &mut || None), Err(UNREADABLE));
     }
 }

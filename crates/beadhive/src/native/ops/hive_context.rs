@@ -12,10 +12,8 @@
 //!
 //! What the port decides, and what it hands to Python (it never guesses):
 //!
-//! - The workspace root is `$GIT_WORKSPACE` only. Without it Python resolves the root
-//!   from `git_workspace` config, the internal `<BH_HOME>/ws` default or a populated
-//!   legacy `~/workspace`; the port delegates, as it does for a `$GIT_WORKSPACE` with
-//!   surrounding white space, a `~`, or a path that cannot be resolved.
+//! - The workspace root is [`roots::workspace_root`]: `$GIT_WORKSPACE`, else what the
+//!   payload derives from `git_workspace`, `~/workspace` and `<home>/ws`.
 //! - The command runs behind the root callback's setup gate
 //!   (`cli_root._enforce_setup_gate`; `hive` is not in `_SETUP_GATE_ALLOW`), so it uses
 //!   the same prelude as the bead verbs ([`work_read::prelude`]): the gate refuses, and
@@ -50,19 +48,21 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::work_read;
+use super::{roots, work_read};
 use crate::native::argv::Invocation;
 use crate::native::{capture, Context, Finished, Handled};
 use crate::wire::Dumps;
 
 /// The `GIT_*` variables that do not change which repository git finds or what it prints
 /// for `rev-parse --show-toplevel`. `GIT_WORKSPACE` is bh's own, read below.
-pub(super) const GIT_VARS_ALLOWED: [&str; 5] = [
+pub(super) const GIT_VARS_ALLOWED: [&str; 6] = [
     "GIT_WORKSPACE",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
     "GIT_TERMINAL_PROMPT",
     "GIT_PAGER",
+    // git opens an editor for no command a port runs, and Python reads it for none.
+    "GIT_EDITOR",
 ];
 
 /// `assets/AGF-hint.md` without its `<!--` marker lines, stripped (`hive.agf_context`).
@@ -104,7 +104,7 @@ fn handle_with(
     if ctx.env.has_other_git_var(&GIT_VARS_ALLOWED) || ctx.env.git_may_trace() {
         return Handled::Delegate("a GIT_* variable that changes what git finds or records");
     }
-    let root = match workspace_root(&ctx.env) {
+    let root = match roots::workspace_root(&ctx.env, &host.paths.home, &host.doc) {
         Ok(root) => root,
         Err(reason) => return Handled::Delegate(reason),
     };
@@ -133,23 +133,6 @@ fn settled_before_git(ctx: &Context, hook_json: bool) -> Result<(), &'static str
         return Err(NOT_UTF8);
     }
     Ok(())
-}
-
-/// The workspace root as `identity.workspace_root` resolves it from `$GIT_WORKSPACE`.
-fn workspace_root(env: &crate::native::Env) -> Result<String, &'static str> {
-    let raw = env
-        .text("GIT_WORKSPACE")
-        .map_err(|()| "a GIT_WORKSPACE that is not UTF-8")?
-        .ok_or("no GIT_WORKSPACE: the root comes from config")?;
-    if raw.trim() != raw || raw.starts_with('~') {
-        return Err("a GIT_WORKSPACE Python would strip or expand");
-    }
-    let resolved =
-        std::fs::canonicalize(raw).map_err(|_| "a GIT_WORKSPACE that cannot be resolved")?;
-    resolved
-        .to_str()
-        .map(str::to_string)
-        .ok_or("a workspace root that is not UTF-8")
 }
 
 /// `git rev-parse --show-toplevel` in `cwd`, under one bound: [`Toplevel::None`] for
@@ -379,29 +362,16 @@ mod tests {
     }
 
     #[test]
-    fn the_root_comes_from_git_workspace_alone() {
-        let root = workspace_root(&Env::of(&[]));
-        assert_eq!(
-            root.unwrap_err(),
-            "no GIT_WORKSPACE: the root comes from config"
-        );
-        for bad in ["~/w", " /tmp", "/tmp ", "/definitely/not/there"] {
-            assert!(
-                workspace_root(&Env::of(&[("GIT_WORKSPACE", bad)])).is_err(),
-                "{bad:?}"
-            );
-        }
-        assert_eq!(
-            workspace_root(&Env::of(&[("GIT_WORKSPACE", "/")])).unwrap(),
-            "/"
-        );
-    }
-
-    #[test]
     fn a_git_variable_that_changes_the_repository_delegates() {
         let env = Env::of(&[("GIT_WORKSPACE", "/w"), ("GIT_CONFIG_GLOBAL", "/g")]);
         assert!(!env.has_other_git_var(&GIT_VARS_ALLOWED));
-        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] {
+        assert!(!Env::of(&[("GIT_EDITOR", "vi")]).has_other_git_var(&GIT_VARS_ALLOWED));
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_SEQUENCE_EDITOR",
+        ] {
             assert!(
                 Env::of(&[(name, "x")]).has_other_git_var(&GIT_VARS_ALLOWED),
                 "{name}"

@@ -111,7 +111,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{beads_api, work_read};
+use super::{beads_api, roots, work_read};
 use crate::native::argv::{Invocation, Routing};
 use crate::native::config::{self, entry, HostConfig};
 use crate::native::{Context, Env, Finished, Handled};
@@ -389,7 +389,9 @@ fn prepare(invocation: &Invocation, ctx: &Context) -> Result<Prepared, &'static 
         }
         Err(strict) => Prepared::Entry(entry_gates(invocation, ctx, strict)?),
     };
-    workspace_given(&ctx.env)?;
+    if let Prepared::Host(host) = &prepared {
+        note_workspace(ctx, &host.paths.home, &host.doc)?;
+    }
     forward_marker_absent(&ctx.cwd)?;
     no_inherited_descriptors()?;
     if matches!(prepared, Prepared::Entry(_)) {
@@ -408,7 +410,7 @@ fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
     Ok(host)
 }
 
-fn linux_only() -> Result<(), &'static str> {
+pub(super) fn linux_only() -> Result<(), &'static str> {
     if cfg!(target_os = "linux") {
         Ok(())
     } else {
@@ -453,6 +455,7 @@ fn entry_gates(
     }
     no_debug_records(&hit.doc)?;
     locale_left_alone(&ctx.env)?;
+    note_workspace(ctx, &hit.paths.home, &hit.doc)?;
     Ok(hit.stderr)
 }
 
@@ -478,7 +481,7 @@ fn no_debug_records(doc: &Value) -> Result<(), &'static str> {
 
 /// `CPython` leaves the locale variables bd inherits as they are. Under the C or POSIX
 /// locale without `LC_ALL` it sets `LC_CTYPE` (PEP 538), which this cannot repeat.
-fn locale_left_alone(env: &Env) -> Result<(), &'static str> {
+pub(super) fn locale_left_alone(env: &Env) -> Result<(), &'static str> {
     let set = |name: &str| env.get(name).filter(|value| !value.is_empty());
     if set("LC_ALL").is_some() {
         return Ok(());
@@ -611,15 +614,14 @@ fn passthrough_enabled(env: &Env, doc: &Value) -> Result<bool, &'static str> {
     }
 }
 
-/// `run.child_env` leaves a non-blank `GIT_WORKSPACE` alone; a blank one makes the
-/// payload resolve the workspace root itself.
-fn workspace_given(env: &Env) -> Result<(), &'static str> {
-    let value = env
-        .text("GIT_WORKSPACE")
-        .map_err(|()| "a GIT_WORKSPACE that is not UTF-8")?
-        .unwrap_or_default();
-    if value.chars().all(py_space) {
-        return Err("a blank GIT_WORKSPACE (the payload resolves the root from config)");
+/// `run.child_env` leaves a non-blank `GIT_WORKSPACE` alone and fills a blank one with
+/// the workspace root: derived here as the payload derives it ([`roots::workspace_root`])
+/// and noted on `ctx`, for bd's environment.
+fn note_workspace(ctx: &Context, home: &Path, doc: &Value) -> Result<(), &'static str> {
+    if roots::workspace_unset(&ctx.env)? {
+        let _ = ctx
+            .workspace
+            .set(roots::workspace_root(&ctx.env, home, doc)?);
     }
     Ok(())
 }
@@ -644,7 +646,7 @@ fn nothing_at(path: &Path, present: &'static str) -> Result<(), &'static str> {
 
 /// No telemetry overlay that startup could load into bd's environment: none in `cwd` or
 /// any directory above it (the seat worktree it would come from is one of them).
-fn no_telemetry_overlay(cwd: &Path) -> Result<(), &'static str> {
+pub(super) fn no_telemetry_overlay(cwd: &Path) -> Result<(), &'static str> {
     for dir in cwd.ancestors() {
         for overlay in TELEMETRY_OVERLAYS {
             nothing_at(&dir.join(overlay), "a worktree telemetry overlay")?;
@@ -714,7 +716,7 @@ fn common_dir(ok: bool, stdout: &[u8], cwd: &Path) -> Result<Option<PathBuf>, &'
 /// must already be close-on-exec, or bd would inherit it. The listing's own descriptor is
 /// among them (and close-on-exec); one closed between the listing and its probe is gone.
 #[cfg(target_os = "linux")]
-fn no_inherited_descriptors() -> Result<(), &'static str> {
+pub(super) fn no_inherited_descriptors() -> Result<(), &'static str> {
     const UNREADABLE: &str = "the open descriptors cannot be listed";
     let listing = std::fs::read_dir("/proc/self/fd").map_err(|_| UNREADABLE)?;
     for entry in listing {
@@ -740,7 +742,7 @@ fn no_inherited_descriptors() -> Result<(), &'static str> {
 
 /// Never reached off Linux: [`prepare`] delegates first.
 #[cfg(not(target_os = "linux"))]
-fn no_inherited_descriptors() -> Result<(), &'static str> {
+pub(super) fn no_inherited_descriptors() -> Result<(), &'static str> {
     Err("the inherited descriptors can only be listed on Linux")
 }
 
@@ -887,7 +889,7 @@ fn run(args: &[String], ctx: &Context, banner: &[u8]) -> Handled {
             Exit::Die(signal)
         }));
     }
-    let exit = match session.spawn(args, &ctx.cwd) {
+    let exit = match session.spawn(args, &ctx.cwd, ctx.workspace.get()) {
         Ok(mut bd) => {
             let exit = bounded(&mut bd, BD_TIMEOUT);
             bd.finish();
@@ -933,7 +935,7 @@ fn exit_code(exit: Exit) -> u8 {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) mod spawned {
+pub(crate) mod spawned {
     use std::path::Path;
     use std::process::{Child, Command};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -1021,7 +1023,12 @@ pub(super) mod spawned {
         /// Starts `bd <args>` in `cwd` with this process's stdio and environment, but
         /// for `BD_DOLT_AUTO_PUSH=false`: bd's own auto-push is an unfenced pusher, so
         /// every bd a port starts has it off, as `engine.no_auto_push_env` does.
-        pub(super) fn spawn(&mut self, args: &[String], cwd: &Path) -> Result<Bd<'_>, NotStarted> {
+        pub(super) fn spawn(
+            &mut self,
+            args: &[String],
+            cwd: &Path,
+            workspace: Option<&String>,
+        ) -> Result<Bd<'_>, NotStarted> {
             let (give, take) = mpsc::channel::<Pid>();
             let on_exit = self.send.clone();
             let watcher = thread::Builder::new()
@@ -1033,6 +1040,9 @@ pub(super) mod spawned {
                 .args(args)
                 .current_dir(cwd)
                 .env("BD_DOLT_AUTO_PUSH", "false");
+            if let Some(root) = workspace {
+                command.env("GIT_WORKSPACE", root);
+            }
             let mut child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
@@ -1115,7 +1125,7 @@ pub(super) mod spawned {
 
     /// The caught signals this process does not ignore. One ignored on entry stays
     /// ignored, as the payload leaves it (and so for bd, which inherits the ignore).
-    fn not_ignored() -> Result<Vec<i32>, &'static str> {
+    pub(crate) fn not_ignored() -> Result<Vec<i32>, &'static str> {
         let status = fs::read_to_string("/proc/self/status")
             .map_err(|_| "the ignored signals cannot be read")?;
         let ignored =
@@ -1127,7 +1137,7 @@ pub(super) mod spawned {
     }
 
     /// Dies of `signal` with its default action. Returns only if that failed.
-    pub(super) fn die_of(signal: i32) {
+    pub(crate) fn die_of(signal: i32) {
         let _ = signal_hook::low_level::emulate_default_handler(signal);
     }
 
@@ -1163,7 +1173,7 @@ pub(super) mod spawned {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) mod spawned {
+pub(crate) mod spawned {
     use std::path::Path;
 
     /// Never built: [`super::prepare`] delegates off Linux.
@@ -1186,7 +1196,12 @@ pub(super) mod spawned {
             Err("the inherited descriptors can only be listed on Linux")
         }
 
-        pub(super) fn spawn(&mut self, _args: &[String], _cwd: &Path) -> Result<Bd, NotStarted> {
+        pub(super) fn spawn(
+            &mut self,
+            _args: &[String],
+            _cwd: &Path,
+            _workspace: Option<&String>,
+        ) -> Result<Bd, NotStarted> {
             match *self {}
         }
 
@@ -1484,15 +1499,6 @@ mod tests {
         for name in ["BH_DEBUG", "BH_BD_PASS_ENABLED"] {
             assert!(switch(&[(name, "\u{130}")], &on_doc).is_err(), "{name}");
         }
-    }
-
-    #[test]
-    fn a_blank_workspace_root_delegates() {
-        assert_eq!(workspace_given(&env(&[("GIT_WORKSPACE", "/w")])), Ok(()));
-        for blank in ["", " ", "\u{1f}\t"] {
-            assert!(workspace_given(&env(&[("GIT_WORKSPACE", blank)])).is_err());
-        }
-        assert!(workspace_given(&env(&[])).is_err());
     }
 
     #[test]

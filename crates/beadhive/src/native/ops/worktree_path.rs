@@ -12,10 +12,9 @@
 //!   refuses (`✗ no --hive given and cwd is not a repo under $GIT_WORKSPACE`, exit 1),
 //!   and so does the port, in the payload's words. The hive entry must carry a provider,
 //!   an org and a repo (`registry.entry_triplet`), each a plain path segment.
-//! - The worktree root is `$BH_WORKTREES` only, on Linux, as an already normalised
-//!   absolute path (`Path(value).expanduser()` would otherwise rewrite it). Without it
-//!   the payload weighs configuration, temp directories and memory-backed file systems:
-//!   delegate.
+//! - The worktree root is [`roots::worktrees_root`]: `$BH_WORKTREES`, else what
+//!   `worktrees.*`, the temp directory and its file system give, on Linux, as an already
+//!   normalised absolute path (`Path(value).expanduser()` would otherwise rewrite it).
 //! - `wt_dir` answers `<root>/<provider>/<org>/<repo>/<leaf>`; the command prints it when
 //!   it exists. A probe that fails for any reason but "absent" delegates (Python's
 //!   `Path.exists` raises on those). A worktree that does not exist is the payload's
@@ -36,7 +35,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::work_read::Stop;
-use super::{hive_context, work_brief, work_read};
+use super::{hive_context, roots, work_brief, work_read};
 use crate::native::argv::Invocation;
 use crate::native::{Context, Finished, Handled};
 
@@ -65,7 +64,7 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
     let target = target_of(invocation)?;
     // Ahead of the hive: without `--hive` that resolution runs `git rev-parse
     // --show-toplevel`, and a delegation that does not hang on git's answer is made first.
-    let root = worktree_root(ctx)?;
+    let root = roots::worktrees_root(&ctx.env, &host.paths.home, &host.doc)?;
     let named = invocation.text("hive").unwrap_or_default();
     if named.is_empty() {
         if ctx.env.has_other_git_var(&hive_context::GIT_VARS_ALLOWED) || ctx.env.git_may_trace() {
@@ -118,32 +117,6 @@ fn segment<'a>(entry: &'a Value, key: &str) -> Result<&'a str, &'static str> {
     Ok(value)
 }
 
-/// `config.worktrees_roots()` when `$BH_WORKTREES` names the one root, as a path
-/// `Path(value)` would print unchanged.
-fn worktree_root(ctx: &Context) -> Result<&str, &'static str> {
-    if !cfg!(target_os = "linux") {
-        return Err("worktree roots off Linux (the payload weighs a macOS legacy root)");
-    }
-    let root = ctx
-        .env
-        .text("BH_WORKTREES")
-        .map_err(|()| "a BH_WORKTREES that is not UTF-8")?
-        .filter(|v| !v.is_empty())
-        .ok_or("no BH_WORKTREES (the payload resolves the root)")?;
-    let normal = root.strip_prefix('/').is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .split('/')
-                .all(|part| !part.is_empty() && part != "." && part != "..")
-            && !root.contains('\0')
-    });
-    if normal {
-        Ok(root)
-    } else {
-        Err("a BH_WORKTREES that Path would rewrite")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -152,7 +125,6 @@ mod tests {
 
     use super::*;
     use crate::native::argv::recognise_with;
-    use crate::native::Env;
 
     fn invocation(words: &[&str]) -> Invocation {
         let args: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
@@ -184,28 +156,6 @@ mod tests {
                 assert!(target_of(&inv).is_err(), "{bad:?}");
             }
         }
-    }
-
-    fn ctx(pairs: &[(&str, &str)]) -> Context {
-        Context::new(Env::of(pairs), PathBuf::from("/"))
-    }
-
-    #[test]
-    fn only_a_normalised_absolute_root_is_taken() {
-        let ok = ctx(&[("BH_WORKTREES", "/data/wt")]);
-        if cfg!(target_os = "linux") {
-            assert_eq!(worktree_root(&ok), Ok("/data/wt"));
-        } else {
-            // Off Linux no root is taken: the payload weighs a macOS legacy root.
-            assert!(worktree_root(&ok).is_err());
-        }
-        for bad in [
-            "", "wt", "/", "/a/", "/a//b", "/a/./b", "/a/../b", "~/wt", "//a", "/a/.",
-        ] {
-            let c = ctx(&[("BH_WORKTREES", bad)]);
-            assert!(worktree_root(&c).is_err(), "{bad:?}");
-        }
-        assert!(worktree_root(&ctx(&[])).is_err());
     }
 
     #[test]

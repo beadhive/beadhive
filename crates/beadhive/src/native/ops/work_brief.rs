@@ -8,7 +8,9 @@
 //!   worktree directory, which `brief` never prints; the only way that can change the
 //!   outcome is a worktree probe (`Path.exists`) that raises, so the port makes the same
 //!   probe in every root the payload may pick and delegates on any failure other than
-//!   "absent". A bead id outside plain ASCII letters, digits, `-`, `.` and `_` delegates.
+//!   "absent". The branch is formatted from `worktrees.bead_branch`, where a bad template
+//!   ends the command, so any template but the default delegates. A bead id outside plain
+//!   ASCII letters, digits, `-`, `.` and `_` delegates.
 //! - The bead is `bd -C <hive> show <id> --json` (`bd.show`): a failed `bd` (one a signal
 //!   ended or that overran its bound included) is "no such bead" (`✗ no such bead: <id>`
 //!   on stderr, exit 1), as is an answer `json.loads` refuses (`bd.json` returns `None`)
@@ -33,10 +35,8 @@
 //!   so a CSI sequence is stripped off a terminal as `click.echo` strips it
 //!   ([`crate::native::pyio`]). A locale that is not UTF-8 delegates before anything
 //!   runs.
-//! - On a verified schema-2 entry hit it delegates straight after the prelude, before any
-//!   `git` or `bd` starts ([`work_read::bd_read_prelude`]), as the `bd` forwards do: a
-//!   `bd` read is not free of effects, and only the payload, which prints the authority
-//!   banner first, runs it.
+//! - On a verified schema-2 entry hit it reads with `bd` (never the Beads API), the
+//!   authority banner written once `bd` has answered ([`work_read::bd_read_prelude`]).
 //!
 //! What the prelude, the hive resolution and the `bd` run delegate on is in
 //! [`super::work_read`].
@@ -61,6 +61,7 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 
 fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
     let host = work_read::bd_read_prelude(invocation, ctx)?;
+    default_branch_template(&host)?;
     let bead = invocation.text("bead").ok_or("no bead")?;
     if !plain_id(bead) {
         return Err(Stop::Delegate("a bead id outside the plain characters"));
@@ -101,6 +102,16 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
         stdout: out.into_bytes(),
         ..Finished::default()
     })
+}
+
+/// `worktree.locate` formats `worktrees.bead_branch` with the bead's id, and a template
+/// that does not format ends the command: only the default one is read here.
+fn default_branch_template(host: &HostConfig) -> Result<(), &'static str> {
+    match host.doc.get("worktrees").and_then(|w| w.get("bead_branch")) {
+        None => Ok(()),
+        Some(Value::String(template)) if template == "bead/{kind}/{id}" => Ok(()),
+        Some(_) => Err("a worktrees.bead_branch other than the default"),
+    }
 }
 
 /// `bd.show`'s answer as `print_brief` reads it: the object (or a list's first item when

@@ -228,6 +228,10 @@ pub(crate) struct Context {
     /// [`decide`] moves them into a native answer's [`Finished::startup`], which [`run`]
     /// writes before the answer's stdout and stderr.
     pub(crate) startup: OnceCell<Vec<u8>>,
+    /// The workspace root a port derived with no `$GIT_WORKSPACE`, for its `bd`.
+    pub(crate) workspace: OnceCell<String>,
+    /// The signal that interrupted a port's `bd`.
+    pub(crate) interrupted: OnceCell<i32>,
 }
 
 impl Context {
@@ -238,6 +242,8 @@ impl Context {
             cwd,
             entry: config::entry::Inputs::default(),
             startup: OnceCell::new(),
+            workspace: OnceCell::new(),
+            interrupted: OnceCell::new(),
         }
     }
 }
@@ -360,10 +366,9 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
 /// ([`pyio::play`]); the exit status, or [`pyio::Played::Unwritten`].
 ///
 /// The startup lines go first. If they cannot be written, nothing more is and nothing
-/// more runs: Python's verb never starts then, and click exits 1. No native answer with
-/// startup lines ran a process Python would not: every port that reads `bd` delegates on
-/// a hit, and the answers left there (`config get`, `worktree path`, `hive context`)
-/// print what they decided without running `bd`.
+/// more runs: Python's verb never starts then, and click exits 1. A port that reads `bd`
+/// has run it by now, which Python's verb would not have (`docs/NATIVE.md`, accepted
+/// differences); its interrupts are its own ([`ops`], `work_read`).
 ///
 /// After them the answer is written as Python writes it: echoed, printed, or for a `bd`
 /// forward left to Python's buffers, which decide the order a reader of both streams

@@ -15,9 +15,8 @@
 //!   owning the working directory: its git top level under the workspace root
 //!   (`identity.workspace_identity`), else a managed worktree under `$BH_WORKTREES`
 //!   (`registry._entry_for_path`), else (for the bead-less reads) the working directory
-//!   itself. The workspace root is `$GIT_WORKSPACE` only: without it the payload derives
-//!   the root from configuration and the legacy layout, which is not ported, so the read
-//!   delegates. A hive directory is `<root>/<provider>/<org>/<repo>`.
+//!   itself. Both roots are [`super::roots`]'s. A hive directory is
+//!   `<root>/<provider>/<org>/<repo>`.
 //! - **`bd`** (`bd.run` through `Engine.invoke`): `bd -C <hive> <args>`, the process
 //!   environment and working directory inherited, stdin inherited, output captured, and a
 //!   120 s bound that covers bd's exit and both pipes' ends, as `subprocess.run`'s
@@ -38,23 +37,30 @@
 //!   ([`forward_interpreter`]). Once `bd` has run the port answers whatever it printed,
 //!   except output that is not UTF-8 (Python's decode raises; the payload's traceback
 //!   cannot be reproduced) or `bd` output the brief cannot read (`docs/NATIVE.md`,
-//!   residuals). On a verified entry hit no `git` or `bd` starts at all: every port here
-//!   that reads `bd` (`work brief`, `issue`, `list`, `ready`) delegates straight after
-//!   the prelude ([`bd_read_prelude`]).
+//!   residuals).
+//! - **On a verified entry hit** (`work brief`, `issue`, `list`; `work ready` delegates)
+//!   the port runs `bd` as above. The authority banner is written after `bd` has answered
+//!   and before any output, or when a signal ends the command, so a delegation after `bd`
+//!   ran prints nothing and the payload, which runs `bd` again, prints it once. The
+//!   interrupts are caught while `bd` runs ([`Interrupts`]): `bd` is killed and reaped,
+//!   `SIGINT` ends with 130 and any other signal is died of.
 //! - **The Beads API route** ([`read`], [`show_json`], [`super::beads_api`]): a `--json`
 //!   read of a hive that routes to the API is asked over it first, after the same
 //!   prelude. Its delegations (a forward marker included) are decided before anything is
 //!   sent; only no capable service, or the service's `not_found`, reaches `bd`. An
-//!   `issue` / `list` answer read over the API is written as a `bd` forward is.
+//!   `issue` / `list` answer read over the API is written as a `bd` forward is. Never on
+//!   a verified entry hit: the payload starts `bd` for these reads there.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{beads_api, hive_context};
+use super::{bd as passthrough, beads_api, hive_context, roots};
 use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::pyio::Interpreter;
@@ -99,6 +105,9 @@ impl From<Refusal> for Stop {
 /// The handler's verdict: the answer, unless it holds text outside ASCII that a locale
 /// other than UTF-8 would make Python write differently (or fail to write).
 pub(super) fn handled(ctx: &Context, answer: Result<Finished, Stop>) -> Handled {
+    if let Some(&signal) = ctx.interrupted.get() {
+        return interrupted(ctx, signal);
+    }
     let answer = match answer {
         Ok(done) | Err(Stop::Answer(done)) => done,
         Err(Stop::Delegate(reason)) => return Handled::Delegate(reason),
@@ -131,30 +140,33 @@ pub(super) fn prelude(invocation: &Invocation, ctx: &Context) -> Result<HostConf
 pub(super) const BD_READ_ON_A_HIT: Refusal =
     "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
 
-/// [`prelude`] for a port that reads `bd` (`work brief`, `issue`, `list`, `ready`): off
-/// a hit the host config, on a verified entry hit a delegation before anything is
-/// spawned. Answering natively there would mean the authority banner, then a `bd` run
-/// whose every outcome the port would have to print as the payload does, with no way
-/// left to delegate (the payload would print the banner and run `bd` again); deciding
-/// first would take a `bd` run whose output (and whatever bd recorded while printing
-/// it) a delegation then throws away.
+/// [`prelude`] for a port that reads `bd` (`work brief`, `issue`, `list`, `ready`), with
+/// the delegations that do not hang on what bd prints: a locale that is not UTF-8 (Python
+/// decodes `bd`'s output and writes the answer in the locale's encoding) and a `git` that
+/// may record its runs.
 ///
-/// Off a hit it also makes, before any `git` or `bd` starts, the delegations that do not
-/// hang on what they print: a locale that is not UTF-8 (Python decodes `bd`'s output and
-/// writes the answer in the locale's encoding) and a `git` that may record its runs.
+/// On a verified entry hit the authority banner stays noted on `ctx` until the port has
+/// its answer: it is written before that answer, and a port that delegates after `bd` ran
+/// has written nothing, so the payload prints it once and runs `bd` again
+/// (`docs/NATIVE.md`, accepted differences). The hit also needs what the passthrough
+/// needs of the process: no descriptor bd would inherit and Python would close, and no
+/// locale Python would change for bd.
 pub(super) fn bd_read_prelude(
     invocation: &Invocation,
     ctx: &Context,
 ) -> Result<HostConfig, Refusal> {
     let host = prelude(invocation, ctx)?;
-    if host.from_entry {
-        return Err(BD_READ_ON_A_HIT);
-    }
     if !ctx.env.utf8_locale() {
         return Err("a locale that is not UTF-8 (decided before bd runs)");
     }
     if ctx.env.git_may_trace() {
         return Err("a git that may record its runs (decided before git runs)");
+    }
+    if host.from_entry {
+        passthrough::linux_only()?;
+        passthrough::no_inherited_descriptors()?;
+        passthrough::locale_left_alone(&ctx.env)?;
+        passthrough::no_telemetry_overlay(&ctx.cwd)?;
     }
     Ok(host)
 }
@@ -201,27 +213,14 @@ fn setup_gate(env: &Env, host: &HostConfig) -> Result<(), Refusal> {
     }
 }
 
-/// `identity.workspace_root()` when `$GIT_WORKSPACE` names it: the value, stripped,
-/// resolved. Without the variable the payload reads configuration and the legacy layout:
-/// delegate.
-pub(super) fn workspace_root(env: &Env) -> Result<String, Refusal> {
-    let raw = env
-        .text("GIT_WORKSPACE")
-        .map_err(|()| "a GIT_WORKSPACE that is not UTF-8")?
-        .ok_or("no GIT_WORKSPACE (the payload derives the workspace root)")?;
-    if raw.trim() != raw || raw.chars().any(char::is_control) {
-        return Err("a GIT_WORKSPACE with surrounding blanks or a control character");
+/// The workspace root of this invocation ([`roots::workspace_root`]). One derived with no
+/// `$GIT_WORKSPACE` is noted on `ctx`, for the `bd` this port starts.
+pub(super) fn workspace_root(ctx: &Context, host: &HostConfig) -> Result<String, Refusal> {
+    let root = roots::workspace_root(&ctx.env, &host.paths.home, &host.doc)?;
+    if roots::workspace_unset(&ctx.env)? {
+        let _ = ctx.workspace.set(root.clone());
     }
-    if raw.starts_with('~') {
-        return Err("a GIT_WORKSPACE that needs `~` expanded");
-    }
-    resolved(Path::new(raw)).ok_or("a GIT_WORKSPACE that does not resolve")
-}
-
-/// `str(Path(p).resolve())` for a path that exists and is UTF-8.
-fn resolved(path: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(path).ok()?;
-    real.to_str().map(str::to_string)
+    Ok(root)
 }
 
 /// A hive entry and its directory.
@@ -291,40 +290,26 @@ fn entry_for(host: &HostConfig, provider: &str, org: &str, repo: &str) -> Value 
 
 /// The hive `--hive` names (`registry.resolve_hive`); `Err` when none or several match
 /// (the payload reports both).
-fn named_hive(host: &HostConfig, env: &Env, hive: &str) -> Result<Hive, Refusal> {
+fn named_hive(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Hive, Refusal> {
     let entry = config::resolve_hive(host.hives(), hive)
         .ok_or("a --hive that resolves to no hive or to several")?
         .clone();
     ported_hive(&entry)?;
-    Ok(hive_at(&workspace_root(env)?, entry))
+    Ok(hive_at(&workspace_root(ctx, host)?, entry))
 }
 
 /// `registry.current_hive(cfg)`: the hive owning the working directory, `None` when no
 /// hive does (a directory under the worktree root above any worktree's leaf included:
 /// `registry._entry_for_path` returns `None` there).
 pub(super) fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hive>, Stop> {
-    let root = workspace_root(&ctx.env)?;
+    let root = workspace_root(ctx, host)?;
     if let Some((provider, org, repo)) = workspace_identity(&ctx.cwd, &root)? {
         let entry = entry_for(host, &provider, &org, &repo);
         ported_hive(&entry)?;
         return Ok(Some(hive_at(&root, entry)));
     }
-    let worktrees = worktree_root(&ctx.env)?;
-    Ok(worktree_hive(host, &root, &ctx.cwd, worktrees)?)
-}
-
-/// The one worktree root this port resolves for `config.root_containing(cwd)`: an
-/// explicit `$BH_WORKTREES` on Linux. Elsewhere, or without it, the payload weighs temp
-/// directories, memory-backed file systems and a macOS legacy root: delegate.
-fn worktree_root(env: &Env) -> Result<&str, Refusal> {
-    let worktrees = env
-        .text("BH_WORKTREES")
-        .map_err(|()| "a BH_WORKTREES that is not UTF-8")?
-        .ok_or("cwd outside the workspace and no BH_WORKTREES")?;
-    if !cfg!(target_os = "linux") || worktrees.starts_with('~') {
-        return Err("a worktree root the port does not resolve");
-    }
-    Ok(worktrees)
+    let worktrees = roots::worktrees_root(&ctx.env, &host.paths.home, &host.doc)?;
+    Ok(worktree_hive(host, &root, &ctx.cwd, &worktrees)?)
 }
 
 /// `config.root_containing(cwd)` then `registry._entry_for_path`: the hive of a managed
@@ -414,7 +399,7 @@ fn workspace_identity(cwd: &Path, root: &str) -> Result<Option<(String, String, 
 /// and outside every hive the payload refuses, and the port answers that refusal.
 pub(super) fn bead_hive(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Hive, Stop> {
     if !hive.is_empty() {
-        return Ok(named_hive(host, &ctx.env, hive)?);
+        return Ok(named_hive(host, ctx, hive)?);
     }
     current_hive(host, ctx)?
         .ok_or_else(|| refused("no --hive given and cwd is not a repo under $GIT_WORKSPACE"))
@@ -423,7 +408,7 @@ pub(super) fn bead_hive(host: &HostConfig, ctx: &Context, hive: &str) -> Result<
 /// `registry.hive_dir_for(cfg, hive)`: where a bead-less read runs.
 pub(super) fn read_target(host: &HostConfig, ctx: &Context, hive: &str) -> Result<Target, Stop> {
     if !hive.is_empty() {
-        return Ok(named_hive(host, &ctx.env, hive).map(Target::Hive)?);
+        return Ok(named_hive(host, ctx, hive).map(Target::Hive)?);
     }
     Ok(match current_hive(host, ctx)? {
         Some(hive) => Target::Hive(hive),
@@ -518,7 +503,8 @@ fn marker_absent(dir: &Path, common: &str) -> Result<(), Refusal> {
 /// hive routes to the API and the read has a shape the API reproduces byte for byte),
 /// else `bd -C <dir> <args>` as [`bd`] runs it. The API is asked only under a UTF-8
 /// locale: past the first request nothing may delegate on the output's encoding, since
-/// that would ask again through `bd`.
+/// that would ask again through `bd`. On a verified entry hit it is not asked: the
+/// payload starts `bd` for every one of these reads there.
 pub(super) fn read(
     ctx: &Context,
     host: &HostConfig,
@@ -526,7 +512,7 @@ pub(super) fn read(
     args: &[String],
 ) -> Result<Captured, Refusal> {
     if let Target::Hive(hive) = target {
-        if let Some(read) = api_read(ctx, hive, args)? {
+        if let Some(read) = api_read(ctx, host, hive, args)? {
             let outcome = beads_api::fetch(&ctx.env, host, hive, &read)?;
             if let Some(answer) = beads_api::printed(outcome) {
                 return Ok(Captured {
@@ -544,9 +530,13 @@ pub(super) fn read(
 /// to the primary: the payload answers), checked before anything is sent.
 fn api_read(
     ctx: &Context,
+    host: &HostConfig,
     hive: &Hive,
     args: &[String],
 ) -> Result<Option<beads_api::Read>, Refusal> {
+    if host.from_entry {
+        return Ok(None);
+    }
     let Some(read) = beads_api::servable(args, beads_api::prefix(&hive.entry)) else {
         return Ok(None);
     };
@@ -565,7 +555,7 @@ pub(super) fn show_json(
     bead: &str,
 ) -> Result<Shown, Refusal> {
     let args = ["show".to_string(), bead.to_string(), "--json".to_string()];
-    if let Some(read) = api_read(ctx, hive, &args)? {
+    if let Some(read) = api_read(ctx, host, hive, &args)? {
         match beads_api::fetch(&ctx.env, host, hive, &read)? {
             // No capable service, or its `not_found`: bd reads it, resolving a partial id.
             beads_api::Outcome::Bd => {}
@@ -602,20 +592,47 @@ pub(super) enum Shown {
 
 /// Runs `bd -C <dir> <args>` as `bd.run(..., capture=True)` does: stdin inherited, and
 /// the 120 s bound covering bd's exit and both pipes' ends ([`capture::capture`]). bd's
-/// own auto-push is off, as `engine.no_auto_push_env` sets it for every bd.
+/// own auto-push is off, as `engine.no_auto_push_env` sets it for every bd, and a blank
+/// `GIT_WORKSPACE` is filled, as `run.child_env` fills it.
+///
+/// The interrupts are caught while bd runs ([`Interrupts`]). One that arrives is noted on
+/// `ctx`, which [`handled`] turns into the command's end, whatever the port made of the
+/// empty result.
 pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured, Refusal> {
     not_forwarded(dir)?;
-    let out = capture::capture(
-        Command::new("bd")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env("BD_DOLT_AUTO_PUSH", "false")
-            .stdin(Stdio::inherit()),
-        BD_TIMEOUT,
-    );
+    let mut command = Command::new("bd");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("BD_DOLT_AUTO_PUSH", "false")
+        .stdin(Stdio::inherit());
+    if roots::workspace_unset(&ctx.env)? {
+        let root = ctx
+            .workspace
+            .get()
+            .ok_or("no GIT_WORKSPACE and no root derived for bd")?;
+        command.env("GIT_WORKSPACE", root);
+    }
+    let mut interrupts = Interrupts::arm()?;
+    let out = capture::capture_watched(&mut command, BD_TIMEOUT, &mut || interrupts.pending());
+    // From here a signal acts by default; one that arrived before is still seen.
+    interrupts.release();
+    let interrupted = match (&out, interrupts.pending()) {
+        (Ok(capture::Watched::Interrupted(signal)), _) => Some(*signal),
+        (_, signal) => signal,
+    };
+    if let Some(signal) = interrupted {
+        let _ = ctx.interrupted.set(signal);
+        return Ok(Captured {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: signal.wrapping_neg(),
+        });
+    }
     let out = match out {
-        Ok(out) => out,
+        Ok(capture::Watched::Done(out)) => out,
+        Ok(capture::Watched::Interrupted(_)) => return Err("an interrupt without a signal"),
         Err(capture::OVERRAN | capture::PIPE_OPEN) => return Ok(timed_out(args)),
         Err(reason) => return Err(reason),
     };
@@ -624,6 +641,76 @@ pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured,
         stdout: text(ctx, out.stdout)?,
         stderr: text(ctx, out.stderr)?,
         code,
+    })
+}
+
+/// The interrupts a port catches while its bd runs, so that none leaves bd running
+/// without its bound: the passthrough's set ([`passthrough::spawned`]). After
+/// [`Interrupts::release`] each acts by default again.
+struct Interrupts {
+    #[cfg(target_os = "linux")]
+    signals: signal_hook::iterator::Signals,
+    released: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl Interrupts {
+    fn arm() -> Result<Self, Refusal> {
+        const UNCAUGHT: Refusal = "the interrupt signals cannot be caught";
+        let caught = passthrough::spawned::not_ignored()?;
+        let released = Arc::new(AtomicBool::new(false));
+        for &signal in &caught {
+            signal_hook::flag::register_conditional_default(signal, Arc::clone(&released))
+                .map_err(|_| UNCAUGHT)?;
+        }
+        let signals = signal_hook::iterator::Signals::new(caught).map_err(|_| UNCAUGHT)?;
+        Ok(Self { signals, released })
+    }
+
+    fn pending(&mut self) -> Option<i32> {
+        self.signals.pending().next()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Interrupts {
+    fn arm() -> Result<Self, Refusal> {
+        Ok(Self {
+            released: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    fn pending(&mut self) -> Option<i32> {
+        None
+    }
+}
+
+impl Interrupts {
+    fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The end of a command whose bd was interrupted: SIGINT is the payload's
+/// `KeyboardInterrupt`, exit 130 and nothing printed but the startup lines; any other
+/// signal is died of, the startup lines written first.
+fn interrupted(ctx: &Context, signal: i32) -> Handled {
+    const SIGINT: i32 = 2;
+    if signal == SIGINT {
+        return Handled::Done(Finished {
+            code: 130,
+            ..Finished::default()
+        });
+    }
+    if let Some(lines) = ctx.startup.get() {
+        let _ = io::Write::write_all(&mut io::stderr(), lines);
+    }
+    #[cfg(target_os = "linux")]
+    passthrough::spawned::die_of(signal);
+    // Only if dying failed: the shell's `128 + signal`.
+    Handled::Done(Finished {
+        code: u8::try_from(signal.saturating_add(128) & 0xff).unwrap_or(1),
+        ..Finished::default()
     })
 }
 
@@ -822,7 +909,7 @@ mod tests {
             assert!(
                 matches!(
                     handle(words, &ctx(&skip, &root)),
-                    Handled::Delegate(reason) if reason.starts_with("no GIT_WORKSPACE")
+                    Handled::Delegate("a derived workspace root that does not resolve")
                 ),
                 "{words:?}"
             );
@@ -864,24 +951,6 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_root_comes_from_git_workspace_only() {
-        let root = scratch("ws");
-        let given = root.to_str().unwrap();
-        assert_eq!(
-            workspace_root(&Env::of(&[("GIT_WORKSPACE", given)])).unwrap(),
-            given
-        );
-        for value in ["", " /x", "~/w", "/no/such/workspace/anywhere"] {
-            assert!(
-                workspace_root(&Env::of(&[("GIT_WORKSPACE", value)])).is_err(),
-                "{value:?}"
-            );
-        }
-        assert!(workspace_root(&Env::of(&[])).is_err());
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn a_named_hive_lives_under_the_workspace() {
         let root = scratch("named");
         let host = HostConfig {
@@ -891,11 +960,11 @@ mod tests {
             ]}),
             from_entry: false,
         };
-        let env = Env::of(&[("GIT_WORKSPACE", root.to_str().unwrap())]);
-        let hive = named_hive(&host, &env, "fx").unwrap();
+        let c = ctx(&[("GIT_WORKSPACE", root.to_str().unwrap())], Path::new("/"));
+        let hive = named_hive(&host, &c, "fx").unwrap();
         assert_eq!(hive.dir, root.join("github/o/r"));
         assert_eq!(field(&hive.entry, "prefix"), "fx");
-        assert!(named_hive(&host, &env, "zz").is_err());
+        assert!(named_hive(&host, &c, "zz").is_err());
         // An unregistered checkout gets the payload's minimal entry.
         assert_eq!(
             entry_for(&host, "gitlab", "a", "b"),
@@ -948,15 +1017,6 @@ mod tests {
         assert!(worktree_hive(&host, ws, &leaf, missing.to_str().unwrap())
             .unwrap()
             .is_none());
-        // Without $BH_WORKTREES, or one that needs `~`, the payload decides.
-        assert!(worktree_root(&Env::of(&[])).is_err());
-        assert!(worktree_root(&Env::of(&[("BH_WORKTREES", "~/w")])).is_err());
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                worktree_root(&Env::of(&[("BH_WORKTREES", "/w")])).unwrap(),
-                "/w"
-            );
-        }
         fs::remove_dir_all(&root).unwrap();
     }
 
