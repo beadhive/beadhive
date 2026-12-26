@@ -537,12 +537,12 @@ class PidWatch:
     """pidfds held from before a kill, so pid reuse can never fake a death or a survivor."""
 
     def __init__(self, pids: Iterable[int]) -> None:
+        from harness.readiness import open_pidfd  # host side only: the fence side is stdlib alone
+
         self.fds: dict[int, int] = {}
         for pid in pids:
-            try:
-                self.fds[pid] = os.pidfd_open(pid)
-            except ProcessLookupError:
-                continue
+            if (fd := open_pidfd(pid)) is not None:
+                self.fds[pid] = fd
 
     def alive(self, timeout: float = 0.0) -> list[int]:
         """Pids still running once all have had up to *timeout* seconds, in total, to exit. That
