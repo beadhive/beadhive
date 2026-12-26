@@ -132,12 +132,12 @@ hive policy|action:string:o,key:string:o,value:string:o,hive_id:string:o,as_json
 hive prefix|provider:string:r,org:string:r,repo:string:r,kind:string:o
 hive project-issues|hive_id:string:r,dry_run:boolean:o,as_json:boolean:o
 hive ready|verbose:boolean:o,as_json:boolean:o
-hive reclaim|hive_id:string:r,dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o
+hive reclaim|hive_id:string:r,dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o,discard:boolean:o
 hive remote|hive:string:o,all_hives:boolean:o,reconcile:boolean:o,dry_run:boolean:o,as_json:boolean:o
 hive remote sync|hive_id:string:r,store:string:r,pull_only:boolean:o,dry_run:boolean:o,as_json:boolean:o,force_with_lease:string:o,confirm:boolean:o
 hive replicate|hive_id:string:r,already_published:boolean:o
 hive repair|prefix:string:o,node_id:boolean:o,role:boolean:o,server_database:boolean:o,hive:string:o,yes:boolean:o,dry_run:boolean:o,local_only:boolean:o,allow_unknown_readers:boolean:o
-hive retire|hive_id:string:r,dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o
+hive retire|hive_id:string:r,dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o,discard:boolean:o
 hive rm|hive_id:string:r,dry_run:boolean:o,confirm:boolean:o
 hive status|hive_id:string:o,as_json:boolean:o
 hive survey|available:boolean:o,as_json:boolean:o,sort:string:o
@@ -288,7 +288,7 @@ sync|
 toolchain exec|hive:string:o
 toolchain list|hive:string:o,as_json:boolean:o
 toolchain show|name:string:r,hive:string:o,as_json:boolean:o
-work abandon|bead:string:r,hive:string:o,rm:boolean:o
+work abandon|bead:string:r,hive:string:o,rm:boolean:o,discard:boolean:o
 work accept|bead:string:r,type_:string:o,priority:string:o,as_:string:o,hive:string:o,work:string:o,new_work:boolean:o
 work approve|bead:string:r,as_:string:o,hive:string:o
 work artifacts-uploaded|run_id:string:r,hive:string:o
@@ -297,7 +297,7 @@ work backup|bead:string:o,status:boolean:o,as_json:boolean:o,from_hook:boolean:o
 work bounce|bead:string:r,message:string:o,as_:string:o,hive:string:o
 work brief|bead:string:r,hive:string:o
 work check|bead:string:r,hive:string:o
-work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o
+work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o,refresh:boolean:o
 work close|bead:string:r,reason:string:o,await_sync:boolean:o,await_timeout:integer:o,as_:string:o,hive:string:o
 work delivery blocked|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work delivery deprioritised|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
@@ -361,7 +361,7 @@ worktree mark-landed|ref:string:r,hive:string:o
 worktree path|ref:string:o,bead:string:o,hive:string:o
 worktree prune|hive:string:o,local_safe:boolean:o,root:array:o,repo:array:o,base:array:o,targets_from:string:o,dry_run:boolean:o,as_json:boolean:o
 worktree rebind|ref:string:o,bead:string:o,hive:string:o,session:string:o,as_json:boolean:o
-worktree rm|ref:string:o,bead:string:o,hive:string:o,force:boolean:o,as_json:boolean:o
+worktree rm|ref:string:o,bead:string:o,hive:string:o,force:boolean:o,as_json:boolean:o,discard:boolean:o
 worktree status|hive:string:o,as_json:boolean:o,local_safe:boolean:o,root:array:o,repo:array:o,base:array:o,targets_from:string:o
 """.strip()
 

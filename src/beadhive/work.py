@@ -259,7 +259,7 @@ def _push_state(cfg, main, actor, message, entry=None, *, immediate: bool = Fals
         typer.echo(f"⚠ state push failed: {bd.err_line(res)}", err=True)
 
 
-def _pull_state(cfg, main) -> str:
+def _pull_state(cfg, main, *, refresh: bool = False) -> str:
     """Best-effort refresh of local bead state from the hive's remote (bh-dw3e.6) — `claim`/
     `resume` pull first so they act on the latest assignment/feedback rather than only the local
     DB. A hive with no Dolt remote configured is a normal single-host setup (`bd dolt pull`
@@ -272,11 +272,12 @@ def _pull_state(cfg, main) -> str:
     pulling a second time.
 
     The pull is skipped when it can bring nothing new (bh-izfwlg; the proof is
-    :mod:`beadhive.modules.work.application.state_pull`)."""
+    :mod:`beadhive.modules.work.application.state_pull`); ``refresh`` (``claim --refresh``)
+    pulls whatever that proof and ``work.state_pull`` say."""
     from . import engine, fence_orphan
     from .modules.work.adapters import state_pull as pull_skip
 
-    gate = pull_skip.gate(cfg, main)
+    gate = pull_skip.gate(cfg, main, force=refresh)
     if gate.skip:
         typer.echo(pull_skip.state_pull.SKIP_LINE, err=True)
         return ""
@@ -291,6 +292,10 @@ def _pull_state(cfg, main) -> str:
         gate.succeeded()
         for line in fence_orphan.kept_lines(res):
             typer.echo(f"→ {line}", err=True)
+    # bd answers a remote-less pull with success and says so on stdout; older forms fail
+    said = f"{res.stdout or ''} {bd.err_line(res) if res.returncode else ''}".lower()
+    if refresh and "no remote" in said:
+        typer.echo("→ --refresh: this hive has no remote, so there is nothing to pull", err=True)
     if res.returncode != 0 and "no remote" not in bd.err_line(res).lower():
         reason = bd.err_line(res) or f"exit {res.returncode}"
         typer.echo(f"⚠ state pull failed: {reason}", err=True)
@@ -366,6 +371,14 @@ _BOUNCE_MSG = typer.Option("", "-m", "--message", help="changes-requested reason
 # flag.
 _Preview = Annotated[
     bool, typer.Option("--preview", help="read-only: print what this call would provision + stamp")
+]
+_Refresh = Annotated[
+    bool,
+    typer.Option(
+        "--refresh",
+        help="pull bead state for this call even when work.state_pull would skip it; "
+        "use it after a restore or a push made outside bh",
+    ),
 ]
 _PreviewJson = Annotated[
     bool, typer.Option("--json", help="render --preview as machine-readable JSON")
@@ -864,6 +877,7 @@ def claim(
     hive: str = _HIVE,
     preview: _Preview = False,
     as_json: _PreviewJson = False,
+    refresh: _Refresh = False,
 ):
     """Ack that you're starting: re-attach/provision the worktree with your identity, refuse
     if it's someone else's, then `bd update --claim` as your actor (→ in_progress).
@@ -880,15 +894,18 @@ def claim(
     call would stamp, without touching `bd` or git — the machine-readable pre-flight for an
     external orchestrator (`--json` for the schema).
 
+    `--refresh` pulls the hive's bead state for this one call, whatever `work.state_pull` would
+    decide. A failed pull warns and the claim goes on, as it does without the flag.
+
     Served by the `beadhive_core` lifecycle handlers through the one `work_lifecycle` seam."""
     _refuse_public("claim", bead, group, collapse)
-    return work_lifecycle.claim(bead, as_, group, collapse, hive, preview, as_json)
+    return work_lifecycle.claim(bead, as_, group, collapse, hive, preview, as_json, refresh)
 
 
-def _claim_single_bead(cfg, hive, bead, as_) -> ClaimResult:
+def _claim_single_bead(cfg, hive, bead, as_, *, refresh: bool = False) -> ClaimResult:
     """The single-bead claim: re-attach/provision the worktree with `actor`'s identity, refuse
     if it's someone else's or the wrong seat, then `bd update --claim` (→ in_progress)."""
-    return work_lifecycle.claim_single_bead(cfg, hive, bead, as_)
+    return work_lifecycle.claim_single_bead(cfg, hive, bead, as_, refresh=refresh)
 
 
 def _batch_member_procedure_msg(bead, grp) -> str:
@@ -2047,13 +2064,22 @@ def abandon(
     bead: str = _BEAD,
     hive: str = _HIVE,
     rm: bool = typer.Option(False, "--rm", help="also remove the worktree (default: keep it)"),
+    discard: bool = typer.Option(
+        False,
+        "--discard",
+        help="with --rm: delete the files the refusal listed, and any other such file or "
+        "uncommitted work there when this runs (they may exist nowhere else)",
+    ),
 ):
     """Atomically release your claim, or reclaim a stale foreign lease with BH_DEV=ops/<name>
     (also super/dir/disp/cust/ctrl). Reclaim preserves Beads' configured grace and replica
     guards; a live, renewed, missing, or foreign-replica lease changes nothing. Its durable
     recovery event records the abandonment without a second review-state write. Repeat with
-    --rm after releasing to remove the worktree; --rm on a held claim refuses unchanged."""
-    return work_lifecycle.abandon(bead, hive, rm)
+    --rm after releasing to remove the worktree; --rm on a held claim refuses unchanged.
+
+    --rm also refuses, changing nothing, while the worktree holds uncommitted work or files
+    found nowhere else; --discard deletes them with it."""
+    return work_lifecycle.abandon(bead, hive, rm, discard is True)
 
 
 def close(

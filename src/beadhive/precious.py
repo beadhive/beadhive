@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import json
 import os
 import re
 import stat
@@ -25,6 +26,9 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
+
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from .modules.config.contracts import (
     BD_BACKUP_STORE_GLOBS,
@@ -63,6 +67,32 @@ _GENERATED_FOLDERS = frozenset({".repowise"})  # the seeded index: not measured 
 _CACHE_TAG = "CACHEDIR.TAG"
 _UNREADABLE = "folder cannot be read"
 _UNDECODABLE = "name is not valid UTF-8"
+
+
+#: Files of a main clone that do not hold a ``--purge``, because bh or bd writes them again.
+#: Exact paths from the clone's root, each with what writes it.  A path that is not here holds.
+PURGE_REWRITTEN: dict[str, str] = {
+    ".beads/.gitignore": "bd init writes it",
+    ".beads/README.md": "bd init writes it",
+    ".beads/.local_version": "bd records its own version on each run",
+    ".beads/last-touched": "bd records the last bead written",
+    ".beads/export-state.json": "bd's bookkeeping for its JSONL export",
+    ".beads/dolt-server.port": "bd writes it when it starts a server",
+    ".beads/dolt-server.pid": "bd writes it when it starts a server",
+    ".beads/dolt-server.lock": "bd's lock file",
+    ".beads/dolt.gate.lock": "bd's lock file",
+    ".beads/embeddeddolt.gate.lock": "bd's lock file",
+    ".beads/backup.lock": "bd's lock file",
+    ".bh/otel.env": "bh writes it from the observability config (observaloop_env)",
+    ".bh/observability/otel.env": "bh writes it from the observability config (observaloop_env)",
+    ".bh/generated/module-inventory-v1.json": "bh's cache of the tree (open_overlap)",
+    ".bh/generated/module-inventory-v1.key.json": "bh's cache of the tree (open_overlap)",
+}
+# Written again only while the database it was exported from is somewhere else: see
+# ``_export_is_rewritten``.
+_EXPORT = ".beads/issues.jsonl"
+# The folders whose files are judged one by one.
+_JUDGED_BY_FILE = (".beads/", ".bh/")
 
 
 @dataclass(frozen=True)
@@ -528,6 +558,127 @@ def scan_worktree(path: str | Path, settings, cfg, entry) -> list[PreciousFile]:
     )
 
 
+def _export_is_rewritten(root: Path) -> bool:
+    """Whether bd can export :data:`_EXPORT` again once this clone is gone: its database is on
+    a server, not in the clone, and the JSONL is not declared the primary store (``no-db``).
+    Anything that cannot be read says no."""
+    beads = root / ".beads"
+    try:
+        metadata = json.loads((beads / "metadata.json").read_text(encoding="utf-8"))
+        if metadata.get("dolt_mode") != "server":
+            return False
+        if any(
+            child.name.startswith(("dolt", "embeddeddolt")) and child.is_dir()
+            for child in beads.iterdir()
+        ):
+            return False
+        declared = beads / "config.yaml"
+        if not declared.exists():
+            return True
+        settings = YAML(typ="safe").load(declared.read_text(encoding="utf-8")) or {}
+        return settings.get("no-db") is not True
+    except (OSError, ValueError, AttributeError, YAMLError):
+        return False
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _unlisted(root: Path, folder: str, released: set[str]) -> list[PreciousFile]:
+    """The files of *folder* that are not *released*: one line for each file directly in it and
+    one for each folder below it.  Raises when it cannot be read."""
+    totals: dict[str, list[int]] = {}
+    for directory, _folders, files in os.walk(root / folder, onerror=_raise):
+        for name in files:
+            full = Path(directory, name)
+            relative = full.relative_to(root).as_posix()
+            if relative in released or full.is_symlink():
+                continue
+            head, slash, _rest = relative[len(folder) :].partition("/")
+            row = totals.setdefault(f"{folder}{head}{slash}", [0, 0])
+            row[0] += 1
+            row[1] += full.lstat().st_size
+    return [
+        PreciousFile(
+            _printable(path),
+            size,
+            "review",
+            None,
+            f"{count} files, {size} bytes" if path.endswith("/") else "",
+        )
+        for path, (count, size) in totals.items()
+    ]
+
+
+def purge_findings(path: str | Path, found: list[PreciousFile]) -> list[PreciousFile]:
+    """What of *found* holds a ``--purge`` of the main clone at *path*, the ones to look at
+    first: high-value files and repositories, then the rest, then bh's and bd's folders."""
+    root = Path(path)
+    released = set(PURGE_REWRITTEN)
+    if _export_is_rewritten(root):
+        released.add(_EXPORT)
+    held: list[PreciousFile] = []
+    for item in found:
+        if item.category == "review" and item.path in released:
+            continue
+        if (
+            item.category == "review"
+            and item.path.endswith("/")
+            and item.path.startswith(_JUDGED_BY_FILE)
+        ):
+            try:
+                held += _unlisted(root, item.path, released)
+                continue
+            except OSError:
+                pass  # in doubt the folder holds as it was found
+        held.append(item)
+    once: dict[str, PreciousFile] = {}
+    for item in sorted(held, key=lambda item: item.category == "review"):
+        once.setdefault(item.path, item)  # a repository is named as one, not also as a folder
+    return sorted(
+        once.values(),
+        key=lambda item: (
+            item.category == "review",
+            item.path.startswith(_JUDGED_BY_FILE),
+            item.path,
+        ),
+    )
+
+
+def uncommitted(path: str | Path) -> list[PreciousFile]:
+    """The tracked changes and untracked files of the worktree at *path*, with their sizes, for
+    a refusal to name.  A deleted file is listed with no size; raises when git fails."""
+    root = Path(path)
+    result = _run_git(
+        [
+            "git",
+            "-C",
+            str(root),
+            "status",
+            "--porcelain",
+            "--no-renames",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        capture=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+    )
+    found = []
+    for record in (result.stdout or "").split("\0"):
+        if len(record) < 4:
+            continue
+        relative = record[3:]
+        try:
+            size, note = (root / relative).lstat().st_size, ""
+        except FileNotFoundError:
+            size, note = 0, "deleted"
+        found.append(PreciousFile(relative, size, "precious", None, note))
+    return _shown(found)
+
+
 def scan_folder(path: str | Path, folder: str, settings, cfg, entry) -> list[PreciousFile]:
     """What in one ignored folder of a worktree must be kept: *path* is the worktree root and
     *folder* a directory below it, relative to the root.  The names, repositories, exemptions and
@@ -588,4 +739,5 @@ __all__ = [
     "scan_folder",
     "scan_precious",
     "scan_worktree",
+    "uncommitted",
 ]
