@@ -381,8 +381,10 @@ def validate_document(path: str, content: str) -> None:
     raise DocumentValidationError("document", "<root>", "unsupported_path")
 
 
-def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
-    """Validate every ordered raw document; never derive a replacement snapshot."""
+def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> bool:
+    """Validate every ordered raw document; never derive a replacement snapshot.
+
+    ``False``: the per-document checks were remembered from an earlier process, not run."""
 
     if not isinstance(documents, tuple):
         raise DocumentValidationError("snapshot", "<root>", "tuple_required")
@@ -404,8 +406,10 @@ def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
     if "fleet.yaml" not in seen:
         raise DocumentValidationError("snapshot", "fleet.yaml", "required")
     _check_fleet_json_matches(documents)
-    if not remembered:
-        validation_verdicts.record("documents", key)
+    if remembered:
+        return False
+    validation_verdicts.record("documents", key)
+    return True
 
 
 def _check_fleet_json_matches(documents: tuple[FleetConfigDocument, ...]) -> None:
@@ -481,7 +485,8 @@ def validate_documents_memoized(documents: tuple[FleetConfigDocument, ...]) -> N
         if key in _validated_snapshots:
             _validated_snapshots.move_to_end(key)
             return
-    validate_documents(documents)
+    if validate_documents(documents) is False:
+        return  # as for the carrier: a remembered pass is not a live one to memoize
     with _validated_snapshots_lock:
         _validated_snapshots[key] = None
         while len(_validated_snapshots) > _VALIDATED_SNAPSHOTS_MAX:

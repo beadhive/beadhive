@@ -45,6 +45,10 @@ DEPRECATED_ROLE_ALIASES: dict[str, str] = {
     "worker": "viewer",
 }
 
+#: How many deprecated spellings this process has resolved. A validation that raised this is not
+#: remembered across processes, so the next process warns too (bh-kynhns).
+DEPRECATION_USES = 0
+
 
 def canonical_role(role: str) -> str:
     """`role` with a deprecated spelling resolved to its current name, warning on use.
@@ -55,6 +59,8 @@ def canonical_role(role: str) -> str:
     current = DEPRECATED_ROLE_ALIASES.get(role)
     if current is None:
         return role
+    global DEPRECATION_USES
+    DEPRECATION_USES += 1
     structlog.get_logger("beadhive.hosts").warning(
         "deprecated_host_role",
         deprecated=role,

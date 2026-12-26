@@ -12,6 +12,9 @@ checked, and the next process skips it for the same input.
 * An entry counts only while the code that validated it is unchanged: the caller's identity
   (which names the file) and the content of every ``beadhive`` module loaded when it was
   recorded, the validators and their schemas among them.
+* A process neither uses nor records a pass once one of those files, or the installed
+  distributions, changed after it started: the code it runs may no longer be the code on disk.
+* A check that warned is not recorded, so the warning is given again.
 * The entry is an owner-only file in an owner-only directory.  Anything else, including a
   damaged, oversized or unwritable one, means full validation, never an error.
 """
@@ -33,12 +36,15 @@ from ..domain.ports import ordered_documents_digest
 
 SCHEMA = 1
 DIRECTORY = "hq-config-verdicts"
-#: Passes kept per kind of check, and the largest entry that is read at all.
+#: Passes kept per kind of check, and the largest entry that is parsed.
 MAX_KEYS = 8
 MAX_BYTES = 64 * 1024
 
-#: ``~name`` expands through the password database, which no key here covers.
-_OTHER_USER = re.compile(r"~[A-Za-z_]")
+#: ``~name`` expands through the password database, which no key here covers. The tilde may be
+#: written as a YAML or TOML escape, and a user name may begin with digits.
+_OTHER_USER = re.compile(r"(?:~|\\(?:x7[eE]|u007[eE]|U0000007[eE]))[0-9]*[A-Za-z_]")
+#: File times come from a coarser clock than ``time.time_ns``.
+_CLOCK_SLACK_NS = 100_000_000
 #: The ``beadhive`` package directory: recorded source names are relative to it.
 _ROOT = Path(__file__).resolve().parents[3]
 
@@ -48,9 +54,31 @@ class _Uncacheable(Exception):
 
 
 class _Entry:
-    def __init__(self, path: Path, identity: str, read: Callable, write: Callable):
+    def __init__(
+        self,
+        path: Path,
+        identity: str,
+        read: Callable,
+        write: Callable,
+        *,
+        started_ns: int,
+        installed: Path,
+        warnings: Callable[[], int],
+    ):
         self.path, self.identity, self.read, self.write = path, identity, read, write
+        self.started_ns, self.installed, self.warnings = started_ns, installed, warnings
+        #: ``warnings()`` as it was when each check that is about to run was asked for.
+        self.asked: dict[tuple[str, str], int] = {}
         self._seen: dict | None = None
+
+    def running_digest(self, sources: list[str]) -> str:
+        """:func:`_source_digest`; raises when this process may be running other code."""
+        digest = _source_digest(sources)
+        # Looked at after the content was read, so a replacement during the read shows.
+        for path in (*(_ROOT / name for name in sources), self.installed):
+            if _changed_ns(path) >= self.started_ns - _CLOCK_SLACK_NS:
+                raise ValueError("changed since this process started")
+        return digest
 
     def seen(self) -> dict:
         """``{"sources": [...], "passed": {kind: [key, ...]}}``, read once per context."""
@@ -72,7 +100,7 @@ class _Entry:
             if (
                 entry["schema"] != SCHEMA
                 or entry["identity"] != self.identity
-                or entry["sources_sha256"] != _source_digest(sources)
+                or entry["sources_sha256"] != self.running_digest(sources)
                 or not all(isinstance(keys, list) for keys in passed.values())
             ):
                 return nothing
@@ -88,14 +116,33 @@ _active: contextvars.ContextVar[_Entry | None] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def remembering(
-    directory: Path, identity: str, *, read: Callable, write: Callable
+    directory: Path,
+    identity: str,
+    *,
+    read: Callable,
+    write: Callable,
+    started_ns: int,
+    installed: Path,
+    warnings: Callable[[], int],
 ) -> Iterator[None]:
     """Let the checks run inside this block reuse and record passes.
 
     ``identity`` names everything outside the checked input and the loaded source that a verdict
     depends on.  ``read(path)`` returns an owner-only file's bytes or ``None``; ``write(path,
-    entry)`` replaces it atomically and never raises."""
-    token = _active.set(_Entry(directory / f"{identity[:32]}.json", identity, read, write))
+    entry)`` replaces it atomically and never raises.
+
+    ``started_ns`` is when this process began to load the package, ``installed`` the directory
+    of its installed distributions, and ``warnings()`` counts the warnings validators gave."""
+    entry = _Entry(
+        directory / f"{identity[:32]}.json",
+        identity,
+        read,
+        write,
+        started_ns=started_ns,
+        installed=installed,
+        warnings=warnings,
+    )
+    token = _active.set(entry)
     try:
         yield
     finally:
@@ -123,6 +170,12 @@ def _source_digest(sources: list[str]) -> str:
         digest.update(f"{name}\0{len(data)}\0".encode())
         digest.update(data)
     return digest.hexdigest()
+
+
+def _changed_ns(path: Path) -> int:
+    """When the file or directory last changed; ctime too, as installers preserve mtime."""
+    info = os.stat(path)
+    return max(info.st_mtime_ns, info.st_ctime_ns)
 
 
 def documents_key(documents) -> str | None:
@@ -171,7 +224,10 @@ def passed(kind: str, key: str | None) -> bool:
     entry = _active.get()
     if entry is None or key is None:
         return False
-    return key in entry.seen()["passed"].get(kind, ())
+    if key in entry.seen()["passed"].get(kind, ()):
+        return True
+    entry.asked[kind, key] = entry.warnings()
+    return False
 
 
 def record(kind: str, key: str | None) -> None:
@@ -180,6 +236,8 @@ def record(kind: str, key: str | None) -> None:
     if entry is None or key is None:
         return
     with contextlib.suppress(Exception):
+        if entry.warnings() != entry.asked.get((kind, key), entry.warnings()):
+            return
         current = entry.load()  # merge with what another process wrote meanwhile
         sources = sorted(set(current["sources"]) | set(_loaded_sources()))
         keys = [item for item in current["passed"].get(kind, []) if item != key]
@@ -190,7 +248,7 @@ def record(kind: str, key: str | None) -> None:
                 "schema": SCHEMA,
                 "identity": entry.identity,
                 "sources": sources,
-                "sources_sha256": _source_digest(sources),
+                "sources_sha256": entry.running_digest(sources),
                 "passed": current["passed"],
             },
         )

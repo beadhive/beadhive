@@ -585,6 +585,12 @@ def _remembered_validation() -> Iterator[None]:
     """Reuse validation passes for this read, on the terms of the cross-process cache: a
     ``trusted`` host with :data:`SHARED_EFFECTIVE_ENV` not off.
     Anywhere else, and on any doubt, every check runs as before."""
+    import sysconfig
+
+    import beadhive
+
+    from . import host_roles
+
     directory, identity = None, ""
     try:
         if _shared_enabled():
@@ -602,7 +608,13 @@ def _remembered_validation() -> Iterator[None]:
         yield
         return
     with validation_verdicts.remembering(
-        directory, identity, read=_owner_only_bytes, write=_write_shared
+        directory,
+        identity,
+        read=_owner_only_bytes,
+        write=_write_shared,
+        started_ns=beadhive.IMPORTED_NS,
+        installed=Path(sysconfig.get_paths()["purelib"]),
+        warnings=lambda: host_roles.DEPRECATION_USES,
     ):
         yield
 

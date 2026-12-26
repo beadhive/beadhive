@@ -14,11 +14,13 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import beadhive
 from beadhive import (
     config,
     config_publish_signal,
@@ -343,6 +345,8 @@ def host(tmp_path, monkeypatch, now):
     for name in (config_store.SHARED_EFFECTIVE_ENV, "BH_HQ_TENURE_CACHE", "BH_HQ_ROUTE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")  # the only mode that reuses
+    # Later than any file time, so a fresh checkout cannot look replaced under this process.
+    monkeypatch.setattr(beadhive, "IMPORTED_NS", time.time_ns() + 3_600_000_000_000)
     document = _sql_host(tmp_path)
     path = tmp_path / "config.yaml"
     path.write_text(json.dumps(document))
@@ -1740,3 +1744,21 @@ def test_a_fleet_only_host_override_is_refused_despite_a_warm_record(host, now):
         now[0] += VALID_FOR
         with pytest.raises(config.ConfigError, match="fleet-only"):
             _load()
+
+
+def test_a_fleet_transaction_read_validates_live_despite_a_warm_record(host, monkeypatch):
+    seen: list[str] = []
+    real = hq_document_validation.validate_settings_mapping
+
+    def spy(mapping, *, scope):
+        seen.append(scope)
+        real(mapping, scope=scope)
+
+    monkeypatch.setattr(hq_document_validation, "validate_settings_mapping", spy)
+    _load()  # records the fleet settings and the merge
+    seen.clear()
+    with config_store._sql_effective_lock:
+        config_store._sql_effective.clear()
+    with config_store.fleet_mutation(config._facade()):
+        config.load()
+    assert "fleet" in seen and "host" in seen

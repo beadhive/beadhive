@@ -9,16 +9,19 @@ skipped, because they still refuse.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
-from beadhive import config_store, hq_document_validation, hq_sql_config
+import beadhive
+from beadhive import config, config_store, host_roles, hq_document_validation, hq_sql_config
 from beadhive.hq_document_validation import DocumentValidationError
 from beadhive.hq_sql_config import SqlConfigError, SqlFleetConfigRevisionStore
 from beadhive.modules.config.adapters import validation_verdicts
@@ -31,6 +34,27 @@ pytestmark = pytest.mark.reads_repo(paths=["src/beadhive/**"])
 FLEET = "hq:\n  mode: dolt-server\n"
 DOCUMENTS = (FleetConfigDocument("fleet.yaml", FLEET),)
 HEAD = "b" * 32
+HOUR_NS = 3_600_000_000_000
+
+
+def _after_every_file() -> int:
+    """A process start later than any file time, so a fresh checkout cannot look replaced."""
+    return time.time_ns() + HOUR_NS
+
+
+def _remembering(directory: Path, identity: str = "i" * 64, **overrides):
+    return validation_verdicts.remembering(
+        directory,
+        identity,
+        read=config_store._owner_only_bytes,
+        write=config_store._write_shared,
+        **{
+            "started_ns": _after_every_file(),
+            "installed": directory.parent,
+            "warnings": lambda: 0,
+            **overrides,
+        },
+    )
 
 
 def _drop_process_memos() -> None:
@@ -47,6 +71,7 @@ def home(tmp_path, monkeypatch):
     for name in (config_store.SHARED_EFFECTIVE_ENV, "BH_HQ_TENURE_CACHE", "BH_HQ_ROUTE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")
+    monkeypatch.setattr(beadhive, "IMPORTED_NS", _after_every_file())
     _drop_process_memos()
     yield tmp_path
     _drop_process_memos()
@@ -124,12 +149,7 @@ def test_a_changed_validator_source_never_trusts_an_old_pass(tmp_path, monkeypat
     source.write_text("STRICT = False\n")
     monkeypatch.setattr(validation_verdicts, "_ROOT", source.parent)
     monkeypatch.setattr(validation_verdicts, "_loaded_sources", lambda: ["rules.py"])
-    block = lambda: validation_verdicts.remembering(  # noqa: E731
-        tmp_path / "v",
-        "i" * 64,
-        read=config_store._owner_only_bytes,
-        write=config_store._write_shared,
-    )
+    block = lambda: _remembering(tmp_path / "v")  # noqa: E731
     with block():
         validation_verdicts.record("documents", "key")
     with block():
@@ -153,14 +173,14 @@ def test_what_else_validation_depends_on_is_in_the_key(home, validated, monkeypa
     assert len(list(_directory(home).glob("*.json"))) == 2  # side by side, neither evicted
 
 
-def test_a_path_in_another_users_home_is_not_remembered(home):
+@pytest.mark.parametrize(
+    "written",
+    ["~bob/x", "~1abc/x", '"\\x7Ebob/x"', '"\\u007Ebob/x"', '"\\U0000007ebob/x"'],
+)
+def test_a_path_in_another_users_home_is_not_remembered(home, written):
     with config_store._remembered_validation():
-        assert (
-            validation_verdicts.documents_key(
-                (FleetConfigDocument("fleet.yaml", "path: ~bob/x\n"),)
-            )
-            is None
-        )
+        documents = (FleetConfigDocument("fleet.yaml", f"path: {written}\n"),)
+        assert validation_verdicts.documents_key(documents) is None
         assert validation_verdicts.mapping_key("fleet", {"path": "~bob/x"}) is None
         assert validation_verdicts.mapping_key("fleet", {"a": None, "p": "~/x"}) is not None
 
@@ -181,6 +201,102 @@ def test_a_failure_is_never_remembered(home, validated):
             _read(bad)
     assert validated == ["fleet.yaml", "workspace.toml"] * 2
     assert "documents" not in json.loads(_entry(home).read_text())["passed"]
+
+
+def test_a_remembered_pass_is_not_promoted_into_the_process_memos(home, validated):
+    _read()
+    _read()  # remembered from the record, documents and carrier alike
+    assert not hq_sql_config._VALID_CARRIERS
+    assert not hq_document_validation._validated_snapshots
+    validated.clear()
+    hq_document_validation.validate_documents_memoized(DOCUMENTS)  # a publisher, same process
+    assert validated == ["fleet.yaml"]
+
+
+@pytest.mark.parametrize("kind", ["documents", "settings"])
+def test_a_check_that_warned_is_not_remembered(home, validated, monkeypatch, kind):
+    """``deprecated_host_role`` would otherwise be said by the first process only."""
+    real = hq_document_validation.validate_settings_mapping
+
+    def warns(mapping, *, scope):
+        host_roles.canonical_role("worker")
+        real(mapping, scope=scope)
+
+    monkeypatch.setattr(hq_document_validation, "validate_settings_mapping", warns)
+    before = host_roles.DEPRECATION_USES
+    for _ in range(2):
+        if kind == "documents":
+            _read()
+        else:
+            with config_store._remembered_validation():
+                config_store._validate_settings(config._facade(), {}, scope="fleet")
+    assert host_roles.DEPRECATION_USES >= before + 2  # warned by both processes
+    if _directory(home).exists():
+        assert kind not in json.loads(_entry(home).read_text())["passed"]
+
+
+# ---- files replaced under a running process --------------------------------------------------
+
+
+@pytest.fixture
+def package(tmp_path, monkeypatch):
+    """A stand-in package and its installed distributions, with file times set by the test."""
+    root = tmp_path / "package"
+    installed = tmp_path / "installed"
+    root.mkdir()
+    installed.mkdir()
+    (root / "rules.py").write_text("STRICT = False\n")
+    changed: dict[Path, int] = {root / "rules.py": 1000 * HOUR_NS, installed: 1000 * HOUR_NS}
+    monkeypatch.setattr(validation_verdicts, "_ROOT", root)
+    monkeypatch.setattr(validation_verdicts, "_loaded_sources", lambda: ["rules.py"])
+    monkeypatch.setattr(validation_verdicts, "_changed_ns", changed.__getitem__)
+
+    def process(started_hour: int):
+        return _remembering(tmp_path / "v", started_ns=started_hour * HOUR_NS, installed=installed)
+
+    return root / "rules.py", installed, changed, process
+
+
+@pytest.mark.parametrize("replaced", ["a validator source", "an installed distribution"])
+def test_a_process_older_than_a_replacement_records_and_trusts_nothing(tmp_path, package, replaced):
+    source, installed, changed, process = package
+    target = source if replaced == "a validator source" else installed
+    # The old process starts at hour 1001; the files are replaced at hour 1002; its first
+    # config read, which names the entry after the NEW code, comes after that.
+    changed[target] = 1002 * HOUR_NS
+    with process(1001):
+        validation_verdicts.record("documents", "passed by the old validators")
+    assert not list((tmp_path / "v").glob("*.json"))
+    with process(1003):  # a new process records, and the old one does not take its word
+        validation_verdicts.record("documents", "passed by the new validators")
+    with process(1003):
+        assert validation_verdicts.passed("documents", "passed by the new validators")
+    with process(1001):
+        assert not validation_verdicts.passed("documents", "passed by the new validators")
+
+
+def test_file_times_come_from_the_newer_of_mtime_and_ctime(tmp_path):
+    source = tmp_path / "rules.py"
+    source.write_text("x\n")
+    os.utime(source, ns=(1, 1))  # an installer that preserves an old mtime
+    assert validation_verdicts._changed_ns(source) == source.stat().st_ctime_ns > 1
+
+
+def test_the_entry_keeps_the_sources_an_earlier_writer_named(tmp_path, monkeypatch):
+    root = tmp_path / "package"
+    root.mkdir()
+    (root / "a.py").write_text("A\n")
+    (root / "b.py").write_text("B\n")
+    monkeypatch.setattr(validation_verdicts, "_ROOT", root)
+    for name in ("a.py", "b.py"):
+        monkeypatch.setattr(validation_verdicts, "_loaded_sources", lambda name=name: [name])
+        with _remembering(tmp_path / "v"):
+            validation_verdicts.record("documents", name)
+    (entry,) = (tmp_path / "v").glob("*.json")
+    assert json.loads(entry.read_text())["sources"] == ["a.py", "b.py"]
+    (root / "a.py").write_text("A changed\n")  # not loaded by the last writer, still covered
+    with _remembering(tmp_path / "v"):
+        assert not validation_verdicts.passed("documents", "b.py")
 
 
 # ---- what can never be skipped ---------------------------------------------------------------
@@ -280,11 +396,95 @@ def test_hashes_witness_and_floor_are_checked_on_every_read_with_a_warm_record(
             _snapshot(tmp_path, monkeypatch, tampered)
 
 
-def test_publication_and_repair_validate_live(home, validated):
+BAD = (*DOCUMENTS, FleetConfigDocument("workspace.toml", "provider = 3\n"))
+
+
+def test_publication_validates_live_despite_a_planted_pass(home):
+    store = SqlFleetConfigRevisionStore({}, broker=object(), history=object())
+    _plant(BAD)
+    _plant(hq_document_validation.with_fleet_json(BAD))
+    _drop_process_memos()
+    with pytest.raises(SqlConfigError, match="workspace"):
+        store.publish_snapshot(BAD, expected_revision=HEAD)
+
+
+class _Cursor:
+    def execute(self, statement, *args):
+        self.statement = statement
+
+    def fetchall(self):
+        if "information_schema" in self.statement:
+            return [(name,) for name in hq_sql_config.TABLES]
+        return []
+
+
+class _Connection:
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_the_publication_base_read_validates_live_despite_a_planted_pass(home, monkeypatch):
+    store = SqlFleetConfigRevisionStore(
+        {"publisher": {"read_timeout": 30, "write_timeout": 30}}, broker=object()
+    )
+    sql = _Statements(BAD)
+    monkeypatch.setattr(store, "_open", lambda role, **_: (_Connection(), None))
+    monkeypatch.setattr(store, "_identity", lambda cursor, role: None)
+    monkeypatch.setattr(store, "_head", lambda cursor: HEAD)
+    monkeypatch.setattr(
+        hq_sql_config, "_bounded_cursor", lambda *a, **k: contextlib.nullcontext(_Cursor())
+    )
+    monkeypatch.setattr(hq_sql_config, "runtime_statements", lambda cursor: sql)
+    _plant(BAD)
+    _drop_process_memos()
+    with pytest.raises(hq_sql_config.SqlConfigDocumentInvalid, match="workspace"):
+        store._publication_preflight(
+            DOCUMENTS,
+            expected_revision=HEAD,
+            allow_invalid_previous=False,
+            explicit_adoption=False,
+        )
+    assert sql.reads == 1
+
+
+def test_the_storage_version_check_is_not_behind_the_record(home):
+    _plant(DOCUMENTS)
+    _drop_process_memos()
+    with config_store._remembered_validation():
+        with pytest.raises(SqlConfigError, match="storage version"):
+            hq_sql_config._validate_carrier(DOCUMENTS, version=2)
+
+
+def test_the_schema_version_guard_is_not_behind_the_record(home):
+    document = {"schema_version": 999}
+    with config_store._remembered_validation():
+        key = validation_verdicts.mapping_key("fleet", document)
+        validation_verdicts.record("settings", key)
+    with config_store._remembered_validation():
+        assert validation_verdicts.passed("settings", key)
+        with pytest.raises(config.ConfigError, match="schema_version|newer|upgrade"):
+            config_store._validate_settings(config._facade(), document, scope="fleet")
+
+
+def test_a_directory_of_another_owner_alone_means_full_validation(home, validated, monkeypatch):
     _read()
-    validated.clear()
-    hq_document_validation.validate_documents(DOCUMENTS)  # no block: every publisher's call
-    assert validated == ["fleet.yaml"]
+    directory = _directory(home)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        if Path(path) == directory:
+            fields = list(info)
+            fields[4] += 1  # st_uid; the entry itself is still ours
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(validation_verdicts.os, "lstat", lstat)
+    _read()
+    assert validated == ["fleet.yaml", "fleet.yaml"]
 
 
 # ---- switches ----------------------------------------------------------------------------
@@ -375,10 +575,7 @@ def test_the_entry_and_the_directory_stay_bounded(home):
     keys = json.loads(_entry(home).read_text())["passed"]["documents"]
     assert keys == [f"key-{i}" for i in range(3, validation_verdicts.MAX_KEYS + 3)]
     for index in range(config_store.SHARED_EFFECTIVE_MAX_ENTRIES + 3):
-        with validation_verdicts.remembering(
-            _directory(home), hashlib.sha256(str(index).encode()).hexdigest(),
-            read=config_store._owner_only_bytes, write=config_store._write_shared,
-        ):  # fmt: skip
+        with _remembering(_directory(home), hashlib.sha256(str(index).encode()).hexdigest()):
             validation_verdicts.record("documents", "key")
     assert len(list(_directory(home).iterdir())) == config_store.SHARED_EFFECTIVE_MAX_ENTRIES
 
