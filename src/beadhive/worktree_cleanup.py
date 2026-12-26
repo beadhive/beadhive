@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -162,14 +163,22 @@ class RemovalLoss:
 
     files: tuple = ()
     reason: str = ""  # why it cannot be told
+    commits: tuple = ()  # ``precious.LooseCommits``
+    tree: str = ""  # where they are, for the command that saves them
 
     def __bool__(self) -> bool:
-        return bool(self.files or self.reason)
+        return bool(self.files or self.commits or self.reason)
 
     def describe(self) -> str:
         parts = []
         if self.files:
             parts.append(f"it holds files that may exist nowhere else: {self.named(20)}")
+        for loose in self.commits:
+            parts.append(
+                f"{loose.held_by} holds {loose.count} commit(s) that no branch, tag, stash or "
+                f"remote reaches, the newest {loose.sha}; save them with "
+                f"`git -C {shlex.quote(self.tree)} branch saved/{loose.sha[:12]} {loose.sha}`"
+            )
         if self.reason:
             parts.append(self.reason)
         return "; ".join(parts)
@@ -177,6 +186,7 @@ class RemovalLoss:
     def deleted(self) -> str:
         """What ``--discard`` let go, for the message after the removal."""
         parts = [self.named()] if self.files else []
+        parts += [f"{loose.count} commit(s) up to {loose.sha}" for loose in self.commits]
         if self.reason:
             parts.append(f"removed without a complete check: {self.reason}")
         return "; ".join(parts)
@@ -184,17 +194,34 @@ class RemovalLoss:
     def named(self, limit: int = 0) -> str:
         return precious.describe(self.files, limit or len(self.files))
 
+    def only_commits(self) -> bool:
+        """Whether saving the commits is all it takes: nothing else holds the worktree."""
+        return bool(self.commits) and not (self.files or self.reason)
+
     def records(self) -> list[dict]:
-        return [{"path": f.path, "bytes": f.bytes, "note": f.note} for f in self.files]
+        """For ``--json``: the files, then the commits under the same keys."""
+        files = [{"path": f.path, "bytes": f.bytes, "note": f.note} for f in self.files]
+        return files + [
+            {
+                "path": c.at,
+                "bytes": 0,
+                "note": f"{c.count} commit(s) held by {c.held_by}",
+                "commit": c.sha,
+                "count": c.count,
+            }
+            for c in self.commits
+        ]
 
 
 def impl_removal_loss(
     cfg, entry, path, *, uncommitted: bool = False, purge: bool = False
 ) -> RemovalLoss:
-    """Judge the checkout at *path* by :func:`precious.scan_worktree`.  With ``uncommitted`` its
-    tracked changes and untracked files count too, and are asked about last, so work written
-    during the scan is seen.  With ``purge`` the path is a main clone about to be deleted, and
-    the files bh and bd write again do not count.  A path that does not exist holds nothing."""
+    """Judge the checkout at *path* by :func:`precious.scan_worktree` and
+    :func:`precious.loose_commits`.  With ``uncommitted`` its tracked changes and untracked files
+    count too.  Commits and changes are asked about after the scan, so work written while it ran
+    is seen.  With ``purge`` the path is a main clone about to be deleted: the files bh and bd
+    write again do not count, and its commits are the retire assessment's to judge, since every
+    ref goes with it.  A path that does not exist holds nothing."""
     try:
         os.stat(path)
     except FileNotFoundError:
@@ -216,6 +243,12 @@ def impl_removal_loss(
             for item in found
             if item.category == "unscanned"
         ]
+    commits: list = []
+    if not purge:
+        try:
+            commits = precious.loose_commits(path)
+        except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+            reasons.append(f"its HEAD could not be read ({type(exc).__name__})")
     if uncommitted and _wt_dirty(str(path)):
         try:
             changed = precious.uncommitted(path)
@@ -225,7 +258,7 @@ def impl_removal_loss(
         files += [item for item in changed if item.path not in listed]
         if not changed:
             reasons.append("its uncommitted changes could not be read")
-    return RemovalLoss(tuple(files), "; ".join(reasons))
+    return RemovalLoss(tuple(files), "; ".join(reasons), tuple(commits), str(path))
 
 
 def impl_removal_blocker(path) -> str:
@@ -317,8 +350,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     remove per E30/bh-cb4jo.2) is `beadhive_worktrees.execute_removal` (bh-qdezo.7, moved
     verbatim); telemetry, the CLI exit-code contract, and metadata invalidation stay here.
 
-    A worktree holding files found nowhere else is refused unless ``discard``, which ``force``
-    never implies (bh-9yrn.4).  ``judged`` is a caller that has just done that check itself."""
+    A worktree holding files or commits found nowhere else is refused unless ``discard``, which
+    ``force`` never implies (bh-9yrn.4).  ``judged`` is a caller that has just done that check
+    itself."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
     main = registry.hive_dir(entry)
@@ -355,6 +389,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
                 )
             )
         way = f"or delete it with: `{config.BINARY_ALIAS} {command}`{note}"
+        if loss.only_commits() and not note:  # once saved, no --discard is needed
+            plain = f"worktree rm {target.name} --hive {hive}{' --force' if force else ''}"
+            way = f"then run `{config.BINARY_ALIAS} {plain}`, {way}"
         if blocker:
             way = f"--discard cannot delete it either: {blocker}"
         typer.echo(
@@ -458,7 +495,7 @@ def impl__prune_report_skipped(skipped: list) -> None:
 
 
 def _held_reason(cfg, entry, path) -> str:
-    """Why the ignored files of the worktree at *path* keep it, else ``""``."""
+    """Why the ignored files or unnamed commits of the worktree at *path* keep it, else ``""``."""
     return _removal_loss(cfg, entry, path).describe()
 
 
@@ -629,9 +666,9 @@ def impl_reclaim_merged(hive, ref) -> bool:
     """Remove a MERGED bead's or epic's worktree after a clean ``work merge`` / ``finish`` /
     ``land``. The branch stays; an epic's caller deletes it, and only when this returned True.
     Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``)
-    or an unreadable status is kept with a warning, and so is one holding ignored files worth
-    keeping (``precious.scan_worktree``, as ``prune``; ordinary output like ``.venv`` does not
-    count) or one that cannot be scanned.
+    or an unreadable status is kept with a warning, and so is one ``removal_loss`` holds, as
+    ``prune``: ignored files worth keeping (ordinary output like ``.venv`` does not count),
+    commits no branch, tag, stash or remote reaches, or something that cannot be read.
     Returns True iff the worktree was removed or already absent."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
@@ -639,7 +676,8 @@ def impl_reclaim_merged(hive, ref) -> bool:
     if not target.exists():
         return True
     # The scan first and the status last: work written while the scan ran is still seen.
-    held = _held_reason(cfg, entry, target)
+    loss = _removal_loss(cfg, entry, target)
+    held = loss.describe()
     # Explicit flags: the user's git config can hide untracked files and submodule edits.
     flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
     # quotepath: a name that is not UTF-8 must arrive as an escape, not fail to decode.
@@ -650,7 +688,7 @@ def impl_reclaim_merged(hive, ref) -> bool:
         why = "; ".join(
             part for part in ("uncommitted changes (or unreadable status)" * dirty, held) if part
         )
-        flag = " --force" * dirty + " --discard" * bool(held)
+        flag = " --force" * dirty + " --discard" * (bool(loss) and not loss.only_commits())
         typer.echo(
             f"⚠ kept {target} and its branch: {why}; the branch is merged — save what you need, "
             f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']}"
