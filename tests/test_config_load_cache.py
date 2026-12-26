@@ -11,6 +11,7 @@ calls), and the clock is faked; nothing sleeps.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -345,8 +346,15 @@ def host(tmp_path, monkeypatch, now):
     config_store.clear_load_cache()
 
 
-def _load() -> dict:
-    """One ``bh`` process's effective-config read (its in-process derivation memo dropped)."""
+@pytest.fixture(autouse=True)
+def _restore_writership(monkeypatch):
+    monkeypatch.setattr(config_store, "_startup_writer", False)
+
+
+def _load(*, command: bool = True) -> dict:
+    """One ``bh`` process's effective-config read (its in-process derivation memo dropped).
+    Without `command` it is a service: not a ``bh`` command, so it never writes the entry."""
+    config_store._startup_writer = command
     with config_store._sql_effective_lock:
         config_store._sql_effective.clear()
     return config.load()
@@ -354,7 +362,9 @@ def _load() -> dict:
 
 def _entries() -> list[Path]:
     directory = config.home() / "state" / config_store.SHARED_EFFECTIVE_DIR
-    return sorted(p for p in directory.glob("*.json") if not p.name.startswith("host-"))
+    return sorted(
+        p for p in directory.glob("*.json") if not p.name.startswith(("host-", "service-"))
+    )
 
 
 def _entry() -> Path:
@@ -1291,6 +1301,167 @@ def test_a_relative_host_path_marks_the_entry_stale(api_host, monkeypatch, tmp_p
     assert entry["host_path"] is None
 
 
+def _counted_writer() -> None:
+    """A CLI process that reads live, writes the entry and records its count."""
+    config_store._entry_in_use, config_store._nudge_count = None, 0
+    _load()
+    config_store.note_startup_nudges()
+
+
+def _service_load() -> dict:
+    """A fresh service process (a timer unit, the daemon, MCP) reading the config."""
+    config_store._entry_in_use, config_store._nudge_count = None, 0
+    return _load(command=False)
+
+
+@pytest.mark.parametrize("before", ["absent", "expired", "counted"])
+def test_a_service_leaves_the_entry_and_the_next_command_counts_one(api_host, now, before):
+    store, _ = api_host
+    if before != "absent":
+        _counted_writer()
+        if before == "expired":
+            now[0] += VALID_FOR
+    was = [path.read_bytes() for path in _entries()]
+    _service_load()
+    config_store.note_startup_nudges()  # never reached by a service; must not write either way
+    assert [path.read_bytes() for path in _entries()] == was
+    _counted_writer()
+    assert _native_answerable(_entry_json())
+    assert _entry_json()["valid_until"] > now[0]
+
+
+def test_the_extra_live_reads_of_a_minute_of_timer_activity(api_host, now):
+    """``beadhive-heartbeat`` and ``beadhive-session-renew`` run once a minute, together;
+    ``-heartbeat-conformance`` every fifth; each loads the config several times. A command
+    follows within the window: it cannot use what a service read, so it reads once itself."""
+    store, _ = api_host
+
+    def minute(services: int) -> int:
+        now[0] += 60
+        before = store.reads
+        for _ in range(services):
+            _become_a_service()
+            for _ in range(5):
+                config.load()
+        _counted_writer()
+        return store.reads - before
+
+    assert (minute(2), minute(3)) == (2, 2)  # one for the services, one for the command
+
+
+def _become_a_service() -> None:
+    """A fresh service process: not a ``bh`` command, so it may not write the command's entry."""
+    config_store._entry_in_use, config_store._nudge_count = None, 0
+    config_store._startup_writer = False
+    with config_store._sql_effective_lock:
+        config_store._sql_effective.clear()
+
+
+def _service_entries() -> list[Path]:
+    directory = config.home() / "state" / config_store.SHARED_EFFECTIVE_DIR
+    return sorted(directory.glob("service-*.json"))
+
+
+@pytest.mark.parametrize("fixture", ["api_host", "host"], ids=["api", "sql"])
+def test_a_service_reads_hq_once_for_many_loads(request, fixture):
+    """A beat or a renewal: one process, many loads, as many live reads as on main (one)."""
+    store = request.getfixturevalue(fixture)[0]
+    _become_a_service()
+    for _ in range(10):
+        config.load()
+    assert store.reads == 1 and _entries() == []
+
+
+def test_a_conformance_run_reads_hq_once(api_host):
+    from beadhive import heartbeat_report
+
+    store, _ = api_host
+    hives = "".join(
+        f"- provider: github\n  org: planted\n  repo: r{n}\n  prefix: p{n}\n  kind: org-native\n"
+        for n in range(5)
+    )
+    store.publish(SHARED_FLEET + "managed_repos:\n" + hives)
+    store.write_floor()
+    _become_a_service()
+    heartbeat_report.measure_conformance(caps={}, host_id="planted")
+    assert store.reads == 1 and _entries() == []
+
+
+def test_a_command_after_its_startup_reads_hq_once_per_window(api_host, now):
+    """A long ``bh host`` or ``bh work`` process: once the window ends, one live read serves its
+    later loads, as on main, and the command's entry is not rewritten."""
+    store, _ = api_host
+    _counted_writer()
+    was = _entry().read_bytes()
+    now[0] += VALID_FOR
+    for _ in range(5):
+        config.load()
+    assert store.reads == 2 and _entry().read_bytes() == was
+
+
+def test_a_publish_reaches_a_service_when_it_did_before(api_host, now):
+    """A revision this host has verified is seen at the next load; one it has not, when the
+    window ends."""
+    store, _ = api_host
+    _become_a_service()
+    first = config.load()
+    store.publish(SHARED_FLEET + "delimiter: /\n")
+    assert config.load() == first and store.reads == 1
+    store.write_floor()  # another process verified revision 2
+    assert config.load()["delimiter"] == "/" and store.reads == 2
+    store.publish(SHARED_FLEET + "delimiter: ':'\n")
+    now[0] += VALID_FOR
+    assert config.load()["delimiter"] == ":" and store.reads == 3
+
+
+def test_a_service_is_served_the_newest_of_both_entries(api_host, now):
+    store, _ = api_host
+    _become_a_service()
+    config.load()
+    now[0] += 10
+    _counted_writer()  # its own read: the service's is not the command's
+    now[0] += VALID_FOR - 5  # the service's read has expired, the command's has not
+    _become_a_service()
+    config.load()
+    assert store.reads == 2
+
+
+def test_a_command_in_startup_never_uses_a_services_read(api_host):
+    store, _ = api_host
+    _become_a_service()
+    config.load()
+    assert _entries() == [] and len(_service_entries()) == 1
+    _counted_writer()
+    assert store.reads == 2 and _native_answerable(_entry_json())
+    config_store.clear_load_cache()  # a publish or config write on this host drops both
+    assert _entries() == [] and _service_entries() == []
+
+
+@pytest.mark.parametrize(
+    "argv, writes",
+    [
+        (["config", "get", "hq.mode"], True),
+        (["host", "status"], True),
+        (["mcp", "serve"], True),  # one counted entry at startup, nothing afterwards
+        (["work", "--help"], False),
+        (["host", "provision", "--dry-run"], False),
+        (["_service", "beadhive.heartbeat_sender", "beat"], False),
+    ],
+)
+def test_the_bh_entry_point_declares_who_may_write(monkeypatch, argv, writes):
+    import sys
+
+    from beadhive import cli, cli_entrypoint, cli_fastpath, service_launcher
+
+    monkeypatch.setattr(sys, "argv", ["bh", *argv])
+    monkeypatch.setattr(cli, "main", lambda: None)
+    monkeypatch.setattr(cli_fastpath, "app_for", lambda argv: None)
+    monkeypatch.setattr(service_launcher, "run_service", lambda argv: 0)
+    with contextlib.suppress(SystemExit):
+        cli_entrypoint.main()
+    assert config_store._startup_writer is writes
+
+
 def _fresh_cli_process() -> None:
     """A new ``bh`` process: no in-process memo, entry in use, nudge count or authority memo."""
     from beadhive import hq_authority_enforce
@@ -1304,6 +1475,7 @@ def _fresh_cli_process() -> None:
     hq_authority_enforce.reset_cache()
     config_store._entry_in_use = None
     config_store._nudge_count = 0
+    config_store.declare_startup_writer()
 
 
 def _run_cli(monkeypatch, argv: list[str]):

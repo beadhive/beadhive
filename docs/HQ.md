@@ -1242,14 +1242,23 @@ A later command serves it, with no HQ connection, only while all of these still 
 - the clock is inside the snapshot's own validity, which is `hq.sql.cache_ttl` (default 30 s, at
   most 300 s) on the SQL route and the service's validity on the api route.
 
-Anything else is a miss. The command then does the full live read with every check, as before, and
-rewrites the entry. A snapshot that a cache served (the elected-tenure record or the degraded
-hive-local fallback) never seeds an entry. Fleet transactions never read or write it, and a
-publish or config write on this host drops every entry. A revision published from another host is
-learned when the validity ends. A read that moved the restore floor seeds nothing; the next read
-on the settled floor does. While an entry is still valid a command does not contact HQ, so it also
-keeps working through a short HQ outage, for at most that validity. An api host without
+Anything else is a miss. The command then does the full live read with every check, as before, and,
+rewrites its file. A snapshot that a cache served (the elected-tenure record or the degraded
+hive-local fallback) never seeds an entry. Fleet transactions never read or write it, and a publish
+or config write on this host drops every entry. A revision published from another host is learned
+when the validity ends. A read that moved the restore floor seeds nothing; the next read on the
+settled floor does. While an entry is still valid a command does not contact HQ, so it also keeps
+working through a short HQ outage, for at most that validity. An api host without
 `hq.api.floor_path` has no restore floor to key on and keeps one live read per command.
+
+Only a `bh` command still in its startup writes the entry, because only it can record the
+[`nudges` count](#config-cache-schema-2). Every other process (`heartbeat_sender` beat, renew
+and conformance, also through `bh _service`; `bh-host-daemon`; `bh-mcp`; the frame bridge; any
+other module or library use; a command after its startup) writes a second file,
+`service-<name>`, which a command in startup and a native reader never open. Such a process
+reads whichever of the two was read from HQ last, under the same checks, so services make no
+more live reads than with one file. A command that follows only a service's read reads HQ once
+itself. A publish or config write on this host drops both.
 
 The entry holds the merged effective config that `config.load()` returns, so only that read is
 served from it. A command that reads the fleet layer on its own through `config.load_fleet()`
@@ -1294,7 +1303,10 @@ replacement for it. The native fields are:
   root's startup: `null` (a miss) until that root records the true count, `0` included, as its
   last step, after the diagnostics, telemetry start-up and the setup gate. The
   count depends on argv: with `--help`, `-h` or `--dry-run` anywhere in argv, or for shell
-  completion, the root skips those diagnostics and records nothing, so the entry stays `null`;
+  completion, the root skips those diagnostics and records nothing, so the entry stays `null`.
+  A live read does not replace an entry that already holds a count, is inside its window,
+  expires no later than the new one would and differs from it only in the count and the two
+  times. The count is never carried onto another write;
 - `stale`, set when a native input moved between the digests taken before the live read and
   after it, when the HOST bytes no longer parse to the mapping the payload came from, or when
   an operator settings file (a non-empty `BH_HQ_OPERATOR_SETTINGS`, or an operator verb's

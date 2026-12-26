@@ -456,6 +456,11 @@ struct Ask {
     full: bool,
     /// When the helper writes the entry.
     writes: Writes,
+    /// Whether a service process runs around each write.
+    service: Service,
+    /// Whether the helper keeps the entry files already there, instead of clearing them
+    /// before it writes.
+    keep: Keep,
     /// The runs' whole environment, instead of the world's.
     env: Option<Vec<(String, String)>>,
     /// The runs' clock, instead of [`NOW`].
@@ -473,6 +478,23 @@ enum Limit {
     #[default]
     None,
     OneByte,
+}
+
+/// Whether an oracle run runs a service process (not a `bh` command) before and after each
+/// write (its report's `service_entries`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Service {
+    #[default]
+    None,
+    AroundEachWrite,
+}
+
+/// Whether an oracle run starts from the entry files an earlier one left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Keep {
+    #[default]
+    Nothing,
+    Entries,
 }
 
 /// When the helper writes the entry.
@@ -512,6 +534,8 @@ fn oracle_asking(
         "closed_stderr": ask.streams,
         "closed_stdout": ask.closed_stdout,
         "full": ask.full,
+        "service": ask.service == Service::AroundEachWrite,
+        "keep_entries": ask.keep == Keep::Entries,
         "serve_only": ask.writes == Writes::Never,
         "write_once": ask.writes == Writes::Once,
         "bd_count": world.text(BD_RUNS),
@@ -537,6 +561,78 @@ fn oracle_asking(
         String::from_utf8_lossy(&out.stderr)
     );
     serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// bh-hoxky7.4: a service process (a timer unit, the daemon, MCP) never writes the command's
+/// entry, so whether that entry is absent, counted or expired, what the native reader is left
+/// with is what the next command counted, and a service's own read alone answers nothing.
+#[test]
+fn a_service_leaves_the_entry_for_the_next_command_to_count() {
+    let Some(root) = checkout_root() else {
+        skipped();
+        return;
+    };
+    let world = World::new("service", "");
+    let cases = CASES.get(..1).unwrap();
+    let only = cases.first().unwrap();
+    let first = |report: &Value, key: &str| at(report, key).as_array().unwrap().clone();
+    let around = |report: &Value| {
+        let runs = first(report, "service_entries");
+        let pair = runs.first().unwrap().as_array().unwrap().clone();
+        (pair.first().unwrap().clone(), pair.get(1).unwrap().clone())
+    };
+    let run = |keep: Keep, now: f64| {
+        let ask = Ask {
+            service: Service::AroundEachWrite,
+            keep,
+            now: Some(now),
+            ..Ask::default()
+        };
+        oracle_asking(&root, &world, FLEET, cases, &[], &ask)
+    };
+
+    // Absent: the service writes no entry, the command counts one.
+    let absent = run(Keep::Nothing, NOW);
+    let (before, after) = around(&absent);
+    assert_eq!(before, json!([]), "a service wrote an entry");
+    assert_eq!(Some(&after), first(&absent, "entries").first());
+    assert!(native(&world, &absent, only, NOW).is_ok());
+
+    // Counted: neither process rewrites it.
+    let counted = run(Keep::Entries, NOW + 1.0);
+    let (before, after) = around(&counted);
+    assert_eq!(before, after, "a service rewrote a counted entry");
+    assert_eq!(before, *first(&absent, "entries").first().unwrap());
+    assert!(native(&world, &counted, only, NOW + 1.0).is_ok());
+
+    // Expired: the service leaves it expired, the command counts a fresh one.
+    let later = NOW + 31.0;
+    assert!(native(&world, &counted, only, later).is_err());
+    let expired = run(Keep::Entries, later);
+    let (before, after) = around(&expired);
+    assert_eq!(
+        before,
+        *first(&absent, "entries").first().unwrap(),
+        "a service rewrote an expired entry"
+    );
+    assert_ne!(before, after, "the command counted no fresh entry");
+    assert!(native(&world, &expired, only, later).is_ok());
+
+    // A service's own read is not one the native reader answers from.
+    let directory = world.root.join("bh/state").join(entry::DIR);
+    for item in fs::read_dir(&directory).unwrap() {
+        let item = item.unwrap();
+        let name = item.file_name().into_string().unwrap();
+        if !name.starts_with("service-") && !name.starts_with("host-") {
+            fs::remove_file(item.path()).unwrap();
+        }
+    }
+    assert!(fs::read_dir(&directory).unwrap().any(|item| item
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("service-")));
+    assert!(native(&world, &expired, only, later).is_err());
 }
 
 /// The shared tables and digests: both sides name the same variables and inputs, and hash
