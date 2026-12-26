@@ -679,6 +679,72 @@ def uncommitted(path: str | Path) -> list[PreciousFile]:
     return _shown(found)
 
 
+#: The refs that outlive a worktree.  Its own ``refs/bisect``, ``refs/worktree`` and
+#: ``refs/rewritten`` are removed with it, so what only they reach does not count.
+_LASTING_REFS = ("refs/heads", "refs/tags", "refs/remotes", "refs/stash")
+#: Where a rebase or a bisect in progress notes the commit it will go back to.
+_STARTED_FROM = (
+    ("rebase-merge/orig-head", "the rebase in progress"),
+    ("rebase-apply/orig-head", "the rebase in progress"),
+    ("BISECT_START", "the bisect in progress"),
+)
+
+
+@dataclass(frozen=True)
+class LooseCommits:
+    """Commits a checkout holds that no branch, tag, stash or remote reaches."""
+
+    sha: str  # the newest one; a branch there keeps them all
+    count: int
+    held_by: str
+
+
+def loose_commits(path: str | Path) -> list[LooseCommits]:
+    """What removing the worktree at *path* would leave with no name: the commits at its detached
+    ``HEAD``, or where a rebase or bisect in progress started, that nothing in
+    :data:`_LASTING_REFS` reaches.  An unborn branch has none.  Raises when git cannot answer.
+    """
+    root = Path(path)
+    _require_worktree_root(root)
+
+    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return _run_git(["git", "-C", str(root), *args], capture=True, check=check)
+
+    def commit(name: str) -> str:
+        found = git("rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", check=False)
+        return found.stdout.strip() if found.returncode == 0 else ""
+
+    held: list[tuple[str, str]] = []
+    head = commit("HEAD")
+    if head:
+        held.append((head, "the detached HEAD"))
+    else:  # an unborn branch is the one way to have no commit here
+        branch = git("symbolic-ref", "--quiet", "HEAD").stdout.strip()
+        listed = git("for-each-ref", branch)
+        if listed.stdout.strip() or listed.stderr.strip():  # there, but it names no commit
+            raise ValueError(f"HEAD names no commit: {branch}")
+    for name, holder in _STARTED_FROM:
+        note = root / git("rev-parse", "--git-path", name).stdout.strip()
+        try:
+            start = note.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        sha = commit(start)
+        if not sha:
+            raise ValueError(f"{holder} started from something that names no commit")
+        held.append((sha, holder))
+
+    loose: dict[str, LooseCommits] = {}
+    for sha, holder in held:
+        reached = git(
+            "for-each-ref", "--count=1", "--format=%(refname)", f"--contains={sha}", *_LASTING_REFS
+        )
+        if not reached.stdout.strip() and sha not in loose:
+            alone = git("rev-list", "--count", sha, "--not", "--branches", "--tags", "--remotes")
+            loose[sha] = LooseCommits(sha, int(alone.stdout), holder)
+    return list(loose.values())
+
+
 def scan_folder(path: str | Path, folder: str, settings, cfg, entry) -> list[PreciousFile]:
     """What in one ignored folder of a worktree must be kept: *path* is the worktree root and
     *folder* a directory below it, relative to the root.  The names, repositories, exemptions and
@@ -734,8 +800,10 @@ __all__ = [
     "DEFAULT_PRECIOUS_GLOBS",
     "DEFAULT_PRECIOUS_MIN_BYTES",
     "DEFAULT_PRECIOUS_NAMES",
+    "LooseCommits",
     "PreciousFile",
     "describe",
+    "loose_commits",
     "scan_folder",
     "scan_precious",
     "scan_worktree",

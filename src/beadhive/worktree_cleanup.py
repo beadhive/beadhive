@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -162,14 +163,22 @@ class RemovalLoss:
 
     files: tuple = ()
     reason: str = ""  # why it cannot be told
+    commits: tuple = ()  # ``precious.LooseCommits``
+    tree: str = ""  # where they are, for the command that saves them
 
     def __bool__(self) -> bool:
-        return bool(self.files or self.reason)
+        return bool(self.files or self.commits or self.reason)
 
     def describe(self) -> str:
         parts = []
         if self.files:
             parts.append(f"it holds files that may exist nowhere else: {self.named(20)}")
+        for loose in self.commits:
+            parts.append(
+                f"{loose.held_by} holds {loose.count} commit(s) that no branch, tag, stash or "
+                f"remote reaches, the newest {loose.sha}; save them with "
+                f"`git -C {shlex.quote(self.tree)} branch saved/{loose.sha[:12]} {loose.sha}`"
+            )
         if self.reason:
             parts.append(self.reason)
         return "; ".join(parts)
@@ -177,6 +186,7 @@ class RemovalLoss:
     def deleted(self) -> str:
         """What ``--discard`` let go, for the message after the removal."""
         parts = [self.named()] if self.files else []
+        parts += [f"{loose.count} commit(s) up to {loose.sha}" for loose in self.commits]
         if self.reason:
             parts.append(f"removed without a complete check: {self.reason}")
         return "; ".join(parts)
@@ -191,10 +201,12 @@ class RemovalLoss:
 def impl_removal_loss(
     cfg, entry, path, *, uncommitted: bool = False, purge: bool = False
 ) -> RemovalLoss:
-    """Judge the checkout at *path* by :func:`precious.scan_worktree`.  With ``uncommitted`` its
-    tracked changes and untracked files count too, and are asked about last, so work written
-    during the scan is seen.  With ``purge`` the path is a main clone about to be deleted, and
-    the files bh and bd write again do not count.  A path that does not exist holds nothing."""
+    """Judge the checkout at *path* by :func:`precious.scan_worktree` and
+    :func:`precious.loose_commits`.  With ``uncommitted`` its tracked changes and untracked files
+    count too.  Commits and changes are asked about after the scan, so work written while it ran
+    is seen.  With ``purge`` the path is a main clone about to be deleted: the files bh and bd
+    write again do not count, and its commits are the retire assessment's to judge, since every
+    ref goes with it.  A path that does not exist holds nothing."""
     try:
         os.stat(path)
     except FileNotFoundError:
@@ -216,6 +228,12 @@ def impl_removal_loss(
             for item in found
             if item.category == "unscanned"
         ]
+    commits: list = []
+    if not purge:
+        try:
+            commits = precious.loose_commits(path)
+        except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+            reasons.append(f"its HEAD could not be read ({type(exc).__name__})")
     if uncommitted and _wt_dirty(str(path)):
         try:
             changed = precious.uncommitted(path)
@@ -225,7 +243,7 @@ def impl_removal_loss(
         files += [item for item in changed if item.path not in listed]
         if not changed:
             reasons.append("its uncommitted changes could not be read")
-    return RemovalLoss(tuple(files), "; ".join(reasons))
+    return RemovalLoss(tuple(files), "; ".join(reasons), tuple(commits), str(path))
 
 
 def impl_removal_blocker(path) -> str:
@@ -317,8 +335,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     remove per E30/bh-cb4jo.2) is `beadhive_worktrees.execute_removal` (bh-qdezo.7, moved
     verbatim); telemetry, the CLI exit-code contract, and metadata invalidation stay here.
 
-    A worktree holding files found nowhere else is refused unless ``discard``, which ``force``
-    never implies (bh-9yrn.4).  ``judged`` is a caller that has just done that check itself."""
+    A worktree holding files or commits found nowhere else is refused unless ``discard``, which
+    ``force`` never implies (bh-9yrn.4).  ``judged`` is a caller that has just done that check
+    itself."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
     main = registry.hive_dir(entry)
@@ -458,7 +477,7 @@ def impl__prune_report_skipped(skipped: list) -> None:
 
 
 def _held_reason(cfg, entry, path) -> str:
-    """Why the ignored files of the worktree at *path* keep it, else ``""``."""
+    """Why the ignored files or unnamed commits of the worktree at *path* keep it, else ``""``."""
     return _removal_loss(cfg, entry, path).describe()
 
 
@@ -629,9 +648,9 @@ def impl_reclaim_merged(hive, ref) -> bool:
     """Remove a MERGED bead's or epic's worktree after a clean ``work merge`` / ``finish`` /
     ``land``. The branch stays; an epic's caller deletes it, and only when this returned True.
     Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``)
-    or an unreadable status is kept with a warning, and so is one holding ignored files worth
-    keeping (``precious.scan_worktree``, as ``prune``; ordinary output like ``.venv`` does not
-    count) or one that cannot be scanned.
+    or an unreadable status is kept with a warning, and so is one ``removal_loss`` holds, as
+    ``prune``: ignored files worth keeping (ordinary output like ``.venv`` does not count),
+    commits no branch, tag, stash or remote reaches, or something that cannot be read.
     Returns True iff the worktree was removed or already absent."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
