@@ -307,23 +307,34 @@ def test_every_distribution_of_this_repo_counts_as_bhs_own():
     assert modules | {"beadhive"} == outside_code.OWN
 
 
+#: Note ``argv[1]`` twice in a fresh interpreter and print what was registered to run at exit.
+NOTE = """
+import atexit, gc, sys
+from beadhive_plugins.outside_code import note_import
+
+registered = []
+atexit.register = registered.append
+note_import(sys.argv[1])
+note_import(sys.argv[1])
+assert all(handler is gc.unfreeze for handler in registered)
+print(len(registered))
+"""
+
+
 @pytest.mark.parametrize(
-    "target,noted",
+    "target,registrations",
     [
-        ("beadlog_sources.git_reader:GitReader", False),
-        ("beadhive", False),
-        ("beadhive_extra.reader:Reader", True),
-        ("vendor.beadhive:Reader", True),
-        ("", True),
+        ("beadlog_sources.git_reader:GitReader", 0),
+        ("beadhive", 0),
+        ("beadhive_extra.reader:Reader", 1),
+        ("vendor.beadhive:Reader", 1),
+        ("", 1),
     ],
 )
-def test_note_import_decides_by_the_top_level_module(monkeypatch, target, noted):
-    registered = []
-    monkeypatch.setattr(outside_code.atexit, "register", registered.append)
-    monkeypatch.setattr(outside_code, "_noted", False)
-    outside_code.note_import(target)
-    outside_code.note_import(target)
-    assert registered == ([gc.unfreeze] if noted else [])
+def test_note_import_decides_by_the_top_level_module(target, registrations):
+    result = subprocess.run([sys.executable, "-c", NOTE, target], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == registrations
 
 
 def test_the_backfill_reader_loader_notes_its_target_first(monkeypatch):

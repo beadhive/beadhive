@@ -12,6 +12,8 @@ from __future__ import annotations
 import atexit
 import gc
 
+__all__ = ["OWN", "note_import"]
+
 #: The top-level modules of bh's own distributions.
 OWN = frozenset(
     {
