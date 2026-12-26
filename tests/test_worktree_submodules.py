@@ -207,6 +207,15 @@ def _moved_pointer(tree):
     return f"{SUB} (submodule commit that is not committed)"
 
 
+def _staged_without_a_checkout(tree):
+    """Staged, then deinitialized: the folder is empty and only the store's index has it."""
+    (tree / SUB / "staged.txt").write_text("planted\n")
+    _git("add", "staged.txt", cwd=tree / SUB)
+    _git("submodule", "deinit", "-q", "-f", SUB, cwd=tree)
+    assert _is_clean(tree) and not any((tree / SUB).iterdir())
+    return SUB
+
+
 def _is_clean(tree) -> bool:
     return not _git("status", "--porcelain", cwd=tree).stdout.strip()
 
@@ -275,6 +284,7 @@ FILES = {
     "lost-dot-git": (_plain, _lost_dot_git),
     "nested-lost-dot-git": (_add_nested, _nested_lost_dot_git),
     "moved-pointer": (_plain, _moved_pointer),
+    "staged-without-checkout": (_plain, _staged_without_a_checkout),
 }
 HELD = COMMITS | FILES
 
@@ -612,6 +622,7 @@ def test_hive_teardown_refuses_for_a_submodule_until_discarded(
         "hidden-skip-worktree",
         "deinitialized-with-files",
         "lost-dot-git",
+        "staged-without-checkout",
     ],
 )
 def test_purge_refuses_for_what_the_main_clones_submodules_hold(world, beads, capsys, row):
@@ -630,7 +641,10 @@ def test_purge_refuses_for_what_the_main_clones_submodules_hold(world, beads, ca
     assert not clone.exists()
 
 
-@pytest.mark.parametrize("row", ["ignored", "hidden-assume-unchanged", "deinitialized-many-files"])
+@pytest.mark.parametrize(
+    "row",
+    ["ignored", "hidden-assume-unchanged", "deinitialized-many-files", "staged-without-checkout"],
+)
 def test_status_shows_a_worktree_held_for_a_submodule_file(hive, fakebd, row):
     tree = _claimed(hive, fakebd, lambda t: None)
     named = _arrange(tree, row)

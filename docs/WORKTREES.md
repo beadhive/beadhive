@@ -825,6 +825,9 @@ all of it goes with the worktree:
 - Any file in a submodule folder that is not empty and has no `.git`, as after
   `git submodule deinit -f`. Only an empty folder holds nothing.
 - A submodule pointer that is not committed.
+- Staged changes, or an operation in progress, in the store of a submodule that has no checkout,
+  as after `git submodule deinit` or `git rm`. The message prints the command that writes the
+  staged files into a folder beside the worktree.
 - A submodule that cannot be read.
 
 Nested submodules are covered, and so are embedded ones with their own `.git` folder and the
@@ -870,6 +873,68 @@ The check reads names and file types only.
 
 `prune` scans each worktree again right before removing it. `prune`, `merge` and `finish` ask
 for commits and uncommitted changes after that scan, so work written while it ran is seen.
+
+### A worktree whose folder is gone
+
+Git keeps a record of each linked worktree in the main clone, in `.git/worktrees/<name>/`. When
+the folder is deleted by hand, or purged from a temporary directory, the record is all that is
+left, and it can be the only place that holds work. `bh` never runs `git worktree prune`. It
+drops one record at a time, and only a **plainly empty** one: all of
+
+- no submodule commit that its remote does not have, and no staged change or operation in
+  progress in a submodule store;
+- `HEAD` names a branch that exists, or a commit a branch, tag, stash or remote reaches;
+- the index equals `HEAD`;
+- no merge, rebase, cherry-pick, revert, sequencer or bisect in progress;
+- no refs of its own (`refs/worktree/`, `refs/bisect/`, `refs/rewritten/`);
+- `config.worktree` has nothing beyond sparse checkout and what `bh` writes when it stamps a
+  worktree (`user.*`, signing, `beadhive.*`).
+
+Anything else, or a check that cannot run, keeps the record. So does a folder that is still
+there without its `.git` file, and a locked record is left to git. A record without a readable
+`HEAD` is held too. In a submodule store, a file only deleted from the index does not count:
+git empties that index itself (`git switch --recurse-submodules`), and the file is in the commit.
+`status` and `prune` show
+such a worktree as `HELD`. `rm` (also with `--force`), `claim`, `assign`, `resume` of the same
+bead or path, the cleanup after a `merge` or `finish`, and `retire --purge` keep it and say what
+it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone. A refused
+`claim` also prints the command that gives the record up (`bh worktree rm <id> --hive <prefix>
+--discard`), and `abandon --rm` works on a worktree whose folder is gone.
+
+A record is dropped by its own directory, never with `git worktree remove <path>`: that looks
+the record up by path and deletes the folder too, which may be a new worktree by then. Just
+before, `bh` checks again that the record is the one it judged, that its `.git` file is still
+missing and that it is not locked. It then moves the record out of `worktrees/` (to
+`.git/bh/dropping-*`), where `git worktree add` and `repair` cannot reach it, checks once more
+and deletes it, or moves it back if the folder returned. Only a record judged plainly empty, or
+one given up with `--discard`, is dropped at all. One that holds something and changes while it
+is checked (its folder or a lock comes and goes) is still held; `claim` neither refuses for it nor
+drops it, and git says why the attach fails. What remains is a `git` command that
+read the record before the move and writes to it afterwards. `scripts/local-build.sh` clears
+only the entry of its own build worktree.
+
+To get the work back, recreate the folder and let git attach it again. `git worktree repair`
+takes **no path** here: given the path of a folder that has no `.git` file, it fails.
+
+```text
+mkdir -p <path> && git -C <main clone> worktree repair
+git -C <path> checkout-index -a     # the files, as last staged
+```
+
+If the record's index cannot be read, the message adds a command between the two that keeps a
+copy of it beside the worktree and starts a new one with `git read-tree HEAD`; what was staged
+is then only in that copy. Pasting the command again does nothing, and an earlier copy is never
+overwritten.
+
+Everything the record held is then in an ordinary worktree, and the checks and save commands
+below apply to it. A folder that was **moved** needs only `git -C <main clone> worktree repair
+<new path>`. Staged changes inside a submodule are not checked out again by `submodule update`;
+the message prints the command that writes them into a folder beside the worktree.
+`--discard`, in `rm` and `retire --purge`, deletes the record with what it holds.
+
+Not covered: a commit only a reflog names (as with any removal), edits that were never staged
+(they went with the folder), and git's own `git worktree prune` and `git gc`, which drop these
+records without asking `bh` (`gc.worktreePruneExpire` sets how old they must be).
 
 ### Removing on purpose: `--discard`
 
@@ -1103,7 +1168,9 @@ them with `bh worktree prune` once HQ is back.
 Removal refreshes registration, locks, HEAD, merge/publication ancestry, Git operation
 markers, validation markers, presenter bindings, claim records, precious files and the
 process table before `git worktree remove` (never `--force`), and branches are never
-deleted. `--repo` also prunes that repository's stale admin entries (`git worktree prune`).
+deleted. `--repo` also lists a repository that has records of missing worktrees, under
+`stale_admin`, and leaves them: [such a record may hold work](#a-worktree-whose-folder-is-gone),
+which `bh worktree prune` judges.
 
 Exit status: `0` the run completed (kept targets are expected), `1` a removal failed or a path
 named on the command line was kept, `2` usage. When `bh worktree rm`/`prune` hit

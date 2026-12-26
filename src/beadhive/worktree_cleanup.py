@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +18,9 @@ from pathlib import Path
 import typer
 
 from beadhive_worktrees import (
+    WorktreeHandle,
+    WorktreeManagerError,
+    WorktreeRemoved,
     execute_removal,
     reclaim_empty_parents,
     split_safe_skipped,
@@ -167,14 +172,15 @@ class RemovalLoss:
     commits: tuple = ()  # ``precious.LooseCommits``
     tree: str = ""  # where they are, for the command that saves them
     submodules: bool = False  # git then wants --force for the removal
+    gone: str = ""  # its folder is gone: what only its record keeps, and the way back
 
     def __bool__(self) -> bool:
-        return bool(self.files or self.commits or self.reason)
+        return bool(self.files or self.commits or self.reason or self.gone)
 
     def describe(self, limit: int = 0) -> str:
         """With *limit*, for a command that offers no ``--discard``, so many files are named."""
         parts = []
-        listed = bool(self.files or self.reason)
+        listed = bool(self.files or self.reason or self.gone)
         drop = "then --discard is still needed; it drops only what else is listed here"
         if self.files:
             parts.append(f"it holds files that may exist nowhere else: {self.named(limit)}")
@@ -201,6 +207,8 @@ class RemovalLoss:
             )
         if self.reason:
             parts.append(self.reason)
+        if self.gone:
+            parts.append(self.gone)
         return "; ".join(parts)
 
     def deleted(self) -> str:
@@ -209,6 +217,8 @@ class RemovalLoss:
         parts += [f"{loose.count} commit(s) up to {loose.sha}" for loose in self.commits]
         if self.reason:
             parts.append(f"removed without a complete check: {self.reason}")
+        if self.gone:
+            parts.append("the record of a worktree whose folder is gone")
         return "; ".join(parts)
 
     def named(self, limit: int = 0) -> str:
@@ -217,7 +227,7 @@ class RemovalLoss:
     def only_commits(self) -> bool:
         """Whether saving the commits is all it takes: nothing else holds the worktree."""
         saved = all(loose.releases for loose in self.commits)
-        return bool(self.commits) and saved and not (self.files or self.reason)
+        return bool(self.commits) and saved and not (self.files or self.reason or self.gone)
 
     def records(self) -> list[dict]:
         """For ``--json``: the files, then the commits under the same keys."""
@@ -242,7 +252,9 @@ def impl_removal_loss(
     count too.  Commits and changes are asked about after the scan, so work written while it ran
     is seen.  With ``purge`` the path is a main clone about to be deleted: the files bh and bd
     write again do not count, and its commits are the retire assessment's to judge, since every
-    ref goes with it.  A path that does not exist holds nothing."""
+    ref goes with it.  A path that does not exist holds what its record alone keeps."""
+    if not purge and (records := _gone_records(entry, path)):
+        return _records_loss(registry.hive_dir(entry), records)
     try:
         os.stat(path)
     except FileNotFoundError:
@@ -291,6 +303,183 @@ def impl_removal_loss(
         if not changed:
             reasons.append("its uncommitted changes could not be read")
     return RemovalLoss(tuple(files), "; ".join(reasons), tuple(commits), str(path), submodules)
+
+
+def _gone_records(entry, path) -> list:
+    """The records of the worktree at *path* when its folder or ``.git`` file is gone; git can
+    hold more than one.  A hive that git cannot read has none to drop."""
+    if entry is None or precious.has_dot_git(path):
+        return []
+    try:
+        wanted = os.path.realpath(path)
+        found = precious.gone_worktrees(registry.hive_dir(entry))
+    except Exception:  # noqa: BLE001 — no record is read, so none is dropped
+        return []
+    return [gone for gone in found if os.path.realpath(gone.path) == wanted]
+
+
+def has_record(entry, path) -> bool:
+    return bool(_gone_records(entry, path))
+
+
+@dataclass(frozen=True)
+class _Droppable:
+    """A record that may be deleted.  Made only for one judged plainly empty, or given up with
+    ``--discard``."""
+
+    gone: precious.GoneWorktree
+
+
+@dataclass(frozen=True)
+class _Judgement:
+    """What one record was found to be: ``droppable``, or holding ``loss``.  A held one that
+    ``changed`` under its checks is still held."""
+
+    loss: RemovalLoss = RemovalLoss()
+    changed: bool = False
+    droppable: _Droppable | None = None
+
+
+def _judge(main: Path, gone) -> _Judgement:
+    holds = precious.record_holds(gone)
+    if not holds:
+        return _Judgement(droppable=_Droppable(gone))
+    return _Judgement(loss=_held_loss(main, gone, holds), changed=precious.changed(gone))
+
+
+def _held_loss(main: Path, gone, holds) -> RemovalLoss:
+    path, root = precious._quote(str(gone.path)), precious._quote(str(main))
+    found = f" and its record holds {', '.join(holds.found)}" if holds.found else ""
+    way = f"bring it back with `mkdir -p {path} && git -C {root} worktree repair`"
+    if holds.unreadable_index:  # nothing staged can be read from it; keep it all the same
+        keep = f"{gone.path}.index-broken"
+        number = 1
+        while os.path.lexists(keep):  # never over an earlier copy
+            number += 1
+            keep = f"{gone.path}.index-broken-{number}"
+        keep, index = precious._quote(keep), precious._quote(str(gone.record / "index"))
+        start = f"cp {index} {keep} && git -C {path} read-tree HEAD"
+        way += f", then `test -e {keep} || {{ {start}; }}` starts a new index"
+    way += f", then `git -C {path} checkout-index -a` writes its files back as last staged"
+    way += f" (a moved folder: `git -C {root} worktree repair <new path>`)"
+    text = f"its folder is gone{found}; {way}"
+    return RemovalLoss(commits=holds.commits, tree=str(gone.path), gone=text)
+
+
+def _records_loss(main: Path, records: list) -> RemovalLoss:
+    """What the records of one path hold, together."""
+    return _together([_judge(main, gone) for gone in records])
+
+
+def _together(judged: list) -> RemovalLoss:
+    losses = [item.loss for item in judged if item.loss]
+    if not losses:
+        return RemovalLoss()
+    return RemovalLoss(
+        commits=tuple(commit for loss in losses for commit in loss.commits),
+        tree=losses[0].tree,
+        gone="; ".join(loss.gone for loss in losses),
+    )
+
+
+def _drop_record(record: _Droppable) -> bool:
+    """Delete the judged record itself.  Never through git by path: that takes the first record
+    naming the path, and the folder with it.  The record is first moved out of ``worktrees/``,
+    where neither ``git worktree add`` nor ``repair`` sees it, and checked once more there; a
+    folder that has returned gets it back.  False when it was kept."""
+    gone = record.gone
+    if not precious.still_gone(gone, gone.record):
+        return False
+    try:
+        parent = gone.record.parent.parent / "bh"
+        parent.mkdir(exist_ok=True)
+        parking = Path(tempfile.mkdtemp(prefix="dropping-", dir=parent))
+    except OSError:
+        return False
+    parked = parking / gone.record.name
+    try:
+        os.rename(gone.record, parked)
+    except OSError:  # another process took it first
+        parking.rmdir()
+        return False
+    if precious.still_gone(gone, parked):
+        shutil.rmtree(parking, ignore_errors=True)
+        return True
+    try:
+        # ``git gc`` and ``prune`` remove it when the parked record was the only one
+        gone.record.parent.mkdir(exist_ok=True)
+        os.rename(parked, gone.record)
+        parking.rmdir()
+    except OSError:
+        # a new record took its place while it was away: the judged, empty one is done with
+        if os.path.lexists(gone.record) and precious.same_record(gone, parked):
+            shutil.rmtree(parking, ignore_errors=True)
+            return False
+        typer.echo(f"⚠ a worktree record changed while it was dropped; kept at {parked}", err=True)
+    return False
+
+
+def _drop_gone(main: Path, path: Path, records: list, *, discard: bool) -> WorktreeRemoved:
+    """The removal of a worktree whose folder is gone: its records, and nothing on disk.  Without
+    ``discard`` each is judged again here, and only a plainly empty one goes."""
+    droppable = [_Droppable(g) if discard else _judge(main, g).droppable for g in records]
+    if not all([item is not None and _drop_record(item) for item in droppable]):
+        why = "its record holds something, is locked, or changed since it was checked; it was kept"
+        typer.echo(f"✗ {path}: {why}", err=True)
+        raise WorktreeManagerError(path, 1, why)
+    return WorktreeRemoved(WorktreeHandle.for_removal(main, path))
+
+
+def impl_drop_empty_records(main: Path) -> set[str]:
+    """Drop each record of *main* whose folder is gone and that is plainly empty, as ``git
+    worktree prune`` would.  The others stay.  Returns the paths left with no record."""
+    try:
+        gone = precious.gone_worktrees(main)
+    except Exception:  # noqa: BLE001 — nothing read, nothing dropped
+        return set()
+    dropped, kept = set(), set()
+    for item in gone:
+        droppable = _judge(main, item).droppable
+        done = droppable is not None and _drop_record(droppable)
+        (dropped if done else kept).add(str(item.path))
+    return dropped - kept
+
+
+def impl_free_for_attach(entry, main: Path, target: Path, branch: str) -> None:
+    """Before *branch* is attached at *target*: drop the records of gone folders that are in the
+    way, those at that path or on that branch, and refuse when one holds anything."""
+    try:
+        gone = precious.gone_worktrees(main)
+    except Exception:  # noqa: BLE001 — nothing is dropped; git says why the attach fails
+        return
+    wanted = os.path.realpath(target)
+    in_the_way = [
+        item
+        for item in gone
+        if not item.locked and (os.path.realpath(item.path) == wanted or item.branch == branch)
+    ]
+    judged = [(item, _judge(main, item)) for item in in_the_way]
+    for item, found in judged:
+        # one that changed under its checks is another process's: neither refused nor dropped,
+        # and git says why the attach fails
+        if found.loss and not found.changed:
+            loss = found.loss
+            give_up = f"git -C {precious._quote(str(main))} worktree remove "
+            give_up += precious._quote(str(item.path))
+            if os.path.realpath(item.path) == wanted:
+                prefix = entry.get("prefix", "")
+                leaf = precious._quote(target.name)
+                give_up = f"{config.BINARY_ALIAS} worktree rm {leaf} --hive {prefix}"
+                give_up += " --discard"
+            typer.echo(
+                f"✗ not attaching {branch} at {target}: {item.path}: {loss.describe()}\n"
+                f"  Nothing was changed. To give it up: `{give_up}`",
+                err=True,
+            )
+            raise typer.Exit(1)
+    for _, found in judged:
+        if found.droppable:
+            _drop_record(found.droppable)
 
 
 def _hidden_findings(path) -> tuple[list, list[str]]:
@@ -414,6 +603,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
 
     hive_key = registry.hive_key(entry)
     hive = str(entry.get("prefix", ""))
+    # read once, before any judgement: a folder that returns meanwhile must not turn this into a
+    # removal by path, which would delete it
+    records = _gone_records(entry, target)
     _refuse_unknown_removal(cfg, entry, target, force=force)
     blocker = impl_removal_blocker(target)
     loss = RemovalLoss() if judged else _removal_loss(cfg, entry, target)
@@ -462,8 +654,14 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     if discard and loss and loss.submodules and not force:
         force = precious.clean_beside_submodules(target)
     started = time.monotonic()
+
+    def removal():
+        if records:
+            return _drop_gone(main, target, records, discard=discard)
+        return _remove_worktree(cfg, entry, main, target, force=force)
+
     outcome = execute_removal(
-        lambda: _remove_worktree(cfg, entry, main, target, force=force),
+        removal,
         claim_records=worktree_state_adapters.CLAIM_RECORDS,
         target=target,
     )
@@ -571,9 +769,8 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
     prefix = st.hive
     entry = entries_by_prefix.get(prefix)
 
-    why = ""
-    if Path(st.path).exists():  # scanned again: an ignored file may have arrived since
-        why = _held_reason(cfg, entry, st.path)
+    records = _gone_records(entry, st.path)  # its folder went since it was classified
+    why = _held_reason(cfg, entry, st.path)  # again: an ignored file may have arrived since
     # asked last, right before the removal: work written during the scan is seen
     if not why and (_ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path)):
         why = "changed since it was checked"
@@ -582,11 +779,17 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
         return False
 
     started = time.monotonic()
+
     # SAFE (closed + merged + clean) → the branch is disposable; the manager removes only the
     # linked worktree and the `git update-ref -d` step below retires the branch. A row whose hive
     # left managed_repos still goes through the same release-then-remove effect (E30).
+    def removal():
+        if records:
+            return _drop_gone(main, Path(st.path), records, discard=False)
+        return _remove_worktree(cfg, entry, main, Path(st.path), st.branch, force=True)
+
     result = execute_removal(
-        lambda: _remove_worktree(cfg, entry, main, Path(st.path), st.branch, force=True),
+        removal,
         claim_records=worktree_state_adapters.CLAIM_RECORDS,
         target=Path(st.path),
     )
@@ -629,11 +832,10 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
 def impl__prune_remove_all(
     cfg, mains: dict, keys: dict, entries_by_prefix: dict, safe_set: list
 ) -> int:
-    """Remove every SAFE worktree, `git worktree prune` each touched main clone, and invalidate
-    cached metadata for every hive touched. Returns the removed count."""
+    """Remove every SAFE worktree and invalidate cached metadata for every hive touched. Returns
+    the removed count."""
     from . import metadata
 
-    removed_main_sets: set[str] = set()
     removed_count = 0
     for st in safe_set:
         main = mains.get(st.hive)
@@ -641,10 +843,6 @@ def impl__prune_remove_all(
             continue
         if _prune_remove_one(cfg, entries_by_prefix, main, st):
             removed_count += 1
-        removed_main_sets.add(str(main))
-
-    for main_str in removed_main_sets:
-        _run_git(["git", "-C", main_str, "worktree", "prune"], check=False)
 
     for prefix in {s.hive for s in safe_set}:
         if prefix in keys:
@@ -683,18 +881,15 @@ def impl_prune(hive=""):
     all_rows = managed(cfg)
     rows = [r for r in all_rows if want is None or r[0] == want]
 
-    # Reap dangling `.git/worktrees/<leaf>` admin entries for every hive in scope BEFORE
-    # classifying (bh-exe8): a prior partial-failure prune run can leave a hive with a stale
-    # worktree registration whose branch no longer resolves, which fires git fatals both
-    # during classification (is_merged) and on removal. `_prune_remove_all`'s own trailing
-    # `git worktree prune` call only runs for hives with at least one row in `safe_set` this
-    # run — a hive where every row classifies NOT SAFE would never get reaped and would
-    # repeat the same fatals on every future run. Prune every touched hive unconditionally so
-    # it self-heals regardless of this run's classification outcome.
+    # Drop the records of gone folders BEFORE classifying, for every hive in scope (bh-exe8):
+    # a stale registration would otherwise fail on every run.  One at a time and only when
+    # plainly empty (bh-foutnw); a held one stays and classifies HELD.
+    dropped: set[str] = set()
     for prefix in {r[0] for r in rows}:
         main = mains.get(prefix)
         if main is not None:
-            _run_git(["git", "-C", str(main), "worktree", "prune"], check=False)
+            dropped |= impl_drop_empty_records(main)
+    rows = [r for r in rows if r[1] not in dropped]
 
     safe_set, skipped = _prune_classify(cfg, entries_by_prefix, rows)
     safe_set, skipped, tainted = _prune_withhold_untrustworthy(safe_set, skipped)
@@ -735,7 +930,13 @@ def impl_reclaim_merged(hive, ref) -> bool:
     entry = _resolve_entry(cfg, hive)
     target = wt_dir(entry, _leaf(ref))
     if not target.exists():
-        return True
+        if not (records := _gone_records(entry, target)):
+            return True
+        judged = [_judge(registry.hive_dir(entry), gone) for gone in records]
+        if loss := _together(judged):
+            typer.echo(f"⚠ kept the record of {target}: {loss.describe()}", err=True)
+            return False
+        return all([_drop_record(item.droppable) for item in judged])
     # The scan first and the status last: work written while the scan ran is still seen.
     loss = _removal_loss(cfg, entry, target)
     held = loss.describe()

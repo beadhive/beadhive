@@ -99,7 +99,7 @@ def teardown_worktrees(
     rows = [r for r in all_rows if r[0] == hive]
     root = config.worktrees_root().resolve()
 
-    entry = registry.resolve_hive(cfg, hive) if discard and rows else None
+    entry = registry.resolve_hive(cfg, hive) if rows else None
     with worktree.store_probe_cache():
         return _teardown_rows(
             rows, root, result, dry_run=dry_run, discard=discard, cfg=cfg, entry=entry
@@ -123,8 +123,13 @@ def _teardown_rows(
     for prefix, path, _brref in rows:
         target = Path(path)
 
-        if not worktree.is_clean(target) and not (
-            discard and _only_submodule_work(cfg, entry, target)
+        gone = not precious.has_dot_git(target)
+        if gone and worktree.removal_loss(cfg, entry, target):
+            continue  # its record stays with the clone; --purge is gated on it
+        if (
+            not gone
+            and not worktree.is_clean(target)
+            and not (discard and _only_submodule_work(cfg, entry, target))
         ):
             result.dirty.append(str(target))
             continue
@@ -603,6 +608,7 @@ def _teardown_and_dispose(
             render=render,
         )
         loss = losses.get(str(clone_path))
+        held = [str(path) for path in _held_records(cfg, entry)]
         if not dry_run:
             # listed right before the repository check, which is asked last
             if discard:
@@ -611,6 +617,9 @@ def _teardown_and_dispose(
                 cfg, entry, plan, clone_path, discard=discard, confirm=confirm, render=render
             )
             shutil.rmtree(clone_path)
+        for path in held:
+            if path in losses:
+                _note_discarded(plan, path, losses[path], render=render)
         if loss:
             _note_discarded(plan, str(clone_path), loss, render=render)
         plan.purged = True
@@ -689,10 +698,29 @@ def _teardown_paths(cfg, entry, *, backup) -> list[Path]:
     """The worktrees a run would remove: a dirty one is kept, unless ``--backup`` cleans it."""
     prefix = str(entry.get("prefix", ""))
     paths = [Path(path) for row, path, _ref in worktree.managed(cfg) if row == prefix]
+    held = _held_records(cfg, entry)
     return [
         path
         for path in paths
-        if backup or worktree.is_clean(path) or _only_submodule_work(cfg, entry, path)
+        if path not in held
+        and (
+            backup
+            or not precious.has_dot_git(path)
+            or worktree.is_clean(path)
+            or _only_submodule_work(cfg, entry, path)
+        )
+    ]
+
+
+def _held_records(cfg, entry) -> list[Path]:
+    """The worktrees whose folder is gone and whose record holds something: no run removes one,
+    and ``--purge`` would delete it with the clone."""
+    prefix = str(entry.get("prefix", ""))
+    paths = [Path(path) for row, path, _ref in worktree.managed(cfg) if row == prefix]
+    return [
+        path
+        for path in paths
+        if not precious.has_dot_git(path) and worktree.removal_loss(cfg, entry, path)
     ]
 
 
@@ -727,7 +755,7 @@ def _gate_unique_files(
     deleted."""
     paths = _teardown_paths(cfg, entry, backup=backup)
     if purge:
-        paths.append(clone_path)
+        paths += [*_held_records(cfg, entry), clone_path]
     losses = {}
     for path in paths:
         loss = worktree.removal_loss(cfg, entry, path, purge=path == clone_path)
@@ -773,10 +801,14 @@ def _note_discarded(plan, path, loss, *, render) -> None:
 def _recheck_before_purge(cfg, entry, plan, clone_path, *, discard, confirm, render) -> None:
     """Asked again right before the clone is deleted: the files first, the repository last.
     ``discard`` answers for files only, never for edits or commits made meanwhile."""
-    if not discard and (loss := worktree.removal_loss(cfg, entry, clone_path, purge=True)):
-        reason = loss.describe()
-        _note(plan, "unique_files", path=str(clone_path), reason=reason, error=True, render=render)
-        _refuse(plan)
+    if not discard:
+        for path in [*_held_records(cfg, entry), clone_path]:
+            if loss := worktree.removal_loss(cfg, entry, path, purge=path == clone_path):
+                reason = loss.describe()
+                _note(
+                    plan, "unique_files", path=str(path), reason=reason, error=True, render=render
+                )
+                _refuse(plan)
     if not confirm and safety.assess_retire(clone_path).verdict != RetireVerdict.SAFE:
         _note(plan, "changed_since_assessed", path=str(clone_path), error=True, render=render)
         _refuse(plan)

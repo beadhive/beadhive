@@ -666,6 +666,7 @@ def _do_add(
         if new_branch:
             handle = service.create(WorktreeSpec(main, br, target, start_point))
         else:
+            _worktree_cleanup.impl_free_for_attach(entry, main, target, br)
             handle = service.attach(WorktreeSpec(main, br, target))
     except WorktreeManagerError as exc:
         # Time + tag the create. The error path used to raise BEFORE any emission (always-"ok"
@@ -2671,6 +2672,11 @@ def remove(hive, ref, force=False, as_json=False, *, discard=False, judged=False
 def removal_blocker(path) -> str:
     """Compatibility facade for ``worktree_cleanup.impl_removal_blocker``."""
     return _worktree_cleanup.impl_removal_blocker(path)
+
+
+def has_record(entry, path) -> bool:
+    """Compatibility facade for ``worktree_cleanup.has_record``."""
+    return _worktree_cleanup.has_record(entry, path)
 
 
 def removal_loss(cfg, entry, path, *, uncommitted: bool = False, purge: bool = False):
