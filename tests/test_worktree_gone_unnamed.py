@@ -7,10 +7,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import typer
 
 from beadhive import archive, retire
+from test_hive_retire import _add_managed_worktree, _make_clone, _register
 from test_removal_discard import beads
-from test_work import fakebd, hive
+from test_work import _git, fakebd, hive
 from test_worktree_gone import (
     _nothing,
     _output,
@@ -19,6 +21,7 @@ from test_worktree_gone import (
     seat,
 )
 from test_worktree_precious_removal import _minted_host_identity
+from test_worktree_submodules import _commit_in
 
 pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 
@@ -78,3 +81,71 @@ def test_an_empty_record_is_not_named(world, beads, capsys):
     archive.prune_archived(_archive_of(plan).parents[2], older_than_days=0, announce=said.append)
 
     assert "deleted worktree holds" not in _output(capsys) and said == []
+
+
+# -- 2: a folder that is there again at the purge ----------------------------------------------
+
+
+def _appears_before_the_purge(monkeypatch, clone, plant):
+    check = retire._recheck_before_purge
+
+    def appeared_then_checked(*args, **kwargs):
+        plant(_add_managed_worktree(clone, "back", dirty=False))
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(retire, "_recheck_before_purge", appeared_then_checked)
+
+
+@pytest.mark.parametrize("discard", [False, True], ids=["plain", "discard"])
+def test_a_dirty_worktree_that_appears_before_the_purge_stops_it(world, capsys, discard):
+    clone, _remote = _make_clone()
+    _register()
+    with pytest.MonkeyPatch.context() as patch:
+        _appears_before_the_purge(patch, clone, _staged)
+        with pytest.raises(typer.Exit):
+            retire.retire_hive("mr", purge=True, discard=discard)
+
+    assert clone.exists() and "back" in _output(capsys)
+
+
+def test_confirm_still_purges_a_dirty_worktree(world):
+    clone, _remote = _make_clone()
+    _register()
+    with pytest.MonkeyPatch.context() as patch:
+        _appears_before_the_purge(patch, clone, _staged)
+        assert retire.retire_hive("mr", purge=True, confirm=True).purged
+
+
+def test_backup_still_purges_the_worktree_it_snapshotted(world, beads):
+    clone, _remote = _make_clone()
+    _register()
+    _add_managed_worktree(clone, "held", dirty=True)
+    _git("push", "-q", "-u", "origin", "wt/held", cwd=clone)
+
+    assert retire.retire_hive("mr", purge=True, backup=True).purged and not clone.exists()
+
+
+def test_backup_covers_what_it_had_to_leave_behind(world, beads, monkeypatch):
+    clone, _remote = _make_clone()
+    _register()
+    _add_managed_worktree(clone, "held", dirty=True)
+    _git("push", "-q", "-u", "origin", "wt/held", cwd=clone)
+    monkeypatch.setattr(retire, "_backup_path", lambda *_args, **_kwargs: None)
+
+    assert retire.retire_hive("mr", purge=True, backup=True).purged and not clone.exists()
+
+
+def _detached_work(tree):
+    _git("checkout", "-q", "--detach", cwd=tree)
+    _commit_in(tree)
+
+
+def test_a_clean_worktree_holding_a_commit_that_appears_stops_the_purge(world, capsys):
+    clone, _remote = _make_clone()
+    _register()
+    with pytest.MonkeyPatch.context() as patch:
+        _appears_before_the_purge(patch, clone, _detached_work)
+        with pytest.raises(typer.Exit):
+            retire.retire_hive("mr", purge=True)
+
+    assert clone.exists() and "back" in _output(capsys)
