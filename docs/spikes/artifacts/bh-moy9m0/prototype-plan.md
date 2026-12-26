@@ -1,6 +1,7 @@
 # Prototype plan for `bh-moy9m0`: native `approve`
 
-Not started. Nothing below is built or run. All costs are estimates.
+**Option A was run** (results in the spike document); option B was not built. The costs below are
+the estimates made before.
 
 ## What it can and cannot decide
 
