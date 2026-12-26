@@ -1971,7 +1971,12 @@ What `sqlite` does, and what it never does:
   the store) is answered by the scan.
 - **Concurrent processes** share the index in SQLite WAL mode with a busy timeout; upserts are
   idempotent and re-read the manifest inside their write transaction, so the last writer always
-  records the current manifest.
+  records the current manifest. A lookup selects from one snapshot that covers its own listing,
+  or is answered by the scan. A lookup that finds the database locked waits 250 ms and then
+  scans; a write waits up to 5 s. The 250 ms does not cover the waits on the index's own lock
+  files (`.lock` while a corrupt index is removed or an explicit rebuild removes the old one,
+  `.create.lock` while the schema is created), which have no time limit and are released when
+  their holder exits.
 
 Opting in costs one build on the first lookup (about 3.5 s for the factory's 21.6k runs). On the
 factory store (December 2026) a read-only proof read of the v0.54.1 release keys (11 keys, 28
@@ -1980,9 +1985,16 @@ can be deleted at any time; it is rebuilt on the next lookup.
 
 The key belongs to the host partition: set it with `bh config set work.validation_run_store
 sqlite --scope host` (the default scope). `--scope fleet` is refused, and only the host config
-document is read, so a fleet document or a per-hive override never switches a frame's store. The
-installed `bh` must include this change before the key is set: an older `bh` refuses the unknown
-key when it loads the host config. Rollback: `bh config unset work.validation_run_store`.
+document is read, so a fleet document or a per-hive override never switches a frame's store.
+
+**When it is safe to switch on.** Set the key only once every `bh` that reads this host config
+(the installed one, worktree checkouts, daemons) has the adapter: one without it refuses the
+unknown key when it loads the host config. Use `sqlite` only with a release newer than 0.54.14:
+earlier ones can answer with an old green while a newer red run is being added.
+
+**Switching off** (`bh config unset work.validation_run_store`) is safe at any time, and is
+required before installing a `bh` without the adapter. The manifests are complete without the
+index, and an index left behind is brought up to date if the key is set again.
 Design: [run-record store port](design/run-record-store-port.md); operator steps (opt in, rebuild,
 roll back): [run-record index how-to](runbooks/run-record-index.md).
 
