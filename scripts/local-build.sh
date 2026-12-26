@@ -144,8 +144,8 @@ if [ ! -d "$canonical_scratch" ] && [ -d "$legacy_scratch" ]; then
   if ! has_live_owner "$legacy_scratch" &&
     mkdir -p "$(dirname "$canonical_scratch")" && mv "$legacy_scratch" "$canonical_scratch"; then
     # git's administrative entries name the worktree's .git file, whose absolute path moved with
-    # the root.  Repair is best-effort like the migration itself; `drop` below remains defensive
-    # and will prune entries that cannot be repaired.
+    # the root.  Repair is best-effort like the migration itself; an entry it cannot repair stays
+    # for `bh worktree prune` to judge.
     for moved in "$canonical_scratch"/build-*; do
       [ -d "$moved" ] || continue
       git -C "$root" worktree repair "$moved" >/dev/null 2>&1 || true
@@ -155,10 +155,13 @@ fi
 
 # Both halves of cleanup, in the one place that always knows both. Removing the DIRECTORY is not
 # enough: `git worktree add` writes administrative files under .git/worktrees/ that only
-# `worktree remove` / `worktree prune` clears, and they accumulate invisibly.
+# `worktree remove` clears, and they accumulate invisibly. Only this path's own entry: a prune of
+# the repository would drop every other missing worktree's, which may hold work (bh-foutnw).
 drop() {
-  git -C "$root" worktree remove --force "$1" >/dev/null 2>&1 || rm -rf "$1"
-  git -C "$root" worktree prune
+  git -C "$root" worktree remove --force "$1" >/dev/null 2>&1 && return 0
+  # what git would not remove is deleted, and then git will drop the entry of the missing path
+  rm -rf "$1"
+  git -C "$root" worktree remove --force "$1" >/dev/null 2>&1 || true
 }
 
 # BOUNDS the SIGKILL leak; it does not prevent it. SIGKILL cannot be trapped, so a killed build
