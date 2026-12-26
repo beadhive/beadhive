@@ -675,7 +675,8 @@ def merge_group(cfg, group_arg, hive, rm):
     member. The history budget is RELAXED to ~per-bead-commits × members (a cohesive batch is
     several beads' worth of commits on one branch). The slot is released on every path; on conflict
     the merge aborts and nothing is closed — work is never dropped."""
-    from . import bd, work_logic  # lazy: guards/open_gate_lines/_history_ok live in work_logic
+    # lazy: guards/open_gate_lines/_history_ok live in work_logic
+    from . import bd, work_logic, work_metrics
 
     members = _members(group_arg)
     entry, main, _target, _branch = worktree.locate(cfg, hive, members[0])
@@ -698,6 +699,10 @@ def merge_group(cfg, group_arg, hive, rm):
             typer.echo(
                 f"✗ {m}: open gate(s) block the batch merge:\n" + "\n".join(gate_lines), err=True
             )
+            raise typer.Exit(1)
+        rejection = work_metrics.standing_rejection(m, main)
+        if rejection:
+            typer.echo(work_metrics.rejection_line(m, rejection), err=True)
             raise typer.Exit(1)
 
     _entry, _main, target, branch = worktree.locate(cfg, hive, branch=f"{BATCH_PREFIX}{group}")

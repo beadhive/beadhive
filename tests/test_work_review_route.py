@@ -55,7 +55,9 @@ class FakeBd:
         self.calls.append(args)
         out = ""
         head = args[:2]
-        if args[:1] == ["show"]:
+        if args[:1] == ["show"] and args[1] == GATE:
+            out = json.dumps(self.gates)
+        elif args[:1] == ["show"]:
             out = json.dumps(
                 [{"id": BEAD, "status": "in_progress", "assignee": "dev/alice",
                   "labels": self.labels, "title": "t", "priority": 2}]
@@ -63,11 +65,14 @@ class FakeBd:
         elif head == ["gate", "list"]:
             out = json.dumps(self.gates)
         elif head == ["gate", "resolve"]:
-            self.gates = [_gate("closed")]
+            if self.gates[0]["status"] == "open":  # a closed gate keeps the first reason
+                reason = args[args.index("--reason") + 1]
+                self.gates = [{**_gate("closed"), "close_reason": reason}]
         elif head == ["label", "add"]:
             self.labels.append(args[3])
         elif head == ["label", "remove"]:
-            self.labels.remove(args[3])
+            # bd 1.4.0 exits 0 for a label the bead does not carry
+            self.labels = [x for x in self.labels if x != args[3]]
         elif head == ["comments", "add"]:
             self.comments.append(args[3])
         elif args[:1] == ["set-state"]:
@@ -99,6 +104,10 @@ class Api:
 
         class Session:
             def get_issue(self, bead):
+                if bead == GATE:
+                    return types.SimpleNamespace(
+                        status="closed", close_reason="approved by rev/zed"
+                    )
                 return types.SimpleNamespace(
                     status="in_progress", assignee="dev/alice", labels=api.labels, revision="r"
                 )
@@ -344,10 +353,6 @@ def test_cli_on_a_writer_or_any_other_policy_keeps_set_state(review, monkeypatch
     assert approved.verbs("set-state") == [] and approved.verbs("label", "remove")
     assert approved.labels == [] and _events(approved) == []
 
-    cleared = review("cli", labels=["review:changes-requested"], policy=policy, mode=mode)
-    assert _run("approve").exit_code == 0
-    reason = "approved by rev/zed (clears stale changes-requested)"
-    assert cleared.verbs("set-state") == [
-        ["set-state", BEAD, "review=approved", "--reason", reason]
-    ]
-    assert cleared.labels == ["review:approved"]
+    rejected = review("cli", labels=["review:changes-requested"], policy=policy, mode=mode)
+    assert _run("approve").exit_code == 1
+    assert rejected.writes == [] and rejected.labels == ["review:changes-requested"]

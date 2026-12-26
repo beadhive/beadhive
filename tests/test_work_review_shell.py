@@ -44,6 +44,13 @@ class RecordedBd:
         verb = " ".join(args[:2])
         if verb in self.fail:
             return subprocess.CompletedProcess(cmd, self.fail[verb], "", f"Error: {verb} failed")
+        if verb == "gate resolve":
+            for gate in self.gates:
+                if gate["id"] == args[2] and gate["status"] == "open":
+                    gate["status"], gate["close_reason"] = (
+                        "closed",
+                        args[args.index("--reason") + 1],
+                    )
         if verb == "gate list":
             return subprocess.CompletedProcess(cmd, 0, json.dumps(self.gates), "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -156,6 +163,9 @@ def shell(hive, monkeypatch, recorded):
             return httpx.Response(200, json=context)
         if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
+        if request.method == "GET" and path.endswith("/g1"):
+            closed = {"id": "g1", "status": "closed", "close_reason": "approved by dev/default"}
+            return httpx.Response(200, json={**_issue([]), **closed})
         if request.method == "GET":
             return httpx.Response(200, json=_issue(["review:pending"]))
         body = json.loads(request.content)

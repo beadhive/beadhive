@@ -81,6 +81,59 @@ def comment_events(bead, cwd, *, shared: bool | None = None) -> list[dict]:
     return importlib.import_module("beadhive_core").state_events_from_comments(rows, bead)
 
 
+# A bounce's feedback comment, exactly as ``ReviewCommands.bounce`` words it.
+_BOUNCE_COMMENT = re.compile(r"^changes requested by \S+(:|$)")
+_EVENT_REASON = re.compile(r"^Reason: (.*)$", re.MULTILINE)
+
+
+def standing_rejection(bead, main, *, reviewer_only=False) -> str:
+    """The rejection that is `bead`'s latest review result, else ``""``: merge's second net
+    (bh-dglmiz). It reads the review history, so a label reading approved does not hide a bounce.
+
+    Rejected when the newest review gate was closed by a bounce, or a transition to
+    changes-requested follows the last submit (``review=pending``). A history that cannot be read
+    is refused too.
+
+    `reviewer_only` (a molecule finish) counts a reviewer's bounce only: a merge conflict also
+    records changes-requested on the epic, and re-running finish is its remedy. There the bounce
+    comment is read as well, because ``bd set-state`` records no event when the epic already
+    reads changes-requested."""
+    is_rejection_reason = importlib.import_module("beadhive_core").is_rejection_reason
+    opened, resolved = work_logic.review_gates(bead, main)
+    gates = work_next.chronological_rows([*opened, *resolved])
+    newest = [g for g in gates if g.get("created_at") == gates[-1].get("created_at")]
+    if newest and all(is_rejection_reason(str(g.get("close_reason") or "")) for g in newest):
+        return f"review gate {newest[-1].get('id')}: {newest[-1].get('close_reason')}"
+    events = flow_events(bead, main)
+    if events is None:
+        return "its review history could not be read"
+    rejected, submitted = "", None
+    for event in events:
+        destination = work_next.transition_destination(event, "review")
+        if destination == work_next.REVIEW_PENDING:
+            rejected, submitted = "", parse_ts(event.get("created_at"))
+        elif destination == work_next.REVIEW_CHANGES_REQUESTED:
+            found = _EVENT_REASON.search(str(event.get("description") or ""))
+            reason = found.group(1).strip() if found else ""
+            if not reviewer_only or is_rejection_reason(reason):
+                rejected = reason or "review=changes-requested"
+    if rejected or not reviewer_only:
+        return rejected
+    rows = bd_cli.routes(main).comment_rows(bead)
+    if not isinstance(rows, list):
+        return "its review history could not be read"
+    for row in rows:
+        said = str(row.get("text") or "")
+        at = parse_ts(row.get("created_at"))
+        if _BOUNCE_COMMENT.match(said) and (submitted is None or (at and at > submitted)):
+            rejected = said.splitlines()[0]
+    return rejected
+
+
+def rejection_line(bead, rejection, remedy="resume & resubmit, don't merge") -> str:
+    return f"✗ {bead}: the latest review result is a rejection ({rejection}) — {remedy}"
+
+
 def event_text(event) -> str:
     return " ".join(
         str(event.get(key) or "") for key in ("title", "description", "reason", "to_state", "state")

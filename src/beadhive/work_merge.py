@@ -753,6 +753,12 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
             raise api.typer.Exit(1)
         api._reconcile_landed_molecule(cfg, entry, main, epic, epic_data, mol_branch, base, hive)
         return
+    rejection = api.work_metrics.standing_rejection(epic, main, reviewer_only=True)
+    if rejection:
+        alias = api.config.BINARY_ALIAS
+        remedy = f"`{alias} work submit {epic}` and approve it before finishing"
+        api.typer.echo(api.work_metrics.rejection_line(epic, rejection, remedy), err=True)
+        raise api.typer.Exit(1)
     policy = api.work_logic.epic_history_policy(
         entry,
         main,
@@ -1299,6 +1305,10 @@ def impl__guard_bead_merge_gates(api, bead, main, landing_pr):
         api.typer.echo(
             f"✗ {bead}: open gate(s) block the merge:\n" + "\n".join(gate_lines), err=True
         )
+        raise api.typer.Exit(1)
+    rejection = api.work_metrics.standing_rejection(bead, main)
+    if rejection:
+        api.typer.echo(api.work_metrics.rejection_line(bead, rejection), err=True)
         raise api.typer.Exit(1)
 
 

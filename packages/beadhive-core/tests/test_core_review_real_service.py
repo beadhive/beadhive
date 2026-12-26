@@ -21,12 +21,18 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from bd_api_v0_client.models import CreateIssueRequest, IssuePatchBody, UpdateIssueRequest
+from bd_api_v0_client.models import (
+    CloseIssueRequest,
+    CreateIssueRequest,
+    IssuePatchBody,
+    UpdateIssueRequest,
+)
 from beadhive_beads_client import BeadsSession
 from beadhive_beads_client import service as beads_service
 from beadhive_core import REVIEW_CAPABILITIES, Gate, ReviewCommands
@@ -35,16 +41,26 @@ pytestmark = pytest.mark.real_service
 
 
 class OneReviewGate:
-    """A fake gate port: the gate route is CLI compatibility, not part of this proof."""
+    """A fake gate port: the gate route is CLI compatibility, not part of this proof. The gate
+    itself is a real issue, closed over the service, because ``approve`` reads it back."""
 
-    def __init__(self, bead: str) -> None:
-        self.gate = Gate("gate-fake", "open", f"blocks {bead}\n\nReason: bh:review abc1234")
+    def __init__(self, bead: str, session: Callable[[], BeadsSession]) -> None:
+        with session() as setup:
+            gate = setup.create_issue(
+                CreateIssueRequest(
+                    actor="dev/gate", title=f"gate {bead}", issue_type="task", priority=2
+                )
+            )
+        self.gate = Gate(gate.id, "open", f"blocks {bead}\n\nReason: bh:review abc1234")
+        self.session = session
         self.resolved: list[tuple[str, str, str]] = []
 
     def gates_for(self, bead: str) -> list[Gate]:
         return [self.gate] if not self.resolved else []
 
     def resolve(self, gate_id: str, *, reason: str, actor: str) -> None:
+        with self.session() as closing:
+            closing.close_issue(gate_id, CloseIssueRequest(actor=actor, reason=reason))
         self.resolved.append((gate_id, reason, actor))
 
 
@@ -110,12 +126,12 @@ def test_real_v13_review_writes_carry_the_reviewer_actor() -> None:
             ),
         )
 
-    gates, states = OneReviewGate(issue.id), RecordedStates()
+    gates, states = OneReviewGate(issue.id, session), RecordedStates()
     approved = ReviewCommands(session, gates, states).approve(issue.id, reviewer)
-    assert approved.gates == ("gate-fake",)
+    assert approved.gates == (gates.gate.id,)
     assert states.calls == []
 
-    gates = OneReviewGate(issue.id)
+    gates = OneReviewGate(issue.id, session)
     feedback = f"changes requested by {reviewer}: tighten the proof {tag}"
     ReviewCommands(session, gates, states).bounce(issue.id, reviewer, f"tighten the proof {tag}")
     assert states.calls == [("review", "changes-requested", reviewer)]

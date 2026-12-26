@@ -71,6 +71,10 @@ APPROVED = "approved"
 # A convention review gate's reason marker: `reason: [bh:]review <sha>`. The trailing hex sha is
 # what separates a submit review gate from an ad-hoc human gate reasoned "review the plan".
 _REVIEW_REASON = re.compile(r"reason: (?:bh:)?review [0-9a-f]{7,40}\b")
+# A batch review gate names every member after the group: `review <sha> batch <group>: a, b`.
+_BATCH_MEMBERS = re.compile(r"review [0-9a-f]{7,40} batch [^:\n]+: (?P<members>[^\n]+)")
+# How a bounce words the gate it closes (:meth:`ReviewCommands.bounce`), and the older spelling.
+_REJECTION_PREFIXES = ("changes requested", "changes-requested")
 _SECURITY_MARKER = "security:"
 _RELEASE_HOLD_MARKER = "release-hold:"
 _INTAKE_HOLD_MARKER = "intake-hold:"
@@ -92,6 +96,8 @@ class Gate:
     description: str = ""
     reason: str = ""
     await_type: str = ""
+    #: Why the store says it was closed: the FIRST close wins, so this names who closed it.
+    close_reason: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -292,7 +298,11 @@ class CommentEventStates:
     def set_state(self, bead: str, dimension: str, value: str, *, reason: str, actor: str) -> None:
         label = f"{dimension}:{value}"
         current = list(self._labels.labels(bead))
-        stale = [old for old in current if old.startswith(f"{dimension}:") and old != label]
+        # An approval never removes a rejection, whenever that rejection landed (bh-dglmiz).
+        kept = {label}
+        if (dimension, value) == (REVIEW_DIMENSION, APPROVED):
+            kept.add(f"{REVIEW_DIMENSION}:{CHANGES_REQUESTED}")
+        stale = [old for old in current if old.startswith(f"{dimension}:") and old not in kept]
         done: list[tuple[str, str]] = []
         try:
             if label not in current:
@@ -393,6 +403,9 @@ class ReviewPolicy:
     #: comment event (a non-writer frame under open + shared, bh-vx6qni.6), so the approval is
     #: an event and the stale ``review:pending`` label is swapped out with it.
     record_approval: bool = False
+    #: Some host on this hive may record approvals (``record_approval``), so a bounce also
+    #: removes ``review:approved``: whoever writes last, one side removes it (bh-dglmiz).
+    shared_state: bool = False
 
 
 SessionFactory = Callable[[], AbstractContextManager[BeadsSession]]
@@ -412,9 +425,25 @@ def person_of(name: str) -> str:
 
 
 def review_state(labels: Sequence[str]) -> str:
-    """The ``review`` dimension value carried by the bead's ``review:<value>`` label."""
+    """The ``review`` dimension value carried by the bead's ``review:<value>`` label. A rejection
+    wins over any other value beside it (two writers' labels can both land)."""
     prefix = f"{REVIEW_DIMENSION}:"
-    return next((label[len(prefix) :] for label in labels if label.startswith(prefix)), "")
+    values = [label[len(prefix) :] for label in labels if label.startswith(prefix)]
+    return CHANGES_REQUESTED if CHANGES_REQUESTED in values else next(iter(values), "")
+
+
+def is_rejection_reason(reason: str) -> bool:
+    """Whether a gate close reason (or a state event's reason) is a reviewer's bounce."""
+    return reason.strip().lower().startswith(_REJECTION_PREFIXES)
+
+
+def _gate_members(bead: str, gates: Sequence[Gate]) -> list[str]:
+    """``bead``, then every other bead a batch review gate among ``gates`` names."""
+    members = [bead]
+    for gate in gates:
+        for match in _BATCH_MEMBERS.finditer(gate.description):
+            members += [name.strip() for name in match["members"].split(",") if name.strip()]
+    return list(dict.fromkeys(members))
 
 
 def _labels(issue: IssueDetails) -> list[str]:
@@ -446,7 +475,14 @@ class ReviewCommands:
 
     Every guard read (context, bead, gates) happens before the first mutation, so a context,
     lookup or transition refusal leaves nothing half-done. Writes run in a fixed order and stop
-    at the first failure; an ambiguous HTTP write is reported, never replayed.
+    at the first failure; an ambiguous write is reported, never replayed.
+
+    A rejection wins over an approval in every order, on any route and from any host on one bead
+    server (bh-dglmiz), without a lock. The write that decides is the bounce adding
+    ``review:changes-requested``: ``approve`` never removes that label, so once it lands the bead
+    is rejected. The bead's ``revision`` cannot guard this (bd does not move it on a label edit).
+    ``approve`` reports the outcome from what it reads back: who closed each gate
+    (``gate resolve`` succeeds on a closed gate), and the labels after its last write.
     """
 
     def __init__(
@@ -478,14 +514,92 @@ class ReviewCommands:
                 return cleared
             if not open_review:
                 self._refuse_intake_hold(run, bead, gates)
-                raise run.fail(f"✗ no open review gate for {bead} — nothing to approve")
+                bounced = self._bounced_under(issue, gates)
+                raise run.fail(f"✗ no open review gate for {bead} — nothing to approve{bounced}")
             self._guard_human(run, bead, open_review)
             self._guard_self_review(run, bead, actor, _text(issue.assignee).strip())
+            self._guard_not_rejected(run, bead, _labels(issue))
             resolved = self._resolve_all(run, bead, open_review, f"approved by {actor}", actor)
-            self._clear_review_state(run, session, bead, actor)
-        self._observer.transition("approved", {"bh.review.gate": "human"})
-        run.say(f"✓ approved {bead}: resolved review gate(s) {', '.join(resolved)} as {actor}")
+            already = self._confirm_approved(run, session, bead, actor, resolved)
+            self._clear_review_state(run, session, bead, actor, record=not already)
+            self._confirm_not_rejected(run, session, bead, actor, _gate_members(bead, open_review))
+        if already:
+            run.say(f"✓ {bead} was already {already} — nothing more to approve")
+        else:
+            self._observer.transition("approved", {"bh.review.gate": "human"})
+            run.say(f"✓ approved {bead}: resolved review gate(s) {', '.join(resolved)} as {actor}")
         return ReviewOutcome("approve", bead, actor, tuple(resolved), tuple(run.notices))
+
+    @staticmethod
+    def _bounced_under(issue: IssueDetails, gates: Sequence[Gate]) -> str:
+        """What a refusal for want of an open gate adds when a bounce is why there is none."""
+        if review_state(_labels(issue)) not in ("pending", CHANGES_REQUESTED):
+            return ""
+        closed = next(
+            (g for g in gates if g.is_review and is_rejection_reason(g.close_reason)), None
+        )
+        if closed is None:
+            return ""
+        return f" (the review changed: gate {closed.id}: {closed.close_reason})"
+
+    @staticmethod
+    def _changed(run: _Run, bead: str, why: str) -> ReviewFailed:
+        return run.fail(
+            f"✗ {bead}: the review changed — {why}. Not approved; a rejected bead needs a "
+            "resubmit before it can be approved."
+        )
+
+    def _guard_not_rejected(self, run: _Run, bead: str, labels: Sequence[str]) -> None:
+        if review_state(labels) == CHANGES_REQUESTED:
+            raise self._changed(run, bead, f"{bead} is review:{CHANGES_REQUESTED}")
+
+    def _confirm_approved(
+        self, run: _Run, session: BeadsSession, bead: str, actor: str, gate_ids: Sequence[str]
+    ) -> str:
+        """Read the resolved gates back. Refuses unless every one was closed by an approval, and
+        returns the close reason when another approval closed them all, else ``""``.
+
+        A gate is read as the issue it is, by id over the open session: the gate listing costs
+        more with every gate the hive has ever had."""
+        others = []
+        for gate_id in gate_ids:
+            row = self._read(run, session, gate_id)
+            if _text(row.status) != "closed":
+                raise run.fail(
+                    f"✗ review gate {gate_id} for {bead} does not read back closed — outcome "
+                    "unknown; read the gate before retrying"
+                )
+            reason = _text(row.close_reason).strip()
+            if not reason.lower().startswith(APPROVED):
+                why = f"gate {gate_id} was closed first: {reason or 'no reason recorded'}"
+                raise self._changed(run, bead, why)
+            if reason != f"approved by {actor}":
+                others.append(reason)
+        return others[0] if len(others) == len(gate_ids) else ""
+
+    def _confirm_not_rejected(
+        self,
+        run: _Run,
+        session: BeadsSession,
+        bead: str,
+        actor: str,
+        members: Sequence[str],
+    ) -> None:
+        """The last store calls of an approval: no bead its gates cover has been rejected."""
+        for member in members:
+            labels = _labels(self._read(run, session, member))
+            if review_state(labels) != CHANGES_REQUESTED:
+                continue
+            if f"{REVIEW_DIMENSION}:{APPROVED}" in _labels(self._read(run, session, bead)):
+                self._drop_approved(run, session, bead, actor)
+            raise self._changed(run, bead, f"{member} was bounced while it was being approved")
+
+    def _drop_approved(self, run: _Run, session: BeadsSession, bead: str, actor: str) -> None:
+        patch = IssuePatchBody(remove_labels=[f"{REVIEW_DIMENSION}:{APPROVED}"])
+        request = UpdateIssueRequest(actor=actor, patch=patch)
+        self._write(
+            run, bead, "approved label cleanup", lambda: session.update_issue(bead, request)
+        )
 
     def _clear_assurance_gate(
         self,
@@ -586,20 +700,21 @@ class ReviewCommands:
             error=True,
         )
 
-    def _clear_review_state(self, run: _Run, session: BeadsSession, bead: str, actor: str) -> None:
-        """Move review out of changes-requested, or drop stale ``review:*`` labels.
+    def _clear_review_state(
+        self, run: _Run, session: BeadsSession, bead: str, actor: str, *, record: bool
+    ) -> None:
+        """Record the approval, or drop stale ``review:*`` labels. Never removes
+        ``review:changes-requested``: a bead carrying it is refused here.
 
-        Re-reads the bead so the guarded label update carries the revision current after the
-        gate resolutions, not the one read before them.
+        ``record`` is false when another approval closed the gates and owns that record. Re-reads
+        the bead so the label update carries the revision current after the gate resolutions.
         """
         issue = self._read(run, session, bead)
         labels = _labels(issue)
-        if review_state(labels) == CHANGES_REQUESTED:
-            reason = f"approved by {actor} (clears stale changes-requested)"
-            self._set_state(run, bead, APPROVED, reason, actor)
-            return
+        self._guard_not_rejected(run, bead, labels)
         if self._policy.record_approval:
-            self._set_state(run, bead, APPROVED, f"approved by {actor}", actor)
+            if record:
+                self._set_state(run, bead, APPROVED, f"approved by {actor}", actor)
             return
         stale = [label for label in labels if label.startswith(f"{REVIEW_DIMENSION}:")]
         if not stale:
@@ -637,6 +752,8 @@ class ReviewCommands:
                 actor,
                 failure=f"✗ failed to set review state on {bead}",
             )
+            if self._policy.shared_state:
+                self._drop_approved(run, session, bead, actor)
             comment = AddCommentRequest(author=actor, text=feedback)
             self._write(run, bead, "feedback comment", lambda: session.add_comment(bead, comment))
         self._observer.transition("changes_requested", {"bh.review.gate": "human"})
@@ -685,7 +802,9 @@ class ReviewCommands:
         try:
             self._gates.resolve(gate.id, reason=reason, actor=actor)
         except GateResolveFailed as exc:
-            raise run.fail(failure, exc.exit_code) from exc
+            raise run.fail(
+                f"{failure} — outcome unknown; read the gate before retrying", exc.exit_code
+            ) from exc
 
     def _resolve_all(
         self, run: _Run, bead: str, gates: Sequence[Gate], reason: str, actor: str
@@ -712,7 +831,9 @@ class ReviewCommands:
             self._states.set_state(bead, REVIEW_DIMENSION, value, reason=reason, actor=actor)
         except StateUpdateFailed as exc:
             text = failure or f"✗ failed to set review={value} on {bead}"
-            raise run.fail(text, exc.exit_code) from exc
+            raise run.fail(
+                f"{text} — outcome unknown; read the bead before retrying", exc.exit_code
+            ) from exc
 
     def _write(self, run: _Run, bead: str, what: str, call: Callable[[], object]) -> None:
         try:
@@ -725,7 +846,9 @@ class ReviewCommands:
         except ServiceProblem as exc:
             raise run.fail(f"✗ {what} on {bead} refused by Beads: {exc}") from exc
         except (SessionTimeout, IncompatibleService, RuntimeError) as exc:
-            raise run.fail(f"✗ {what} on {bead} failed: {exc}") from exc
+            raise run.fail(
+                f"✗ {what} on {bead} failed: {exc} — outcome unknown; read the bead before retrying"
+            ) from exc
 
 
 class _Opened(AbstractContextManager[BeadsSession]):
