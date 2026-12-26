@@ -65,8 +65,9 @@ Assign A ran at an unusually high load (36 to 38). Assign B is the better guide.
 **claim** has no traced real run. The one earlier reading is 22 s at load 10 to 22, with 14 s in
 the pull and about 7 s in Python. The observed 7-day median is 31.1 s, so much of a typical claim
 is still unexplained. **bounce** has none. **submit**: one traced real run (load 15,
-163 s, of which validation 137 s) showed 3.7 s of Python start, imports and exit, a 1.0 s guard,
-four `bd serve` ready requests in 2.5 s; validation is mixed into the other phases.
+163 s, of which validation 137 s) showed 3.7 s of Python start, imports and exit, a 1.0 s guard and
+four `bd serve` ready requests in 2.5 s; validation is mixed into the other phases. That trace is
+**not on the branch**, so these figures cannot be reproduced from it.
 
 The traced `resume`, `assign` and `approve` are close to the observed 7-day medians (25.2, 17.6,
 9.5 s). The lab was far below them. The difference in these traces is:
@@ -77,12 +78,13 @@ The traced `resume`, `assign` and `approve` are close to the observed 7-day medi
   `uv sync` 1.3 to 2.0 s.
 - **Live `bd` commands:** `bd gate list` 1.0 to 1.7 s each (twice in assign B), `bd gate
   resolve` 1.2 s on approve.
-- **An HQ lease path on resume,** about 2.7 s from the first `fnox` lookup to `git fetch`, just
-  before the claim write: 24 `fnox` lookups, 15 `ssh-keygen` checks, 80 SQL queries,
+- **An HQ lease path on resume:** 2.05 s from the first `fnox` lookup to the end of `git fetch`,
+  3.07 s to the claim write: 24 `fnox` lookups, 15 `ssh-keygen` checks, 80 SQL queries,
   `git ls-remote` and `git fetch`. It did not appear in assign or approve.
 - **Python under load:** import is CPU-bound (CPU time equals wall time) and grows with load:
-  2.2 to 2.7 s at load 8 to 12, 4.2 s at load 37. That is also why the earlier traced claim spent
-  about 7 s in Python against about 3.5 s for a claim in the lab.
+  2.2 to 2.7 s at load 8 to 12, 4.2 s at load 37, where all Python phases together were 5.8 s. Load
+  therefore does not explain the earlier claim's "about 7 s in Python" at load 10 to 22. That
+  figure is a remainder that includes `bd` work, and its cause is not known.
 
 Two traces cannot show a typical value, a spread, how often the resume lease path runs, or
 whether these commands (all on one hive, one evening) are representative. Differences under a
@@ -113,23 +115,32 @@ number the live traces of assign show (`callers/sitecustomize.py`, `session-call
 | `worktree.ensure` of the bead's worktree, same route | 2 | the same parent link again |
 | `work_review.open_session` (approve, bounce) | 2 | review reads and the gate write |
 
-A standalone bead makes 4 (lifecycle port and one parent lookup), `approve`, `bounce` and
-`submit` make 2, live `resume` made 4.
+A standalone bead makes 4 (lifecycle port and one parent lookup), `approve` and `bounce` make 2,
+live `resume` made 4. `submit` made 2 in the lab and 4 in the one traced real run (that trace is
+not on the branch).
 
-**Cost and server share** (`servetime.json`, one request at a time, load 10 to 12 on 32 CPUs,
-the quietest available): `ready?limit=1` took 0.60 s median (0.54-0.68) in the first run of 8
-and 0.66 s (0.57-0.78) in the second. `/healthz` and `/context` took 0.002 s; one `get_issue`
-0.08 s. The time is server work, not queueing: in the first run the shared `dolt sql-server`
-used 0.97 CPU-seconds per request against 0.08 idle over 4 s, and `bd serve` 0.04. The second
-run had other traffic on the server, so its CPU figure is not usable. Under load 36 to 38 the
-same request averaged 0.88 s. `limit=1` does not make it cheap.
+**Cost and server share** (one request at a time, load 10 to 12 on 32 CPUs, the quietest
+available): `ready?limit=1` took 0.60 s median (0.54-0.68) in a first run of 8 and 0.66 s
+(0.57-0.78) in a second, saved as `servetime.json`. `/healthz` and `/context` took 0.002 s; one
+`get_issue` 0.08 s. The time is server work, not queueing: in the first run the shared
+`dolt sql-server` used 0.97 CPU-seconds per request against 0.08 idle over 4 s, and `bd serve` 0.04.
+**The first run's data was not saved**, so its figures, the CPU one included, cannot be reproduced
+from the branch; the second run had other traffic on the server, so its CPU figure is not usable.
+Under load 36 to 38 the same request averaged 0.88 s. `limit=1` does not make it cheap.
 
 **Can one answer serve a whole command?** The ready answer is never read, so no stale value can
 decide a claim or a gate. The safe changes are:
 
 - **Share one session per command** (and drop the separate probe session). This reuses a
   connection, not an answer: every `get_issue` stays a fresh read. A molecule child goes from 10
-  requests to 1.
+  requests to 1. Two things to keep:
+  - The ready request sits inside `_negotiate`'s retry-until-deadline loop. That loop absorbs a
+    short failure at open for an endpoint with a startup deadline; the supervised service is opened
+    with a deadline of now, so there a failure fails the open. Either way, a later read on a shared
+    session no longer gets a fresh negotiation, and the change has to say what it does then.
+  - `resolve` calls `status`, which calls `probe`. The command path therefore needs its own route
+    that keeps the record, process and identity checks without opening a probe session, while
+    `bh host beads start` and `status` keep the full probe.
 - **Leave the ready request out of per-command negotiation,** keeping it in `bh host beads
   start` and `status`, which want to know the service can answer a query. `/context` already
   proves the token (401 without one; `/healthz` answers 200 without) and the identity of the
@@ -173,7 +184,7 @@ Seconds, median (min to max), six runs each. All runs exited 0. `claim` is after
 | other Python | 0.18 (0.17-0.19) | 0.16 (0.14-0.18) | 0.28 (0.26-0.30) | 0.29 (0.28-0.30) | 0.16 (0.14-0.19) |
 
 At load 21 to 30 the wall medians were 0.1 to 0.8 s higher and the order of the phases did not
-change (`results-highload.jsonl`; `tables.py` prints both sets).
+change (`results-highload.json`; `tables.py` prints both sets).
 
 Process start is 0.04 s. The rest of the first row is import (2.3 to 2.7 s) and interpreter exit
 (0.4 s). CPU time is 85 to 95 % of wall time.
@@ -181,9 +192,6 @@ Process start is 0.04 s. The rest of the first row is import (2.3 to 2.7 s) and 
 Calls inside one command (medians): `config.load` 12 to 21 times, 7 to 18 HTTP calls to
 `bd serve`, 3 to 9 `bd` processes, of which 1 to 4 read the writer fence with `bd sql`, and 5 to
 15 git processes (70 in `submit`).
-
-At load 21 to 30 the lab wall medians were 0.1 to 0.8 s higher (`results-highload.json`).
-The lab's process start is 0.04 s, import 2.3 to 2.7 s and exit 0.4 s.
 
 ### Live read-only steps
 
@@ -194,8 +202,9 @@ load 11: `bd show` 0.23 s, `bd sql` on `bh_writer` 0.22 s, `bd gate list` 0.81 s
 (0.75-0.86; lab 0.19 s).
 
 The live cost of `config.load` is **not established**: 29 calls took 1.0 s in the probe, 47 took
-1.7 s in one real submit, 59 took 0.16 s in another, and 25 to 28 took 0.1 to 0.25 s in the
-traced commands. Nothing below counts a saving for it.
+1.7 s in one real submit, 59 took 0.16 s in another, and 17 to 26 took 0.1 to 0.25 s in the traced
+commands. The two submit figures come from traces that are not on the branch. Nothing below counts
+a saving for it.
 
 ### The pull and `bh-izfwlg`
 
@@ -203,8 +212,8 @@ traced commands. Nothing below counts a saving for it.
 `next`. In its place it reads the writer row (0.3 to 0.8 s), the HQ lease (1.5 to 2.5 s) and the
 remote head (0.25 to 0.9 s), about 2 to 4 s together (`dev/alder`, on the bead). Measured there:
 a re-claim went from **21.6 s to 10.2 s** (load 12.7 and 10.1, one run each; the second includes
-`uv run` start-up). The bead is being changed again, so **treat its figure as provisional**: a
-saving of about 10 to 12 s per claim and resume.
+`uv run` start-up). The bead landed after these measurements and was not measured again, so **treat
+its figure as provisional**: a saving of about 10 to 12 s per claim and resume.
 
 ### Calls per week
 
@@ -238,7 +247,8 @@ Calls multiplied by the lab median (load 9 to 21), in minutes. This is the floor
 | other Python | 0.4 | 0.6 | 0.2 | 0.4 | 1.0 | 0.2 | 2.8 |
 | **sum** | 13.1 | 18.3 | 7.0 | 11.4 | 23.6 | 5.1 | **78.5** |
 
-These are lab minutes. The traces show the factory is several times that; the weekly totals for
+These are lab minutes. On the factory the traced commands took 1.8 to 5.3 times as long, mostly
+outside Python; Python time itself was 0.9 to 1.5 times the lab's. The weekly totals for
 the removable parts are in the route comparison below.
 
 ### Import measurements
@@ -282,10 +292,10 @@ week. **Counted in neither:** `check` (261), `merge` (150), `start` (52), `finis
 |---|---|---|---|
 | A. Rust port of all six | about 45 to 70 (Python runtime, 3.1 to 4.8 s a call at load 8 to 14); 48 on lab figures | Upper bound: assumes native start costs nothing; no prototype | Each command wholly native: guards, writer fence, HQ reads, claim records, provisioning, on paths where a mistake gives a double claim |
 | B. Shared parts first (guards, fence, HQ reads in Rust) | about none until a whole command is native | The Python start stays | Reused by every later command, so it lowers the cost of A |
-| C. Python fixes: pull | about 45 to 55 (264 calls, 10 to 12 s) | Provisional | `bh-izfwlg`, in progress |
-| C. Python fixes: ready probes | about 25 to 47 (2,600 to 4,700 requests at 0.6 s; keeping one request a command is 9 less) | Request time measured; count depends on how many beads are molecule children | Small change in the beads client and one adapter |
+| C. Python fixes: pull | about 45 to 55 (264 calls, 10 to 12 s) | Provisional: one re-claim before and one after, load 12.7 and 10.1 | `bh-izfwlg`, landed, not measured again |
+| C. Python fixes: ready probes | about 17 to 38 minutes a week expected, keeping one request a command (0.6 s each) | Request time measured; count depends on how many beads are molecule children | Small change in the beads client and one adapter |
 | C. Python fixes: collector and exit | up to 11 (0.8 s a call) | Import only | Flush first, see below |
-| C. total | about 70 to 110 | | |
+| C. total | about 60 to 105 | | |
 
 A and C overlap only in the last row.
 
@@ -296,9 +306,12 @@ stand, for several separate reasons. Nothing here counts it as paying off.
 
 ## Verdict: **NO-GO for filing a port build now (provisional)**
 
-- The two largest removable items in the traced commands are not Python execution: the pull
-  (14.6 of 29 s on resume) and the unused ready probes (6.0 s of 17 s on assign at load 11,
-  8.8 s at load 37). Both can be fixed without a port.
+- The largest removable items in the traced commands are the pull on resume (14.6 of 29 s) and
+  the unused ready probes on assign (6.0 s of 17 s at load 11, 8.8 s at load 37), and both have a
+  Python fix. Python is not always smaller: on resume it was 4.8 s against 3.0 s of ready probes,
+  and on approve, which pulls nothing, 3.1 s against 1.2 s.
+- Over a week, Python runtime (45 to 70 minutes, an upper bound) is about the size of the pull
+  saving (45 to 55 minutes).
 - Python runtime is real and large: **3 to 6 s of every traced command**, at or above the lab's and
   growing with load. After the two fixes it would be about 30 to 50% of what is left
   (start, imports, exit, config and other Python: assign 3.5 of about 11 s, resume 4.8 of about
@@ -314,10 +327,11 @@ runtime on a whole command.
 
 ## Recommendation
 
-1. Land `bh-izfwlg`, then trace a real claim and resume with `bhtrace.py`.
+1. Now that `bh-izfwlg` has landed, trace a real claim and resume with `bhtrace.py`.
 2. Stop the unused ready probes: one session per command and no separate probe session; then
    consider leaving the request out of per-command negotiation, with the fallback test above.
-   This is the cheapest saving found.
+   This is the cheapest saving found: keeping one request a command, it is expected to save about
+   17 to 38 minutes a week. The first part is `bh-yhopnq`.
 3. If the collector and direct-exit change is tried: a direct exit skips the telemetry flush
    (`otel.py:615`), plugin process shutdown (`process_policy.py:291`), the publisher close
    (`activity_publisher.py:650`), a finalizer (`intake_beads.py:328`) and `logging.shutdown`.
