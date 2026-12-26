@@ -28,7 +28,7 @@ brief → claim → (work in worktree) → show → refine → check → submit 
 | `bh work brief <id>` | Print the bead's requirements/goals + the hive's validation command. Read-only. |
 | `bh work start <epic> --as disp/<name>` | **Dispatcher, epic-only.** Guard epic + `kickoff=approved` + dispatcher seat, open `mol/<epic>` off the integration branch (integration-plane kickoff), mark the epic `in_progress`. Alias of `claim` for an epic. |
 | `bh work assign <id> --to <name>` | **Orchestrator-only.** Stamp assignee + provision the worktree with that identity. Leaves status `open`. Seat-typed: epic → `disp/<name>`, any other bead → `dev/<name>`. |
-| `bh work claim <id> [--as <name>]` | Worker's ack: re-attach/provision the worktree with your identity + signing, refuse if it's someone else's or the wrong seat, then `bd update --claim` (→ `in_progress`). Prints the brief. |
+| `bh work claim <id> [--as <name>]` | Worker's ack: re-attach/provision the worktree with your identity + signing, refuse if it's someone else's or the wrong seat, then `bd update --claim` (→ `in_progress`). Prints the brief. It first refreshes bead state with `bd dolt pull` (a refresh, not a lock), skipped when nothing new can be on the remote ([`work.state_pull`](CONFIGURATION.md#work-state-pull)). |
 | `bh work next [--as <name>] [--epic <id>] [--json]` | **Unattended driver.** Take the next ready bead atomically: pick from ready order, claim, then **re-verify the holder**, retrying the next candidate when another worker won the race. `--epic` restricts candidates to one molecule (what `bh work loop` passes); unscoped the candidate set is the whole hive. Declines cleanly (exit 3) when nothing is takeable. See [work next](#work-next--the-safe-inbound-transition). |
 | `bh work show <id> [--view V]… [--json]` | Render the bead branch's local history (`base..wt/bead/<id>`) from several angles to judge noise before submit. Read-only. See [Self-refine](#self-refine-show--refine). |
 | `bh work refine <id> (--plan F \| --autosquash \| --since REF) [--dry-run]` | Squash local checkpoint noise into conventional digests behind a backup branch + a byte-identical gate, retaining per-digest author dates. See [Self-refine](#self-refine-show--refine). |
@@ -425,6 +425,8 @@ work:
     mode: local                  # local (default) | shared: opt-in multi-writer landing, honoured
                                  # only under the `open` write policy (see "Multi-writer hives")
     max_retries: 3               # shared land: retries after a lost push race
+  state_pull: auto               # auto | always: may claim/resume/next skip their state pull?
+  state_pull_hq_timeout: 5       # total seconds `auto` may wait for HQ before it pulls
   state_push: sync               # sync | background: where assign/submit push bead state.
                                  # background commits inline and pushes in a detached child;
                                  # for single-host or forwarded hives: other hosts may see an

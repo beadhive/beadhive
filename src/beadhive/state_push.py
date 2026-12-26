@@ -87,6 +87,7 @@ from pathlib import Path
 
 from . import bd, engine, fence_orphan, store_locator
 from .config_consumer_ports import work_settings as config
+from .modules.work.application import state_pull as pull_rule
 
 MODES = ("sync", "background")
 DEFAULT_MODE = "sync"
@@ -147,6 +148,36 @@ def identity_key(identity: str) -> str:
 def store_key(cwd) -> str:
     """A stable per-store lock name, from :func:`store_identity` (not the clone path)."""
     return identity_key(store_identity(cwd))
+
+
+def pull_record_path(cwd) -> Path:
+    """The store's record of its last successful pull (bh-izfwlg): while one stands, claim may
+    skip the next (:mod:`beadhive.modules.work.application.state_pull`)."""
+    return _pull_record(store_key(cwd))
+
+
+def _pull_record(key: str) -> Path:
+    return config.home() / "run" / "state-pull" / f"{key}.json"
+
+
+def forget_pull_record(cwd) -> None:
+    """Drop it, so the next claim pulls. Best effort, like the push log."""
+    try:
+        pull_rule.forget(pull_record_path(cwd))
+    except (OSError, RuntimeError, ValueError):
+        pass
+
+
+@contextlib.contextmanager
+def unrecorded_push(key: str) -> Iterator[None]:
+    """Around a push of the store ``key`` whose sent head nobody reads back (the fence's own
+    movers, ``bh bd dolt push``), under its push lock: the record does not survive it."""
+    record = _pull_record(key)
+    with pull_rule.push_window(record):
+        try:
+            yield
+        finally:
+            pull_rule.forget(record)
 
 
 def worker_argv(main, actor: str, message: str) -> list[str]:
@@ -638,6 +669,9 @@ def record(cwd, message: str, result, *, elapsed: float, waited: float) -> None:
             settle_unpushed(store_key(cwd), _wall() - elapsed)
         except (OSError, RuntimeError, ValueError):
             pass
+    else:
+        # the remote may hold something this store lacks: the next claim pulls
+        forget_pull_record(where)
 
 
 def _push_once(main: str, actor: str, message: str) -> int:

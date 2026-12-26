@@ -269,9 +269,17 @@ def _pull_state(cfg, main) -> str:
 
     Returns why the pull failed (``""`` when it succeeded or there was no remote), so a caller
     that needs the outcome (the open-hive overlap check, bh-s295ru) reuses it instead of
-    pulling a second time."""
-    from . import engine, fence_orphan
+    pulling a second time.
 
+    The pull is skipped when it can bring nothing new (bh-izfwlg; the proof is
+    :mod:`beadhive.modules.work.application.state_pull`)."""
+    from . import engine, fence_orphan
+    from .modules.work.adapters import state_pull as pull_skip
+
+    gate = pull_skip.gate(cfg, main)
+    if gate.skip:
+        typer.echo(pull_skip.state_pull.SKIP_LINE, err=True)
+        return ""
     res = engine.get_engine(cfg).pull_state(main)
     # A fenced replica's level (bh-cwyj6s): name what was kept, and on a refusal name the
     # commit(s) — the refusal spans several lines and err_line would keep only the first.
@@ -280,6 +288,7 @@ def _pull_state(cfg, main) -> str:
         typer.echo(f"⚠ state pull refused: {refused.summary()}", err=True)
         return refused.summary()
     if res.returncode == 0:
+        gate.succeeded()
         for line in fence_orphan.kept_lines(res):
             typer.echo(f"→ {line}", err=True)
     if res.returncode != 0 and "no remote" not in bd.err_line(res).lower():

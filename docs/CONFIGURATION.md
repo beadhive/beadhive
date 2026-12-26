@@ -2175,6 +2175,63 @@ A lane whose keeper is gone is stale: the next reader clears it, says so, and do
 `scripts/release_lane.py status` shows the lane. Set the keys with `--scope host`; `--scope fleet`
 is refused, and a value in `fleet.yaml` or a per-hive `release` override is ignored.
 
+## `work.state_pull` — whether claim may skip its state pull {#work-state-pull}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.state_pull` | `auto` | `auto`, `always`; per hive or global | `bh work claim`, `resume` and `next` start with `bd dolt pull` of the hive's bead state. `auto` skips it, printing one line, only when it can bring nothing new. `always` pulls every time. Any other value reads as `always`. |
+| `work.state_pull_hq_timeout` | `5` | seconds above 0; per hive or global | The longest `auto` waits, in total, for HQ to show the hive's lease. Past it the claim pulls. |
+
+**The pull is a refresh, not a lock.** It never made a claim exclusive: a failed pull only warns,
+and nothing stops another host claiming between the pull and the claim. Exclusivity comes from
+`bd update --claim`, which is atomic inside one database. So two frames of an `open` hive can
+still claim one bead, whatever this key says.
+
+`auto` skips only when every one of these is proven on the call, and pulls otherwise:
+
+1. the hive is single-writer (effective `hive.write_policy` is not `open`) and the checkout does
+   not forward;
+2. the local `bh_writer` (the in-data writer fence) names this frame;
+3. the HQ lease, read over the network on this call, names this frame at that epoch and is the
+   same record the last pull saw. The local fence alone cannot show that another frame took the
+   hive over: its bump reaches this store only through a pull. Every adopt moves the HQ record
+   first;
+4. a pull succeeded on this store for that `bh_writer` row and HQ record, from the `origin`
+   remote it names now, and local `main` still contains the record's head. A pull sets that head,
+   and every successful state push moves it to what was sent, so a store put back to any point
+   before the last push does not contain it;
+5. no push of the store is in flight or was interrupted;
+6. the host has not rebooted since that pull, and local `main` contains the `origin/main`
+   tracking ref. The boot id is read on Linux and macOS; where it cannot be read, every claim
+   pulls.
+
+So the first claim after becoming the writer pulls, as does the first after a failed or crashed
+pull, a failed state push, `bh bd dolt push`, a push by the writer fence, a restore by `bh`, or a
+changed remote URL. A hive with no writer fence, a replica, a forwarded checkout and an HQ that
+does not answer within `work.state_pull_hq_timeout` all pull as before. The record of the last
+successful pull is `<bh home>/run/state-pull/<store>.json`; deleting it only costs one pull. It
+names the remote with credentials masked.
+
+**Two people can still hold one bead** in the cases no check on the host can see: a restore that
+puts the record back along with the store without rebooting the host (a memory snapshot, or
+copying both the bd data and the bh home back), or a raw `bd dolt push` (outside `bh`) followed
+by a restore that bypasses `bh` and puts the old `origin/main` tracking ref back too. In those
+cases, claiming without first deleting `<bh home>/run/state-pull/` can lead to two people holding
+one bead, and `bd update --claim` does not prevent it, because it is atomic only inside this
+host's database. Delete that directory, or set `work.state_pull: always`, before the next claim
+after such a restore. A restored disk snapshot needs no step: the host boots again, and the boot
+id no longer matches.
+
+During an HQ outage each claim waits for the limit and then pulls.
+
+The HQ read costs about 1.6 s on a signed hive-lease SQL HQ (measured 2026-12-25), against about
+14 s for the pull of a large store on an S3 remote. There is no cheaper check of the remote head
+for every remote type: `git ls-remote <url> refs/dolt/data` answers for a git remote, but Dolt
+offers none for S3.
+
+To force one pull, delete that record file. Rollback: `always`. A release before 0.54.14 rejects a
+fleet document that carries either key.
+
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
 | Key | Default | Values | Effect |

@@ -1,0 +1,842 @@
+[
+ {
+  "id": "J001",
+  "class": "unexpected",
+  "safe": true,
+  "fix": "move",
+  "why": "Downloaded cargo-deny release archive with its upstream asset name; it can be fetched again."
+ },
+ {
+  "id": "J002",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "An agent's written self-review of a bead; the text would be lost."
+ },
+ {
+  "id": "J003",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Beads machine identity; a new one would be a different identity."
+ },
+ {
+  "id": "J004",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A nested git clone with an env file; unpushed commits and secrets could be lost."
+ },
+ {
+  "id": "J005",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Dolt server port file; the server writes it again when it starts."
+ },
+ {
+  "id": "J006",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "CycloneDX-style SBOM at its default name; the SBOM tool rebuilds it from the lock files."
+ },
+ {
+  "id": "J007",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "habit",
+  "why": "A hand-written fix script hidden in a bytecode folder; the script would be lost."
+ },
+ {
+  "id": "J008",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A link named dist; where it points is unknown, and a folder-only ignore pattern misses it."
+ },
+ {
+  "id": "J009",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably Tauri generated schemas, but gen can also hold customised mobile projects."
+ },
+ {
+  "id": "J010",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "The recorded command of an experiment run; the evidence would be lost."
+ },
+ {
+  "id": "J011",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "none",
+  "why": "A backup of a server config kept after a conflict; it may be the only copy of those settings."
+ },
+ {
+  "id": "J012",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A private home folder for BAML; probably downloads, but a home can also hold settings or credentials."
+ },
+ {
+  "id": "J013",
+  "class": "expected",
+  "safe": false,
+  "fix": "none",
+  "why": "Beads store metadata; without it the tool may not find its database."
+ },
+ {
+  "id": "J014",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably build output, but build can also hold hand-made packaging resources."
+ },
+ {
+  "id": "J015",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "A built Python wheel; the package build makes it again from source."
+ },
+ {
+  "id": "J016",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Test results of one named experiment run; a rerun would not restore that record."
+ },
+ {
+  "id": "J017",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Local telemetry environment settings for bh; it may hold endpoints or tokens."
+ },
+ {
+  "id": "J018",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Proof output of an experiment run; the evidence would be lost."
+ },
+ {
+  "id": "J019",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A one-off fix script; probably the only copy."
+ },
+ {
+  "id": "J020",
+  "class": "expected",
+  "safe": false,
+  "fix": "track",
+  "why": "Project MCP server settings, edited by hand and possibly holding tokens; check for these before tracking."
+ },
+ {
+  "id": "J021",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Setuptools package metadata; the next install or build writes it again."
+ },
+ {
+  "id": "J022",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably a JavaScript build, but nothing shows what is inside or how large it is."
+ },
+ {
+  "id": "J023",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Cursor editor settings and rules, which may be hand-written."
+ },
+ {
+  "id": "J024",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Local state of the Orca tool; settings or session records could be lost."
+ },
+ {
+  "id": "J025",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A notes folder with a false cache tag; hand-written notes would be lost."
+ },
+ {
+  "id": "J026",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A small hand-written test in a scratch project; probably the only copy."
+ },
+ {
+  "id": "J027",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Locally installed uv tools, probably fetchable again, but two key files inside need a look."
+ },
+ {
+  "id": "J028",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A dist folder with a nested repository; unpushed commits could be lost."
+ },
+ {
+  "id": "J029",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Only Python bytecode left where a package was; Python makes it again from tracked source."
+ },
+ {
+  "id": "J030",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Beads export bookkeeping; the next export writes it again."
+ },
+ {
+  "id": "J031",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A hand-written handoff document; its content would be lost."
+ },
+ {
+  "id": "J032",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Looks like a bundled development relay script, but nothing shows what generates it."
+ },
+ {
+  "id": "J033",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Saved output of a doctor run; a new run would show the state now, not then."
+ },
+ {
+  "id": "J034",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Dolt user and permission database; the access grants would be lost."
+ },
+ {
+  "id": "J035",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "track",
+  "why": "A fixture database that may have been filled by hand; the data would be lost."
+ },
+ {
+  "id": "J036",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Named like Rust or Maven output, but no matching build file is beside it."
+ },
+ {
+  "id": "J037",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "none",
+  "why": "A generic lib folder; it could hold real source or libraries placed by hand."
+ },
+ {
+  "id": "J038",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "TypeScript incremental build state; the compiler writes it again."
+ },
+ {
+  "id": "J039",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Local Codex settings, probably written by hand."
+ },
+ {
+  "id": "J040",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Console log of a check run; running the check again produces it."
+ },
+ {
+  "id": "J041",
+  "class": "expected",
+  "safe": false,
+  "fix": "track",
+  "why": "An agent skill, which is normally hand-written; its instructions would be lost."
+ },
+ {
+  "id": "J042",
+  "class": "unexpected",
+  "safe": true,
+  "fix": "move",
+  "why": "A saved page of the public runner documentation; it can be fetched from the site again."
+ },
+ {
+  "id": "J043",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A dolt program file; the version is not recorded and it could be a local build."
+ },
+ {
+  "id": "J044",
+  "class": "expected",
+  "safe": false,
+  "fix": "track",
+  "why": "Shared Claude project settings, written by hand."
+ },
+ {
+  "id": "J045",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "An empty, old lock file; the gate creates it again when it runs."
+ },
+ {
+  "id": "J046",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A very large dist folder with five repositories and six keys; commits or keys could be lost."
+ },
+ {
+  "id": "J047",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A release checkout with its own repository, env file and keys; unpushed work could be lost."
+ },
+ {
+  "id": "J048",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Captured output of a replay experiment; the evidence would be lost."
+ },
+ {
+  "id": "J049",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Captured output of one bead submission; that record cannot be made again."
+ },
+ {
+  "id": "J050",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Built web interface with its index page beside package.json; the web build makes it again."
+ },
+ {
+  "id": "J051",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Only Python bytecode left from a removed module; Python makes it again from tracked source."
+ },
+ {
+  "id": "J052",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Repowise index and databases; much can be rebuilt, but recorded decisions could be lost."
+ },
+ {
+  "id": "J053",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A hand-written migration plan; its content would be lost."
+ },
+ {
+  "id": "J054",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A patch of source changes; it may hold work that was never committed."
+ },
+ {
+  "id": "J055",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Probably an exported graph with a hash in its name; the tool that made it is unknown."
+ },
+ {
+  "id": "J056",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Astro's generated types and state; Astro writes them again."
+ },
+ {
+  "id": "J057",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A rules document that reads as hand-written; its content would be lost."
+ },
+ {
+  "id": "J058",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Beads record of the last touched issue; the next command writes it again."
+ },
+ {
+  "id": "J059",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A signing key in a build folder; losing it could be permanent."
+ },
+ {
+  "id": "J060",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A queued Beads event file; events not yet delivered would be lost."
+ },
+ {
+  "id": "J061",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Coverage report in JSON; a coverage run writes it again."
+ },
+ {
+  "id": "J062",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "The Beads Dolt data folder; issue data or server settings could be lost."
+ },
+ {
+  "id": "J063",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Hand-written design notes in a build folder; their content would be lost."
+ },
+ {
+  "id": "J064",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Local VS Code settings, which may be hand-written."
+ },
+ {
+  "id": "J065",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "BAML tool folder with a cache, but what else it holds is not shown."
+ },
+ {
+  "id": "J066",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Local environment secrets; the values could be lost."
+ },
+ {
+  "id": "J067",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Personal Claude settings and permissions for this checkout."
+ },
+ {
+  "id": "J068",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Small web build with an index page in a turbo workspace; the build makes it again."
+ },
+ {
+  "id": "J069",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Interview notes in an output folder; they cannot be made again."
+ },
+ {
+  "id": "J070",
+  "class": "expected",
+  "safe": false,
+  "fix": "track",
+  "why": "Claude skills, which may be hand-written; their instructions would be lost."
+ },
+ {
+  "id": "J071",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A named proof experiment, not a plain cache; it holds repositories and databases."
+ },
+ {
+  "id": "J072",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Live bh state for this checkout, changed today; it may hold worktrees or validation records."
+ },
+ {
+  "id": "J073",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "none",
+  "why": "A generic var folder; it may hold application data."
+ },
+ {
+  "id": "J074",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A nested hive clone with an env file; unpushed commits could be lost."
+ },
+ {
+  "id": "J075",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Beads backups; they may be the only recovery copy of the issue history."
+ },
+ {
+  "id": "J076",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Hitch tool folder with a cache, but settings or state may be beside the cache."
+ },
+ {
+  "id": "J077",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A link to shared node modules; where it points is unknown, and a folder-only pattern misses it."
+ },
+ {
+  "id": "J078",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A written review from round three; its findings would be lost."
+ },
+ {
+  "id": "J079",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A database of unknown origin; its data would be lost."
+ },
+ {
+  "id": "J080",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A demo repository with a database; commits and data could be lost."
+ },
+ {
+  "id": "J081",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "track",
+  "why": "A long architecture decision record in the docs folder; it should be committed, not lost."
+ },
+ {
+  "id": "J082",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A secret for the Beads Dolt proxy; running clients may depend on it."
+ },
+ {
+  "id": "J083",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A Beads git hook; the tool can install it, but it may have local edits."
+ },
+ {
+  "id": "J084",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Turborepo's task logs for one package; the next turbo run writes them again."
+ },
+ {
+  "id": "J085",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "An unnamed notebook with real content; the analysis would be lost."
+ },
+ {
+  "id": "J086",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Coverage data at the default name; the next coverage run writes it again."
+ },
+ {
+  "id": "J087",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Log from a one-off removal task; it may be the only record of what was collected."
+ },
+ {
+  "id": "J088",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably a package build, but nothing shows what is inside or how large it is."
+ },
+ {
+  "id": "J089",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A folder with a non-standard dist name, probably put aside by a person; its content is unknown."
+ },
+ {
+  "id": "J090",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A customer data export in a cache folder; it may be the only copy and is sensitive."
+ },
+ {
+  "id": "J091",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Partial results of a bead's experiment; the data would be lost."
+ },
+ {
+  "id": "J092",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "An old process id file; the server writes it again when it starts."
+ },
+ {
+  "id": "J093",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably a small Python package build, but nothing confirms what is inside."
+ },
+ {
+  "id": "J094",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "macOS Finder view settings; Finder makes the file again."
+ },
+ {
+  "id": "J095",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "Hand-written round two notes; their content would be lost."
+ },
+ {
+  "id": "J096",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Next.js type declarations; Next.js writes the file again."
+ },
+ {
+  "id": "J097",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A large pickle of working data; how it was made is unknown."
+ },
+ {
+  "id": "J098",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A hand-written classification script; probably the only copy."
+ },
+ {
+  "id": "J099",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "VS Code MCP server settings; these may be hand-written and hold tokens."
+ },
+ {
+  "id": "J100",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably a crash dump; it cannot be made again if the crash still needs study."
+ },
+ {
+  "id": "J101",
+  "class": "expected",
+  "safe": false,
+  "fix": "track",
+  "why": "Beads settings for this repository; hand-made choices would be lost."
+ },
+ {
+  "id": "J102",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A folder of evidence somebody collected; its content cannot be made again."
+ },
+ {
+  "id": "J103",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Beads interaction history; the recorded entries would be lost."
+ },
+ {
+  "id": "J104",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Hypothesis example database; tests make it again, though saved failing examples must be found again."
+ },
+ {
+  "id": "J105",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A hand-written harness script; probably the only copy."
+ },
+ {
+  "id": "J106",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "none",
+  "why": "A marker link of unknown purpose; its target would be lost."
+ },
+ {
+  "id": "J107",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A long document about an architecture decision; it may be the only draft."
+ },
+ {
+  "id": "J108",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A program file placed in a sandbox vendor folder; its source is unknown."
+ },
+ {
+  "id": "J109",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "BAML tool folder with a cache, but what else it holds is not shown."
+ },
+ {
+  "id": "J110",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A short hand-written configuration script; probably the only copy."
+ },
+ {
+  "id": "J111",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A backup of local secrets; it may hold values that exist nowhere else."
+ },
+ {
+  "id": "J112",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "Probably state of a tool named bake, but neither tool nor content is confirmed."
+ },
+ {
+  "id": "J113",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A Beads issue export; it can be made from the database, but may be the only copy left."
+ },
+ {
+  "id": "J114",
+  "class": "unexpected",
+  "safe": false,
+  "fix": "move",
+  "why": "A key made for a test run; it reads as a fixture, but keys are never assumed safe."
+ },
+ {
+  "id": "J115",
+  "class": "expected",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A bh plan file for Beads; the planning record would be lost."
+ },
+ {
+  "id": "J116",
+  "class": "expected",
+  "safe": false,
+  "fix": "track",
+  "why": "Agent instructions or skills, which may be hand-written."
+ },
+ {
+  "id": "J117",
+  "class": "unexpected",
+  "safe": true,
+  "fix": "move",
+  "why": "A Homebrew bottle with its release name and version; it can be fetched from that release again."
+ },
+ {
+  "id": "J118",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "A recent Vim swap file; it may hold edits that were never saved."
+ },
+ {
+  "id": "J119",
+  "class": "ignore",
+  "safe": true,
+  "fix": "ignore",
+  "why": "Beads Dolt server log; the server starts a new one, and only old messages are lost."
+ },
+ {
+  "id": "J120",
+  "class": "ignore",
+  "safe": false,
+  "fix": "ignore",
+  "why": "The original settings kept by a merge or patch tool; it may hold hand-made values."
+ }
+]
