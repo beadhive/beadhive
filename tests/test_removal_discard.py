@@ -26,7 +26,8 @@ from pathlib import Path
 import pytest
 import typer
 
-from beadhive import config, host, precious, retire, safety, work, worktree
+from beadhive import host, precious, retire, safety, work, worktree
+from beadhive.config_consumer_ports import work_settings
 from beadhive.identity import workspace_root
 from test_hive_retire import _add_managed_worktree, _is_registered, _make_clone, _register
 from test_work import _TEMPLATE_EPIC, _git, _wt, fakebd, hive
@@ -498,7 +499,7 @@ def _server_beads(clone, *, mode="server"):
 
 
 def _purge_findings(clone) -> list[str]:
-    cfg = config.load()
+    cfg = work_settings.load()
     loss = worktree.removal_loss(cfg, cfg["managed_repos"][-1], clone, purge=True)
     return [item.path for item in loss.files]
 
@@ -543,7 +544,7 @@ def test_the_scan_alone_would_have_held_those_files(world):
     _register()
     _server_beads(clone)
 
-    cfg = config.load()
+    cfg = work_settings.load()
     held = worktree.removal_loss(cfg, cfg["managed_repos"][-1], clone)
 
     assert [item.path for item in held.files] == [".beads/.gitignore", JSONL, ".bh/"]
@@ -623,7 +624,9 @@ def _remote_refs() -> str:
 def test_a_refusal_with_backup_has_pushed_nothing(world, beads, operation, blocked_by):
     clone, clean, tree = _hive_with_trees(_held if blocked_by == "held-file" else lambda t: None)
     if blocked_by == "archive-exists":
-        (retire._archive_dir(config.load()) / "github" / "myorg" / "myrepo").mkdir(parents=True)
+        (retire._archive_dir(work_settings.load()) / "github" / "myorg" / "myrepo").mkdir(
+            parents=True
+        )
     _write(clone, "unpushed.txt")
     _git("add", "unpushed.txt", cwd=clone)
     _git("commit", "-q", "-m", "unpushed", cwd=clone)
@@ -696,7 +699,7 @@ def test_abandon_rm_asks_again_right_before_the_removal(hive, fakebd, capsys, mo
 def test_work_status_is_asked_after_the_scan(hive, fakebd, monkeypatch):
     tree = _claimed(hive, fakebd, lambda t: None)
     _write_after_scan(monkeypatch, tree)
-    cfg = config.load()
+    cfg = work_settings.load()
     entry = worktree.locate(cfg, "myrepo", BEAD)[0]
 
     loss = worktree.removal_loss(cfg, entry, tree, uncommitted=True)
@@ -738,7 +741,7 @@ def test_host_retire_keeps_a_hive_with_unique_files_and_says_how_to_go_on(world,
     capsys.readouterr()
 
     step = host_retire._step_reclaim_hives(
-        config.load(), dry_run=False, backup=False, confirm=True, purge=False
+        work_settings.load(), dry_run=False, backup=False, confirm=True, purge=False
     )
 
     assert step.status == "failed"
