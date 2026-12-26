@@ -1,0 +1,206 @@
+{
+ "python": [
+  {
+   "wall": 0.035,
+   "cpu": 0.034,
+   "load": 25.8,
+   "modules": 45,
+   "beadhive_modules": 0
+  },
+  {
+   "wall": 0.032,
+   "cpu": 0.031,
+   "load": 25.8,
+   "modules": 45,
+   "beadhive_modules": 0
+  },
+  {
+   "wall": 0.032,
+   "cpu": 0.031,
+   "load": 25.4,
+   "modules": 45,
+   "beadhive_modules": 0
+  },
+  {
+   "wall": 0.03,
+   "cpu": 0.029,
+   "load": 25.3,
+   "modules": 45,
+   "beadhive_modules": 0
+  },
+  {
+   "wall": 0.029,
+   "cpu": 0.028,
+   "load": 26.0,
+   "modules": 45,
+   "beadhive_modules": 0
+  },
+  {
+   "wall": 0.041,
+   "cpu": 0.04,
+   "load": 26.1,
+   "modules": 45,
+   "beadhive_modules": 0
+  },
+  {
+   "wall": 0.039,
+   "cpu": 0.038,
+   "load": 26.2,
+   "modules": 45,
+   "beadhive_modules": 0
+  }
+ ],
+ "full-tree": [
+  {
+   "wall": 3.887,
+   "cpu": 3.86,
+   "load": 25.8,
+   "modules": 1123,
+   "beadhive_modules": 481
+  },
+  {
+   "wall": 4.128,
+   "cpu": 4.122,
+   "load": 25.8,
+   "modules": 1123,
+   "beadhive_modules": 481
+  },
+  {
+   "wall": 4.021,
+   "cpu": 4.012,
+   "load": 25.4,
+   "modules": 1123,
+   "beadhive_modules": 481
+  },
+  {
+   "wall": 4.462,
+   "cpu": 4.45,
+   "load": 25.3,
+   "modules": 1123,
+   "beadhive_modules": 481
+  },
+  {
+   "wall": 4.5,
+   "cpu": 4.469,
+   "load": 26.0,
+   "modules": 1123,
+   "beadhive_modules": 481
+  },
+  {
+   "wall": 4.141,
+   "cpu": 4.126,
+   "load": 26.1,
+   "modules": 1123,
+   "beadhive_modules": 481
+  },
+  {
+   "wall": 4.416,
+   "cpu": 4.404,
+   "load": 26.2,
+   "modules": 1123,
+   "beadhive_modules": 481
+  }
+ ],
+ "work-fast-path": [
+  {
+   "wall": 2.57,
+   "cpu": 2.566,
+   "load": 25.7,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.271,
+   "cpu": 2.262,
+   "load": 25.4,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.866,
+   "cpu": 2.862,
+   "load": 25.2,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.764,
+   "cpu": 2.737,
+   "load": 25.7,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.388,
+   "cpu": 2.383,
+   "load": 26.2,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.559,
+   "cpu": 2.554,
+   "load": 26.1,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.317,
+   "cpu": 2.312,
+   "load": 26.2,
+   "modules": 823,
+   "beadhive_modules": 301
+  }
+ ],
+ "approve-modules-only": [
+  {
+   "wall": 2.581,
+   "cpu": 2.579,
+   "load": 25.8,
+   "modules": 978,
+   "beadhive_modules": 253
+  },
+  {
+   "wall": 2.606,
+   "cpu": 2.582,
+   "load": 25.4,
+   "modules": 978,
+   "beadhive_modules": 253
+  },
+  {
+   "wall": 2.874,
+   "cpu": 2.856,
+   "load": 25.2,
+   "modules": 978,
+   "beadhive_modules": 253
+  },
+  {
+   "wall": 2.634,
+   "cpu": 2.591,
+   "load": 25.7,
+   "modules": 978,
+   "beadhive_modules": 253
+  },
+  {
+   "wall": 2.504,
+   "cpu": 2.503,
+   "load": 26.2,
+   "modules": 978,
+   "beadhive_modules": 253
+  },
+  {
+   "wall": 2.589,
+   "cpu": 2.585,
+   "load": 26.1,
+   "modules": 978,
+   "beadhive_modules": 253
+  },
+  {
+   "wall": 2.655,
+   "cpu": 2.637,
+   "load": 27.0,
+   "modules": 978,
+   "beadhive_modules": 253
+  }
+ ]
+}

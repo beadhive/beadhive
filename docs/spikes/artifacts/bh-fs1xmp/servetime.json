@@ -1,0 +1,226 @@
+[
+ {
+  "request": "healthz",
+  "wall": 0.0024,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "healthz",
+  "wall": 0.0023,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "healthz",
+  "wall": 0.0025,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "healthz",
+  "wall": 0.0022,
+  "load": 11.3,
+  "serve_cpu": 0.01,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "healthz",
+  "wall": 0.0019,
+  "load": 11.2,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "healthz",
+  "wall": 0.0024,
+  "load": 11.2,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "healthz",
+  "wall": 0.002,
+  "load": 11.2,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.01
+ },
+ {
+  "request": "healthz",
+  "wall": 0.0017,
+  "load": 11.2,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "context",
+  "wall": 0.0026,
+  "load": 11.5,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "context",
+  "wall": 0.002,
+  "load": 11.5,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "context",
+  "wall": 0.0031,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.01
+ },
+ {
+  "request": "context",
+  "wall": 0.0026,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.01
+ },
+ {
+  "request": "context",
+  "wall": 0.0018,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.01
+ },
+ {
+  "request": "context",
+  "wall": 0.0022,
+  "load": 11.3,
+  "serve_cpu": 0.01,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "context",
+  "wall": 0.0022,
+  "load": 11.3,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "context",
+  "wall": 0.0024,
+  "load": 11.5,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.0
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.6128,
+  "load": 11.7,
+  "serve_cpu": 0.03,
+  "dolt_cpu": 1.14
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.566,
+  "load": 11.7,
+  "serve_cpu": 0.07,
+  "dolt_cpu": 1.25
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.6955,
+  "load": 11.7,
+  "serve_cpu": 0.07,
+  "dolt_cpu": 2.89
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.6348,
+  "load": 11.7,
+  "serve_cpu": 0.04,
+  "dolt_cpu": 1.56
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.781,
+  "load": 11.7,
+  "serve_cpu": 0.04,
+  "dolt_cpu": 3.87
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.5962,
+  "load": 11.7,
+  "serve_cpu": 0.04,
+  "dolt_cpu": 1.14
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.6814,
+  "load": 11.6,
+  "serve_cpu": 0.03,
+  "dolt_cpu": 1.01
+ },
+ {
+  "request": "ready limit=1",
+  "wall": 0.7207,
+  "load": 11.6,
+  "serve_cpu": 0.04,
+  "dolt_cpu": 2.21
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0913,
+  "load": 11.7,
+  "serve_cpu": 0.02,
+  "dolt_cpu": 0.24
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0813,
+  "load": 11.7,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.14
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0849,
+  "load": 11.7,
+  "serve_cpu": 0.03,
+  "dolt_cpu": 0.13
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.1004,
+  "load": 11.7,
+  "serve_cpu": 0.03,
+  "dolt_cpu": 0.18
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0779,
+  "load": 11.7,
+  "serve_cpu": 0.0,
+  "dolt_cpu": 0.14
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0719,
+  "load": 11.7,
+  "serve_cpu": 0.01,
+  "dolt_cpu": 0.08
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0801,
+  "load": 11.7,
+  "serve_cpu": 0.02,
+  "dolt_cpu": 0.07
+ },
+ {
+  "request": "get one issue",
+  "wall": 0.0909,
+  "load": 11.3,
+  "serve_cpu": 0.03,
+  "dolt_cpu": 0.16
+ }
+]

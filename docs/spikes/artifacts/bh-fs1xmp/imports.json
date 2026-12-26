@@ -1,0 +1,212 @@
+[
+ {
+  "variant": "python -c pass",
+  "run": 0,
+  "wall": 0.027,
+  "load": 9.8
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 0,
+  "wall": 3.519,
+  "load": 9.8
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 0,
+  "wall": 4.408,
+  "load": 9.8
+ },
+ {
+  "variant": "collector off, import",
+  "run": 0,
+  "wall": 3.471,
+  "load": 9.5
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 0,
+  "wall": 2.956,
+  "load": 9.5
+ },
+ {
+  "variant": "python -c pass",
+  "run": 1,
+  "wall": 0.029,
+  "load": 10.3
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 1,
+  "wall": 3.564,
+  "load": 10.3
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 1,
+  "wall": 3.113,
+  "load": 10.3
+ },
+ {
+  "variant": "collector off, import",
+  "run": 1,
+  "wall": 3.094,
+  "load": 10.2
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 1,
+  "wall": 2.665,
+  "load": 10.1
+ },
+ {
+  "variant": "python -c pass",
+  "run": 2,
+  "wall": 0.028,
+  "load": 10.1
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 2,
+  "wall": 3.297,
+  "load": 10.1
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 2,
+  "wall": 2.807,
+  "load": 10.2
+ },
+ {
+  "variant": "collector off, import",
+  "run": 2,
+  "wall": 3.136,
+  "load": 10.2
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 2,
+  "wall": 2.892,
+  "load": 10.1
+ },
+ {
+  "variant": "python -c pass",
+  "run": 3,
+  "wall": 0.03,
+  "load": 10.1
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 3,
+  "wall": 3.548,
+  "load": 10.1
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 3,
+  "wall": 3.281,
+  "load": 10.1
+ },
+ {
+  "variant": "collector off, import",
+  "run": 3,
+  "wall": 3.137,
+  "load": 10.2
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 3,
+  "wall": 2.747,
+  "load": 10.2
+ },
+ {
+  "variant": "python -c pass",
+  "run": 4,
+  "wall": 0.029,
+  "load": 10.1
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 4,
+  "wall": 3.601,
+  "load": 10.1
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 4,
+  "wall": 3.185,
+  "load": 9.8
+ },
+ {
+  "variant": "collector off, import",
+  "run": 4,
+  "wall": 3.066,
+  "load": 9.8
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 4,
+  "wall": 2.733,
+  "load": 10.5
+ },
+ {
+  "variant": "python -c pass",
+  "run": 5,
+  "wall": 0.028,
+  "load": 10.8
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 5,
+  "wall": 4.656,
+  "load": 10.8
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 5,
+  "wall": 3.058,
+  "load": 10.8
+ },
+ {
+  "variant": "collector off, import",
+  "run": 5,
+  "wall": 3.237,
+  "load": 11.4
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 5,
+  "wall": 2.869,
+  "load": 11.8
+ },
+ {
+  "variant": "python -c pass",
+  "run": 6,
+  "wall": 0.039,
+  "load": 11.8
+ },
+ {
+  "variant": "import beadhive.cli",
+  "run": 6,
+  "wall": 3.679,
+  "load": 11.8
+ },
+ {
+  "variant": "import, then os._exit",
+  "run": 6,
+  "wall": 3.023,
+  "load": 12.3
+ },
+ {
+  "variant": "collector off, import",
+  "run": 6,
+  "wall": 2.969,
+  "load": 12.3
+ },
+ {
+  "variant": "collector off, import, os._exit",
+  "run": 6,
+  "wall": 2.358,
+  "load": 12.3
+ }
+]

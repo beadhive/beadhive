@@ -1,0 +1,392 @@
+[
+ {
+  "pair": 0,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": false,
+   "store": true,
+   "commits": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "\u26a0 state unpublished since 2026-12-26T00:51:28+00:00 (flush pending)\n",
+   "wall": 5.058,
+   "cpu": 4.441,
+   "load": 23.7,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.424,
+   "cpu": 0.87,
+   "load": 23.4,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  },
+  "store": {
+   "python": {
+    "bead": {
+     "assignee": "dev/lab",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "lab",
+     "dependencies": [
+      {
+       "await_type": "human",
+       "close_reason": "approved by disp/rev",
+       "closed_at": "<time>",
+       "created_at": "<time>",
+       "created_by": "dev/lab",
+       "dependency_type": "blocks",
+       "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+       "id": "<gate>",
+       "issue_type": "gate",
+       "owner": "lab@example.invalid",
+       "priority": 2,
+       "status": "closed",
+       "title": "Gate: human",
+       "updated_at": "<time>"
+      }
+     ],
+     "dependency_count": 1,
+     "dependent_count": 1,
+     "heartbeat_at": "<time>",
+     "id": "<bead>",
+     "issue_type": "task",
+     "lease_expires_at": "<time>",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "started_at": "<time>",
+     "status": "in_progress",
+     "title": "<title>",
+     "updated_at": "<time>"
+    },
+    "events": [
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "claimed",
+      "issue_id": "<bead>",
+      "new_value": "{\"assignee\":\"dev/lab\",\"status\":\"in_progress\"}",
+      "old_value": "{\"id\":\"<bead>\",\"title\":\"<title>\",\"status\":\"open\",\"priority\":2,\"issue_type\":\"task\",\"owner\":\"lab@example.invalid\",\"created_at\":\"<time>\",\"created_by\":\"lab\",\"updated_at\":\"<time>\"}"
+     },
+     {
+      "actor": "lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": "Added label: review:pending",
+      "event_type": "label_added",
+      "issue_id": "<bead>",
+      "new_value": null,
+      "old_value": null
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "label_removed",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": "review:pending"
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "closed",
+      "issue_id": "<gate>",
+      "new_value": "approved by disp/rev",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<gate>",
+      "new_value": "",
+      "old_value": ""
+     }
+    ],
+    "gate": {
+     "await_type": "human",
+     "close_reason": "approved by disp/rev",
+     "closed_at": "<time>",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "dev/lab",
+     "dependency_count": 0,
+     "dependent_count": 1,
+     "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+     "id": "<gate>",
+     "issue_type": "gate",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "status": "closed",
+     "title": "Gate: human",
+     "updated_at": "<time>"
+    }
+   },
+   "floor": {
+    "bead": {
+     "assignee": "dev/lab",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "lab",
+     "dependencies": [
+      {
+       "await_type": "human",
+       "close_reason": "approved by disp/rev",
+       "closed_at": "<time>",
+       "created_at": "<time>",
+       "created_by": "dev/lab",
+       "dependency_type": "blocks",
+       "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+       "id": "<gate>",
+       "issue_type": "gate",
+       "owner": "lab@example.invalid",
+       "priority": 2,
+       "status": "closed",
+       "title": "Gate: human",
+       "updated_at": "<time>"
+      }
+     ],
+     "dependency_count": 1,
+     "dependent_count": 1,
+     "heartbeat_at": "<time>",
+     "id": "<bead>",
+     "issue_type": "task",
+     "lease_expires_at": "<time>",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "started_at": "<time>",
+     "status": "in_progress",
+     "title": "<title>",
+     "updated_at": "<time>"
+    },
+    "events": [
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "claimed",
+      "issue_id": "<bead>",
+      "new_value": "{\"assignee\":\"dev/lab\",\"status\":\"in_progress\"}",
+      "old_value": "{\"id\":\"<bead>\",\"title\":\"<title>\",\"status\":\"open\",\"priority\":2,\"issue_type\":\"task\",\"owner\":\"lab@example.invalid\",\"created_at\":\"<time>\",\"created_by\":\"lab\",\"updated_at\":\"<time>\"}"
+     },
+     {
+      "actor": "lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": "Added label: review:pending",
+      "event_type": "label_added",
+      "issue_id": "<bead>",
+      "new_value": null,
+      "old_value": null
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "label_removed",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": "review:pending"
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "closed",
+      "issue_id": "<gate>",
+      "new_value": "approved by disp/rev",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<gate>",
+      "new_value": "",
+      "old_value": ""
+     }
+    ],
+    "gate": {
+     "await_type": "human",
+     "close_reason": "approved by disp/rev",
+     "closed_at": "<time>",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "dev/lab",
+     "dependency_count": 0,
+     "dependent_count": 1,
+     "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+     "id": "<gate>",
+     "issue_type": "gate",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "status": "closed",
+     "title": "Gate: human",
+     "updated_at": "<time>"
+    }
+   }
+  }
+ },
+ {
+  "pair": 1,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": false,
+   "store": true,
+   "commits": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.491,
+   "cpu": 0.826,
+   "load": 23.6,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "\u26a0 state unpublished since 2026-12-26T00:51:28+00:00 (flush pending)\n",
+   "wall": 5.036,
+   "cpu": 4.47,
+   "load": 23.6,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  }
+ },
+ {
+  "pair": 2,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": false,
+   "store": true,
+   "commits": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "\u26a0 state unpublished since 2026-12-26T00:51:28+00:00 (flush pending)\n",
+   "wall": 4.561,
+   "cpu": 4.038,
+   "load": 21.9,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.272,
+   "cpu": 0.747,
+   "load": 21.1,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  }
+ },
+ {
+  "pair": 3,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": false,
+   "store": true,
+   "commits": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.315,
+   "cpu": 0.796,
+   "load": 20.4,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "\u26a0 state unpublished since 2026-12-26T00:51:28+00:00 (flush pending)\n",
+   "wall": 4.392,
+   "cpu": 3.849,
+   "load": 20.4,
+   "written": {
+    "commits": [
+     "bd serve: update issue",
+     "bd: close <id>"
+    ],
+    "uncommitted": []
+   }
+  }
+ }
+]
