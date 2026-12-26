@@ -1055,13 +1055,15 @@ def _service_path(path: Path) -> Path:
 def _latest_entry(path: Path) -> tuple[Path, bytes | None]:
     """The entry this process reads, with its file. A command in startup reads only the entry
     at `path`: it may count it. Every other process also has :func:`_service_path` and takes
-    whichever of the two was read from HQ last, as if both kinds still shared one file."""
+    whichever of the two was read from HQ last, as if both kinds still shared one file. A file
+    read after now (the clock stepped back) cannot be served, so it never wins."""
 
     def fetched_at(raw: bytes) -> float:
         try:
-            return float(json.loads(raw)["fetched_at"])
+            at = float(json.loads(raw)["fetched_at"])
         except (ValueError, KeyError, TypeError):
             return float("-inf")
+        return at if at <= _wall_clock() else float("-inf")
 
     latest = path, _owner_only_bytes(path)
     if _startup_writer:

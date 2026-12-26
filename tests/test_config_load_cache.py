@@ -1426,6 +1426,23 @@ def test_a_service_is_served_the_newest_of_both_entries(api_host, now):
     assert store.reads == 2
 
 
+@pytest.mark.parametrize("earlier", ["command", "service"])
+def test_a_clock_stepping_back_costs_a_service_one_read(api_host, now, earlier):
+    """A file read after "now" cannot be served: it must not win the choice between the two."""
+    store, _ = api_host
+    if earlier == "command":
+        _counted_writer()
+    else:
+        _become_a_service()
+        config.load()
+    now[0] -= 3600
+    store.publish(SHARED_FLEET + "delimiter: /\n")
+    store.write_floor()  # verified by another process: the next live read can be kept
+    _become_a_service()
+    assert [config.load()["delimiter"] for _ in range(10)] == ["/"] * 10
+    assert store.reads == 2
+
+
 def test_a_command_in_startup_never_uses_a_services_read(api_host):
     store, _ = api_host
     _become_a_service()
