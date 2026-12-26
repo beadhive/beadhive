@@ -245,10 +245,8 @@ audited sections; a locale that is not UTF-8 or one CPython would change for `bd
 directory; an interpreter the shim has not measured; a forward marker; a hive kind the port
 does not interpret (`hq`, `fork`); and a host that is not Linux.
 
-With or without HQ, the port also delegates before `bd` when stdout or stderr was closed when
-`bh` started (the runtime puts `/dev/null` there; one opened both for reading and writing
-reads as closed too), and `work brief` when git cannot read the hive's checkout silently (a
-missing or broken one, whose error line Python leaves on the terminal).
+With or without HQ, `work brief` also delegates before `bd` when git cannot read the hive's
+checkout silently (a missing or broken one, whose error line Python leaves on the terminal).
 
 While `bd` runs, `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` to `bh` are caught (one the
 parent ignores stays ignored). `bd` has 0.25 s to end by itself (`bd show` writes
@@ -263,17 +261,22 @@ Python: status `124`, `bd <args> timed out after 120s` (`work brief`: `no such b
 |---|---|---|
 | The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text, as the passthrough does. |
 | `kill -9` of `bh`, or any signal `bh` does not catch, while `bd` runs | The banner is already out. `bd` runs on. | No banner. `bd` runs on. |
-| A signal before `bd` starts or after it has ended, the answer not yet written | The banner is already out. | `bh` dies of the signal with no banner. |
+| A signal before `bd` starts or after it has ended, the answer not yet written | The banner is already out; `SIGINT` ends with `130`. | `bh` dies of the signal, `SIGINT` too, with no banner. |
 | `SIGTERM`, `SIGHUP`, `SIGQUIT` to `bh` while `bd` runs, with or without HQ | Dies of the signal (after the banner on an HQ host); `bd` runs on with no limit left on it. | Gives `bd` 0.25 s, kills and reaps it, then dies of the same signal (after the banner). |
 | stderr cannot be written, on a hit | `bd` never starts; exit 1 on a closed pipe, 120 on a full device. | `bd` has run once. A closed pipe: exit 1. A full device: nothing could be written, so the command is delegated and Python ends with 120. |
 | `bd` output that is not UTF-8; an unreadable pipe | A traceback or an error after one `bd`. | Delegates after `bd` ran: `bd` runs twice, the banner prints once. |
 | `work brief`: a successful answer that serde refuses and `json.loads` may accept (`NaN`, `Infinity`, a number out of range, deep nesting, a lone surrogate) | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
 | `work brief`: a field that is a list or a mapping | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
+| `work brief`: a printed field that is a bare integer too large for 64 bits (30 digits), or an `id` or `title` of `-0` | Prints the integer (`0` for `-0`). | Prints it as a float. |
 | The second run after a delegation meets a bead changed in between, or a restarted `bd` service | Reads once. | Prints what the second read sees, which is Python's own answer at that time. |
-| A second signal inside the 0.25 s grace | Acts on it. | Not heeded: `bh` ends by the first. |
-| `bh` started with descriptor 0 closed | `bd` inherits it closed. | The runtime has opened `/dev/null` there, so `bd` gets that. |
+| A second signal inside the 0.25 s grace, after a first `SIGINT` | Acts on it. After any other first signal Python is already gone. | Not heeded: `bh` ends by the first. |
+| `bh` started with descriptor 0, 1 or 2 closed | Python run alone sees it closed. | The runtime opens `/dev/null` there before anything runs, for `bd` or for Python: the same as `bh` today for every command. |
 | A locale named in `LANG` or `LC_CTYPE` that the host does not have | CPython falls back to C and adds `LC_CTYPE` to what `bd` inherits. | Does not add it. |
 | A write error other than `EPIPE` after a byte was written (a full disk) | Writes its `cli_command_error` event and exits 120. | Exits 120 with every line but that event ([residuals](#residuals)). |
+| A write error other than `EPIPE` before any byte was written | One `bd`, then reports the error. | Hands the command to Python after `bd` ran: `bd` runs twice, and a tip the first run printed is never seen. |
+| A write that fails on a hung-up terminal (`EIO`) or a non-blocking stream (`EAGAIN`) | Reports it in its own words. | Not tested; after a byte it may exit without the `✗` line or the exit's words. |
+| A `git` query running past 2 minutes | Waits for it: no limit. | Gives it up and delegates; Python runs it again and waits. |
+| Git tracing set in a git config file, and a delegation after a git query | Records the query once. | Records it twice. |
 
 ### Roots {#roots}
 

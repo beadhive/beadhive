@@ -71,7 +71,7 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
         return Err(Stop::Delegate("a bead id outside the plain characters"));
     }
     let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
-    work_read::checkout_readable(&hive.dir, bead)?;
+    work_read::checkout_readable(ctx, &hive.dir, bead)?;
     probe_worktree(ctx, &host, &hive, bead)?;
     let answer = match work_read::show_json(ctx, &host, &hive, bead)? {
         work_read::Shown::Bead(answer) => answer,

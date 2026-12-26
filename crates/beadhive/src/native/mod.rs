@@ -235,8 +235,6 @@ pub(crate) struct Context {
     pub(crate) interrupted: OnceCell<i32>,
     /// The bound on a port's `bd` (the engine's 120 s; a conformance test shortens it).
     pub(crate) bd_timeout: Duration,
-    /// Stdout or stderr was closed when this process started ([`closed_at_start`]).
-    pub(crate) closed_stream: bool,
 }
 
 impl Context {
@@ -250,7 +248,6 @@ impl Context {
             workspace: OnceCell::new(),
             interrupted: OnceCell::new(),
             bd_timeout: ops::BD_TIMEOUT,
-            closed_stream: false,
         }
     }
 }
@@ -674,24 +671,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     run_with(args, config::entry::Inputs::default()).map(ExitCode::from)
 }
 
-/// Whether stdout or stderr was closed when this process started. The Rust runtime
-/// opens `/dev/null`, for reading and writing, on a closed standard descriptor before
-/// `main`; a shell redirection to `/dev/null` opens it for writing alone. A `/dev/null`
-/// the parent opened both ways reads as closed, which only delegates.
-#[cfg(unix)]
-fn closed_at_start() -> bool {
-    use rustix::fs::{fcntl_getfl, fstat, stat, OFlags};
-
-    let Ok(null) = stat("/dev/null") else {
-        return false;
-    };
-    let reopened = |fd: std::os::fd::BorrowedFd<'_>| {
-        fstat(fd).is_ok_and(|s| s.st_rdev == null.st_rdev && s.st_mode == null.st_mode)
-            && fcntl_getfl(fd).is_ok_and(|flags| flags & OFlags::RWMODE == OFlags::RDWR)
-    };
-    reopened(std::io::stdout().as_fd()) || reopened(std::io::stderr().as_fd())
-}
-
 /// [`run`] in this process's environment, directory and standard streams with the entry
 /// reader's clock and payload fixed (tests only; not part of any interface): the exit
 /// status, or `None` for a delegation. For the `bh bd` passthrough, whose banner and bd
@@ -720,7 +699,6 @@ fn run_with(args: &[OsString], entry: config::entry::Inputs) -> Option<u8> {
     };
     let mut ctx = Context::new(env, cwd);
     ctx.entry = entry;
-    ctx.closed_stream = closed_at_start();
     let decided = decide(args, &ctx);
     let Handled::Done(finished) = decided else {
         // The fallback counter (opt-in; a lookup in `ctx.env` while off). It can never

@@ -162,9 +162,6 @@ pub(super) fn bd_read_prelude(
     if ctx.env.git_may_trace() {
         return Err("a git that may record its runs (decided before git runs)");
     }
-    if ctx.closed_stream {
-        return Err("a standard output or error closed at start (/dev/null stands there now)");
-    }
     if host.from_entry {
         passthrough::linux_only()?;
         passthrough::no_inherited_descriptors()?;
@@ -470,20 +467,22 @@ fn absent(err: &io::Error) -> bool {
 
 /// `worktree._bead_kind`'s own query, with git's stderr left where the payload leaves it:
 /// on the terminal. Anything but a silent yes or no (a checkout that is missing or
-/// broken) delegates.
-pub(super) fn checkout_readable(dir: &Path, bead: &str) -> Result<(), Refusal> {
+/// broken) delegates. As `worktree._run_git` runs it, without any `GIT_*` variable.
+pub(super) fn checkout_readable(ctx: &Context, dir: &Path, bead: &str) -> Result<(), Refusal> {
     const UNREADABLE: Refusal =
         "a hive checkout git cannot read (git's own words are the payload's)";
-    let out = capture::capture(
-        Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["show-ref", "--verify", "--quiet"])
-            .arg(format!("refs/heads/wt/bead/epic/{bead}"))
-            .stdin(Stdio::null()),
-        GIT_BOUND,
-    )
-    .map_err(|_| UNREADABLE)?;
+    let mut git = Command::new("git");
+    git.arg("-C")
+        .arg(dir)
+        .args(["show-ref", "--verify", "--quiet"])
+        .arg(format!("refs/heads/wt/bead/epic/{bead}"))
+        .stdin(Stdio::null());
+    for (name, _) in ctx.env.pairs() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let out = capture::capture(&mut git, GIT_BOUND).map_err(|_| UNREADABLE)?;
     if matches!(out.status.code(), Some(0 | 1)) && out.stderr.is_empty() && out.stdout.is_empty() {
         Ok(())
     } else {

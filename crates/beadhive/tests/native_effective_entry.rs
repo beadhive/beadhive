@@ -102,7 +102,7 @@ use beadhive::native::config::{entry, subset, unpublished};
 use beadhive::native::{
     closed_stderr_for_conformance, closed_stdout_for_conformance, decide_bounded_for_conformance,
     decide_for_conformance, decide_merged_for_conformance, partly_writable_for_conformance,
-    raised_for_conformance, run_for_conformance, unwritable_for_conformance,
+    raised_for_conformance, unwritable_for_conformance,
 };
 use serde_json::{json, Value};
 
@@ -2311,6 +2311,77 @@ fn off_a_hit_a_brief_of_a_missing_checkout_delegates() {
     );
 }
 
+/// The planted `git` whose `show-ref` does what `@DOES@` says; everything else is git's.
+const ANSWERING_GIT: &str = r#"#!/bin/sh
+case " $* " in *" show-ref "*) @DOES@ ;; esac
+exec '@GIT@' "$@"
+"#;
+
+fn plant_git(world: &World, does: &str) {
+    let script = ANSWERING_GIT
+        .replace("@DOES@", does)
+        .replace("@GIT@", system_git().to_str().unwrap());
+    fs::write(world.root.join("bin/git"), script).unwrap();
+}
+
+/// `work brief` answers only when git said yes or no and printed nothing, and asks it as
+/// the payload does: without the caller's `GIT_*` variables.
+#[test]
+fn a_brief_answers_only_when_git_printed_nothing() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("show-ref", "");
+    let cases = [case(&["work", "brief", "wd-1", "--hive", "wd"])];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let decided = || {
+        let (_, ours) = one_lookup(&world, &cases[0], (&package, &purelib));
+        ours.unwrap()
+    };
+    let unreadable = json!(
+        {"delegated": "a hive checkout git cannot read (git's own words are the payload's)"}
+    );
+    for does in ["echo said; exit 1", "echo said >&2; exit 1", "exit 2"] {
+        plant_git(&world, does);
+        assert_eq!(decided(), unreadable, "{does}");
+    }
+    // It fails when a `GIT_*` variable reaches it.
+    plant_git(&world, "env | grep -q '^GIT_' && exit 2; exit 1");
+    let mut env = world.env();
+    env.push(("GIT_DIR".into(), world.text("nowhere")));
+    let more = json!({"env": env});
+    let (_, ours) = one_lookup_with(&world, &cases[0], (&package, &purelib), &more);
+    assert_eq!(at(&ours.unwrap(), "code"), &json!(0));
+}
+
+/// The planted `bd` that interrupts the process that started it and then, a moment later,
+/// ends by itself, leaving a mark.
+const ENDING_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+kill -INT $PPID
+sleep 0.05
+echo done > '@COUNT@.mark'
+"#;
+
+/// A caught signal does not kill `bd` outright: one that ends within the grace gets to
+/// finish. Nothing here is timed; the `bd` pauses so that a kill without grace would
+/// cut it off before its mark.
+#[test]
+fn an_interrupted_bd_that_ends_within_the_grace_finishes() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("grace", "", ENDING_BD);
+    let writer = [case(&["config", "get", "work.max_commits"])];
+    let report = oracle(&root, &world, FLEET, &writer, &[]);
+    let (package, purelib) = payload(&report);
+    let lookup = case(&["work", "list", "--hive", "wd"]);
+    let (_, ours) = one_lookup(&world, &lookup, (&package, &purelib));
+    assert_eq!(at(&ours.unwrap(), "code"), &json!(130));
+    assert!(world.root.join(format!("{BD_RUNS}.mark")).exists());
+}
+
 /// The planted `bd` that never ends.
 const STUCK_BD: &str = "#!/bin/sh\necho \"$*\" >> '@COUNT@'\nexec sleep 150\n";
 
@@ -2357,70 +2428,6 @@ fn a_signal_after_bd_ended_acts_by_default() {
     let (done, ours) = one_lookup_with(&world, &cases[0], (&package, &purelib), &more);
     assert_eq!(at(&ours.unwrap(), "code"), &json!(0));
     assert_eq!(done.status.signal(), Some(15), "the signal was swallowed");
-}
-
-const CLOSED_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_CLOSED_JOB";
-
-/// The child half: [`run_for_conformance`] on this process's own streams. A no-op unless
-/// [`CLOSED_JOB`] names a job.
-#[test]
-fn closed_stream_child() {
-    let Some(job) = std::env::var_os(CLOSED_JOB) else {
-        return;
-    };
-    let spec: Value = serde_json::from_slice(&fs::read(job).unwrap()).unwrap();
-    let dir = |key: &str| PathBuf::from(at(&spec, key).as_str().unwrap());
-    let args: Vec<OsString> = strings(at(&spec, "argv"))
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-    let answered = run_for_conformance(&args, NOW, &dir("package"), &dir("purelib"));
-    fs::write(dir("out"), json!({"code": answered}).to_string()).unwrap();
-}
-
-/// A lookup started with stdout or stderr closed is the payload's: the runtime has put
-/// `/dev/null` there. A redirection to `/dev/null` is not that, and answers.
-#[test]
-fn a_lookup_started_with_a_closed_stream_delegates() {
-    let Some(root) = checkout_root() else {
-        return skipped();
-    };
-    let world = World::new("closed", "");
-    let cases = [case(&["work", "issue", "wd-1", "--hive", "wd"])];
-    let report = oracle(&root, &world, FLEET, &cases, &[]);
-    let (package, purelib) = payload(&report);
-    let (job, out) = (
-        world.root.join("closed-job.json"),
-        world.root.join("closed-out.json"),
-    );
-    let spec = json!({
-        "argv": cases[0].argv, "package": package, "purelib": purelib, "out": out,
-    });
-    fs::write(&job, spec.to_string()).unwrap();
-    for (redirect, code) in [
-        ("", json!(0)),
-        (">/dev/null", json!(0)),
-        ("2>/dev/null", json!(0)),
-        ("1>&-", Value::Null),
-        ("2>&-", Value::Null),
-    ] {
-        let _ = fs::remove_file(&out);
-        let done = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!("exec \"$0\" \"$@\" {redirect}"))
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "closed_stream_child", "--test-threads=1"])
-            .env_clear()
-            .envs(world.env())
-            .env(CLOSED_JOB, &job)
-            .current_dir(world.root.join("cwd"))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        let answered: Value = serde_json::from_slice(&fs::read(&out).unwrap())
-            .unwrap_or_else(|err| panic!("{redirect:?}: {err}: {done:?}"));
-        assert_eq!(at(&answered, "code"), &code, "{redirect:?}");
-    }
 }
 
 // ---- Interrupts while bd runs (bh-unho8s)
@@ -2517,6 +2524,8 @@ fn one_lookup_with(
             .insert(key.clone(), value.clone());
     }
     fs::write(&job, spec.to_string()).unwrap();
+    // The process holds the job's variables, so that what it starts inherits them.
+    let vars: Vec<(String, String)> = serde_json::from_value(at(&spec, "env").clone()).unwrap();
     let done = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -2525,7 +2534,7 @@ fn one_lookup_with(
             "--nocapture",
         ])
         .env_clear()
-        .envs(world.env())
+        .envs(vars)
         .env(ONE_JOB, &job)
         .current_dir(world.root.join("cwd"))
         .stdin(Stdio::null())
