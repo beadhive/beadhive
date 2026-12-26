@@ -285,6 +285,11 @@ the entry's name (`stable` or `latest` after the lines above), then
 added, exits 0 and keeps the old version. An entry added from a release tag or an exact commit
 does not move: `nix profile remove <name>`, then add the new ref. Check `bh --version`.
 
+An upgrade on `latest` from bd 1.4.0 to 1.4.2 changes two things to know first: a bead only
+assigned by name can now be closed by anyone, and the restart that clears 1.4.2's
+`secure_file_priv` warning waits until every client of the server is on 1.4.1 or later. See
+[bd 1.4.0 to 1.4.2](docs/UPGRADING.md#bd-140--142--a-binary-swap).
+
 The branch picks the release and the output picks the channel; the build stamps `bh` with its
 channel, which `bh --version --json` and `bh doctor` report. `stable` ships bd 1.3.4 and
 `latest` ships bd 1.4.2; see the

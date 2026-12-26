@@ -50,15 +50,17 @@ migrates on open, and 1.4.0 and 1.4.2 clients can use one server, in either orde
 disposable stores, x86_64 Linux). Upgrade with `nix profile upgrade latest` (the entry name that
 `nix profile list` shows) and check `bd version`. Hosts may stay on 1.4.0; bh accepts both.
 
-**The shared server.** 1.4.1 and later start a bd-managed Dolt server with `secure_file_priv`
-set, and 1.4.2 prints a warning on stderr for each command while the server it manages runs
-without it, which is the case for one that 1.4.0 started. Once **every** bd that uses the server
-is 1.4.1 or later, restart it once: `bd dolt stop && bd dolt start`. A 1.4.0 that starts it again
-leaves the setting out. The restart interrupts every client of that server.
+**The shared server: wait with the restart.** 1.4.1 and later start a bd-managed Dolt server with
+`secure_file_priv` set, and 1.4.2 prints a warning on stderr for each command while the server it
+manages runs without it, which is the case for one that 1.4.0 started. **Do not restart the
+server for this until every client of it is on bd 1.4.1 or later**: a 1.4.0 that starts it again
+leaves the setting out. Then restart it once: `bd dolt stop && bd dolt start`. The restart
+interrupts every client of that server.
 
-Behaviour changes to know about: a bead that is only assigned by name (not `in_progress` or
-`hooked`) can be closed by anyone, where 1.4.0 refused; `bd prune` keeps a closed bead that a
-live bead depends on; and `bd close` records `CLAUDE_CODE_SESSION_ID` as `closed_by_session`.
+**Closing beads.** From 1.4.1 a bead that is only assigned by name (not `in_progress` or
+`hooked`) can be closed by anyone; 1.4.0 refused a close by anyone but the assignee. A live claim
+is still protected. Also new: `bd prune` keeps a closed bead that a live bead depends on, and
+`bd close` records `CLAUDE_CODE_SESSION_ID` as `closed_by_session`.
 
 ## bd 1.3.4 → 1.4.0 — the store migration
 
