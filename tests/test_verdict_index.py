@@ -549,3 +549,24 @@ def test_a_run_file_changed_between_lookups_decides_the_next_one(lookups, damage
             if damage == "removed":
                 path.parent.rmdir()
         assert lookups.read() is None
+
+
+def test_a_record_and_the_next_miss_share_one_probe(lookups):
+    lookups.record(0)
+    lookups.record(0)
+    assert lookups.probes == 1
+    assert validation_ledger.verdict(lookups.entry, "tree", "just other", ttl=3600) is None
+    assert lookups.probes == 1
+
+
+def test_each_hive_in_one_process_is_probed_on_its_own(lookups):
+    other_repo = lookups.repo.with_name("other")
+    subprocess.run(["git", "init", "-q", str(other_repo)], check=True)
+    other = {**lookups.entry, "repo": "other"}
+    assert lookups.read() is None
+    key = validation_ledger.cmd_hash("just check")
+    (other_repo / ".git" / validation_ledger.LEGACY_LEDGER_FILENAME).write_text(
+        json.dumps([{"tree": "tree", "cmd_hash": key, "rc": 0, "at": _NOW - 30}])
+    )
+    assert validation_ledger.verdict(other, "tree", "just check", ttl=3600)["rc"] == 0
+    assert lookups.probes == 2
