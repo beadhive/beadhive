@@ -344,6 +344,10 @@ worktrees:
 #                                  # push + `gh pr create`; gh:pr gate + `bh work land` complete
 #                                  # the close once the PR merges — docs/WORK.md "PR-governed landing")
 #   push_remote: origin            # remote branch pushes target (submit gh:* publish + landing: pr)
+#   state_pull: auto               # auto | always: may claim/resume/next skip their state pull?
+#                                  # auto skips only on the proven writer of a single-writer
+#                                  # hive (docs/CONFIGURATION.md). A refresh, not a lock
+#   state_pull_hq_timeout: 5       # total seconds auto may wait for HQ; past it, pull
 #   state_push: sync               # sync | background: where assign/submit push bead state; the
 #                                  # push's dolt fsck scans the whole store. background suits
 #                                  # single-host or forwarded hives: other hosts may see an

@@ -1257,6 +1257,7 @@ def _run_one(args, cwd, cfg=None):
             state_push = importlib.import_module("beadhive.state_push")
             try:
                 held.enter_context(state_push.store_lock(cwd))
+                held.enter_context(state_push.unrecorded_push(state_push.store_key(cwd)))
             except OSError as exc:
                 typer.echo(
                     f"✗ cannot take this store's push lock, so the push did not run: {exc}",

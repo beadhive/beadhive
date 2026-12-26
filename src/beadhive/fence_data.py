@@ -329,6 +329,7 @@ def _store_push_lock(identity: str):
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(state_push.identity_lock(identity))
+            held.enter_context(state_push.unrecorded_push(state_push.identity_key(identity)))
         except OSError as exc:
             raise DataUnreachable(
                 f"cannot take this store's push lock, so the push did not run: {exc}"
