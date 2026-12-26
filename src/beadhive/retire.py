@@ -659,7 +659,7 @@ def _gate_unique_files(
         paths.append(clone_path)
     losses = {}
     for path in paths:
-        loss = worktree.removal_loss(cfg, entry, path)
+        loss = worktree.removal_loss(cfg, entry, path, purge=path == clone_path)
         if loss:
             losses[str(path)] = loss
     if not losses or discard:
@@ -683,7 +683,7 @@ def _note_discarded(plan, path, loss, *, render) -> None:
 
 def _recheck_before_purge(cfg, entry, plan, clone_path, *, confirm, render) -> None:
     """Asked again right before the clone is deleted: the files first, the repository last."""
-    loss = worktree.removal_loss(cfg, entry, clone_path)
+    loss = worktree.removal_loss(cfg, entry, clone_path, purge=True)
     if loss:
         reason = loss.describe()
         _note(plan, "unique_files", path=str(clone_path), reason=reason, error=True, render=render)

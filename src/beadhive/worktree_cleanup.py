@@ -188,10 +188,13 @@ class RemovalLoss:
         return [{"path": f.path, "bytes": f.bytes, "note": f.note} for f in self.files]
 
 
-def impl_removal_loss(cfg, entry, path, *, uncommitted: bool = False) -> RemovalLoss:
+def impl_removal_loss(
+    cfg, entry, path, *, uncommitted: bool = False, purge: bool = False
+) -> RemovalLoss:
     """Judge the checkout at *path* by :func:`precious.scan_worktree`.  With ``uncommitted`` its
     tracked changes and untracked files count too, and are asked about last, so work written
-    during the scan is seen.  A path that does not exist holds nothing."""
+    during the scan is seen.  With ``purge`` the path is a main clone about to be deleted, and
+    the files bh and bd write again do not count.  A path that does not exist holds nothing."""
     try:
         os.stat(path)
     except FileNotFoundError:
@@ -202,6 +205,8 @@ def impl_removal_loss(cfg, entry, path, *, uncommitted: bool = False) -> Removal
     reasons = []
     try:
         found = precious.scan_worktree(path, config, cfg, entry)
+        if purge:
+            found = precious.purge_findings(path, found)
     except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
         reasons.append(f"its ignored files could not be scanned ({type(exc).__name__})")
     else:

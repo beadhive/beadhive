@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 import typer
 
-from beadhive import host, precious, retire, work, worktree
+from beadhive import config, host, precious, retire, safety, work, worktree
 from beadhive.identity import workspace_root
 from test_hive_retire import _add_managed_worktree, _is_registered, _make_clone, _register
 from test_work import _TEMPLATE_EPIC, _git, _wt, fakebd, hive
@@ -478,3 +478,122 @@ def test_a_nested_repository_is_held_like_a_file(hive, fakebd, capsys):
 
     assert tree.exists()
     _says(_output(capsys), "other/checkout/ (nested git repository)")
+
+
+# -- what does not hold a purge of the main clone ---------------------------------------------
+
+BIG = "x" * (2 * 1024 * 1024)
+JSONL = ".beads/issues.jsonl"
+
+
+def _server_beads(clone, *, mode="server"):
+    """The layout of a hive that tracks ``.beads/``, with only files that are written again."""
+    _write(clone, ".git/info/exclude", ".beads/\n.bh/\n")
+    _write(clone, ".beads/metadata.json", json.dumps({"dolt_mode": mode}))
+    _git("add", "-f", ".beads/metadata.json", cwd=clone)
+    _git("commit", "-q", "-m", "beads", cwd=clone)
+    _git("push", "-q", "origin", "main", cwd=clone)
+    for path in [*precious.PURGE_REWRITTEN, JSONL]:
+        _write(clone, path, BIG if path.endswith(("jsonl", ".gitignore", "otel.env")) else "d\n")
+
+
+def _purge_findings(clone) -> list[str]:
+    cfg = config.load()
+    loss = worktree.removal_loss(cfg, cfg["managed_repos"][-1], clone, purge=True)
+    return [item.path for item in loss.files]
+
+
+def test_every_path_that_does_not_hold_a_purge_says_who_writes_it_again():
+    assert all(reason.strip() for reason in precious.PURGE_REWRITTEN.values())
+    assert not any(set("*?[") & set(path) for path in precious.PURGE_REWRITTEN)
+
+
+@pytest.mark.parametrize("path", [*precious.PURGE_REWRITTEN, JSONL])
+def test_a_listed_path_is_released_and_an_unknown_file_beside_it_holds(world, path):
+    clone, _remote = _make_clone()
+    _register()
+    (clone / ".git" / "info" / "exclude").write_text(".beads/\n.bh/\n")
+    _write(clone, ".beads/metadata.json", json.dumps({"dolt_mode": "server"}))
+    _write(clone, path, BIG)
+
+    left = [".beads/metadata.json"] if path.startswith(".beads/") else []
+    assert _purge_findings(clone) == left
+
+    _write(clone, f"{path.rsplit('/', 1)[0]}/planted.txt")
+    # deeper than one folder down, the line names that folder
+    folder = path.split("/")
+    beside = f"{folder[0]}/{folder[1]}/" if len(folder) > 2 else f"{folder[0]}/planted.txt"
+    assert _purge_findings(clone) == sorted([*left, beside])
+
+
+@pytest.mark.parametrize("operation", ["retire", "reclaim"])
+def test_purge_goes_on_when_only_rewritten_files_are_there(world, beads, monkeypatch, operation):
+    clone, _clean, _tree = _hive_with_trees(lambda t: None)
+    _server_beads(clone)
+    # the safety gate's question about the store is not this test's: there is none to ask
+    monkeypatch.setattr(safety, "_bd_dolt_status_payload", lambda path: None)
+
+    OPERATIONS[operation]("mr", purge=True)
+
+    assert not clone.exists()
+
+
+def test_the_scan_alone_would_have_held_those_files(world):
+    clone, _remote = _make_clone()
+    _register()
+    _server_beads(clone)
+
+    cfg = config.load()
+    held = worktree.removal_loss(cfg, cfg["managed_repos"][-1], clone)
+
+    assert [item.path for item in held.files] == [".beads/.gitignore", JSONL, ".bh/"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {".beads/config.yaml": "no-db: true\n"},
+        {".beads/config.yaml": "not: [yaml\n"},
+        {".beads/metadata.json": json.dumps({"dolt_mode": "embedded"})},
+        {".beads/metadata.json": "{"},
+        {".beads/dolt/kept": "d\n"},
+        {".beads/embeddeddolt.pre-migrate-1/kept": "d\n"},
+    ],
+    ids=["no-db", "bad-config", "embedded", "bad-metadata", "server-folder", "aside"],
+)
+def test_the_jsonl_holds_unless_it_is_an_export_of_a_server_store(world, extra):
+    clone, _remote = _make_clone()
+    _register()
+    _server_beads(clone)
+    for path, text in extra.items():
+        _write(clone, path, text)
+
+    assert JSONL in _purge_findings(clone)
+
+
+def test_a_beads_store_in_the_clone_holds_a_purge(world, beads, capsys):
+    """Its changes may be on no remote, and nothing here can tell."""
+    clone, clean, tree = _hive_with_trees(lambda t: None)
+    _server_beads(clone, mode="embedded")
+    _write(clone, ".beads/embeddeddolt/beads/.dolt/noms/manifest")
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):  # --confirm answers the safety gate, not for files
+        retire.retire_hive("mr", purge=True, confirm=True)
+
+    _untouched(clone, clean, tree)
+    _says(_output(capsys), ".beads/embeddeddolt/beads/", "nested dolt repository", "--discard")
+
+
+def test_the_refusal_names_what_to_look_at_before_bh_folders(world):
+    clone, _remote = _make_clone()
+    _register()
+    _server_beads(clone)
+    _write(clone, ".git/info/exclude", ".beads/\n.bh/\nother/\n")
+    for number in range(30):
+        _write(clone, f".bh/validation/runs/run-{number}/gate.log")
+    _write(clone, "other/deploy.key")
+
+    found = _purge_findings(clone)
+
+    assert found == ["other/deploy.key", ".bh/validation/"]

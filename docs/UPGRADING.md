@@ -51,7 +51,8 @@ files, keys, databases, nested repositories). `bh worktree rm` (also with `--for
 `bh hive retire` and `bh hive reclaim` refuse for the ignored files in the same way. Read the
 list in the refusal, save what you need, then add `--discard`. Do not add it to a script
 unconditionally: it deletes what it lists. `bh hive retire --purge` and
-`bh hive reclaim --purge` also check the main clone, which usually holds `.beads/` or `.bh/`.
+`bh hive reclaim --purge` also check the main clone. Files bh and bd write again do not count;
+run records under `.bh/` and a beads database in the clone do.
 See [WORKTREES](WORKTREES.md#removing-on-purpose---discard).
 
 ## bd 1.3.4 → 1.4.0 — the store migration

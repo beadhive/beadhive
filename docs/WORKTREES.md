@@ -810,8 +810,33 @@ They never prompt, with or without a terminal. A scan that cannot finish refuses
 `bh worktree rm --json` prints `removed: false` with `held` (path, bytes, note) and `reason` when
 it refuses, and adds `discarded` when `--discard` deleted something.
 
-A main clone usually holds ignored state such as `.beads/` or `.bh/`, so expect `--purge` to
-list it and ask for `--discard`. `.beads/` holds the bead history.
+**What does not hold a `--purge`.** In the main clone, and only there, these exact paths are
+left out because they are written again. Every other file holds, and the refusal names the
+files and repositories to look at first, then `.beads/` and `.bh/` by file or subfolder.
+
+| Path | Why |
+|---|---|
+| `.beads/.gitignore` | bd init writes it |
+| `.beads/README.md` | bd init writes it |
+| `.beads/.local_version` | bd records its own version on each run |
+| `.beads/last-touched` | bd records the last bead written |
+| `.beads/export-state.json` | bd's bookkeeping for its JSONL export |
+| `.beads/dolt-server.port` | bd writes it when it starts a server |
+| `.beads/dolt-server.pid` | bd writes it when it starts a server |
+| `.beads/dolt-server.lock` | bd's lock file |
+| `.beads/dolt.gate.lock` | bd's lock file |
+| `.beads/embeddeddolt.gate.lock` | bd's lock file |
+| `.beads/backup.lock` | bd's lock file |
+| `.bh/otel.env` | bh writes it from the observability config (observaloop_env) |
+| `.bh/observability/otel.env` | bh writes it from the observability config (observaloop_env) |
+| `.bh/generated/module-inventory-v1.json` | bh's cache of the tree (open_overlap) |
+| `.bh/generated/module-inventory-v1.key.json` | bh's cache of the tree (open_overlap) |
+| `.beads/issues.jsonl` | an export, only when `metadata.json` says the store is on a server, the clone has no `dolt*` store folder and `no-db` is not set |
+
+Expect a clone that has run validation to hold all the same: `.bh/validation/`,
+`.bh/testreport/` and `.bh/release/` are records of past runs, under names that no list can
+give. So do `.beads/config.yaml` and `.beads/metadata.json` where git does not track them, a
+beads database in the clone, and build caches.
 
 **A `.env` that a setup rule copies in** is a real file, so it keeps every such worktree. Have
 the rule make a symbolic link to the one in the main clone instead: removing a link loses

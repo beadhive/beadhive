@@ -2639,9 +2639,11 @@ def remove(hive, ref, force=False, as_json=False, *, discard=False, judged=False
     return _worktree_cleanup.impl_remove(hive, ref, force, as_json, discard=discard, judged=judged)
 
 
-def removal_loss(cfg, entry, path, *, uncommitted: bool = False):
+def removal_loss(cfg, entry, path, *, uncommitted: bool = False, purge: bool = False):
     """Compatibility facade for ``worktree_cleanup.impl_removal_loss``."""
-    return _worktree_cleanup.impl_removal_loss(cfg, entry, path, uncommitted=uncommitted)
+    return _worktree_cleanup.impl_removal_loss(
+        cfg, entry, path, uncommitted=uncommitted, purge=purge
+    )
 
 
 _LANDED_REASONS = ("merged", "molecule landed")  # the close_reasons that say a bead landed
