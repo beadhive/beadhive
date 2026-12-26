@@ -1019,6 +1019,10 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
         "section": {"type": "array", "items": {}},
         "full": {"type": "boolean"},
     },
+    # bh-axpe3j (operator approval 2026-12-25 Pacific, comment on the bead): wire 2.48.0
+    # appends the optional boolean `bh work claim --refresh`. Without it the verb keeps its
+    # exact request, output and exit codes.
+    "work.claim": {"refresh": {"type": "boolean"}},
     "worktree.status": {
         "local_safe": {"type": "boolean"},
         "root": {"type": "array", "items": {}},

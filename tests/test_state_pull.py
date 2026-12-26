@@ -25,6 +25,7 @@ from beadhive import (
     registry,
     state_push,
     work,
+    work_lifecycle,
     write_policy,
 )
 from beadhive.modules.work.adapters import state_pull
@@ -715,3 +716,77 @@ def test_next_follows_the_same_rule(nexthive, monkeypatch, capsys):
     assert _run_next(capsys)[0] == 0
     assert len(pulls) == 1
     assert fake.claims == ["b1", "b2"]
+
+
+# ---- claim --refresh ------------------------------------------------------------------------
+
+
+def _claim(bead: str, *, refresh_: bool = False, **kwargs) -> None:
+    work.claim(bead=bead, as_="", hive="myrepo", refresh=refresh_, **kwargs)
+
+
+@pytest.mark.parametrize("setting", ["auto", "always"])
+def test_refresh_pulls_whatever_the_record_and_the_setting_say(hive, fakebd, monkeypatch, setting):
+    _fakes(monkeypatch)
+    monkeypatch.setattr(state_pull, "mode", lambda cfg, entry=None: setting)
+    for bead in ("mr-1", "mr-2", "mr-3"):
+        fakebd.seed(bead, title="t")
+    _claim("mr-1")
+    fakebd.calls.clear()
+
+    _claim("mr-2", refresh_=True)
+    assert fakebd.did("dolt", "pull")
+    fakebd.calls.clear()
+
+    _claim("mr-3")  # without the flag, as before: auto skips on the fresh record
+    assert bool(fakebd.did("dolt", "pull")) is (setting == "always")
+
+
+def test_a_failed_forced_pull_removes_the_record_and_the_claim_goes_on(
+    hive, fakebd, monkeypatch, capsys
+):
+    _fakes(monkeypatch)
+    for bead in ("mr-1", "mr-2", "mr-3"):
+        fakebd.seed(bead, title="t")
+    _claim("mr-1")
+    fakebd.dolt_pull_rc, fakebd.dolt_pull_err = 1, "connection refused"
+    capsys.readouterr()
+
+    _claim("mr-2", refresh_=True)
+    assert "state pull failed" in capsys.readouterr().err
+    assert fakebd.beads["mr-2"]["status"] == "in_progress"
+
+    fakebd.dolt_pull_rc = 0
+    fakebd.calls.clear()
+    _claim("mr-3")
+    assert fakebd.did("dolt", "pull")
+
+
+def test_refresh_is_refused_with_preview(hive, fakebd, monkeypatch, capsys):
+    _fakes(monkeypatch)
+    fakebd.seed("mr-1", title="t")
+    with pytest.raises(work.typer.Exit):
+        _claim("mr-1", refresh_=True, preview=True)
+    assert "--refresh" in capsys.readouterr().err
+    assert not fakebd.did("dolt", "pull")
+
+
+@pytest.mark.parametrize("kind", ["group", "collapse"])
+def test_refresh_pulls_once_for_a_batch_claim(monkeypatch, kind):
+    seen: list[tuple[str, object]] = []
+    monkeypatch.setattr(work.guard, "guard_capability", lambda *a, **k: None)
+    monkeypatch.setattr(work_lifecycle, "admit_memory", lambda cfg: None)
+    monkeypatch.setattr(
+        work.worktree, "locate", lambda cfg, hive, bead: (None, f"/main-of-{bead}", None, None)
+    )
+    monkeypatch.setattr(
+        work, "_pull_state", lambda cfg, main, **kw: seen.append((main, kw.get("refresh")))
+    )
+    monkeypatch.setattr(work.work_group, "claim_group", lambda *a: seen.append(("claimed", None)))
+    monkeypatch.setattr(
+        work.work_group, "claim_collapsed", lambda *a: seen.append(("claimed", None))
+    )
+    args = ("mr-1, mr-2", "") if kind == "group" else ("", "mr-9")
+    work_lifecycle.claim("", "dev/a", *args, "myrepo", False, False, True)
+    member = "mr-1" if kind == "group" else "mr-9"
+    assert seen == [(f"/main-of-{member}", True), ("claimed", None)]

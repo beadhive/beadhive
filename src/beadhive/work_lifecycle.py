@@ -133,16 +133,23 @@ class ShellWorkspace:
     """Worktree, identity, claim-record, state-sync and dispatch-gate capabilities."""
 
     def __init__(
-        self, cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+        self,
+        cfg: Any,
+        hive: str,
+        main: Path,
+        entry: Any,
+        refreshed: list[str] | None = None,
+        force_refresh: bool = False,
     ) -> None:
         self._cfg = cfg
         self._hive = hive
         self._main = main
         self._entry = entry
         self._refreshed = refreshed
+        self._force = {"refresh": True} if force_refresh else {}
 
     def refresh(self) -> None:
-        failure = _work()._pull_state(self._cfg, self._main)
+        failure = _work()._pull_state(self._cfg, self._main, **self._force)
         if self._refreshed is not None:  # the caller's copy of the outcome (bh-s295ru)
             self._refreshed.append(failure if isinstance(failure, str) else "")
 
@@ -258,7 +265,12 @@ class GuardedFrameLease:
 
 @contextmanager
 def commands(
-    cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+    cfg: Any,
+    hive: str,
+    main: Path,
+    entry: Any,
+    refreshed: list[str] | None = None,
+    force_refresh: bool = False,
 ) -> Iterator[Any]:
     """One command's ``LifecycleCommands`` with every port bound; closes any session it opened.
     `refreshed`, when given, collects why each state refresh failed (``""``: it did not)."""
@@ -271,7 +283,7 @@ def commands(
             bd_cli.state_operations(main),
             bd_cli.state_reads(main),
             bd_cli.gate_operations(main),
-            ShellWorkspace(cfg, hive, main, entry, refreshed),
+            ShellWorkspace(cfg, hive, main, entry, refreshed, force_refresh),
             TyperOutput(main),
             observer=TelemetryLifecycleObserver(cfg, entry),
             policy=core.LifecyclePolicy(cli_name=config.BINARY_ALIAS),
@@ -347,13 +359,23 @@ def assign(bead: str, to: str, as_: str, hive: str, preview: bool, as_json: bool
 
 
 def claim(
-    bead: str, as_: str, group: str, collapse: str, hive: str, preview: bool, as_json: bool
+    bead: str,
+    as_: str,
+    group: str,
+    collapse: str,
+    hive: str,
+    preview: bool,
+    as_json: bool,
+    refresh: bool = False,
 ) -> None:
     work = _work()
     cfg = config.load()
     group = work.work_logic.opt_str(group)
     collapse = work.work_logic.opt_str(collapse)
     if preview:
+        if refresh:
+            typer.echo("✗ --preview is read-only and --refresh pulls; pass one of them", err=True)
+            raise typer.Exit(1)
         if collapse or group:
             typer.echo("✗ --preview supports a single <id> only (no --group/--collapse)", err=True)
             raise typer.Exit(1)
@@ -366,6 +388,10 @@ def claim(
         return
     work.guard.guard_capability("claim", hive, cfg=cfg, verb="work claim")
     admit_memory(cfg)
+    if refresh and (group or collapse):
+        # a batch claim does not pull by itself, so the flag pulls here, once for the group
+        member = collapse or group.split(",")[0].strip()
+        work._pull_state(cfg, work.worktree.locate(cfg, hive, member)[1], refresh=True)
     if collapse:
         if bead or group:
             typer.echo("✗ pass either <id>, --group, or --collapse — not more than one", err=True)
@@ -381,7 +407,8 @@ def claim(
     if not bead:
         typer.echo("✗ pass a bead <id> (or --group <ids> for a batch)", err=True)
         raise typer.Exit(1)
-    result = work._claim_single_bead(cfg, hive, bead, as_)
+    forced = {"refresh": True} if refresh else {}
+    result = work._claim_single_bead(cfg, hive, bead, as_, **forced)
     typer.echo(f"✓ claimed {bead} as {result.actor}; worktree {result.worktree}")
     work._print_brief(cfg, result.entry, bead, result.bead)
     if not work.worktree.in_bead_worktree(result.worktree):
@@ -392,14 +419,14 @@ def claim(
         )
 
 
-def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str) -> Any:
+def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str, *, refresh: bool = False) -> Any:
     """Claim one bead and return its structured ``ClaimResult`` envelope (no success output)."""
     work = _work()
     otel.set_bead(bead)
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, as_)
     refreshed: list[str] = []
-    with _failing_closed(), commands(cfg, hive, main, entry, refreshed) as lifecycle:
+    with _failing_closed(), commands(cfg, hive, main, entry, refreshed, refresh) as lifecycle:
         outcome = lifecycle.claim(bead, actor)
     checkout = outcome.checkout
     entry = checkout.handle or entry

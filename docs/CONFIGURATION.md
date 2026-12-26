@@ -2180,6 +2180,7 @@ is refused, and a value in `fleet.yaml` or a per-hive `release` override is igno
 | Key | Default | Values | Effect |
 |---|---|---|---|
 | `work.state_pull` | `auto` | `auto`, `always`; per hive or global | `bh work claim`, `resume` and `next` start with `bd dolt pull` of the hive's bead state. `auto` skips it, printing one line, only when it can bring nothing new. `always` pulls every time. Any other value reads as `always`. |
+| `bh work claim --refresh` | off | flag, one call | Pulls for this call whatever `work.state_pull` and the pull record say. Use it after a restore or a push made outside `bh`. `resume` and `next` do not take it: they follow `work.state_pull`, so set `always` where they must pull. |
 | `work.state_pull_hq_timeout` | `5` | seconds above 0; per hive or global | The longest `auto` waits, in total, for HQ to show the hive's lease. Past it the claim pulls. |
 
 **The pull is a refresh, not a lock.** It never made a claim exclusive: a failed pull only warns,
@@ -2219,8 +2220,9 @@ bh home back), or a raw `bd dolt push` (outside `bh`) followed by a restore that
 and puts the old `origin/main` tracking ref back too. In those cases, claiming without first
 deleting `<bh home>/run/state-pull/` can lead to two people holding one bead, and
 `bd update --claim` does not prevent it, because it is atomic only inside this host's database.
-Delete that directory, or set `work.state_pull: always`, before the next claim after such a
-restore. A disk restore that reboots the host needs no step: the boot id no longer matches.
+Claim with `--refresh`, delete that directory, or set `work.state_pull: always` for the next
+claim after such a restore. A disk restore that reboots the host needs no step: the boot id no
+longer matches.
 
 During an HQ outage each claim waits for the limit and then pulls.
 
