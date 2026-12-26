@@ -11,6 +11,7 @@ import os
 import sys
 
 from . import phase_timings as _phase_timings  # noqa: F401 - marks the entry (bh-17g6b)
+from .kernel import startup_gc
 
 
 def _requests_root_version(argv: list[str]) -> bool:
@@ -115,11 +116,13 @@ def main() -> None:
         # point (bh-3n5p1h, service_launcher): no command tree, no config memo.
         from .service_launcher import run_service
 
+        startup_gc.cancel()
         raise SystemExit(run_service(sys.argv[2:]))
     local_reclaim = _local_reclaim_argv(sys.argv[1:])
     if local_reclaim is not None:
         from .worktree_local_reclaim import main as local_reclaim_main
 
+        startup_gc.resume()
         raise SystemExit(local_reclaim_main(local_reclaim))
 
     argv = sys.argv[1:]
@@ -134,9 +137,11 @@ def main() -> None:
         args = [arg for arg in argv[2:] if arg != "--local-safe"]
         if argv[1] == "status":
             args.append("--dry-run")
+        startup_gc.resume()
         raise SystemExit(local_reclaim_main(args, mode=argv[1]))
 
     if _invoked_verb(argv) in _LONG_LIVED_VERBS:
+        startup_gc.cancel()
         from . import cli
 
         cli.main()
