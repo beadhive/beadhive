@@ -19587,6 +19587,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "refresh",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -19615,7 +19623,8 @@
             "collapse",
             "hive",
             "preview",
-            "as_json"
+            "as_json",
+            "refresh"
           ],
           "path": "work claim",
           "progress": {

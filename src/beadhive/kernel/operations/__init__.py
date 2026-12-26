@@ -297,7 +297,7 @@ work backup|bead:string:o,status:boolean:o,as_json:boolean:o,from_hook:boolean:o
 work bounce|bead:string:r,message:string:o,as_:string:o,hive:string:o
 work brief|bead:string:r,hive:string:o
 work check|bead:string:r,hive:string:o
-work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o
+work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o,refresh:boolean:o
 work close|bead:string:r,reason:string:o,await_sync:boolean:o,await_timeout:integer:o,as_:string:o,hive:string:o
 work delivery blocked|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work delivery deprioritised|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o

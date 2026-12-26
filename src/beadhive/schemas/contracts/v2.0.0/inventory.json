@@ -152,7 +152,7 @@
       "id": "urn:beadhive:wire-catalog:operations:1",
       "kind": "catalog",
       "path": "artifacts/operation-catalog-v1.json",
-      "sha256": "sha256:43539603a4a7f9ec7419c442e32af19b674fdad521f37df0b145c90252d413d7",
+      "sha256": "sha256:23f7ca92810ccf87551777a5d886f46d638e2de7c4a6fe101eec49fa9a260ed6",
       "source_owner": "beadhive.kernel.operations.document",
       "version": 2
     },

@@ -597,7 +597,7 @@ def test_a_page_that_cannot_be_read_fails(catalog) -> None:
         assert any("cannot read the help page" in f for f in verdict.failures), verdict
     # A usage line and no table: every catalog parameter is missing.
     verdict = check(["work claim"], catalog, {"work claim": "Usage: bh work claim [OPTIONS]\n"})
-    assert sum("is not on the page" in f for f in verdict.failures) == 7, verdict
+    assert sum("is not on the page" in f for f in verdict.failures) == 8, verdict
     assert not check([], catalog).passed
 
 
