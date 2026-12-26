@@ -168,13 +168,18 @@ def _module_files() -> list[str]:
 
 def _loaded_sources(package: Path) -> list[str]:
     """The loaded modules' names under ``package``; raises if one now resolves outside it."""
-    folders: dict[str, Path] = {}  # resolved once a folder, not once a module
+    # Strings, not Path objects: this runs over every loaded module on every read.
+    prefix = str(package) + os.sep
+    folders: dict[str, str] = {}  # resolved once a folder, not once a module
     names = set()
     for origin in _module_files():
         folder, name = os.path.split(origin)
-        if folder not in folders:
-            folders[folder] = Path(os.path.realpath(folder))
-        names.add((folders[folder] / name).relative_to(package).as_posix())
+        resolved = folders.get(folder)
+        if resolved is None:
+            resolved = folders[folder] = os.path.realpath(folder) + os.sep
+        if not resolved.startswith(prefix):
+            raise ValueError("a loaded module lies outside the package")
+        names.add((resolved[len(prefix) :] + name).replace(os.sep, "/"))
     return sorted(names)
 
 
