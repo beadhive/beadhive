@@ -42,6 +42,8 @@ class CliGateOperations:
                 description=str(row.get("description") or ""),
                 reason=str(row.get("reason") or ""),
                 await_type=str(row.get("await_type") or ""),
+                close_reason=str(row.get("close_reason") or ""),
+                created_at=str(row.get("created_at") or ""),
             )
             for row in rows
             if isinstance(row, dict) and names_bead(row.get("description"), bead)
@@ -137,6 +139,7 @@ class CliReviewSession:
             status=str(row.get("status") or ""),
             assignee=str(row.get("assignee") or ""),
             labels=[str(label) for label in row.get("labels") or ()],
+            close_reason=str(row.get("close_reason") or ""),
         )
 
     def update_issue(self, bead: str, request: Any) -> None:

@@ -215,7 +215,10 @@ class FakeBd:
     def _dispatch(self, actor, args):
         sub = args[0] if args else ""
         if sub == "show":
-            data = self.beads.get(args[1])
+            # a gate is an issue too, and `bd show` returns it
+            data = self.beads.get(args[1]) or next(
+                (g for g in self.gates if g["id"] == args[1]), None
+            )
             return _CP(0 if data else 1, json.dumps(data) if data else "", "")
         if sub == "state":
             return _CP(0, self.states.get(args[1], {}).get(args[2], ""), "")
@@ -356,7 +359,7 @@ class FakeBd:
         if sub == "merge-slot":
             return _CP(0, "", "")  # acquire/release/check always succeed in the fake
         if sub == "comments":
-            return _CP(0, "ok", "")
+            return _CP(0, "ok" if args[1:2] == ["add"] else "[]", "")
         if sub == "dolt":
             return self._dolt(args[1:])
         return _CP(0, "", "")
@@ -2584,10 +2587,14 @@ def test_batch_merge_refuses_unresolvable_legacy_review_marker(hive, fakebd, cap
 
 
 @pytest.mark.parametrize(
-    "close_reason", ["changes requested by review/test", "superseded by resubmit deadbee"]
+    ("close_reason", "refusal"),
+    [
+        ("changes requested by review/test", "latest review result is a rejection"),
+        ("superseded by resubmit deadbee", "no resolved review gate for current head"),
+    ],
 )
 def test_batch_merge_refuses_resolved_nonapproval_for_current_head(
-    hive, fakebd, capsys, close_reason
+    hive, fakebd, capsys, close_reason, refusal
 ):
     """Resolution is not authorization when the gate was bounced or administratively superseded."""
     _submit_and_approve_batch(hive, fakebd)
@@ -2597,7 +2604,7 @@ def test_batch_merge_refuses_resolved_nonapproval_for_current_head(
     with pytest.raises(typer.Exit):
         work.merge(bead="", group="mr-1.1,mr-1.2", hive="myrepo")
 
-    assert "no resolved review gate for current head" in capsys.readouterr().err
+    assert refusal in capsys.readouterr().err
     assert fakebd.beads["mr-1.1"]["status"] != "closed"
 
 
@@ -3823,6 +3830,7 @@ def test_merge_emits_slot_cycle_stage_outcome_metrics(hive, fakebd, monkeypatch)
         "parent": "mr-40",
         "issue_type": "event",
         "title": "review=changes-requested",
+        "created_at": _iso_ago(minutes=50),  # an earlier round: the resubmit followed it
     }
     # the review gate submit opened + approve resolved carries the resolution timestamp
     fakebd.gates[0].update(

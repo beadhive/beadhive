@@ -133,6 +133,7 @@ def review_commands(main: Path, cfg: Any, entry: Any) -> Any:
         cli_name=config.BINARY_ALIAS,
         self_review=config.dispatch_reviewer_cross_seat(cfg, entry),
         record_approval=write_policy.records_state_as_comment(main),
+        shared_state=write_policy.runs_shared(main),
     )
     return core.ReviewCommands(
         lambda: open_session(main, entry),

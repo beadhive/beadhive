@@ -42,7 +42,7 @@ def _issue(row: dict) -> dict:
         "issue_type": row.get("issue_type", "task"),
         "labels": list(row.get("labels") or []),
     }
-    for key in ("description", "parent"):
+    for key in ("description", "parent", "close_reason"):
         if row.get(key):
             out[key] = row[key]
     return out
@@ -53,6 +53,7 @@ class Server:
 
     def __init__(self, root: Path, rows: dict, *, main: Path, name: str = "one") -> None:
         self.rows = rows
+        self.gates: list[dict] = []  # a gate is an issue too: approve reads it back by id
         self.requests: list[str] = []
         self.ready_ok = True
         self.project = "p"
@@ -176,7 +177,7 @@ class Server:
         if path == "/v0/beads/issues":
             return 200, {"items": [], "has_more": False}
         bead = path.rsplit("/", 1)[-1]
-        row = self.rows.get(bead)
+        row = self.rows.get(bead) or next((g for g in self.gates if g["id"] == bead), None)
         if row is None:
             return problem(404, "not_found")
         if key.startswith("PATCH"):
@@ -190,6 +191,7 @@ class Server:
 def served(hive, fakebd, monkeypatch, tmp_path):
     """The hive's service, resolved by product code through its own endpoint record."""
     server = Server(tmp_path, fakebd.beads, main=hive.main)
+    server.gates = fakebd.gates
     monkeypatch.setattr(host_beads, "spec_for_dir", lambda *_a, **_k: server.spec)
     yield server
     server.stop()

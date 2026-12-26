@@ -72,6 +72,7 @@ from . import (
 )  # noqa: F401 - compatibility patch seams retained on the facade
 from .config_consumer_ports import work_settings as config
 from .identity import resolve_actor, workspace_identity
+from .modules.work.adapters import tracked_edits
 from .modules.worktrees import (
     BATCH_BRANCH_PREFIX as _BATCH_BRANCH_PREFIX,
 )
@@ -887,6 +888,23 @@ def _commits_behind(main: Path, branch: str, base: str) -> int:
     return int((res.stdout or "0").strip() or "0") if res.returncode == 0 else 0
 
 
+def hidden_edit_note(target: Path) -> str:
+    """What to add to "is it clean?" before a write into ``target``: ``""``, or the edits that
+    ``git status`` does not show and a reset overwrites (bh-0vrrr3)."""
+    try:
+        edited = tracked_edits.hidden_edits(Path(target))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"its files hidden from git status could not be checked ({type(exc).__name__})"
+    if not edited:
+        return ""
+    names = ", ".join(map(precious._printable, edited[:10]))
+    return (
+        f"edited, hidden from git status: {names}; "
+        "`git update-index --no-assume-unchanged <file>` or `--no-skip-worktree <file>` "
+        "shows the edit to git, then commit or discard it"
+    )
+
+
 def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
     """Re-point a child branch that was provisioned BEFORE its container was refreshed (bh-4wwi).
 
@@ -902,10 +920,12 @@ def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
     behind = _commits_behind(main, branch, base)
     if behind <= 0:
         return  # already at the container tip (or the range is unresolvable) — nothing to refresh
-    if current_branch(target) != branch or not is_clean(target):
+    hidden = hidden_edit_note(target)
+    if current_branch(target) != branch or not is_clean(target) or hidden:
         typer.echo(
             f"WARNING: child {branch} is {behind} commit(s) behind {base} but its worktree is "
-            f"dirty or checked out elsewhere — reusing it as-is; refresh by hand",
+            f"dirty or checked out elsewhere — reusing it as-is; refresh by hand"
+            + (f" ({hidden})" if hidden else ""),
             err=True,
         )
         return
@@ -1432,10 +1452,11 @@ def refresh_container(
             proceed,
             behind=behind,
         )
-    if not is_clean(workdir):
+    hidden = hidden_edit_note(workdir)
+    if not is_clean(workdir) or hidden:
         return stopped(
             "dirty",
-            f"{stale} but its seat worktree is dirty",
+            f"{stale} but its seat worktree is dirty" + (f" ({hidden})" if hidden else ""),
             proceed,
             behind=behind,
             workdir=workdir,

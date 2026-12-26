@@ -217,10 +217,13 @@ class ShellWorkspace:
             self.discarded = loss
             return
         hive = f" --hive {self._hive}" if self._hive else ""
+        again = ""
+        if loss.only_commits():  # once saved, the same command goes through
+            again = f"then run `{config.BINARY_ALIAS} work abandon {bead} --rm{hive}`, "
         typer.echo(
             f"✗ refusing to remove {target}: {loss.describe()}\n  {outcome}. Save what you "
-            f"need, or delete it with: `{config.BINARY_ALIAS} work abandon {bead} --rm --discard"
-            f"{hive}`",
+            f"need, {again}or delete it with: "
+            f"`{config.BINARY_ALIAS} work abandon {bead} --rm --discard{hive}`",
             err=True,
         )
         raise _core().LifecycleFailed(1)

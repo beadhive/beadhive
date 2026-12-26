@@ -771,7 +771,7 @@ def test_gate_kind_classifies_release_hold_marker():
 def test_open_gate_lines_points_release_hold_at_releaser(monkeypatch):
     """An open release-hold gate renders a refusal line pointing the merger at the releaser seat."""
     hold = {"id": "rh1", "status": "open", "description": "blocks mr-9\n\nReason: release-hold: e"}
-    monkeypatch.setattr(work_logic, "_bead_gates", lambda bead, cwd: [hold])
+    monkeypatch.setattr(work_logic, "_bead_gates", lambda bead, cwd, **_kw: [hold])
     lines = work_logic.open_gate_lines("mr-9", Path("/fake"))
     assert len(lines) == 1
     assert "release-hold gate rh1" in lines[0]
@@ -958,7 +958,7 @@ def test_gate_kind_classifies_intake_hold_marker():
 
 def test_open_gate_lines_says_no_seat_approves_an_intake_hold(monkeypatch):
     hold = {"id": "ih1", "status": "open", "description": "blocks mr-9\n\nReason: intake-hold: r"}
-    monkeypatch.setattr(work_logic, "_bead_gates", lambda bead, cwd: [hold])
+    monkeypatch.setattr(work_logic, "_bead_gates", lambda bead, cwd, **_kw: [hold])
     lines = work_logic.open_gate_lines("mr-9", Path("/fake"))
     assert len(lines) == 1
     assert "intake-hold gate ih1" in lines[0] and "no seat approves it" in lines[0]

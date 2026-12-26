@@ -1903,14 +1903,16 @@ def merge(
     )
 
 
-def _guard_bead_merge_gates(bead, main, landing_pr) -> None:
+def _guard_bead_merge_gates(bead, main, landing_pr, gates=None) -> None:
     """Guard `bead` is mergeable: not changes-requested, and no open gate blocks it (broad on
     purpose — the warden's security:* gate blocks in parallel with review); the refusal
     enumerates each open gate by kind so the merger knows who clears what (bh-c3il). Under
     `landing: pr` the ONE exception is the landing path's own `pr-merge` gate — it must not block
     an idempotent re-run of that same path (which reuses the open PR + gate rather than opening
     duplicates)."""
-    return work_merge.impl__guard_bead_merge_gates(sys.modules[__name__], bead, main, landing_pr)
+    return work_merge.impl__guard_bead_merge_gates(
+        sys.modules[__name__], bead, main, landing_pr, gates
+    )
 
 
 def _guard_bead_land_base(entry, bead, integration) -> str:

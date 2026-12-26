@@ -5,9 +5,10 @@ tmpfs) when HQ SQL or the verified runtime configuration is unavailable — the 
 where memory/tmpfs pressure takes HQ down and the HQ-backed ``rm``/``prune`` then cannot free
 the space needed to bring it back.
 
-This module is deliberately **stdlib-only** (apart from the run-record store's layout helpers,
-themselves stdlib plus pure typed records) and never imports :mod:`beadhive.config`, the
-registry, HQ SQL, or the Typer CLI tree: :mod:`beadhive.cli_entrypoint` dispatches here before
+This module is deliberately **stdlib-only** (apart from the run-record store's layout helpers and
+the hidden-edit check, themselves stdlib plus pure typed records) and never imports
+:mod:`beadhive.config`, the registry, HQ SQL, or the Typer CLI tree:
+:mod:`beadhive.cli_entrypoint` dispatches here before
 any of that is loaded, so neither ``--help`` nor a real run can block on HQ.
 
 Safety is proven from local Git and process state only. A candidate is removed only when ALL of
@@ -47,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from .modules.work.adapters import run_store_fs
+from .modules.work.adapters import run_store_fs, tracked_edits
 
 SCHEMA = "bh.worktree.local-reclaim/v1"
 GIT_TIMEOUT_SECONDS = 5
@@ -548,6 +549,13 @@ class LocalReclaimer:
         elif res.stdout.strip():
             count = len(res.stdout.strip().splitlines())
             result.keep("dirty", f"{count} tracked/untracked change(s)")
+        try:  # an edit to a marked file: git status is silent, and the removal deletes it
+            hidden = tracked_edits.hidden_edits(Path(path), timeout=GIT_TIMEOUT_SECONDS)
+        except (OSError, subprocess.SubprocessError) as error:
+            result.keep("ambiguous", f"could not check the marked files: {error}"[:200])
+        else:
+            if hidden:
+                result.keep("dirty", "edited, hidden from git status: " + ", ".join(hidden[:10]))
         ignored = self._git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], path)
         if ignored.returncode != 0:
             result.keep("ambiguous", "could not inspect ignored content")
