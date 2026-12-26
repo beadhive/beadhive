@@ -1587,6 +1587,8 @@
               "tiers": []
             },
             "runtime": "local",
+            "state_pull": "auto",
+            "state_pull_hq_timeout": 5.0,
             "state_push": "sync",
             "validate_cmd": "just check",
             "validate_overrides": {},

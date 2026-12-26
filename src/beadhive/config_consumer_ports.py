@@ -82,6 +82,7 @@ work_settings = CapabilitySettings(
         "integration_branch",
         "harness_name",
         "home",
+        "hq_dir",
         "ledger_ttl",
         "load",
         "load_host",
