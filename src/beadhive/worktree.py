@@ -892,15 +892,23 @@ def hidden_edit_note(target: Path) -> str:
     """What to add to "is it clean?" before a write into ``target``: ``""``, or the edits that
     ``git status`` does not show and a reset overwrites (bh-0vrrr3)."""
     try:
-        edited = tracked_edits.hidden_edits(Path(target))
+        edited = tracked_edits.hidden_edits(Path(target), heed_file_mode=False)
+        marks = tracked_edits.marks(Path(target), edited) if edited else {}
     except (OSError, subprocess.SubprocessError) as exc:
         return f"its files hidden from git status could not be checked ({type(exc).__name__})"
     if not edited:
         return ""
     names = ", ".join(map(precious._printable, edited[:10]))
+    commands = []
+    for mark in ("assume-unchanged", "skip-worktree"):
+        if files := [name for name in edited if mark in marks.get(name, ())]:
+            words = " ".join(
+                shlex.quote(name) if name.isprintable() else "<file>" for name in files[:10]
+            )
+            commands.append(f"`git update-index --no-{mark} -- {words}`")
     return (
-        f"edited, hidden from git status: {names}; "
-        "`git update-index --no-assume-unchanged <file>` or `--no-skip-worktree <file>` "
+        f"edited, hidden from git status: {names}; {' and '.join(commands)} "
+        "(names are relative to the worktree root) "
         "shows the edit to git, then commit or discard it"
     )
 

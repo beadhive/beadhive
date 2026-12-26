@@ -166,15 +166,34 @@ class RemovalLoss:
     reason: str = ""  # why it cannot be told
     commits: tuple = ()  # ``precious.LooseCommits``
     tree: str = ""  # where they are, for the command that saves them
+    submodules: bool = False  # git then wants --force for the removal
 
     def __bool__(self) -> bool:
         return bool(self.files or self.commits or self.reason)
 
-    def describe(self) -> str:
+    def describe(self, limit: int = 0) -> str:
+        """With *limit*, for a command that offers no ``--discard``, so many files are named."""
         parts = []
+        listed = bool(self.files or self.reason)
+        drop = "then --discard is still needed; it drops only what else is listed here"
         if self.files:
-            parts.append(f"it holds files that may exist nowhere else: {self.named(20)}")
+            parts.append(f"it holds files that may exist nowhere else: {self.named(limit)}")
         for loose in self.commits:
+            if loose.save:
+                released = drop if listed else "releases the worktree"
+                after = released
+                if not (listed or loose.save_releases):
+                    after = "then --discard is still needed"
+                push = "; it has no remote"
+                if loose.push:
+                    push = f", or publish them to its remote with `{loose.push}` ({released})"
+                parts.append(
+                    f"{loose.held_by} holds {loose.count} commit(s) that no remote branch "
+                    f"reaches, the newest {loose.sha}; keep a copy on this machine with "
+                    f"`{loose.save}` ({after}){push}"
+                )
+                parts += loose.tagged
+                continue
             parts.append(
                 f"{loose.held_by} holds {loose.count} commit(s) that no branch, tag, stash or "
                 f"remote reaches, the newest {loose.sha}; save them with "
@@ -197,7 +216,8 @@ class RemovalLoss:
 
     def only_commits(self) -> bool:
         """Whether saving the commits is all it takes: nothing else holds the worktree."""
-        return bool(self.commits) and not (self.files or self.reason)
+        saved = all(loose.releases for loose in self.commits)
+        return bool(self.commits) and saved and not (self.files or self.reason)
 
     def records(self) -> list[dict]:
         """For ``--json``: the files, then the commits under the same keys."""
@@ -253,6 +273,14 @@ def impl_removal_loss(
             commits = precious.loose_commits(path)
         except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
             reasons.append(f"its HEAD could not be read ({type(exc).__name__})")
+    submodules = False
+    try:
+        commits += precious.submodule_commits(path)
+        submodules = precious.has_submodules(path)
+    except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+        why = exc if isinstance(exc, ValueError) else type(exc).__name__
+        reasons.append(f"its submodules could not be read ({why})")
+        submodules = True
     if uncommitted and _wt_dirty(str(path)):
         try:
             changed = precious.uncommitted(path)
@@ -262,7 +290,7 @@ def impl_removal_loss(
         files += [item for item in changed if item.path not in listed]
         if not changed:
             reasons.append("its uncommitted changes could not be read")
-    return RemovalLoss(tuple(files), "; ".join(reasons), tuple(commits), str(path))
+    return RemovalLoss(tuple(files), "; ".join(reasons), tuple(commits), str(path), submodules)
 
 
 def _hidden_findings(path) -> tuple[list, list[str]]:
@@ -389,6 +417,8 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     _refuse_unknown_removal(cfg, entry, target, force=force)
     blocker = impl_removal_blocker(target)
     loss = RemovalLoss() if judged else _removal_loss(cfg, entry, target)
+    if loss and loss.submodules:  # --force, which submodules need, takes the changes too
+        loss = _removal_loss(cfg, entry, target, uncommitted=True)
     if blocker and not (loss and not discard):
         if as_json:
             refused = {"op": "rm", "hive": hive_key, "path": str(target), "removed": False}
@@ -397,7 +427,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
         raise typer.Exit(1)
     if loss and not discard:
         note = ""
-        if not force and _wt_dirty(str(target)):  # git would refuse the command without it
+        if not force and loss.submodules and precious.clean_beside_submodules(target):
+            force = True
+        elif not force and _wt_dirty(str(target)):  # git would refuse the command without it
             force, note = True, " (--force: it also has uncommitted changes, deleted with it)"
         command = f"worktree rm {target.name} --hive {hive}{' --force' if force else ''} --discard"
         if as_json:
@@ -426,6 +458,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
             err=True,
         )
         raise typer.Exit(1)
+    # git refuses any worktree with submodules; --discard has answered for what is in them
+    if discard and loss and loss.submodules and not force:
+        force = precious.clean_beside_submodules(target)
     started = time.monotonic()
     outcome = execute_removal(
         lambda: _remove_worktree(cfg, entry, main, target, force=force),
@@ -522,7 +557,7 @@ def impl__prune_report_skipped(skipped: list) -> None:
 
 def _held_reason(cfg, entry, path) -> str:
     """Why the ignored files or unnamed commits of the worktree at *path* keep it, else ``""``."""
-    return _removal_loss(cfg, entry, path).describe()
+    return _removal_loss(cfg, entry, path).describe(20)
 
 
 def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool:
@@ -714,7 +749,8 @@ def impl_reclaim_merged(hive, ref) -> bool:
         why = "; ".join(
             part for part in ("uncommitted changes (or unreadable status)" * dirty, held) if part
         )
-        flag = " --force" * dirty + " --discard" * (bool(loss) and not loss.only_commits())
+        flag = " --force" * (dirty or loss.submodules)
+        flag += " --discard" * (bool(loss) and not loss.only_commits())
         typer.echo(
             f"⚠ kept {target} and its branch: {why}; the branch is merged — save what you need, "
             f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']}"

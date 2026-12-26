@@ -786,8 +786,11 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 
 - An edit to a file marked assume-unchanged or skip-worktree. The message names the file. A marked
   file that is unedited, or absent (as in a sparse checkout), holds nothing. `status` and
-  `prune --dry-run` do not look for these; the removal does. Marked files inside submodules are not
-  looked at. `work refine` and a container or child refresh also stop at such an edit. One limit: git
+  `prune --dry-run` do not look for these in the superproject; the removal does. In submodules,
+  nested ones too, they count as files a submodule holds (below), so `status` shows them.
+  `work refine` and a container or child refresh stop at such an edit in the superproject, also at a
+  changed exec bit under `core.fileMode=false`, because git writes the file again. The message prints
+  the `git update-index` commands, with names relative to the worktree root. One limit: git
   takes a `core.fsmonitor` at its word, so a monitor that answers wrongly hides an edit to an unmarked
   file from git itself, and from this check.
 
@@ -804,6 +807,52 @@ A worktree on any branch, the bead's or another, or detached at a commit somethi
 not held by this: those commits stay. An unborn branch holds none. A commit made detached and
 then left by switching away is only in the worktree's reflog, which is not read.
 
+**Kept**, when only a submodule has it. Each worktree has its own store for every submodule, so
+all of it goes with the worktree:
+
+- A commit that no remote-tracking branch of the submodule reaches: at its `HEAD`, on a local
+  branch or tag, in a stash entry, or noted by an operation in progress. A submodule's own
+  branches do not count, unlike the superproject's. A commit that a ref in the main clone's store
+  of the same submodule reaches is not lost and does not count. Two kinds of commit came from the
+  remote and do not count either: where a shallow history ends, and what a tag reaches in a store
+  with no sign of work. That is a store whose `HEAD` log starts at the clone, whose logs outside
+  `logs/refs/remotes` record only `clone:`, `checkout:` and `branch: Created from`, and which has
+  no stash and no other worktree. In any other store a commit that only a tag holds keeps the
+  worktree, and the message names the tag. A `--single-branch` clone pinned to a tag's commit is
+  kept until `git fetch --tags`.
+- An uncommitted change, an edit hidden by assume-unchanged or skip-worktree, or a file the rules
+  above keep, inside an initialized submodule.
+- Any file in a submodule folder that is not empty and has no `.git`, as after
+  `git submodule deinit -f`. Only an empty folder holds nothing.
+- A submodule pointer that is not committed.
+- A submodule that cannot be read.
+
+Nested submodules are covered, and so are embedded ones with their own `.git` folder and the
+store of one that was removed from the index. A commit only in a submodule's reflog is not
+read. `status` shows such files as `HELD`; the commits are asked about at removal.
+
+`rm`, `abandon --rm`, `merge`, `finish`, `retire` and `reclaim` name every file before they offer
+`--discard`. `prune` offers none and names 20; `status` prints all but edits hidden from git
+status. Where files or something unreadable hold the worktree too, neither command below releases
+it: `--discard` is still needed, and drops only what else is listed.
+
+The message prints two commands, to be run by you; bh runs neither. The first keeps a copy on
+this machine: in the main clone's store of the submodule, which releases the worktree, or in a
+bare repository beside the worktree, after which `--discard` is still needed. The second pushes
+to the submodule's remote as `saved/<commit>`, which releases the worktree and publishes the
+commits to whoever can read that remote. git removes a worktree with submodules only with
+`--force`, so the printed commands carry it, and `rm` then names every uncommitted change.
+`retire` and `reclaim` cannot remove a worktree whose submodule git cannot read, even with
+`--discard`: remove it with `bh worktree rm <leaf> --hive <prefix> --force --discard`, then run
+them again.
+
+Known limits: in a store with no sign of work, a commit is taken as the remote's when a tag
+reaches it that was fetched from a local path or a bundle, or that `commit-tree` or `update-ref`
+made without a log entry; so is one whose log entries were deleted, also with a removed worktree
+of the submodule, or a stash that was tagged and then dropped. The message of a local annotated
+tag on a commit the remote has goes with the store. Submodules that are partial clones or borrow
+objects through alternates are untested.
+
 **Deleted** with the worktree:
 
 - Junk folders (`work.junk_globs`) apart from the names and repositories above. Their size
@@ -817,7 +866,7 @@ then left by switching away is only in the worktree's reflog, which is not read.
   `.repowise` databases (both with their side files) and `.bh/otel.env`.
 - Symbolic links. They are never followed, so what they point to is untouched.
 
-The check reads names and file types only. It does not see ignored files inside submodules.
+The check reads names and file types only.
 
 `prune` scans each worktree again right before removing it. `prune`, `merge` and `finish` ask
 for commits and uncommitted changes after that scan, so work written while it ran is seen.

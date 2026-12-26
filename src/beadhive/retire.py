@@ -41,7 +41,7 @@ from types import MappingProxyType
 
 import typer
 
-from . import config, plugins, registry, safety, worktree
+from . import config, plugins, precious, registry, safety, worktree
 from .identity import workspace_root
 from .modules.hives import RetireEvent
 from .safety import RetireVerdict
@@ -106,6 +106,15 @@ def teardown_worktrees(
         )
 
 
+def _only_submodule_work(cfg, entry, target: Path) -> bool:
+    """Whether all that is uncommitted at *target* is inside its submodules.  Neither a snapshot
+    nor ``--confirm`` answers for that: the unique-files gate lists it, and ``--discard`` does."""
+    if not precious.clean_beside_submodules(target):
+        return False
+    loss = worktree.removal_loss(cfg, entry, target)
+    return bool(loss) and loss.submodules
+
+
 def _teardown_rows(
     rows, root: Path, result: TeardownResult, *, dry_run: bool, discard: bool, cfg, entry
 ) -> TeardownResult:
@@ -114,7 +123,9 @@ def _teardown_rows(
     for prefix, path, _brref in rows:
         target = Path(path)
 
-        if not worktree.is_clean(target):
+        if not worktree.is_clean(target) and not (
+            discard and _only_submodule_work(cfg, entry, target)
+        ):
             result.dirty.append(str(target))
             continue
 
@@ -557,7 +568,13 @@ def _teardown_and_dispose(
     # "assess fully, then act" contract — a real run against a hive with both clean and dirty
     # worktrees must never remove the clean ones and *then* refuse on the dirty ones.
     _gate_dirty_worktrees(
-        hive, plan, backup=backup, confirm=confirm, dry_run=dry_run, render=render
+        hive,
+        plan,
+        backup=backup,
+        confirm=confirm,
+        discard=discard,
+        dry_run=dry_run,
+        render=render,
     )
 
     # Gate passed — only now do the REAL teardown (still zero-mutation under --dry-run).
@@ -672,7 +689,11 @@ def _teardown_paths(cfg, entry, *, backup) -> list[Path]:
     """The worktrees a run would remove: a dirty one is kept, unless ``--backup`` cleans it."""
     prefix = str(entry.get("prefix", ""))
     paths = [Path(path) for row, path, _ref in worktree.managed(cfg) if row == prefix]
-    return [path for path in paths if backup or worktree.is_clean(path)]
+    return [
+        path
+        for path in paths
+        if backup or worktree.is_clean(path) or _only_submodule_work(cfg, entry, path)
+    ]
 
 
 def _gate_removable(cfg, entry, plan, clone_path, *, backup, purge, confirm, render):
@@ -716,6 +737,19 @@ def _gate_unique_files(
         return losses
     for path, loss in losses.items():
         _note(plan, "unique_files", path=path, reason=loss.describe(), error=True, render=render)
+    stuck = [
+        Path(path)
+        for path, loss in losses.items()
+        if path != str(clone_path) and loss.submodules and loss.reason
+        if not worktree.is_clean(path)
+    ]
+    for path in stuck:  # --discard here would refuse it again: git cannot say what it is
+        command = f"{config.BINARY_ALIAS} worktree rm {path.name} --hive {plan.hive}"
+        _note(
+            plan, "discard_hint", command=f"{command} --force --discard", error=True, render=render
+        )
+    if stuck:
+        _refuse(plan)
     flags = "".join(
         f" --{name}"
         for name, given in (
@@ -859,12 +893,12 @@ def _gate_backup(clone_path, assessment, plan, *, backup, confirm, dry_run, rend
             _refuse(plan)
 
 
-def _gate_dirty_worktrees(hive, plan, *, backup, confirm, dry_run, render):
+def _gate_dirty_worktrees(hive, plan, *, backup, confirm, discard, dry_run, render):
     """Consent gate for dirty worktrees (unbacked work). Probe the dirty set WITHOUT mutating, then
     require --backup (snapshot each) or --confirm (accept the loss) before any real teardown — so
     the gate fires before any clean worktree is removed. Mutates ``plan.backed_up``; raises
     ``typer.Exit(1)`` on refusal. Semantics preserved byte-for-byte."""
-    probe = teardown_worktrees(hive, dry_run=True)
+    probe = teardown_worktrees(hive, dry_run=True, discard=discard)
     if probe.dirty:
         if backup:
             for path in probe.dirty:
