@@ -891,10 +891,24 @@ drops one record at a time, and only a **plainly empty** one: all of
   worktree (`user.*`, signing, `beadhive.*`).
 
 Anything else, or a check that cannot run, keeps the record. So does a folder that is still
-there without its `.git` file, and a locked record is left to git. `status` and `prune` show
+there without its `.git` file, and a locked record is left to git. A record without a readable
+`HEAD` is held too. In a submodule store, a file only deleted from the index does not count:
+git empties that index itself (`git switch --recurse-submodules`), and the file is in the commit.
+`status` and `prune` show
 such a worktree as `HELD`. `rm` (also with `--force`), `claim`, `assign`, `resume` of the same
 bead or path, the cleanup after a `merge` or `finish`, and `retire --purge` keep it and say what
-it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone.
+it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone. A refused
+`claim` also prints the command that gives the record up (`bh worktree rm <id> --hive <prefix>
+--discard`), and `abandon --rm` works on a worktree whose folder is gone.
+
+A record is dropped by its own directory, never with `git worktree remove <path>`: that looks
+the record up by path and deletes the folder too, which may be a new worktree by then. Just
+before, `bh` checks again that the record is the one it judged, that its `.git` file is still
+missing and that it is not locked. It then moves the record out of `worktrees/` (to
+`.git/bh/dropping-*`), where `git worktree add` and `repair` cannot reach it, checks once more
+and deletes it, or moves it back if the folder returned. What remains is a `git` command that
+read the record before the move and writes to it afterwards. `scripts/local-build.sh` clears
+only the entry of its own build worktree.
 
 To get the work back, recreate the folder and let git attach it again. `git worktree repair`
 takes **no path** here: given the path of a folder that has no `.git` file, it fails.
@@ -906,7 +920,8 @@ git -C <path> checkout-index -a     # the files, as last staged
 
 If the record's index cannot be read, the message adds a command between the two that keeps a
 copy of it beside the worktree and starts a new one with `git read-tree HEAD`; what was staged
-is then only in that copy.
+is then only in that copy. Pasting the command again does nothing, and an earlier copy is never
+overwritten.
 
 Everything the record held is then in an ordinary worktree, and the checks and save commands
 below apply to it. A folder that was **moved** needs only `git -C <main clone> worktree repair

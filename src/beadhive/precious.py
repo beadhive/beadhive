@@ -1178,6 +1178,8 @@ class GoneWorktree:
     record: Path  # ``.git/worktrees/<name>`` of the main clone
     branch: str  # ``""`` when its ``HEAD`` is detached or cannot be read
     locked: bool
+    dot: Path  # the ``.git`` file the record names
+    identity: tuple  # which record this is, see :func:`_identity`
 
 
 @dataclass(frozen=True)
@@ -1212,6 +1214,36 @@ def _common_git_folder(main: Path) -> Path:
     return (Path(main) / listed).resolve()
 
 
+def _identity(record: Path) -> tuple:
+    """Which record directory this is and which worktree it names.  Raises when unreadable."""
+    status = record.stat()
+    noted = (record / "gitdir").read_text(encoding="utf-8", errors="surrogateescape")
+    return status.st_dev, status.st_ino, noted
+
+
+def same_record(gone: GoneWorktree, record: Path) -> bool:
+    """Whether *record*, wherever it lies now, is still the one judged as *gone*."""
+    try:
+        return _identity(record) == gone.identity
+    except OSError:
+        return False
+
+
+def changed(gone: GoneWorktree) -> bool:
+    """Whether the record judged as *gone* is no longer what was read: dropped, replaced, given
+    a lock, or with its folder back.  A record git is just making looks like any of these, and
+    what the checks ran into there says nothing."""
+    record = gone.record
+    if not same_record(gone, record) or not _missing(gone.dot):
+        return True
+    return not gone.locked and not _missing(record / "locked")
+
+
+def still_gone(gone: GoneWorktree, record: Path) -> bool:
+    """:func:`same_record`, with its worktree still missing and no lock on it."""
+    return same_record(gone, record) and _missing(gone.dot) and _missing(record / "locked")
+
+
 def gone_worktrees(main: str | Path) -> list[GoneWorktree]:
     """The records of *main* whose worktree has no ``.git`` any more.  Raises when git cannot
     say where the records are; a record that cannot be read is left out, so nothing drops it."""
@@ -1219,21 +1251,29 @@ def gone_worktrees(main: str | Path) -> list[GoneWorktree]:
     found = []
     for record in sorted(records.iterdir()) if records.is_dir() else []:
         try:
-            noted = (record / "gitdir").read_text(encoding="utf-8", errors="surrogateescape")
-            dot = Path(os.path.normpath(record / noted.rstrip("\n")))
-            if not noted.strip() or not _missing(dot):
-                continue
-            head = (record / "HEAD").read_text(encoding="utf-8", errors="surrogateescape")
+            identity = _identity(record)
         except OSError:
             continue
+        noted = identity[-1]
+        dot = Path(os.path.normpath(record / noted.rstrip("\n")))
+        if not noted.strip() or not _missing(dot):
+            continue
+        head = ""  # one that cannot be read is listed all the same, and judged held
+        with contextlib.suppress(OSError):
+            head = (record / "HEAD").read_text(encoding="utf-8", errors="surrogateescape")
         branch = head.strip().partition("ref: refs/heads/")[2]
-        found.append(GoneWorktree(dot.parent, record, branch, (record / "locked").exists()))
+        locked = not _missing(record / "locked")
+        found.append(GoneWorktree(dot.parent, record, branch, locked, dot, identity))
     return found
 
 
-def _staged(git_folder: Path) -> bool:
-    """Whether the index of *git_folder* differs from its ``HEAD``."""
-    args = ["diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--"]
+def _staged(git_folder: Path, *, deletions: bool = True) -> bool:
+    """Whether the index of *git_folder* differs from its ``HEAD``.  Without *deletions* a path
+    that is only missing from the index does not count: ``HEAD`` holds its content, and git
+    itself empties a submodule's index on ``switch --recurse-submodules``."""
+    args = ["diff-index", "--cached", "--quiet", "--ignore-submodules=none"]
+    args += [] if deletions else ["--diff-filter=d"]
+    args += ["HEAD", "--"]
     result = _sub_git(args, store=git_folder, check=False)
     if result.returncode not in (0, 1):
         raise ValueError("its index could not be compared")
@@ -1295,7 +1335,7 @@ def _store_unsaved(root: Path, store: Path, name: str) -> list[str]:
     """What the submodule store of the worktree at *root* holds besides commits, when no
     checkout of it shows that: staged changes and an operation in progress."""
     found = []
-    if _staged(store):
+    if _staged(store, deletions=False):
         found.append(
             f"staged changes in the submodule {name} (write them beside the worktree with "
             f"`{_staged_copy(root, store)}`)"

@@ -754,8 +754,8 @@ def impl__gone_rows(entry, rows) -> dict[str, list]:
 
     found = {}
     for _, path, _ in rows:
-        if record := worktree_cleanup._gone_record(entry, path):
-            loss = worktree_cleanup._record_loss(registry.hive_dir(entry), record)
+        if records := worktree_cleanup._gone_records(entry, path):
+            loss = worktree_cleanup._records_loss(registry.hive_dir(entry), records)
             why = loss.describe()
             label = "record of a gone folder"
             held = precious.PreciousFile(label, 0, "precious", None, why)

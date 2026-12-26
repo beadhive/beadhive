@@ -230,8 +230,8 @@ class ShellWorkspace:
 
     def remove(self, bead: str) -> bool:
         worktree = _work().worktree
-        target = worktree.locate(self._cfg, self._hive, bead)[2]
-        if not target.exists():
+        entry, _main, target, _branch = worktree.locate(self._cfg, self._hive, bead)
+        if not target.exists() and not worktree.has_record(entry, target):
             return False
         # asked again right before the removal: a file may have arrived since
         self._judge_removal(bead, "The worktree was kept")
