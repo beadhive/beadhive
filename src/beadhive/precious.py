@@ -1397,6 +1397,29 @@ def record_holds(gone: GoneWorktree) -> RecordHolds:
     return RecordHolds(tuple(commits), tuple(found), unreadable_index)
 
 
+def held_by_records(main: str | Path) -> list[str]:
+    """One line for each record of a deleted worktree of *main* that holds something: what goes
+    when the clone does."""
+    if not has_dot_git(main):  # no clone here: git would answer for one above
+        return []
+    try:
+        gone = gone_worktrees(main)
+    except Exception as exc:  # noqa: BLE001 — said, not passed over
+        return [f"its worktree records could not be read ({type(exc).__name__})"]
+    lines = []
+    for item in gone:
+        holds = record_holds(item)
+        if not holds:
+            continue
+        what = [
+            *holds.found,
+            *(f"{c.count} commit(s) in {c.held_by}, the newest {c.sha}" for c in holds.commits),
+        ]
+        path = _printable(str(item.path))
+        lines.append(f"{path}: the record of this deleted worktree holds {', '.join(what)}")
+    return lines
+
+
 def has_submodules(path: str | Path) -> bool:
     """Whether git would want ``--force`` to remove the worktree at *path* for its submodules."""
     root = Path(path)

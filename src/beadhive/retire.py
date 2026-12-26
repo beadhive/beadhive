@@ -249,6 +249,11 @@ def _event_text(plan: RetirePlan, event: RetireEvent) -> str:
     if code == "discarded":
         verb = "would discard" if plan.dry_run else "discarded"
         return f"  {verb} from {facts['path']}: {facts['files']}"
+    if code == "held_record":
+        return (
+            f"  ⚠ {facts['holds']}; it goes into {facts['archive']} with the clone, where "
+            f"`{config.BINARY_ALIAS} hive archive prune` deletes it by age"
+        )
     if code == "changed_since_assessed":
         return f"✗ refusing: {facts['path']} changed since it was assessed; it was kept"
     if code == "purge":
@@ -637,6 +642,8 @@ def _teardown_and_dispose(
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(clone_path), str(dest))
         plan.archived_to = str(dest)
+        for line in precious.held_by_records(clone_path if dry_run else dest):
+            _note(plan, "held_record", holds=line, archive=str(dest), render=render)
 
     # --- Step 5: registry, LAST (only reached once the clone is provably gone/moved). ---
     # Fleet-wide (retire_hive) drops managed_repos here; host-local (reclaim_hive) never
