@@ -932,7 +932,13 @@ Everything the record held is then in an ordinary worktree, and the checks and s
 below apply to it. A folder that was **moved** needs only `git -C <main clone> worktree repair
 <new path>`. Staged changes inside a submodule are not checked out again by `submodule update`;
 the message prints the command that writes them into a folder beside the worktree.
-`--discard`, in `rm` and `retire --purge`, deletes the record with what it holds.
+`--discard`, in `rm`, `abandon --rm` and `retire --purge`, deletes the record with what it
+holds, when the refusal or the run named it. A record no check named, because its folder was
+there while it was judged, is judged again and kept if it holds anything.
+
+Right before `--purge` deletes the clone, each worktree of the hive is looked at once more. One
+that is there and not clean stops it unless `--confirm` is given or `--backup` left it that way;
+one that is there, clean and holding something stops it unless `--discard` or `--confirm` is.
 
 Not covered: a commit only a reflog names (as with any removal), edits that were never staged
 (they went with the folder), and git's own `git worktree prune` and `git gc`, which drop these

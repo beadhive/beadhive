@@ -4,23 +4,26 @@ drops what no check named, and as a record judged empty that was not."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 import typer
 
-from beadhive import archive, retire
+from beadhive import archive, retire, work, worktree, worktree_cleanup
 from test_hive_retire import _add_managed_worktree, _make_clone, _register
 from test_removal_discard import beads
 from test_work import _git, fakebd, hive
 from test_worktree_gone import (
     _nothing,
     _output,
+    _record,
     _retired_world,
+    _setting,
     _staged,
     seat,
 )
-from test_worktree_precious_removal import _minted_host_identity
+from test_worktree_precious_removal import BEAD, _minted_host_identity
 from test_worktree_submodules import _commit_in
 
 pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
@@ -149,3 +152,57 @@ def test_a_clean_worktree_holding_a_commit_that_appears_stops_the_purge(world, c
             retire.retire_hive("mr", purge=True)
 
     assert clone.exists() and "back" in _output(capsys)
+
+
+# -- 3: --discard gives up only what was named -------------------------------------------------
+
+
+def _there_while_judged(monkeypatch, name, tree):
+    """The folder of *tree* is back only while the function *name* of ``worktree`` looks."""
+    aside = tree.parent / "aside"
+    os.rename(tree, aside)
+    judge = getattr(worktree, name)
+
+    def judged(*args, **kwargs):
+        os.rename(aside, tree)
+        try:
+            return judge(*args, **kwargs)
+        finally:
+            os.rename(tree, aside)
+
+    monkeypatch.setattr(worktree, name, judged)
+
+
+def test_abandon_discard_keeps_a_record_no_check_named(hive, seat, fakebd):
+    hive.monkeypatch.setenv("BH_DEV", fakebd.beads[BEAD]["assignee"])
+    work.abandon(bead=BEAD, hive="myrepo", rm=False, discard=False)
+    record = _record(seat)
+    _setting(seat)  # no check of a live worktree names it
+    _there_while_judged(hive.monkeypatch, "removal_loss", seat)
+
+    with pytest.raises(typer.Exit):
+        work.abandon(bead=BEAD, hive="myrepo", rm=True, discard=True)
+
+    assert (record / "config.worktree").is_file()
+
+
+def test_rm_discard_keeps_a_record_no_check_named(hive, seat):
+    record = _record(seat)
+    _setting(seat)
+    aside = seat.parent / "aside"
+    os.rename(seat, aside)
+    judge = worktree_cleanup._removal_loss
+
+    def judged(*args, **kwargs):
+        os.rename(aside, seat)
+        try:
+            return judge(*args, **kwargs)
+        finally:
+            os.rename(seat, aside)
+
+    hive.monkeypatch.setattr(worktree_cleanup, "_removal_loss", judged)
+
+    with pytest.raises(typer.Exit):
+        worktree.remove("myrepo", BEAD, force=True, discard=True)
+
+    assert (record / "config.worktree").is_file()
