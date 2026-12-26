@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import stat
 import tempfile
 from bisect import bisect_left
 from collections import Counter
@@ -32,6 +31,7 @@ from beadhive_worktrees import (
 )
 
 from . import registry, worktree
+from .modules.work.adapters.tracked_edits import COPY_SETTINGS, edited_paths, submodules
 
 
 class MergePreconditionError(RuntimeError):
@@ -90,16 +90,6 @@ def _reader(clone: Path):
     )
 
 
-#: For git on a copy of an index: write a whole one that marks nothing assume-unchanged by itself,
-#: and name every file that is not as git left it, also where the conversion drops the difference.
-_COPY_SETTINGS = (
-    "core.splitIndex=false",
-    "core.ignoreStat=false",
-    "core.quotePath=true",
-    "diff.autoRefreshIndex=false",
-)
-
-
 def _edit_issue(clone: Path, wrote: str, back: str) -> str:
     """The changes to tracked files in ``clone`` that a hard reset to ``back`` would discard, where
     git itself last wrote the tree ``wrote``; ``""`` for none (bh-ktxadq).
@@ -111,25 +101,9 @@ def _edit_issue(clone: Path, wrote: str, back: str) -> str:
     what git writes for ``wrote``, or will write for ``back``. Nor is a submodule: git moves its
     pointer only, and :func:`worktree.reset_hard` leaves alone what is checked out in it."""
     failed = f"cannot inspect tracked changes in {clone}"
-    where = _reader(clone)("rev-parse", "--path-format=absolute", "--git-path", "index")
-    try:
-        with tempfile.TemporaryDirectory(prefix="bh-edits-") as scratch:
-            index = Path(scratch) / "index"
-            # With its time: git compares the content of a file that is not older than the index.
-            shutil.copy2((where.stdout or "").rstrip("\n"), index)
-            paths, error = _edited_paths(clone, wrote, back, index)
-    except OSError as exc:
-        return f"{failed}: {exc}"
-    if error:
-        return f"{failed}: {error.strip()}"
-    return "tracked changes: " + ", ".join(paths[:10]) if paths else ""
+    settings = [word for setting in COPY_SETTINGS for word in ("-c", setting)]
 
-
-def _edited_paths(clone: Path, wrote: str, back: str, index: Path) -> tuple[list[str], str]:
-    """The paths of :func:`_edit_issue`, or what git said when it failed. ``index`` is the copy."""
-    settings = [word for setting in _COPY_SETTINGS for word in ("-c", setting)]
-
-    def git(*args, index=index, **kwargs):
+    def git(*args, index, **kwargs):
         return worktree.run(
             ["git", "-C", str(clone), *settings, *args],
             env=worktree._rebase_env(GIT_INDEX_FILE=str(index)),
@@ -138,68 +112,18 @@ def _edited_paths(clone: Path, wrote: str, back: str, index: Path) -> tuple[list
             **kwargs,
         )
 
-    marks = git("ls-files", "-v")  # quoted names, which --stdin reads back
-    if marks.returncode != 0:
-        return [], marks.stderr or "git ls-files failed"
-    hidden = [line[2:] for line in marks.stdout.split("\n") if line[:1].islower()]
-    if hidden:
-        shown = git(
-            "update-index", "--no-assume-unchanged", "--stdin", text_input="\n".join(hidden) + "\n"
-        )
-        if shown.returncode != 0:
-            return [], shown.stderr or "git update-index failed"
-
-    # At a conflict git writes the tree AUTO_MERGE and leaves its conflicted paths unmerged.
-    merged = ["--diff-filter=u"] if wrote == "AUTO_MERGE" else []
-    on_disk = git("diff", "--no-renames", "--name-only", "-z", wrote, "--")
-    in_index = git("diff", "--cached", "--no-renames", "--name-only", "-z", *merged, wrote, "--")
-    if on_disk.returncode != 0 or in_index.returncode != 0:
-        return [], on_disk.stderr or in_index.stderr or "git diff failed"
-    staged = set(in_index.stdout.split("\0")) - {""}
-    suspects = set(on_disk.stdout.split("\0")) - {""} - staged
-    if suspects:
-        # Where ``back`` has files instead of the submodule, they would be written into it.
-        links = _submodules(git("ls-tree", "-r", "-z", back).stdout)
-        suspects -= {path for path in suspects & links if _is_directory(clone / path)}
-    # Git leaves a file alone that is the same in both trees, even where their attributes differ.
-    for tree, attributes in ((wrote, ()), (back, (f"--attr-source={back}",))):
-        if not suspects:
-            break
-        with tempfile.TemporaryDirectory(dir=index.parent) as written:
-            # A path that git cannot write is missing there, so it stays an edit.
-            scratch = index.with_name("tree")
-            git("read-tree", tree, index=scratch)
-            names = "".join(f"{path}\0" for path in sorted(suspects))
-            write = ("checkout-index", "-z", "--stdin", f"--prefix={written}/")
-            git(*attributes, *write, index=scratch, text_input=names)
-            suspects = {path for path in suspects if not _same_file(clone, Path(written), path)}
-    return sorted(staged | suspects), ""
-
-
-def _submodules(listed: str) -> set[str]:
-    """The paths of the submodules in the output of ``git ls-tree -r -z``."""
-    lines = listed.split("\0")
-    return {line.partition("\t")[2] for line in lines if line.startswith("160000 ")}
-
-
-def _is_directory(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink()
-
-
-def _same_file(clone: Path, written: Path, path: str) -> bool:
-    """Is ``path`` in ``clone`` the file, or the symbolic link, that ``written`` has there?"""
-    mine, other = clone / path, written / path
+    where = _reader(clone)("rev-parse", "--path-format=absolute", "--git-path", "index")
     try:
-        if mine.parent.resolve() != clone.resolve() / Path(path).parent:
-            return False  # reached through a link, so it is not at that path
-        modes = mine.lstat().st_mode, other.lstat().st_mode
-        if all(map(stat.S_ISLNK, modes)):
-            return os.readlink(mine) == os.readlink(other)
-        if not all(map(stat.S_ISREG, modes)) or (modes[0] ^ modes[1]) & stat.S_IXUSR:
-            return False
-        return mine.read_bytes() == other.read_bytes()
-    except OSError:
-        return False
+        with tempfile.TemporaryDirectory(prefix="bh-edits-") as scratch:
+            index = Path(scratch) / "index"
+            # With its time: git compares the content of a file that is not older than the index.
+            shutil.copy2((where.stdout or "").rstrip("\n"), index)
+            paths, error = edited_paths(clone, wrote, back, index, git)
+    except OSError as exc:
+        return f"{failed}: {exc}"
+    if error:
+        return f"{failed}: {error.strip()}"
+    return "tracked changes: " + ", ".join(paths[:10]) if paths else ""
 
 
 def _operator_file_issue(main: Path, base: str, branch: str, *, replay: bool = False) -> str:
@@ -240,7 +164,7 @@ def _operator_file_issue(main: Path, base: str, branch: str, *, replay: bool = F
         incoming_paths |= set((touched.stdout or "").split("\0"))
     # Git leaves the checkout of a submodule behind that a tree does without, and writes nothing
     # into it where `base` has the submodule. It is in the way only of anything else there.
-    left_behind = (repositories & _submodules(base_tree.stdout or "")) - incoming_paths
+    left_behind = (repositories & submodules(base_tree.stdout or "")) - incoming_paths
     incoming_paths |= base_paths
     incoming_paths.discard("")
     sorted_incoming = sorted(incoming_paths)

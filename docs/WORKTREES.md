@@ -782,6 +782,15 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
   `git status` does not show.
 - A worktree whose `HEAD` cannot be read, or where git cannot answer.
 
+**Kept**, when `git status` does not show it:
+
+- An edit to a file marked assume-unchanged or skip-worktree. The message names the file. A marked
+  file that is unedited, or absent (as in a sparse checkout), holds nothing. `status` and
+  `prune --dry-run` do not look for these; the removal does. Marked files inside submodules are not
+  looked at. `work refine` and a container or child refresh also stop at such an edit. One limit: git
+  takes a `core.fsmonitor` at its word, so a monitor that answers wrongly hides an edit to an unmarked
+  file from git itself, and from this check.
+
 `merge`, `finish`, `rm`, `abandon --rm`, `retire` and `reclaim` ask about these; `status` shows
 a detached worktree as `DETACHED`, which `prune` never removes. `--purge` does not ask them of
 the main clone, whose refs go with it: the retire assessment covers that.
@@ -1023,7 +1032,7 @@ Git and process state; otherwise it is kept and reported with a reason code:
 | target and parent paths contain no symlinks; cache root and traversed parent paths contain no unsafe links | `unsafe_link` |
 | no special filesystem nodes, nested mounts, or nested Git ownership | `ignored_precious`, `unsafe_link`, `ownership_unknown` |
 | `git worktree lock` absent | `locked` |
-| no tracked changes, non-ignored untracked files, or ignored precious files (only ignored `.venv` cache files and leaf links are disposable) | `dirty` |
+| no tracked changes (including edits to files marked assume-unchanged or skip-worktree), non-ignored untracked files, or ignored precious files (only ignored `.venv` cache files and leaf links are disposable) | `dirty` |
 | no merge/rebase/cherry-pick/revert/bisect in progress, no `index.lock` | `in_progress` |
 | no local presenter binding or claim/incarnation record (inactive ownership cannot be proven locally) | `ownership_unknown` |
 | no live bh validation marker (legacy leaf/checkout marker or current run-id pointer with authoritative running manifest) | `validation_active` |
