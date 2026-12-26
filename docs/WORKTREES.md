@@ -787,7 +787,9 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 - An edit to a file marked assume-unchanged or skip-worktree. The message names the file. A marked
   file that is unedited, or absent (as in a sparse checkout), holds nothing. `status` and
   `prune --dry-run` do not look for these; the removal does. Marked files inside submodules are not
-  looked at. `work refine` and a container or child refresh also stop at such an edit. One limit: git
+  looked at. `work refine` and a container or child refresh also stop at such an edit, and at a
+  changed exec bit under `core.fileMode=false`, because git writes the file again. The message
+  prints the `git update-index` commands, with names relative to the worktree root. One limit: git
   takes a `core.fsmonitor` at its word, so a monitor that answers wrongly hides an edit to an unmarked
   file from git itself, and from this check.
 
