@@ -15,7 +15,12 @@
 //! `engine.BdEngine.invoke`, `run.run`):
 //!
 //! - **Startup** (`cli_root._root`): the native config loader ([`config::load`]) answers
-//!   only when the payload's startup would be silent; every refusal there delegates.
+//!   only when the payload's startup would be silent. When it refuses, the
+//!   current-directory form reads a verified schema-2 entry ([`entry::read`], an HQ host;
+//!   bh-29ib4p) without the strict subset, looks only at what Python reads on the way to
+//!   bd (the switch, `log.level`, the locale; `docs/NATIVE.md`, the passthrough audit),
+//!   and writes the entry's startup lines itself before bd starts. Nothing delegates once
+//!   a byte of them is out. Every other refusal delegates.
 //! - **The setup gate** (`_enforce_setup_gate`; `bd` is not gate-exempt): passed when
 //!   `BH_SKIP_SETUP_CHECK` is truthy (`_env_flag`: `1`/`true`/`yes`/`on` after `strip`
 //!   and `lower`) or the setup cache (`<home>/setup-state.json`) is a JSON object whose
@@ -80,12 +85,10 @@
 //!   `KeyboardInterrupt`: bd gets [`SIGINT_GRACE`] to end by itself (`Popen`'s
 //!   `_sigint_wait_secs`, not shortened near the 120 s bound as there), is then killed
 //!   with SIGKILL and reaped (`subprocess.run`'s `process.kill()`), and the exit status
-//!   is 1, as Click's `Abort` exits. The rest of the Ctrl-C answer differs: Click also
-//!   writes an empty line and `Aborted!` to stderr, which only a recorded literal could
-//!   reproduce, so stderr carries nothing of this process's. SIGTERM, SIGHUP and SIGQUIT
-//!   kill the payload with their default action and leave bd running, reparented; here bd
-//!   is killed with SIGKILL and reaped first, and then this process dies of the same
-//!   signal with its default action, so the wait status matches the payload's.
+//!   is 130, as typer exits, printing nothing. SIGTERM, SIGHUP and SIGQUIT kill the
+//!   payload with their default action and leave bd running, reparented; here bd is
+//!   killed with SIGKILL and reaped first, and then this process dies of the same signal
+//!   with its default action, so the wait status matches the payload's.
 //!
 //! - **The Beads API route** (bh-avrqlz, [`super::beads_api`]): in a hive's registry
 //!   directory, a `--json` read the API reproduces byte for byte (`show <id>`, `comments
@@ -101,7 +104,8 @@
 //! bd's verb and flag names, the config, marker and `/proc` paths, and git's argument
 //! vector.
 
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -109,7 +113,7 @@ use serde_json::Value;
 
 use super::{beads_api, work_read};
 use crate::native::argv::{Invocation, Routing};
-use crate::native::config::{self, HostConfig};
+use crate::native::config::{self, entry, HostConfig};
 use crate::native::{Context, Env, Finished, Handled};
 use crate::process::Outcome;
 
@@ -131,8 +135,14 @@ const SIGINT: i32 = 2;
 /// `_sigint_wait_secs` (bpo-25942), on the assumption that bd got the terminal's ^C too.
 const SIGINT_GRACE: Duration = Duration::from_millis(250);
 
-/// The exit status after a SIGINT: Click's `Abort` (`sys.exit(1)`).
-const ABORTED: u8 = 1;
+/// The exit status after a SIGINT: typer turns the `KeyboardInterrupt` into `Exit(130)`.
+const INTERRUPTED: u8 = 130;
+
+/// The exit status when bd is not there to start (`run.MISSING_BINARY_EXIT`).
+const MISSING_BD: u8 = 127;
+
+/// The `log.level` names under which Python prints no debug record on this path.
+const QUIET_LEVELS: [&str; 6] = ["info", "warn", "warning", "error", "critical", "exception"];
 
 /// The setup cache under the home (`setup.setup_state_path`).
 const SETUP_STATE: &str = "setup-state.json";
@@ -312,11 +322,25 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
         return route::handle(&invocation.routing, &invocation.extras, ctx);
     }
     let args = &invocation.extras;
-    match prepare(args, ctx).and_then(|host| over_api(args, ctx, &host)) {
-        Ok(Some(done)) => Handled::Done(done),
-        Ok(None) => run(args, ctx),
+    match prepare(invocation, ctx) {
+        Ok(Prepared::Host(host)) => match over_api(args, ctx, &host) {
+            Ok(Some(done)) => Handled::Done(done),
+            Ok(None) => run(args, ctx, &[]),
+            Err(reason) => Handled::Delegate(reason),
+        },
+        // A verified entry: Python runs `bd` here too, never the Beads API.
+        Ok(Prepared::Entry(banner)) => run(args, ctx, &banner),
         Err(reason) => Handled::Delegate(reason),
     }
+}
+
+/// Where a current-directory read's settings came from.
+#[derive(Debug)]
+enum Prepared {
+    /// The host layer alone ([`config::load`]): Python's startup prints nothing.
+    Host(HostConfig),
+    /// A verified entry: the bytes Python's startup prints on stderr before bd runs.
+    Entry(Vec<u8>),
 }
 
 /// The read's answer over the Beads API ([`super::beads_api`]), when the working
@@ -351,37 +375,141 @@ fn over_api(
     }))
 }
 
-/// Every check that decides native-or-delegate, none of which starts bd: the verb
-/// allow-list, startup, the setup gate, the passthrough switch, the child's environment
-/// the forward marker and the descriptors bd would inherit. The host config, when the
-/// read may run.
-fn prepare(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
-    let host = prelude(args, ctx)?;
+/// Every check that decides native-or-delegate, none of which starts bd or prints: the
+/// verb allow-list, the settings (the host layer, else a verified entry), the forward
+/// marker and the descriptors bd would inherit; for an entry also that bd can start.
+fn prepare(invocation: &Invocation, ctx: &Context) -> Result<Prepared, &'static str> {
+    let args = &invocation.extras;
+    linux_only()?;
+    read_verb(args)?;
+    let prepared = match config::load(&ctx.env) {
+        Ok(host) => {
+            host_gates(&ctx.env, &ctx.cwd, &host)?;
+            Prepared::Host(host)
+        }
+        Err(strict) => Prepared::Entry(entry_gates(invocation, ctx, strict)?),
+    };
     workspace_given(&ctx.env)?;
     forward_marker_absent(&ctx.cwd)?;
     no_inherited_descriptors()?;
+    if matches!(prepared, Prepared::Entry(_)) {
+        bd_is_a_program(&ctx.env, &ctx.cwd)?;
+    }
+    Ok(prepared)
+}
+
+/// What a routed `bh bd` read checks first: the platform, the verb allow-list, the host
+/// layer and its gates. A routed read never takes an entry (bh-29ib4p).
+fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
+    linux_only()?;
+    read_verb(args)?;
+    let host = config::load(&ctx.env)?;
+    host_gates(&ctx.env, &ctx.cwd, &host)?;
     Ok(host)
 }
 
-/// What every `bh bd` read checks first, routed or not: the platform, the verb
-/// allow-list, startup, the setup gate, the passthrough switch and the telemetry overlay
-/// startup would load from the working directory. The host config, when it passes.
-fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
-    if !cfg!(target_os = "linux") {
-        return Err("the inherited descriptors can only be listed on Linux");
+fn linux_only() -> Result<(), &'static str> {
+    if cfg!(target_os = "linux") {
+        Ok(())
+    } else {
+        Err("the inherited descriptors can only be listed on Linux")
     }
-    read_verb(args)?;
-    // The host layer only, never a verified effective-config entry (`config::load_read`):
-    // bd writes to the inherited stdout and stderr as it runs, while the banner such a hit
-    // must print first goes out only with a finished answer (`Finished::startup`), after
-    // bd is done. On an HQ host this delegates.
-    let host = config::load(&ctx.env)?;
-    setup_gate_passes(&ctx.env, &host)?;
-    if !passthrough_enabled(&ctx.env, &host)? {
-        return Err("the bd passthrough is disabled (the payload's refusal is its own text)");
+}
+
+/// The setup gate, the passthrough switch and the telemetry overlay startup would load
+/// from the working directory, on a host layer.
+fn host_gates(env: &Env, cwd: &Path, host: &HostConfig) -> Result<(), &'static str> {
+    setup_gate_passes(env, host)?;
+    if !passthrough_enabled(env, &host.doc)? {
+        return Err(DISABLED);
     }
-    no_telemetry_overlay(&ctx.cwd)?;
-    Ok(host)
+    no_telemetry_overlay(cwd)
+}
+
+const DISABLED: &str = "the bd passthrough is disabled (the payload's refusal is its own text)";
+
+/// The settings of an HQ host, from a verified schema-2 entry ([`entry::read`]): the
+/// startup lines to print. The merged config is NOT held to the strict subset: only what
+/// Python reads on the way to bd is looked at (`docs/NATIVE.md`, the passthrough audit).
+/// `strict` (why the host layer was refused) stands when there is no entry directory.
+fn entry_gates(
+    invocation: &Invocation,
+    ctx: &Context,
+    strict: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+    let hit = match entry::read(
+        &ctx.env,
+        &ctx.cwd,
+        invocation.verb(),
+        &invocation.argv,
+        &ctx.entry,
+    ) {
+        Ok(hit) => hit,
+        Err(entry::NO_ENTRY) => return Err(strict),
+        Err(miss) => return Err(miss),
+    };
+    if !passthrough_enabled(&ctx.env, &hit.doc)? {
+        return Err(DISABLED);
+    }
+    no_debug_records(&hit.doc)?;
+    locale_left_alone(&ctx.env)?;
+    Ok(hit.stderr)
+}
+
+/// `log.level` lets no debug record through (`log._resolve_level`): a record carries its
+/// own time, so only Python can print it.
+fn no_debug_records(doc: &Value) -> Result<(), &'static str> {
+    const LOUD: &str = "a log section under which Python may print debug records";
+    let Some(log) = doc.get("log") else {
+        return Ok(());
+    };
+    match log.as_object().ok_or(LOUD)?.get("level") {
+        None => Ok(()),
+        Some(Value::String(level))
+            if QUIET_LEVELS
+                .iter()
+                .any(|quiet| level.trim_matches(py_space).eq_ignore_ascii_case(quiet)) =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(LOUD),
+    }
+}
+
+/// `CPython` leaves the locale variables bd inherits as they are. Under the C or POSIX
+/// locale without `LC_ALL` it sets `LC_CTYPE` (PEP 538), which this cannot repeat.
+fn locale_left_alone(env: &Env) -> Result<(), &'static str> {
+    let set = |name: &str| env.get(name).filter(|value| !value.is_empty());
+    if set("LC_ALL").is_some() {
+        return Ok(());
+    }
+    match set("LC_CTYPE").or_else(|| set("LANG")) {
+        Some(value) if value != "C" && value != "POSIX" => Ok(()),
+        _ => Err("a C or POSIX locale (the payload adds LC_CTYPE to bd's environment)"),
+    }
+}
+
+/// `bd` on `PATH` is something the system can start: once the banner is out nothing may
+/// delegate, so a missing or broken bd is left to the payload beforehand.
+fn bd_is_a_program(env: &Env, cwd: &Path) -> Result<(), &'static str> {
+    const NONE: &str = "no bd on PATH (the payload reports that itself)";
+    let path = env.get("PATH").ok_or(NONE)?;
+    for dir in std::env::split_paths(path) {
+        let candidate = cwd.join(dir).join("bd");
+        if !candidate.is_file()
+            || rustix::fs::access(&candidate, rustix::fs::Access::EXEC_OK).is_err()
+        {
+            continue;
+        }
+        let mut head = [0u8; 4];
+        let read = std::fs::File::open(&candidate).and_then(|mut file| file.read(&mut head));
+        return match read {
+            Ok(count) if head.starts_with(b"#!") && count >= 2 => Ok(()),
+            Ok(4) if head == *b"\x7fELF" => Ok(()),
+            _ => Err("a bd that may not be a program (the payload reports that itself)"),
+        };
+    }
+    Err(NONE)
 }
 
 /// The allow-listed verb `args` (the words after `bh bd`) reads with, when it is a read
@@ -463,21 +591,24 @@ fn setup_complete(bytes: &[u8]) -> bool {
 }
 
 /// `config.bd_pass_enabled`: a true `BH_DEBUG` forces it on, then a set
-/// `BH_BD_PASS_ENABLED` decides, then `passthrough.bd_enabled` (the subset admits only a
-/// boolean there), default off.
-fn passthrough_enabled(env: &Env, host: &HostConfig) -> Result<bool, &'static str> {
+/// `BH_BD_PASS_ENABLED` decides, then `passthrough.bd_enabled`, default off. A value
+/// there that is not a boolean delegates.
+fn passthrough_enabled(env: &Env, doc: &Value) -> Result<bool, &'static str> {
+    const SHAPE: &str = "a passthrough setting that is not a boolean";
     if env_flag(env, "BH_DEBUG")? == Some(true) {
         return Ok(true);
     }
     if let Some(on) = env_flag(env, "BH_BD_PASS_ENABLED")? {
         return Ok(on);
     }
-    Ok(host
-        .doc
-        .get("passthrough")
-        .and_then(|section| section.get("bd_enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false))
+    let Some(section) = doc.get("passthrough") else {
+        return Ok(false);
+    };
+    match section.as_object().ok_or(SHAPE)?.get("bd_enabled") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(SHAPE),
+    }
 }
 
 /// `run.child_env` leaves a non-blank `GIT_WORKSPACE` alone; a blank one makes the
@@ -670,7 +801,7 @@ fn bounded(child: &mut dyn Started, limit: Duration) -> Exit {
 }
 
 /// The answer to a caught `signal`, with bd reaped first: SIGINT is the payload's
-/// `KeyboardInterrupt` (a grace, the kill, exit 1); any other kills bd at once and then
+/// `KeyboardInterrupt` (a grace, the kill, exit 130); any other kills bd at once and then
 /// this process dies of it, as the payload does.
 fn interrupted(child: &mut dyn Started, signal: i32) -> Exit {
     if signal != SIGINT {
@@ -680,7 +811,7 @@ fn interrupted(child: &mut dyn Started, signal: i32) -> Exit {
     if !matches!(child.wait_within(SIGINT_GRACE), Ok(Waited::Ended(_))) {
         child.kill_and_reap();
     }
-    Exit::Code(ABORTED)
+    Exit::Code(INTERRUPTED)
 }
 
 /// The exit status `typer.Exit(returncode)` gives: the code, or `(-signal) & 0xff`.
@@ -692,13 +823,70 @@ fn exit_status(outcome: Outcome) -> u8 {
     u8::try_from(returncode & 0xff).unwrap_or(WAIT_FAILED)
 }
 
-/// Starts bd and answers with its exit status. Once bd has started the answer is final:
-/// nothing past this point may delegate, or bd would run twice.
-fn run(args: &[String], ctx: &Context) -> Handled {
+/// How much of the startup lines went out.
+#[derive(Debug, PartialEq, Eq)]
+enum Banner {
+    Written,
+    /// Not one byte: the payload may still be handed the invocation.
+    Nothing,
+    /// Some of it: the answer is final.
+    Cut,
+}
+
+/// Writes `lines` to `out`, one `write(2)` at a time, noting whether any byte went.
+fn write_banner(out: &mut dyn io::Write, lines: &[u8]) -> Banner {
+    let mut left = lines;
+    while !left.is_empty() {
+        match out.write(left) {
+            Ok(0) => break,
+            Ok(count) => left = left.get(count..).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    match left.len() {
+        0 => Banner::Written,
+        n if n == lines.len() => Banner::Nothing,
+        _ => Banner::Cut,
+    }
+}
+
+/// An answer that is only an exit status (bd wrote its own output).
+fn ended(code: u8) -> Handled {
+    Handled::Done(Finished {
+        code,
+        ..Finished::default()
+    })
+}
+
+/// Prints `banner` (empty on a host without HQ), starts bd and answers with its exit
+/// status. Once a byte of the banner is out, or bd has started, the answer is final:
+/// nothing past that point may delegate, or a line or bd would be repeated.
+fn run(args: &[String], ctx: &Context, banner: &[u8]) -> Handled {
+    // Before the signals are caught: a write that blocks can still be interrupted.
+    if !banner.is_empty() {
+        let stderr = io::stderr();
+        match write_banner(&mut crate::native::Descriptor(stderr.as_fd()), banner) {
+            Banner::Written => {}
+            Banner::Nothing => return Handled::Delegate("a banner that cannot be written"),
+            // Python's verb never starts: its failed print ends it.
+            Banner::Cut => return ended(WAIT_FAILED),
+        }
+    }
+    let committed = !banner.is_empty();
     let mut session = match spawned::Session::start() {
         Ok(session) => session,
-        Err(reason) => return Handled::Delegate(reason),
+        Err(reason) if !committed => return Handled::Delegate(reason),
+        Err(reason) => return not_started_after_banner(reason),
     };
+    if let Some(signal) = session.pending() {
+        // Caught before bd started: none is started.
+        return ended(exit_code(if signal == SIGINT {
+            Exit::Code(INTERRUPTED)
+        } else {
+            Exit::Die(signal)
+        }));
+    }
     let exit = match session.spawn(args, &ctx.cwd) {
         Ok(mut bd) => {
             let exit = bounded(&mut bd, BD_TIMEOUT);
@@ -707,18 +895,29 @@ fn run(args: &[String], ctx: &Context) -> Handled {
         }
         Err(not_started) => {
             session.release();
-            return Handled::Delegate(match not_started {
+            let reason = match not_started {
                 spawned::NotStarted::NotFound => {
+                    if committed {
+                        return ended(MISSING_BD);
+                    }
                     "bd could not be started (the payload reports that itself)"
                 }
                 spawned::NotStarted::Other(reason) => reason,
-            });
+            };
+            if committed {
+                return not_started_after_banner(reason);
+            }
+            return Handled::Delegate(reason);
         }
     };
-    Handled::Done(Finished {
-        code: exit_code(exit),
-        ..Finished::default()
-    })
+    ended(exit_code(exit))
+}
+
+/// bd did not start and the banner is out: the failure is said here and the exit is the
+/// payload's unhandled-error one (its timestamped event is left out).
+fn not_started_after_banner(reason: &str) -> Handled {
+    let _ = io::Write::write_all(&mut io::stderr(), format!("✗ {reason}\n").as_bytes());
+    ended(WAIT_FAILED)
 }
 
 /// The exit status for `exit`, dying of its signal first when it names one.
@@ -1238,8 +1437,7 @@ mod tests {
 
     #[test]
     fn the_passthrough_switch_is_off_unless_set_true() {
-        let root = PathBuf::from("/x");
-        let on = |doc: Value| passthrough_enabled(&env(&[]), &host(&root, doc)).unwrap();
+        let on = |doc: Value| passthrough_enabled(&env(&[]), &doc).unwrap();
         assert!(on(json!({"passthrough": {"bd_enabled": true}})));
         assert!(!on(json!({"passthrough": {"bd_enabled": false}})));
         assert!(!on(json!({"passthrough": {"git_enabled": true}})));
@@ -1251,12 +1449,9 @@ mod tests {
     #[test]
     fn the_environment_overrides_the_switch_as_the_payload_does() {
         type Row = (&'static [(&'static str, &'static str)], bool, bool);
-        let root = PathBuf::from("/x");
         let on_doc = json!({"passthrough": {"bd_enabled": true}});
         let off_doc = json!({"passthrough": {"bd_enabled": false}});
-        let switch = |pairs: &[(&str, &str)], doc: &Value| {
-            passthrough_enabled(&env(pairs), &host(&root, doc.clone()))
-        };
+        let switch = |pairs: &[(&str, &str)], doc: &Value| passthrough_enabled(&env(pairs), doc);
         let rows: [Row; 13] = [
             // (environment, answer over an off document, answer over an on document)
             (&[], false, true),
@@ -1415,20 +1610,20 @@ mod tests {
     }
 
     #[test]
-    fn a_sigint_gives_bd_the_grace_then_kills_it_and_exits_1() {
+    fn a_sigint_gives_bd_the_grace_then_kills_it_and_exits_130() {
         // bd did not get the ^C (a kill aimed at this process alone): killed after the grace.
         let mut deaf = fake(vec![Waited::Signal(SIGINT)]);
-        assert_eq!(bounded(&mut deaf, BD_TIMEOUT), Exit::Code(1));
+        assert_eq!(bounded(&mut deaf, BD_TIMEOUT), Exit::Code(130));
         assert!(deaf.killed);
         assert_eq!(deaf.asked, [BD_TIMEOUT, Duration::from_millis(250)]);
         // bd ended within the grace (the terminal's ^C reached it too): nothing to kill.
         let ends = Waited::Ended(Outcome::Signaled(2));
         let mut heard = fake(vec![Waited::Signal(SIGINT), ends]);
-        assert_eq!(bounded(&mut heard, BD_TIMEOUT), Exit::Code(1));
+        assert_eq!(bounded(&mut heard, BD_TIMEOUT), Exit::Code(130));
         assert!(!heard.killed);
         // A second signal ends the grace.
         let mut twice = fake(vec![Waited::Signal(SIGINT), Waited::Signal(15)]);
-        assert_eq!(bounded(&mut twice, BD_TIMEOUT), Exit::Code(1));
+        assert_eq!(bounded(&mut twice, BD_TIMEOUT), Exit::Code(130));
         assert!(twice.killed);
     }
 

@@ -393,7 +393,7 @@ fn write_answer(
 /// A standard stream written with one `write(2)` per call, nothing buffered in this
 /// process: what reached the descriptor is known exactly, an error keeps its errno, and
 /// an answer left unwritten leaves nothing behind for the payload's process.
-struct Descriptor<'fd>(std::os::fd::BorrowedFd<'fd>);
+pub(crate) struct Descriptor<'fd>(pub(crate) std::os::fd::BorrowedFd<'fd>);
 
 impl Write for Descriptor<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -635,6 +635,25 @@ pub fn raised_for_conformance(errno: i32) -> Option<String> {
 /// Runs `args` natively when a port can answer them: `Some(exit code)` once the answer is
 /// written, `None` to forward to the payload (nothing has been written then).
 pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
+    run_with(args, config::entry::Inputs::default()).map(ExitCode::from)
+}
+
+/// [`run`] in this process's environment, directory and standard streams with the entry
+/// reader's clock and payload fixed (tests only; not part of any interface): the exit
+/// status, or `None` for a delegation. For the `bh bd` passthrough, whose banner and bd
+/// write to the real descriptors.
+#[doc(hidden)]
+#[must_use]
+pub fn run_for_conformance(
+    args: &[OsString],
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Option<u8> {
+    run_with(args, config::entry::Inputs::fixed(now, package, purelib))
+}
+
+fn run_with(args: &[OsString], entry: config::entry::Inputs) -> Option<u8> {
     let env = Env::capture();
     // A working directory that cannot be read is something only Python should report.
     let Ok(cwd) = std::env::current_dir() else {
@@ -645,7 +664,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
         );
         return None;
     };
-    let ctx = Context::new(env, cwd);
+    let mut ctx = Context::new(env, cwd);
+    ctx.entry = entry;
     let decided = decide(args, &ctx);
     let Handled::Done(finished) = decided else {
         // The fallback counter (opt-in; a lookup in `ctx.env` while off). It can never
@@ -663,7 +683,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     match played {
         pyio::Played::Exited(code) => {
             counter::record(&ctx.env, args, &Handled::Done(finished));
-            Some(ExitCode::from(code))
+            Some(code)
         }
         pyio::Played::Unwritten => {
             counter::record(&ctx.env, args, &Handled::Delegate(pyio::UNWRITTEN));

@@ -103,6 +103,11 @@ use beadhive::native::{
 };
 use serde_json::{json, Value};
 
+/// The `bh bd` passthrough on the same planted worlds (bh-29ib4p).
+#[cfg(target_os = "linux")]
+#[path = "support/entry_passthrough.rs"]
+mod passthrough;
+
 const HELPER: &str = "crates/beadhive/tests/fixtures/effective_entry_oracle.py";
 
 /// The planted clock: any fixed instant; both sides read it, nothing sleeps.
@@ -900,6 +905,13 @@ fn every_read_port_delegates(
     for (case, verdict) in &HOST_ONLY_OPS {
         let got = native(&world, &report, case, NOW);
         match verdict {
+            // The passthrough reads the entry, so a payload no reader can parse stops
+            // it where it stops the ports, before it looks at its switch.
+            Verdict::Delegates(_)
+                if reason == entry::WIDE_INTEGER && case.argv.first() == Some(&"bd") =>
+            {
+                assert_eq!(got, Err(reason), "{name} {case:?}");
+            }
             Verdict::Delegates(why) => assert_eq!(got, Err(*why), "{name} {case:?}"),
             Verdict::Answers => assert!(got.is_ok(), "{name} {case:?}: {got:?}"),
         }
@@ -2284,14 +2296,17 @@ const SHAPE_READS: [(Case, Verdict); 16] = [
     ),
 ];
 
-/// The native ops that never read a merged payload, with what each does on an HQ host
-/// whatever the payload holds: the bd passthrough and the host-config writes read the
-/// host layer alone (an `hq` section is outside the subset), and `--version` reads no
-/// config at all. Python is not run for the writes (it would write).
+/// The native ops the subset does not gate, with what each does on an HQ host whatever
+/// the payload holds: the bd passthrough takes only its switch from it (off in these
+/// worlds), the host-config writes read the host layer alone (an `hq` section is outside
+/// the subset), and `--version` reads no config at all. Python is not run for the writes
+/// (it would write).
 const HOST_ONLY_OPS: [(Case, Verdict); 4] = [
     (
         case(&["bd", "show", "wd-1"]),
-        Verdict::Delegates("the fleet layer may take part (an HQ checkout exists)"),
+        Verdict::Delegates(
+            "the bd passthrough is disabled (the payload's refusal is its own text)",
+        ),
     ),
     (
         case(&["config", "set", "work.max_commits", "4"]),

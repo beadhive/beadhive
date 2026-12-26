@@ -24,7 +24,8 @@ It prints one JSON object:
   planted world with the wall clock fixed at ``now``: the first reads HQ "live" from a planted
   snapshot (the restore floor, the fleet document) and writes the schema-2 entry; the second
   must be served from that entry (a live read fails it). Each is ``{"stdout", "stderr",
-  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8.
+  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8; a stdout that is not UTF-8 also
+  comes exactly, as ``stdout_hex``.
 * ``merged``: only with ``"merged": true``, for each argv a third fresh process served from the
   entry with stderr sent to the same pipe as stdout (``stderr=STDOUT``): ``{"merged", "code"}``,
   both streams as one reader sees them, in the order the process wrote and flushed them (a
@@ -42,6 +43,7 @@ It prints one JSON object:
   of the process's file size limit (``RLIMIT_FSIZE``, ``SIGXFSZ`` ignored), so its first write
   takes one byte and every write after it fails with ``EFBIG``: ``{"stdout": what the file
   took, "stderr", "code"}``.
+* ``serve``: the argument vector of one served run, to which a case's argv is appended.
 * ``unpublished``: what ``state_unpublished`` (and its writer, ``state_push``) defines that the
   native reader repeats: names, the tail's size, the line's pattern and the default threshold.
 * ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
@@ -128,7 +130,13 @@ def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) ->
     )
     if merged:
         return {"merged": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+    try:
+        done.stdout.decode("utf-8")
+        exact = {}
+    except UnicodeDecodeError:
+        exact = {"stdout_hex": done.stdout.hex()}
     return {
+        **exact,
         "stdout": done.stdout.decode("utf-8", "replace"),
         "stderr": done.stderr.decode("utf-8", "replace"),
         "code": done.returncode,
@@ -368,6 +376,8 @@ def main(argv: list[str]) -> int:
         "service_entries": service_entries,
     }
     report["unpublished"] = unpublished_rule(home)
+    # A served run as a command of its own, for a test that must signal the process itself.
+    report["serve"] = [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"]]
     if spec.get("errnos"):
         raised = {}
         for number in spec["errnos"]:
