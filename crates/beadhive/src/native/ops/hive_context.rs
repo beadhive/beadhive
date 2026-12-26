@@ -214,7 +214,6 @@ pub(crate) fn answer(
     let (Some(prefix), Some(kind)) = (field(entry, "prefix"), field(entry, "kind")) else {
         return Ok(silent);
     };
-    // `registry.furnish_of`: no `furnish` key (the subset has none) infers from the kind.
     // `registry.furnish_of`: the entry's own footprint, else inferred from its kind.
     let furnish = field(entry, "furnish")
         .filter(|value| !value.is_empty())

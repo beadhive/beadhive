@@ -224,7 +224,6 @@ fn judge(tail: &Tail, pending: &[(String, f64)], cutoff: f64) -> Result<(), &'st
     Ok(())
 }
 
-/// One push outcome.
 /// Whether `line` is a failed push with a stamp and a pid but no ` store=`: the shape
 /// written before the store key was added. `_LINE` requires ` store=`, so Python reads
 /// nothing from it, however old it is.
@@ -239,6 +238,7 @@ fn storeless_failure(line: &str) -> bool {
     })
 }
 
+/// One push outcome.
 struct Push<'a> {
     ok: bool,
     store: &'a str,

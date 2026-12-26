@@ -344,7 +344,7 @@ pub(crate) fn refusal(doc: &Value) -> Option<&'static str> {
 /// loads. Python validated them before it wrote the entry, so no shape is held here.
 /// The host document ([`HOST`]) admits none of them: a port reads and edits that file
 /// itself.
-const AUDITED_TOP: [&str; 10] = [
+pub const AUDITED_TOP: [&str; 10] = [
     "delimiter",
     "dimensions",
     "dolt",
@@ -358,7 +358,7 @@ const AUDITED_TOP: [&str; 10] = [
 ];
 
 /// The audited keys of the `work` section.
-const AUDITED_WORK: [&str; 8] = [
+pub const AUDITED_WORK: [&str; 8] = [
     "dispatch",
     "enforce_signing",
     "identity",
@@ -371,7 +371,7 @@ const AUDITED_WORK: [&str; 8] = [
 
 /// The audited keys of a `managed_repos` entry (`hive`, `kind` and `furnish` have rules
 /// of their own).
-const AUDITED_HIVE: [&str; 7] = [
+pub const AUDITED_HIVE: [&str; 7] = [
     "dolt_remote",
     "frame_policy",
     "observaloop",
@@ -382,7 +382,7 @@ const AUDITED_HIVE: [&str; 7] = [
 ];
 
 /// The audited keys of a `managed_repos` entry's `work` section.
-const AUDITED_HIVE_WORK: [&str; 11] = [
+pub const AUDITED_HIVE_WORK: [&str; 11] = [
     "attest",
     "demo_cmd",
     "dispatch",

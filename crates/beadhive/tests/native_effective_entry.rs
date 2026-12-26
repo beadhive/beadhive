@@ -88,6 +88,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
@@ -958,12 +959,8 @@ fn a_hive_match_of_prefix_delegates_every_read_port() {
     );
 }
 
-/// A fleet of the factory's shape (bh-col6v0): every audited section and key the
-/// factory's merged config holds, with dummy values, a fork and the Factory HQ entry.
-/// `widgets` is the hive's lines after its `prefix`.
-fn factory_shaped(widgets: &str) -> String {
-    format!(
-        "\
+/// [`factory_shaped`]: everything down to the first hive's `prefix`.
+const FACTORY_TOP: &str = "\
 schema_version: 1
 hq:
   mode: dolt-server
@@ -971,40 +968,61 @@ delimiter: ':'
 dimensions:
   planted:
     values: [a, b]
-dolt: {{}}
+dolt:
+  backend: none
 exclude:
   repos: [github/planted/none]
 orgs:
-  planted: {{}}
-plugins: {{}}
-release: {{}}
-intake: {{}}
+  planted:
+    policy: personal
+plugins:
+  repowise:
+    enabled: false
+release:
+  fix_churn_budget: 4
+intake:
+  external:
+    enabled: false
 worktrees:
   max_live: 9
+  bead_branch: 'x/{nope}'
 hive:
   sync:
     single_pusher: true
 work:
   max_commits: 3
-  dispatch: {{}}
+  dispatch:
+    max_concurrency: 3
   enforce_signing: false
-  identity: {{}}
-  routing: {{}}
+  identity:
+    mode: agent
+  routing:
+    policy: strict
   validation: loose
-  validation_broker: {{}}
+  validation_broker:
+    engine: slots
   validation_slots: 2
-  validation_trust: {{}}
+  validation_trust:
+    planted:
+      type: gh-actions
 managed_repos:
 - provider: github
   org: planted
   repo: widgets
   prefix: wd
-{widgets}\
-\x20 worktree_init: []
-  observaloop: {{}}
-  orca: {{}}
+";
+
+/// [`factory_shaped`]: the audited keys of the first hive's entry.
+const FACTORY_HIVE: &str = "\
+\x20 worktree_init:
+  - run: dummy
+  observaloop:
+    enabled: false
+  orca:
+    enabled: false
   stores:
-    internal: {{}}
+    internal:
+      prefix: wd
   frame_policy:
     config_revision: planted
     evict_after_s: 30
@@ -1014,18 +1032,28 @@ managed_repos:
     sync:
       single_pusher: true
   work:
-    attest: {{}}
+    attest:
+      drift_check: dummy
     demo_cmd: dummy
-    dispatch: {{}}
-    gate: {{}}
+    dispatch:
+      max_depth: 1
+    gate:
+      model: legacy
     state_push: background
     validate:
       submit: dummy
     validation: loose
-    validation_broker: {{}}
+    validation_broker:
+      engine: slots
     validation_bypass: false
-    validation_remote: {{}}
-    validation_routing: {{}}
+    validation_remote:
+      enabled: false
+    validation_routing:
+      enabled: false
+";
+
+/// [`factory_shaped`]: the fork and the Factory HQ entry.
+const FACTORY_OTHERS: &str = "\
 - provider: github
   org: planted
   repo: forked
@@ -1037,11 +1065,19 @@ managed_repos:
   repo: hq
   prefix: hq
   kind: hq
-"
-    )
+";
+
+/// A fleet of the factory's shape (bh-col6v0): every audited section and key the
+/// factory's merged config holds, with dummy values, a fork and the Factory HQ entry.
+/// `widgets` is the hive's lines after its `prefix`.
+fn factory_shaped(widgets: &str) -> String {
+    format!("{FACTORY_TOP}{widgets}{FACTORY_HIVE}{FACTORY_OTHERS}")
 }
 
-const FACTORY_READS: [Case; 14] = [
+const FACTORY_READS: [Case; 17] = [
+    case(&["config", "get", "intake"]),
+    case(&["config", "get", "host"]),
+    case(&["config", "get", "hive.sync"]),
     case(&["config", "get", "delimiter"]),
     case(&["config", "get", "dimensions"]),
     case(&["config", "get", "dolt"]),
@@ -1064,6 +1100,31 @@ const FACTORY_READS: [Case; 14] = [
     },
 ];
 
+/// The fork's checkout, the Factory HQ's triplet under the workspace, and `hq_dir()`.
+const FORKED_REPO: &str = "ws/github/planted/forked";
+const HQ_TRIPLET: &str = "ws/local/factory/hq";
+const HQ_DIR: &str = "bh/hq";
+
+/// The lookups made from the fork's and the Factory HQ's checkouts, which name no hive.
+const CHECKOUT_READS: [Case; 4] = [
+    Case {
+        argv: &["worktree", "path", "--bead", "fk-1"],
+        cwd: FORKED_REPO,
+    },
+    Case {
+        argv: &["hive", "context"],
+        cwd: FORKED_REPO,
+    },
+    Case {
+        argv: &["hive", "context"],
+        cwd: HQ_TRIPLET,
+    },
+    Case {
+        argv: &["hive", "context"],
+        cwd: HQ_DIR,
+    },
+];
+
 /// The audited sections answer as Python does, the footprint included: the entry's own
 /// `furnish`, else what its kind implies. The work ports still leave the Factory HQ
 /// hive's directory to Python.
@@ -1078,23 +1139,66 @@ fn a_factory_shaped_config_answers_as_python() {
         ("shape-blank", "  kind: ''\n", "full"),
         ("shape-full", "  kind: external\n  furnish: full\n", "full"),
     ] {
-        let world = World::new(name, "host: {}\n");
+        let world = World::new(
+            name,
+            "host:\n  frame_id: planted\n  instance_ref: planted\n",
+        );
+        for checkout in [FORKED_REPO, HQ_TRIPLET, HQ_DIR] {
+            fs::create_dir_all(world.root.join(checkout)).unwrap();
+            git_init(&world, checkout);
+        }
+        fs::create_dir_all(world.root.join("wts/github/planted/forked/fk-1")).unwrap();
         let ask = Ask {
             writes: Writes::Once,
             ..Ask::default()
         };
         let fleet = factory_shaped(widgets);
-        let report = oracle_asking(&root, &world, &fleet, &FACTORY_READS, &[], &ask);
-        python_wrote_an_answerable_entry(&report, &world.env(), &FACTORY_READS);
+        let cases: Vec<Case> = FACTORY_READS
+            .iter()
+            .chain(&CHECKOUT_READS)
+            .copied()
+            .collect();
+        let report = oracle_asking(&root, &world, &fleet, &cases, &[], &ask);
+        python_wrote_an_answerable_entry(&report, &world.env(), &cases);
         let served = at(&report, "served").as_array().unwrap();
-        for (case, python) in FACTORY_READS.iter().zip(served) {
+        assert_eq!(served.len(), cases.len());
+        for (case, python) in cases.iter().zip(served) {
             assert_eq!(at(python, "code"), &json!(0), "{name} {case:?}: {python}");
             answers_as_python(&world, &report, case, python);
         }
-        let context = at(served.get(12).unwrap(), "stdout").as_str().unwrap();
-        assert!(
-            context.ends_with(&format!("footprint `{footprint}`.\n")),
-            "{name}: {context}"
+        let printed = |cwd: &str| {
+            let at_context = cases
+                .iter()
+                .position(|c| c.argv == ["hive", "context"] && c.cwd == cwd)
+                .unwrap();
+            at(served.get(at_context).unwrap(), "stdout")
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for (cwd, expected) in [
+            (REPO, footprint),
+            (FORKED_REPO, "none"),
+            (HQ_TRIPLET, "full"),
+        ] {
+            let context = printed(cwd);
+            assert!(
+                context.ends_with(&format!("footprint `{expected}`.\n")),
+                "{name} {cwd}: {context}"
+            );
+        }
+        assert_eq!(
+            native(
+                &world,
+                &report,
+                &Case {
+                    argv: &["worktree", "path", "--bead", "hq-1"],
+                    cwd: HQ_TRIPLET,
+                },
+                NOW
+            ),
+            Err("the Factory HQ hive (its directory is not under the workspace)"),
+            "{name}"
         );
         assert_eq!(
             native(
@@ -3807,6 +3911,59 @@ mod unpublished_line {
                     Reported,
                 ),
             ],
+        );
+    }
+}
+
+/// The names each row of the audited-sections table gives, split as `subset` splits its
+/// lists: top level, `work`, a hive entry, a hive's `work`. The `hive.sync`, `furnish`
+/// and `kind` rows have rules of their own, not lists.
+#[test]
+fn the_audited_sections_table_names_what_the_subset_sets_aside() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let doc = fs::read_to_string(root.join("docs/NATIVE.md")).unwrap();
+    let (_, table) = doc.split_once("\n### The audited sections").unwrap();
+    let table = table.split("\n## ").next().unwrap();
+    let mut listed: [BTreeSet<&str>; 4] = Default::default();
+    let mut ruled = 0;
+    for row in table
+        .lines()
+        .filter(|line| line.starts_with("| `") || line.starts_with("| a hive's"))
+    {
+        let cell = row.trim_start_matches("| ").split(" | ").next().unwrap();
+        if ["`hive.sync`", "a hive's `furnish`", "a hive's `kind`"]
+            .iter()
+            .any(|rule| cell.starts_with(rule))
+        {
+            ruled += 1;
+            continue;
+        }
+        for part in cell.split("; ") {
+            let in_hive = part.starts_with("a hive's ");
+            // The backticked names are the odd pieces.
+            for name in part.split('`').skip(1).step_by(2) {
+                let (in_work, name) = match name.strip_prefix("work.") {
+                    Some(key) => (true, key),
+                    None => (false, name),
+                };
+                let list = usize::from(in_hive) * 2 + usize::from(in_work);
+                listed.get_mut(list).unwrap().insert(name);
+            }
+        }
+    }
+    assert_eq!(ruled, 4, "hive.sync twice, furnish, kind: {table}");
+    let code: [&[&str]; 4] = [
+        &subset::AUDITED_TOP,
+        &subset::AUDITED_WORK,
+        &subset::AUDITED_HIVE,
+        &subset::AUDITED_HIVE_WORK,
+    ];
+    for (documented, audited) in listed.iter().zip(code) {
+        assert_eq!(
+            documented,
+            &audited.iter().copied().collect::<BTreeSet<_>>()
         );
     }
 }

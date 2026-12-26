@@ -255,7 +255,6 @@ fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
     entry.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// `registry.hive_dir(entry)` under the workspace `root`.
 /// The Factory HQ entry's directory is `config.hq_dir()`, not its triplet under the
 /// workspace (`registry.hive_dir`), so a port that needs a directory leaves it to Python.
 fn under_the_workspace(entry: &Value) -> Result<(), Refusal> {
@@ -265,6 +264,7 @@ fn under_the_workspace(entry: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// `registry.hive_dir(entry)` under the workspace `root`.
 fn hive_at(root: &str, entry: Value) -> Hive {
     let dir = Path::new(root)
         .join(field(&entry, "provider"))
