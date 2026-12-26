@@ -414,16 +414,18 @@ fn set_aside_hive_sync(map: &mut Map<String, Value>) {
     }
 }
 
-/// Takes what was audited out of one `managed_repos` entry. `furnish` and the kinds the
-/// host subset leaves out (`fork`, `hq`, and the empty text Python's schema reads as
-/// unset but keeps in the merged config) go only with a value the ports implement.
+/// Takes what was audited out of one `managed_repos` entry. `furnish` goes only with a
+/// value the ports implement. `kind` is present, not interpreted: Python validated its
+/// value before it wrote the entry, so any string goes, and each op that reads it answers
+/// only for the kinds it names (`hive_context::footprint_of`). Anything but a string
+/// stays, and refuses.
 fn set_aside_in_hive(hive: &mut Map<String, Value>) {
     set_aside(hive, &AUDITED_HIVE);
     set_aside_hive_sync(hive);
     if let Some("full" | "none") = hive.get("furnish").and_then(Value::as_str) {
         hive.remove("furnish");
     }
-    if let Some("" | "fork" | "hq") = hive.get("kind").and_then(Value::as_str) {
+    if hive.get("kind").is_some_and(Value::is_string) {
         hive.remove("kind");
     }
     if let Some(work) = hive.get_mut("work").and_then(Value::as_object_mut) {
@@ -536,9 +538,14 @@ mod tests {
             // `git_workspace.hive_match` changes how a hive id resolves.
             json!({"schema_version": 1, "hq": hq, "git_workspace": {"hive_match": "triplet"}}),
             json!({"schema_version": 1, "hq": hq, "git_workspace": {"hive_match": "flexible"}}),
-            // A kind or footprint Python does not know, an unknown hive key.
+            // A kind that is no string, a footprint Python does not know, an unknown hive
+            // key.
             json!({"schema_version": 1, "hq": hq, "managed_repos": [
-                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": "spoon"}]}),
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": 1}]}),
+            json!({"schema_version": 1, "hq": hq, "managed_repos": [
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": null}]}),
+            json!({"schema_version": 1, "hq": hq, "managed_repos": [
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": ["hq"]}]}),
             json!({"schema_version": 1, "hq": hq, "managed_repos": [
                 {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "furnish": "some"}]}),
             json!({"schema_version": 1, "hq": hq, "managed_repos": [
@@ -580,6 +587,17 @@ mod tests {
                           "prefix": "hq", "kind": "hq", "furnish": "full"}]),
         );
         Value::Object(doc)
+    }
+
+    /// The value is not judged here: the ops that read it do that.
+    #[test]
+    fn any_string_kind_is_admitted_on_an_entry_and_not_on_a_host_document() {
+        for kind in ["fork", "hq", "", "spoon"] {
+            let doc = json!({"schema_version": 1, "managed_repos": [
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": kind}]});
+            assert_eq!(payload_refusal(&doc), None, "{kind:?}");
+            assert!(refusal(&doc).is_some(), "{kind:?}");
+        }
     }
 
     #[test]

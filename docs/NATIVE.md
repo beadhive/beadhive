@@ -95,7 +95,7 @@ same JSON Python's own load returns. The host document, which the ports read wit
 |---|---|---|---|
 | `config get` (`config.get`) | Any key of the effective config (the host layer, or a verified entry's merged payload); `hives.<id>.<key>` through `managed_repos` (`prefix`, `provider`, `org`, `repo`, flexible match). | The payload (its `hq` aside) is in the subset, and the value is a boolean, text (any character; a CSI sequence is stripped as it is written off a terminal, as `click.echo` does), an integer, `null`, or a list or mapping (`json.dumps`: float `repr`, ASCII escapes). | `an effective config outside the native subset (its hq section aside)`; `a non-integer number` (a float scalar); `a payload integer wider than 64 bits`; a key that is not set; `--scope fleet`; `--scope host` on a hit; a `plugins` or `backfill` key with `--hive`. |
 | `worktree path` (`worktree.path`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`); `BH_WORKTREES`; without `--hive`, git's top level. | The payload is in the subset and the hive's fields are plain path segments; the payload's refusals (no hive, no managed worktree) are answered in its words. | `an effective config outside the native subset (its hq section aside)`; no `BH_WORKTREES`; without `--hive`: a `GIT_*` variable outside the allowed few, a git that may trace (both before git runs). |
-| `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`, `furnish`); git's top level under `GIT_WORKSPACE`. | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. | `an effective config outside the native subset (its hq section aside)`; a `GIT_*` variable or a git that may trace (before git runs). |
+| `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`, `furnish`); git's top level under `GIT_WORKSPACE`. | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. A `kind` the port does not name delegates ([fork checkouts](#fork-checkouts)). | `an effective config outside the native subset (its hq section aside)`; a `GIT_*` variable or a git that may trace (before git runs). |
 | `work brief` (`work.brief`) | Off a hit: `managed_repos`, `work.validate_cmd` (hive, then host). On a hit: nothing. | Off a hit, as Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit: a git that may trace (before git runs). |
 | `work issue`, `work list`, `work ready` (`work.issue`, `work.list`, `work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as Python's buffers write a forward ([below](#writing)). | On a hit, before any process: the `bd` read reason above. Off a hit, before git: a git that may trace. |
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
@@ -155,9 +155,18 @@ entry with any is a miss.
 | a hive's `work.validate` | Per-phase commands. | `work brief` asks for no phase, so it prints `validate_cmd`. Admitted. |
 | a hive's `work.demo_cmd`, `work.dispatch`, `work.state_push` | Demo, dispatch and push after a write. | Not read by a lookup. Admitted. |
 | a hive's `furnish` | `hive context` prints it as the footprint; unset, `fork` and `external` are `none`, else `full`. | **Read**, and ported. Admitted as `full` or `none`. |
-| a hive's `kind` `fork`, `hq` or the empty text | A fork's footprint. The Factory HQ entry's directory is `config.hq_dir()`, not its triplet. | A fork and the empty text answer (the footprint reads the empty text as unset, and `hive context` prints it as it is). `config get` and `hive context` treat HQ as Python does (they go by its triplet). `worktree path` and the work ports delegate when the hive they need is HQ. |
+| a hive's `kind` | A fork and an external hive have no footprint unless `furnish` says otherwise. The Factory HQ entry's directory is `config.hq_dir()`, not its triplet. | Present, not interpreted: any string is admitted, since Python validated it before it wrote the entry; anything else delegates. `hive context`, `worktree path` and the work ports answer for `org-native`, `personal`, `prototype`, `external` and the empty text, and `hive context` for HQ too (it goes by its triplet). Every other kind delegates, forks included ([below](#fork-checkouts)). `config get` prints the value as Python does. |
 | a hive's `upstream`, `dolt_remote`, `stores` | Fork sync, store remotes, public projection ids (writes and bead routing). | Not read by a lookup: these resolve the hive from `--hive` or the directory. Admitted. |
 | a hive's `frame_policy`, `worktree_init`, `observaloop`, `orca` | Placement, provisioning, telemetry overlay, a retired-setting warning. | Not read. The overlay needs `otel.enabled`, which delegates, and the warning is counted. Admitted. |
+
+#### Fork checkouts {#fork-checkouts}
+
+A lookup about a fork hive is handed to Python: `hive context` in its checkout, and
+`worktree path` and the work ports when the hive they need is the fork. Lookups about other
+hives answer with a fork in the fleet. The reason is not a difference in the answer: the
+source scan for spawn APIs ([anti-cheat gate](../tests/oracle/README.md)) forbids a literal
+spelling the fork kind in the native sources, because that word also names a system call.
+Whether the gate gets an exception for it is an open question for the operator.
 
 ## The `bh bd` passthrough on an HQ host {#passthrough}
 

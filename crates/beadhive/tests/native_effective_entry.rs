@@ -1074,7 +1074,8 @@ fn factory_shaped(widgets: &str) -> String {
     format!("{FACTORY_TOP}{widgets}{FACTORY_HIVE}{FACTORY_OTHERS}")
 }
 
-const FACTORY_READS: [Case; 17] = [
+const FACTORY_READS: [Case; 18] = [
+    case(&["config", "get", "hives.fk.kind"]),
     case(&["config", "get", "intake"]),
     case(&["config", "get", "host"]),
     case(&["config", "get", "hive.sync"]),
@@ -1105,16 +1106,8 @@ const FORKED_REPO: &str = "ws/github/planted/forked";
 const HQ_TRIPLET: &str = "ws/local/factory/hq";
 const HQ_DIR: &str = "bh/hq";
 
-/// The lookups made from the fork's and the Factory HQ's checkouts, which name no hive.
-const CHECKOUT_READS: [Case; 4] = [
-    Case {
-        argv: &["worktree", "path", "--bead", "fk-1"],
-        cwd: FORKED_REPO,
-    },
-    Case {
-        argv: &["hive", "context"],
-        cwd: FORKED_REPO,
-    },
+/// The lookups made from the Factory HQ's checkouts, which name no hive: they answer.
+const HQ_READS: [Case; 2] = [
     Case {
         argv: &["hive", "context"],
         cwd: HQ_TRIPLET,
@@ -1123,6 +1116,19 @@ const CHECKOUT_READS: [Case; 4] = [
         argv: &["hive", "context"],
         cwd: HQ_DIR,
     },
+];
+
+/// The lookups about the fork hive, from its checkout or by name: handed to Python.
+const FORK_READS: [Case; 3] = [
+    Case {
+        argv: &["hive", "context"],
+        cwd: FORKED_REPO,
+    },
+    Case {
+        argv: &["worktree", "path", "--bead", "fk-1"],
+        cwd: FORKED_REPO,
+    },
+    case(&["worktree", "path", "--bead", "fk-1", "--hive", "fk"]),
 ];
 
 /// The audited sections answer as Python does, the footprint included: the entry's own
@@ -1135,7 +1141,7 @@ fn a_factory_shaped_config_answers_as_python() {
     };
     for (name, widgets, footprint) in [
         ("shape-own", "  kind: org-native\n  furnish: none\n", "none"),
-        ("shape-fork", "  kind: fork\n", "none"),
+        ("shape-external", "  kind: external\n", "none"),
         ("shape-blank", "  kind: ''\n", "full"),
         ("shape-full", "  kind: external\n  furnish: full\n", "full"),
     ] {
@@ -1155,16 +1161,26 @@ fn a_factory_shaped_config_answers_as_python() {
         let fleet = factory_shaped(widgets);
         let cases: Vec<Case> = FACTORY_READS
             .iter()
-            .chain(&CHECKOUT_READS)
+            .chain(&HQ_READS)
+            .chain(&FORK_READS)
             .copied()
             .collect();
         let report = oracle_asking(&root, &world, &fleet, &cases, &[], &ask);
         python_wrote_an_answerable_entry(&report, &world.env(), &cases);
         let served = at(&report, "served").as_array().unwrap();
         assert_eq!(served.len(), cases.len());
-        for (case, python) in cases.iter().zip(served) {
+        let answered = cases.len() - FORK_READS.len();
+        for (at_case, (case, python)) in cases.iter().zip(served).enumerate() {
             assert_eq!(at(python, "code"), &json!(0), "{name} {case:?}: {python}");
-            answers_as_python(&world, &report, case, python);
+            if at_case < answered {
+                answers_as_python(&world, &report, case, python);
+            } else {
+                assert_eq!(
+                    native(&world, &report, case, NOW),
+                    Err(UNREAD_KIND),
+                    "{name} {case:?}"
+                );
+            }
         }
         let printed = |cwd: &str| {
             let at_context = cases
@@ -2496,6 +2512,9 @@ enum Verdict {
 
 /// The reason `config get` delegates on a scalar that is not an integer.
 const NON_INTEGER: &str = "a non-integer number";
+
+/// The delegation for a hive whose `kind` the ports do not name.
+const UNREAD_KIND: &str = "a hive kind the port does not interpret";
 
 /// The shapes world's cases Python serves (none of them writes), with what native does.
 const SHAPE_READS: [(Case, Verdict); 16] = [

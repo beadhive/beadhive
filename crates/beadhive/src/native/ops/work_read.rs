@@ -54,7 +54,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::beads_api;
+use super::{beads_api, hive_context};
 use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::pyio::Interpreter;
@@ -255,13 +255,18 @@ fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
     entry.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// The Factory HQ entry's directory is `config.hq_dir()`, not its triplet under the
-/// workspace (`registry.hive_dir`), so a port that needs a directory leaves it to Python.
-fn under_the_workspace(entry: &Value) -> Result<(), Refusal> {
-    if field(entry, "kind") == "hq" {
+/// Whether a port may answer for `entry`'s hive. The Factory HQ entry's directory is
+/// `config.hq_dir()`, not its triplet under the workspace (`registry.hive_dir`), and a
+/// `kind` the ports do not name is Python's ([`hive_context::footprint_of`]). No `kind`,
+/// as on an unregistered checkout's minimal entry, is the empty one.
+fn ported_hive(entry: &Value) -> Result<(), Refusal> {
+    let kind = field(entry, "kind");
+    if kind == "hq" {
         return Err("the Factory HQ hive (its directory is not under the workspace)");
     }
-    Ok(())
+    hive_context::footprint_of(kind)
+        .map(|_| ())
+        .ok_or(hive_context::UNREAD_KIND)
 }
 
 /// `registry.hive_dir(entry)` under the workspace `root`.
@@ -290,7 +295,7 @@ fn named_hive(host: &HostConfig, env: &Env, hive: &str) -> Result<Hive, Refusal>
     let entry = config::resolve_hive(host.hives(), hive)
         .ok_or("a --hive that resolves to no hive or to several")?
         .clone();
-    under_the_workspace(&entry)?;
+    ported_hive(&entry)?;
     Ok(hive_at(&workspace_root(env)?, entry))
 }
 
@@ -301,7 +306,7 @@ pub(super) fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hi
     let root = workspace_root(&ctx.env)?;
     if let Some((provider, org, repo)) = workspace_identity(&ctx.cwd, &root)? {
         let entry = entry_for(host, &provider, &org, &repo);
-        under_the_workspace(&entry)?;
+        ported_hive(&entry)?;
         return Ok(Some(hive_at(&root, entry)));
     }
     let worktrees = worktree_root(&ctx.env)?;
@@ -347,7 +352,7 @@ fn worktree_hive(
     match parts.as_slice() {
         [provider, org, repo, _leaf, ..] => {
             let entry = entry_for(host, provider, org, repo);
-            under_the_workspace(&entry)?;
+            ported_hive(&entry)?;
             Ok(Some(hive_at(root, entry)))
         }
         _ => Ok(None),
@@ -897,6 +902,23 @@ mod tests {
             json!({"provider": "gitlab", "org": "a", "repo": "b", "prefix": "b"})
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_hive_of_a_kind_the_port_does_not_name_delegates() {
+        let entry = |kind: &str| json!({"prefix": "fx", "kind": kind});
+        for kind in ["org-native", "personal", "prototype", "external", ""] {
+            assert_eq!(ported_hive(&entry(kind)), Ok(()), "{kind:?}");
+        }
+        assert_eq!(ported_hive(&json!({"prefix": "fx"})), Ok(()));
+        for kind in ["fork", "spoon"] {
+            assert_eq!(
+                ported_hive(&entry(kind)),
+                Err(hive_context::UNREAD_KIND),
+                "{kind:?}"
+            );
+        }
+        assert!(ported_hive(&entry("hq")).is_err());
     }
 
     #[test]
