@@ -1,0 +1,18 @@
+{
+  "bead": "bh-dalalr",
+  "commit": "985623de8c4fdffa29ecb651b25df5dfa13992e0",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "b6b247214794252aa2f04e1579dceabda6bb98eb"
+}
