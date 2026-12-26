@@ -388,20 +388,20 @@ def claim(
         return
     work.guard.guard_capability("claim", hive, cfg=cfg, verb="work claim")
     admit_memory(cfg)
-    if refresh and (group or collapse):
-        # a batch claim does not pull by itself, so the flag pulls here, once for the group
-        member = collapse or group.split(",")[0].strip()
-        work._pull_state(cfg, work.worktree.locate(cfg, hive, member)[1], refresh=True)
     if collapse:
         if bead or group:
             typer.echo("✗ pass either <id>, --group, or --collapse — not more than one", err=True)
             raise typer.Exit(1)
+        if refresh:
+            _refresh_batch(cfg, hive, collapse)
         work.work_group.claim_collapsed(cfg, hive, collapse, as_)
         return
     if group:
         if bead:
             typer.echo("✗ pass either <id> or --group, not both", err=True)
             raise typer.Exit(1)
+        if refresh:
+            _refresh_batch(cfg, hive, work.work_group._members(group)[0])
         work.work_group.claim_group(cfg, hive, group, as_)
         return
     if not bead:
@@ -417,6 +417,13 @@ def claim(
             f'  → cd "{result.worktree}"  # work happens in the worktree, NOT the main clone',
             err=True,
         )
+
+
+def _refresh_batch(cfg: Any, hive: str, member: str) -> None:
+    """``claim --refresh`` for a batch: it does not pull by itself, so the flag pulls here, once
+    for the group, after the arguments were accepted."""
+    work = _work()
+    work._pull_state(cfg, work.worktree.locate(cfg, hive, member)[1], refresh=True)
 
 
 def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str, *, refresh: bool = False) -> Any:

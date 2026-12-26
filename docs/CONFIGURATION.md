@@ -2220,8 +2220,9 @@ bh home back), or a raw `bd dolt push` (outside `bh`) followed by a restore that
 and puts the old `origin/main` tracking ref back too. In those cases, claiming without first
 deleting `<bh home>/run/state-pull/` can lead to two people holding one bead, and
 `bd update --claim` does not prevent it, because it is atomic only inside this host's database.
-Claim with `--refresh`, delete that directory, or set `work.state_pull: always` for the next
-claim after such a restore. A disk restore that reboots the host needs no step: the boot id no
+After such a restore, claim with `--refresh` for the next claim in each hive (it refreshes only
+that hive's record), delete that directory, which covers them all, or set
+`work.state_pull: always`. A disk restore that reboots the host needs no step: the boot id no
 longer matches.
 
 During an HQ outage each claim waits for the limit and then pulls.

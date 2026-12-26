@@ -292,6 +292,10 @@ def _pull_state(cfg, main, *, refresh: bool = False) -> str:
         gate.succeeded()
         for line in fence_orphan.kept_lines(res):
             typer.echo(f"→ {line}", err=True)
+    # bd answers a remote-less pull with success and says so on stdout; older forms fail
+    said = f"{res.stdout or ''} {bd.err_line(res) if res.returncode else ''}".lower()
+    if refresh and "no remote" in said:
+        typer.echo("→ --refresh: this hive has no remote, so there is nothing to pull", err=True)
     if res.returncode != 0 and "no remote" not in bd.err_line(res).lower():
         reason = bd.err_line(res) or f"exit {res.returncode}"
         typer.echo(f"⚠ state pull failed: {reason}", err=True)

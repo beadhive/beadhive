@@ -790,3 +790,37 @@ def test_refresh_pulls_once_for_a_batch_claim(monkeypatch, kind):
     work_lifecycle.claim("", "dev/a", *args, "myrepo", False, False, True)
     member = "mr-1" if kind == "group" else "mr-9"
     assert seen == [(f"/main-of-{member}", True), ("claimed", None)]
+
+
+@pytest.mark.parametrize(
+    ("bead", "group", "collapse"),
+    [("mr-1", "mr-2", ""), ("mr-1", "", "mr-9"), ("", "mr-2", "mr-9"), ("", " , ", "")],
+)
+def test_a_refused_batch_claim_does_not_pull(monkeypatch, bead, group, collapse):
+    pulls: list[str] = []
+    monkeypatch.setattr(work.guard, "guard_capability", lambda *a, **k: None)
+    monkeypatch.setattr(work_lifecycle, "admit_memory", lambda cfg: None)
+    monkeypatch.setattr(work, "_pull_state", lambda cfg, main, **kw: pulls.append(main))
+    with pytest.raises(work.typer.Exit):
+        work_lifecycle.claim(bead, "dev/a", group, collapse, "myrepo", False, False, True)
+    assert pulls == []
+
+
+@pytest.mark.parametrize(
+    ("rc", "out", "err"),
+    [(0, "Pulling...\nNo remote is configured \u2014 skipping.\n", ""), (1, "", "no remote")],
+)
+@pytest.mark.parametrize("refresh_", [True, False])
+def test_only_refresh_says_there_is_no_remote_to_pull(
+    world, monkeypatch, capsys, rc, out, err, refresh_
+):
+    _fakes(monkeypatch)
+    monkeypatch.setattr(
+        engine.BdEngine,
+        "pull_state",
+        lambda self, cwd, **kw: subprocess.CompletedProcess(["bd"], rc, out, err),
+    )
+    assert work._pull_state({}, world.main, refresh=refresh_) == ""
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.count("nothing to pull") == (1 if refresh_ else 0)
