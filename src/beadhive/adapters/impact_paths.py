@@ -197,6 +197,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_wire_schemas.py",
         "tests/test_plugins.py",
         "tests/test_source_compiles_clean.py",
+        "tests/test_startup_gc.py",
         "tests/test_two_store_e2e_int.py",
     ),
     # Root tests that adapt today's host slots to the validation broker port (bh-uljpc), select

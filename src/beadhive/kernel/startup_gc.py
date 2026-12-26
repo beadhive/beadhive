@@ -5,6 +5,11 @@ collector walks them again and again for nothing. The console entry point pauses
 :func:`resume`, called just before the command runs, freezes what was built and switches it on
 again. Only that entry point pauses: a service, a test or an importer keeps the collector as it
 is, and :func:`resume` does nothing for them. ``BH_STARTUP_GC=off`` keeps it on throughout.
+
+A frozen object is never collected, not even at exit: an unclosed file that a module global holds
+loses its buffer. That is where the time is saved (unfreezing at exit gave nearly all of it back),
+so the freeze stays through exit while only bh's own code is loaded; a plugin from outside bh is
+unfrozen again at exit (``beadhive_plugins.outside_code``).
 """
 
 from __future__ import annotations

@@ -14,15 +14,17 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from beadhive import cli_entrypoint
+from beadhive import backfill_history, cli_entrypoint
 from beadhive.kernel import startup_gc
+from beadhive_plugins import outside_code
 
 #: ``argv[1]``: a JSON spec; ``argv[2:]``: the ``bh`` arguments. One JSON line on fd 3 (a file).
 CHILD = """
-import gc, json, sys
+import gc, json, os, sys
 
 spec = json.loads(sys.argv[1])
 START = gc.get_freeze_count()  # not zero in a fresh interpreter
@@ -46,6 +48,50 @@ class Watch:
 
 if spec.get("user_disabled"):
     gc.disable()
+if spec.get("reclaim"):
+    import beadhive.worktree_local_reclaim as reclaim
+
+    def reclaim_main(*args, **kwargs):
+        seen["inside"] = state()
+        return 0
+
+    reclaim.main = reclaim_main
+
+
+def load_plugin(plugin):
+    from importlib.metadata import EntryPoint
+
+    if not plugin["loader"]:
+        return
+    if plugin["path"]:
+        sys.path.insert(0, plugin["path"])
+
+    def entry_points(group):
+        return [EntryPoint(name="planted", value=plugin["target"], group=group)]
+
+    if plugin["loader"] == "runtime":
+        from beadhive.modules.config.domain import runtime_names
+
+        runtime_names.load_entry_point("planted", entry_points=entry_points)
+    else:
+        from beadhive.modules.config.application import plugin_settings
+
+        assert plugin_settings._load_check("planted", entry_points) is not None
+
+
+if spec.get("plugin"):
+    import atexit
+
+    # Registered first, so it runs last: what bh or a loader registered has already run.
+    def report():
+        if spec["out"]:
+            seen["frozen_at_exit"] = gc.get_freeze_count()
+            with open(spec["out"], "w") as out:
+                json.dump(seen, out)
+
+    atexit.register(report)
+    if not spec["plugin"].get("late"):
+        load_plugin(spec["plugin"])
 if spec.get("probe"):
     import beadhive.cli_root as root
 
@@ -54,6 +100,8 @@ if spec.get("probe"):
     def probe(ctx):
         seen["inside"] = state()
         real(ctx)
+        if spec.get("plugin", {}).get("late"):
+            load_plugin(spec["plugin"])
 
     root._announce_authority_enforcement = probe
 else:
@@ -72,6 +120,12 @@ seen["after"] = state()
 seen["code"] = code
 with open(spec["out"], "w") as out:
     json.dump(seen, out)
+if spec.get("fork"):
+    child = os.fork()
+    if child == 0:
+        spec["out"] = None  # the parent reports
+        sys.exit(0)  # a forked child that shuts the interpreter down normally
+    os.waitpid(child, 0)
 """
 
 
@@ -172,3 +226,116 @@ def test_output_and_exit_status_are_the_same_either_way(tmp_path, argv):
     kept, without = _run(tmp_path, *argv, switch="off")
     assert paused["code"] == kept["code"]
     assert (with_pause.stdout, with_pause.stderr) == (without.stdout, without.stderr)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("worktree", "local-reclaim"),
+        ("worktree", "status", "--local-safe"),
+        ("wt", "prune", "--local-safe"),
+    ],
+    ids=" ".join,
+)
+def test_local_reclaim_runs_with_the_collector_on_again(tmp_path, argv):
+    seen, result = _run(tmp_path, *argv, reclaim=True)
+    assert seen["code"] == 0, result.stderr
+    enabled, frozen = seen["inside"]
+    assert enabled and frozen > 0
+
+
+#: A plugin module: it keeps an unclosed file in a global that refers back to itself, so only the
+#: collector at shutdown can finalize it.
+PLANTED = """
+CACHE = {}
+CACHE["self"] = CACHE
+CACHE["file"] = open(__file__ + ".log", "a")
+CACHE["file"].write("kept;")
+SCHEMA = {"type": "object"}
+def make(cfg, entry):
+    return None
+"""
+
+
+@pytest.mark.parametrize("fork", [False, True], ids=["exit", "exit after a forked child"])
+@pytest.mark.parametrize("when", ["while loading", "inside the command"])
+@pytest.mark.parametrize("loader", ["runtime", "settings"])
+def test_an_outside_plugin_is_finalized_at_exit(tmp_path, loader, when, fork):
+    target = "planted_plugin:" + ("make" if loader == "runtime" else "SCHEMA")
+    plugin = {"loader": loader, "target": target, "late": when == "inside the command"}
+    seen, _ = _run(tmp_path, "config", "path", plugin={"path": None, "loader": None})
+    assert seen["frozen_at_exit"] > 10_000  # nothing loaded: the freeze stays
+    folder = tmp_path / "plugin"
+    folder.mkdir()
+    (folder / "planted_plugin.py").write_text(PLANTED)
+    seen, result = _run(
+        tmp_path, "config", "path", fork=fork, probe=True, plugin={"path": str(folder), **plugin}
+    )
+    assert seen["code"] == 0, result.stderr
+    assert seen["inside"][1] > 10_000  # frozen while the command runs
+    assert seen["frozen_at_exit"] == 0
+    assert "kept;" in (folder / "planted_plugin.py.log").read_text()
+
+
+@pytest.mark.parametrize(
+    "loader,target",
+    [
+        ("runtime", "beadhive.runtime:_local_factory"),
+        ("settings", "beadhive.kernel.startup_gc:ENV"),
+    ],
+)
+def test_bhs_own_plugins_leave_the_freeze_through_exit(tmp_path, loader, target):
+    seen, result = _run(
+        tmp_path,
+        "config",
+        "path",
+        probe=True,
+        plugin={"path": None, "loader": loader, "target": target, "late": True},
+    )
+    assert seen["code"] == 0, result.stderr
+    assert seen["frozen_at_exit"] > 10_000
+
+
+@pytest.mark.reads_repo(paths=["packages/**"])
+def test_every_distribution_of_this_repo_counts_as_bhs_own():
+    packages = Path(__file__).parents[1] / "packages"
+    modules = {
+        init.parent.name
+        for init in packages.glob("*/src/*/__init__.py")
+        if init.parents[2].name != "_template"
+    }
+    assert modules | {"beadhive"} == outside_code.OWN
+
+
+@pytest.mark.parametrize(
+    "target,noted",
+    [
+        ("beadlog_sources.git_reader:GitReader", False),
+        ("beadhive", False),
+        ("beadhive_extra.reader:Reader", True),
+        ("vendor.beadhive:Reader", True),
+        ("", True),
+    ],
+)
+def test_note_import_decides_by_the_top_level_module(monkeypatch, target, noted):
+    registered = []
+    monkeypatch.setattr(outside_code.atexit, "register", registered.append)
+    monkeypatch.setattr(outside_code, "_noted", False)
+    outside_code.note_import(target)
+    outside_code.note_import(target)
+    assert registered == ([gc.unfreeze] if noted else [])
+
+
+def test_the_backfill_reader_loader_notes_its_target_first(monkeypatch):
+    calls = []
+    monkeypatch.setattr(backfill_history, "note_import", calls.append)
+
+    def load(registration):
+        calls.append("loaded")
+        raise LookupError
+
+    monkeypatch.setattr(backfill_history, "load_reader", load)
+    registration = SimpleNamespace(target="vendor.reader:Reader")
+    with pytest.raises(LookupError):
+        backfill_history.read_sources(Path("."), [("v", registration)], None, [])
+    assert calls == ["vendor.reader:Reader", "loaded"]
