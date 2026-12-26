@@ -147,6 +147,8 @@ def no_source_constants(monkeypatch):
     monkeypatch.setattr(providers, "_get_local_constants", lambda: providers._local_constants)
 
 
+# Hypothesis digests the test's own source; unless linecache already holds it, that is a read.
+@pytest.mark.reads_repo(paths=["tests/unit/modules/work/test_run_store_index.py"])
 @settings(
     max_examples=100,
     deadline=None,
