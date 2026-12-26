@@ -1974,8 +1974,9 @@ What `sqlite` does, and what it never does:
   records the current manifest. A lookup selects from one snapshot that covers its own listing,
   or is answered by the scan. A lookup that finds the database locked waits 250 ms and then
   scans; a write waits up to 5 s. The 250 ms does not cover the waits on the index's own lock
-  files (`.lock` while a corrupt index is removed, `.create.lock` while the schema is created),
-  which have no time limit and are released when their holder exits.
+  files (`.lock` while a corrupt index is removed or an explicit rebuild removes the old one,
+  `.create.lock` while the schema is created), which have no time limit and are released when
+  their holder exits.
 
 Opting in costs one build on the first lookup (about 3.5 s for the factory's 21.6k runs). On the
 factory store (December 2026) a read-only proof read of the v0.54.1 release keys (11 keys, 28
