@@ -144,8 +144,8 @@ FLAT_GROUPS: Mapping[str, tuple[str, ...]] = {
         "sync_policy.py",
         "sync_remote.py",
     ),
-    # This host and the fleet roster (host_* other than host_daemon*), and the frame heartbeat it
-    # sends (heartbeat_*).
+    # This host (host_* other than host_daemon*), the roster of host manifests (hosts.py) and the
+    # frame heartbeat this host sends (heartbeat_*).  The fleet_* modules stay in root-flat.
     "flat/host": (
         "heartbeat_*.py",
         "host.py",
@@ -227,10 +227,25 @@ FLAT_GROUPS: Mapping[str, tuple[str, ...]] = {
         "validate_probe.py",
         "validation_*.py",
     ),
-    # The bh work verbs: the work prefix.
-    "flat/work": ("work.py", "work_*.py"),
-    # Managed worktrees (wt_status is their status classifier).
-    "flat/worktree": ("worktree.py", "worktree_*.py", "wt_status.py"),
+    # The bh work verbs: the work prefix, plus worktree_merge (the integration merge tiers, which
+    # change together with work_merge).
+    "flat/work": ("work.py", "work_*.py", "worktree_merge.py"),
+    # Managed worktrees (wt_status is their status classifier).  Named one by one rather than as
+    # worktree_*.py, because worktree_merge belongs to flat/work.
+    "flat/worktree": (
+        "worktree.py",
+        "worktree_binding*.py",
+        "worktree_cleanup.py",
+        "worktree_git.py",
+        "worktree_init_adapters.py",
+        "worktree_inventory.py",
+        "worktree_lifecycle_observers.py",
+        "worktree_local_reclaim.py",
+        "worktree_repair.py",
+        "worktree_state_adapters.py",
+        "worktree_verify.py",
+        "wt_status.py",
+    ),
 }
 #: Layer directory under ``src/beadhive`` -> (module kind, id prefix).
 LAYERS: Mapping[str, tuple[str, str]] = {
@@ -315,12 +330,19 @@ def module_for_path(
     modules = _modules_of(inventory)
     owners = _owners(normalized, modules)
     if len(owners) > 1:
-        raise InventoryError(f"{path} is owned by several modules: {', '.join(sorted(owners))}")
+        raise InventoryError(_several_owners(path, owners))
     if owners:
         return owners[0]
     if _is_flat_child(normalized) and any(m["id"] == ROOT_FLAT_ID for m in modules):
         return ROOT_FLAT_ID
     return None
+
+
+def _several_owners(path: str, owners: Sequence[str]) -> str:
+    message = f"{path} is owned by several modules: {', '.join(sorted(owners))}"
+    if any(owner.startswith("flat/") for owner in owners):
+        message += " (make the patterns of FLAT_GROUPS in beadhive/module_inventory.py disjoint)"
+    return message
 
 
 def _is_flat_child(path: str) -> bool:
@@ -704,6 +726,7 @@ def build_inventory(root: Path, tracked: Sequence[str]) -> dict[str, Any]:
             "the inventory is not total: "
             f"unowned {unowned[:10]!r}{'...' if len(unowned) > 10 else ''}, "
             f"ambiguous {ambiguous[:10]!r}{'...' if len(ambiguous) > 10 else ''}"
+            + "".join(f"; {_several_owners(p, _owners(p, modules))}" for p in ambiguous[:10])
         )
     return document
 

@@ -306,6 +306,18 @@ def test_inventory_cache_is_not_written_where_git_does_not_ignore_it(beadhive_tr
     assert _git(beadhive_tree, "status", "--porcelain") == ""
 
 
+def test_inventory_cache_is_rebuilt_when_the_grouping_rules_change(
+    beadhive_tree, builds, monkeypatch
+):
+    open_overlap.load_inventory(beadhive_tree)
+    monkeypatch.setattr(open_overlap, "_rules_hash", lambda: "rules-of-an-upgraded-bh")
+    open_overlap.load_inventory(beadhive_tree)
+    open_overlap.load_inventory(beadhive_tree)
+    assert len(builds) == 2
+    key = json.loads((beadhive_tree / open_overlap.CACHE_KEY).read_text())
+    assert key["rules"] == "rules-of-an-upgraded-bh"
+
+
 def test_inventory_cache_is_rebuilt_when_the_tree_moves(beadhive_tree, builds):
     open_overlap.load_inventory(beadhive_tree)
     _commit(beadhive_tree, {"src/beadhive/modules/plan/__init__.py": ""})

@@ -69,6 +69,8 @@ def test_fresh_inventory_is_deterministic_and_schema_valid(inventory: dict) -> N
     ("path", "expected"),
     [
         ("src/beadhive/work_merge.py", "flat/work"),
+        ("src/beadhive/worktree_merge.py", "flat/work"),
+        ("src/beadhive/worktree_git.py", "flat/worktree"),
         ("src/beadhive/doctor.py", "flat/doctor"),
         ("src/beadhive/host_daemon.py", "flat/daemon"),
         ("src/beadhive/host_cli.py", "flat/host"),
@@ -93,6 +95,24 @@ def test_work_and_doctor_footprints_do_not_overlap(inventory: dict) -> None:
     )
 
 
+def test_a_flat_group_never_takes_over_a_component_label_that_resolved_without_it(
+    inventory: dict,
+) -> None:
+    before = {"modules": [m for m in inventory["modules"] if m["kind"] != "flat-group"]}
+    names = set()
+    for module in inventory["modules"]:
+        leaf = module["id"].rsplit("/", 1)[-1]
+        for name in (module["id"], leaf, leaf.removeprefix("beadhive-")):
+            names |= {name, name.replace("-", "_"), name.replace("_", "-")}
+    for name in sorted(names):
+        label = [f"component:{name}"]
+        previous, _ = modules_for(label, before)
+        if previous:
+            assert modules_for(label, inventory)[0] == previous, name
+    assert modules_for(["component:backfill"], inventory)[0] == {"packages/beadhive-backfill"}
+    assert modules_for(["component:hive_sync"], inventory)[0] == {"flat/hive-sync"}
+
+
 def test_every_flat_group_pattern_claims_a_file_and_the_root_keeps_a_quarter_at_most(
     inventory: dict,
 ) -> None:
@@ -100,7 +120,10 @@ def test_every_flat_group_pattern_claims_a_file_and_the_root_keeps_a_quarter_at_
     names = [p.removeprefix("src/beadhive/") for p in flat]
     for module_id, patterns in FLAT_GROUPS.items():
         for pattern in patterns:
-            assert any(glob_matches(pattern, n) for n in names), (module_id, pattern)
+            assert any(glob_matches(pattern, n) for n in names), (
+                f"{module_id}: pattern {pattern!r} claims no file; update FLAT_GROUPS in "
+                "beadhive/module_inventory.py"
+            )
     sources = [p for p in flat if p.endswith(".py")]
     remainder = [p for p in sources if module_for_path(p, inventory) == "root-flat"]
     # 25% of the 457 flat files root-flat held when it was split (bh-ru8osq)
@@ -306,6 +329,15 @@ def test_a_flat_group_owns_its_files_and_records_the_import_paths_plugins_use(
     assert "flat/work" in by_id["packages/beadhive-plug"]["allowed_dependencies"]
     assert "src/beadhive/flat.py" in by_id["root-flat"]["owned_paths"]
     assert ambiguous_paths(tracked, inventory) == []
+
+
+def test_a_file_two_flat_groups_claim_names_both_and_the_table_to_edit(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, {**_FILES, "src/beadhive/hq_plugin.py": ""})
+    with pytest.raises(
+        InventoryError,
+        match=r"hq_plugin\.py is owned by several modules: flat/hq, flat/plugins.*FLAT_GROUPS",
+    ):
+        build_inventory(tmp_path, tracked)
 
 
 def test_duplicate_module_ids_are_an_error(tmp_path: Path) -> None:
