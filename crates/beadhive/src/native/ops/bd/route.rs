@@ -72,7 +72,7 @@ use super::{
 };
 use crate::native::argv::Routing;
 use crate::native::config::{self, HostConfig, Refusal};
-use crate::native::ops::work_read;
+use crate::native::ops::roots;
 use crate::native::{Context, Env, Finished, Handled};
 use crate::process::Outcome;
 
@@ -176,7 +176,10 @@ fn prepare(
     let root = if entries.is_empty() {
         String::new()
     } else {
-        work_read::workspace_root(&ctx.env)?
+        if roots::workspace_unset(&ctx.env)? {
+            return Err("a blank GIT_WORKSPACE (a routed read leaves it to the payload)");
+        }
+        roots::workspace_root(&ctx.env, &host.paths.home, &host.doc)?
     };
     let targets = entries
         .into_iter()
@@ -365,7 +368,7 @@ enum Step {
 
 /// Runs bd in `dir` under `session` and says what it came to.
 fn run_one(session: &mut Session, args: &[String], dir: &Path) -> Step {
-    match session.spawn(args, dir) {
+    match session.spawn(args, dir, None) {
         Ok(mut bd) => {
             let step = waited(&mut bd);
             bd.finish();

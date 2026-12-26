@@ -93,14 +93,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use beadhive::native::config::{entry, subset, unpublished};
 use beadhive::native::{
-    closed_stderr_for_conformance, closed_stdout_for_conformance, decide_for_conformance,
-    decide_merged_for_conformance, partly_writable_for_conformance, raised_for_conformance,
-    unwritable_for_conformance,
+    closed_stderr_for_conformance, closed_stdout_for_conformance, decide_bounded_for_conformance,
+    decide_for_conformance, decide_merged_for_conformance, partly_writable_for_conformance,
+    raised_for_conformance, unwritable_for_conformance,
 };
 use serde_json::{json, Value};
 
@@ -431,23 +433,6 @@ fn oracle(
     envs: &[Vec<(String, String)>],
 ) -> Value {
     oracle_asking(root, world, fleet, cases, envs, &Ask::default())
-}
-
-/// [`oracle`], each case also served once more with stderr merged into stdout, and once
-/// more with stderr a closed pipe, when `streams`.
-fn oracle_with(
-    root: &Path,
-    world: &World,
-    fleet: &str,
-    cases: &[Case],
-    envs: &[Vec<(String, String)>],
-    streams: bool,
-) -> Value {
-    let ask = Ask {
-        streams,
-        ..Ask::default()
-    };
-    oracle_asking(root, world, fleet, cases, envs, &ask)
 }
 
 /// What an oracle run asks of the helper besides writing and serving each case.
@@ -1881,6 +1866,7 @@ fn stderr_closed_as_python(report: &Value, cases: &[Case], native: &[Value]) {
 const FORWARDS_BD: &str = r#"#!/bin/sh
 echo "$*" >> '@COUNT@'
 case " $* " in
+*" show wd-9 "*) printf 'Error: no issue found matching "wd-9"\n' >&2; exit 1 ;;
 *" show "*) printf 'wd-1 T\n'; printf 'bd-warn: show' >&2 ;;
 *" list"*" --status closed "*) printf 'bd-warn: none' >&2 ;;
 *" list"*" --status "*) ;;
@@ -1895,7 +1881,7 @@ exit 0
 /// The forwards world's reads, with Python's exit status and whether Python prints
 /// anything on stdout, and on stderr after the banner: bd's output (with the `work
 /// ready` hint) on both streams, on one, or on neither.
-const FORWARDS: [(Case, i64, [bool; 2]); 8] = [
+const FORWARDS: [(Case, i64, [bool; 2]); 10] = [
     (
         case(&["work", "issue", "wd-1", "--hive", "wd"]),
         0,
@@ -1907,6 +1893,16 @@ const FORWARDS: [(Case, i64, [bool; 2]); 8] = [
         [true, true],
     ),
     (case(&["work", "list", "--hive", "wd"]), 0, [true, true]),
+    (
+        case(&["work", "list", "--hive", "wd", "--json"]),
+        0,
+        [true, true],
+    ),
+    (
+        case(&["work", "issue", "wd-9", "--hive", "wd"]),
+        1,
+        [false, true],
+    ),
     (
         case(&["work", "list", "--hive", "wd", "--status", "closed"]),
         0,
@@ -1936,11 +1932,6 @@ const FORWARDS: [(Case, i64, [bool; 2]); 8] = [
 const BD_READ_ON_A_HIT: &str =
     "a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)";
 
-/// A native delegation on a hit that started neither `bd` nor `git` in any decision.
-fn delegated_unspawned() -> Value {
-    json!({"delegated": BD_READ_ON_A_HIT, "bd_runs": [0, 0, 0, 0], "git_runs": [0, 0, 0, 0]})
-}
-
 /// How many times each case's runs of `kind` started the planted `bd`, as the oracle
 /// counted them.
 fn python_runs(report: &Value, kind: &str) -> Vec<i64> {
@@ -1952,40 +1943,104 @@ fn python_runs(report: &Value, kind: &str) -> Vec<i64> {
         .collect()
 }
 
-/// On a hit a forward delegates before anything is spawned (review of bh-rl4txx, round
-/// 5): deciding natively would take a `bd` run whose output a delegation throws away,
-/// with whatever bd recorded while printing it. Python starts `bd` once for each; native
-/// starts neither `bd` nor `git`, split, merged or with stderr closed.
-#[test]
-fn a_bd_forward_delegates_on_a_hit_before_bd_runs() {
+/// Whether `case` is the one lookup that still delegates on a hit.
+fn is_ready(case: &Case) -> bool {
+    case.argv.get(1) == Some(&"ready")
+}
+
+/// On a hit, native against Python for each of `cases`: the same bytes and status, split,
+/// merged and with stdout closed, after one `bd` on each side. With stderr closed both
+/// exit 1 with nothing on stdout; native has run `bd` once, Python never (accepted,
+/// `docs/NATIVE.md`). `work ready` delegates before anything is spawned.
+fn lookups_answer_as_python(world: &World, cases: &[Case]) -> Vec<Value> {
     let Some(root) = checkout_root() else {
-        return skipped();
+        skipped();
+        return Vec::new();
     };
+    let ask = Ask {
+        streams: true,
+        closed_stdout: true,
+        full: true,
+        env: Some(world.env()),
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, world, FLEET, cases, &[], &ask);
+    python_wrote_an_answerable_entry(&report, &world.env(), cases);
+    let python = served(&report, cases);
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
+    let native = native_runs_in_a_child(world, &report, &runs, &world.env(), true);
+    let list = |key: &str| at(&report, key).as_array().unwrap().clone();
+    let full_err = list("full_stderr");
+    let (merged, no_err, no_out) = (list("merged"), list("closed_stderr"), list("closed_stdout"));
+    let python_bd = python_runs(&report, "served");
+    let no_err_runs = python_runs(&report, "closed_stderr");
+    for (i, (case, ours)) in cases.iter().zip(&native).enumerate() {
+        if is_ready(case) {
+            assert_eq!(
+                ours,
+                &json!({"delegated": BD_READ_ON_A_HIT, "bd_runs": [0, 0, 0, 0],
+                        "git_runs": [0, 0, 0, 0]}),
+                "{case:?}"
+            );
+            continue;
+        }
+        assert!(ours.get("delegated").is_none(), "{case:?}: {ours}");
+        let theirs = python.get(i).unwrap();
+        for key in ["stdout", "stderr", "code"] {
+            assert_eq!(at(ours, key), at(theirs, key), "{case:?} {key}");
+        }
+        assert_eq!(
+            at(ours, "merged"),
+            at(merged.get(i).unwrap(), "merged"),
+            "{case:?}"
+        );
+        assert_eq!(
+            (at(ours, "closed_out_stderr"), at(ours, "closed_out_code")),
+            (
+                at(no_out.get(i).unwrap(), "stderr"),
+                at(no_out.get(i).unwrap(), "code")
+            ),
+            "{case:?}: stdout closed"
+        );
+        assert_eq!(
+            (at(ours, "closed_stdout"), at(ours, "closed_code")),
+            (
+                at(no_err.get(i).unwrap(), "stdout"),
+                at(no_err.get(i).unwrap(), "code")
+            ),
+            "{case:?}: stderr closed"
+        );
+        // stderr on a full device: native can write no byte of the banner, so it hands
+        // the command to the payload, which ends with 120.
+        assert_eq!(
+            (at(ours, "full_err"), at(full_err.get(i).unwrap(), "code")),
+            (&json!({"unwritten": true}), &json!(120)),
+            "{case:?}: stderr full"
+        );
+        assert_eq!(
+            (python_bd.get(i), no_err_runs.get(i)),
+            (Some(&1), Some(&0)),
+            "{case:?}: Python's bd"
+        );
+        assert_eq!(
+            at(ours, "bd_runs"),
+            &json!([1, 1, 1, 1]),
+            "{case:?}: native's bd"
+        );
+    }
+    native
+}
+
+/// `work issue` and `work list` on a hit (bh-unho8s): bd's output forwarded after the
+/// banner, in Python's order on every stream.
+#[test]
+fn a_bd_forward_on_a_hit_answers_as_python() {
     let world = World::with_bd("forwards", "", FORWARDS_BD);
     let cases: Vec<Case> = FORWARDS.iter().map(|(c, _, _)| *c).collect();
-    let report = oracle(&root, &world, FLEET, &cases, &[]);
-    python_wrote_an_answerable_entry(&report, &world.env(), &cases);
-    let python = served(&report, &cases);
-    let runs = python_runs(&report, "served");
-    let native = native_in_a_planted_child(&world, &report, &cases);
-    for ((((case, code, streams), python), runs), ours) in
-        FORWARDS.iter().zip(&python).zip(&runs).zip(&native)
-    {
-        assert_eq!(at(python, "code"), &json!(code), "{case:?}: {python}");
-        let (_banner, rest) = at(python, "stderr")
-            .as_str()
-            .unwrap()
-            .split_once('\n')
-            .unwrap();
-        let stdout = at(python, "stdout").as_str().unwrap();
-        assert_eq!(
-            [!stdout.is_empty(), !rest.is_empty()],
-            *streams,
-            "{case:?}: {python}"
-        );
-        assert_eq!(*runs, 1, "{case:?}: Python's bd runs");
-        assert_eq!(ours, &delegated_unspawned(), "{case:?}");
-    }
+    lookups_answer_as_python(&world, &cases);
 }
 
 /// The planted `bd` of the brief world, by bead: `wd-1` answers with a warning on
@@ -2016,38 +2071,568 @@ const BRIEFS: [(Case, i64); 6] = [
     (case(&["work", "brief", "wd-6", "--hive", "wd"]), 0),
 ];
 
-/// On a hit `work brief` delegates before any process starts (review of bh-rl4txx, round
-/// 6): Python prints the banner, then whatever its one `bd` read comes to, so a native
-/// answer would have to print every outcome as Python does with no way left to delegate
-/// (the payload would print the banner and run `bd` again). Python starts `bd` once,
-/// split and merged, and not at all with stderr closed; native starts neither `bd` nor
-/// `git` in any of the three, and gives one exact reason.
+/// `work brief` on a hit: the banner, then what Python makes of its one `bd` read: a
+/// brief, `no such bead` for a `bd` that failed, was killed or printed an empty object,
+/// and `str()` of a title that is not a string.
 #[test]
-fn work_brief_on_a_hit_delegates_before_any_process_runs() {
+fn work_brief_on_a_hit_answers_as_python() {
+    let world = World::with_bd("brief", "", BRIEF_BD);
+    let cases: Vec<Case> = BRIEFS.iter().map(|(c, _)| *c).collect();
+    let native = lookups_answer_as_python(&world, &cases);
+    for ((case, code), ours) in BRIEFS.iter().zip(&native) {
+        assert_eq!(at(ours, "code"), &json!(code), "{case:?}: {ours}");
+    }
+}
+
+/// The reads that delegate after `bd` ran (the study's section 6): native has written
+/// nothing by then, so Python prints the banner once and runs `bd` a second time.
+const LATE_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+case " $* " in
+*" show wd-7 --json "*) printf '[{"id":"wd-7","title":["a"]}]\n' ;;
+*" show wd-8 --json "*) printf '[{"id":"wd-8","title":NaN}]\n' ;;
+*" show "*) printf '\377\n' ;;
+esac
+exit 0
+"#;
+
+#[test]
+fn a_read_native_cannot_print_delegates_after_bd_with_nothing_written() {
     let Some(root) = checkout_root() else {
         return skipped();
     };
-    let world = World::with_bd("brief", "", BRIEF_BD);
-    let cases: Vec<Case> = BRIEFS.iter().map(|(c, _)| *c).collect();
-    let report = oracle_with(&root, &world, FLEET, &cases, &[], true);
-    python_wrote_an_answerable_entry(&report, &world.env(), &cases);
-    let python = served(&report, &cases);
-    for kind in ["served", "merged"] {
-        assert_eq!(python_runs(&report, kind), vec![1; cases.len()], "{kind}");
-    }
-    assert_eq!(
-        python_runs(&report, "closed_stderr"),
-        vec![0; cases.len()],
-        "closed_stderr"
+    let world = World::with_bd("late", "", LATE_BD);
+    let cases = [
+        case(&["work", "brief", "wd-7", "--hive", "wd"]),
+        case(&["work", "brief", "wd-8", "--hive", "wd"]),
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+    ];
+    let report = oracle_asking(
+        &root,
+        &world,
+        FLEET,
+        cases.get(..1).unwrap(),
+        &[],
+        &Ask::default(),
     );
     let native = native_in_a_planted_child(&world, &report, &cases);
-    for (((case, code), python), ours) in BRIEFS.iter().zip(&python).zip(&native) {
-        assert_eq!(at(python, "code"), &json!(code), "{case:?}: {python}");
-        assert_eq!(ours, &delegated_unspawned(), "{case:?}");
+    for (case, ours) in cases.iter().zip(&native) {
+        let reason = at(ours, "delegated").as_str().unwrap();
+        assert!(!reason.is_empty(), "{case:?}");
+        assert_eq!(
+            at(ours, "bd_runs"),
+            &json!([1, 1, 1, 1]),
+            "{case:?}: {ours}"
+        );
     }
-    // What Python prints of a title that is not a string: `str()` of it.
-    let str_title = at(python.last().unwrap(), "stdout").as_str().unwrap();
-    assert!(str_title.starts_with("# wd-6  7\n"), "{str_title}");
+}
+
+/// The answer holds to the last instant of the entry's window and no further, and nothing
+/// depends on how long the window is: the native read asks the clock it is given.
+#[test]
+fn a_lookup_answers_to_the_end_of_the_entry_window() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("edge", "");
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+        case(&["work", "list", "--hive", "wd"]),
+    ];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    // In a child holding the world's PATH: a native answer here starts bd.
+    let runs: Vec<Value> = cases
+        .iter()
+        .flat_map(|c| {
+            [NOW + 29.999, NOW + 30.0]
+                .map(|now| json!({"argv": c.argv, "cwd": world.text(c.cwd), "now": now}))
+        })
+        .collect();
+    let native = native_runs_in_a_planted_child(&world, &report, &runs);
+    for (run, ours) in runs.iter().zip(&native) {
+        if at(run, "now") == &json!(NOW + 30.0) {
+            assert_eq!(
+                at(ours, "delegated"),
+                "outside the entry's validity window",
+                "{run}"
+            );
+        } else {
+            assert!(ours.get("delegated").is_none(), "{run}: {ours}");
+        }
+    }
+}
+
+/// The planted `bd` that says which `GIT_WORKSPACE` it was given.
+const ROOT_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+printf 'root=%s push=%s editor=%s\n' "${GIT_WORKSPACE-unset}" "${BD_DOLT_AUTO_PUSH-unset}" "${GIT_EDITOR-unset}"
+"#;
+
+/// An agent shell names neither root: the workspace is `~/workspace` when it holds
+/// clones, the worktree root comes from the temp directory and its file system, `bd` is
+/// handed the derived `GIT_WORKSPACE`, and `GIT_EDITOR` changes nothing.
+#[test]
+fn a_shell_without_the_roots_answers_as_python() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("bare", "", ROOT_BD);
+    std::os::unix::fs::symlink(world.root.join("ws"), world.root.join("home/workspace")).unwrap();
+    fs::create_dir_all(world.root.join("tmp")).unwrap();
+    let cwd = "bh/worktrees/github/planted/widgets/wd-1";
+    fs::create_dir_all(world.root.join(cwd)).unwrap();
+    // The temp directory's file system decides the worktree root: both places exist.
+    fs::create_dir_all(
+        world
+            .root
+            .join("tmp/bh-worktrees/github/planted/widgets/wd-9"),
+    )
+    .unwrap();
+    let mut env = world.env();
+    env.retain(|(k, _)| k != "GIT_WORKSPACE" && k != "BH_WORKTREES");
+    env.push(("TMPDIR".into(), world.text("tmp")));
+    env.push(("GIT_EDITOR".into(), "true".into()));
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "list", "--hive", "wd"]),
+        at_dir(&["work", "list"], REPO),
+        at_dir(&["hive", "context"], REPO),
+        case(&["worktree", "path", "--bead", "wd-9", "--hive", "wd"]),
+    ];
+    let ask = Ask {
+        env: Some(env.clone()),
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    let python = served(&report, &cases);
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd), "env": env}))
+        .collect();
+    let native = native_runs_in_a_child(&world, &report, &runs, &env, false);
+    for ((case, theirs), ours) in cases.iter().zip(&python).zip(&native) {
+        assert!(ours.get("delegated").is_none(), "{case:?}: {ours}");
+        for key in ["stdout", "stderr", "code"] {
+            assert_eq!(at(ours, key), at(theirs, key), "{case:?} {key}");
+        }
+    }
+    let issue = at(native.first().unwrap(), "stdout").as_str().unwrap();
+    let given = format!("root={} push=false editor=true\n", world.text("ws"));
+    assert_eq!(issue, given);
+}
+
+/// What native hands over before `bd` starts, with nothing written, each for its reason.
+#[test]
+fn a_lookup_in_doubt_delegates_before_bd() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("before", "");
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+        case(&["work", "list", "--hive", "wd"]),
+    ];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let bd_runs = || fs::read_to_string(world.root.join(BD_RUNS)).map_or(0, |t| t.lines().count());
+    let delegated = |case: &Case, more: Value, reason: &str| {
+        let before = bd_runs();
+        let (_, ours) = one_lookup_with(&world, case, (&package, &purelib), &more);
+        assert_eq!(ours, Some(json!({"delegated": reason})), "{case:?} {more}");
+        assert_eq!(bd_runs(), before, "{case:?} {more}: bd ran");
+    };
+    let mut c_locale = world.env();
+    c_locale.retain(|(k, _)| k != "LANG");
+    c_locale.push(("LANG".into(), "C".into()));
+    let overlay = world.root.join("cwd/.bh/otel.env");
+    for case in &cases {
+        delegated(
+            case,
+            json!({"env": c_locale}),
+            "a C or POSIX locale (the payload adds LC_CTYPE to bd's environment)",
+        );
+        delegated(
+            case,
+            json!({"inherit": true}),
+            "a descriptor bd would inherit (the payload closes it; this cannot)",
+        );
+        fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        fs::write(&overlay, "").unwrap();
+        delegated(
+            case,
+            json!({}),
+            "a worktree telemetry overlay startup would load",
+        );
+        fs::remove_file(&overlay).unwrap();
+    }
+    let marker = world.root.join(REPO).join(".git/bh");
+    fs::create_dir_all(&marker).unwrap();
+    fs::write(marker.join("forward.json"), "{}").unwrap();
+    for case in &cases {
+        delegated(case, json!({}), "a forward marker (bd goes to the primary)");
+    }
+    fs::remove_dir_all(&marker).unwrap();
+    // A checkout git cannot read: its error line is the payload's to print.
+    fs::rename(
+        world.root.join(REPO).join(".git"),
+        world.root.join("set-aside"),
+    )
+    .unwrap();
+    let unreadable = "a hive checkout git cannot read (git's own words are the payload's)";
+    delegated(&cases[1], json!({}), unreadable);
+    fs::remove_dir_all(world.root.join(REPO)).unwrap();
+    delegated(&cases[1], json!({}), unreadable);
+    fs::remove_file(world.root.join("bin/bd")).unwrap();
+    for ours in native_in_a_planted_child(&world, &report, &cases) {
+        assert!(at(&ours, "delegated").is_string(), "{ours}");
+    }
+}
+
+/// Without HQ too, `work brief` hands a checkout git cannot read to the payload.
+#[test]
+fn off_a_hit_a_brief_of_a_missing_checkout_delegates() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = plain_world("no-checkout", FAKE_BD);
+    let cases = [case(&["work", "brief", "wd-1", "--hive", "wd"])];
+    let ask = Ask {
+        writes: Writes::Never,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    fs::remove_dir_all(world.root.join(REPO)).unwrap();
+    let native = native_in_a_planted_child(&world, &report, &cases);
+    assert_eq!(
+        at(native.first().unwrap(), "delegated"),
+        "a hive checkout git cannot read (git's own words are the payload's)"
+    );
+}
+
+/// The planted `git` whose `show-ref` does what `@DOES@` says; everything else is git's.
+const ANSWERING_GIT: &str = r#"#!/bin/sh
+case " $* " in *" show-ref "*) @DOES@ ;; esac
+exec '@GIT@' "$@"
+"#;
+
+fn plant_git(world: &World, does: &str) {
+    let script = ANSWERING_GIT
+        .replace("@DOES@", does)
+        .replace("@GIT@", system_git().to_str().unwrap());
+    fs::write(world.root.join("bin/git"), script).unwrap();
+}
+
+/// `work brief` answers only when git said yes or no and printed nothing, and asks it as
+/// the payload does: without the caller's `GIT_*` variables.
+#[test]
+fn a_brief_answers_only_when_git_printed_nothing() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("show-ref", "");
+    let cases = [case(&["work", "brief", "wd-1", "--hive", "wd"])];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let decided = || {
+        let (_, ours) = one_lookup(&world, &cases[0], (&package, &purelib));
+        ours.unwrap()
+    };
+    let unreadable = json!(
+        {"delegated": "a hive checkout git cannot read (git's own words are the payload's)"}
+    );
+    for does in ["echo said; exit 1", "echo said >&2; exit 1", "exit 2"] {
+        plant_git(&world, does);
+        assert_eq!(decided(), unreadable, "{does}");
+    }
+    // It fails when a `GIT_*` variable reaches it.
+    plant_git(&world, "env | grep -q '^GIT_' && exit 2; exit 1");
+    let mut env = world.env();
+    env.push(("GIT_DIR".into(), world.text("nowhere")));
+    let more = json!({"env": env});
+    let (_, ours) = one_lookup_with(&world, &cases[0], (&package, &purelib), &more);
+    assert_eq!(at(&ours.unwrap(), "code"), &json!(0));
+}
+
+/// The planted `bd` that interrupts the process that started it and then, a moment later,
+/// ends by itself, leaving a mark.
+const ENDING_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+kill -INT $PPID
+sleep 0.05
+echo done > '@COUNT@.mark'
+"#;
+
+/// A caught signal does not kill `bd` outright: one that ends within the grace gets to
+/// finish. Nothing here is timed; the `bd` pauses so that a kill without grace would
+/// cut it off before its mark.
+#[test]
+fn an_interrupted_bd_that_ends_within_the_grace_finishes() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("grace", "", ENDING_BD);
+    let writer = [case(&["config", "get", "work.max_commits"])];
+    let report = oracle(&root, &world, FLEET, &writer, &[]);
+    let (package, purelib) = payload(&report);
+    let lookup = case(&["work", "list", "--hive", "wd"]);
+    let (_, ours) = one_lookup(&world, &lookup, (&package, &purelib));
+    assert_eq!(at(&ours.unwrap(), "code"), &json!(130));
+    assert!(world.root.join(format!("{BD_RUNS}.mark")).exists());
+}
+
+/// The planted `bd` that never ends.
+const STUCK_BD: &str = "#!/bin/sh\necho \"$*\" >> '@COUNT@'\nexec sleep 150\n";
+
+/// A `bd` past its bound is the engine's timeout result, here with the bound shortened:
+/// the words still name the 120 s. (The full wait against Python is the opt-in test.)
+#[test]
+fn an_overrun_bd_is_the_engines_timeout_result() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("overrun", "", STUCK_BD);
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+    ];
+    // The entry alone is wanted, written by a read that starts no `bd`.
+    let writer = [case(&["config", "get", "work.max_commits"])];
+    let report = oracle(&root, &world, FLEET, &writer, &[]);
+    let (package, purelib) = payload(&report);
+    for (case, code, last) in [
+        (&cases[0], 124, "bd show wd-1 timed out after 120s"),
+        (&cases[1], 1, "\u{2717} no such bead: wd-1\n"),
+    ] {
+        let more = json!({"limit_ms": 200});
+        let (_, ours) = one_lookup_with(&world, case, (&package, &purelib), &more);
+        let ours = ours.unwrap();
+        assert_eq!(at(&ours, "code"), &json!(code), "{case:?}: {ours}");
+        let stderr = at(&ours, "stderr").as_str().unwrap();
+        assert!(stderr.ends_with(last), "{case:?}: {stderr:?}");
+    }
+}
+
+/// The interrupts are let go once `bd` has ended: a later signal acts by default.
+#[test]
+fn a_signal_after_bd_ended_acts_by_default() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("released", "");
+    let cases = [case(&["work", "issue", "wd-1", "--hive", "wd"])];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let more = json!({"then": "TERM"});
+    let (done, ours) = one_lookup_with(&world, &cases[0], (&package, &purelib), &more);
+    assert_eq!(at(&ours.unwrap(), "code"), &json!(0));
+    assert_eq!(done.status.signal(), Some(15), "the signal was swallowed");
+}
+
+// ---- Interrupts while bd runs (bh-unho8s)
+// ----------------------------------------------
+
+/// The planted `bd` that signals the process that started it, then would run on: `list
+/// --status <signal>`. It records its own process id.
+const SIGNALLING_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+echo $$ > '@COUNT@.pid'
+for last in "$@"; do :; done
+kill -"$last" $PPID
+exec sleep 60
+"#;
+
+const ONE_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_ONE_JOB";
+
+/// The child half: one native decision, its answer on stdout as JSON. A no-op unless
+/// [`ONE_JOB`] names a job.
+#[test]
+fn one_lookup_child() {
+    let Some(job) = std::env::var_os(ONE_JOB) else {
+        return;
+    };
+    let spec: Value = serde_json::from_slice(&fs::read(job).unwrap()).unwrap();
+    let vars: Vec<(String, String)> = serde_json::from_value(at(&spec, "env").clone()).unwrap();
+    let dir = |key: &str| PathBuf::from(at(&spec, key).as_str().unwrap());
+    let args: Vec<OsString> = strings(at(&spec, "argv"))
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    // A descriptor a child of this process would inherit.
+    let _inherited = spec.get("inherit").map(|_| {
+        let file = fs::File::open(dir("out").with_file_name("one-job.json")).unwrap();
+        rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).unwrap();
+        file
+    });
+    let (cwd, package, purelib) = (dir("cwd"), dir("package"), dir("purelib"));
+    let answer = match spec.get("limit_ms").and_then(Value::as_u64) {
+        Some(limit) => decide_bounded_for_conformance(
+            &args,
+            os_pairs(&vars),
+            &cwd,
+            NOW,
+            &package,
+            &purelib,
+            Duration::from_millis(limit),
+        ),
+        None => decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib),
+    };
+    let answer = match answer {
+        Ok((stdout, stderr, code)) => json!({
+            "stdout": String::from_utf8(stdout).unwrap(),
+            "stderr": String::from_utf8(stderr).unwrap(),
+            "code": code,
+        }),
+        Err(reason) => json!({"delegated": reason}),
+    };
+    fs::write(dir("out"), answer.to_string()).unwrap();
+    // A signal after the port is done with it: it must end this process.
+    if spec.get("then").is_some() {
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+/// One native decision for `case` in a child holding the world's environment: how the
+/// child ended, and the answer it wrote (`None` when it died first).
+fn one_lookup(world: &World, case: &Case, payload: (&Path, &Path)) -> (Output, Option<Value>) {
+    one_lookup_with(world, case, payload, &json!({}))
+}
+
+/// [`one_lookup`] with more of the job: an `env` for the decision, `inherit`, `limit_ms`
+/// or `then` ([`one_lookup_child`]).
+fn one_lookup_with(
+    world: &World,
+    case: &Case,
+    payload: (&Path, &Path),
+    more: &Value,
+) -> (Output, Option<Value>) {
+    let (job, out) = (
+        world.root.join("one-job.json"),
+        world.root.join("one-out.json"),
+    );
+    let _ = fs::remove_file(&out);
+    let mut spec = json!({
+        "env": world.env(), "argv": case.argv, "cwd": world.text(case.cwd),
+        "package": payload.0, "purelib": payload.1, "out": out,
+    });
+    for (key, value) in more.as_object().unwrap() {
+        spec.as_object_mut()
+            .unwrap()
+            .insert(key.clone(), value.clone());
+    }
+    fs::write(&job, spec.to_string()).unwrap();
+    // The process holds the job's variables, so that what it starts inherits them.
+    let vars: Vec<(String, String)> = serde_json::from_value(at(&spec, "env").clone()).unwrap();
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "one_lookup_child",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env_clear()
+        .envs(vars)
+        .env(ONE_JOB, &job)
+        .current_dir(world.root.join("cwd"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let answer = fs::read(&out)
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap());
+    (done, answer)
+}
+
+/// The planted `bd` that answers the writer's run and hangs from then on.
+const HANGING_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+[ "$(wc -l < '@COUNT@')" -gt 1 ] && exec sleep 150
+printf '[{"id":"wd-1","title":"T"}]\n'
+"#;
+
+/// A `bd` that hangs ends on both sides at the 120 s bound, with the same words. It waits
+/// that bound out four times, so it is run by name, not in the suite.
+#[test]
+#[ignore = "waits out the 120 s bd bound four times (about 8 minutes)"]
+fn a_hanging_bd_ends_as_python_ends_it() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("hang", "", HANGING_BD);
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+    ];
+    let ask = Ask {
+        writes: Writes::Once,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    let python = at(&report, "served").as_array().unwrap().clone();
+    let (package, purelib) = payload(&report);
+    for (case, theirs) in cases.iter().zip(&python) {
+        let (_, ours) = one_lookup(&world, case, (&package, &purelib));
+        let ours = ours.unwrap();
+        for key in ["stdout", "stderr", "code"] {
+            assert_eq!(at(&ours, key), at(theirs, key), "{case:?} {key}");
+        }
+    }
+}
+
+/// `SIGINT` to `bh` alone ends as Python ends: 130, the banner, nothing else, and no `bd`
+/// left. Any other signal is died of after the banner, `bd` killed first.
+#[test]
+fn a_signal_while_bd_runs_ends_it_and_prints_the_banner() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("signals", "", SIGNALLING_BD);
+    let cases = [
+        case(&["work", "list", "--hive", "wd", "--status", "INT"]),
+        case(&["work", "list", "--hive", "wd", "--status", "TERM"]),
+        case(&["work", "list", "--hive", "wd", "--status", "HUP"]),
+        case(&["work", "list", "--hive", "wd", "--status", "QUIT"]),
+    ];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let python = at(&report, "served").as_array().unwrap().clone();
+    let (package, purelib) = payload(&report);
+    let pid_file = world.root.join(format!("{BD_RUNS}.pid"));
+    for (i, case) in cases.iter().enumerate() {
+        let (done, ours) = one_lookup(&world, case, (&package, &purelib));
+        let banner = at(python.get(i).unwrap(), "stderr").as_str().unwrap();
+        let bd: u32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{bd}")).exists(),
+            "{case:?}: bd left running"
+        );
+        if i == 0 {
+            let ours = ours.unwrap();
+            for key in ["stdout", "stderr", "code"] {
+                assert_eq!(
+                    at(&ours, key),
+                    at(python.get(i).unwrap(), key),
+                    "{case:?} {key}"
+                );
+            }
+            assert_eq!(at(&ours, "code"), &json!(130), "{case:?}");
+        } else {
+            let signal = [0, 15, 1, 3].get(i).copied().unwrap();
+            assert_eq!(done.status.signal(), Some(signal), "{case:?}");
+            assert_eq!(
+                at(python.get(i).unwrap(), "code"),
+                &json!(-signal),
+                "{case:?}"
+            );
+            assert_eq!(String::from_utf8_lossy(&done.stderr), banner, "{case:?}");
+        }
+    }
 }
 
 // ---- Section 6: every row, Python against native (bh-6f57nv) -------------------------
@@ -2517,7 +3102,7 @@ const NON_INTEGER: &str = "a non-integer number";
 const UNREAD_KIND: &str = "a hive kind the port does not interpret";
 
 /// The shapes world's cases Python serves (none of them writes), with what native does.
-const SHAPE_READS: [(Case, Verdict); 16] = [
+const SHAPE_READS: [(Case, Verdict); 17] = [
     (
         case(&["config", "get", "hq.authority_anchor"]),
         Verdict::Answers,
@@ -2560,10 +3145,14 @@ const SHAPE_READS: [(Case, Verdict); 16] = [
     ),
     (
         case(&["work", "issue", "wd-1", "--hive", "wd"]),
-        Verdict::Delegates(BD_READ_ON_A_HIT),
+        Verdict::Answers,
     ),
     (
         case(&["work", "brief", "wd-1", "--hive", "wd"]),
+        Verdict::Answers,
+    ),
+    (
+        case(&["work", "ready", "--hive", "wd"]),
         Verdict::Delegates(BD_READ_ON_A_HIT),
     ),
     (

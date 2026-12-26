@@ -94,10 +94,11 @@ same JSON Python's own load returns. The host document, which the ports read wit
 | Op (catalog name) | Reads | Answers when | Delegates on (reason) |
 |---|---|---|---|
 | `config get` (`config.get`) | Any key of the effective config (the host layer, or a verified entry's merged payload); `hives.<id>.<key>` through `managed_repos` (`prefix`, `provider`, `org`, `repo`, flexible match). | The payload (its `hq` aside) is in the subset, and the value is a boolean, text (any character; a CSI sequence is stripped as it is written off a terminal, as `click.echo` does), an integer, `null`, or a list or mapping (`json.dumps`: float `repr`, ASCII escapes). | `an effective config outside the native subset (its hq section aside)`; `a non-integer number` (a float scalar); `a payload integer wider than 64 bits`; a key that is not set; `--scope fleet`; `--scope host` on a hit; a `plugins` or `backfill` key with `--hive`. |
-| `worktree path` (`worktree.path`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`); `BH_WORKTREES`; without `--hive`, git's top level. | The payload is in the subset and the hive's fields are plain path segments; the payload's refusals (no hive, no managed worktree) are answered in its words. | `an effective config outside the native subset (its hq section aside)`; no `BH_WORKTREES`; without `--hive`: a `GIT_*` variable outside the allowed few, a git that may trace (both before git runs). |
-| `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`, `furnish`); git's top level under `GIT_WORKSPACE`. | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. A `kind` the port does not name delegates ([fork checkouts](#fork-checkouts)). | `an effective config outside the native subset (its hq section aside)`; a `GIT_*` variable or a git that may trace (before git runs). |
-| `work brief` (`work.brief`) | Off a hit: `managed_repos`, `work.validate_cmd` (hive, then host). On a hit: nothing. | Off a hit, as Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit: a git that may trace (before git runs). |
-| `work issue`, `work list`, `work ready` (`work.issue`, `work.list`, `work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as Python's buffers write a forward ([below](#writing)). | On a hit, before any process: the `bd` read reason above. Off a hit, before git: a git that may trace. |
+| `worktree path` (`worktree.path`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`); the [worktree root](#roots); without `--hive`, git's top level. | The payload is in the subset and the hive's fields are plain path segments; the payload's refusals (no hive, no managed worktree) are answered in its words. | `an effective config outside the native subset (its hq section aside)`; a [root](#roots) the port cannot derive; without `--hive`: a `GIT_*` variable outside the allowed few, a git that may trace (both before git runs). |
+| `hive context` (`hive.context`) | `managed_repos` (`provider`, `org`, `repo`, `prefix`, `kind`, `furnish`); git's top level under the [workspace root](#roots). | The payload is in the subset; an entry without `kind` or `prefix` is Python's swallowed `KeyError` (silent exit 0), and so is any git failure. A `kind` the port does not name delegates ([fork checkouts](#fork-checkouts)). | `an effective config outside the native subset (its hq section aside)`; a hive kind the port does not interpret; a [root](#roots) the port cannot derive; a `GIT_*` variable or a git that may trace (before git runs). |
+| `work brief` (`work.brief`) | `managed_repos`, `work.validate_cmd` (hive, then host), `worktrees.bead_branch`, the [roots](#roots). | As Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). On a hit too ([the lookups](#work-lookups)). | `a worktrees.bead_branch other than the default`; a hive kind the port does not interpret; before git runs, a git that may trace; on a hit, the reasons under [the lookups](#work-lookups). |
+| `work issue`, `work list` (`work.issue`, `work.list`) | `managed_repos`, the [roots](#roots). | Written as Python's buffers write a forward ([below](#writing)). On a hit too ([the lookups](#work-lookups)). | A hive kind the port does not interpret; before git, a git that may trace; on a hit, the reasons under [the lookups](#work-lookups). |
+| `work ready` (`work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as a forward. | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit, before git: a git that may trace. |
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
 | `bh bd` passthrough (`bd`), routed or not | In the current directory: `passthrough.bd_enabled` and `log.level`, from the host layer, else from a verified entry without the strict subset ([audit](#passthrough)). Routed: the host layer only (also `managed_repos`), never an entry. | A host the native loader reads itself; in the current directory also a verified entry. | [The passthrough audit](#passthrough). Routed, on every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
 | `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. Before anything is read or written: the interpreter reason below. |
@@ -132,9 +133,9 @@ row to Python in planted worlds:
 Sections the factory's merged config holds beyond the subset (names read on 2026-12-26,
 bh-col6v0), and what Python does with each on `bd show|comments|list|search` and
 `work issue|brief|list`. `bd` never held the config to the subset ([its audit](#passthrough)).
-`work issue`, `brief` and `list` delegate on every entry hit today, so the sections below change
-only what `config get`, `worktree path` and `hive context` answer; the "for the work lookups"
-notes are what a port of them on a hit has to do. A section absent from this table delegates.
+The sections below change what `config get`, `worktree path`, `hive context` and the work
+lookups answer; the "for the work lookups" notes say what the work ports do about each. A
+section absent from this table delegates.
 Config diagnostics at startup (retired or out-of-range values) are counted by the writer, and an
 entry with any is a miss.
 
@@ -147,7 +148,7 @@ entry with any is a miss.
 | `intake` | `intake.external`, read by the triage and report verbs. | Not read by a lookup. Admitted. |
 | `release` | `release.strategy` (the fleet's, or a hive's) orders `work ready --json` and `work ready --gated`; the other keys are read by landing and release verbs. | Not read by these lookups. `work ready` delegates on a hit; a port of it must read the strategy. Admitted. |
 | `plugins` | `bh plugin` mounts, loaded for no other verb. `config get plugins.*` with `--hive` merges a hive view. | Not read; the `--hive` form delegates. Admitted. |
-| `worktrees` | The worktree root when `BH_WORKTREES` is unset (`path`, `ephemeral`, `allow_tmpfs`, `macos_use_temp`, `macos_root`). `work brief` formats `bead_branch` into the branch name, and a template that does not format exits 1. The other keys are read when a worktree is made or reclaimed. | `worktree path` answers only with `BH_WORKTREES`, which wins, and takes the directory name from the reference alone. For the work lookups: the ported `work brief` ignores `bead_branch`, so a port of it on a hit must read it as Python does or delegate when it is set. Admitted. |
+| `worktrees` | The worktree root when `BH_WORKTREES` is unset (`path`, `ephemeral`, `allow_tmpfs`, `macos_use_temp`, `macos_root`). `work brief` formats `bead_branch` into the branch name, and a template that does not format exits 1. The other keys are read when a worktree is made or reclaimed. | The [worktree root](#roots) reads `path`, `ephemeral` and `allow_tmpfs` (`macos_*`: off Linux only, where the port delegates); `worktree path` takes the directory name from the reference alone. `work brief` delegates on a `bead_branch` other than the default. Admitted. |
 | `hive.sync` (fleet) | The unpublished-state line; `auto_commit` on `bd` writes. | The line is the entry reader's rule ([above](#unpublished)): with the section, any unpublished state delegates, because the intervals are not resolved. `show` and `list` are exempt from `auto_commit`. Admitted when `sync` is the only key. |
 | `hive.sync` (a hive's) | Raises the default unpublished threshold, never below the 600 s native uses without a fleet section; `auto_commit` on `bd` writes. | Native delegates no later than Python prints. Admitted when `sync` is the only key. |
 | `work.dispatch`, `work.routing`, `work.identity`, `work.enforce_signing` | Claims, assignment and commits. | Not read by a lookup. Admitted. |
@@ -192,7 +193,7 @@ host. No Beads API route is taken from an entry: Python runs `bd` for these read
 | `otel`, `observaloop` | Telemetry start-up and the worktree overlay. | `otel.enabled` on delegates (entry reader), as does an overlay file at or above the directory. Observaloop needs `otel` on. |
 | `hq` | Route, authority, floor, cache. | Checked by the entry reader. |
 | `managed_repos` (`hives`) | Routing for `--hive` / `-a`; the write policy and lease for writes. | Not read for a current-directory read. |
-| `git_workspace`, `delimiter`, `dimensions`, `exclude`, `orgs` | Routing and `bd create` labels. | Not read. A blank `GIT_WORKSPACE`, where Python would resolve the root from config, delegates. |
+| `git_workspace`, `delimiter`, `dimensions`, `exclude`, `orgs` | Routing and `bd create` labels; `git_workspace` also the root a blank `GIT_WORKSPACE` stands for. | Read for the root alone ([roots](#roots)): a `git_workspace` section then delegates. |
 | `worktrees` | Where to look for the telemetry overlay; worktree verbs. | No effect beyond the overlay rule above. |
 | `work`, `host` | Writes, lifecycle verbs, forwarding (`host.forward` needs a marker). | Not read: the write guards return before loading config for these verbs. A forward marker delegates. |
 | `plugins`, `backfill`, other sections | No plugin is imported and no hook runs on this path. | Not read. |
@@ -208,7 +209,7 @@ host. No Beads API route is taken from an entry: Python runs `bd` for these read
 | `BH_SKIP_SETUP_CHECK` | The entry reader wants the setup cache itself. |
 | The entry's selecting variables (`BH_HOME`, `BH_CONFIG`, `BH_HQ`, `HOME`, ...) | Must be the writer's (`env_sha256`). |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | Under the C or POSIX locale without `LC_ALL`, CPython adds `LC_CTYPE` to what `bd` inherits: delegates. |
-| `GIT_WORKSPACE` | Blank delegates. |
+| `GIT_WORKSPACE` | A blank one is filled with the derived [root](#roots), as `run.child_env` fills it. |
 | `BD_DOLT_AUTO_PUSH` | Set to `false` on both sides. |
 | `PATH` | `bd` must be found there and be a program (ELF or `#!`), else delegates. |
 | `OTEL_*`, `BEADS_FSCK_TIMEOUT`, `BH_STATE_TIMEOUT_CAP` | Read only with telemetry on, or for a store transfer. |
@@ -227,6 +228,71 @@ The operator accepted all six on 2026-12-25.
 | A locale named in `LANG` or `LC_CTYPE` that the host does not have | CPython falls back to C and adds `LC_CTYPE`. | Does not add it. |
 
 `SIGINT` now ends the passthrough with `130`, routed or not, as typer ends Python's (it was `1`).
+
+## The `bh work` lookups on an HQ host {#work-lookups}
+
+`bh work issue`, `brief` and `list` answer from a verified entry (bh-unho8s). `work ready` and
+every write still delegate. The port runs `bd -C <hive> show|list ...` with the output captured
+and `BD_DOLT_AUTO_PUSH=false`, never over the Beads API. The entry's startup lines (the
+authority banner) are written **after `bd` has answered and before any output**, or when a
+signal ends the command. So a delegation after `bd` ran has written nothing, and Python prints
+the banner once.
+
+On a hit the port also delegates, before `bd` starts, on: what the entry reader refuses
+([SQL route](#sql-route), [unpublished](#unpublished)); a payload outside the subset and the
+audited sections; a locale that is not UTF-8 or one CPython would change for `bd`; a descriptor
+`bd` would inherit and Python would close; a telemetry overlay at or above the working
+directory; an interpreter the shim has not measured; a forward marker; a hive kind the port
+does not interpret (`hq`, `fork`); and a host that is not Linux.
+
+With or without HQ, `work brief` also delegates before `bd` when git cannot read the hive's
+checkout silently (a missing or broken one, whose error line Python leaves on the terminal).
+
+While `bd` runs, `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` to `bh` are caught (one the
+parent ignores stays ignored). `bd` has 0.25 s to end by itself (`bd show` writes
+`.beads/last-touched` as it ends), then is killed; it is reaped before `bh` ends, so none runs
+on without the 120 s limit. `SIGINT` ends with `130` and the banner, any other signal prints
+the banner and ends `bh` by that signal. A `bd` that hangs or keeps a pipe open ends as in
+Python: status `124`, `bd <args> timed out after 120s` (`work brief`: `no such bead`, exit 1).
+
+### Differences from Python, for the operator {#work-differences}
+
+| Case | Python | Native |
+|---|---|---|
+| The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text, as the passthrough does. |
+| `kill -9` of `bh`, or any signal `bh` does not catch, while `bd` runs | The banner is already out. `bd` runs on. | No banner. `bd` runs on. |
+| A signal before `bd` starts or after it has ended, the answer not yet written | The banner is already out; `SIGINT` ends with `130`. | `bh` dies of the signal, `SIGINT` too, with no banner. |
+| `SIGTERM`, `SIGHUP`, `SIGQUIT` to `bh` while `bd` runs, with or without HQ | Dies of the signal (after the banner on an HQ host); `bd` runs on with no limit left on it. | Gives `bd` 0.25 s, kills and reaps it, then dies of the same signal (after the banner). |
+| stderr cannot be written, on a hit | `bd` never starts; exit 1 on a closed pipe, 120 on a full device. | `bd` has run once. A closed pipe: exit 1. A full device: nothing could be written, so the command is delegated and Python ends with 120. |
+| `bd` output that is not UTF-8; an unreadable pipe | A traceback or an error after one `bd`. | Delegates after `bd` ran: `bd` runs twice, the banner prints once. |
+| `work brief`: a successful answer that serde refuses and `json.loads` may accept (`NaN`, `Infinity`, a number out of range, deep nesting, a lone surrogate) | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
+| `work brief`: a field that is a list or a mapping | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
+| `work brief`: a printed field that is a bare integer too large for 64 bits (30 digits), or an `id` or `title` of `-0` | Prints the integer (`0` for `-0`). | Prints it as a float. |
+| The second run after a delegation meets a bead changed in between, or a restarted `bd` service | Reads once. | Prints what the second read sees, which is Python's own answer at that time. |
+| A second signal inside the 0.25 s grace, after a first `SIGINT` | Acts on it. After any other first signal Python is already gone. | Not heeded: `bh` ends by the first. |
+| `bh` started with descriptor 0, 1 or 2 closed | Python run alone sees it closed. | The runtime opens `/dev/null` there before anything runs, for `bd` or for Python: the same as `bh` today for every command. |
+| A locale named in `LANG` or `LC_CTYPE` that the host does not have | CPython falls back to C and adds `LC_CTYPE` to what `bd` inherits. | Does not add it. |
+| A write error other than `EPIPE` after a byte was written (a full disk) | Writes its `cli_command_error` event and exits 120. | Exits 120 with every line but that event ([residuals](#residuals)). |
+| A write error other than `EPIPE` before any byte was written | One `bd`, then reports the error. | Hands the command to Python after `bd` ran: `bd` runs twice, and a tip the first run printed is never seen. |
+| A write that fails on a hung-up terminal (`EIO`) or a non-blocking stream (`EAGAIN`) | Reports it in its own words. | Not tested; after a byte it may exit without the `✗` line or the exit's words. |
+| A `git` query running past 2 minutes | Waits for it: no limit. | Gives it up and delegates; Python runs it again and waits. |
+| Git tracing set in a git config file, and a delegation after a git query | Records the query once. | Records it twice. |
+
+### Roots {#roots}
+
+With `GIT_WORKSPACE` blank the root is Python's: `~/workspace` when it holds clones (a
+`*/*/*/.git` below it, or a registered hive whose clone is there), else `<home>/ws`; a
+`git_workspace` section delegates, as does a root that does not exist, a repository folder that
+cannot be listed and a `.git` link that leads nowhere (Python finds `.git` by listing). The walk
+stops at the first `.git`; only a `~/workspace` holding no clone is listed to its third level.
+With `BH_WORKTREES` empty the worktree root is `<temp>/bh-worktrees` (ephemeral, and opted into
+RAM, or on a disk, or already in use), else `worktrees.path`, else `<home>/worktrees`. The temp
+directory is the first of `TMPDIR`, `TEMP`, `TMP` and `/tmp`; one the process cannot write, or
+on a full file system, delegates. Linux only.
+
+`GIT_EDITOR`, which agent shells export, is admitted by name by `hive context` and
+`worktree path`: no answer depends on it. Every other `GIT_*` variable outside their short list
+still delegates.
 
 ## Seat and session variables {#session-variables}
 
@@ -379,7 +445,7 @@ What is not closed, and why:
 | A brief field that is a list or a mapping | Native delegates after `bd show --json` ran. | Python prints `repr()`. `--json` prints no tip, so the second run costs time only. |
 | A non-ASCII digit in `work ready`'s truncation notice | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
-| Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice; a native brief records one query fewer than the payload (its `_bead_kind` runs `git show-ref`). | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
+| Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice. | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
 | **Unresolved, needs operator acceptance:** a write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
 | A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. `bd` has then already run once, and the payload runs it again: for a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`), and for `work brief` (its first echo on `/dev/full`), whose `bd show --json` runs twice and prints no tip in JSON mode. A forward without `--json` (`work issue`, `work list`, `work ready`) runs bd 1.3.4's `maybeShowTip` twice: the first run may print a tip (captured by the shim, never written) and record it as shown, a tip nobody saw, which the second run may then leave out. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
 | A write that fails on a terminal (`EIO` after a hangup), or with `EAGAIN` (a non-blocking stream) | Not tested. Before any byte native delegates; after one it exits as in the rows above, without the `✗` line or the exit's words for an errno it does not word (`EAGAIN`). | Not reproducible in a planted world without a terminal; a non-blocking standard stream is set by the parent. |

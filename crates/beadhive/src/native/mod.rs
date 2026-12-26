@@ -38,6 +38,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub(crate) mod argv;
 pub mod capture;
@@ -228,6 +229,12 @@ pub(crate) struct Context {
     /// [`decide`] moves them into a native answer's [`Finished::startup`], which [`run`]
     /// writes before the answer's stdout and stderr.
     pub(crate) startup: OnceCell<Vec<u8>>,
+    /// The workspace root a port derived with no `$GIT_WORKSPACE`, for its `bd`.
+    pub(crate) workspace: OnceCell<String>,
+    /// The signal that interrupted a port's `bd`.
+    pub(crate) interrupted: OnceCell<i32>,
+    /// The bound on a port's `bd` (the engine's 120 s; a conformance test shortens it).
+    pub(crate) bd_timeout: Duration,
 }
 
 impl Context {
@@ -238,6 +245,9 @@ impl Context {
             cwd,
             entry: config::entry::Inputs::default(),
             startup: OnceCell::new(),
+            workspace: OnceCell::new(),
+            interrupted: OnceCell::new(),
+            bd_timeout: ops::BD_TIMEOUT,
         }
     }
 }
@@ -360,10 +370,9 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
 /// ([`pyio::play`]); the exit status, or [`pyio::Played::Unwritten`].
 ///
 /// The startup lines go first. If they cannot be written, nothing more is and nothing
-/// more runs: Python's verb never starts then, and click exits 1. No native answer with
-/// startup lines ran a process Python would not: every port that reads `bd` delegates on
-/// a hit, and the answers left there (`config get`, `worktree path`, `hive context`)
-/// print what they decided without running `bd`.
+/// more runs: Python's verb never starts then, and click exits 1. A port that reads `bd`
+/// has run it by now, which Python's verb would not have (`docs/NATIVE.md`, accepted
+/// differences); its interrupts are its own ([`ops`], `work_read`).
 ///
 /// After them the answer is written as Python writes it: echoed, printed, or for a `bd`
 /// forward left to Python's buffers, which decide the order a reader of both streams
@@ -453,6 +462,30 @@ fn conformance_context(
     let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
     ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
     ctx
+}
+
+/// [`decide_for_conformance`] with a port's `bd` bounded by `limit`, so that an overrun
+/// can be seen without waiting out the engine's 120 s (tests only).
+///
+/// # Errors
+///
+/// The delegation reason.
+#[doc(hidden)]
+pub fn decide_bounded_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+    limit: Duration,
+) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
+    let mut ctx = conformance_context(vars, cwd, now, package, purelib);
+    ctx.bd_timeout = limit;
+    match decide(args, &ctx) {
+        Handled::Done(done) => done.split(),
+        Handled::Delegate(reason) => Err(reason),
+    }
 }
 
 /// The conformance seam (tests only; not part of any interface): the native decision for

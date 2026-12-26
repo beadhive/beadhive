@@ -237,6 +237,7 @@ mod tests {
             ("PYTHONWARNINGS", "default"),
             ("_BH_COMPLETE", "bash_source"),
             ("BH_HQ_AUTHORITY_MODE", "trusted"),
+            ("BH_WORKTREES_ALLOW_TMPFS", "1"),
             ("BH_WORK__MAX_COMMITS", "7"),
         ] {
             let env = Env::of(&[("PATH", "/bin"), (name, value)]);
