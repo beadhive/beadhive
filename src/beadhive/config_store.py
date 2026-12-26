@@ -21,6 +21,7 @@ from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
 from . import config_paths, config_publish_signal
+from .modules.config.adapters import validation_verdicts
 from .modules.config.adapters.yaml_store import RoundTripYamlStore, round_trip_yaml
 from .modules.config.application.resolution import deep_merge
 from .modules.config.domain.ports import ConfigScope, FleetConfigDocument
@@ -164,10 +165,14 @@ def _validate_settings(api, document, *, scope: str) -> None:
     # Preserve the canonical layer-qualified invalid/future version diagnostic
     # before the value-free raw-shape gate rejects the same document.
     api._assert_mutable_schema_version(document, scope)
+    key = validation_verdicts.mapping_key(scope, document)
+    if validation_verdicts.passed("settings", key):
+        return
     try:
         validate_settings_mapping(document, scope=scope)
     except DocumentValidationError as exc:
         raise getattr(api, "ConfigError", ValueError)(str(exc)) from None
+    validation_verdicts.record("settings", key)
 
 
 def load_host_raw_for_repair(api):
@@ -568,10 +573,38 @@ def _load_sql(api, host) -> str:
     if shared is not None:
         return shared
     read_started = _wall_clock()
-    snapshot = _effective_sql_snapshot(api, host)
-    payload = _derive_sql(api, host, snapshot)
+    with _remembered_validation():
+        snapshot = _effective_sql_snapshot(api, host)
+        payload = _derive_sql(api, host, snapshot)
     _remember_shared_effective(host, snapshot, payload, read_started=read_started, before=before)
     return payload
+
+
+@contextmanager
+def _remembered_validation() -> Iterator[None]:
+    """Reuse validation passes for this read, on the terms of the cross-process cache: a
+    ``trusted`` host with :data:`SHARED_EFFECTIVE_ENV` not off.
+    Anywhere else, and on any doubt, every check runs as before."""
+    directory, identity = None, ""
+    try:
+        if _shared_enabled():
+            from . import hq_authority_enforce
+
+            state = _shared_dir()
+            code = _code_identity()
+            if state is not None and code and hq_authority_enforce.mode() == "trusted":
+                directory = state.parent / validation_verdicts.DIRECTORY
+                # HOME: validators expand "~" in paths.
+                identity = _digest_text(json.dumps([code, os.path.expanduser("~"), "trusted"]))
+    except Exception:  # noqa: BLE001 - any doubt: validate
+        directory = None
+    if directory is None:
+        yield
+        return
+    with validation_verdicts.remembering(
+        directory, identity, read=_owner_only_bytes, write=_write_shared
+    ):
+        yield
 
 
 def _derive_sql(api, host, snapshot) -> str:

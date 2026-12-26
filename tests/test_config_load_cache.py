@@ -19,8 +19,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from beadhive import config, config_publish_signal, config_store, hq_control_plane
+from beadhive import (
+    config,
+    config_publish_signal,
+    config_store,
+    hq_control_plane,
+    hq_document_validation,
+)
+from beadhive.modules.config.adapters import validation_verdicts
 from beadhive.modules.config.domain.ports import FleetConfigDocument, FleetConfigSnapshot
+
+# The remembered validation passes fingerprint the validator by the content of the beadhive
+# modules in use, so a live trusted SQL read here reads the source.
+pytestmark = pytest.mark.reads_repo(paths=["src/beadhive/**"])
 
 
 def _write_layers(home: Path) -> tuple[Path, Path]:
@@ -1668,3 +1679,64 @@ def test_both_contracts_name_the_telemetry_overlays_startup_loads_into_the_envir
     for rel in (observaloop_env._ENV_REL, observaloop_env._LEGACY_ENV_REL):
         assert f"``{rel.as_posix()}``" in config_store.SHARED_EFFECTIVE_SCHEMA_DOC, rel
         assert f"`{rel.as_posix()}`" in hq_doc, rel
+
+
+# ---- validation passes remembered across processes (bh-kynhns) -----------------------------
+
+
+@pytest.fixture
+def settings_checks(monkeypatch):
+    """The scopes validated inside a remembering read (the HOST file has its own record)."""
+    seen: list[str] = []
+    real = hq_document_validation.validate_settings_mapping
+
+    def spy(mapping, *, scope):
+        if validation_verdicts._active.get() is not None:
+            seen.append(scope)
+        real(mapping, scope=scope)
+
+    monkeypatch.setattr(hq_document_validation, "validate_settings_mapping", spy)
+    return seen
+
+
+def _miss(now, checks) -> list[str]:
+    """One process's read after the effective-config entry has expired."""
+    now[0] += VALID_FOR
+    checks.clear()
+    _load()
+    return list(checks)
+
+
+def test_a_miss_reuses_settings_passes_until_an_input_changes(host, now, settings_checks):
+    store, path, document = host
+    assert _miss(now, settings_checks) == ["fleet", "host"]  # fleet settings, then the merge
+    assert _miss(now, settings_checks) == []
+    assert store.reads == 2  # HQ is still read on every miss
+    store.publish(SHARED_FLEET + "delimiter: /\n")
+    assert _miss(now, settings_checks) == ["fleet", "host"]
+    assert _miss(now, settings_checks) == []
+    path.write_text(json.dumps({**document, "work": {"validation_slots": 3}}))
+    assert _miss(now, settings_checks) == ["host"]  # the merge alone
+
+
+def test_an_invalid_merge_is_never_remembered(host, now, settings_checks):
+    store, _, _ = host
+    store.publish(SHARED_FLEET + "unknown_core: 1\n")
+    for _ in range(2):
+        with pytest.raises(config.ConfigError, match="schema_additionalProperties"):
+            _miss(now, settings_checks)
+        assert settings_checks == ["fleet"]
+
+
+def test_a_fleet_only_host_override_is_refused_despite_a_warm_record(host, now):
+    _, path, document = host
+    _load()
+    override = {**document, "delimiter": "-"}
+    with config_store._remembered_validation():  # plant: the merge with the override "passed"
+        merged = config_store.deep_merge({"hq": {"mode": "dolt-server"}}, override)
+        validation_verdicts.record("settings", validation_verdicts.mapping_key("host", merged))
+    path.write_text(json.dumps(override))
+    for _ in range(2):
+        now[0] += VALID_FOR
+        with pytest.raises(config.ConfigError, match="fleet-only"):
+            _load()

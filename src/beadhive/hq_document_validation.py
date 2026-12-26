@@ -25,6 +25,7 @@ from .beadyard_identity import DOCUMENT_PATH, BeadyardIdentityError, parse_docum
 from .complexity import tier_names
 from .hive_schema_contracts import HiveSchemaRecord
 from .host_manifest_contracts import DEPRECATED_ROLE_ALIASES, HostManifest
+from .modules.config.adapters import validation_verdicts
 from .modules.config.application import plugin_settings
 from .modules.config.application.resolution import (
     ConfigResolutionError,
@@ -385,6 +386,10 @@ def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
 
     if not isinstance(documents, tuple):
         raise DocumentValidationError("snapshot", "<root>", "tuple_required")
+    # Each document's own checks are remembered for these exact ordered bytes (bh-kynhns);
+    # the checks across documents run every time.
+    key = validation_verdicts.documents_key(documents)
+    remembered = validation_verdicts.passed("documents", key)
     seen: set[str] = set()
     for document in documents:
         if not isinstance(document, FleetConfigDocument):
@@ -394,10 +399,13 @@ def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
         if document.path in seen:
             raise DocumentValidationError("snapshot", "<root>", "duplicate_path")
         seen.add(document.path)
-        validate_document(document.path, document.content)
+        if not remembered:
+            validate_document(document.path, document.content)
     if "fleet.yaml" not in seen:
         raise DocumentValidationError("snapshot", "fleet.yaml", "required")
     _check_fleet_json_matches(documents)
+    if not remembered:
+        validation_verdicts.record("documents", key)
 
 
 def _check_fleet_json_matches(documents: tuple[FleetConfigDocument, ...]) -> None:
