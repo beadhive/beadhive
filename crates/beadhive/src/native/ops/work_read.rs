@@ -42,8 +42,8 @@
 //!   the port runs `bd` as above. The authority banner is written after `bd` has answered
 //!   and before any output, or when a signal ends the command, so a delegation after `bd`
 //!   ran prints nothing and the payload, which runs `bd` again, prints it once. The
-//!   interrupts are caught while `bd` runs ([`Interrupts`]): `bd` is killed and reaped,
-//!   `SIGINT` ends with 130 and any other signal is died of.
+//!   interrupts are caught while `bd` runs ([`Interrupts`]): `bd` has a short grace, then
+//!   is killed, and reaped; `SIGINT` ends with 130 and any other signal is died of.
 //! - **The Beads API route** ([`read`], [`show_json`], [`super::beads_api`]): a `--json`
 //!   read of a hive that routes to the API is asked over it first, after the same
 //!   prelude. Its delegations (a forward marker included) are decided before anything is
@@ -67,7 +67,7 @@ use crate::native::pyio::Interpreter;
 use crate::native::{capture, Context, Env, Finished, Forward, Handled, Written};
 
 /// `bd.run`'s default bound (`timeout=120.0`).
-const BD_TIMEOUT: Duration = Duration::from_mins(2);
+pub(crate) const BD_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// The bound on a `git` query the hive resolution runs. The payload's has none (it would
 /// wait as long as git takes); past this one the port delegates rather than hang.
@@ -162,11 +162,13 @@ pub(super) fn bd_read_prelude(
     if ctx.env.git_may_trace() {
         return Err("a git that may record its runs (decided before git runs)");
     }
+    if ctx.closed_stream {
+        return Err("a standard output or error closed at start (/dev/null stands there now)");
+    }
     if host.from_entry {
         passthrough::linux_only()?;
         passthrough::no_inherited_descriptors()?;
         passthrough::locale_left_alone(&ctx.env)?;
-        passthrough::no_telemetry_overlay(&ctx.cwd)?;
     }
     Ok(host)
 }
@@ -466,6 +468,29 @@ fn absent(err: &io::Error) -> bool {
     )
 }
 
+/// `worktree._bead_kind`'s own query, with git's stderr left where the payload leaves it:
+/// on the terminal. Anything but a silent yes or no (a checkout that is missing or
+/// broken) delegates.
+pub(super) fn checkout_readable(dir: &Path, bead: &str) -> Result<(), Refusal> {
+    const UNREADABLE: Refusal =
+        "a hive checkout git cannot read (git's own words are the payload's)";
+    let out = capture::capture(
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["show-ref", "--verify", "--quiet"])
+            .arg(format!("refs/heads/wt/bead/epic/{bead}"))
+            .stdin(Stdio::null()),
+        GIT_BOUND,
+    )
+    .map_err(|_| UNREADABLE)?;
+    if matches!(out.status.code(), Some(0 | 1)) && out.stderr.is_empty() && out.stdout.is_empty() {
+        Ok(())
+    } else {
+        Err(UNREADABLE)
+    }
+}
+
 /// `Err` when `dir` is a checkout with a forward marker, or when that cannot be told.
 fn not_forwarded(dir: &Path) -> Result<(), Refusal> {
     let out = capture::capture(
@@ -615,7 +640,7 @@ pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured,
         command.env("GIT_WORKSPACE", root);
     }
     let mut interrupts = Interrupts::arm()?;
-    let out = capture::capture_watched(&mut command, BD_TIMEOUT, &mut || interrupts.pending());
+    let out = capture::capture_watched(&mut command, ctx.bd_timeout, &mut || interrupts.pending());
     // From here a signal acts by default; one that arrived before is still seen.
     interrupts.release();
     let interrupted = match (&out, interrupts.pending()) {
@@ -948,6 +973,26 @@ mod tests {
             assert_eq!(setup_gate(&Env::of(&[]), &host).is_ok(), ok, "{cache}");
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_beads_api_is_not_asked_on_an_entry_hit() {
+        let ctx = ctx(&[("LANG", "C.UTF-8")], Path::new("/"));
+        let hive = Hive {
+            entry: json!({"prefix": "fx"}),
+            dir: PathBuf::from("/nonexistent/hive"),
+        };
+        let args = ["show", "fx-abc1", "--json"].map(String::from);
+        let asked = |from_entry| {
+            let host = HostConfig {
+                paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
+                doc: json!({"schema_version": 1}),
+                from_entry,
+            };
+            api_read(&ctx, &host, &hive, &args).unwrap().is_some()
+        };
+        assert!(asked(false));
+        assert!(!asked(true));
     }
 
     #[test]

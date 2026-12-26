@@ -96,12 +96,13 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use beadhive::native::config::{entry, subset, unpublished};
 use beadhive::native::{
-    closed_stderr_for_conformance, closed_stdout_for_conformance, decide_for_conformance,
-    decide_merged_for_conformance, partly_writable_for_conformance, raised_for_conformance,
-    unwritable_for_conformance,
+    closed_stderr_for_conformance, closed_stdout_for_conformance, decide_bounded_for_conformance,
+    decide_for_conformance, decide_merged_for_conformance, partly_writable_for_conformance,
+    raised_for_conformance, run_for_conformance, unwritable_for_conformance,
 };
 use serde_json::{json, Value};
 
@@ -1959,16 +1960,22 @@ fn lookups_answer_as_python(world: &World, cases: &[Case]) -> Vec<Value> {
     let ask = Ask {
         streams: true,
         closed_stdout: true,
+        full: true,
         env: Some(world.env()),
         ..Ask::default()
     };
     let report = oracle_asking(&root, world, FLEET, cases, &[], &ask);
     python_wrote_an_answerable_entry(&report, &world.env(), cases);
     let python = served(&report, cases);
-    let native = native_in_a_planted_child(world, &report, cases);
+    let runs: Vec<Value> = cases
+        .iter()
+        .map(|c| json!({"argv": c.argv, "cwd": world.text(c.cwd)}))
+        .collect();
+    let native = native_runs_in_a_child(world, &report, &runs, &world.env(), true);
     let list = |key: &str| at(&report, key).as_array().unwrap().clone();
+    let full_err = list("full_stderr");
     let (merged, no_err, no_out) = (list("merged"), list("closed_stderr"), list("closed_stdout"));
-    let runs = python_runs(&report, "served");
+    let python_bd = python_runs(&report, "served");
     let no_err_runs = python_runs(&report, "closed_stderr");
     for (i, (case, ours)) in cases.iter().zip(&native).enumerate() {
         if is_ready(case) {
@@ -2006,8 +2013,15 @@ fn lookups_answer_as_python(world: &World, cases: &[Case]) -> Vec<Value> {
             ),
             "{case:?}: stderr closed"
         );
+        // stderr on a full device: native can write no byte of the banner, so it hands
+        // the command to the payload, which ends with 120.
         assert_eq!(
-            (runs.get(i), no_err_runs.get(i)),
+            (at(ours, "full_err"), at(full_err.get(i).unwrap(), "code")),
+            (&json!({"unwritten": true}), &json!(120)),
+            "{case:?}: stderr full"
+        );
+        assert_eq!(
+            (python_bd.get(i), no_err_runs.get(i)),
             (Some(&1), Some(&0)),
             "{case:?}: Python's bd"
         );
@@ -2208,10 +2222,9 @@ fn a_shell_without_the_roots_answers_as_python() {
     assert_eq!(issue, given);
 }
 
-/// What native hands over before `bd` starts, with nothing written: a checkout whose
-/// writes are forwarded, and no `bd` to start.
+/// What native hands over before `bd` starts, with nothing written, each for its reason.
 #[test]
-fn a_forwarded_checkout_or_a_missing_bd_delegates_before_bd() {
+fn a_lookup_in_doubt_delegates_before_bd() {
     let Some(root) = checkout_root() else {
         return skipped();
     };
@@ -2222,17 +2235,191 @@ fn a_forwarded_checkout_or_a_missing_bd_delegates_before_bd() {
         case(&["work", "list", "--hive", "wd"]),
     ];
     let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let bd_runs = || fs::read_to_string(world.root.join(BD_RUNS)).map_or(0, |t| t.lines().count());
+    let delegated = |case: &Case, more: Value, reason: &str| {
+        let before = bd_runs();
+        let (_, ours) = one_lookup_with(&world, case, (&package, &purelib), &more);
+        assert_eq!(ours, Some(json!({"delegated": reason})), "{case:?} {more}");
+        assert_eq!(bd_runs(), before, "{case:?} {more}: bd ran");
+    };
+    let mut c_locale = world.env();
+    c_locale.retain(|(k, _)| k != "LANG");
+    c_locale.push(("LANG".into(), "C".into()));
+    let overlay = world.root.join("cwd/.bh/otel.env");
+    for case in &cases {
+        delegated(
+            case,
+            json!({"env": c_locale}),
+            "a C or POSIX locale (the payload adds LC_CTYPE to bd's environment)",
+        );
+        delegated(
+            case,
+            json!({"inherit": true}),
+            "a descriptor bd would inherit (the payload closes it; this cannot)",
+        );
+        fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        fs::write(&overlay, "").unwrap();
+        delegated(
+            case,
+            json!({}),
+            "a worktree telemetry overlay startup would load",
+        );
+        fs::remove_file(&overlay).unwrap();
+    }
     let marker = world.root.join(REPO).join(".git/bh");
     fs::create_dir_all(&marker).unwrap();
     fs::write(marker.join("forward.json"), "{}").unwrap();
-    for ours in native_in_a_planted_child(&world, &report, &cases) {
-        assert!(at(&ours, "delegated").is_string(), "{ours}");
-        assert_eq!(at(&ours, "bd_runs"), &json!([0, 0, 0, 0]), "{ours}");
+    for case in &cases {
+        delegated(case, json!({}), "a forward marker (bd goes to the primary)");
     }
     fs::remove_dir_all(&marker).unwrap();
+    // A checkout git cannot read: its error line is the payload's to print.
+    fs::rename(
+        world.root.join(REPO).join(".git"),
+        world.root.join("set-aside"),
+    )
+    .unwrap();
+    let unreadable = "a hive checkout git cannot read (git's own words are the payload's)";
+    delegated(&cases[1], json!({}), unreadable);
+    fs::remove_dir_all(world.root.join(REPO)).unwrap();
+    delegated(&cases[1], json!({}), unreadable);
     fs::remove_file(world.root.join("bin/bd")).unwrap();
     for ours in native_in_a_planted_child(&world, &report, &cases) {
         assert!(at(&ours, "delegated").is_string(), "{ours}");
+    }
+}
+
+/// Without HQ too, `work brief` hands a checkout git cannot read to the payload.
+#[test]
+fn off_a_hit_a_brief_of_a_missing_checkout_delegates() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = plain_world("no-checkout", FAKE_BD);
+    let cases = [case(&["work", "brief", "wd-1", "--hive", "wd"])];
+    let ask = Ask {
+        writes: Writes::Never,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    fs::remove_dir_all(world.root.join(REPO)).unwrap();
+    let native = native_in_a_planted_child(&world, &report, &cases);
+    assert_eq!(
+        at(native.first().unwrap(), "delegated"),
+        "a hive checkout git cannot read (git's own words are the payload's)"
+    );
+}
+
+/// The planted `bd` that never ends.
+const STUCK_BD: &str = "#!/bin/sh\necho \"$*\" >> '@COUNT@'\nexec sleep 150\n";
+
+/// A `bd` past its bound is the engine's timeout result, here with the bound shortened:
+/// the words still name the 120 s. (The full wait against Python is the opt-in test.)
+#[test]
+fn an_overrun_bd_is_the_engines_timeout_result() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("overrun", "", STUCK_BD);
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+    ];
+    // The entry alone is wanted, written by a read that starts no `bd`.
+    let writer = [case(&["config", "get", "work.max_commits"])];
+    let report = oracle(&root, &world, FLEET, &writer, &[]);
+    let (package, purelib) = payload(&report);
+    for (case, code, last) in [
+        (&cases[0], 124, "bd show wd-1 timed out after 120s"),
+        (&cases[1], 1, "\u{2717} no such bead: wd-1\n"),
+    ] {
+        let more = json!({"limit_ms": 200});
+        let (_, ours) = one_lookup_with(&world, case, (&package, &purelib), &more);
+        let ours = ours.unwrap();
+        assert_eq!(at(&ours, "code"), &json!(code), "{case:?}: {ours}");
+        let stderr = at(&ours, "stderr").as_str().unwrap();
+        assert!(stderr.ends_with(last), "{case:?}: {stderr:?}");
+    }
+}
+
+/// The interrupts are let go once `bd` has ended: a later signal acts by default.
+#[test]
+fn a_signal_after_bd_ended_acts_by_default() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("released", "");
+    let cases = [case(&["work", "issue", "wd-1", "--hive", "wd"])];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let more = json!({"then": "TERM"});
+    let (done, ours) = one_lookup_with(&world, &cases[0], (&package, &purelib), &more);
+    assert_eq!(at(&ours.unwrap(), "code"), &json!(0));
+    assert_eq!(done.status.signal(), Some(15), "the signal was swallowed");
+}
+
+const CLOSED_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_CLOSED_JOB";
+
+/// The child half: [`run_for_conformance`] on this process's own streams. A no-op unless
+/// [`CLOSED_JOB`] names a job.
+#[test]
+fn closed_stream_child() {
+    let Some(job) = std::env::var_os(CLOSED_JOB) else {
+        return;
+    };
+    let spec: Value = serde_json::from_slice(&fs::read(job).unwrap()).unwrap();
+    let dir = |key: &str| PathBuf::from(at(&spec, key).as_str().unwrap());
+    let args: Vec<OsString> = strings(at(&spec, "argv"))
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let answered = run_for_conformance(&args, NOW, &dir("package"), &dir("purelib"));
+    fs::write(dir("out"), json!({"code": answered}).to_string()).unwrap();
+}
+
+/// A lookup started with stdout or stderr closed is the payload's: the runtime has put
+/// `/dev/null` there. A redirection to `/dev/null` is not that, and answers.
+#[test]
+fn a_lookup_started_with_a_closed_stream_delegates() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("closed", "");
+    let cases = [case(&["work", "issue", "wd-1", "--hive", "wd"])];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let (package, purelib) = payload(&report);
+    let (job, out) = (
+        world.root.join("closed-job.json"),
+        world.root.join("closed-out.json"),
+    );
+    let spec = json!({
+        "argv": cases[0].argv, "package": package, "purelib": purelib, "out": out,
+    });
+    fs::write(&job, spec.to_string()).unwrap();
+    for (redirect, code) in [
+        ("", json!(0)),
+        (">/dev/null", json!(0)),
+        ("2>/dev/null", json!(0)),
+        ("1>&-", Value::Null),
+        ("2>&-", Value::Null),
+    ] {
+        let _ = fs::remove_file(&out);
+        let done = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("exec \"$0\" \"$@\" {redirect}"))
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "closed_stream_child", "--test-threads=1"])
+            .env_clear()
+            .envs(world.env())
+            .env(CLOSED_JOB, &job)
+            .current_dir(world.root.join("cwd"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let answered: Value = serde_json::from_slice(&fs::read(&out).unwrap())
+            .unwrap_or_else(|err| panic!("{redirect:?}: {err}: {done:?}"));
+        assert_eq!(at(&answered, "code"), &code, "{redirect:?}");
     }
 }
 
@@ -2265,14 +2452,25 @@ fn one_lookup_child() {
         .into_iter()
         .map(OsString::from)
         .collect();
-    let answer = decide_for_conformance(
-        &args,
-        os_pairs(&vars),
-        &dir("cwd"),
-        NOW,
-        &dir("package"),
-        &dir("purelib"),
-    );
+    // A descriptor a child of this process would inherit.
+    let _inherited = spec.get("inherit").map(|_| {
+        let file = fs::File::open(dir("out").with_file_name("one-job.json")).unwrap();
+        rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).unwrap();
+        file
+    });
+    let (cwd, package, purelib) = (dir("cwd"), dir("package"), dir("purelib"));
+    let answer = match spec.get("limit_ms").and_then(Value::as_u64) {
+        Some(limit) => decide_bounded_for_conformance(
+            &args,
+            os_pairs(&vars),
+            &cwd,
+            NOW,
+            &package,
+            &purelib,
+            Duration::from_millis(limit),
+        ),
+        None => decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib),
+    };
     let answer = match answer {
         Ok((stdout, stderr, code)) => json!({
             "stdout": String::from_utf8(stdout).unwrap(),
@@ -2282,20 +2480,42 @@ fn one_lookup_child() {
         Err(reason) => json!({"delegated": reason}),
     };
     fs::write(dir("out"), answer.to_string()).unwrap();
+    // A signal after the port is done with it: it must end this process.
+    if spec.get("then").is_some() {
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    }
 }
 
 /// One native decision for `case` in a child holding the world's environment: how the
 /// child ended, and the answer it wrote (`None` when it died first).
 fn one_lookup(world: &World, case: &Case, payload: (&Path, &Path)) -> (Output, Option<Value>) {
+    one_lookup_with(world, case, payload, &json!({}))
+}
+
+/// [`one_lookup`] with more of the job: an `env` for the decision, `inherit`, `limit_ms`
+/// or `then` ([`one_lookup_child`]).
+fn one_lookup_with(
+    world: &World,
+    case: &Case,
+    payload: (&Path, &Path),
+    more: &Value,
+) -> (Output, Option<Value>) {
     let (job, out) = (
         world.root.join("one-job.json"),
         world.root.join("one-out.json"),
     );
     let _ = fs::remove_file(&out);
-    let spec = json!({
+    let mut spec = json!({
         "env": world.env(), "argv": case.argv, "cwd": world.text(case.cwd),
         "package": payload.0, "purelib": payload.1, "out": out,
     });
+    for (key, value) in more.as_object().unwrap() {
+        spec.as_object_mut()
+            .unwrap()
+            .insert(key.clone(), value.clone());
+    }
     fs::write(&job, spec.to_string()).unwrap();
     let done = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -2364,6 +2584,8 @@ fn a_signal_while_bd_runs_ends_it_and_prints_the_banner() {
     let cases = [
         case(&["work", "list", "--hive", "wd", "--status", "INT"]),
         case(&["work", "list", "--hive", "wd", "--status", "TERM"]),
+        case(&["work", "list", "--hive", "wd", "--status", "HUP"]),
+        case(&["work", "list", "--hive", "wd", "--status", "QUIT"]),
     ];
     let report = oracle(&root, &world, FLEET, &cases, &[]);
     let python = at(&report, "served").as_array().unwrap().clone();
@@ -2392,8 +2614,13 @@ fn a_signal_while_bd_runs_ends_it_and_prints_the_banner() {
             }
             assert_eq!(at(&ours, "code"), &json!(130), "{case:?}");
         } else {
-            assert_eq!(done.status.signal(), Some(15), "{case:?}");
-            assert_eq!(at(python.get(i).unwrap(), "code"), &json!(-15), "{case:?}");
+            let signal = [0, 15, 1, 3].get(i).copied().unwrap();
+            assert_eq!(done.status.signal(), Some(signal), "{case:?}");
+            assert_eq!(
+                at(python.get(i).unwrap(), "code"),
+                &json!(-signal),
+                "{case:?}"
+            );
             assert_eq!(String::from_utf8_lossy(&done.stderr), banner, "{case:?}");
         }
     }

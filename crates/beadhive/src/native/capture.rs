@@ -52,12 +52,9 @@ pub(crate) enum Watched {
     Interrupted(i32),
 }
 
-/// SIGINT's number, which XSI fixes at 2 on every Unix.
-const SIGINT: i32 = 2;
-
-/// How long a SIGINT leaves the child to end by itself before it is killed (`Popen`'s
-/// `_sigint_wait_secs`).
-const SIGINT_GRACE: Duration = Duration::from_millis(250);
+/// How long an interrupt leaves the child to end by itself before it is killed
+/// (`Popen`'s `_sigint_wait_secs`): `bd show` writes `.beads/last-touched` as it ends.
+const GRACE: Duration = Duration::from_millis(250);
 
 /// How often a wait on a pipe looks for a signal.
 const LOOK: Duration = Duration::from_millis(5);
@@ -90,7 +87,7 @@ pub(crate) fn capture_watched(
     let stderr = drain(child.stderr.take());
     let status = match wait_until(&mut child, deadline, interrupt) {
         Ok(status) => status.ok_or(OVERRAN)?,
-        Err(signal) => return Ok(Watched::Interrupted(end_on(&mut child, signal))),
+        Err(signal) => return Ok(Watched::Interrupted(end_on(&mut child, signal, GRACE))),
     };
     let mut both = Vec::with_capacity(2);
     for reader in [stdout, stderr] {
@@ -107,14 +104,11 @@ pub(crate) fn capture_watched(
     }))
 }
 
-/// Ends the child for `signal`, as `subprocess.run` ends it on a `KeyboardInterrupt`
-/// (a SIGINT leaves it a moment first), and hands the signal back.
-fn end_on(child: &mut Child, signal: i32) -> i32 {
-    if signal == SIGINT {
-        let deadline = Instant::now().checked_add(SIGINT_GRACE);
-        // Ignore a second interrupt here: the child is killed either way.
-        let _ = wait_until(child, deadline, &mut || None);
-    }
+/// Ends the child for `signal`: `grace` to end by itself, then the kill, and the reap.
+fn end_on(child: &mut Child, signal: i32, grace: Duration) -> i32 {
+    let deadline = Instant::now().checked_add(grace);
+    // A second interrupt is not heeded here: the child is killed either way.
+    let _ = wait_until(child, deadline, &mut || None);
     let _ = child.kill();
     let _ = child.wait();
     signal
@@ -222,6 +216,18 @@ mod tests {
             collected(reader, None, &mut || None).unwrap(),
             Ok(b"all of it".to_vec())
         );
+    }
+
+    #[test]
+    fn an_interrupted_child_gets_its_grace_and_no_longer() {
+        // It ends by itself inside the grace: not killed.
+        let mut quick = Command::new("true").spawn().unwrap();
+        assert_eq!(end_on(&mut quick, 15, Duration::from_mins(1)), 15);
+        assert!(quick.wait().unwrap().success());
+        // It does not: killed and reaped.
+        let mut slow = Command::new("sleep").arg("150").spawn().unwrap();
+        assert_eq!(end_on(&mut slow, 1, Duration::ZERO), 1);
+        assert!(!slow.wait().unwrap().success());
     }
 
     #[test]

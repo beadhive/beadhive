@@ -646,7 +646,7 @@ fn nothing_at(path: &Path, present: &'static str) -> Result<(), &'static str> {
 
 /// No telemetry overlay that startup could load into bd's environment: none in `cwd` or
 /// any directory above it (the seat worktree it would come from is one of them).
-pub(super) fn no_telemetry_overlay(cwd: &Path) -> Result<(), &'static str> {
+fn no_telemetry_overlay(cwd: &Path) -> Result<(), &'static str> {
     for dir in cwd.ancestors() {
         for overlay in TELEMETRY_OVERLAYS {
             nothing_at(&dir.join(overlay), "a worktree telemetry overlay")?;

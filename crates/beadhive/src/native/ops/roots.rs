@@ -10,9 +10,9 @@
 //!   does a port that starts `bd`.
 //! - **Worktrees** (`config_paths.worktrees_root`, `$BH_WORKTREES` empty, Linux):
 //!   `<temp>/bh-worktrees` in ephemeral mode (the default) when `worktrees.allow_tmpfs`
-//!   or `$BH_WORKTREES_ALLOW_TMPFS` opts in, when `<temp>` is not memory-backed
-//!   (`statfs(2)` of its nearest existing ancestor is neither tmpfs nor ramfs), or when
-//!   it already holds worktrees; else `worktrees.path`, else `<home>/worktrees`.
+//!   opts in, when `<temp>` is not memory-backed (`statfs(2)` of its nearest existing
+//!   ancestor is neither tmpfs nor ramfs), or when it already holds worktrees; else
+//!   `worktrees.path`, else `<home>/worktrees`.
 //!
 //! Anything a probe cannot tell delegates.
 
@@ -134,8 +134,15 @@ fn holds_clones(root: &Path) -> Result<bool, Refusal> {
     for provider in subdirectories(root)? {
         for org in subdirectories(&provider)? {
             for repo in subdirectories(&org)? {
-                if stat(&repo.join(".git"))?.is_some() {
+                // The payload finds `.git` by listing the folder: one that can be entered
+                // and not listed is skipped there, and a link leading nowhere is listed.
+                fs::read_dir(&repo).map_err(|_| "a root the port cannot list")?;
+                let git = repo.join(".git");
+                if stat(&git)?.is_some() {
                     return Ok(true);
+                }
+                if git.symlink_metadata().is_ok() {
+                    return Err("a .git link that leads nowhere");
                 }
             }
         }
@@ -218,16 +225,9 @@ fn default_root(env: &Env, home: &Path, doc: &Value) -> Result<String, Refusal> 
     };
     if flag("ephemeral", true)? {
         let temp = temp_dir(env)?.join("bh-worktrees");
-        let opted_in = env
-            .text("BH_WORKTREES_ALLOW_TMPFS")
-            .map_err(|()| "a flag variable that is not UTF-8")?
-            .is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            });
-        if opted_in || flag("allow_tmpfs", false)? || !memory_backed(&temp)? || in_use(&temp)? {
+        // `$BH_WORKTREES_ALLOW_TMPFS` opts in too; no port runs with it set
+        // ([`Env::startup_doubt`]).
+        if flag("allow_tmpfs", false)? || !memory_backed(&temp)? || in_use(&temp)? {
             return text(temp);
         }
     }
@@ -244,6 +244,11 @@ fn default_root(env: &Env, home: &Path, doc: &Value) -> Result<String, Refusal> 
 /// `tempfile.gettempdir()`: the first of `$TMPDIR`, `$TEMP`, `$TMP` and `/tmp`. One that
 /// is not a directory this process can write delegates, rather than walk the list on.
 fn temp_dir(env: &Env) -> Result<PathBuf, Refusal> {
+    temp_dir_with(env, has_room)
+}
+
+/// [`temp_dir`] with the room probe handed in.
+fn temp_dir_with(env: &Env, room: fn(&Path) -> bool) -> Result<PathBuf, Refusal> {
     let mut chosen = "/tmp";
     for name in ["TMPDIR", "TEMP", "TMP"] {
         let value = env
@@ -256,8 +261,7 @@ fn temp_dir(env: &Env) -> Result<PathBuf, Refusal> {
     }
     let access = rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK;
     let path = Path::new(chosen);
-    if normal(chosen) && is_dir(path)? && rustix::fs::access(path, access).is_ok() && has_room(path)
-    {
+    if normal(chosen) && is_dir(path)? && rustix::fs::access(path, access).is_ok() && room(path) {
         Ok(path.to_path_buf())
     } else {
         Err("a temp directory the payload would pass over")
@@ -380,6 +384,40 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_full_temp_file_system_is_passed_over() {
+        let world = Scratch::new("room");
+        let temp = world.text("");
+        let temp = temp.trim_end_matches('/');
+        let env = Env::of(&[("TMPDIR", temp)]);
+        assert_eq!(temp_dir_with(&env, |_| true).unwrap(), Path::new(temp));
+        assert!(temp_dir_with(&env, |_| false).is_err());
+        assert!(has_room(&world.0));
+        if cfg!(target_os = "linux") {
+            // procfs holds no blocks: nothing can be made there.
+            assert!(!has_room(Path::new("/proc")));
+        }
+    }
+
+    #[test]
+    fn a_repository_folder_the_payload_reads_otherwise_delegates() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let world = Scratch::new("doubt");
+        let repo = world.dir("w/github/o/r");
+        let root = world.0.join("w");
+        std::os::unix::fs::symlink("nowhere", repo.join(".git")).unwrap();
+        assert!(holds_clones(&root).is_err());
+        fs::remove_file(repo.join(".git")).unwrap();
+        fs::create_dir(repo.join(".git")).unwrap();
+        assert!(holds_clones(&root).unwrap());
+        fs::set_permissions(&repo, fs::Permissions::from_mode(0o100)).unwrap();
+        // Root lists it anyway.
+        if fs::read_dir(&repo).is_err() {
+            assert!(holds_clones(&root).is_err());
+        }
+        fs::set_permissions(&repo, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]

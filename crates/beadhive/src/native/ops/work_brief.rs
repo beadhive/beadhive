@@ -7,10 +7,13 @@
 //!   and the port prints that refusal. `locate` also derives the bead's branch and
 //!   worktree directory, which `brief` never prints; the only way that can change the
 //!   outcome is a worktree probe (`Path.exists`) that raises, so the port makes the same
-//!   probe in every root the payload may pick and delegates on any failure other than
-//!   "absent". The branch is formatted from `worktrees.bead_branch`, where a bad template
-//!   ends the command, so any template but the default delegates. A bead id outside plain
-//!   ASCII letters, digits, `-`, `.` and `_` delegates.
+//!   probe under the payload's worktree root ([`super::roots`]) and delegates on any
+//!   failure other than "absent". `locate` also asks git for the bead's container branch
+//!   with git's stderr left on the terminal, so a checkout git cannot read delegates
+//!   ([`work_read::checkout_readable`]). The branch is formatted from
+//!   `worktrees.bead_branch`, where a bad template ends the command, so any template but
+//!   the default delegates. A bead id outside plain ASCII letters, digits, `-`, `.` and
+//!   `_` delegates.
 //! - The bead is `bd -C <hive> show <id> --json` (`bd.show`): a failed `bd` (one a signal
 //!   ended or that overran its bound included) is "no such bead" (`✗ no such bead: <id>`
 //!   on stderr, exit 1), as is an answer `json.loads` refuses (`bd.json` returns `None`)
@@ -42,10 +45,11 @@
 //! [`super::work_read`].
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
+use super::roots;
 use super::work_read::{self, Hive, Stop};
 use crate::native::argv::Invocation;
 use crate::native::config::HostConfig;
@@ -67,6 +71,7 @@ fn answer(invocation: &Invocation, ctx: &Context) -> Result<Finished, Stop> {
         return Err(Stop::Delegate("a bead id outside the plain characters"));
     }
     let hive = work_read::bead_hive(&host, ctx, invocation.text("hive").unwrap_or_default())?;
+    work_read::checkout_readable(&hive.dir, bead)?;
     probe_worktree(ctx, &host, &hive, bead)?;
     let answer = match work_read::show_json(ctx, &host, &hive, bead)? {
         work_read::Shown::Bead(answer) => answer,
@@ -215,37 +220,6 @@ pub(super) fn leaf(bead: &str) -> String {
     leaf.trim_matches('-').to_string()
 }
 
-/// Every root `config.worktrees_roots()` may name on Linux: `$BH_WORKTREES`, else the
-/// disk root `<home>/worktrees` and each temp directory `tempfile.gettempdir()` may pick,
-/// under `bh-worktrees`.
-fn worktree_roots(ctx: &Context, host: &HostConfig) -> Result<Vec<PathBuf>, &'static str> {
-    if !cfg!(target_os = "linux") {
-        return Err("worktree roots off Linux (the payload weighs a macOS legacy root)");
-    }
-    let var = |name: &str| {
-        ctx.env
-            .text(name)
-            .map_err(|()| "a path variable that is not UTF-8")
-    };
-    if let Some(root) = var("BH_WORKTREES")? {
-        if root.starts_with('~') {
-            return Err("a BH_WORKTREES that needs `~` expanded");
-        }
-        return Ok(vec![PathBuf::from(root)]);
-    }
-    let mut roots = vec![host.paths.home.join("worktrees")];
-    let mut temps: Vec<PathBuf> = Vec::new();
-    for name in ["TMPDIR", "TEMP", "TMP"] {
-        if let Some(dir) = var(name)? {
-            temps.push(PathBuf::from(dir));
-        }
-    }
-    temps.extend(["/tmp", "/var/tmp", "/usr/tmp"].map(PathBuf::from));
-    temps.push(ctx.cwd.clone());
-    roots.extend(temps.into_iter().map(|t| t.join("bh-worktrees")));
-    Ok(roots)
-}
-
 /// `worktree.wt_dir(entry, leaf)` probes `<root>/<provider>/<org>/<repo>/<leaf>` with
 /// `Path.exists`, which raises on anything but an absent path: delegate on those.
 fn probe_worktree(
@@ -264,18 +238,19 @@ fn probe_worktree(
         .join(field("org"))
         .join(field("repo"))
         .join(leaf(bead));
-    for root in worktree_roots(ctx, host)? {
-        match std::fs::metadata(root.join(&rel)) {
-            Ok(_) => {}
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(_) => return Err("a worktree probe that would raise"),
+    let root = roots::worktrees_root(&ctx.env, &host.paths.home, &host.doc)?;
+    match std::fs::metadata(Path::new(&root).join(rel)) {
+        Ok(_) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
         }
+        Err(_) => Err("a worktree probe that would raise"),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -285,7 +260,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::native::{config, Env};
+    use crate::native::{config, Context, Env};
 
     fn host(doc: Value) -> HostConfig {
         HostConfig {
@@ -293,6 +268,31 @@ mod tests {
             doc,
             from_entry: false,
         }
+    }
+
+    #[test]
+    fn the_worktree_probe_looks_under_the_configured_root() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = std::env::temp_dir().join(format!("bh-probe-{}", std::process::id()));
+        let shut = base.join("root/github/o/r");
+        std::fs::create_dir_all(&shut).unwrap();
+        let doc = json!({"worktrees": {"ephemeral": false, "path": base.join("root")}});
+        let hive = Hive {
+            entry: json!({"provider": "github", "org": "o", "repo": "r"}),
+            dir: base.clone(),
+        };
+        let ctx = Context::new(Env::of(&[]), base.clone());
+        let probe = || probe_worktree(&ctx, &host(doc.clone()), &hive, "fx-1");
+        if cfg!(target_os = "linux") {
+            assert_eq!(probe(), Ok(()));
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o0)).unwrap();
+            // Root reads it anyway.
+            if std::fs::read_dir(&shut).is_err() {
+                assert_eq!(probe(), Err("a worktree probe that would raise"));
+            }
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

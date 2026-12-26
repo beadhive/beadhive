@@ -133,9 +133,9 @@ row to Python in planted worlds:
 Sections the factory's merged config holds beyond the subset (names read on 2026-12-26,
 bh-col6v0), and what Python does with each on `bd show|comments|list|search` and
 `work issue|brief|list`. `bd` never held the config to the subset ([its audit](#passthrough)).
-The sections below also change
-only what `config get`, `worktree path` and `hive context` answer; the "for the work lookups"
-notes are what a port of them on a hit has to do. A section absent from this table delegates.
+The sections below change what `config get`, `worktree path`, `hive context` and the work
+lookups answer; the "for the work lookups" notes say what the work ports do about each. A
+section absent from this table delegates.
 Config diagnostics at startup (retired or out-of-range values) are counted by the writer, and an
 entry with any is a miss.
 
@@ -245,21 +245,27 @@ audited sections; a locale that is not UTF-8 or one CPython would change for `bd
 directory; an interpreter the shim has not measured; a forward marker; a hive kind the port
 does not interpret (`hq`, `fork`); and a host that is not Linux.
 
+With or without HQ, the port also delegates before `bd` when stdout or stderr was closed when
+`bh` started (the runtime puts `/dev/null` there; one opened both for reading and writing
+reads as closed too), and `work brief` when git cannot read the hive's checkout silently (a
+missing or broken one, whose error line Python leaves on the terminal).
+
 While `bd` runs, `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` to `bh` are caught (one the
-parent ignores stays ignored). `bd` is killed and reaped, so none runs on without the 120 s
-limit; `SIGINT` ends with `130` and the banner, any other signal prints the banner and ends
-`bh` by that signal. A `bd` that hangs or keeps a pipe open ends as in Python: status `124`,
-`bd <args> timed out after 120s` (`work brief`: `no such bead`, exit 1).
+parent ignores stays ignored). `bd` has 0.25 s to end by itself (`bd show` writes
+`.beads/last-touched` as it ends), then is killed; it is reaped before `bh` ends, so none runs
+on without the 120 s limit. `SIGINT` ends with `130` and the banner, any other signal prints
+the banner and ends `bh` by that signal. A `bd` that hangs or keeps a pipe open ends as in
+Python: status `124`, `bd <args> timed out after 120s` (`work brief`: `no such bead`, exit 1).
 
 ### Differences from Python, for the operator {#work-differences}
 
 | Case | Python | Native |
 |---|---|---|
 | The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text, as the passthrough does. |
-| `kill -9` of `bh` while `bd` runs | The banner is already out. `bd` runs on. | No banner. `bd` runs on. |
+| `kill -9` of `bh`, or any signal `bh` does not catch, while `bd` runs | The banner is already out. `bd` runs on. | No banner. `bd` runs on. |
 | A signal before `bd` starts or after it has ended, the answer not yet written | The banner is already out. | `bh` dies of the signal with no banner. |
-| `SIGTERM`, `SIGHUP`, `SIGQUIT` while `bd` runs | The banner, then dies of the signal; `bd` runs on with no limit left on it. | Kills and reaps `bd`, then the banner and the same death. |
-| stderr cannot be written | Exit 1, `bd` never starts. | Same status, but `bd` has run once. |
+| `SIGTERM`, `SIGHUP`, `SIGQUIT` to `bh` while `bd` runs, with or without HQ | Dies of the signal (after the banner on an HQ host); `bd` runs on with no limit left on it. | Gives `bd` 0.25 s, kills and reaps it, then dies of the same signal (after the banner). |
+| stderr cannot be written, on a hit | `bd` never starts; exit 1 on a closed pipe, 120 on a full device. | `bd` has run once. A closed pipe: exit 1. A full device: nothing could be written, so the command is delegated and Python ends with 120. |
 | `bd` output that is not UTF-8; an unreadable pipe | A traceback or an error after one `bd`. | Delegates after `bd` ran: `bd` runs twice, the banner prints once. |
 | `work brief`: a successful answer that serde refuses and `json.loads` may accept (`NaN`, `Infinity`, a number out of range, deep nesting, a lone surrogate) | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
 | `work brief`: a field that is a list or a mapping | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
@@ -269,12 +275,13 @@ limit; `SIGINT` ends with `130` and the banner, any other signal prints the bann
 
 With `GIT_WORKSPACE` blank the root is Python's: `~/workspace` when it holds clones (a
 `*/*/*/.git` below it, or a registered hive whose clone is there), else `<home>/ws`; a
-`git_workspace` section delegates, as does a root that does not exist. The walk stops at the
-first `.git`; only a `~/workspace` holding no clone is listed to its third level. With
-`BH_WORKTREES` empty the worktree root is `<temp>/bh-worktrees` (ephemeral, and opted into
-RAM, or on a disk, or already in use), else `worktrees.path`, else `<home>/worktrees`. The
-temp directory is the first of `TMPDIR`, `TEMP`, `TMP` and `/tmp`; one the process cannot
-write, or on a full file system, delegates. Linux only.
+`git_workspace` section delegates, as does a root that does not exist, a repository folder that
+cannot be listed and a `.git` link that leads nowhere (Python finds `.git` by listing). The walk
+stops at the first `.git`; only a `~/workspace` holding no clone is listed to its third level.
+With `BH_WORKTREES` empty the worktree root is `<temp>/bh-worktrees` (ephemeral, and opted into
+RAM, or on a disk, or already in use), else `worktrees.path`, else `<home>/worktrees`. The temp
+directory is the first of `TMPDIR`, `TEMP`, `TMP` and `/tmp`; one the process cannot write, or
+on a full file system, delegates. Linux only.
 
 `GIT_EDITOR`, which agent shells export, is admitted by name by `hive context` and
 `worktree path`: no answer depends on it. Every other `GIT_*` variable outside their short list
@@ -431,7 +438,7 @@ What is not closed, and why:
 | A brief field that is a list or a mapping | Native delegates after `bd show --json` ran. | Python prints `repr()`. `--json` prints no tip, so the second run costs time only. |
 | A non-ASCII digit in `work ready`'s truncation notice | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
-| Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice; a native brief records one query fewer than the payload (its `_bead_kind` runs `git show-ref`). | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
+| Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice. | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
 | **Unresolved, needs operator acceptance:** a write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
 | A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. `bd` has then already run once, and the payload runs it again: for a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`), and for `work brief` (its first echo on `/dev/full`), whose `bd show --json` runs twice and prints no tip in JSON mode. A forward without `--json` (`work issue`, `work list`, `work ready`) runs bd 1.3.4's `maybeShowTip` twice: the first run may print a tip (captured by the shim, never written) and record it as shown, a tip nobody saw, which the second run may then leave out. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
 | A write that fails on a terminal (`EIO` after a hangup), or with `EAGAIN` (a non-blocking stream) | Not tested. Before any byte native delegates; after one it exits as in the rows above, without the `✗` line or the exit's words for an errno it does not word (`EAGAIN`). | Not reproducible in a planted world without a terminal; a non-blocking standard stream is set by the parent. |

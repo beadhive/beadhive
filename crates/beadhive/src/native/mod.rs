@@ -38,6 +38,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub(crate) mod argv;
 pub mod capture;
@@ -232,6 +233,10 @@ pub(crate) struct Context {
     pub(crate) workspace: OnceCell<String>,
     /// The signal that interrupted a port's `bd`.
     pub(crate) interrupted: OnceCell<i32>,
+    /// The bound on a port's `bd` (the engine's 120 s; a conformance test shortens it).
+    pub(crate) bd_timeout: Duration,
+    /// Stdout or stderr was closed when this process started ([`closed_at_start`]).
+    pub(crate) closed_stream: bool,
 }
 
 impl Context {
@@ -244,6 +249,8 @@ impl Context {
             startup: OnceCell::new(),
             workspace: OnceCell::new(),
             interrupted: OnceCell::new(),
+            bd_timeout: ops::BD_TIMEOUT,
+            closed_stream: false,
         }
     }
 }
@@ -460,6 +467,30 @@ fn conformance_context(
     ctx
 }
 
+/// [`decide_for_conformance`] with a port's `bd` bounded by `limit`, so that an overrun
+/// can be seen without waiting out the engine's 120 s (tests only).
+///
+/// # Errors
+///
+/// The delegation reason.
+#[doc(hidden)]
+pub fn decide_bounded_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+    limit: Duration,
+) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
+    let mut ctx = conformance_context(vars, cwd, now, package, purelib);
+    ctx.bd_timeout = limit;
+    match decide(args, &ctx) {
+        Handled::Done(done) => done.split(),
+        Handled::Delegate(reason) => Err(reason),
+    }
+}
+
 /// The conformance seam (tests only; not part of any interface): the native decision for
 /// `args` under exactly `vars` in `cwd`, with the schema-2 entry reader's wall clock
 /// fixed at `now` and the payload it checks an entry's `code` against fixed at `package`
@@ -643,6 +674,24 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     run_with(args, config::entry::Inputs::default()).map(ExitCode::from)
 }
 
+/// Whether stdout or stderr was closed when this process started. The Rust runtime
+/// opens `/dev/null`, for reading and writing, on a closed standard descriptor before
+/// `main`; a shell redirection to `/dev/null` opens it for writing alone. A `/dev/null`
+/// the parent opened both ways reads as closed, which only delegates.
+#[cfg(unix)]
+fn closed_at_start() -> bool {
+    use rustix::fs::{fcntl_getfl, fstat, stat, OFlags};
+
+    let Ok(null) = stat("/dev/null") else {
+        return false;
+    };
+    let reopened = |fd: std::os::fd::BorrowedFd<'_>| {
+        fstat(fd).is_ok_and(|s| s.st_rdev == null.st_rdev && s.st_mode == null.st_mode)
+            && fcntl_getfl(fd).is_ok_and(|flags| flags & OFlags::RWMODE == OFlags::RDWR)
+    };
+    reopened(std::io::stdout().as_fd()) || reopened(std::io::stderr().as_fd())
+}
+
 /// [`run`] in this process's environment, directory and standard streams with the entry
 /// reader's clock and payload fixed (tests only; not part of any interface): the exit
 /// status, or `None` for a delegation. For the `bh bd` passthrough, whose banner and bd
@@ -671,6 +720,7 @@ fn run_with(args: &[OsString], entry: config::entry::Inputs) -> Option<u8> {
     };
     let mut ctx = Context::new(env, cwd);
     ctx.entry = entry;
+    ctx.closed_stream = closed_at_start();
     let decided = decide(args, &ctx);
     let Handled::Done(finished) = decided else {
         // The fallback counter (opt-in; a lookup in `ctx.env` while off). It can never

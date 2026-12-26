@@ -9,6 +9,8 @@
 //! [`Handled`]: the finished output, or a delegation decided before anything is printed or
 //! changed.
 
+pub(crate) use work_read::BD_TIMEOUT;
+
 use super::argv::Invocation;
 use super::{Context, Handled};
 
