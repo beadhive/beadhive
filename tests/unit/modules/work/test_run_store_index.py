@@ -474,6 +474,103 @@ def test_an_index_that_cannot_be_opened_answers_through_the_scan(root, tmp_path)
     _same(fs, index)
 
 
+# ---- a lookup racing another process (bh-oa40zv) -----------------------------------------------
+
+
+def _green_then(root: Path) -> tuple[FilesystemRunStore, run_store_index.SqliteIndexRunStore]:
+    fs = FilesystemRunStore(root)
+    index = _index(root)
+    index.write_manifest(_manifest("run-a"))
+    assert index.latest_run(RunQuery(tree="tree"))["run_id"] == "run-a"
+    return fs, index
+
+
+def _red() -> dict:
+    return _manifest("run-b", verdict="red", exit_code=1, finished_at="2026-12-20T00:00:09+00:00")
+
+
+def _newest(index) -> str:
+    return index.latest_run(RunQuery(command_hash="hash", tree="tree"))["run_id"]
+
+
+def test_a_red_added_after_the_listing_keeps_its_row_and_is_returned(root, monkeypatch) -> None:
+    fs, index = _green_then(root)
+    fs.write_manifest(_manifest("run-c", tree="other"))  # makes the lookup reconcile
+    listing = index._listing
+
+    def list_then_add_red():
+        names = listing()
+        monkeypatch.setattr(index, "_listing", listing)
+        other = _index(root)
+        other.write_manifest(_red())
+        assert _newest(other) == "run-b"
+        return names
+
+    monkeypatch.setattr(index, "_listing", list_then_add_red)
+
+    assert _newest(index) == "run-b"
+    assert _row_count(index) == 3 and index.verify() == []
+
+
+def _lose_the_red_row(index) -> None:
+    with _db(index) as db:
+        db.execute("DELETE FROM runs WHERE run_id = 'run-b'")
+
+
+@pytest.mark.parametrize("disturbed", [1, run_store_index.LOOKUP_ATTEMPTS])
+def test_a_row_removed_between_reconcile_and_select_is_not_answered_from(
+    root, monkeypatch, disturbed
+) -> None:
+    """Retried once; disturbed on every attempt, the scan answers."""
+    _fs, index = _green_then(root)
+    index.write_manifest(_red())
+    refresh, calls = index._refresh_unsettled, []
+
+    def refresh_then_lose(db):
+        refresh(db)
+        calls.append(None)
+        if len(calls) <= disturbed:
+            _lose_the_red_row(index)
+
+    monkeypatch.setattr(index, "_refresh_unsettled", refresh_then_lose)
+
+    assert _newest(index) == "run-b"
+    assert len(calls) == min(disturbed + 1, run_store_index.LOOKUP_ATTEMPTS)
+
+
+def test_a_lost_row_is_noticed_while_the_names_are_unchanged(root) -> None:
+    _fs, index = _green_then(root)
+    index.write_manifest(_red())
+    assert _newest(index) == "run-b"
+    _lose_the_red_row(index)
+
+    assert _newest(index) == "run-b"
+    assert index.verify() == []
+
+
+def test_a_locked_index_costs_a_lookup_the_short_wait_then_the_scan_answers(
+    root, monkeypatch
+) -> None:
+    fs, index = _green_then(root)
+    fs.write_manifest(_red())  # the lookup now needs the write lock
+    assert run_store_index.LOOKUP_BUSY_TIMEOUT_MS < run_store_index.BUSY_TIMEOUT_MS
+    monkeypatch.setattr(run_store_index, "LOOKUP_BUSY_TIMEOUT_MS", 0)
+    real_connect, waits = sqlite3.connect, []
+    holder = real_connect(index.index_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+
+    def connect(*args, **kwargs):
+        waits.append(kwargs["timeout"])
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(run_store_index.sqlite3, "connect", connect)
+    try:
+        assert _newest(index) == "run-b"
+    finally:
+        holder.close()
+    assert waits == [0]
+
+
 # ---- rebuild and the audit trail ---------------------------------------------------------------
 
 
