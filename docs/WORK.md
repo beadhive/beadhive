@@ -493,7 +493,9 @@ it runs `uv cache clean <names>` for the workspace packages only (names derived 
 `[tool.uv.workspace]` members and the root project, never a list), keeping third-party wheels and
 build backends; live `.venv` directories keep their hard-linked copies. uv's own cache lock is
 awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's `disk` record as
-`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it. Chosen over building with caching disabled,
+`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it.
+A cache cleaned in the last 6 h is not cleaned again while free space leaves room above the disk
+floor (see CONFIGURATION). Chosen over building with caching disabled,
 which would also refetch every third-party wheel. The clean runs only on a quiet host
 (bh-55z75u.3): it takes every host validation slot and every `quiesce_locks` file exclusively for
 the clean, and on Linux needs no other `uv`/`uvx` process of the user running; otherwise it is

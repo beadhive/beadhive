@@ -1,0 +1,332 @@
+{
+ "verb": "work approve",
+ "started": "20261225T221800Z",
+ "rc": 0,
+ "wall": 7.617,
+ "cpu_total": 4.254,
+ "load_start": 11.65576171875,
+ "load_end": 11.68359375,
+ "phases_wall": {
+  "python_other": 0.281,
+  "import": 2.218,
+  "config": 0.088,
+  "git": 0.035,
+  "http": 1.578,
+  "bd": 2.598,
+  "guard": 0.321,
+  "py_start": 0.051,
+  "py_exit": 0.447
+ },
+ "phases_cpu_bh_process": {
+  "python_other": 0.281,
+  "import": 2.217,
+  "config": 0.088,
+  "git": 0.004,
+  "http": 0.014,
+  "bd": 0.011,
+  "guard": 0.001,
+  "py_start": 0.051
+ },
+ "calls": {
+  "bd|bd gate resolve": {
+   "n": 1,
+   "wall": 1.221,
+   "child_cpu": 0.229
+  },
+  "sleep|sleep": {
+   "n": 29,
+   "wall": 1.218,
+   "child_cpu": 0.0
+  },
+  "http|http local GET /v0/beads/ready": {
+   "n": 2,
+   "wall": 1.174,
+   "child_cpu": 0.0
+  },
+  "bd|bd gate list": {
+   "n": 1,
+   "wall": 1.149,
+   "child_cpu": 0.467
+  },
+  "guard|bd sql [fence]": {
+   "n": 1,
+   "wall": 0.321,
+   "child_cpu": 0.204
+  },
+  "bd|bd sql": {
+   "n": 1,
+   "wall": 0.228,
+   "child_cpu": 0.214
+  },
+  "http|http local PATCH /v0/beads/issues/x": {
+   "n": 1,
+   "wall": 0.216,
+   "child_cpu": 0.0
+  },
+  "http|http local GET /v0/beads/issues/x": {
+   "n": 2,
+   "wall": 0.18,
+   "child_cpu": 0.0
+  },
+  "config|config.load": {
+   "n": 17,
+   "wall": 0.106,
+   "child_cpu": 0.0
+  },
+  "git|git rev-parse": {
+   "n": 3,
+   "wall": 0.02,
+   "child_cpu": 0.018
+  },
+  "git|git worktree list": {
+   "n": 1,
+   "wall": 0.01,
+   "child_cpu": 0.009
+  },
+  "git|git show-ref": {
+   "n": 1,
+   "wall": 0.006,
+   "child_cpu": 0.006
+  },
+  "http|http local GET /healthz": {
+   "n": 2,
+   "wall": 0.006,
+   "child_cpu": 0.0
+  },
+  "http|http local GET /v0/beads/context": {
+   "n": 2,
+   "wall": 0.003,
+   "child_cpu": 0.0
+  }
+ },
+ "timeline [start_s, label, wall_s, child_cpu_s]": [
+  [
+   2.047,
+   "git rev-parse",
+   0.007,
+   0.007
+  ],
+  [
+   2.058,
+   "git show-ref",
+   0.006,
+   0.006
+  ],
+  [
+   2.345,
+   "git rev-parse",
+   0.006,
+   0.006
+  ],
+  [
+   2.391,
+   "git rev-parse",
+   0.006,
+   0.006
+  ],
+  [
+   2.399,
+   "git worktree list",
+   0.01,
+   0.009
+  ],
+  [
+   3.804,
+   "bd gate list",
+   1.149,
+   0.467
+  ],
+  [
+   5.032,
+   "bd sql [fence]",
+   0.321,
+   0.204
+  ],
+  [
+   5.355,
+   "bd sql",
+   0.228,
+   0.214
+  ],
+  [
+   5.585,
+   "bd gate resolve",
+   1.221,
+   0.229
+  ],
+  [
+   5.586,
+   "sleep",
+   0.001,
+   0.0
+  ],
+  [
+   5.588,
+   "sleep",
+   0.002,
+   0.0
+  ],
+  [
+   5.59,
+   "sleep",
+   0.004,
+   0.0
+  ],
+  [
+   5.594,
+   "sleep",
+   0.009,
+   0.0
+  ],
+  [
+   5.603,
+   "sleep",
+   0.016,
+   0.0
+  ],
+  [
+   5.619,
+   "sleep",
+   0.032,
+   0.0
+  ],
+  [
+   5.651,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   5.701,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   5.751,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   5.801,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   5.852,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   5.902,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   5.952,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.002,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.052,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.103,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.153,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.203,
+   "sleep",
+   0.051,
+   0.0
+  ],
+  [
+   6.254,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.304,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.354,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.404,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.454,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.505,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.555,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.605,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.655,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.705,
+   "sleep",
+   0.05,
+   0.0
+  ],
+  [
+   6.755,
+   "sleep",
+   0.05,
+   0.0
+  ]
+ ]
+}
