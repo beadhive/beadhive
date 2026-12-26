@@ -111,12 +111,40 @@ def _same_file(clone: Path, written: Path, path: str, exec_bit: bool) -> bool:
         return False
 
 
-def hidden_edits(clone: Path, *, timeout: float | None = None) -> list[str]:
+def _environment() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def marks(clone: Path, paths: list[str]) -> dict[str, tuple[str, ...]]:
+    """Which of ``assume-unchanged`` and ``skip-worktree`` the index of ``clone`` sets on each of
+    ``paths``.  Raises when git cannot tell."""
+    listed = subprocess.run(
+        ["git", "-C", str(clone), "--literal-pathspecs", "ls-files", "-v", "-z", "--", *paths],
+        env=_environment(),
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+    ).stdout
+    found = {}
+    for entry in filter(None, listed.split("\0")):
+        tag, path = entry[0], entry[2:]
+        assume = ("assume-unchanged",) if tag.islower() else ()
+        found[path] = assume + (("skip-worktree",) if tag.upper() == "S" else ())
+    return found
+
+
+def hidden_edits(
+    clone: Path, *, timeout: float | None = None, heed_file_mode: bool = True
+) -> list[str]:
     """The files of the checkout at ``clone`` marked assume-unchanged or skip-worktree whose
     content is not that of ``HEAD``: what ``git status`` leaves out and a removal would delete.
     A marked file that is not there holds nothing, as in a sparse checkout. Raises when git
-    cannot tell."""
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    cannot tell.
+
+    ``heed_file_mode`` is for a removal: without it, before git writes the files again, the exec
+    bit counts also under ``core.fileMode=false``."""
+    environment = _environment()
     settings = [word for setting in COPY_SETTINGS for word in ("-c", setting)]
 
     def git(*args, index=None, text_input=None):
@@ -153,7 +181,9 @@ def hidden_edits(clone: Path, *, timeout: float | None = None) -> list[str]:
         names = "".join(f"{path}\0" for path in present)
         for unmark in ("--no-assume-unchanged", "--no-skip-worktree"):
             answer("update-index", unmark, "-z", "--stdin", index=index, text_input=names)
-        paths, error = edited_paths(clone, "HEAD", "HEAD", index, git, heed_file_mode=True)
+        paths, error = edited_paths(
+            clone, "HEAD", "HEAD", index, git, heed_file_mode=heed_file_mode
+        )
     if error:
         raise OSError(error.strip()[:200])
     return sorted(set(paths) & set(present))

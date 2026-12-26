@@ -191,6 +191,8 @@ def test_classify_entry_partial_state_outcome_matrix(
         return []
 
     monkeypatch.setattr(worktree.precious, "scan_precious", scan_precious)
+    # the rows' paths are invented: the rest of the scan would read them, and hold them
+    monkeypatch.setattr(worktree.precious, "_submodule_files", lambda _root, _configured: [])
     monkeypatch.setattr(worktree, "is_merged", lambda _entry, branch, base: (branch, base))
     monkeypatch.setattr(
         worktree,
@@ -366,6 +368,34 @@ def test_classify_entry_propagates_precious_scan_failure_before_classification(m
         worktree._classify_entry(entry, rows, {})
 
     assert caught.value is error
+
+
+def test_a_path_whose_dot_git_vanished_and_has_no_record_is_held(tmp_path, monkeypatch):
+    """The folder loses its ``.git`` between the listing and the scan, and no record of a gone
+    worktree answers for it: the files were seen, the rest of the check cannot be, so it holds."""
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    entry = {"prefix": "mr"}
+    rows = [("mr", str(tree), "wt/bead/issue/a")]
+
+    monkeypatch.setattr(worktree.registry, "hive_key", lambda _entry: "github/acme/repo")
+    monkeypatch.setattr(metadata, "read_fleet", lambda _cfg, _keys, ttl: {})
+    _use_store(monkeypatch, InMemoryBeadStateLookup({"a": _CLOSED}))
+    monkeypatch.setattr(worktree, "_wt_dirty", lambda _path: False)
+    monkeypatch.setattr(worktree.precious, "scan_precious", lambda _path, **_kwargs: [])
+    monkeypatch.setattr(worktree, "is_merged", lambda _entry, _branch, _base: True)
+    monkeypatch.setattr(
+        worktree,
+        "bead_and_parent",
+        lambda _entry, _path, integration, branch="": ("a", integration),
+    )
+
+    [status] = worktree._classify_entry(entry, rows, {})
+
+    assert status.classification is wt_status.WtClassification.HELD
+    assert status.safe is False
+    [held] = status.precious
+    assert held.category == "unscanned" and "cannot be listed" in held.note
 
 
 def test_disposition_relation_readback_normalizes_exact_storage_directions(monkeypatch):

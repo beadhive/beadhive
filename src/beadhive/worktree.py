@@ -666,6 +666,7 @@ def _do_add(
         if new_branch:
             handle = service.create(WorktreeSpec(main, br, target, start_point))
         else:
+            _worktree_cleanup.impl_free_for_attach(entry, main, target, br)
             handle = service.attach(WorktreeSpec(main, br, target))
     except WorktreeManagerError as exc:
         # Time + tag the create. The error path used to raise BEFORE any emission (always-"ok"
@@ -892,15 +893,23 @@ def hidden_edit_note(target: Path) -> str:
     """What to add to "is it clean?" before a write into ``target``: ``""``, or the edits that
     ``git status`` does not show and a reset overwrites (bh-0vrrr3)."""
     try:
-        edited = tracked_edits.hidden_edits(Path(target))
+        edited = tracked_edits.hidden_edits(Path(target), heed_file_mode=False)
+        marks = tracked_edits.marks(Path(target), edited) if edited else {}
     except (OSError, subprocess.SubprocessError) as exc:
         return f"its files hidden from git status could not be checked ({type(exc).__name__})"
     if not edited:
         return ""
     names = ", ".join(map(precious._printable, edited[:10]))
+    commands = []
+    for mark in ("assume-unchanged", "skip-worktree"):
+        if files := [name for name in edited if mark in marks.get(name, ())]:
+            words = " ".join(
+                shlex.quote(name) if name.isprintable() else "<file>" for name in files[:10]
+            )
+            commands.append(f"`git update-index --no-{mark} -- {words}`")
     return (
-        f"edited, hidden from git status: {names}; "
-        "`git update-index --no-assume-unchanged <file>` or `--no-skip-worktree <file>` "
+        f"edited, hidden from git status: {names}; {' and '.join(commands)} "
+        "(names are relative to the worktree root) "
         "shows the edit to git, then commit or discard it"
     )
 
@@ -2663,6 +2672,11 @@ def remove(hive, ref, force=False, as_json=False, *, discard=False, judged=False
 def removal_blocker(path) -> str:
     """Compatibility facade for ``worktree_cleanup.impl_removal_blocker``."""
     return _worktree_cleanup.impl_removal_blocker(path)
+
+
+def has_record(entry, path) -> bool:
+    """Compatibility facade for ``worktree_cleanup.has_record``."""
+    return _worktree_cleanup.has_record(entry, path)
 
 
 def removal_loss(cfg, entry, path, *, uncommitted: bool = False, purge: bool = False):

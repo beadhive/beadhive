@@ -13,6 +13,35 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.15 (2026-12-26)
+
+### Fix
+
+- **arch**: keep component label answers when flat groups exist
+- **tests**: read EINVAL from pidfd_open as gone unless the process lives (bh-o4hf12)
+- **worktree**: never read a held record that changed as an empty one (bh-foutnw)
+- **build**: clear only the build's own worktree record (bh-foutnw)
+- **worktree**: drop a gone record by its own directory, never by path (bh-foutnw)
+- **worktree**: see staged work in a submodule store with no checkout (bh-foutnw)
+- **worktree**: keep the record of a missing worktree that holds work (bh-foutnw)
+- **worktree**: name every file before a landing offers --discard (bh-wdb4f6)
+- **worktree**: keep what only a submodule holds (bh-wdb4f6)
+- **worktree**: print update-index commands that work, and hold a write for a lost exec bit (bh-wdb4f6)
+- **worktree**: say how to go on from a hidden edit, and heed core.fileMode (bh-0vrrr3)
+- **worktree**: keep a worktree with edits that git status does not show (bh-0vrrr3)
+- **validation**: read a run manifest again after a failed read
+- **validation**: keep the run index from answering with an older run
+- **work**: hold what a stopped rebase or merge keeps out of sight
+- **work**: keep a worktree whose commits nothing else reaches
+- **work**: say the right way on from a rejection, and list gates once (bh-dglmiz)
+- **work**: a rejection wins over an approval made at the same moment (bh-dglmiz)
+- **validation**: skip a uv reclaim only while there is room to spare
+
+### Perf
+
+- **validation**: scan the run history once on a verdict miss
+- **validation**: rate-limit the uv cache reclaim by last clean
+
 ## v0.54.14 (2026-12-26)
 
 ### Feat

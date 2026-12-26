@@ -533,7 +533,7 @@ but it **never unregisters**. `managed_repos` — and every other host's clone o
 left completely untouched; only this host's own clone and managed worktrees go away.
 
 ```sh
-bh hive reclaim <hive> [--dry-run] [--backup] [--confirm] [--purge]
+bh hive reclaim <hive> [--dry-run] [--backup] [--confirm] [--purge] [--discard]
 ```
 
 Use it when this host no longer wants to keep a local copy of a hive that should stay

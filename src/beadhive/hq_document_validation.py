@@ -25,6 +25,7 @@ from .beadyard_identity import DOCUMENT_PATH, BeadyardIdentityError, parse_docum
 from .complexity import tier_names
 from .hive_schema_contracts import HiveSchemaRecord
 from .host_manifest_contracts import DEPRECATED_ROLE_ALIASES, HostManifest
+from .modules.config.adapters import validation_verdicts
 from .modules.config.application import plugin_settings
 from .modules.config.application.resolution import (
     ConfigResolutionError,
@@ -380,11 +381,17 @@ def validate_document(path: str, content: str) -> None:
     raise DocumentValidationError("document", "<root>", "unsupported_path")
 
 
-def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
-    """Validate every ordered raw document; never derive a replacement snapshot."""
+def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> bool:
+    """Validate every ordered raw document; never derive a replacement snapshot.
+
+    ``False``: the per-document checks were remembered from an earlier process, not run."""
 
     if not isinstance(documents, tuple):
         raise DocumentValidationError("snapshot", "<root>", "tuple_required")
+    # Each document's own checks are remembered for these exact ordered bytes (bh-kynhns);
+    # the checks across documents run every time.
+    key = validation_verdicts.documents_key(documents)
+    remembered = validation_verdicts.passed("documents", key)
     seen: set[str] = set()
     for document in documents:
         if not isinstance(document, FleetConfigDocument):
@@ -394,10 +401,15 @@ def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
         if document.path in seen:
             raise DocumentValidationError("snapshot", "<root>", "duplicate_path")
         seen.add(document.path)
-        validate_document(document.path, document.content)
+        if not remembered:
+            validate_document(document.path, document.content)
     if "fleet.yaml" not in seen:
         raise DocumentValidationError("snapshot", "fleet.yaml", "required")
     _check_fleet_json_matches(documents)
+    if remembered:
+        return False
+    validation_verdicts.record("documents", key)
+    return True
 
 
 def _check_fleet_json_matches(documents: tuple[FleetConfigDocument, ...]) -> None:
@@ -473,7 +485,8 @@ def validate_documents_memoized(documents: tuple[FleetConfigDocument, ...]) -> N
         if key in _validated_snapshots:
             _validated_snapshots.move_to_end(key)
             return
-    validate_documents(documents)
+    if validate_documents(documents) is False:
+        return  # as for the carrier: a remembered pass is not a live one to memoize
     with _validated_snapshots_lock:
         _validated_snapshots[key] = None
         while len(_validated_snapshots) > _VALIDATED_SNAPSHOTS_MAX:

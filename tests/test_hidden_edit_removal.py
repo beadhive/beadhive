@@ -21,7 +21,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -41,8 +43,11 @@ pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 __all__ = ["beads", "fakebd", "git_env", "hive", "reclaim_hive_tree"]
 
 MARKS = ["assume-unchanged", "skip-worktree"]
-#: how a refusal that ``git status`` cannot explain says to go on
-WAY_ON = "`git update-index --no-assume-unchanged <file>` or `--no-skip-worktree <file>`"
+
+
+def _way_on(mark: str, words: str) -> str:
+    """The command a refusal that ``git status`` cannot explain says to go on with."""
+    return f"`git update-index --no-{mark} -- {words}`"
 
 
 @pytest.fixture(autouse=True)
@@ -363,7 +368,7 @@ def test_a_stale_child_with_a_hidden_edit_is_not_re_pointed(behind, monkeypatch,
 
     assert (behind / "app.cfg").read_text() == DUMMY
     output = _output(capsys)
-    assert "app.cfg" in output and WAY_ON in output
+    assert _way_on("assume-unchanged", "app.cfg") in output
 
 
 def test_a_seat_with_a_hidden_edit_is_not_refreshed(behind, monkeypatch, capsys):
@@ -373,7 +378,7 @@ def test_a_seat_with_a_hidden_edit_is_not_refreshed(behind, monkeypatch, capsys)
     outcome = worktree.refresh_container({}, "work", "ahead")
 
     assert outcome.status == "dirty" and "app.cfg" in outcome.detail
-    assert WAY_ON in outcome.detail
+    assert _way_on("assume-unchanged", "app.cfg") in outcome.detail
     assert (behind / "app.cfg").read_text() == DUMMY
     assert (behind / "dir" / "in.txt").read_bytes() == b"one\ntwo\n"
 
@@ -387,7 +392,34 @@ def test_a_refine_refuses_a_hidden_edit(hive, fakebd, capsys):
         work.refine(bead=BEAD, plan="", autosquash=True, since="", dry_run=False, hive="myrepo")
 
     output = _output(capsys)
-    assert "change.txt" in output and WAY_ON in output
+    assert _way_on("assume-unchanged", "change.txt") in output
+
+
+# -- the commands that say how to go on -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "marked",
+    [("assume-unchanged",), ("skip-worktree",), ("assume-unchanged", "skip-worktree")],
+    ids="+".join,
+)
+@pytest.mark.parametrize("name", ["plain.cfg", "-dash.cfg", "two words; $(no).cfg", "*.cfg"])
+def test_the_printed_commands_show_the_edit_to_git(repo, name, marked):
+    (repo / name).write_bytes(b"one\n")
+    _git("add", "--", f":(literal){name}", cwd=repo)
+    _git("commit", "-qm", "a name", cwd=repo)
+    for mark in marked:
+        _git("update-index", f"--{mark}", "--", name, cwd=repo)
+    (repo / name).write_text(DUMMY)
+
+    note = worktree.hidden_edit_note(repo)
+
+    assert "names are relative to the worktree root" in note
+    commands = note.split("`")[1::2]
+    assert commands == [_way_on(mark, shlex.quote(name)).strip("`") for mark in marked]
+    for command in commands:
+        subprocess.run(command, shell=True, cwd=repo, check=True)
+    assert _git("status", "--porcelain", "-z", cwd=repo).stdout == f" M {name}\0"
 
 
 # -- file modes -----------------------------------------------------------------------------------
@@ -468,3 +500,17 @@ def test_a_comparison_that_fails_raises(repo, monkeypatch):
 
     with pytest.raises(OSError, match="planted failure"):
         tracked_edits.hidden_edits(repo)
+
+
+@pytest.mark.parametrize("mark", MARKS)
+def test_a_lost_exec_bit_holds_a_write_where_git_ignores_modes(repo, mark):
+    """git writes the file again with the mode of the tree, so the change would be lost."""
+    (repo / "app.cfg").chmod(0o755)
+    _git("commit", "-qam", "executable", cwd=repo)
+    _git("config", "core.fileMode", "false", cwd=repo)
+    _mark(repo, mark, "app.cfg")
+    (repo / "app.cfg").chmod(0o644)
+    os.utime(repo / "app.cfg", ns=(1, 1))
+
+    assert _way_on(mark, "app.cfg") in worktree.hidden_edit_note(repo)
+    assert tracked_edits.hidden_edits(repo) == []  # a removal heeds core.fileMode
