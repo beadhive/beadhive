@@ -235,6 +235,9 @@ pub(crate) struct Context {
     pub(crate) interrupted: OnceCell<i32>,
     /// The bound on a port's `bd` (the engine's 120 s; a conformance test shortens it).
     pub(crate) bd_timeout: Duration,
+    /// How long an interrupted `bd` has to end by itself ([`capture::GRACE`]; a
+    /// conformance test lengthens it, so that a slow host cannot decide its outcome).
+    pub(crate) bd_grace: Duration,
 }
 
 impl Context {
@@ -248,6 +251,7 @@ impl Context {
             workspace: OnceCell::new(),
             interrupted: OnceCell::new(),
             bd_timeout: ops::BD_TIMEOUT,
+            bd_grace: capture::GRACE,
         }
     }
 }
@@ -464,8 +468,9 @@ fn conformance_context(
     ctx
 }
 
-/// [`decide_for_conformance`] with a port's `bd` bounded by `limit`, so that an overrun
-/// can be seen without waiting out the engine's 120 s (tests only).
+/// [`decide_for_conformance`] with a port's `bd` bounded by `limit` and given `grace`
+/// after a signal, so that an overrun and an interrupt can be seen without depending on
+/// how fast the host is (tests only).
 ///
 /// # Errors
 ///
@@ -478,10 +483,11 @@ pub fn decide_bounded_for_conformance(
     now: f64,
     package: &Path,
     purelib: &Path,
-    limit: Duration,
+    (limit, grace): (Duration, Duration),
 ) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
     let mut ctx = conformance_context(vars, cwd, now, package, purelib);
     ctx.bd_timeout = limit;
+    ctx.bd_grace = grace;
     match decide(args, &ctx) {
         Handled::Done(done) => done.split(),
         Handled::Delegate(reason) => Err(reason),
@@ -730,6 +736,12 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn a_port_gives_an_interrupted_bd_a_quarter_second() {
+        let ctx = Context::new(Env::of(&[]), PathBuf::new());
+        assert_eq!(ctx.bd_grace, Duration::from_millis(250));
+    }
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
         Context::new(Env::of(pairs), PathBuf::from("/"))

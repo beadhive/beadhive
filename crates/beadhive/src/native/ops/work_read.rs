@@ -637,7 +637,9 @@ pub(super) fn bd(ctx: &Context, dir: &Path, args: &[String]) -> Result<Captured,
         command.env("GIT_WORKSPACE", root);
     }
     let mut interrupts = Interrupts::arm()?;
-    let out = capture::capture_watched(&mut command, ctx.bd_timeout, &mut || interrupts.pending());
+    let out = capture::capture_watched(&mut command, ctx.bd_timeout, ctx.bd_grace, &mut || {
+        interrupts.pending()
+    });
     // From here a signal acts by default; one that arrived before is still seen.
     interrupts.release();
     let interrupted = match (&out, interrupts.pending()) {

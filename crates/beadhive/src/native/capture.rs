@@ -37,7 +37,7 @@ pub const UNREADABLE: Refusal = "a child pipe that could not be read";
 /// caller delegates, unless it reads one as the payload reads it.
 #[doc(hidden)]
 pub fn capture(command: &mut Command, bound: Duration) -> Result<Output, Refusal> {
-    match capture_watched(command, bound, &mut || None)? {
+    match capture_watched(command, bound, GRACE, &mut || None)? {
         Watched::Done(output) => Ok(output),
         Watched::Interrupted(_) => Err(UNREADABLE),
     }
@@ -54,12 +54,13 @@ pub(crate) enum Watched {
 
 /// How long an interrupt leaves the child to end by itself before it is killed
 /// (`Popen`'s `_sigint_wait_secs`): `bd show` writes `.beads/last-touched` as it ends.
-const GRACE: Duration = Duration::from_millis(250);
+pub(crate) const GRACE: Duration = Duration::from_millis(250);
 
 /// How often a wait on a pipe looks for a signal.
 const LOOK: Duration = Duration::from_millis(5);
 
-/// [`capture`], asking `interrupt` between waits whether a signal arrived.
+/// [`capture`], asking `interrupt` between waits whether a signal arrived, and then
+/// giving the child `grace` to end by itself.
 ///
 /// # Errors
 ///
@@ -67,6 +68,7 @@ const LOOK: Duration = Duration::from_millis(5);
 pub(crate) fn capture_watched(
     command: &mut Command,
     bound: Duration,
+    grace: Duration,
     interrupt: &mut dyn FnMut() -> Option<i32>,
 ) -> Result<Watched, Refusal> {
     let start = Instant::now();
@@ -87,7 +89,7 @@ pub(crate) fn capture_watched(
     let stderr = drain(child.stderr.take());
     let status = match wait_until(&mut child, deadline, interrupt) {
         Ok(status) => status.ok_or(OVERRAN)?,
-        Err(signal) => return Ok(Watched::Interrupted(end_on(&mut child, signal, GRACE))),
+        Err(signal) => return Ok(Watched::Interrupted(end_on(&mut child, signal, grace))),
     };
     let mut both = Vec::with_capacity(2);
     for reader in [stdout, stderr] {
