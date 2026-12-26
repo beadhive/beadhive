@@ -249,6 +249,11 @@ def _event_text(plan: RetirePlan, event: RetireEvent) -> str:
     if code == "discarded":
         verb = "would discard" if plan.dry_run else "discarded"
         return f"  {verb} from {facts['path']}: {facts['files']}"
+    if code == "held_record":
+        return (
+            f"  ⚠ {facts['holds']}; it goes into {facts['archive']} with the clone, where "
+            f"`{config.BINARY_ALIAS} hive archive prune` deletes it by age"
+        )
     if code == "changed_since_assessed":
         return f"✗ refusing: {facts['path']} changed since it was assessed; it was kept"
     if code == "purge":
@@ -572,7 +577,7 @@ def _teardown_and_dispose(
     # dirty gate fires before any clean worktree is removed. This preserves the keystone
     # "assess fully, then act" contract — a real run against a hive with both clean and dirty
     # worktrees must never remove the clean ones and *then* refuse on the dirty ones.
-    _gate_dirty_worktrees(
+    left_dirty = _gate_dirty_worktrees(
         hive,
         plan,
         backup=backup,
@@ -608,18 +613,28 @@ def _teardown_and_dispose(
             render=render,
         )
         loss = losses.get(str(clone_path))
-        held = [str(path) for path in _held_records(cfg, entry)]
         if not dry_run:
             # listed right before the repository check, which is asked last
             if discard:
                 loss = worktree.removal_loss(cfg, entry, clone_path, purge=True)
             _recheck_before_purge(
-                cfg, entry, plan, clone_path, discard=discard, confirm=confirm, render=render
+                cfg,
+                entry,
+                plan,
+                clone_path,
+                discard=discard,
+                confirm=confirm,
+                covered=left_dirty,
+                render=render,
             )
+        # listed now, not from the first listing: a folder may have gone since
+        held = {
+            str(path): worktree.removal_loss(cfg, entry, path) for path in _held_records(cfg, entry)
+        }
+        if not dry_run:
             shutil.rmtree(clone_path)
-        for path in held:
-            if path in losses:
-                _note_discarded(plan, path, losses[path], render=render)
+        for path, gone in held.items():
+            _note_discarded(plan, path, gone, render=render)
         if loss:
             _note_discarded(plan, str(clone_path), loss, render=render)
         plan.purged = True
@@ -637,6 +652,8 @@ def _teardown_and_dispose(
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(clone_path), str(dest))
         plan.archived_to = str(dest)
+        for line in precious.held_by_records(clone_path if dry_run else dest):
+            _note(plan, "held_record", holds=line, archive=str(dest), render=render)
 
     # --- Step 5: registry, LAST (only reached once the clone is provably gone/moved). ---
     # Fleet-wide (retire_hive) drops managed_repos here; host-local (reclaim_hive) never
@@ -798,17 +815,32 @@ def _note_discarded(plan, path, loss, *, render) -> None:
     _note(plan, "discarded", path=path, files=loss.deleted(), dry_run=plan.dry_run, render=render)
 
 
-def _recheck_before_purge(cfg, entry, plan, clone_path, *, discard, confirm, render) -> None:
-    """Asked again right before the clone is deleted: the files first, the repository last.
-    ``discard`` answers for files only, never for edits or commits made meanwhile."""
-    if not discard:
-        for path in [*_held_records(cfg, entry), clone_path]:
-            if loss := worktree.removal_loss(cfg, entry, path, purge=path == clone_path):
-                reason = loss.describe()
-                _note(
-                    plan, "unique_files", path=str(path), reason=reason, error=True, render=render
-                )
-                _refuse(plan)
+def _recheck_before_purge(
+    cfg, entry, plan, clone_path, *, discard, confirm, covered, render
+) -> None:
+    """Asked again right before the clone is deleted: each worktree, the files of the clone, the
+    repository last.  ``discard`` answers for files only, never for edits or commits made
+    meanwhile.  ``confirm`` answers for a worktree that is there; ``covered`` are those the
+    backup had to leave dirty."""
+
+    def refuse(path, reason):
+        _note(plan, "unique_files", path=str(path), reason=reason, error=True, render=render)
+        _refuse(plan)
+
+    prefix = str(entry.get("prefix", ""))
+    for row, path, _ref in worktree.managed(cfg):
+        if row != prefix:
+            continue
+        # one look at each: a folder that comes and goes between two checks is seen by neither
+        there = precious.has_dot_git(path)
+        if there and (confirm or path in covered):
+            continue
+        if there and not worktree.is_clean(path):
+            refuse(path, "it holds uncommitted work, or its status cannot be read")
+        elif not discard and (loss := worktree.removal_loss(cfg, entry, path)):
+            refuse(path, loss.describe())
+    if not discard and (loss := worktree.removal_loss(cfg, entry, clone_path, purge=True)):
+        refuse(clone_path, loss.describe())
     if not confirm and safety.assess_retire(clone_path).verdict != RetireVerdict.SAFE:
         _note(plan, "changed_since_assessed", path=str(clone_path), error=True, render=render)
         _refuse(plan)
@@ -925,17 +957,19 @@ def _gate_backup(clone_path, assessment, plan, *, backup, confirm, dry_run, rend
             _refuse(plan)
 
 
-def _gate_dirty_worktrees(hive, plan, *, backup, confirm, discard, dry_run, render):
+def _gate_dirty_worktrees(hive, plan, *, backup, confirm, discard, dry_run, render) -> list[str]:
     """Consent gate for dirty worktrees (unbacked work). Probe the dirty set WITHOUT mutating, then
     require --backup (snapshot each) or --confirm (accept the loss) before any real teardown — so
     the gate fires before any clean worktree is removed. Mutates ``plan.backed_up``; raises
     ``typer.Exit(1)`` on refusal. Semantics preserved byte-for-byte."""
     probe = teardown_worktrees(hive, dry_run=True, discard=discard)
+    left_dirty: list[str] = []
     if probe.dirty:
         if backup:
             for path in probe.dirty:
                 _backup_path(Path(path), plan, dry_run=dry_run, label="worktree", render=render)
                 plan.backed_up = True
+            left_dirty = [path for path in probe.dirty if not worktree.is_clean(path)]
         elif confirm:
             for path in probe.dirty:
                 _note(
@@ -967,6 +1001,7 @@ def _gate_dirty_worktrees(hive, plan, *, backup, confirm, discard, dry_run, rend
                 render=render,
             )
             _refuse(plan)
+    return left_dirty
 
 
 def _gate_failed_teardown(teardown, plan, *, confirm, render):

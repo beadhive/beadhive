@@ -656,8 +656,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     started = time.monotonic()
 
     def removal():
-        if records:
-            return _drop_gone(main, target, records, discard=discard)
+        if records:  # --discard gives up what a check named, no more
+            named = discard and (judged or bool(loss.gone))
+            return _drop_gone(main, target, records, discard=named)
         return _remove_worktree(cfg, entry, main, target, force=force)
 
     outcome = execute_removal(
