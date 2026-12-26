@@ -851,11 +851,12 @@ nothing.
 **Upgrade every host before setting `work.precious_names`:** an older `bh` rejects a config
 that carries the key.
 
-**To override:** `bh worktree rm <leaf> --hive <prefix> --force --discard` removes the worktree
-with what it holds (`--force` alone does not). To stop holding a kind of file, set `work.precious_names` (per hive or global; the
-list replaces the default, and `[]` leaves only nested repositories, `precious_globs` and the
-size threshold). A `junk_globs` entry that names a file (`scratch.db`) releases it; an entry
-for a whole folder (`dist/**`) does not release the names inside it.
+**To override:** `bh worktree rm <leaf> --hive <prefix> --force --discard` removes the
+worktree with what it holds (`--force` alone does not). To stop holding a kind of file, set
+`work.precious_names` (per hive or global; the list replaces the default, and `[]` leaves only
+nested repositories, `precious_globs` and the size threshold). A `junk_globs` entry that names a
+file (`scratch.db`) releases it; an entry for a whole folder (`dist/**`) does not release the
+names inside it.
 
 ### `bh worktree prune` — SAFE-set removal
 
