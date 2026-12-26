@@ -9,10 +9,11 @@ never change.
 The inventory is built in process (generated-artifacts ADR, Amendment 1, A1.9):
 ``module_inventory.build_inventory`` over the hive main clone's tracked files.  The result is
 cached at ``<main>/.bh/generated/module-inventory-v1.json`` (gitignored) together with the main
-clone's ``HEAD^{tree}``; a missing, unreadable or mismatched cache is rebuilt, and a failed cache
-write is ignored.  A clone whose git does not ignore that path gets no cache write, so the cache
-never dirties a main clone.  A tree that tracks nothing under ``src/beadhive/`` gets no build: the
-inventory models the beadhive layout.
+clone's ``HEAD^{tree}`` and a hash of the running ``module_inventory`` rules, so an upgraded
+``bh`` regroups an unchanged tree; a missing, unreadable or mismatched cache is rebuilt, and a
+failed cache write is ignored.  A clone whose git does not ignore that path gets no cache write,
+so the cache never dirties a main clone.  A tree that tracks nothing under ``src/beadhive/`` gets
+no build: the inventory models the beadhive layout.
 
 Label to module rules:
 
@@ -20,8 +21,9 @@ Label to module rules:
   path the inventory cannot map) is *unmapped*.
 * ``component:<name>`` -> the module whose id is ``<name>``, else the first existing id of
   ``modules/<name>``, ``kernel/<name>``, ``adapters/<name>``, ``integrations/<name>``,
-  ``packages/<name>``, ``packages/beadhive-<name>``, ``crates/<name>`` (``-`` and ``_`` are
-  interchangeable); a name matching none is *unmapped*.
+  ``packages/<name>``, ``packages/beadhive-<name>``, ``crates/<name>``; only when none of those
+  exists, ``flat/<name>`` (``-`` and ``_`` are interchangeable); a name matching none is
+  *unmapped*.
 
 A claim's frame is its ``claim-frame:<frame>`` label when pairing recorded one.  Without it
 (pairing not yet written) the frame is unknown: the warning says so and names the assignee, and
@@ -69,7 +71,8 @@ __all__ = [
 ]
 
 #: The in-process inventory cache under the hive's main clone (gitignored), and its key file:
-#: the ``HEAD^{tree}`` it was built from and the SHA-256 of the cached bytes.
+#: the ``HEAD^{tree}`` it was built from, the SHA-256 of the cached bytes and that of the
+#: ``module_inventory`` source that built it.
 CACHE = ".bh/generated/module-inventory-v1.json"
 CACHE_KEY = ".bh/generated/module-inventory-v1.key.json"
 #: The layout ``module_inventory.build_inventory`` models; a tree without it gets no build.
@@ -101,7 +104,8 @@ def _component_module(name: str, ids: set[str]) -> str | None:
         for candidate in candidates:
             if candidate in ids:
                 return candidate
-    return None
+    # a flat group answers only a name that nothing else does
+    return next((f"flat/{s}" for s in spellings if f"flat/{s}" in ids), None)
 
 
 def modules_for(labels: Iterable[str], inventory: Mapping[str, Any]) -> tuple[set[str], list[str]]:
@@ -153,12 +157,23 @@ def _checked(document: Any) -> Mapping[str, Any]:
     return document
 
 
+def _rules_hash() -> str:
+    """SHA-256 of the source of the module that groups paths into modules."""
+    source = importlib.import_module("beadhive.module_inventory").__file__
+    return hashlib.sha256(Path(str(source)).read_bytes()).hexdigest()
+
+
+def _cache_key(tree: str, data: bytes) -> dict[str, str]:
+    return {"tree": tree, "sha256": hashlib.sha256(data).hexdigest(), "rules": _rules_hash()}
+
+
 def _read_cache(root: Path, tree: str) -> Mapping[str, Any] | None:
-    """The cached inventory when its key names `tree` and the cached bytes; else ``None``."""
+    """The cached inventory when its key names `tree`, the cached bytes and the running grouping
+    rules; else ``None``."""
     try:
         key = json.loads((root / CACHE_KEY).read_text(encoding="utf-8"))
         data = (root / CACHE).read_bytes()
-        if key != {"tree": tree, "sha256": hashlib.sha256(data).hexdigest()}:
+        if key != _cache_key(tree, data):
             return None
         return _checked(json.loads(data))
     except (OSError, ValueError):
@@ -199,8 +214,8 @@ def _write_cache(root: Path, tree: str, text: str) -> None:
     if not _cache_ignored(root):
         return
     data = text.encode("utf-8")
-    key = {"tree": tree, "sha256": hashlib.sha256(data).hexdigest()}
     try:
+        key = _cache_key(tree, data)
         (root / CACHE).parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(root / CACHE, data)
         _write_atomic(root / CACHE_KEY, (json.dumps(key, sort_keys=True) + "\n").encode())
@@ -210,8 +225,8 @@ def _write_cache(root: Path, tree: str, text: str) -> None:
 
 def load_inventory(root: Path) -> Mapping[str, Any]:
     """The module inventory of the main clone `root`, built in process and cached by its
-    ``HEAD^{tree}`` (A1.9).  Raises :class:`NoInventoryLayout` for a hive without the beadhive
-    layout, and any build or git error otherwise."""
+    ``HEAD^{tree}`` (A1.9) and the grouping rules.  Raises :class:`NoInventoryLayout` for a hive
+    without the beadhive layout, and any build or git error otherwise."""
     root = Path(root)
     tree = _git(root, "rev-parse", "HEAD^{tree}").decode().strip()
     cached = _read_cache(root, tree)
