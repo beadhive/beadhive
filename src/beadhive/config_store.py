@@ -634,6 +634,17 @@ def _derive_sql(api, host, snapshot) -> str:
 # or config write drops every entry (:func:`clear_load_cache`). ``BH_HQ_CONFIG_CACHE=off``
 # turns the cache off (the variable is unset by default).
 #
+# Who writes the entry (bh-hoxky7.4): only a ``bh`` command still in its startup, the one
+# process that can record the ``nudges`` count. ``cli_entrypoint`` declares it
+# (:func:`declare_startup_writer`) unless argv can never count (``--help``/``-h``/``--dry-run``,
+# completion), and :func:`note_startup_nudges` ends it. Every other process (the service
+# modules, also through ``bh _service``; ``bh-host-daemon``; ``bh-mcp``; the frame bridge; any
+# other module or library use; a command after its startup) writes a second file,
+# ``service-<name>``, which a command in startup and a native reader never open: an entry they
+# wrote would stay uncounted and leave native missing until it expired. Such a process reads
+# whichever of the two files was read from HQ last, under the same checks, so it makes no more
+# live reads than one shared file did.
+#
 # Schema 2 (bh-dxg2hd) also stamps each entry with what a NATIVE reader needs to answer from it
 # without starting Python (M4 tier 1, option (b) of docs/spikes/bh-bevbqq-native-fleet-options.md).
 # The contract is :data:`SHARED_EFFECTIVE_SCHEMA_DOC`; Python's own reader ignores those fields.
@@ -813,6 +824,9 @@ Python's fields (schema 1, unchanged; Python's reader checks every one of them):
 * ``payload`` (str): the merged effective config, compact JSON; ``payload_sha256`` (str): the
   sha256 hex of its UTF-8 bytes.
 
+Only a ``bh`` command still in its startup writes an entry (:func:`declare_startup_writer`).
+Other processes keep theirs in ``service-<name>`` beside it, which is not an entry name.
+
 The native fields (schema 2; in a ``stale`` entry a digest or path may be ``null`` and
 ``inputs`` empty):
 
@@ -905,6 +919,9 @@ _code_identity_memo: list[str] = []
 #: (:func:`note_startup_nudges`).
 _nudge_count = 0
 _entry_in_use: tuple[Path, bytes, bool] | None = None
+#: Whether this process is a ``bh`` command still in its startup: only then may it write the
+#: entry (:func:`declare_startup_writer`, ended by :func:`note_startup_nudges`).
+_startup_writer = False
 
 
 def _shared_enabled() -> bool:
@@ -1028,6 +1045,36 @@ def _shared_path(key: Mapping) -> Path | None:
     return directory / f"{_digest_text(key['code'] + '|' + key['host'])[:32]}.json"
 
 
+def _service_path(path: Path) -> Path:
+    """Where a process that is not a command in startup keeps its read of the entry at `path`
+    (bh-hoxky7.4). Not an entry name, so a native reader skips it; a same-host drop and the
+    prune treat it like any other file here."""
+    return path.with_name(f"service-{path.name}")
+
+
+def _latest_entry(path: Path) -> tuple[Path, bytes | None]:
+    """The entry this process reads, with its file. A command in startup reads only the entry
+    at `path`: it may count it. Every other process also has :func:`_service_path` and takes
+    whichever of the two was read from HQ last, as if both kinds still shared one file. A file
+    read after now (the clock stepped back) cannot be served, so it never wins."""
+
+    def fetched_at(raw: bytes) -> float:
+        try:
+            at = float(json.loads(raw)["fetched_at"])
+        except (ValueError, KeyError, TypeError):
+            return float("-inf")
+        return at if at <= _wall_clock() else float("-inf")
+
+    latest = path, _owner_only_bytes(path)
+    if _startup_writer:
+        return latest
+    own = _service_path(path)
+    raw = _owner_only_bytes(own)
+    if raw is not None and (latest[1] is None or fetched_at(raw) > fetched_at(latest[1])):
+        return own, raw
+    return latest
+
+
 def _shared_effective(host) -> tuple[str | None, tuple | None]:
     """``(payload, before)``: the effective payload a recent verified read on this host left
     (``None``: miss), and what a seeding read must still find afterwards (``None``: nothing to
@@ -1039,7 +1086,7 @@ def _shared_effective(host) -> tuple[str | None, tuple | None]:
     if path is None:
         return None, None
     floor = _owner_only_bytes(Path(key["floor_path"]))
-    raw = _owner_only_bytes(path)
+    used, raw = _latest_entry(path)
     if raw is None or floor is None:
         return None, (key, floor, _native_inputs())
     try:
@@ -1065,7 +1112,8 @@ def _shared_effective(host) -> tuple[str | None, tuple | None]:
         # Taken BEFORE the live read that follows, so the seeding read can tell whether a native
         # input moved under it (:func:`_remember_shared_effective`).
         return None, (key, floor, _native_inputs())
-    _use_entry(path, raw, wrote=False)
+    if used == path:
+        _use_entry(path, raw, wrote=False)
     return payload, (key, floor, None)
 
 
@@ -1127,6 +1175,9 @@ def _remember_shared_effective(
         "payload_sha256": _digest_text(payload),
         **_native_fields(key, before[2] if len(before) > 2 else None),
     }
+    if not _startup_writer:
+        _write_shared(_service_path(path), entry)  # this process's own kind reads it back
+        return
     written = _write_shared(path, entry)
     if written is not None:
         _use_entry(path, written, wrote=True)
@@ -1283,6 +1334,13 @@ def count_nudge() -> None:
     _nudge_count += 1
 
 
+def declare_startup_writer() -> None:
+    """This process is a ``bh`` command starting up, whose CLI root will count its startup
+    diagnostics: it may write the shared entry until :func:`note_startup_nudges`."""
+    global _startup_writer
+    _startup_writer = True
+
+
 def note_startup_nudges() -> None:
     """Startup's config diagnostics have run (the CLI root, for a full invocation only: never
     ``--help``/``-h``/``--dry-run``/completion, which skip them): record ``nudges`` on the entry
@@ -1292,7 +1350,10 @@ def note_startup_nudges() -> None:
     entry says ``null``, a native miss). A process the entry only served raises a recorded
     count to its own and never fills in a ``null``: its environment may differ from the
     writer's. Only while the entry still holds the exact bytes this process saw: a rewritten
-    entry belongs to its own writer, and a dropped one is gone. Never raises."""
+    entry belongs to its own writer, and a dropped one is gone. Startup is over: this process
+    writes no further entry (nothing could count it). Never raises."""
+    global _startup_writer
+    _startup_writer = False
     used = _entry_in_use
     if used is None or not _shared_enabled():
         return

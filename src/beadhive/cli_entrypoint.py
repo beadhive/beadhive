@@ -136,6 +136,13 @@ def main() -> None:
             args.append("--dry-run")
         raise SystemExit(local_reclaim_main(args, mode=argv[1]))
 
+    if not _completing() and not {"--help", "-h", "--dry-run"} & set(argv):
+        # A command whose CLI root will count its startup diagnostics: the only process that
+        # may write the cross-process config entry a native reader answers from (bh-hoxky7.4).
+        from . import config_store
+
+        config_store.declare_startup_writer()
+
     if _invoked_verb(argv) in _LONG_LIVED_VERBS:
         from . import cli
 
