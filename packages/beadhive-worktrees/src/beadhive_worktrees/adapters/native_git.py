@@ -61,7 +61,17 @@ class NativeGitWorktreeManager:
 
     def remove(self, handle: WorktreeHandle, force: bool) -> WorktreeRemoved:
         """``git worktree remove <path> [--force]`` — the branch always survives."""
-        command = ["git", "-C", str(handle.main), "worktree", "remove", str(handle.path)]
+        # git's own clean check runs last, and must not follow a config that hides untracked files
+        command = [
+            "git",
+            "-C",
+            str(handle.main),
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "worktree",
+            "remove",
+            str(handle.path),
+        ]
         if force:
             command.append("--force")
         self._execute(command, handle.path)

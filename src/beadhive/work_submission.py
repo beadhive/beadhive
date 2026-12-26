@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-from . import post_fix_check, validation_bypass, work_backup
+from . import host_beads, post_fix_check, validation_bypass, work_backup
 from .validation_admission_port import hold_host_slot
 
 
@@ -330,6 +330,7 @@ def impl__guard_fork_remote(api, entry, remote):
         raise api.typer.Exit(1)
 
 
+@host_beads.command_sessions()
 def impl_submit(api, bead, as_, hive, group, override_validation="", override_actor=""):
     from .hq_authority_expiry import warn_if_expiring
 

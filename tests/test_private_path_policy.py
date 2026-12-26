@@ -381,6 +381,10 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # this lock is confined to that private, custody-checked journal.
     | _owned("hq_beadyard.py", "_sql_adoption_lock", ".lock")
     | _owned("hq_authority_guard.py", "main", "bh-authority-policy.json")
+    # Read before a removal (bh-9yrn.4): bd's store metadata says whether its JSONL export can
+    # be written again, and a linked worktree's pointer file says whether git has it locked.
+    | _owned("precious.py", "_export_is_rewritten", ".beads")
+    | _owned("worktree_cleanup.py", "impl_removal_blocker", ".git")
     # The host runtime release store (docs/HOST-RUNTIME.md, bh-vukgy5): the seal and the
     # `.inuse` lock file live inside $BH_HOME/releases/<v>, a release directory, not a repo.
     | _owned("host_runtime_reader.py", "read_seal", ".bh-release")
