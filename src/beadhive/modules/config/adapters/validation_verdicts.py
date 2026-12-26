@@ -14,6 +14,8 @@ checked, and the next process skips it for the same input.
   recorded, the validators and their schemas among them.
 * A process neither uses nor records a pass once one of those files, or the installed
   distributions, changed after it started: the code it runs may no longer be the code on disk.
+* Every loaded ``beadhive`` module must still resolve into the folder the package was loaded
+  from, and a record must name at least one source. A switched install link fails that.
 * A check that warned is not recorded, so the warning is given again.
 * The entry is an owner-only file in an owner-only directory.  Anything else, including a
   damaged, oversized or unwritable one, means full validation, never an error.
@@ -45,8 +47,6 @@ MAX_BYTES = 64 * 1024
 _OTHER_USER = re.compile(r"(?:~|\\(?:x7[eE]|u007[eE]|U0000007[eE]))[0-9]*[A-Za-z_]")
 #: File times come from a coarser clock than ``time.time_ns``.
 _CLOCK_SLACK_NS = 100_000_000
-#: The ``beadhive`` package directory: recorded source names are relative to it.
-_ROOT = Path(__file__).resolve().parents[3]
 
 
 class _Uncacheable(Exception):
@@ -63,8 +63,10 @@ class _Entry:
         *,
         started_ns: int,
         installed: Path,
+        package: Path,
         warnings: Callable[[], int],
     ):
+        self.package = package
         self.path, self.identity, self.read, self.write = path, identity, read, write
         self.started_ns, self.installed, self.warnings = started_ns, installed, warnings
         #: ``warnings()`` as it was when each check that is about to run was asked for.
@@ -73,9 +75,12 @@ class _Entry:
 
     def running_digest(self, sources: list[str]) -> str:
         """:func:`_source_digest`; raises when this process may be running other code."""
-        digest = _source_digest(sources)
+        if not sources:
+            raise ValueError("no source is named")
+        _loaded_sources(self.package)  # raises once a module resolves outside the package
+        digest = _source_digest(self.package, sources)
         # Looked at after the content was read, so a replacement during the read shows.
-        for path in (*(_ROOT / name for name in sources), self.installed):
+        for path in (*(self.package / name for name in sources), self.installed):
             if _changed_ns(path) >= self.started_ns - _CLOCK_SLACK_NS:
                 raise ValueError("changed since this process started")
         return digest
@@ -123,6 +128,7 @@ def remembering(
     write: Callable,
     started_ns: int,
     installed: Path,
+    package: Path,
     warnings: Callable[[], int],
 ) -> Iterator[None]:
     """Let the checks run inside this block reuse and record passes.
@@ -131,8 +137,9 @@ def remembering(
     depends on.  ``read(path)`` returns an owner-only file's bytes or ``None``; ``write(path,
     entry)`` replaces it atomically and never raises.
 
-    ``started_ns`` is when this process began to load the package, ``installed`` the directory
-    of its installed distributions, and ``warnings()`` counts the warnings validators gave."""
+    ``started_ns`` is when this process began to load the package, ``package`` the resolved
+    folder it was loaded from then, ``installed`` the directory of its installed
+    distributions, and ``warnings()`` counts the warnings validators gave."""
     entry = _Entry(
         directory / f"{identity[:32]}.json",
         identity,
@@ -140,6 +147,7 @@ def remembering(
         write,
         started_ns=started_ns,
         installed=installed,
+        package=package,
         warnings=warnings,
     )
     token = _active.set(entry)
@@ -149,24 +157,34 @@ def remembering(
         _active.reset(token)
 
 
-def _loaded_sources() -> list[str]:
+def _module_files() -> list[str]:
+    """Where each loaded ``beadhive`` module was imported from, as imported: links unresolved."""
+    return [
+        origin
+        for name, module in list(sys.modules.items())
+        if name.partition(".")[0] == "beadhive" and (origin := getattr(module, "__file__", None))
+    ]
+
+
+def _loaded_sources(package: Path) -> list[str]:
+    """The loaded modules' names under ``package``; raises if one now resolves outside it."""
+    folders: dict[str, Path] = {}  # resolved once a folder, not once a module
     names = set()
-    for name, module in list(sys.modules.items()):
-        origin = getattr(module, "__file__", None)
-        if name.partition(".")[0] != "beadhive" or not origin:
-            continue
-        with contextlib.suppress(ValueError):
-            names.add(Path(origin).resolve().relative_to(_ROOT).as_posix())
+    for origin in _module_files():
+        folder, name = os.path.split(origin)
+        if folder not in folders:
+            folders[folder] = Path(os.path.realpath(folder))
+        names.add((folders[folder] / name).relative_to(package).as_posix())
     return sorted(names)
 
 
-def _source_digest(sources: list[str]) -> str:
+def _source_digest(package: Path, sources: list[str]) -> str:
     """The content of these package sources; raises for anything it cannot read."""
     digest = hashlib.sha256()
     for name in sources:
         if not name.endswith(".py") or ".." in name.split("/") or name.startswith("/"):
             raise ValueError("not a package source")
-        data = (_ROOT / name).read_bytes()
+        data = (package / name).read_bytes()
         digest.update(f"{name}\0{len(data)}\0".encode())
         digest.update(data)
     return digest.hexdigest()
@@ -239,7 +257,7 @@ def record(kind: str, key: str | None) -> None:
         if entry.warnings() != entry.asked.get((kind, key), entry.warnings()):
             return
         current = entry.load()  # merge with what another process wrote meanwhile
-        sources = sorted(set(current["sources"]) | set(_loaded_sources()))
+        sources = sorted(set(current["sources"]) | set(_loaded_sources(entry.package)))
         keys = [item for item in current["passed"].get(kind, []) if item != key]
         current["passed"][kind] = [*keys, key][-MAX_KEYS:]
         entry.write(

@@ -51,6 +51,7 @@ def _remembering(directory: Path, identity: str = "i" * 64, **overrides):
         **{
             "started_ns": _after_every_file(),
             "installed": directory.parent,
+            "package": Path(beadhive.PACKAGE_DIR),
             "warnings": lambda: 0,
             **overrides,
         },
@@ -147,9 +148,8 @@ def test_a_changed_validator_source_never_trusts_an_old_pass(tmp_path, monkeypat
     source = tmp_path / "package" / "rules.py"
     source.parent.mkdir()
     source.write_text("STRICT = False\n")
-    monkeypatch.setattr(validation_verdicts, "_ROOT", source.parent)
-    monkeypatch.setattr(validation_verdicts, "_loaded_sources", lambda: ["rules.py"])
-    block = lambda: _remembering(tmp_path / "v")  # noqa: E731
+    monkeypatch.setattr(validation_verdicts, "_module_files", lambda: [str(source)])
+    block = lambda: _remembering(tmp_path / "v", package=source.parent)  # noqa: E731
     with block():
         validation_verdicts.record("documents", "key")
     with block():
@@ -240,12 +240,13 @@ def package(tmp_path, monkeypatch):
     installed.mkdir()
     (root / "rules.py").write_text("STRICT = False\n")
     changed: dict[Path, int] = {root / "rules.py": 1000 * HOUR_NS, installed: 1000 * HOUR_NS}
-    monkeypatch.setattr(validation_verdicts, "_ROOT", root)
-    monkeypatch.setattr(validation_verdicts, "_loaded_sources", lambda: ["rules.py"])
+    monkeypatch.setattr(validation_verdicts, "_module_files", lambda: [str(root / "rules.py")])
     monkeypatch.setattr(validation_verdicts, "_changed_ns", changed.__getitem__)
 
     def process(started_hour: int):
-        return _remembering(tmp_path / "v", started_ns=started_hour * HOUR_NS, installed=installed)
+        return _remembering(
+            tmp_path / "v", started_ns=started_hour * HOUR_NS, installed=installed, package=root
+        )
 
     return root / "rules.py", installed, changed, process
 
@@ -280,16 +281,93 @@ def test_the_entry_keeps_the_sources_an_earlier_writer_named(tmp_path, monkeypat
     root.mkdir()
     (root / "a.py").write_text("A\n")
     (root / "b.py").write_text("B\n")
-    monkeypatch.setattr(validation_verdicts, "_ROOT", root)
     for name in ("a.py", "b.py"):
-        monkeypatch.setattr(validation_verdicts, "_loaded_sources", lambda name=name: [name])
-        with _remembering(tmp_path / "v"):
+        monkeypatch.setattr(
+            validation_verdicts, "_module_files", lambda name=name: [str(root / name)]
+        )
+        with _remembering(tmp_path / "v", package=root):
             validation_verdicts.record("documents", name)
     (entry,) = (tmp_path / "v").glob("*.json")
     assert json.loads(entry.read_text())["sources"] == ["a.py", "b.py"]
     (root / "a.py").write_text("A changed\n")  # not loaded by the last writer, still covered
-    with _remembering(tmp_path / "v"):
+    with _remembering(tmp_path / "v", package=root):
         assert not validation_verdicts.passed("documents", "b.py")
+
+
+def _release(root: Path, name: str) -> Path:
+    package = root / name / "beadhive"
+    package.mkdir(parents=True)
+    (package / "rules.py").write_text(f"RELEASE = {name!r}\n")
+    return package
+
+
+def test_a_switched_install_link_records_and_trusts_nothing(tmp_path, monkeypatch):
+    """A process started through ``current`` whose link moves before its first config read."""
+    old = _release(tmp_path, "0.1")
+    _release(tmp_path, "0.2")
+    current = tmp_path / "current"
+    current.symlink_to(tmp_path / "0.1")
+    imported_as = str(current / "beadhive" / "rules.py")
+    monkeypatch.setattr(validation_verdicts, "_module_files", lambda: [imported_as])
+    block = lambda package: _remembering(tmp_path / "v", package=package)  # noqa: E731
+    with block(old):
+        validation_verdicts.record("documents", "before the switch")
+        assert validation_verdicts._loaded_sources(old) == ["rules.py"]
+    current.unlink()
+    current.symlink_to(tmp_path / "0.2")
+    (entry,) = (tmp_path / "v").glob("*.json")
+    entry.unlink()
+    with block(old):  # the folder pinned at import no longer matches what the link reaches
+        validation_verdicts.record("documents", "passed by the old validators")
+        assert not list((tmp_path / "v").glob("*.json"))
+    with block(Path(os.path.realpath(current / "beadhive"))):  # a process of the new release
+        validation_verdicts.record("documents", "new")
+    with block(old):
+        assert not validation_verdicts.passed("documents", "new")
+
+
+@pytest.mark.parametrize("loaded", ["nothing", "a module from elsewhere"])
+def test_no_record_without_a_source_or_with_a_module_outside_the_package(
+    tmp_path, monkeypatch, loaded
+):
+    package = _release(tmp_path, "0.1")
+    elsewhere = _release(tmp_path, "0.2")
+    files = [] if loaded == "nothing" else [str(package / "rules.py"), str(elsewhere / "rules.py")]
+    monkeypatch.setattr(validation_verdicts, "_module_files", lambda: files)
+    with _remembering(tmp_path / "v", package=package):
+        validation_verdicts.record("documents", "key")
+    assert not list((tmp_path / "v").glob("*.json"))
+
+
+@pytest.mark.parametrize("loaded", ["nothing", "a module from elsewhere"])
+def test_an_entry_is_not_read_without_a_source_or_with_a_module_outside(
+    tmp_path, monkeypatch, loaded
+):
+    package = _release(tmp_path, "0.1")
+    elsewhere = _release(tmp_path, "0.2")
+    monkeypatch.setattr(validation_verdicts, "_module_files", lambda: [str(package / "rules.py")])
+    with _remembering(tmp_path / "v", package=package):
+        validation_verdicts.record("documents", "key")
+    (entry,) = (tmp_path / "v").glob("*.json")
+    if loaded == "nothing":  # an entry naming no source vouches for nothing
+        body = json.loads(entry.read_text())
+        body |= {"sources": [], "sources_sha256": hashlib.sha256().hexdigest()}
+        entry.write_text(json.dumps(body))
+    else:
+        monkeypatch.setattr(
+            validation_verdicts, "_module_files", lambda: [str(elsewhere / "rules.py")]
+        )
+    with _remembering(tmp_path / "v", package=package):
+        assert not validation_verdicts.passed("documents", "key")
+
+
+@pytest.mark.parametrize("pinned", ["IMPORTED_NS", "PACKAGE_DIR"])
+def test_the_live_read_passes_what_was_taken_at_import(home, monkeypatch, pinned):
+    value = 1 if pinned == "IMPORTED_NS" else str(home / "another-install")
+    monkeypatch.setattr(beadhive, pinned, value)
+    with config_store._remembered_validation():
+        validation_verdicts.record("documents", "key")
+    assert not list(_directory(home).glob("*.json"))
 
 
 # ---- what can never be skipped ---------------------------------------------------------------

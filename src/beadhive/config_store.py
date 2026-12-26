@@ -614,6 +614,7 @@ def _remembered_validation() -> Iterator[None]:
         write=_write_shared,
         started_ns=beadhive.IMPORTED_NS,
         installed=Path(sysconfig.get_paths()["purelib"]),
+        package=Path(beadhive.PACKAGE_DIR),
         warnings=lambda: host_roles.DEPRECATION_USES,
     ):
         yield
