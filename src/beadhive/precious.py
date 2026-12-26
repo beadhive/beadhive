@@ -1163,6 +1163,8 @@ _OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 #: the ones git writes itself and leaves behind after ordinary work
 _GITS_OWN_REFS = frozenset(
     {"HEAD", "ORIG_HEAD", "FETCH_HEAD", "REBASE_HEAD", "AUTO_MERGE", "BISECT_EXPECTED_REV"}
+    # messages, not refs: one may begin with an object id
+    | {"COMMIT_EDITMSG", "MERGE_MSG", "SQUASH_MSG", "TAG_EDITMSG", "NOTES_EDITMSG"}
 )
 #: the worktree settings that say nothing of work: sparse checkout, and what bh writes on claim
 _PLAIN_SETTINGS = frozenset(

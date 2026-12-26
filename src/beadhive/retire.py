@@ -613,7 +613,6 @@ def _teardown_and_dispose(
             render=render,
         )
         loss = losses.get(str(clone_path))
-        held = [str(path) for path in _held_records(cfg, entry)]
         if not dry_run:
             # listed right before the repository check, which is asked last
             if discard:
@@ -628,10 +627,14 @@ def _teardown_and_dispose(
                 covered=left_dirty,
                 render=render,
             )
+        # listed now, not from the first listing: a folder may have gone since
+        held = {
+            str(path): worktree.removal_loss(cfg, entry, path) for path in _held_records(cfg, entry)
+        }
+        if not dry_run:
             shutil.rmtree(clone_path)
-        for path in held:
-            if path in losses:
-                _note_discarded(plan, path, losses[path], render=render)
+        for path, gone in held.items():
+            _note_discarded(plan, path, gone, render=render)
         if loss:
             _note_discarded(plan, str(clone_path), loss, render=render)
         plan.purged = True

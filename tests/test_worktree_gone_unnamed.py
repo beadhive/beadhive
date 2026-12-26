@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
 from beadhive import archive, precious, retire, work, worktree, worktree_cleanup
+from beadhive.cli import app
 from test_hive_retire import _add_managed_worktree, _make_clone, _register
 from test_removal_discard import beads
 from test_work import _git, fakebd, hive
@@ -89,6 +91,16 @@ def test_an_empty_record_is_not_named(world, beads, capsys):
     assert "deleted worktree holds" not in _output(capsys) and said == []
 
 
+def test_the_archive_prune_command_names_a_held_record(world):
+    _clone, tree = _retired_world(_staged)
+    retire.retire_hive("mr")
+
+    result = CliRunner().invoke(app, ["hive", "archive", "prune", "--all-ages"])
+
+    assert result.exit_code == 0, result.output
+    assert str(tree) in result.output and "staged changes" in result.output
+
+
 # -- 2: a folder that is there again at the purge ----------------------------------------------
 
 
@@ -100,6 +112,29 @@ def _appears_before_the_purge(monkeypatch, clone, plant):
         return check(*args, **kwargs)
 
     monkeypatch.setattr(retire, "_recheck_before_purge", appeared_then_checked)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+def test_purge_names_a_record_whose_folder_went_after_the_first_listing(
+    world, beads, capsys, monkeypatch, dry_run
+):
+    clone, _remote = _make_clone()
+    _register()
+    tree = _add_managed_worktree(clone, "held", dirty=False)
+    _git("push", "-q", "-u", "origin", "wt/held", cwd=clone)
+    gate = retire._gate_dirty_worktrees
+
+    def gone_then_gated(*args, **kwargs):
+        _gone(tree, _staged)
+        return gate(*args, **kwargs)
+
+    monkeypatch.setattr(retire, "_gate_dirty_worktrees", gone_then_gated)
+
+    plan = retire.retire_hive("mr", purge=True, discard=True, dry_run=dry_run)
+
+    named = [event.facts["path"] for event in plan.events if event.code == "discarded"]
+    assert str(tree) in named and clone.exists() is dry_run
+    assert "discard" in _output(capsys)
 
 
 @pytest.mark.parametrize("discard", [False, True], ids=["plain", "discard"])
@@ -300,6 +335,10 @@ def _resolved_merge_and_rebase(tree):
         _git("-c", "core.editor=true", *onward, cwd=tree)
 
 
+def _a_message_that_is_an_object_id(tree):
+    _git("commit", "-q", "--allow-empty", "-m", _unreached_commit(tree), cwd=tree)
+
+
 def _ref_a_branch_reaches(tree):
     _git("update-ref", "MY_HEAD", "HEAD", cwd=tree)
 
@@ -312,8 +351,16 @@ def _ref_a_branch_reaches(tree):
         _refs_git_leaves,
         _resolved_merge_and_rebase,
         _ref_a_branch_reaches,
+        _a_message_that_is_an_object_id,
     ],
-    ids=["notes-aborted", "notes-committed", "refs-left", "settled", "ref-a-branch-reaches"],
+    ids=[
+        "notes-aborted",
+        "notes-committed",
+        "refs-left",
+        "settled",
+        "ref-a-branch-reaches",
+        "message",
+    ],
 )
 def test_what_is_left_after_normal_work_does_not_hold(hive, seat, plant):
     _gone(seat, plant)
