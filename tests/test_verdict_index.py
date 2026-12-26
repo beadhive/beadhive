@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import itertools
 import json
 import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -400,3 +403,170 @@ def test_typed_non_green_with_exit_zero_never_qualifies(tmp_path, monkeypatch, t
     assert hit is not None and hit["rc"] == 0 and hit["verdict"] == typed_verdict
     assert not validation_ledger.is_qualifying_green(hit)
     assert validation_ledger.green_verdict(entry, "tree", command) is None
+
+
+# ---- one scan and one legacy probe per verdict (bh-8u6fxl) -----------------------------------
+
+_NOW = 1_800_000_000.0
+
+
+class _Lookups:
+    """A hive with a fixed clock that counts history scans and legacy-ledger probes."""
+
+    def __init__(self, tmp_path, monkeypatch, adapter):
+        self.entry, self.repo = _entry(tmp_path, monkeypatch)
+        self.scans = self.probes = 0
+        ticks = itertools.count()
+        monkeypatch.setattr(validation_records, "run_store_adapter", lambda: adapter)
+        monkeypatch.setattr(validation_ledger, "time", SimpleNamespace(time=lambda: _NOW))
+        monkeypatch.setattr(
+            validation_records,
+            "_now",
+            lambda: dt.datetime.fromtimestamp(_NOW - 100 + next(ticks), dt.UTC).isoformat(),
+        )
+        latest = validation_records.latest_run
+        migrate = validation_ledger._migrate_legacy_ledger
+
+        def counted_latest(*args, **kwargs):
+            self.scans += 1
+            return latest(*args, **kwargs)
+
+        def counted_migrate(entry):
+            self.probes += 1
+            return migrate(entry)
+
+        monkeypatch.setattr(validation_records, "latest_run", counted_latest)
+        monkeypatch.setattr(validation_ledger, "_migrate_legacy_ledger", counted_migrate)
+
+    def record(self, rc):
+        validation_ledger.record(self.entry, "tree", "just check", rc)
+
+    def read(self):
+        return validation_ledger.verdict(self.entry, "tree", "just check", ttl=3600)
+
+    def legacy(self, rc=0):
+        key = validation_ledger.cmd_hash("just check")
+        path = self.repo / ".git" / validation_ledger.LEGACY_LEDGER_FILENAME
+        path.write_text(json.dumps([{"tree": "tree", "cmd_hash": key, "rc": rc, "at": _NOW - 30}]))
+        return path
+
+    def manifests(self):
+        return sorted((self.repo / ".git/bh/validation/runs").glob("*/manifest.json"))
+
+
+@pytest.fixture(params=["filesystem", "sqlite"])
+def lookups(request, tmp_path, monkeypatch):
+    return _Lookups(tmp_path, monkeypatch, request.param)
+
+
+def test_a_miss_scans_once_and_probes_once_per_process(lookups):
+    assert lookups.read() is None
+    assert (lookups.scans, lookups.probes) == (1, 1)
+    assert lookups.read() is None
+    assert (lookups.scans, lookups.probes) == (2, 1)
+
+
+def test_a_hit_scans_once_and_never_probes(lookups):
+    lookups.record(0)
+    lookups.probes = 0
+    assert lookups.read()["rc"] == 0
+    assert (lookups.scans, lookups.probes) == (1, 0)
+
+
+def test_a_miss_that_imports_the_legacy_ledger_scans_again_and_hits(lookups):
+    lookups.legacy()
+    assert lookups.read()["rc"] == 0
+    assert (lookups.scans, lookups.probes) == (2, 1)
+
+
+def test_an_incomplete_legacy_import_is_not_retried_in_this_process(lookups):
+    lookups.legacy().write_text("{")
+    assert lookups.read() is None
+    lookups.legacy()
+    assert lookups.read() is None
+    assert (lookups.scans, lookups.probes) == (2, 1)
+
+
+def test_a_probe_that_raises_is_not_remembered(lookups, monkeypatch):
+    def broken(_entry):
+        raise OSError("planted")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(validation_ledger, "_migrate_legacy_ledger", broken)
+        with pytest.raises(OSError, match="planted"):
+            lookups.read()
+    lookups.legacy()
+    assert lookups.read()["rc"] == 0
+
+
+def test_an_import_by_another_process_after_the_scan_is_a_miss_then_read(lookups, monkeypatch):
+    lookups.legacy()
+    migrate = validation_ledger._migrate_legacy_ledger
+
+    def other_process_won(entry):
+        migrate(entry)
+        return 0
+
+    monkeypatch.setattr(validation_ledger, "_migrate_legacy_ledger", other_process_won)
+    assert lookups.read() is None
+    assert lookups.read()["rc"] == 0
+
+
+def test_a_run_appearing_after_a_miss_is_seen_by_the_next_lookup(lookups):
+    with validation_records.manifest_cache():
+        assert lookups.read() is None
+        lookups.record(0)
+        assert lookups.read()["rc"] == 0
+
+
+def test_the_newest_run_wins_in_both_directions(lookups):
+    with validation_records.manifest_cache():
+        lookups.record(0)
+        assert lookups.read()["rc"] == 0
+        lookups.record(1)
+        assert lookups.read()["rc"] == 1
+        green = validation_ledger.green_verdict(lookups.entry, "tree", "just check", ttl=3600)
+        assert green is None
+        lookups.record(0)
+        assert lookups.read()["rc"] == 0
+
+
+@pytest.mark.parametrize("damage", ["turned-red", "half-written", "deleted", "removed"])
+def test_a_run_file_changed_between_lookups_decides_the_next_one(lookups, damage):
+    with validation_records.manifest_cache():
+        lookups.record(0)
+        assert lookups.read()["rc"] == 0
+        [path] = lookups.manifests()
+        if damage == "turned-red":
+            value = {**json.loads(path.read_text()), "verdict": "red", "exit_code": 1}
+            validation_records._atomic_json(path, value)
+            assert lookups.read()["rc"] == 1
+            return
+        if damage == "half-written":
+            path.write_text(path.read_text()[:40])
+        else:
+            path.unlink()
+            if damage == "removed":
+                path.parent.rmdir()
+        assert lookups.read() is None
+
+
+def test_a_record_and_the_next_miss_share_one_probe(lookups):
+    lookups.record(0)
+    lookups.record(0)
+    assert lookups.probes == 1
+    assert validation_ledger.verdict(lookups.entry, "tree", "just other", ttl=3600) is None
+    assert lookups.probes == 1
+
+
+def test_each_hive_in_one_process_is_probed_on_its_own(lookups):
+    other_repo = lookups.repo.with_name("other")
+    subprocess.run(["git", "init", "-q", str(other_repo)], check=True)
+    other = {**lookups.entry, "repo": "other"}
+    assert lookups.read() is None
+    key = validation_ledger.cmd_hash("just check")
+    (other_repo / ".git" / validation_ledger.LEGACY_LEDGER_FILENAME).write_text(
+        json.dumps([{"tree": "tree", "cmd_hash": key, "rc": 0, "at": _NOW - 30}])
+    )
+    assert validation_ledger.verdict(other, "tree", "just check", ttl=3600)["rc"] == 0
+    assert lookups.probes == 2
