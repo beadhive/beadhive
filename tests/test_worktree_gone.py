@@ -17,8 +17,9 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from beadhive import config, precious, registry, retire, work, worktree, worktree_cleanup
+from beadhive import precious, registry, retire, work, worktree, worktree_cleanup
 from beadhive import worktree_local_reclaim as local_reclaim
+from beadhive.config_consumer_ports import work_settings
 from beadhive.validation_run_root import SubprocessGit
 from test_hive_retire import _add_managed_worktree, _make_clone, _register
 from test_removal_discard import beads
@@ -290,7 +291,7 @@ def _rm_force(hive):
 
 
 def _attach(hive):
-    worktree.ensure(config.load(), "myrepo", bead=BEAD)
+    worktree.ensure(work_settings.load(), "myrepo", bead=BEAD)
 
 
 def _after_a_landing(hive):
@@ -575,7 +576,7 @@ def test_attaching_another_bead_leaves_a_held_record_alone(hive, seat, fakebd):
     worktree.remove("myrepo", OTHER)  # its branch stays, so the next provision attaches
     _gone(seat, _staged)
 
-    worktree.ensure(config.load(), "myrepo", bead=OTHER)
+    worktree.ensure(work_settings.load(), "myrepo", bead=OTHER)
 
     assert (_wt(hive, OTHER) / ".git").is_file() and _recorded(hive.main, seat)
 
@@ -689,7 +690,7 @@ def test_a_folder_that_returns_during_a_prune_removal_is_left_alone(hive, seat):
         return dirty
 
     hive.monkeypatch.setattr(worktree_cleanup, "_wt_dirty", answered_then_returned)
-    cfg = config.load()
+    cfg = work_settings.load()
     entry = registry.resolve_hive(cfg, "myrepo")
 
     assert not worktree_cleanup.impl__prune_remove_one(cfg, {"mr": entry}, hive.main, st)
@@ -784,7 +785,7 @@ def _rm_after_a_check(hive):
 
 
 def _prune_one(hive, seat, st):
-    cfg = config.load()
+    cfg = work_settings.load()
     entry = registry.resolve_hive(cfg, "myrepo")
     assert not worktree_cleanup.impl__prune_remove_one(cfg, {"mr": entry}, hive.main, st)
 
