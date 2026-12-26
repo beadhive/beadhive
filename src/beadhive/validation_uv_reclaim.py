@@ -37,9 +37,18 @@ The co-located durable cache verify checkouts link from when the XDG cache is on
 filesystem (``$BH_HOME/framework-cache/uv``, bh-uy9pes) is reclaimed on the same terms, against
 its own filesystem's free space.
 
+Rate limit (bh-1o3o4b): a low disk that a clean cannot lift back over ``trigger_free`` would
+otherwise repeat the clean at every admission.  Each clean records, per cache directory, when it
+ran and how many bytes of free space it gained (``$BH_HOME/validation/uv-reclaim.json``).  Within
+``BH_VALIDATION_UV_RECLAIM_INTERVAL`` seconds (default 6 h; ``0`` turns the limit off) of that
+record the cache is skipped, and the reason names a yield under
+``BH_VALIDATION_UV_RECLAIM_MIN_FREED`` (default ``1G``).  The record is ignored, and the cache
+cleaned, when it is missing, unreadable, malformed or dated in the future, and when the free
+space is below a ``work.validation_disk`` floor, where admission would refuse the run.
+
 Configuration is ``work.validation_uv_reclaim``; ``BH_VALIDATION_UV_RECLAIM=0`` disables it for
-one invocation.  The runner, ``statvfs``, the repo root, the slot root and the process scan are
-injectable.
+one invocation.  The runner, ``statvfs``, the repo root, the slot root, the process scan, the
+clock and the record's path are injectable.
 """
 
 from __future__ import annotations
@@ -47,8 +56,12 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import glob
+import json
+import math
 import os
 import subprocess
+import tempfile
+import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -65,6 +78,12 @@ UV_PROCESS_NAMES = frozenset({"uv", "uvx"})
 #: The lock file uv takes in its cache directory: shared by every reader for its whole life,
 #: exclusive for ``uv cache clean``.
 UV_CACHE_LOCK = ".lock"
+#: Seconds a clean suppresses the next one of the same cache; ``0`` turns the limit off.
+INTERVAL_ENV = "BH_VALIDATION_UV_RECLAIM_INTERVAL"
+DEFAULT_INTERVAL_SECONDS = 6 * 3600
+#: A clean that gained less than this much free space is reported as a low yield.
+MIN_FREED_ENV = "BH_VALIDATION_UV_RECLAIM_MIN_FREED"
+DEFAULT_MIN_FREED = "1G"
 
 
 @dataclass(frozen=True)
@@ -243,6 +262,74 @@ def _run(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def interval_seconds() -> float:
+    """The rate-limit interval; an unusable override turns the limit off (costs a clean only)."""
+    raw = os.environ.get(INTERVAL_ENV, "").strip()
+    if not raw:
+        return DEFAULT_INTERVAL_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0
+    return value if math.isfinite(value) and value > 0 else 0
+
+
+def _min_freed(total: int) -> int:
+    """The low-yield line; an unusable override reads as the default (it only words the skip)."""
+    raw = os.environ.get(MIN_FREED_ENV, "").strip() or DEFAULT_MIN_FREED
+    try:
+        return validation_memory.parse_size(raw, total)
+    except ValueError:
+        return validation_memory.parse_size(DEFAULT_MIN_FREED, total)
+
+
+def _refusal_floor(cfg: dict, total: int) -> int:
+    """The largest configured ``work.validation_disk`` floor: below it a run may be refused."""
+    policy = validation_disk.settings(cfg)
+    if not policy.enabled:
+        return 0
+    floors = (policy.floor, *policy.floors.values())
+    return max(validation_memory.parse_size(value, total) for value in floors)
+
+
+def read_records(path: Path) -> dict:
+    """The per-cache clean records; a missing, unreadable or malformed file reads as none."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def recent_clean(records: Mapping, cache_dir: Path, *, now: float, interval: float):
+    """``(age_seconds, freed_bytes)`` of a usable record inside the interval, else ``None``."""
+    entry = records.get(str(cache_dir))
+    if not isinstance(entry, dict):
+        return None
+    values = (entry.get("cleaned_at"), entry.get("freed_bytes"))
+    # Bounded: a huge integer would overflow the arithmetic below on every admission.
+    if not all(type(v) in (int, float) and 0 <= v < 1e18 for v in values):
+        return None
+    age = now - values[0]
+    return (age, int(values[1])) if 0 <= age < interval else None
+
+
+def write_record(path: Path, cache_dir: Path, *, now: float, freed: int) -> None:
+    """Record one clean, atomically; a failure only means the next admission cleans again."""
+    records = read_records(path)
+    records[str(cache_dir)] = {"cleaned_at": now, "freed_bytes": freed}
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=".uv-reclaim-") as scratch:
+            staged = Path(scratch) / path.name
+            staged.write_text(json.dumps(records), encoding="utf-8")
+            os.replace(staged, path)
+
+
+def _size(value: int) -> str:
+    return f"{value / 1024**3:.1f}G"
+
+
 def clean(
     cache_dir: Path, packages: Sequence[str], *, timeout: float = 600, runner: Runner = _run
 ) -> dict:
@@ -297,6 +384,8 @@ def maybe_reclaim(
     echo: Callable[[str], None] | None = None,
     managed_caches: Sequence[Path] | None = None,
     cache_busy: Callable[[Path], bool] = cache_in_use,
+    clock: Callable[[], float] = time.time,
+    state_path: Path | None = None,
 ) -> dict | None:
     """Reclaim when the uv cache filesystem has less than ``trigger_free``; never raises.
 
@@ -313,6 +402,10 @@ def maybe_reclaim(
     ``cache_busy(cache_dir)`` (default :func:`cache_in_use`) skips one due cache whose lock a
     running uv holds, with a ``deferred`` record and one ``echo`` line, instead of letting
     ``uv cache clean`` wait for it.
+
+    A cache cleaned within the rate-limit interval (see the module docstring) is skipped with a
+    ``skipped`` record and one ``echo`` line.  ``state_path`` holds those records; by default
+    it is under the ``bh_home`` path, and without either nothing is remembered.
     """
     try:
         policy = settings(cfg)
@@ -321,7 +414,9 @@ def maybe_reclaim(
         resolved = validation_disk.default_paths(cfg) if paths is None else paths
         if managed_caches is None:
             managed_caches = cache_locality.colocated_caches("uv") if paths is None else ()
-        due: list[tuple[Path, int]] = []
+        if state_path is None and "bh_home" in resolved:
+            state_path = resolved["bh_home"] / "validation" / "uv-reclaim.json"
+        due: list[tuple[Path, int, int]] = []
         for cache_dir in dict.fromkeys(
             Path(os.path.realpath(p)) for p in (resolved["uv_cache"], *managed_caches)
         ):
@@ -330,10 +425,10 @@ def maybe_reclaim(
             total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
             trigger = validation_memory.parse_size(policy.trigger_free, total)
             if trigger and free < trigger and cache_dir.is_dir():
-                due.append((cache_dir, free))
+                due.append((cache_dir, free, total))
         if not due:
             return None
-        free = min(free for _cache, free in due)
+        free = min(free for _cache, free, _total in due)
         ws_root = root or find_workspace_root(Path.cwd())
         if ws_root is None and not policy.extra_packages:
             return {"status": "skipped", "note": "not inside a uv workspace"}
@@ -350,8 +445,30 @@ def maybe_reclaim(
                     echo(f"  → uv cache reclaim skipped: {note}; it runs on a quiet host")
                 return {"status": "deferred", "note": note, "free_before_bytes": free}
             records = []
-            for cache_dir, cache_free in due:
-                if cache_busy(cache_dir):
+            interval = interval_seconds()
+            for cache_dir, cache_free, total in due:
+                # Read under the locks, so a clean a peer just finished counts.
+                recent = None
+                if state_path is not None and cache_free >= _refusal_floor(cfg, total):
+                    recent = recent_clean(
+                        read_records(state_path), cache_dir, now=clock(), interval=interval
+                    )
+                if recent is not None:
+                    age, freed = recent
+                    low = f", under {_size(_min_freed(total))}" if freed < _min_freed(total) else ""
+                    note = (
+                        f"the uv cache {cache_dir} was cleaned {age / 60:.0f} min ago and freed "
+                        f"{_size(freed)}{low}; next after {interval / 60:.0f} min"
+                    )
+                    if echo is not None:
+                        echo(f"  → uv cache reclaim skipped: {note}")
+                    record = {
+                        "packages": list(packages or policy.extra_packages),
+                        "cache_dir": str(cache_dir),
+                        "status": "skipped",
+                        "note": note,
+                    }
+                elif cache_busy(cache_dir):
                     note = f"the uv cache {cache_dir} is in use (a running uv holds its lock)"
                     if echo is not None:
                         echo(f"  → uv cache reclaim skipped: {note}; it runs on a quiet host")
@@ -368,6 +485,13 @@ def maybe_reclaim(
                         timeout=policy.timeout_seconds,
                         runner=runner,
                     )
+                    # "skipped" and "unavailable" ran no uv: nothing to rate-limit.
+                    if state_path is not None and record["status"] in {"ok", "failed", "timeout"}:
+                        with contextlib.suppress(OSError):  # unmeasured: not remembered
+                            st = statvfs(str(validation_disk._existing(cache_dir)))
+                            freed = max(0, st.f_bavail * st.f_frsize - cache_free)
+                            record["freed_bytes"] = freed
+                            write_record(state_path, cache_dir, now=clock(), freed=freed)
                 record["free_before_bytes"] = cache_free
                 records.append(record)
         if len(records) == 1:

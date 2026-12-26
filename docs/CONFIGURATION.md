@@ -1915,6 +1915,20 @@ run started under `uv run` (`just release`, `just bump`) holds the default cache
 of that cache used to wait out `UV_LOCK_TIMEOUT` (300 s) for its own parent and then fail, at every
 quiet admission. A free co-located cache is still reclaimed.
 
+A clean is rate-limited (bh-1o3o4b): on a disk it cannot lift back over `trigger_free`, every
+admission would otherwise repeat it. Each clean records the time and the free space it gained, per
+cache directory, in `$BH_HOME/validation/uv-reclaim.json`. Until the interval passes that cache is
+skipped, with a log line saying when it was cleaned and what it freed
+(`uv_reclaim.status: skipped`). The record is ignored, and the cache cleaned, when it is missing,
+unreadable, malformed or dated in the future, and when free space is below a
+`work.validation_disk` floor, where admission would refuse the run. A clean that failed or timed
+out is rate-limited the same way. These two are environment overrides, not config keys:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BH_VALIDATION_UV_RECLAIM_INTERVAL` | `21600` | Seconds before the same cache is cleaned again; `0` (or a non-number) cleans at every admission. |
+| `BH_VALIDATION_UV_RECLAIM_MIN_FREED` | `1G` | A clean that gained less is reported as a low yield in the skip line; it does not change the interval. |
+
 | Key | Default | Meaning |
 |---|---|---|
 | `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
