@@ -255,6 +255,7 @@ limit; `SIGINT` ends with `130` and the banner, any other signal prints the bann
 
 | Case | Python | Native |
 |---|---|---|
+| The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text, as the passthrough does. |
 | `kill -9` of `bh` while `bd` runs | The banner is already out. `bd` runs on. | No banner. `bd` runs on. |
 | A signal before `bd` starts or after it has ended, the answer not yet written | The banner is already out. | `bh` dies of the signal with no banner. |
 | `SIGTERM`, `SIGHUP`, `SIGQUIT` while `bd` runs | The banner, then dies of the signal; `bd` runs on with no limit left on it. | Kills and reaps `bd`, then the banner and the same death. |

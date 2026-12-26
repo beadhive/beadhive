@@ -95,7 +95,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use beadhive::native::config::{entry, subset, unpublished};
 use beadhive::native::{
@@ -1865,6 +1865,7 @@ fn stderr_closed_as_python(report: &Value, cases: &[Case], native: &[Value]) {
 const FORWARDS_BD: &str = r#"#!/bin/sh
 echo "$*" >> '@COUNT@'
 case " $* " in
+*" show wd-9 "*) printf 'Error: no issue found matching "wd-9"\n' >&2; exit 1 ;;
 *" show "*) printf 'wd-1 T\n'; printf 'bd-warn: show' >&2 ;;
 *" list"*" --status closed "*) printf 'bd-warn: none' >&2 ;;
 *" list"*" --status "*) ;;
@@ -1879,7 +1880,7 @@ exit 0
 /// The forwards world's reads, with Python's exit status and whether Python prints
 /// anything on stdout, and on stderr after the banner: bd's output (with the `work
 /// ready` hint) on both streams, on one, or on neither.
-const FORWARDS: [(Case, i64, [bool; 2]); 8] = [
+const FORWARDS: [(Case, i64, [bool; 2]); 10] = [
     (
         case(&["work", "issue", "wd-1", "--hive", "wd"]),
         0,
@@ -1891,6 +1892,16 @@ const FORWARDS: [(Case, i64, [bool; 2]); 8] = [
         [true, true],
     ),
     (case(&["work", "list", "--hive", "wd"]), 0, [true, true]),
+    (
+        case(&["work", "list", "--hive", "wd", "--json"]),
+        0,
+        [true, true],
+    ),
+    (
+        case(&["work", "issue", "wd-9", "--hive", "wd"]),
+        1,
+        [false, true],
+    ),
     (
         case(&["work", "list", "--hive", "wd", "--status", "closed"]),
         0,
@@ -2116,23 +2127,32 @@ fn a_lookup_answers_to_the_end_of_the_entry_window() {
         case(&["work", "list", "--hive", "wd"]),
     ];
     let report = oracle(&root, &world, FLEET, &cases, &[]);
-    for case in &cases {
-        assert!(
-            native(&world, &report, case, NOW + 29.999).is_ok(),
-            "{case:?}"
-        );
-        assert_eq!(
-            native(&world, &report, case, NOW + 30.0),
-            Err("outside the entry's validity window"),
-            "{case:?}"
-        );
+    // In a child holding the world's PATH: a native answer here starts bd.
+    let runs: Vec<Value> = cases
+        .iter()
+        .flat_map(|c| {
+            [NOW + 29.999, NOW + 30.0]
+                .map(|now| json!({"argv": c.argv, "cwd": world.text(c.cwd), "now": now}))
+        })
+        .collect();
+    let native = native_runs_in_a_planted_child(&world, &report, &runs);
+    for (run, ours) in runs.iter().zip(&native) {
+        if at(run, "now") == &json!(NOW + 30.0) {
+            assert_eq!(
+                at(ours, "delegated"),
+                "outside the entry's validity window",
+                "{run}"
+            );
+        } else {
+            assert!(ours.get("delegated").is_none(), "{run}: {ours}");
+        }
     }
 }
 
 /// The planted `bd` that says which `GIT_WORKSPACE` it was given.
 const ROOT_BD: &str = r#"#!/bin/sh
 echo "$*" >> '@COUNT@'
-printf 'root=%s\n' "${GIT_WORKSPACE-unset}"
+printf 'root=%s push=%s editor=%s\n' "${GIT_WORKSPACE-unset}" "${BD_DOLT_AUTO_PUSH-unset}" "${GIT_EDITOR-unset}"
 "#;
 
 /// An agent shell names neither root: the workspace is `~/workspace` when it holds
@@ -2184,7 +2204,36 @@ fn a_shell_without_the_roots_answers_as_python() {
         }
     }
     let issue = at(native.first().unwrap(), "stdout").as_str().unwrap();
-    assert_eq!(issue, format!("root={}\n", world.text("ws")));
+    let given = format!("root={} push=false editor=true\n", world.text("ws"));
+    assert_eq!(issue, given);
+}
+
+/// What native hands over before `bd` starts, with nothing written: a checkout whose
+/// writes are forwarded, and no `bd` to start.
+#[test]
+fn a_forwarded_checkout_or_a_missing_bd_delegates_before_bd() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::new("before", "");
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+        case(&["work", "list", "--hive", "wd"]),
+    ];
+    let report = oracle(&root, &world, FLEET, &cases, &[]);
+    let marker = world.root.join(REPO).join(".git/bh");
+    fs::create_dir_all(&marker).unwrap();
+    fs::write(marker.join("forward.json"), "{}").unwrap();
+    for ours in native_in_a_planted_child(&world, &report, &cases) {
+        assert!(at(&ours, "delegated").is_string(), "{ours}");
+        assert_eq!(at(&ours, "bd_runs"), &json!([0, 0, 0, 0]), "{ours}");
+    }
+    fs::remove_dir_all(&marker).unwrap();
+    fs::remove_file(world.root.join("bin/bd")).unwrap();
+    for ours in native_in_a_planted_child(&world, &report, &cases) {
+        assert!(at(&ours, "delegated").is_string(), "{ours}");
+    }
 }
 
 // ---- Interrupts while bd runs (bh-unho8s)
@@ -2200,13 +2249,13 @@ kill -"$last" $PPID
 exec sleep 60
 "#;
 
-const SIGNAL_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_SIGNAL_JOB";
+const ONE_JOB: &str = "NATIVE_EFFECTIVE_ENTRY_ONE_JOB";
 
 /// The child half: one native decision, its answer on stdout as JSON. A no-op unless
-/// [`SIGNAL_JOB`] names a job.
+/// [`ONE_JOB`] names a job.
 #[test]
-fn signalled_lookup_child() {
-    let Some(job) = std::env::var_os(SIGNAL_JOB) else {
+fn one_lookup_child() {
+    let Some(job) = std::env::var_os(ONE_JOB) else {
         return;
     };
     let spec: Value = serde_json::from_slice(&fs::read(job).unwrap()).unwrap();
@@ -2235,6 +2284,75 @@ fn signalled_lookup_child() {
     fs::write(dir("out"), answer.to_string()).unwrap();
 }
 
+/// One native decision for `case` in a child holding the world's environment: how the
+/// child ended, and the answer it wrote (`None` when it died first).
+fn one_lookup(world: &World, case: &Case, payload: (&Path, &Path)) -> (Output, Option<Value>) {
+    let (job, out) = (
+        world.root.join("one-job.json"),
+        world.root.join("one-out.json"),
+    );
+    let _ = fs::remove_file(&out);
+    let spec = json!({
+        "env": world.env(), "argv": case.argv, "cwd": world.text(case.cwd),
+        "package": payload.0, "purelib": payload.1, "out": out,
+    });
+    fs::write(&job, spec.to_string()).unwrap();
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "one_lookup_child",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env_clear()
+        .envs(world.env())
+        .env(ONE_JOB, &job)
+        .current_dir(world.root.join("cwd"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let answer = fs::read(&out)
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap());
+    (done, answer)
+}
+
+/// The planted `bd` that answers the writer's run and hangs from then on.
+const HANGING_BD: &str = r#"#!/bin/sh
+echo "$*" >> '@COUNT@'
+[ "$(wc -l < '@COUNT@')" -gt 1 ] && exec sleep 150
+printf '[{"id":"wd-1","title":"T"}]\n'
+"#;
+
+/// A `bd` that hangs ends on both sides at the 120 s bound, with the same words. It waits
+/// that bound out four times, so it is run by name, not in the suite.
+#[test]
+#[ignore = "waits out the 120 s bd bound four times (about 8 minutes)"]
+fn a_hanging_bd_ends_as_python_ends_it() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    let world = World::with_bd("hang", "", HANGING_BD);
+    let cases = [
+        case(&["work", "issue", "wd-1", "--hive", "wd"]),
+        case(&["work", "brief", "wd-1", "--hive", "wd"]),
+    ];
+    let ask = Ask {
+        writes: Writes::Once,
+        ..Ask::default()
+    };
+    let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+    let python = at(&report, "served").as_array().unwrap().clone();
+    let (package, purelib) = payload(&report);
+    for (case, theirs) in cases.iter().zip(&python) {
+        let (_, ours) = one_lookup(&world, case, (&package, &purelib));
+        let ours = ours.unwrap();
+        for key in ["stdout", "stderr", "code"] {
+            assert_eq!(at(&ours, key), at(theirs, key), "{case:?} {key}");
+        }
+    }
+}
+
 /// `SIGINT` to `bh` alone ends as Python ends: 130, the banner, nothing else, and no `bd`
 /// left. Any other signal is died of after the banner, `bd` killed first.
 #[test]
@@ -2252,30 +2370,7 @@ fn a_signal_while_bd_runs_ends_it_and_prints_the_banner() {
     let (package, purelib) = payload(&report);
     let pid_file = world.root.join(format!("{BD_RUNS}.pid"));
     for (i, case) in cases.iter().enumerate() {
-        let (job, out) = (
-            world.root.join("signal-job.json"),
-            world.root.join("signal-out.json"),
-        );
-        let _ = fs::remove_file(&out);
-        let spec = json!({
-            "env": world.env(), "argv": case.argv, "cwd": world.text(case.cwd),
-            "package": package, "purelib": purelib, "out": out,
-        });
-        fs::write(&job, spec.to_string()).unwrap();
-        let done = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "signalled_lookup_child",
-                "--test-threads=1",
-                "--nocapture",
-            ])
-            .env_clear()
-            .envs(world.env())
-            .env(SIGNAL_JOB, &job)
-            .current_dir(world.root.join("cwd"))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let (done, ours) = one_lookup(&world, case, (&package, &purelib));
         let banner = at(python.get(i).unwrap(), "stderr").as_str().unwrap();
         let bd: u32 = fs::read_to_string(&pid_file)
             .unwrap()
@@ -2287,7 +2382,7 @@ fn a_signal_while_bd_runs_ends_it_and_prints_the_banner() {
             "{case:?}: bd left running"
         );
         if i == 0 {
-            let ours: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+            let ours = ours.unwrap();
             for key in ["stdout", "stderr", "code"] {
                 assert_eq!(
                     at(&ours, key),

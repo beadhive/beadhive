@@ -296,6 +296,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_default_branch_template_is_read() {
+        let host = |doc| HostConfig {
+            paths: config::Paths::resolve(&Env::of(&[("BH_HOME", "/x")])).unwrap(),
+            doc,
+            from_entry: true,
+        };
+        for doc in [
+            json!({}),
+            json!({"worktrees": {"bead_branch": "bead/{kind}/{id}"}}),
+        ] {
+            assert_eq!(default_branch_template(&host(doc)), Ok(()));
+        }
+        for template in ["x/{id}", "x/{nope}"] {
+            let doc = json!({"worktrees": {"bead_branch": template}});
+            assert!(default_branch_template(&host(doc)).is_err(), "{template}");
+        }
+    }
+
+    #[test]
     fn the_validation_command_layers_hive_then_host_then_default() {
         let entry = json!({"work": {"validate_cmd": "make hive"}});
         let bare = json!({"provider": "p"});
