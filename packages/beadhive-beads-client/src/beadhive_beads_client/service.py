@@ -446,6 +446,34 @@ def _identity_mismatch(record: EndpointRecord, spec: ServiceSpec) -> str:
     return ""
 
 
+def _inspect(spec: ServiceSpec) -> tuple[EndpointRecord | None, ServiceStatus | None]:
+    """The checks that need no request: the record, its process and its identity.
+
+    Returns ``(record, None)`` when they pass, else the verdict that ends the question."""
+    record, problem = load_record(spec.paths)
+    if record is None:
+        if problem == "missing":
+            return None, ServiceStatus("absent", "no endpoint record is published")
+        return None, ServiceStatus("stale", problem)
+    if record.state == "stale":
+        detail = record.stale_reason or "record is marked stale"
+        return None, ServiceStatus("stale", detail, record)
+    if not process_alive(record.pid, record.process_start):
+        detail = f"recorded bd serve pid {record.pid} is gone"
+        return None, ServiceStatus("stale", detail, record)
+    mismatch = _identity_mismatch(record, spec)
+    if mismatch:
+        return None, ServiceStatus("mismatch", mismatch, record)
+    return record, None
+
+
+def _failed_negotiation(exc: Exception, record: EndpointRecord) -> ServiceStatus:
+    """The verdict for a record whose service did not pass negotiation."""
+    if isinstance(exc, IncompatibleService):
+        return ServiceStatus("unready" if _retryable(exc) else "mismatch", str(exc), record)
+    return ServiceStatus("unready", f"token file unusable: {exc}", record)
+
+
 def status(
     spec: ServiceSpec,
     capabilities: frozenset[str] | None = None,
@@ -453,27 +481,23 @@ def status(
     transport: httpx.BaseTransport | None = None,
 ) -> ServiceStatus:
     """Classify the workspace slot: absent / stale / mismatch / unready / running (verified)."""
-    record, problem = load_record(spec.paths)
-    if record is None:
-        if problem == "missing":
-            return ServiceStatus("absent", "no endpoint record is published")
-        return ServiceStatus("stale", problem)
-    if record.state == "stale":
-        return ServiceStatus("stale", record.stale_reason or "record is marked stale", record)
-    if not process_alive(record.pid, record.process_start):
-        return ServiceStatus("stale", f"recorded bd serve pid {record.pid} is gone", record)
-    mismatch = _identity_mismatch(record, spec)
-    if mismatch:
-        return ServiceStatus("mismatch", mismatch, record)
+    record, verdict = _inspect(spec)
+    if verdict is not None:
+        return verdict
+    assert record is not None
     try:
         probe(record, spec, capabilities, transport=transport)
-    except IncompatibleService as exc:
-        if _retryable(exc):
-            return ServiceStatus("unready", str(exc), record)
-        return ServiceStatus("mismatch", str(exc), record)
-    except (OSError, ValueError) as exc:
-        return ServiceStatus("unready", f"token file unusable: {exc}", record)
+    except (IncompatibleService, OSError, ValueError) as exc:
+        return _failed_negotiation(exc, record)
     return ServiceStatus("running", f"bd serve pid {record.pid} verified at {record.url}", record)
+
+
+def _unavailable(spec: ServiceSpec, current: ServiceStatus) -> ServiceUnavailable:
+    return ServiceUnavailable(
+        f"no verified bd serve for {spec.workspace} ({current.state}: {current.detail})",
+        state=current.state,
+        start_command=spec.start_command,
+    )
 
 
 def resolve(
@@ -484,18 +508,90 @@ def resolve(
 ) -> RemoteEndpoint:
     """Return a context-verified loopback endpoint for ``spec``'s workspace, or fail closed.
 
-    Never spawns ``bd serve``. The caller opens its own
-    :class:`~beadhive_beads_client.BeadsSession` over the returned endpoint (which re-verifies
-    its own required capabilities).
+    Never spawns ``bd serve``. A caller that opens a session over the endpoint negotiates a
+    second time; one that only wants a session uses :func:`connect`, which negotiates once.
     """
     current = status(spec, capabilities, transport=transport)
     if current.state != "running" or current.record is None:
-        raise ServiceUnavailable(
-            f"no verified bd serve for {spec.workspace} ({current.state}: {current.detail})",
-            state=current.state,
-            start_command=spec.start_command,
-        )
+        raise _unavailable(spec, current)
     return _loopback_endpoint(current.record, spec.request_seconds, spec.write_seconds)
+
+
+class SupervisedSession(BeadsSession):
+    """A session over a supervised service whose negotiation is its only probe.
+
+    :meth:`open` reports a failed negotiation as :class:`ServiceUnavailable`, with the verdict
+    :func:`status` would give. ``identity`` names everything that makes two sessions
+    interchangeable: workspace, store, address, serving process and token. An owner that shares
+    one session sets ``keep_open`` (leaving a ``with`` block then does not close it) and closes
+    it itself; ``on_open`` is told once negotiation has succeeded.
+    """
+
+    def __init__(
+        self,
+        spec: ServiceSpec,
+        record: EndpointRecord,
+        endpoint: RemoteEndpoint,
+        capabilities: frozenset[str] | None = None,
+        *,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(endpoint, spec.expected(capabilities), transport=transport)
+        self._spec = spec
+        self._record = record
+        self.identity: tuple[object, ...] = (
+            spec.workspace,
+            str(spec.repo_root),
+            spec.project_id,
+            spec.database,
+            endpoint.url,
+            record.pid,
+            record.process_start,
+            endpoint.token,
+        )
+        self.keep_open = False
+        self.on_open: Callable[[SupervisedSession], None] | None = None
+
+    def open(self) -> SupervisedSession:
+        if self.context is not None:
+            return self
+        try:
+            super().open()
+        except (IncompatibleService, OSError, ValueError) as exc:
+            current = _failed_negotiation(exc, self._record)
+            raise _unavailable(self._spec, current) from exc
+        assert self._http is not None
+        # negotiation runs under the probe deadline; the command's own reads get theirs
+        self._http.timeout = httpx.Timeout(self._spec.request_seconds)
+        if self.on_open is not None:
+            self.on_open(self)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if not self.keep_open:
+            self.close()
+
+
+def connect(
+    spec: ServiceSpec,
+    capabilities: frozenset[str] | None = None,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> SupervisedSession:
+    """An unopened session for ``spec``'s workspace, without a probe session of its own.
+
+    The record, process and identity checks fail here; health, authentication, context,
+    capabilities and readiness fail when the session is opened. Never spawns ``bd serve``.
+    """
+    record, verdict = _inspect(spec)
+    if verdict is not None:
+        raise _unavailable(spec, verdict)
+    assert record is not None
+    try:
+        endpoint = _loopback_endpoint(record, spec.probe_seconds, spec.write_seconds)
+    except (IncompatibleService, OSError, ValueError) as exc:
+        raise _unavailable(spec, _failed_negotiation(exc, record)) from exc
+    return SupervisedSession(spec, record, endpoint, capabilities, transport=transport)
 
 
 # ---- ownership -------------------------------------------------------------------------------

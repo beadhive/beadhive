@@ -232,7 +232,7 @@ def spelled_as_bd(value: Any) -> Any:
     return value
 
 
-def _read_failures() -> tuple[type[BaseException], ...]:
+def read_failures() -> tuple[type[BaseException], ...]:
     """A failed read over an open session: the client's typed errors (all ``RuntimeError``),
     transport errors, and a malformed answer (a missing or mistyped field of a typed model)."""
     httpx = importlib.import_module("httpx")
@@ -289,7 +289,7 @@ class SessionBeadReads:
             if getattr(exc.problem, "code", "") != "not_found":
                 self._failed("work.issue.get", exc)
             return None
-        except _read_failures() as exc:
+        except read_failures() as exc:
             self._failed("work.issue.get", exc)
             return None
 
@@ -321,7 +321,7 @@ class SessionBeadReads:
                         if str(label).startswith(prefix):
                             values[bead_id] = str(label)[len(prefix) :]
                             break
-        except _read_failures() as exc:
+        except read_failures() as exc:
             self._failed("work.issue.batch-get", exc)
             return {bead_id: "" for bead_id in requested}
         return values
@@ -352,7 +352,7 @@ class SessionBeadReads:
                 cursor = page.next_cursor if page.has_more else None
                 if not isinstance(cursor, str) or not cursor:
                     return rows
-        except _read_failures() as exc:
+        except read_failures() as exc:
             self._failed("work.issue.list", exc)
             return None
 
@@ -376,7 +376,7 @@ class SessionBeadReads:
         self._require("config.list")
         try:
             return self._config_list(prefix)
-        except _read_failures() as exc:
+        except read_failures() as exc:
             self._failed("work.config.list", exc)
             return None
 
@@ -389,7 +389,7 @@ class SessionBeadReads:
             # ``bd config get --json`` also prints its envelope's ``schema_version``; that is
             # bd's output version, not the setting's, and no reader consumes it
             return {"key": key, "value": self._value(setting)}
-        except _read_failures() as exc:
+        except read_failures() as exc:
             self._failed("work.config.get", exc)
             return None
 
@@ -494,7 +494,7 @@ class SessionBeadWrites:
                 f"{operation} for {bead}: outcome unknown — the write may have committed; read "
                 "the bead before retrying (never replayed through bd)"
             )
-        except _read_failures() as exc:
+        except read_failures() as exc:
             log.get_logger("beadhive.bd").warning(
                 "session_write_failed", operation=operation, bead=bead, error=str(exc)
             )
@@ -581,7 +581,7 @@ class SessionBeadWrites:
                 f"metadata update refused by Beads for {bead}: "
                 f"{getattr(problem, 'code', '')} {getattr(problem, 'detail', '')}".rstrip()
             )
-        except (client.SessionTimeout, *_read_failures()) as exc:
+        except (client.SessionTimeout, *read_failures()) as exc:
             return _failed(f"metadata update for {bead}: the read before the swap failed: {exc}")
         metadata = details.to_dict().get("metadata")
         present = isinstance(metadata, dict) and key in metadata

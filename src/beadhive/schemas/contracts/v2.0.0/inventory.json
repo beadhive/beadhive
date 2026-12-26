@@ -74,7 +74,7 @@
       "id": "urn:beadhive:wire-schema:config:1",
       "kind": "json-schema",
       "path": "artifacts/config-v1.schema.json",
-      "sha256": "sha256:25bc29813ee923b63a7d461e29c7869fc8083d5dffdf3f88474e49c1562fd924",
+      "sha256": "sha256:c12971ea09681b3321b8befda39292a63c0566dfcc7eb214d21b9a21ac4d4be4",
       "source_owner": "beadhive.modules.config.application.schema_artifacts.generate_config_json_schema",
       "version": 2
     },
@@ -152,7 +152,7 @@
       "id": "urn:beadhive:wire-catalog:operations:1",
       "kind": "catalog",
       "path": "artifacts/operation-catalog-v1.json",
-      "sha256": "sha256:43539603a4a7f9ec7419c442e32af19b674fdad521f37df0b145c90252d413d7",
+      "sha256": "sha256:bcc6977c4538a8817954d59f9d0387608aacb3dc57ff568323a497397007760d",
       "source_owner": "beadhive.kernel.operations.document",
       "version": 2
     },

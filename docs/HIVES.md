@@ -453,7 +453,7 @@ fleet-level aggregate health view.
 committing.
 
 ```sh
-bh hive retire <hive> [--dry-run] [--backup] [--confirm] [--purge]
+bh hive retire <hive> [--dry-run] [--backup] [--confirm] [--purge] [--discard]
 ```
 
 `bh hive retire` is **FLEET-WIDE**: `managed_repos` is shared fleet truth
@@ -492,6 +492,7 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
 | `--backup` | Durably push `wip/retire-<date>` branches / publish no-origin repos, then retire |
 | `--confirm` | Proceed past the safety gate, explicitly accepting any remaining data loss |
 | `--purge` | Hard-delete the clone instead of soft-archiving it (still gated) |
+| `--discard` | Delete the files found nowhere else that the refusal listed; `--confirm` does not imply it |
 
 ### The guardrail contract
 
@@ -505,6 +506,9 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
   the repo is now `SAFE`; otherwise it refuses again.
 - Dirty worktrees are probed before any clean worktree is removed — the "assess fully, then
   act" contract means a mixed-state hive never ends up partially torn down.
+- A worktree it would remove, or with `--purge` the clone, that holds ignored files found
+  nowhere else refuses the whole run before the backup, unless `--discard` is given
+  ([the check](WORKTREES.md#what-is-kept-and-what-is-deleted)).
 - Failed worktree teardowns prevent clone deletion; a live worktree must not be orphaned by
   moving the clone it references.
 - `--dry-run` previews everything and mutates nothing.

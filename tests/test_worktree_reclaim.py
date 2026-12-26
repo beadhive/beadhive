@@ -145,6 +145,8 @@ def _wire(monkeypatch, tmp_path, target: Path, status_out: str, rc: int = 0):
         "_run_git",
         lambda *a, **k: SimpleNamespace(returncode=rc, stdout=status_out),
     )
+    # What the ignored files hold is test_worktree_precious_removal's subject.
+    monkeypatch.setattr(worktree_cleanup.precious, "scan_worktree", lambda *a, **k: [])
     removed = []
     monkeypatch.setattr(worktree_cleanup, "remove", lambda *a, **k: removed.append(a))
     return removed

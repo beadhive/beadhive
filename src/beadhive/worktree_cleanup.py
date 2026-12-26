@@ -7,7 +7,9 @@ policy have classified them. Terminal/reaping policy remains owned by those exis
 from __future__ import annotations
 
 import json
+import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
@@ -19,7 +21,7 @@ from beadhive_worktrees import (
     withhold_untrustworthy,
 )
 
-from . import registry, worktree_state_adapters, wt_status
+from . import precious, registry, worktree_state_adapters, wt_status
 from .config_consumer_ports import work_settings as config
 
 
@@ -43,6 +45,10 @@ def _refuse_unknown_removal(*args, **kwargs):
 
 def remove(*args, **kwargs):
     return _call_facade("remove", *args, **kwargs)
+
+
+def _removal_loss(*args, **kwargs):
+    return _call_facade("removal_loss", *args, **kwargs)
 
 
 def _prune_load_entries(*args, **kwargs):
@@ -149,6 +155,107 @@ def impl__rmdir_empty_parents(leaf_path, cfg):
     )
 
 
+@dataclass(frozen=True)
+class RemovalLoss:
+    """What removing a checkout would delete for good.  True when there is something, or when
+    that cannot be told."""
+
+    files: tuple = ()
+    reason: str = ""  # why it cannot be told
+
+    def __bool__(self) -> bool:
+        return bool(self.files or self.reason)
+
+    def describe(self) -> str:
+        parts = []
+        if self.files:
+            parts.append(f"it holds files that may exist nowhere else: {self.named(20)}")
+        if self.reason:
+            parts.append(self.reason)
+        return "; ".join(parts)
+
+    def deleted(self) -> str:
+        """What ``--discard`` let go, for the message after the removal."""
+        parts = [self.named()] if self.files else []
+        if self.reason:
+            parts.append(f"removed without a complete check: {self.reason}")
+        return "; ".join(parts)
+
+    def named(self, limit: int = 0) -> str:
+        return precious.describe(self.files, limit or len(self.files))
+
+    def records(self) -> list[dict]:
+        return [{"path": f.path, "bytes": f.bytes, "note": f.note} for f in self.files]
+
+
+def impl_removal_loss(
+    cfg, entry, path, *, uncommitted: bool = False, purge: bool = False
+) -> RemovalLoss:
+    """Judge the checkout at *path* by :func:`precious.scan_worktree`.  With ``uncommitted`` its
+    tracked changes and untracked files count too, and are asked about last, so work written
+    during the scan is seen.  With ``purge`` the path is a main clone about to be deleted, and
+    the files bh and bd write again do not count.  A path that does not exist holds nothing."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return RemovalLoss()
+    except OSError as exc:
+        return RemovalLoss(reason=f"it could not be read ({type(exc).__name__})")
+    files: list = []
+    reasons = []
+    try:
+        found = precious.scan_worktree(path, config, cfg, entry)
+        if purge:
+            found = precious.purge_findings(path, found)
+    except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+        reasons.append(f"its ignored files could not be scanned ({type(exc).__name__})")
+    else:
+        files += [item for item in found if item.category != "unscanned"]
+        reasons += [
+            f"{item.path} could not be scanned ({item.note})"
+            for item in found
+            if item.category == "unscanned"
+        ]
+    if uncommitted and _wt_dirty(str(path)):
+        try:
+            changed = precious.uncommitted(path)
+        except Exception:  # noqa: BLE001 — in doubt, keep the tree
+            changed = []
+        listed = {item.path for item in files}
+        files += [item for item in changed if item.path not in listed]
+        if not changed:
+            reasons.append("its uncommitted changes could not be read")
+    return RemovalLoss(tuple(files), "; ".join(reasons))
+
+
+def impl_removal_blocker(path) -> str:
+    """Why the checkout or clone at *path* cannot be deleted whole, else ``""``.  Asked before
+    a removal, which would otherwise stop part way with git's own error."""
+    target = Path(path)
+    if target.is_symlink():
+        return "it is a symbolic link, which would not be removed cleanly"
+    if not target.is_dir():
+        return ""
+    try:
+        pointer = (target / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+        if pointer and (target / pointer / "locked").exists():
+            return "it is locked (`git worktree unlock` releases it)"
+    except (OSError, UnicodeError):
+        pass  # not a linked worktree
+    sealed: list[str] = []
+    for directory, _folders, _files in os.walk(
+        target, onerror=lambda error: sealed.append(str(error.filename))
+    ):
+        if not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+            sealed.append(directory)
+        if sealed:
+            break
+    if sealed:  # also the last folder, which only the error handler saw
+        where = precious._printable(os.path.relpath(sealed[0], target))
+        return f"a folder in it cannot be read or changed: {where}"
+    return ""
+
+
 def impl__refuse_unknown_removal(cfg, entry, target: Path, *, force: bool) -> None:
     """Refuse to remove a worktree whose bead could not be RESOLVED (bh-167s0), unless forced.
 
@@ -162,9 +269,8 @@ def impl__refuse_unknown_removal(cfg, entry, target: Path, *, force: bool) -> No
     just retired the prefix, say), and a preflight that cannot be overridden becomes a preflight
     people route around.  The refusal names ``--force`` so the escape is not a secret.
 
-    Best-effort by construction — anything that goes wrong deciding this (an unregistered path,
-    a git failure) leaves the removal alone rather than blocking it.  A safety check that turns
-    an ordinary ``rm`` into a crash is a check that gets deleted.
+    A path that is not a managed worktree has no bead to resolve and passes.  A failure while
+    deciding refuses, with the same ``--force`` escape: what cannot be told is kept.
     """
     if force:
         return
@@ -173,8 +279,13 @@ def impl__refuse_unknown_removal(cfg, entry, target: Path, *, force: bool) -> No
         if not rows:
             return
         statuses = _classify_entry(entry, rows, cfg)
-    except Exception:  # noqa: BLE001 — never let the preflight itself fail the verb
-        return
+    except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+        typer.echo(
+            f"✗ refusing to remove {target}: it could not be checked ({type(exc).__name__}); "
+            f"`{config.BINARY_ALIAS} worktree status` shows why, `--force` removes it anyway.",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
     unknown = wt_status.untrustworthy(statuses)
     if not unknown:
         return
@@ -194,7 +305,7 @@ def impl__refuse_unknown_removal(cfg, entry, target: Path, *, force: bool) -> No
     raise typer.Exit(1)
 
 
-def impl_remove(hive, ref, force=False, as_json=False):
+def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=False):
     """Remove one managed worktree through the selected ``worktrees.manager``. The branch is the
     durable artifact here (a bead's history lives on it) and a manager's ``remove`` never
     deletes it — never call this for a disposable prune removal (see `prune`). `as_json`
@@ -204,7 +315,10 @@ def impl_remove(hive, ref, force=False, as_json=False):
     The claim-record resolve/retire sequencing around the ONE removal effect
     (`_remove_worktree`, which releases any recorded presentation binding before the native
     remove per E30/bh-cb4jo.2) is `beadhive_worktrees.execute_removal` (bh-qdezo.7, moved
-    verbatim); telemetry, the CLI exit-code contract, and metadata invalidation stay here."""
+    verbatim); telemetry, the CLI exit-code contract, and metadata invalidation stay here.
+
+    A worktree holding files found nowhere else is refused unless ``discard``, which ``force``
+    never implies (bh-9yrn.4).  ``judged`` is a caller that has just done that check itself."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
     main = registry.hive_dir(entry)
@@ -213,6 +327,42 @@ def impl_remove(hive, ref, force=False, as_json=False):
     hive_key = registry.hive_key(entry)
     hive = str(entry.get("prefix", ""))
     _refuse_unknown_removal(cfg, entry, target, force=force)
+    blocker = impl_removal_blocker(target)
+    loss = RemovalLoss() if judged else _removal_loss(cfg, entry, target)
+    if blocker and not (loss and not discard):
+        if as_json:
+            refused = {"op": "rm", "hive": hive_key, "path": str(target), "removed": False}
+            typer.echo(json.dumps({**refused, "reason": blocker}, indent=2))
+        typer.echo(f"✗ refusing to remove {target}: {blocker}\n  Nothing was removed.", err=True)
+        raise typer.Exit(1)
+    if loss and not discard:
+        note = ""
+        if not force and _wt_dirty(str(target)):  # git would refuse the command without it
+            force, note = True, " (--force: it also has uncommitted changes, deleted with it)"
+        command = f"worktree rm {target.name} --hive {hive}{' --force' if force else ''} --discard"
+        if as_json:
+            typer.echo(
+                json.dumps(
+                    {
+                        "op": "rm",
+                        "hive": hive_key,
+                        "path": str(target),
+                        "removed": False,
+                        "held": loss.records(),
+                        "reason": loss.describe(),
+                    },
+                    indent=2,
+                )
+            )
+        way = f"or delete it with: `{config.BINARY_ALIAS} {command}`{note}"
+        if blocker:
+            way = f"--discard cannot delete it either: {blocker}"
+        typer.echo(
+            f"✗ refusing to remove {target}: {loss.describe()}\n  Nothing was removed. Save what "
+            f"you need, {way}",
+            err=True,
+        )
+        raise typer.Exit(1)
     started = time.monotonic()
     outcome = execute_removal(
         lambda: _remove_worktree(cfg, entry, main, target, force=force),
@@ -231,13 +381,14 @@ def impl_remove(hive, ref, force=False, as_json=False):
 
     metadata.invalidate(cfg, registry.hive_key(entry))  # branch/worktree churn on this hive
     if as_json:
-        typer.echo(
-            json.dumps(
-                {"op": "rm", "hive": hive_key, "path": str(target), "removed": True}, indent=2
-            )
-        )
+        done = {"op": "rm", "hive": hive_key, "path": str(target), "removed": True}
+        if loss:
+            done["discarded"] = loss.records()
+        typer.echo(json.dumps(done, indent=2))
         return
     typer.echo(f"✓ removed {target}")
+    if loss:
+        typer.echo(f"  discarded: {loss.deleted()}")
 
 
 def impl__prune_load_entries(cfg) -> tuple:
@@ -298,12 +449,17 @@ def impl__prune_report_skipped(skipped: list) -> None:
         typer.echo(f"  {len(skipped)} skipped (not SAFE):")
         for s in skipped:
             if getattr(s, "precious", ()):
-                paths = ", ".join(f"{item.path} ({item.bytes} bytes)" for item in s.precious)
+                paths = precious.describe(s.precious)
                 base = s.underlying or s.classification
                 typer.echo(f"    {s.leaf}  HELD (base: {base}; precious: {paths})")
             else:
                 why = getattr(s, "unlanded_reason", "")
                 typer.echo(f"    {s.leaf}  {s.classification}{f'  {why}' if why else ''}")
+
+
+def _held_reason(cfg, entry, path) -> str:
+    """Why the ignored files of the worktree at *path* keep it, else ``""``."""
+    return _removal_loss(cfg, entry, path).describe()
 
 
 def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool:
@@ -317,8 +473,14 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
     prefix = st.hive
     entry = entries_by_prefix.get(prefix)
 
-    if _ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path):
-        typer.echo(f"  kept {st.path}  [{st.branch}]: changed since it was checked")
+    why = ""
+    if Path(st.path).exists():  # scanned again: an ignored file may have arrived since
+        why = _held_reason(cfg, entry, st.path)
+    # asked last, right before the removal: work written during the scan is seen
+    if not why and (_ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path)):
+        why = "changed since it was checked"
+    if why:
+        typer.echo(f"  kept {st.path}  [{st.branch}]: {why}")
         return False
 
     started = time.monotonic()
@@ -466,27 +628,38 @@ def impl_prune(hive=""):
 def impl_reclaim_merged(hive, ref) -> bool:
     """Remove a MERGED bead's or epic's worktree after a clean ``work merge`` / ``finish`` /
     ``land``. The branch stays; an epic's caller deletes it, and only when this returned True.
-    Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``;
-    ignored caches like ``.venv`` do not count) or an unreadable status is kept with a warning.
+    Never loses work: a tree with uncommitted or untracked changes (``git status --porcelain``)
+    or an unreadable status is kept with a warning, and so is one holding ignored files worth
+    keeping (``precious.scan_worktree``, as ``prune``; ordinary output like ``.venv`` does not
+    count) or one that cannot be scanned.
     Returns True iff the worktree was removed or already absent."""
     cfg = config.load()
     entry = _resolve_entry(cfg, hive)
     target = wt_dir(entry, _leaf(ref))
     if not target.exists():
         return True
+    # The scan first and the status last: work written while the scan ran is still seen.
+    held = _held_reason(cfg, entry, target)
     # Explicit flags: the user's git config can hide untracked files and submodule edits.
     flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
-    res = _run_git(["git", "-C", str(target), "status", *flags], check=False, capture=True)
-    if res.returncode != 0 or (getattr(res, "stdout", "") or "").strip():
+    # quotepath: a name that is not UTF-8 must arrive as an escape, not fail to decode.
+    status = ["git", "-C", str(target), "-c", "core.quotepath=true", "status", *flags]
+    res = _run_git(status, check=False, capture=True)
+    dirty = res.returncode != 0 or bool((getattr(res, "stdout", "") or "").strip())
+    if dirty or held:
+        why = "; ".join(
+            part for part in ("uncommitted changes (or unreadable status)" * dirty, held) if part
+        )
+        flag = " --force" * dirty + " --discard" * bool(held)
         typer.echo(
-            f"⚠ kept {target} and its branch: uncommitted changes (or unreadable status); the "
-            f"branch is merged — save what you need, then `{config.BINARY_ALIAS} worktree rm "
-            f"{target.name} --hive {entry['prefix']} --force`",
+            f"⚠ kept {target} and its branch: {why}; the branch is merged — save what you need, "
+            f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']}"
+            f"{flag}`",
             err=True,
         )
         return False
     try:
-        remove(hive, ref, True)
+        remove(hive, ref, True, judged=True)
     except Exception:  # noqa: BLE001 — the merge already succeeded; reclaim is best-effort
         typer.echo(f"⚠ merged, but could not remove {target}", err=True)
         return False
@@ -533,7 +706,8 @@ def impl_enforce_live_cap(cfg) -> None:
         f"✗ refusing to provision another worktree: {remaining} live under {root} "
         f"(cap worktrees.max_live={cap}) and none are clean + merged to reclaim.\n"
         f"  Fix one: finish or `{config.BINARY_ALIAS} work abandon <id> --rm` stale beads "
-        f"(see `{config.BINARY_ALIAS} worktree status`) · raise the cap with "
+        "(it refuses while a tree holds files found nowhere else; "
+        f"see `{config.BINARY_ALIAS} worktree status`) · raise the cap with "
         f"`{config.BINARY_ALIAS} config set worktrees.max_live <n> --scope host` "
         "(0 disables it; or BH_WORKTREES_MAX_LIVE)",
         err=True,

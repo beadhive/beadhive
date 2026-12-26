@@ -13,6 +13,34 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.14 (2026-12-26)
+
+### Feat
+
+- **wire**: add --discard to the four removal verbs in wire release 2.48.0
+- **work**: add claim --refresh to force a state pull, in wire release 2.48.0
+
+### Fix
+
+- **retire**: refuse before anything is written, and let --discard answer for files only
+- **retire**: leave files bh and bd write again out of the --purge check
+- **worktree**: say what a refusal and a discard really cover
+- **work**: validate a batch claim before --refresh pulls, and say when there is no remote
+- **worktree**: refuse to delete files found nowhere else unless --discard
+- **worktree**: keep a worktree when its dirty state cannot be read
+- **work**: pull after a reboot or when the tracking ref is ahead of main
+- **work**: keep the pull record ahead of every push, and bound the claim's HQ read
+- **worktree**: close the gaps found in review of the ignored-file scan
+- **worktree**: keep worktrees holding ignored files found nowhere else
+- **worktree**: keep commits that did not land when pruning
+- **work**: see changes that git config hides before removing a worktree
+- **work**: keep uncommitted files when an epic lands
+
+### Perf
+
+- **beads**: open one bead-server session per command (bh-yhopnq)
+- **work**: skip the claim's state pull when nothing new can be on the remote
+
 ## v0.54.13 (2026-12-25)
 
 ### Fix
