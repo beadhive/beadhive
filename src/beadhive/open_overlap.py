@@ -20,8 +20,8 @@ Label to module rules:
   path the inventory cannot map) is *unmapped*.
 * ``component:<name>`` -> the module whose id is ``<name>``, else the first existing id of
   ``modules/<name>``, ``kernel/<name>``, ``adapters/<name>``, ``integrations/<name>``,
-  ``packages/<name>``, ``packages/beadhive-<name>``, ``crates/<name>`` (``-`` and ``_`` are
-  interchangeable); a name matching none is *unmapped*.
+  ``packages/<name>``, ``packages/beadhive-<name>``, ``crates/<name>``, ``flat/<name>`` (``-``
+  and ``_`` are interchangeable); a name matching none is *unmapped*.
 
 A claim's frame is its ``claim-frame:<frame>`` label when pairing recorded one.  Without it
 (pairing not yet written) the frame is unknown: the warning says so and names the assignee, and
@@ -75,7 +75,7 @@ CACHE_KEY = ".bh/generated/module-inventory-v1.key.json"
 #: The layout ``module_inventory.build_inventory`` models; a tree without it gets no build.
 LAYOUT = "src/beadhive/"
 CLAIM_FRAME = "claim-frame:"
-_LAYERS = ("modules", "kernel", "adapters", "integrations", "packages", "crates")
+_LAYERS = ("modules", "kernel", "adapters", "integrations", "packages", "crates", "flat")
 
 #: ``claims() -> in-progress claims`` (``failover_reclaim.Claim``-shaped: bead, assignee, labels).
 ClaimReader = Callable[[], Sequence[Any]]
