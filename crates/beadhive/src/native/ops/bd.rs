@@ -801,7 +801,7 @@ fn bounded(child: &mut dyn Started, limit: Duration) -> Exit {
 }
 
 /// The answer to a caught `signal`, with bd reaped first: SIGINT is the payload's
-/// `KeyboardInterrupt` (a grace, the kill, exit 1); any other kills bd at once and then
+/// `KeyboardInterrupt` (a grace, the kill, exit 130); any other kills bd at once and then
 /// this process dies of it, as the payload does.
 fn interrupted(child: &mut dyn Started, signal: i32) -> Exit {
     if signal != SIGINT {

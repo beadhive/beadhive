@@ -24,7 +24,8 @@ It prints one JSON object:
   planted world with the wall clock fixed at ``now``: the first reads HQ "live" from a planted
   snapshot (the restore floor, the fleet document) and writes the schema-2 entry; the second
   must be served from that entry (a live read fails it). Each is ``{"stdout", "stderr",
-  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8.
+  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8; a stdout that is not UTF-8 also
+  comes exactly, as ``stdout_hex``.
 * ``merged``: only with ``"merged": true``, for each argv a third fresh process served from the
   entry with stderr sent to the same pipe as stdout (``stderr=STDOUT``): ``{"merged", "code"}``,
   both streams as one reader sees them, in the order the process wrote and flushed them (a
@@ -119,7 +120,13 @@ def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) ->
     )
     if merged:
         return {"merged": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+    try:
+        done.stdout.decode("utf-8")
+        exact = {}
+    except UnicodeDecodeError:
+        exact = {"stdout_hex": done.stdout.hex()}
     return {
+        **exact,
         "stdout": done.stdout.decode("utf-8", "replace"),
         "stderr": done.stderr.decode("utf-8", "replace"),
         "code": done.returncode,

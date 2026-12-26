@@ -119,7 +119,7 @@ row to Python in planted worlds:
 ## The `bh bd` passthrough on an HQ host {#passthrough}
 
 `bh bd show|comments|list|search` in the current directory answers from a verified entry
-(bh-29ib4p, method (c) of [the lookup spike](spikes/bh-gpn7mz-native-bead-lookups.md)). The merged
+(bh-29ib4p, method (c) of the lookup spike, bead `bh-gpn7mz`). The merged
 config is **not** held to the strict subset: the entry's own checks stand
 ([SQL route](#sql-route), [unpublished](#unpublished)), and only what Python reads on the way to
 `bd` is looked at. Every delegation is decided before anything is written; then the entry's
@@ -168,8 +168,9 @@ None of these has been accepted yet.
 | Case | Python | Native |
 |---|---|---|
 | `SIGTERM` to `bh` alone (also `SIGHUP`, `SIGQUIT`) | Dies of the signal and leaves `bd` running, with no 120 s limit left on it. | Kills and reaps `bd`, then dies of the signal. Unchanged from the passthrough on a host without HQ. |
-| `bd`'s environment through the shim | The shim adds `BH_SHIM_ARGV0` (and its loop guard) to the payload, which `bd` inherits. | `bd` does not get them. |
-| The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text ([the spike](spikes/bh-gpn7mz-native-bead-lookups.md), section 4). |
+| `SIGINT` before `bd` starts | Typer's `130` once the verb is running. | Until the signals are caught, just after the banner is written, `bh` dies of the signal itself. Caught after that and before `bd` starts: `130`, and no `bd`. |
+| `bh` started with descriptor 0, 1 or 2 closed | `bd` inherits it closed. | The Rust runtime opens `/dev/null` there before `main`, so `bd` gets `/dev/null`. |
+| The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text (section 4 of the lookup spike, bead `bh-gpn7mz`). |
 | `bd` vanishes or cannot start after the banner is out (a race) | `127`, or its `cli_command_error` report. | `127`, or a `✗` line and exit `1` without the timestamped event. |
 | A locale named in `LANG` or `LC_CTYPE` that the host does not have | CPython falls back to C and adds `LC_CTYPE`. | Does not add it. |
 

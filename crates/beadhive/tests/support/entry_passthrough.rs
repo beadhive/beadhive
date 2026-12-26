@@ -9,6 +9,7 @@
 // As the including test file: a planted world's missing key or index is a failure.
 #![allow(clippy::indexing_slicing)]
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ExitStatus};
@@ -157,6 +158,7 @@ struct Native {
 #[derive(Debug)]
 struct Left {
     stdout: String,
+    stdout_bytes: Vec<u8>,
     stderr: String,
     status: ExitStatus,
     /// Why the child delegated.
@@ -233,6 +235,7 @@ impl Native {
             .unwrap();
         Left {
             stdout: String::new(),
+            stdout_bytes: Vec::new(),
             stderr,
             status: self.child.wait().unwrap(),
             delegated: fs::read_to_string(&self.reason).ok(),
@@ -249,6 +252,7 @@ impl Native {
         let status = self.child.wait().unwrap();
         Left {
             stdout: String::from_utf8_lossy(&out).into_owned(),
+            stdout_bytes: out,
             stderr: String::from_utf8_lossy(&err).into_owned(),
             status,
             delegated: fs::read_to_string(&self.reason).ok(),
@@ -326,13 +330,24 @@ fn assert_delegated(left: &Left, reason: &str, what: &str) {
     );
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
 fn assert_as_python(left: &Left, python: &Value, what: &str) {
     assert_eq!(left.delegated, None, "{what}: {left:?}");
-    assert_eq!(
-        left.stdout,
-        at(python, "stdout").as_str().unwrap(),
-        "{what}"
-    );
+    // Bytes, not lossy text: the oracle sends `stdout_hex` for output that is not UTF-8.
+    let expected = python
+        .get("stdout_hex")
+        .and_then(Value::as_str)
+        .map_or_else(
+            || hex(at(python, "stdout").as_str().unwrap().as_bytes()),
+            str::to_string,
+        );
+    assert_eq!(hex(&left.stdout_bytes), expected, "{what}: {left:?}");
     assert_eq!(
         left.stderr,
         at(python, "stderr").as_str().unwrap(),
@@ -365,6 +380,11 @@ fn the_four_lookups_and_bds_failures_answer_as_python() {
     for ((argv, python), runs) in cases.iter().zip(&served).zip(&python_runs) {
         let what = argv.join(" ");
         assert_eq!(runs.len(), 1, "{what}: Python ran bd once");
+        assert_eq!(
+            python.get("stdout_hex").is_some(),
+            argv.contains(&"wd-bytes"),
+            "{what}: only the raw bytes are not UTF-8"
+        );
         let left = native_run(&world, &report, argv);
         assert_as_python(&left, python, &what);
         assert!(left.stderr.contains("TRUSTED"), "{what}: {}", left.stderr);
@@ -424,6 +444,13 @@ fn what_the_passthrough_does_not_take_delegates_with_nothing_written() {
         env.push((name.into(), value.into()));
         env
     };
+    let git_only = world.root.join("git-only");
+    fs::create_dir(&git_only).unwrap();
+    let git = std::env::split_paths("/usr/bin:/bin")
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git, git_only.join("git")).unwrap();
     for (env, now, reason) in [
         (
             world.env(),
@@ -441,18 +468,16 @@ fn what_the_passthrough_does_not_take_delegates_with_nothing_written() {
             "the bd passthrough is disabled (the payload's refusal is its own text)",
         ),
         (
-            with("PATH", "/nonexistent"),
+            with("PATH", git_only.to_str().unwrap()),
             NOW,
             "no bd on PATH (the payload reports that itself)",
         ),
     ] {
-        // Without a `bd` there is no `git` either.
-        let left = native_run_in(&world, &report, show, &env, now);
-        if reason.starts_with("no bd") {
-            assert!(left.delegated.is_some(), "{left:?}");
-        } else {
-            assert_delegated(&left, reason, reason);
-        }
+        assert_delegated(
+            &native_run_in(&world, &report, show, &env, now),
+            reason,
+            reason,
+        );
     }
     // A bd that is there but is no program.
     fs::write(world.root.join("bin/bd"), "not a program\n").unwrap();
