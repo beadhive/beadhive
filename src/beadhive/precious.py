@@ -827,12 +827,41 @@ def _checkouts(root: Path, prefix: str = ""):
             pass  # the caller's own look at this folder reports it
 
 
+def _unchecked_out(root: Path, checkouts: list) -> list[PreciousFile]:
+    """What the submodule stores of the checkout at *root* that no checkout shows hold besides
+    commits (:func:`_store_unsaved`), as after ``deinit`` or ``git rm``.  Their commits are
+    :func:`submodule_commits`'s."""
+    try:
+        own = _git_folder(root).resolve()
+        shown = set()
+        for _, folder in checkouts:
+            with contextlib.suppress(OSError, ValueError):  # reported for the folder itself
+                shown.add(_git_folder(folder).resolve())
+        stores = [store for store in _stores(own / "modules") if store not in shown]
+    except (OSError, ValueError) as exc:
+        why = f"submodule stores that cannot be listed: {type(exc).__name__}"
+        return [PreciousFile(".gitmodules", 0, "unscanned", None, why)]
+    found = []
+    for store in stores:
+        name = _printable(store.relative_to(own / "modules").as_posix())
+        try:
+            unsaved = _store_unsaved(root, store, name)
+        except (OSError, UnicodeError, ValueError, subprocess.SubprocessError) as exc:
+            note = f"submodule store that cannot be read: {type(exc).__name__}"
+            found.append(PreciousFile(name, 0, "unscanned", None, note))
+            continue
+        if unsaved:
+            found.append(PreciousFile(name, 0, "precious", None, "; ".join(unsaved)))
+    return found
+
+
 def _submodule_files(root: Path, configured: dict) -> list[PreciousFile]:
     """What :func:`scan_precious` and :func:`uncommitted` find inside each submodule, the edits
     its ``git status`` does not show, what is left in a submodule folder that is no checkout, and
     a submodule pointer that is not committed."""
     found: list[PreciousFile] = _moved_pointers(root)
     checkouts = list(_checkouts(root))
+    found += _unchecked_out(root, checkouts)
     for prefix, folder in [("", root), *((f"{name}/", folder) for name, folder in checkouts)]:
         try:
             links = _links(folder)
@@ -1157,6 +1186,7 @@ class RecordHolds:
 
     commits: tuple = ()  # ``LooseCommits`` of its submodule stores
     found: tuple[str, ...] = ()
+    unreadable_index: bool = False  # the way back then has to start a new one
 
     def __bool__(self) -> bool:
         return bool(self.commits or self.found)
@@ -1261,6 +1291,21 @@ def _staged_copy(root: Path, store: Path) -> str:
     return " ".join(map(_quote, ("git", *where, "checkout-index", "-a", f"--prefix={folder}")))
 
 
+def _store_unsaved(root: Path, store: Path, name: str) -> list[str]:
+    """What the submodule store of the worktree at *root* holds besides commits, when no
+    checkout of it shows that: staged changes and an operation in progress."""
+    found = []
+    if _staged(store):
+        found.append(
+            f"staged changes in the submodule {name} (write them beside the worktree with "
+            f"`{_staged_copy(root, store)}`)"
+        )
+    found += [
+        f"an operation in progress in the submodule {name} ({step})" for step in _in_progress(store)
+    ]
+    return found
+
+
 def record_holds(gone: GoneWorktree) -> RecordHolds:
     """What dropping the record of *gone* would lose.  Judged as a whole, not file by file:
     anything that is not plainly empty holds, and so does a check that cannot run."""
@@ -1278,12 +1323,15 @@ def record_holds(gone: GoneWorktree) -> RecordHolds:
     if not _missing(gone.path):
         found.append("a folder that is still there, without its .git file")
     named = False
+    unreadable_index = False
     with check("a HEAD"):
         why, named = _head_holds(record)
         found += [why] if why else []
     with check("an index"):
+        unreadable_index = named  # until the comparison has run
         if named and _staged(record):
             found.append("staged changes")
+        unreadable_index = False
     with check("an operation"):
         found += [f"an operation in progress ({name})" for name in _in_progress(record)]
     with check("private refs"):
@@ -1305,16 +1353,8 @@ def record_holds(gone: GoneWorktree) -> RecordHolds:
                     commits.append(
                         LooseCommits(tips[0], count, holder, name, copy, releases, push, tagged)
                     )
-                if _staged(store):
-                    found.append(
-                        f"staged changes in the submodule {name} (write them beside the "
-                        f"worktree with `{_staged_copy(gone.path, store)}`)"
-                    )
-                found += [
-                    f"an operation in progress in the submodule {name} ({step})"
-                    for step in _in_progress(store)
-                ]
-    return RecordHolds(tuple(commits), tuple(found))
+                found += _store_unsaved(gone.path, store, name)
+    return RecordHolds(tuple(commits), tuple(found), unreadable_index)
 
 
 def has_submodules(path: str | Path) -> bool:

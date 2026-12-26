@@ -825,6 +825,9 @@ all of it goes with the worktree:
 - Any file in a submodule folder that is not empty and has no `.git`, as after
   `git submodule deinit -f`. Only an empty folder holds nothing.
 - A submodule pointer that is not committed.
+- Staged changes, or an operation in progress, in the store of a submodule that has no checkout,
+  as after `git submodule deinit` or `git rm`. The message prints the command that writes the
+  staged files into a folder beside the worktree.
 - A submodule that cannot be read.
 
 Nested submodules are covered, and so are embedded ones with their own `.git` folder and the
@@ -900,6 +903,10 @@ takes **no path** here: given the path of a folder that has no `.git` file, it f
 mkdir -p <path> && git -C <main clone> worktree repair
 git -C <path> checkout-index -a     # the files, as last staged
 ```
+
+If the record's index cannot be read, the message adds a command between the two that keeps a
+copy of it beside the worktree and starts a new one with `git read-tree HEAD`; what was staged
+is then only in that copy.
 
 Everything the record held is then in an ordinary worktree, and the checks and save commands
 below apply to it. A folder that was **moved** needs only `git -C <main clone> worktree repair

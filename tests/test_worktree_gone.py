@@ -344,6 +344,46 @@ def test_the_printed_copy_command_saves_a_submodule_commit(hive, seat, capsys):
     assert _git("cat-file", "-t", sha, cwd=copy).stdout.strip() == "commit"
 
 
+def test_rm_force_refuses_staged_submodule_work_after_the_way_back(hive, seat, capsys):
+    _gone(seat, _submodule_staged)
+    capsys.readouterr()
+    with pytest.raises(typer.Exit):
+        _rm(hive)
+    output = _output(capsys)
+    (way,) = _printed(output, "mkdir -p ")
+    (files,) = [part for part in _printed(output, "git -C ") if "checkout-index" in part]
+    _paste(way, hive.root)
+    _paste(files, hive.root)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        _rm_force(hive)
+
+    refusal = _output(capsys)
+    assert f"staged changes in the submodule {SUB}" in refusal and seat.exists()
+    (copy,) = [part for part in _printed(refusal, "git ") if "--prefix=" in part]
+    _paste(copy, hive.root)
+    (folder,) = seat.parent.glob("*-staged-*")
+    assert (folder / "staged.txt").read_text() == "planted\n"
+
+
+def test_the_printed_way_back_works_for_a_broken_index(hive, seat, capsys):
+    _gone(seat, _broken_index)
+    capsys.readouterr()
+    with pytest.raises(typer.Exit):
+        _rm(hive)
+    output = _output(capsys)
+    (way,) = _printed(output, "mkdir -p ")
+    (fresh,) = _printed(output, "cp ")
+    (files,) = [part for part in _printed(output, "git -C ") if "checkout-index" in part]
+
+    for command in (way, fresh, files):
+        _paste(command, hive.root)
+
+    assert not _show(seat, "status", "--porcelain")
+    assert seat.with_name(f"{seat.name}.index-broken").read_bytes() == b"not an index"
+
+
 def test_a_moved_folder_is_reattached_by_the_printed_command(hive, seat, capsys):
     _tracked_edit(seat)
     moved = seat.parent / "moved here"

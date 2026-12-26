@@ -320,6 +320,10 @@ def _record_loss(main: Path, gone) -> RemovalLoss:
     path, root = precious._quote(str(gone.path)), precious._quote(str(main))
     found = f" and its record holds {', '.join(holds.found)}" if holds.found else ""
     way = f"bring it back with `mkdir -p {path} && git -C {root} worktree repair`"
+    if holds.unreadable_index:  # nothing staged can be read from it; keep it all the same
+        keep = precious._quote(f"{gone.path}.index-broken")
+        index = precious._quote(str(gone.record / "index"))
+        way += f", then `cp {index} {keep} && git -C {path} read-tree HEAD` starts a new index"
     way += f", then `git -C {path} checkout-index -a` writes its files back as last staged"
     way += f" (a moved folder: `git -C {root} worktree repair <new path>`)"
     text = f"its folder is gone{found}; {way}"
