@@ -788,7 +788,30 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 
 The check reads names and file types only. It does not see ignored files inside submodules.
 
-`prune` scans each worktree again right before removing it.
+`prune` scans each worktree again right before removing it. `prune`, `merge` and `finish` ask
+for uncommitted changes after that scan, so work written while it ran is seen.
+
+### Removing on purpose: `--discard`
+
+`bh work abandon <id> --rm`, `bh worktree rm`, `bh hive retire` and `bh hive reclaim` use the
+same check and **refuse** when they would delete something it keeps. They refuse before changing
+anything, name the files and their sizes, never their contents, and print the command to go on.
+They never prompt, with or without a terminal. A scan that cannot finish refuses too.
+
+`--discard` means: delete the files the refusal listed. No other flag implies it.
+
+| Command | Refuses for | Notes |
+|---|---|---|
+| `bh work abandon <id> --rm` | the files above, and uncommitted work | the bead and the worktree stay as they were |
+| `bh worktree rm` | the files above | with or without `--force`; without it git still refuses uncommitted work |
+| `bh hive retire` / `reclaim` | the files above, in every worktree it would remove | before the backup and before any removal |
+| the same with `--purge` | also the files above in the main clone | an archived clone keeps its files, so is not refused |
+
+`bh worktree rm --json` prints `removed: false` with `held` (path, bytes, note) and `reason` when
+it refuses, and adds `discarded` when `--discard` deleted something.
+
+A main clone usually holds ignored state such as `.beads/` or `.bh/`, so expect `--purge` to
+list it and ask for `--discard`. `.beads/` holds the bead history.
 
 **A `.env` that a setup rule copies in** is a real file, so it keeps every such worktree. Have
 the rule make a symbolic link to the one in the main clone instead: removing a link loses

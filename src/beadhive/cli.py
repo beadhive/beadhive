@@ -1827,6 +1827,12 @@ def hive_retire(
     purge: bool = typer.Option(
         False, "--purge", help="hard-delete the clone instead of soft-archiving it (still gated)"
     ),
+    discard: bool = typer.Option(
+        False,
+        "--discard",
+        help="delete the files the refusal listed (they may exist nowhere else); "
+        "--confirm does not imply it",
+    ),
 ):
     from . import hive_services
     from .modules.hives import RetireHiveRequest, RetireScope
@@ -1839,6 +1845,7 @@ def hive_retire(
             backup=backup,
             confirm=confirm,
             purge=purge,
+            discard=discard,
         )
     )
     _render_retire_result(result)
@@ -1870,6 +1877,12 @@ def hive_reclaim(
     purge: bool = typer.Option(
         False, "--purge", help="hard-delete the clone instead of soft-archiving it (still gated)"
     ),
+    discard: bool = typer.Option(
+        False,
+        "--discard",
+        help="delete the files the refusal listed (they may exist nowhere else); "
+        "--confirm does not imply it",
+    ),
 ):
     from . import hive_services
     from .modules.hives import RetireHiveRequest, RetireScope
@@ -1882,6 +1895,7 @@ def hive_reclaim(
             backup=backup,
             confirm=confirm,
             purge=purge,
+            discard=discard,
         )
     )
     _render_retire_result(result)
@@ -1919,6 +1933,18 @@ def _retire_event_text(result, event) -> str:
     if code == "worktree_removed":
         verb = "would remove" if result.dry_run else "removed"
         return f"  worktree: {verb} {facts['path']}"
+    if code == "unique_files":
+        return f"✗ refusing: {facts['path']}: {facts['reason']}"
+    if code == "discard_hint":
+        return (
+            "  nothing was removed or changed; save what you need, or delete it with: "
+            f"`{facts['command']}`"
+        )
+    if code == "discarded":
+        verb = "would discard" if result.dry_run else "discarded"
+        return f"  {verb} from {facts['path']}: {facts['files']}"
+    if code == "changed_since_assessed":
+        return f"✗ refusing: {facts['path']} changed since it was assessed; it was kept"
     if code == "purge":
         verb = "would rm -rf" if result.dry_run else "rm -rf"
         return f"  purge: {verb} {facts['path']}"
@@ -3796,6 +3822,12 @@ def wt_rm(
     hive: str = typer.Option("", "--hive", help="target hive (default: cwd's hive)"),
     force: bool = typer.Option(False, "-f", "--force", help="remove even if dirty"),
     as_json: bool = typer.Option(False, "--json", help="emit {op, hive, path, removed} as JSON"),
+    discard: bool = typer.Option(
+        False,
+        "--discard",
+        help="delete the files the refusal listed (they may exist nowhere else); "
+        "--force does not imply it",
+    ),
 ):
     from . import worktree
 
@@ -3803,7 +3835,7 @@ def wt_rm(
     if not target:
         typer.echo("✗ give a <ref> or --bead <id>", err=True)
         raise typer.Exit(1)
-    worktree.remove(hive, target, force=force, as_json=as_json)
+    worktree.remove(hive, target, force=force, as_json=as_json, discard=discard)
 
 
 @wt_app.command(

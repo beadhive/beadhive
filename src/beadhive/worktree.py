@@ -2634,9 +2634,14 @@ def _refuse_unknown_removal(cfg, entry, target: Path, *, force: bool) -> None:
     return _worktree_cleanup.impl__refuse_unknown_removal(cfg, entry, target, force=force)
 
 
-def remove(hive, ref, force=False, as_json=False):
+def remove(hive, ref, force=False, as_json=False, *, discard=False, judged=False):
     """Compatibility facade for ``worktree_cleanup.impl_remove``."""
-    return _worktree_cleanup.impl_remove(hive, ref, force, as_json)
+    return _worktree_cleanup.impl_remove(hive, ref, force, as_json, discard=discard, judged=judged)
+
+
+def removal_loss(cfg, entry, path, *, uncommitted: bool = False):
+    """Compatibility facade for ``worktree_cleanup.impl_removal_loss``."""
+    return _worktree_cleanup.impl_removal_loss(cfg, entry, path, uncommitted=uncommitted)
 
 
 _LANDED_REASONS = ("merged", "molecule landed")  # the close_reasons that say a bead landed

@@ -2047,13 +2047,21 @@ def abandon(
     bead: str = _BEAD,
     hive: str = _HIVE,
     rm: bool = typer.Option(False, "--rm", help="also remove the worktree (default: keep it)"),
+    discard: bool = typer.Option(
+        False,
+        "--discard",
+        help="with --rm: delete the files the refusal listed (they may exist nowhere else)",
+    ),
 ):
     """Atomically release your claim, or reclaim a stale foreign lease with BH_DEV=ops/<name>
     (also super/dir/disp/cust/ctrl). Reclaim preserves Beads' configured grace and replica
     guards; a live, renewed, missing, or foreign-replica lease changes nothing. Its durable
     recovery event records the abandonment without a second review-state write. Repeat with
-    --rm after releasing to remove the worktree; --rm on a held claim refuses unchanged."""
-    return work_lifecycle.abandon(bead, hive, rm)
+    --rm after releasing to remove the worktree; --rm on a held claim refuses unchanged.
+
+    --rm also refuses, changing nothing, while the worktree holds uncommitted work or files
+    found nowhere else; --discard deletes them with it."""
+    return work_lifecycle.abandon(bead, hive, rm, discard is True)
 
 
 def close(

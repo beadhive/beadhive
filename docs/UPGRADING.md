@@ -43,6 +43,17 @@ and the setup Guide say the same.
   `beadhive` package stays on PyPI (the native `bh` downloads its payload from it), and `uv`
   itself stays.
 
+## Removals that now refuse: `--discard`
+
+Scripts that run `bh work abandon <id> --rm` can now be refused, with a non-zero exit and nothing
+changed: while the worktree holds uncommitted work, or ignored files found nowhere else (env
+files, keys, databases, nested repositories). `bh worktree rm` (also with `--force`),
+`bh hive retire` and `bh hive reclaim` refuse for the ignored files in the same way. Read the
+list in the refusal, save what you need, then add `--discard`. Do not add it to a script
+unconditionally: it deletes what it lists. `bh hive retire --purge` and
+`bh hive reclaim --purge` also check the main clone, which usually holds `.beads/` or `.bh/`.
+See [WORKTREES](WORKTREES.md#removing-on-purpose---discard).
+
 ## bd 1.3.4 → 1.4.0 — the store migration
 
 **Status: the pin is released; the migration is per store.** `packages.<system>.latest` ships bd

@@ -133,8 +133,16 @@ class ShellWorkspace:
     """Worktree, identity, claim-record, state-sync and dispatch-gate capabilities."""
 
     def __init__(
-        self, cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+        self,
+        cfg: Any,
+        hive: str,
+        main: Path,
+        entry: Any,
+        refreshed: list[str] | None = None,
+        discard: bool = False,
     ) -> None:
+        self.discard = discard  # ``abandon --rm --discard``
+        self.discarded: Any = None
         self._cfg = cfg
         self._hive = hive
         self._main = main
@@ -190,12 +198,38 @@ class ShellWorkspace:
 
         work_backup.record_claim_frame(self._main, bead, actor)
 
+    def check_removal(self, bead: str) -> None:
+        """Refuse ``abandon --rm`` while the worktree holds files found nowhere else."""
+        self._judge_removal(bead, "nothing was changed: the bead and the worktree are as before")
+
+    def _judge_removal(self, bead: str, outcome: str) -> None:
+        worktree = _work().worktree
+        entry, _main, target, _branch = worktree.locate(self._cfg, self._hive, bead)
+        loss = worktree.removal_loss(self._cfg, entry, target, uncommitted=True)
+        if not loss:
+            return
+        if self.discard:
+            self.discarded = loss
+            return
+        hive = f" --hive {self._hive}" if self._hive else ""
+        typer.echo(
+            f"✗ refusing to remove {target}: {loss.describe()}\n  {outcome}. Save what you "
+            f"need, or delete it with: `{config.BINARY_ALIAS} work abandon {bead} --rm --discard"
+            f"{hive}`",
+            err=True,
+        )
+        raise _core().LifecycleFailed(1)
+
     def remove(self, bead: str) -> bool:
         worktree = _work().worktree
         target = worktree.locate(self._cfg, self._hive, bead)[2]
         if not target.exists():
             return False
-        worktree.remove(self._hive, bead, force=True)
+        # asked again right before the removal: a file may have arrived since
+        self._judge_removal(bead, "The worktree was kept")
+        worktree.remove(self._hive, bead, force=True, judged=True)
+        if self.discarded:
+            typer.echo(f"  discarded: {self.discarded.named() or self.discarded.reason}")
         return True
 
 
@@ -258,7 +292,12 @@ class GuardedFrameLease:
 
 @contextmanager
 def commands(
-    cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+    cfg: Any,
+    hive: str,
+    main: Path,
+    entry: Any,
+    refreshed: list[str] | None = None,
+    discard: bool = False,
 ) -> Iterator[Any]:
     """One command's ``LifecycleCommands`` with every port bound; closes any session it opened.
     `refreshed`, when given, collects why each state refresh failed (``""``: it did not)."""
@@ -271,7 +310,7 @@ def commands(
             bd_cli.state_operations(main),
             bd_cli.state_reads(main),
             bd_cli.gate_operations(main),
-            ShellWorkspace(cfg, hive, main, entry, refreshed),
+            ShellWorkspace(cfg, hive, main, entry, refreshed, discard),
             TyperOutput(main),
             observer=TelemetryLifecycleObserver(cfg, entry),
             policy=core.LifecyclePolicy(cli_name=config.BINARY_ALIAS),
@@ -459,13 +498,13 @@ def resume(bead: str, as_: str, hive: str) -> None:
         lifecycle.resume(bead, actor)
 
 
-def abandon(bead: str, hive: str, rm: bool) -> None:
+def abandon(bead: str, hive: str, rm: bool, discard: bool = False) -> None:
     work = _work()
     otel.set_bead(bead)
     cfg = config.load()
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, os.environ.get("BH_DEV", ""))
-    with _failing_closed(), commands(cfg, hive, main, entry) as lifecycle:
+    with _failing_closed(), commands(cfg, hive, main, entry, discard=discard) as lifecycle:
         lifecycle.abandon(bead, actor, remove=rm)
     if not rm:
         mark_released(cfg, entry, Path(main), bead, actor)

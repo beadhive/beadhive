@@ -528,6 +528,39 @@ def scan_worktree(path: str | Path, settings, cfg, entry) -> list[PreciousFile]:
     )
 
 
+def uncommitted(path: str | Path) -> list[PreciousFile]:
+    """The tracked changes and untracked files of the worktree at *path*, with their sizes, for
+    a refusal to name.  A deleted file is listed with no size; raises when git fails."""
+    root = Path(path)
+    result = _run_git(
+        [
+            "git",
+            "-C",
+            str(root),
+            "status",
+            "--porcelain",
+            "--no-renames",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        capture=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+    )
+    found = []
+    for record in (result.stdout or "").split("\0"):
+        if len(record) < 4:
+            continue
+        relative = record[3:]
+        try:
+            size, note = (root / relative).lstat().st_size, ""
+        except FileNotFoundError:
+            size, note = 0, "deleted"
+        found.append(PreciousFile(relative, size, "precious", None, note))
+    return _shown(found)
+
+
 def scan_folder(path: str | Path, folder: str, settings, cfg, entry) -> list[PreciousFile]:
     """What in one ignored folder of a worktree must be kept: *path* is the worktree root and
     *folder* a directory below it, relative to the root.  The names, repositories, exemptions and
@@ -588,4 +621,5 @@ __all__ = [
     "scan_folder",
     "scan_precious",
     "scan_worktree",
+    "uncommitted",
 ]
