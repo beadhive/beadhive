@@ -61,6 +61,8 @@ def impl_refine_branch(api, cfg, *, hive, bead, plan, autosquash, since, dry_run
 def _guard_refine_target(api, target, branch):
     if not api.worktree.is_clean(target):
         raise api.WorkError(["✗ working tree not clean — commit or discard changes first"])
+    if hidden := api.worktree.hidden_edit_note(target):
+        raise api.WorkError([f"✗ working tree not clean — {hidden}"])
     cur = api.worktree.current_branch(target)
     if cur != branch:
         raise api.WorkError([f"✗ on branch {cur or '(detached)'}, expected {branch}"])

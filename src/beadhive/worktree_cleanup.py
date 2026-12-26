@@ -24,6 +24,7 @@ from beadhive_worktrees import (
 
 from . import precious, registry, worktree_state_adapters, wt_status
 from .config_consumer_ports import work_settings as config
+from .modules.work.adapters import tracked_edits
 
 
 def _facade():
@@ -243,6 +244,9 @@ def impl_removal_loss(
             for item in found
             if item.category == "unscanned"
         ]
+        hidden, unchecked = _hidden_findings(path)
+        files += [item for item in hidden if item.path not in {held.path for held in files}]
+        reasons += unchecked
     commits: list = []
     if not purge:
         try:
@@ -259,6 +263,28 @@ def impl_removal_loss(
         if not changed:
             reasons.append("its uncommitted changes could not be read")
     return RemovalLoss(tuple(files), "; ".join(reasons), tuple(commits), str(path))
+
+
+def _hidden_findings(path) -> tuple[list, list[str]]:
+    """The edits of the checkout at *path* that ``git status`` does not show (bh-0vrrr3), or why
+    they could not be looked for."""
+    root = Path(path)
+    try:
+        edited = tracked_edits.hidden_edits(root)
+    except Exception as exc:  # noqa: BLE001 — in doubt, keep the tree
+        return [], [f"its files hidden from git status could not be checked ({type(exc).__name__})"]
+    note = "edited, hidden from git status"
+    return [
+        precious.PreciousFile(precious._printable(item), _size(root / item), "precious", None, note)
+        for item in edited
+    ], []
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.lstat().st_size
+    except OSError:
+        return 0
 
 
 def impl_removal_blocker(path) -> str:
