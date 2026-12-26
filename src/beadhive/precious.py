@@ -1112,6 +1112,211 @@ def submodule_commits(path: str | Path) -> list[LooseCommits]:
     return held
 
 
+# -- a worktree whose folder is gone: its record is all that is left of it ----------------------
+
+#: what a git folder holds while an operation is in progress in it
+_IN_PROGRESS = (
+    "MERGE_HEAD",
+    "MERGE_AUTOSTASH",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "BISECT_START",
+    "BISECT_LOG",
+)
+#: the worktree settings that say nothing of work: sparse checkout, and what bh writes on claim
+_PLAIN_SETTINGS = frozenset(
+    {
+        "core.sparsecheckout",
+        "core.sparsecheckoutcone",
+        "index.sparse",
+        "user.name",
+        "user.email",
+        "user.signingkey",
+        "gpg.format",
+        "commit.gpgsign",
+    }
+)
+
+
+@dataclass(frozen=True)
+class GoneWorktree:
+    """A linked worktree whose folder, or its ``.git`` file, is no longer there."""
+
+    path: Path  # where the record says it is
+    record: Path  # ``.git/worktrees/<name>`` of the main clone
+    branch: str  # ``""`` when its ``HEAD`` is detached or cannot be read
+    locked: bool
+
+
+@dataclass(frozen=True)
+class RecordHolds:
+    """What the record of a gone worktree alone keeps.  False only when it is plainly empty."""
+
+    commits: tuple = ()  # ``LooseCommits`` of its submodule stores
+    found: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.commits or self.found)
+
+
+def _missing(path: Path) -> bool:
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def has_dot_git(path: str | Path) -> bool:
+    """Whether a checkout is still there at *path*, read without starting git."""
+    return os.path.lexists(Path(path) / ".git")
+
+
+def _common_git_folder(main: Path) -> Path:
+    listed = _sub_git(["rev-parse", "--git-common-dir"], where=main).stdout.strip()
+    return (Path(main) / listed).resolve()
+
+
+def gone_worktrees(main: str | Path) -> list[GoneWorktree]:
+    """The records of *main* whose worktree has no ``.git`` any more.  Raises when git cannot
+    say where the records are; a record that cannot be read is left out, so nothing drops it."""
+    records = _common_git_folder(Path(main)) / "worktrees"
+    found = []
+    for record in sorted(records.iterdir()) if records.is_dir() else []:
+        try:
+            noted = (record / "gitdir").read_text(encoding="utf-8", errors="surrogateescape")
+            dot = Path(os.path.normpath(record / noted.rstrip("\n")))
+            if not noted.strip() or not _missing(dot):
+                continue
+            head = (record / "HEAD").read_text(encoding="utf-8", errors="surrogateescape")
+        except OSError:
+            continue
+        branch = head.strip().partition("ref: refs/heads/")[2]
+        found.append(GoneWorktree(dot.parent, record, branch, (record / "locked").exists()))
+    return found
+
+
+def _staged(git_folder: Path) -> bool:
+    """Whether the index of *git_folder* differs from its ``HEAD``."""
+    args = ["diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--"]
+    result = _sub_git(args, store=git_folder, check=False)
+    if result.returncode not in (0, 1):
+        raise ValueError("its index could not be compared")
+    return result.returncode == 1
+
+
+def _in_progress(git_folder: Path) -> list[str]:
+    return [name for name in _IN_PROGRESS if not _missing(git_folder / name)]
+
+
+def _head_holds(record: Path) -> tuple[str, bool]:
+    """Why ``HEAD`` of *record* holds it, else ``""``; and whether it names a commit at all."""
+
+    def git(*args: str):
+        return _sub_git(list(args), store=record, check=False)
+
+    commit = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    sha = commit.stdout.strip()
+    if commit.returncode != 0 or not sha:
+        return "HEAD names no commit (its branch is gone, or has none yet)", False
+    if git("symbolic-ref", "--quiet", "HEAD").stdout.startswith("refs/heads/"):
+        return "", True
+    reached = _sub_git(
+        ["for-each-ref", "--count=1", f"--contains={sha}", *_LASTING_REFS], store=record
+    )
+    if reached.stdout.strip():
+        return "", True
+    return f"a detached HEAD at {sha}, which no branch, tag, stash or remote reaches", True
+
+
+def _private_refs(record: Path) -> list[str]:
+    args = ["for-each-ref", "--format=%(refname)", "refs/bisect", "refs/worktree", "refs/rewritten"]
+    listed = _sub_git(args, store=record)
+    if listed.stderr.strip():
+        raise ValueError("its own refs could not all be read")
+    return listed.stdout.split()
+
+
+def _own_settings(record: Path) -> list[str]:
+    config_file = record / "config.worktree"
+    if _missing(config_file):
+        return []
+    args = ["config", "--file", str(config_file), "--name-only", "--list"]
+    names = _sub_git(args, store=record).stdout.splitlines()
+    return sorted(
+        {name for name in names if name not in _PLAIN_SETTINGS and not name.startswith("beadhive.")}
+    )
+
+
+def _staged_copy(root: Path, store: Path) -> str:
+    """The command that writes the index of *store* into a new folder beside *root*: a later
+    ``submodule update`` would check out over it."""
+    folder = f"{root.parent / f'{root.name}-staged-{store.name}'}/"
+    where = (f"--git-dir={store}", f"--work-tree={store}")
+    return " ".join(map(_quote, ("git", *where, "checkout-index", "-a", f"--prefix={folder}")))
+
+
+def record_holds(gone: GoneWorktree) -> RecordHolds:
+    """What dropping the record of *gone* would lose.  Judged as a whole, not file by file:
+    anything that is not plainly empty holds, and so does a check that cannot run."""
+    record = gone.record
+    commits: list = []
+    found: list[str] = []
+
+    @contextlib.contextmanager
+    def check(what: str):
+        try:
+            yield
+        except (OSError, UnicodeError, ValueError, subprocess.SubprocessError) as exc:
+            found.append(f"{what} that could not be checked ({type(exc).__name__})")
+
+    if not _missing(gone.path):
+        found.append("a folder that is still there, without its .git file")
+    named = False
+    with check("a HEAD"):
+        why, named = _head_holds(record)
+        found += [why] if why else []
+    with check("an index"):
+        if named and _staged(record):
+            found.append("staged changes")
+    with check("an operation"):
+        found += [f"an operation in progress ({name})" for name in _in_progress(record)]
+    with check("private refs"):
+        if refs := _private_refs(record):
+            found.append(f"refs of its own ({_printable(', '.join(refs))})")
+    with check("settings"):
+        if names := _own_settings(record):
+            found.append(f"settings of its own ({_printable(', '.join(names))})")
+    with check("a submodule store"):
+        common = record.parent.parent
+        for store in _stores(record / "modules"):
+            name = _printable(store.relative_to(record / "modules").as_posix())
+            with check(f"the submodule {name}"):
+                shared = common / store.relative_to(record)
+                tips, count, tagged = _unpushed(store, shared)
+                if tips:
+                    copy, releases, push = _save_commands(gone.path, store, None, shared, tips)
+                    holder = f"the submodule {name}"
+                    commits.append(
+                        LooseCommits(tips[0], count, holder, name, copy, releases, push, tagged)
+                    )
+                if _staged(store):
+                    found.append(
+                        f"staged changes in the submodule {name} (write them beside the "
+                        f"worktree with `{_staged_copy(gone.path, store)}`)"
+                    )
+                found += [
+                    f"an operation in progress in the submodule {name} ({step})"
+                    for step in _in_progress(store)
+                ]
+    return RecordHolds(tuple(commits), tuple(found))
+
+
 def has_submodules(path: str | Path) -> bool:
     """Whether git would want ``--force`` to remove the worktree at *path* for its submodules."""
     root = Path(path)

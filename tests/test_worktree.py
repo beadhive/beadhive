@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -3151,7 +3152,6 @@ def test_do_add_attach_routes_to_the_manager_attach_and_keeps_the_tip(tmp_path, 
     assert target.exists()
     worktree_calls = [c for c in git_calls if "worktree" in c]
     assert worktree_calls[:2] == [
-        ["git", "-C", str(repo), "worktree", "prune"],
         ["git", "-C", str(repo), "worktree", "add", str(target), branch],
     ]
 
@@ -3600,12 +3600,9 @@ def test_prune_removes_clean_merged_worktree_with_bd_backup_artifacts(
 
 
 def test_prune_reaps_stale_admin_entries_even_when_no_row_is_safe(tmp_path, monkeypatch):
-    """bh-exe8: a hive where every classified row is NOT SAFE must still get `git worktree
-    prune` run against its main clone. Before the fix, `_prune_remove_all`'s trailing prune
-    call only ran for hives with at least one SAFE row this run — a hive stuck with stale
-    `.git/worktrees/<leaf>` admin entries (e.g. left over from an earlier partial-failure
-    removal) whose rows all classify NOT SAFE would never get reaped, so the same git fatals
-    would recur on every future run."""
+    """bh-exe8: a hive where every classified row is NOT SAFE still gets the stale record of a
+    deleted worktree dropped, so it cannot fail on every later run.  One record at a time
+    (bh-foutnw), never ``git worktree prune``."""
     cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
     branch = "wt/bead/issue/unmerged-1"
     target = _add_real_worktree(repo, entry, "unmerged-1", branch)
@@ -3625,22 +3622,16 @@ def test_prune_reaps_stale_admin_entries_even_when_no_row_is_safe(tmp_path, monk
     monkeypatch.setattr(worktree, "managed", lambda cfg: [("mr", str(target), branch)])
     monkeypatch.setattr(worktree, "_classify_entry", lambda entry, rows, cfg: [st])
 
-    prune_calls = []
-    real_run_git = worktree._run_git
-
-    def spy(args, **kw):
-        if "worktree" in args and "prune" in args:
-            prune_calls.append(args)
-        return real_run_git(args, **kw)
-
-    monkeypatch.setattr(worktree, "_run_git", spy)
+    stale = _add_real_worktree(repo, entry, "stale-1", "wt/bead/issue/stale-1")
+    shutil.rmtree(stale)
 
     worktree.prune(hive="mr")
 
-    # The worktree is untouched (not SAFE, never removed) but the hive's main clone still got
-    # `git worktree prune` run against it, self-healing any dangling admin entries.
-    assert target.exists()
-    assert any(str(repo) in args for args in prune_calls)
+    listed = worktree._run_git(
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture=True
+    ).stdout
+    assert target.exists() and f"worktree {target}\n" in listed
+    assert str(stale) not in listed
 
 
 # ---- index.lock retry seam (bh-i6o7) ----------------------------------------

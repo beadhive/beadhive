@@ -828,17 +828,15 @@ class LocalReclaimer:
             result.reasons.append("remove_failed")
             result.detail = res.stderr.strip()[:300] or "worktree still present after remove"
 
-    def prune_admin(self, common_dir: str) -> dict:
+    def stale_admin(self, common_dir: str) -> dict:
+        """Records of gone worktrees are only reported: one may hold work found nowhere else,
+        which `bh worktree prune` judges."""
         repo = self._repos.get(common_dir)
-        entry = {"repo": repo.main_path if repo else common_dir, "status": WOULD_REMOVE}
-        if self.dry_run or repo is None:
-            entry["status"] = WOULD_REMOVE if repo else KEPT
-            return entry
-        res = self._git(["worktree", "prune"], self._repo_cwd(repo))
-        entry["status"] = "pruned" if res.returncode == 0 else FAILED
-        if res.returncode != 0:
-            entry["detail"] = res.stderr.strip()[:300]
-        return entry
+        return {
+            "repo": repo.main_path if repo else common_dir,
+            "status": KEPT,
+            "detail": "records of missing worktrees are left to `bh worktree prune`",
+        }
 
     # -- measurement --
 
@@ -894,7 +892,7 @@ class LocalReclaimer:
                 self.remove(result)
             elif result.status == WOULD_REMOVE:
                 result.bytes = self.ports.disk_usage(result.path)
-        admin = [self.prune_admin(common) for common in stale_repos]
+        admin = [self.stale_admin(common) for common in stale_repos]
         after = before if self.dry_run else self.measure(measured)
         reclaimed = sum(r.bytes or 0 for r in results if r.status == REMOVED)
         reclaimable = sum(r.bytes or 0 for r in results if r.status == WOULD_REMOVE)
