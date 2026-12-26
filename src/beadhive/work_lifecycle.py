@@ -235,7 +235,7 @@ class ShellWorkspace:
             return False
         # asked again right before the removal: a file may have arrived since
         self._judge_removal(bead, "The worktree was kept")
-        worktree.remove(self._hive, bead, force=True, judged=True)
+        worktree.remove(self._hive, bead, force=True, discard=self.discard, judged=True)
         if self.discarded:
             typer.echo(f"  discarded: {self.discarded.deleted()}")
         return True

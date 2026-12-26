@@ -322,11 +322,32 @@ def has_record(entry, path) -> bool:
     return bool(_gone_records(entry, path))
 
 
-def _record_loss(main: Path, gone) -> RemovalLoss:
+@dataclass(frozen=True)
+class _Droppable:
+    """A record that may be deleted.  Made only for one judged plainly empty, or given up with
+    ``--discard``."""
+
+    gone: precious.GoneWorktree
+
+
+@dataclass(frozen=True)
+class _Judgement:
+    """What one record was found to be: ``droppable``, or holding ``loss``.  A held one that
+    ``changed`` under its checks is still held."""
+
+    loss: RemovalLoss = RemovalLoss()
+    changed: bool = False
+    droppable: _Droppable | None = None
+
+
+def _judge(main: Path, gone) -> _Judgement:
     holds = precious.record_holds(gone)
-    # checks that ran into another process dropping or remaking the record say nothing about it
-    if not holds or precious.changed(gone):
-        return RemovalLoss()
+    if not holds:
+        return _Judgement(droppable=_Droppable(gone))
+    return _Judgement(loss=_held_loss(main, gone, holds), changed=precious.changed(gone))
+
+
+def _held_loss(main: Path, gone, holds) -> RemovalLoss:
     path, root = precious._quote(str(gone.path)), precious._quote(str(main))
     found = f" and its record holds {', '.join(holds.found)}" if holds.found else ""
     way = f"bring it back with `mkdir -p {path} && git -C {root} worktree repair`"
@@ -347,7 +368,11 @@ def _record_loss(main: Path, gone) -> RemovalLoss:
 
 def _records_loss(main: Path, records: list) -> RemovalLoss:
     """What the records of one path hold, together."""
-    losses = [loss for gone in records if (loss := _record_loss(main, gone))]
+    return _together([_judge(main, gone) for gone in records])
+
+
+def _together(judged: list) -> RemovalLoss:
+    losses = [item.loss for item in judged if item.loss]
     if not losses:
         return RemovalLoss()
     return RemovalLoss(
@@ -357,11 +382,12 @@ def _records_loss(main: Path, records: list) -> RemovalLoss:
     )
 
 
-def _drop_record(gone) -> bool:
+def _drop_record(record: _Droppable) -> bool:
     """Delete the judged record itself.  Never through git by path: that takes the first record
     naming the path, and the folder with it.  The record is first moved out of ``worktrees/``,
     where neither ``git worktree add`` nor ``repair`` sees it, and checked once more there; a
     folder that has returned gets it back.  False when it was kept."""
+    gone = record.gone
     if not precious.still_gone(gone, gone.record):
         return False
     try:
@@ -380,6 +406,8 @@ def _drop_record(gone) -> bool:
         shutil.rmtree(parking, ignore_errors=True)
         return True
     try:
+        # ``git gc`` and ``prune`` remove it when the parked record was the only one
+        gone.record.parent.mkdir(exist_ok=True)
         os.rename(parked, gone.record)
         parking.rmdir()
     except OSError:
@@ -391,10 +419,12 @@ def _drop_record(gone) -> bool:
     return False
 
 
-def _drop_gone(main: Path, path: Path, records: list) -> WorktreeRemoved:
-    """The removal of a worktree whose folder is gone: its records, and nothing on disk."""
-    if not all([_drop_record(gone) for gone in records]):
-        why = "its record is locked, or changed since it was checked; it was kept"
+def _drop_gone(main: Path, path: Path, records: list, *, discard: bool) -> WorktreeRemoved:
+    """The removal of a worktree whose folder is gone: its records, and nothing on disk.  Without
+    ``discard`` each is judged again here, and only a plainly empty one goes."""
+    droppable = [_Droppable(g) if discard else _judge(main, g).droppable for g in records]
+    if not all([item is not None and _drop_record(item) for item in droppable]):
+        why = "its record holds something, is locked, or changed since it was checked; it was kept"
         typer.echo(f"✗ {path}: {why}", err=True)
         raise WorktreeManagerError(path, 1, why)
     return WorktreeRemoved(WorktreeHandle.for_removal(main, path))
@@ -409,7 +439,8 @@ def impl_drop_empty_records(main: Path) -> set[str]:
         return set()
     dropped, kept = set(), set()
     for item in gone:
-        done = not precious.record_holds(item) and _drop_record(item)
+        droppable = _judge(main, item).droppable
+        done = droppable is not None and _drop_record(droppable)
         (dropped if done else kept).add(str(item.path))
     return dropped - kept
 
@@ -427,8 +458,12 @@ def impl_free_for_attach(entry, main: Path, target: Path, branch: str) -> None:
         for item in gone
         if not item.locked and (os.path.realpath(item.path) == wanted or item.branch == branch)
     ]
-    for item in in_the_way:
-        if loss := _record_loss(main, item):
+    judged = [(item, _judge(main, item)) for item in in_the_way]
+    for item, found in judged:
+        # one that changed under its checks is another process's: neither refused nor dropped,
+        # and git says why the attach fails
+        if found.loss and not found.changed:
+            loss = found.loss
             give_up = f"git -C {precious._quote(str(main))} worktree remove "
             give_up += precious._quote(str(item.path))
             if os.path.realpath(item.path) == wanted:
@@ -442,8 +477,9 @@ def impl_free_for_attach(entry, main: Path, target: Path, branch: str) -> None:
                 err=True,
             )
             raise typer.Exit(1)
-    for item in in_the_way:
-        _drop_record(item)
+    for _, found in judged:
+        if found.droppable:
+            _drop_record(found.droppable)
 
 
 def _hidden_findings(path) -> tuple[list, list[str]]:
@@ -621,7 +657,7 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
 
     def removal():
         if records:
-            return _drop_gone(main, target, records)
+            return _drop_gone(main, target, records, discard=discard)
         return _remove_worktree(cfg, entry, main, target, force=force)
 
     outcome = execute_removal(
@@ -749,7 +785,7 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
     # left managed_repos still goes through the same release-then-remove effect (E30).
     def removal():
         if records:
-            return _drop_gone(main, Path(st.path), records)
+            return _drop_gone(main, Path(st.path), records, discard=False)
         return _remove_worktree(cfg, entry, main, Path(st.path), st.branch, force=True)
 
     result = execute_removal(
@@ -896,10 +932,11 @@ def impl_reclaim_merged(hive, ref) -> bool:
     if not target.exists():
         if not (records := _gone_records(entry, target)):
             return True
-        if loss := _records_loss(registry.hive_dir(entry), records):
+        judged = [_judge(registry.hive_dir(entry), gone) for gone in records]
+        if loss := _together(judged):
             typer.echo(f"⚠ kept the record of {target}: {loss.describe()}", err=True)
             return False
-        return all([_drop_record(gone) for gone in records])
+        return all([_drop_record(item.droppable) for item in judged])
     # The scan first and the status last: work written while the scan ran is still seen.
     loss = _removal_loss(cfg, entry, target)
     held = loss.describe()

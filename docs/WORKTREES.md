@@ -906,7 +906,10 @@ the record up by path and deletes the folder too, which may be a new worktree by
 before, `bh` checks again that the record is the one it judged, that its `.git` file is still
 missing and that it is not locked. It then moves the record out of `worktrees/` (to
 `.git/bh/dropping-*`), where `git worktree add` and `repair` cannot reach it, checks once more
-and deletes it, or moves it back if the folder returned. What remains is a `git` command that
+and deletes it, or moves it back if the folder returned. Only a record judged plainly empty, or
+one given up with `--discard`, is dropped at all. One that holds something and changes while it
+is checked (its folder or a lock comes and goes) is still held; `claim` neither refuses for it nor
+drops it, and git says why the attach fails. What remains is a `git` command that
 read the record before the move and writes to it afterwards. `scripts/local-build.sh` clears
 only the entry of its own build worktree.
 

@@ -751,8 +751,157 @@ def test_a_record_remade_under_the_checks_is_no_hold(hive, seat, how):
         return precious.RecordHolds(found=("an index that could not be checked",))
 
     hive.monkeypatch.setattr(precious, "record_holds", interrupted)
+    record = hive.main / ".git" / "worktrees" / seat.name
 
     worktree_cleanup.impl_free_for_attach({}, hive.main, seat, _branch_of(hive))
+
+    assert (record / "index").is_file()
+
+
+def _flickering(monkeypatch, how) -> list:
+    """The folder, or a ``locked`` file, is there only while ``changed()`` looks."""
+    asked, seen = precious.changed, []
+
+    def changed(gone):
+        planted = gone.record / "locked" if how == "locked" else gone.dot
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("planted\n")
+        try:
+            return asked(gone)
+        finally:
+            planted.unlink()
+            if how == "folder":
+                gone.path.rmdir()
+            seen.append(True)
+
+    monkeypatch.setattr(precious, "changed", changed)
+    return seen
+
+
+def _rm_after_a_check(hive):
+    """What ``abandon --rm`` does once its own check has passed."""
+    worktree.remove("myrepo", BEAD, force=True, judged=True)
+
+
+def _prune_one(hive, seat, st):
+    cfg = config.load()
+    entry = registry.resolve_hive(cfg, "myrepo")
+    assert not worktree_cleanup.impl__prune_remove_one(cfg, {"mr": entry}, hive.main, st)
+
+
+@pytest.mark.parametrize("how", ["folder", "locked"])
+@pytest.mark.parametrize(
+    "caller",
+    ["attach", "rm", "rm-force", "rm-after-a-check", "prune-row", "prune", "after-a-landing"],
+)
+def test_a_held_record_that_changes_under_its_check_is_not_dropped(hive, seat, caller, how):
+    st = SimpleNamespace(
+        hive="mr", leaf=BEAD, path=str(seat), branch=_branch_of(hive), tip=_sha(seat)
+    )
+    record = _record(seat)
+    _gone(seat, _staged)
+    seen = _flickering(hive.monkeypatch, how)
+    calls = {
+        **VERBS,
+        "rm-after-a-check": _rm_after_a_check,
+        "prune-row": lambda hive: _prune_one(hive, seat, st),
+    }
+
+    with contextlib.suppress(typer.Exit, subprocess.SubprocessError):
+        calls[caller](hive)
+
+    assert (record / "index").is_file()
+    assert seen or caller == "prune"  # that one never asks: holding is enough
+
+
+@pytest.mark.parametrize("how", ["folder", "locked"])
+def test_abandon_rm_keeps_a_held_record_that_changes_under_its_check(hive, seat, fakebd, how):
+    hive.monkeypatch.setenv("BH_DEV", fakebd.beads[BEAD]["assignee"])
+    work.abandon(bead=BEAD, hive="myrepo", rm=False, discard=False)
+    record = _record(seat)
+    _gone(seat, _staged)
+    seen = _flickering(hive.monkeypatch, how)
+
+    with pytest.raises(typer.Exit):
+        work.abandon(bead=BEAD, hive="myrepo", rm=True, discard=False)
+
+    assert seen and (record / "index").is_file()
+
+
+@pytest.mark.parametrize("confirm", [False, True], ids=["plain", "confirm"])
+@pytest.mark.parametrize("how", ["folder", "locked"])
+def test_retire_purge_refuses_a_held_record_that_changes_under_its_check(world, how, confirm):
+    clone, tree = _retired_world(_staged)
+    with pytest.MonkeyPatch.context() as patch:
+        seen = _flickering(patch, how)
+        with pytest.raises(typer.Exit):
+            retire.retire_hive("mr", purge=True, confirm=confirm)
+
+    assert seen and clone.exists()
+
+
+def _judged_record(hive, seat):
+    _gone(seat, _nothing)
+    (gone,) = precious.gone_worktrees(hive.main)
+    return gone
+
+
+def _while_parked(monkeypatch, then):
+    """Run *then* on the parked record, right before its second check."""
+    asked = precious.still_gone
+
+    def still_gone(gone, record):
+        if record != gone.record:
+            then(gone, record)
+        return asked(gone, record)
+
+    monkeypatch.setattr(precious, "still_gone", still_gone)
+
+
+def test_the_record_goes_back_when_git_removed_the_worktrees_folder(hive, seat):
+    """``git gc`` and ``git worktree prune`` remove ``.git/worktrees`` once it is empty."""
+    gone = _judged_record(hive, seat)
+
+    def pruned_and_returned(gone, parked):
+        gone.record.parent.rmdir()
+        gone.path.mkdir()
+        gone.dot.write_text(f"gitdir: {gone.record}\n")
+
+    _while_parked(hive.monkeypatch, pruned_and_returned)
+
+    assert not worktree_cleanup._drop_record(worktree_cleanup._Droppable(gone))
+
+    assert (gone.record / "index").is_file()
+
+
+def test_a_parked_record_that_changed_is_kept_when_its_place_is_taken(hive, seat, capsys):
+    gone = _judged_record(hive, seat)
+
+    def changed_and_replaced(gone, parked):
+        (parked / "gitdir").write_text("elsewhere/.git\n")
+        gone.record.mkdir()
+        (gone.record / "gitdir").write_text(f"{gone.dot}\n")
+
+    _while_parked(hive.monkeypatch, changed_and_replaced)
+
+    assert not worktree_cleanup._drop_record(worktree_cleanup._Droppable(gone))
+
+    (parked,) = (hive.main / ".git" / "bh").glob("dropping-*/*")
+    assert (parked / "index").is_file() and str(parked) in _output(capsys)
+
+
+def test_a_record_replaced_since_it_was_judged_is_not_moved(hive, seat):
+    gone = _judged_record(hive, seat)
+    (gone.record / "gitdir").write_text(f"{seat.parent / 'another' / '.git'}\n")
+    moved: list = []
+    rename = os.rename
+    hive.monkeypatch.setattr(
+        worktree_cleanup.os, "rename", lambda a, b: moved.append(a) or rename(a, b)
+    )
+
+    assert not worktree_cleanup._drop_record(worktree_cleanup._Droppable(gone))
+
+    assert not moved and gone.record.is_dir()
 
 
 def _second_record(hive, seat, plant):
