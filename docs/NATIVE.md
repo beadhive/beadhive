@@ -270,6 +270,10 @@ Python: status `124`, `bd <args> timed out after 120s` (`work brief`: `no such b
 | `work brief`: a successful answer that serde refuses and `json.loads` may accept (`NaN`, `Infinity`, a number out of range, deep nesting, a lone surrogate) | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
 | `work brief`: a field that is a list or a mapping | One `bd`. | Delegates after `bd` ran: `bd` runs twice. |
 | The second run after a delegation meets a bead changed in between, or a restarted `bd` service | Reads once. | Prints what the second read sees, which is Python's own answer at that time. |
+| A second signal inside the 0.25 s grace | Acts on it. | Not heeded: `bh` ends by the first. |
+| `bh` started with descriptor 0 closed | `bd` inherits it closed. | The runtime has opened `/dev/null` there, so `bd` gets that. |
+| A locale named in `LANG` or `LC_CTYPE` that the host does not have | CPython falls back to C and adds `LC_CTYPE` to what `bd` inherits. | Does not add it. |
+| A write error other than `EPIPE` after a byte was written (a full disk) | Writes its `cli_command_error` event and exits 120. | Exits 120 with every line but that event ([residuals](#residuals)). |
 
 ### Roots {#roots}
 
