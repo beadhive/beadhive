@@ -74,15 +74,15 @@ def candidate_gates(bd: BdTransport, bead: Any, cwd: Any, *, include_resolved: b
 def _query(bead: str, include_resolved: bool) -> str:
     # ``bead`` is made of id characters only (no quote, backslash or wildcard), and INSTR
     # has no pattern language, so nothing needs escaping.
-    where = f"issue_type = 'gate' AND INSTR(LOWER(description), '{bead.lower()}') > 0"
-    if not include_resolved:
-        where += " AND status <> 'closed'"
+    listed = "issue_type = 'gate'" + ("" if include_resolved else " AND status <> 'closed'")
+    where = f"{listed} AND INSTR(LOWER(description), '{bead.lower()}') > 0"
     columns = ", ".join(_COLUMNS)
     marker = ", ".join(
         f"'{_ANSWERED}' AS id" if name == "id" else f"NULL AS {name}" for name in _COLUMNS
     )
     return (
-        f"SELECT {columns} FROM issues WHERE {where} AND id NOT IN (SELECT id FROM wisps) "
+        f"SELECT {columns} FROM issues WHERE {where} AND id NOT IN "
+        f"(SELECT id FROM wisps WHERE {listed}) "
         f"UNION ALL SELECT {columns} FROM wisps WHERE {where} "
         f"UNION ALL SELECT {marker} "
         "ORDER BY priority, created_at DESC, id"

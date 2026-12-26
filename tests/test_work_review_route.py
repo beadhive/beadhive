@@ -90,7 +90,9 @@ class FakeBd:
         return [
             a
             for a in self.calls
-            if " ".join(a[:2]) not in reads and a[:1] not in (["show"], ["sql"])
+            if " ".join(a[:2]) not in reads
+            and a[:1] != ["show"]
+            and not (a[:1] == ["sql"] and a[1].startswith("SELECT "))
         ]
 
 

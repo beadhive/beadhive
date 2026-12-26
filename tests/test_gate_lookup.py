@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -141,6 +142,35 @@ def test_only_open_gates_are_asked_for_without_include_resolved():
         query = bd.calls[0][1]
         assert ("status <> 'closed'" in query) is not resolved
         assert "'bh-a_b.1'" in query and "LIKE" not in query
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "include_resolved", "found"),
+    [
+        ("closed", "gate", False, "open"),  # the listing drops the wisp: the issues row stands
+        ("open", "task", False, "open"),
+        ("open", "task", True, "open"),
+        ("closed", "gate", True, None),  # the listed wisp wins, and it names nothing
+        ("open", "gate", False, None),
+    ],
+)
+def test_a_wisp_of_the_same_id_hides_a_gate_only_when_it_is_listed_itself(
+    status, kind, include_resolved, found
+):
+    """The query run for real (sqlite reads this SQL) against the two tables."""
+    bd = _Bd(sql=[_marker()])
+    CliRoutes(bd, "/hive").gates_naming("x.1", include_resolved=include_resolved)
+    db = sqlite3.connect(":memory:")
+    for table, values in (
+        ("issues", _row("g1", "blocking x.1", status="open")),
+        ("wisps", _row("g1", "elsewhere", status=status, issue_type=kind)),
+    ):
+        db.execute(f"CREATE TABLE {table} ({', '.join(COLUMNS)})")
+        marks = ", ".join("?" for _ in COLUMNS)
+        db.execute(f"INSERT INTO {table} VALUES ({marks})", [values[name] for name in COLUMNS])
+    status_at, id_at = COLUMNS.index("status"), COLUMNS.index("id")
+    rows = [r for r in db.execute(bd.calls[0][1]) if r[id_at] != ANSWERED]
+    assert [r[status_at] for r in rows] == ([found] if found else [])
 
 
 def test_the_anchored_match_still_decides_what_the_query_returns():

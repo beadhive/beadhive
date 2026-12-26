@@ -18,7 +18,15 @@ pytestmark = [
 ]
 
 #: ``gate list`` keys the query does not read; no reader of a gate uses them.
-UNREAD = {"ephemeral", "labels", "wisp_type", "no_history", "storage_class"}
+UNREAD = {
+    "ephemeral",
+    "is_template",
+    "labels",
+    "no_history",
+    "pinned",
+    "storage_class",
+    "wisp_type",
+}
 
 
 class _Recording(SubprocessBd):
@@ -88,3 +96,15 @@ def test_the_query_returns_the_listings_rows_in_its_order(tmp_path):
     assert set(found) == {blocking, resolved, edgeless, wisp, working}
     assert sibling not in found
     assert [g["id"] for g in check(f"{bead}0")] == [sibling]
+
+    # One id on both planes: the listing filters each table first, then the wisp wins.
+    bd(
+        "sql",
+        "INSERT INTO wisps (id, title, description, design, acceptance_criteria, notes, status, "
+        f"issue_type) VALUES ('{blocking}', 't', 'elsewhere', '', '', '', 'closed', 'gate')",
+        cwd=tmp_path,
+    )
+    check(bead)
+    assert blocking in [
+        g["id"] for g in candidate_gates(reader, bead, tmp_path, include_resolved=False)
+    ]
