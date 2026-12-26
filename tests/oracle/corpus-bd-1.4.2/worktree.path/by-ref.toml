@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["worktree", "path", "fx-aaa"]
+status.code = 0
+fs.sandbox = true

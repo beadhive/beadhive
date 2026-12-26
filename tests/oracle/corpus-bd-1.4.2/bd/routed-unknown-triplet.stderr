@@ -1,0 +1,4 @@
+✗ no hive matching 'github/o/nope' (hive_match=flexible)
+  see registered hives:    bh hive list
+  see discoverable hives:  bh hive list --available
+  register it:           bh hive add github/o/nope

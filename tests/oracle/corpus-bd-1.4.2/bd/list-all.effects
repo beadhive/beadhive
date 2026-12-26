@@ -1,0 +1,248 @@
+== beads ==
+{
+  "beads": {
+    "fx-aaa": {
+      "acceptance_criteria": "A works.",
+      "comment_count": 1,
+      "comments": [
+        {
+          "author": "Fixture",
+          "issue_id": "fx-aaa",
+          "text": "first comment"
+        }
+      ],
+      "comments_omitted": true,
+      "created_by": "Fixture",
+      "dependencies": [],
+      "dependency_count": 0,
+      "dependent_count": 1,
+      "dependents": [],
+      "description": "Task A body.\n\nIt has two paragraphs.",
+      "id": "fx-aaa",
+      "issue_type": "task",
+      "labels": [
+        "area:fixture"
+      ],
+      "owner": "fixture@example.invalid",
+      "priority": 2,
+      "status": "open",
+      "title": "Fixture task A"
+    },
+    "fx-bbb": {
+      "comment_count": 0,
+      "comments": [],
+      "created_by": "Fixture",
+      "dependencies": [
+        [
+          "fx-bbb",
+          "blocks",
+          "fx-aaa"
+        ]
+      ],
+      "dependency_count": 1,
+      "dependent_count": 0,
+      "dependents": [],
+      "description": "Task B waits for A.",
+      "id": "fx-bbb",
+      "issue_type": "task",
+      "labels": [],
+      "owner": "fixture@example.invalid",
+      "priority": 2,
+      "status": "open",
+      "title": "Fixture task B"
+    },
+    "fx-ccc": {
+      "close_reason": "fixed in the fixture",
+      "comment_count": 0,
+      "comments": [],
+      "created_by": "Fixture",
+      "dependencies": [],
+      "dependency_count": 0,
+      "dependent_count": 0,
+      "dependents": [],
+      "description": "A bug that is already closed.",
+      "id": "fx-ccc",
+      "issue_type": "bug",
+      "labels": [],
+      "owner": "fixture@example.invalid",
+      "priority": 0,
+      "status": "closed",
+      "title": "Fixture closed bug"
+    },
+    "fx-epic": {
+      "comment_count": 0,
+      "comments": [],
+      "created_by": "Fixture",
+      "dependencies": [],
+      "dependency_count": 0,
+      "dependent_count": 0,
+      "dependents": [],
+      "description": "An epic that groups the fixture tasks.",
+      "id": "fx-epic",
+      "issue_type": "epic",
+      "labels": [],
+      "owner": "fixture@example.invalid",
+      "priority": 1,
+      "status": "open",
+      "title": "Fixture epic"
+    }
+  },
+  "gates": []
+}
+== config ==
+{
+  "fleet": {
+    "!absent": true
+  },
+  "host": {
+    "managed_repos": [
+      {
+        "kind": "personal",
+        "org": "fixorg",
+        "prefix": "fx",
+        "provider": "github",
+        "repo": "fixhive",
+        "work": {
+          "beads": {
+            "route": "api+cli-fallback"
+          },
+          "integration_branch": "main",
+          "review_gate": "human",
+          "validate_cmd": "true"
+        }
+      }
+    ],
+    "passthrough": {
+      "bd_enabled": true
+    },
+    "providers": [
+      "github"
+    ],
+    "schema_version": 1
+  }
+}
+== git ==
+{
+  "integration": "refs/heads/main",
+  "refs": [
+    {
+      "contains": [],
+      "merge_base": "commit-1",
+      "oid": "commit-1",
+      "peeled": null,
+      "ref": "refs/heads/main",
+      "subject": "chore: init",
+      "type": "commit"
+    },
+    {
+      "contains": [
+        "refs/heads/main"
+      ],
+      "merge_base": "commit-1",
+      "oid": "commit-2",
+      "peeled": null,
+      "ref": "refs/heads/wt/bead/issue/fx-aaa",
+      "subject": "feat(fixture): work for fx-aaa",
+      "type": "commit"
+    }
+  ],
+  "worktrees": [
+    {
+      "contains": [
+        "refs/heads/main"
+      ],
+      "head": "refs/heads/main",
+      "head_oid": "commit-1",
+      "identity": [
+        [
+          "global",
+          "core.excludesfile",
+          "/dev/null"
+        ],
+        [
+          "global",
+          "init.defaultbranch",
+          "main"
+        ],
+        [
+          "local",
+          "beads.role",
+          "maintainer"
+        ],
+        [
+          "local",
+          "core.bare",
+          "false"
+        ],
+        [
+          "local",
+          "core.repositoryformatversion",
+          "0"
+        ],
+        [
+          "local",
+          "user.email",
+          "fixture@example.invalid"
+        ],
+        [
+          "local",
+          "user.name",
+          "Fixture"
+        ]
+      ],
+      "locked": null,
+      "merge_base": "commit-1",
+      "path": "<WORLD>/workspace/github/fixorg/fixhive",
+      "prunable": null
+    },
+    {
+      "contains": [
+        "refs/heads/main",
+        "refs/heads/wt/bead/issue/fx-aaa"
+      ],
+      "head": "refs/heads/wt/bead/issue/fx-aaa",
+      "head_oid": "commit-2",
+      "identity": [
+        [
+          "global",
+          "core.excludesfile",
+          "/dev/null"
+        ],
+        [
+          "global",
+          "init.defaultbranch",
+          "main"
+        ],
+        [
+          "local",
+          "beads.role",
+          "maintainer"
+        ],
+        [
+          "local",
+          "core.bare",
+          "false"
+        ],
+        [
+          "local",
+          "core.repositoryformatversion",
+          "0"
+        ],
+        [
+          "local",
+          "user.email",
+          "fixture@example.invalid"
+        ],
+        [
+          "local",
+          "user.name",
+          "Fixture"
+        ]
+      ],
+      "locked": null,
+      "merge_base": "commit-1",
+      "path": "<WORLD>/worktrees/github/fixorg/fixhive/fx-aaa",
+      "prunable": null
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["config", "get", "work"]
+status.code = 0
+fs.sandbox = true

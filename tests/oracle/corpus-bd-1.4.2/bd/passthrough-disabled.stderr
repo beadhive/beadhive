@@ -1,0 +1,3 @@
+✗ `bh bd` passthrough is disabled (default off; passthrough.bd_enabled).
+  Read beads with `bh work ready|issue|list`; file plans with `bh plan file`;
+  drive beads with `bh work`. Set BH_BD_PASS_ENABLED=1 (or BH_DEBUG=1) to override.

@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["hive", "context", "--hook-json"]
+status.code = 0
+fs.sandbox = true

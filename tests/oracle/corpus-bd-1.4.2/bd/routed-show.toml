@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["--hive", "fx", "bd", "show", "fx-aaa"]
+status.code = 0
+fs.sandbox = true

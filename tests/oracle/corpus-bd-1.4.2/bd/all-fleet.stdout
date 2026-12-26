@@ -1,0 +1,13 @@
+=== fx  <HIVE> ===
+○ fx-epic P1 [epic] Fixture epic
+○ fx-aaa P2 Fixture task A
+○ fx-bbb P2 Fixture task B
+
+--------------------------------------------------------------------------------
+Total: 3 issues (3 open, 0 in progress)
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+=== nc  <HIVE> ===
+
+1 ok / 0 failed / 1 skipped

@@ -1,0 +1,5 @@
+Found 4 issues matching 'Fixture':
+fx-ccc [P0] [bug] closed - Fixture closed bug
+fx-epic [P1] [epic] open - Fixture epic
+fx-aaa [P2] [task] open [area:fixture] - Fixture task A
+fx-bbb [P2] [task] open - Fixture task B

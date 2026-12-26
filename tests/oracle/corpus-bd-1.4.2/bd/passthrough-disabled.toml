@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["bd", "show", "fx-aaa"]
+status.code = 1
+fs.sandbox = true
