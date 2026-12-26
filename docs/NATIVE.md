@@ -26,6 +26,7 @@ can be made natively, with no SQL client and no new entry format. Python's read 
 | the route (`configured_route`: `BH_HQ_ROUTE`, `hq.route`, `hq.mode: api`, else `sql`) is the entry's | the startup gate refuses any `BH_HQ_ROUTE`; `env_sha256` and `host_sha256` pin the rest, and the entry's route must agree with the payload's `hq` section (`route_holds`): an `sql` entry only where it selects `sql` with `hq.sql.enabled: true`, an `api` entry never there |
 | `hq.sql.floor_path` is absolute and is the entry's `floor_path` | an absolute `floor_path` equal to the payload's `hq.sql.floor_path` |
 | the authority mode is `trusted`, and is the entry's | the entry says `trusted`, under the same `env_sha256`, HOST bytes and learned fleet state files |
+| HOST validation and backend selection (`_validated_selection`: the `hq.sql` and `hq.api` models, `hq.mode`, `hq.beadyard_id`) | not repeated: they are functions of the HOST document and the payload's code, which `host_sha256` and the code identity pin, and the writer ran them before it wrote the entry |
 | the code identity | recomputed from the payload the shim would run |
 | the HOST mapping's digest | `host_sha256`, the digest of the HOST file's bytes (stricter), and the entry's file name |
 | the entry is owner-only, of schema 2, with its payload digest | the same, and the directory is owner-only too |
@@ -43,6 +44,30 @@ hosts with `hq.tenure_cache` set or a learned trust profile, [HQ.md](HQ.md#tenur
 command served from the tenure record writes no entry, so such a host is answered only in the
 window after a live read. This reader does not change that. How often it happens on a real host
 is what [the hit-rate procedure](#measure) measures.
+
+## The unpublished-state line {#unpublished}
+
+Python's startup prints `state unpublished since <time>` on stderr when bead state has stayed
+unpushed too long (`state_unpublished.banner`). A hit answers only when it would print none
+(`crates/beadhive/src/native/config/unpublished.rs`, bh-hoxky7.3), by the same rule from the same
+files:
+
+- a store's failure streak starts at its first failed push after its last successful one, and a
+  success ends it;
+- a pending marker (`<BH_HOME>/run/state-push/<store>.flush.json`) that no success at or after its
+  `since` covers counts from that time;
+- the line prints when any of these is at least the threshold old: 600 s (two 5 m push intervals)
+  without a `hive.sync` section, and never under `hive.sync.unpublished_after: off`;
+- only the last 256 KiB of `<BH_HOME>/logs/state-push.log` are read, and when that is not the
+  whole file its first line is dropped, so a failure before that point is not seen by either side.
+
+Such a state delegates: `unpublished state Python's startup may report`. Native also delegates,
+where Python may well stay silent, on what it cannot judge as Python does (`a push log or marker
+the reader cannot judge as Python does`): an unreadable log or marker, a marker without a numeric
+`since`, a line holding a push failure's mark in another shape than `state_push.record` writes, a
+last line that is not finished, or a log that changes size while it is read. With any other
+`hive.sync` setting it takes every unpublished state as old enough, because it does not resolve the
+intervals. `--json`, `-j`, `--quiet` and `-q` silence the line on both sides.
 
 ## Per-op audit {#per-op-audit}
 

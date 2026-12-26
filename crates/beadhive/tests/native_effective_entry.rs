@@ -95,7 +95,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use beadhive::native::config::{entry, subset};
+use beadhive::native::config::{entry, subset, unpublished};
 use beadhive::native::{
     closed_stderr_for_conformance, closed_stdout_for_conformance, decide_for_conformance,
     decide_merged_for_conformance, partly_writable_for_conformance, raised_for_conformance,
@@ -3085,5 +3085,383 @@ fn the_audit_tables_in_the_docs_are_the_tested_ones() {
                 row.name
             ),
         }
+    }
+}
+
+// ---- the unpublished-state line (bh-hoxky7.3)
+// ------------------------------------------------
+
+mod unpublished_line {
+    use super::*;
+
+    /// The planted clock as the push log and the markers spell it: `NOW - age` seconds,
+    /// for an `age` under a day (`NOW` is 1970-01-12T13:46:40Z).
+    fn stamp(age: u64) -> String {
+        let at = 13 * 3600 + 46 * 60 + 40 - age;
+        format!(
+            "1970-01-12T{:02}:{:02}:{:02}+00:00",
+            at / 3600,
+            at / 60 % 60,
+            at % 60
+        )
+    }
+
+    fn pushed(age: u64, store: &str) -> String {
+        format!(
+            "{} pid=7 ✓ state pushed in 1.2s for /planted (close) waited=0.0s store={store}\n",
+            stamp(age)
+        )
+    }
+
+    fn failed(age: u64, store: &str) -> String {
+        format!(
+            "{} pid=7 ⚠ state push failed after 1.2s for /planted (close) waited=0.0s \
+             store={store}: planted error\n",
+            stamp(age)
+        )
+    }
+
+    /// Native's two refusals over the push state: Python would print the line, and it
+    /// cannot tell whether Python would.
+    const MAY_PRINT: &str = "unpublished state Python's startup may report";
+    const UNJUDGED: &str = "a push log or marker the reader cannot judge as Python does";
+
+    /// What the lookup does with a planted push state.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outcome {
+        /// Python prints no line, and native answers with its bytes.
+        Answers,
+        /// Python prints the line, and native delegates.
+        Reported,
+        /// Python prints no line, but native cannot tell that it will not, and delegates.
+        Doubt,
+    }
+
+    /// The push log and the markers of one row.
+    struct PushState {
+        name: &'static str,
+        log: Option<Vec<u8>>,
+        markers: Vec<(&'static str, String)>,
+        outcome: Outcome,
+    }
+
+    fn row(
+        name: &'static str,
+        log: Option<String>,
+        markers: &[(&'static str, f64)],
+        outcome: Outcome,
+    ) -> PushState {
+        PushState {
+            name,
+            log: log.map(String::into_bytes),
+            markers: markers
+                .iter()
+                .map(|(store, age)| (*store, format!("{{\"since\": {}}}", NOW - age)))
+                .collect(),
+            outcome,
+        }
+    }
+
+    const PUSH_LOG_TAIL: usize = 256 * 1024;
+
+    /// What native takes from Python's definition of the line (`state_unpublished`): a
+    /// change on either side fails here, and the rows below fail on a change of the
+    /// rule itself.
+    #[test]
+    fn the_rule_constants_are_pythons() {
+        let Some(root) = checkout_root() else {
+            return skipped();
+        };
+        let world = World::new("push-constants", "");
+        let report = oracle(&root, &world, FLEET, &[], &[]);
+        assert_eq!(
+            at(&report, "unpublished"),
+            &json!({
+                "log": unpublished::LOG[1],
+                "tail_bytes": unpublished::TAIL_BYTES,
+                "marker_suffix": unpublished::MARKER_SUFFIX,
+                "line": unpublished::PYTHON_LINE,
+                "default_after_s": f64::from(unpublished::DEFAULT_AFTER_S),
+                "writer_log": unpublished::LOG[1],
+                "writer_marker_suffix": unpublished::MARKER_SUFFIX,
+                "paths": [unpublished::LOG.join("/"), unpublished::MARKERS.join("/")],
+            })
+        );
+        assert_eq!(u64::try_from(PUSH_LOG_TAIL), Ok(unpublished::TAIL_BYTES));
+    }
+
+    /// A log of more than the tail that is read: `head`, then lines of no interest, then
+    /// `tail`. The cut falls inside `head`'s last line when `cut_in_head`, else after it.
+    fn long_log(head: &str, tail: &str, cut_in_head: bool) -> String {
+        let filler = "planted noise\n";
+        let want = if cut_in_head {
+            // The tail read starts a few bytes into `head`.
+            PUSH_LOG_TAIL + 8
+        } else {
+            PUSH_LOG_TAIL + head.len() + 2 * filler.len()
+        };
+        let room = want - head.len() - tail.len();
+        let mut middle = filler.repeat(room / filler.len() - 1);
+        let rest = room - middle.len();
+        middle.push_str(&"x".repeat(rest - 1));
+        middle.push('\n');
+        let log = format!("{head}{middle}{tail}");
+        assert_eq!(cut_in_head, log.len() - PUSH_LOG_TAIL < head.len());
+        log
+    }
+
+    /// The log of a row that plants one nothing can read.
+    const UNREADABLE: &[u8] = b"\0unreadable";
+
+    fn plant(world: &World, state: &PushState) {
+        let log = world.root.join("bh/logs/state-push.log");
+        let markers = world.root.join("bh/run/state-push");
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_dir(&log);
+        let _ = fs::remove_dir_all(&markers);
+        fs::create_dir_all(world.root.join("bh/logs")).unwrap();
+        fs::create_dir_all(&markers).unwrap();
+        match &state.log {
+            // A directory under the log's name: nothing reads it, whoever runs the test.
+            Some(bytes) if bytes.as_slice() == UNREADABLE => fs::create_dir(&log).unwrap(),
+            Some(bytes) => fs::write(&log, bytes).unwrap(),
+            None => {}
+        }
+        for (store, body) in &state.markers {
+            fs::write(markers.join(format!("{store}.flush.json")), body).unwrap();
+        }
+    }
+
+    /// Plants each row, serves `config get` from one entry on Python, and holds native to
+    /// it on the same files: stdout, stderr and exit status where it answers, and a
+    /// delegation where Python prints the line.
+    fn push_states_answer_as_python_does(name: &str, rows: &[PushState]) {
+        let Some(root) = checkout_root() else {
+            return skipped();
+        };
+        let world = World::new(name, "");
+        let env = world.env();
+        let cases = [case(&["config", "get", "work.max_commits"])];
+        let first = oracle(&root, &world, FLEET, &cases, std::slice::from_ref(&env));
+        python_wrote_an_answerable_entry(&first, &env, &cases);
+        let ask = Ask {
+            writes: Writes::Never,
+            ..Ask::default()
+        };
+        let mut problems = Vec::new();
+        for state in rows {
+            plant(&world, state);
+            let report = oracle_asking(&root, &world, FLEET, &cases, &[], &ask);
+            let python = at(&report, "served").get(0).unwrap().clone();
+            assert_eq!(at(&python, "code"), &json!(0), "{}: {python}", state.name);
+            let stderr = at(&python, "stderr").as_str().unwrap();
+            let prints = stderr.contains("state unpublished since");
+            if prints != (state.outcome == Outcome::Reported) {
+                problems.push(format!("{}: Python's stderr is {stderr:?}", state.name));
+            }
+            let got = native(&world, &first, &cases[0], NOW);
+            match (state.outcome, got) {
+                (Outcome::Answers, Ok((stdout, errors, code))) => {
+                    let got = (
+                        String::from_utf8(stdout).unwrap(),
+                        String::from_utf8(errors).unwrap(),
+                        i64::from(code),
+                    );
+                    let want = (
+                        at(&python, "stdout").as_str().unwrap().to_string(),
+                        stderr.to_string(),
+                        at(&python, "code").as_i64().unwrap(),
+                    );
+                    if got != want {
+                        problems.push(format!("{}: native {got:?} != {want:?}", state.name));
+                    }
+                }
+                (Outcome::Reported, Err(MAY_PRINT | UNJUDGED))
+                | (Outcome::Doubt, Err(UNJUDGED)) => {}
+                (outcome, got) => problems.push(format!(
+                    "{}: expected {outcome:?}, native {:?}",
+                    state.name,
+                    got.map(|_| "answered")
+                )),
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The acceptance's failure rows: a later success clears a store, the latest failure
+    /// of any store is reported once it is as old as Python's threshold (600 s: two 5
+    /// m intervals) and not a second younger.
+    #[test]
+    fn a_push_failure_delegates_only_while_python_would_report_it() {
+        use Outcome::{Answers, Reported};
+        push_states_answer_as_python_does(
+            "push-failures",
+            &[
+                row(
+                    "old failure, later success",
+                    Some(failed(9000, "ab") + &pushed(8000, "ab")),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "latest is an old failure",
+                    Some(failed(9000, "ab")),
+                    &[],
+                    Reported,
+                ),
+                row(
+                    "another store's success clears nothing",
+                    Some(failed(9000, "ab") + &pushed(8000, "cd")),
+                    &[],
+                    Reported,
+                ),
+                row(
+                    "a failure at the threshold",
+                    Some(failed(600, "ab")),
+                    &[],
+                    Reported,
+                ),
+                row(
+                    "a failure a second younger",
+                    Some(failed(599, "ab")),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "a streak counts from its first failure",
+                    Some(failed(900, "ab") + &failed(5, "ab")),
+                    &[],
+                    Reported,
+                ),
+                row(
+                    "a success ends the streak a young failure follows",
+                    Some(failed(900, "ab") + &pushed(700, "ab") + &failed(5, "ab")),
+                    &[],
+                    Answers,
+                ),
+            ],
+        );
+    }
+
+    /// The marker rows, and the log missing or empty.
+    #[test]
+    fn a_pending_marker_delegates_only_while_python_would_report_it() {
+        use Outcome::{Answers, Reported};
+        push_states_answer_as_python_does(
+            "push-markers",
+            &[
+                row("a young marker, no log", None, &[("ab", 599.0)], Answers),
+                row("an old marker, no log", None, &[("ab", 600.0)], Reported),
+                row("no log, no marker", None, &[], Answers),
+                row("an empty log", Some(String::new()), &[], Answers),
+                row(
+                    "an empty log, an old marker",
+                    Some(String::new()),
+                    &[("ab", 9000.0)],
+                    Reported,
+                ),
+                row(
+                    "an old marker a later success covers",
+                    Some(pushed(100, "ab")),
+                    &[("ab", 9000.0)],
+                    Answers,
+                ),
+                row(
+                    "an old marker newer than the last success",
+                    Some(pushed(9500, "ab")),
+                    &[("ab", 9000.0)],
+                    Reported,
+                ),
+                row(
+                    "a success of another store covers nothing",
+                    Some(pushed(100, "cd")),
+                    &[("ab", 9000.0)],
+                    Reported,
+                ),
+            ],
+        );
+    }
+
+    /// What cannot be judged, and the edges of the part of the log that is read: Python
+    /// drops the first line of a tail that does not start the file, and never sees
+    /// what is before.
+    #[test]
+    fn a_push_log_python_reads_otherwise_answers_as_python_or_delegates() {
+        use Outcome::{Answers, Doubt, Reported};
+        let torn = failed(9000, "ab");
+        let torn = torn.get(..torn.len() - 20).unwrap().to_string();
+        let other = "Traceback (most recent call last):\nnot a push line\n\n".to_string();
+        push_states_answer_as_python_does(
+            "push-edges",
+            &[
+                row(
+                    "an unreadable log",
+                    Some(String::from_utf8(UNREADABLE.to_vec()).unwrap()),
+                    &[],
+                    Doubt,
+                ),
+                PushState {
+                    name: "a marker that is not JSON",
+                    log: None,
+                    markers: vec![("ab", "{".to_string())],
+                    outcome: Doubt,
+                },
+                PushState {
+                    name: "a marker time only Python reads",
+                    log: None,
+                    markers: vec![("ab", "{\"since\": \"9\"}".to_string())],
+                    outcome: Reported,
+                },
+                row("lines that are no push outcome", Some(other), &[], Answers),
+                row(
+                    "a malformed failure line",
+                    Some("yesterday ⚠ state push failed store=ab\n".to_string()),
+                    &[],
+                    Doubt,
+                ),
+                row(
+                    "a log being written",
+                    Some(pushed(100, "cd") + &torn),
+                    &[],
+                    Doubt,
+                ),
+                row(
+                    "a line not finished yet",
+                    Some(pushed(100, "cd") + "1970-01-12T"),
+                    &[],
+                    Doubt,
+                ),
+                row(
+                    "the failure is cut at the start of what is read",
+                    Some(long_log(&failed(9000, "ab"), &pushed(100, "cd"), true)),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "the failure lies before what is read",
+                    Some(long_log(&failed(9000, "ab"), &pushed(100, "cd"), false)),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "an old failure before, a young one inside",
+                    Some(long_log(&failed(9000, "ab"), &failed(5, "ab"), false)),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "a success cut at the start covers no marker",
+                    Some(long_log(&pushed(100, "ab"), &pushed(100, "cd"), true)),
+                    &[("ab", 9000.0)],
+                    Reported,
+                ),
+                row(
+                    "a carriage return splits lines",
+                    Some(format!("git: 10%\r{}", failed(9000, "ab"))),
+                    &[],
+                    Reported,
+                ),
+            ],
+        );
     }
 }

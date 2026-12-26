@@ -42,6 +42,8 @@ It prints one JSON object:
   of the process's file size limit (``RLIMIT_FSIZE``, ``SIGXFSZ`` ignored), so its first write
   takes one byte and every write after it fails with ``EFBIG``: ``{"stdout": what the file
   took, "stderr", "code"}``.
+* ``unpublished``: what ``state_unpublished`` (and its writer, ``state_push``) defines that the
+  native reader repeats: names, the tail's size, the line's pattern and the default threshold.
 * ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
   the ``OSError`` this interpreter raises for it, as ``str(type(e).__name__) + ": " + str(e)``.
 
@@ -74,13 +76,17 @@ from pathlib import Path
 # One fresh `bh` process: the wall clock fixed, the HQ read planted (`write`) or forbidden
 # (`serve`), then the payload's own module entry with the given argv.
 BOOT = r"""
-import sys
+import datetime, sys
 phase, now, fleet = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 argv = sys.argv[4:]
-from beadhive import config_store
+from beadhive import config_store, state_unpublished
 from beadhive.modules.config.domain.ports import FleetConfigDocument, FleetConfigSnapshot
 
 config_store._wall_clock = lambda: now
+# The unpublished-state line judges age by the same planted clock (`current`'s `now`).
+_current = state_unpublished.current
+_at = datetime.datetime.fromtimestamp(now, datetime.UTC)
+state_unpublished.current = lambda **kw: _current(**{**kw, "now": _at})
 if phase == "write":
     snapshot = FleetConfigSnapshot(
         "api:planted", "a" * 40, "planted", now, now + 30.0,
@@ -248,6 +254,28 @@ def entries(home: Path) -> list[dict]:
     return parsed
 
 
+def unpublished_rule(home: Path) -> dict:
+    """What the native reader takes from Python's definition of the unpublished-state line."""
+    from beadhive import state_push, state_unpublished
+
+    return {
+        "log": state_unpublished.LOG_NAME,
+        "tail_bytes": state_unpublished.TAIL_BYTES,
+        "marker_suffix": state_unpublished.FLUSH_SUFFIX,
+        "line": state_unpublished._LINE.pattern,
+        "default_after_s": state_unpublished.threshold_seconds({}),
+        "writer_log": state_push.LOG_NAME,
+        "writer_marker_suffix": state_push.FLUSH_SUFFIX,
+        "paths": [
+            str(path.relative_to(home))
+            for path in (
+                state_unpublished.default_log_path(),
+                state_unpublished.default_marker_dir(),
+            )
+        ],
+    }
+
+
 def main(argv: list[str]) -> int:
     import sysconfig
 
@@ -319,6 +347,7 @@ def main(argv: list[str]) -> int:
         "efbig_stdout": efbig_stdout,
         "entries": after,
     }
+    report["unpublished"] = unpublished_rule(home)
     if spec.get("errnos"):
         raised = {}
         for number in spec["errnos"]:
