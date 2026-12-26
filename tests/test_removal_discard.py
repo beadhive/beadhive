@@ -158,6 +158,22 @@ def test_worktree_rm_refuses_then_discards(hive, fakebd, capsys, force):
     _says(_output(capsys), "discarded", *HELD_NAMES)
 
 
+def test_the_printed_rm_command_works_on_a_tree_that_is_also_dirty(hive, fakebd, capsys):
+    def plant(tree):
+        _held(tree)
+        _write(tree, "notes.txt")
+
+    tree = _claimed(hive, fakebd, plant)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        worktree.remove("myrepo", BEAD)
+
+    _says(_output(capsys), f"worktree rm {BEAD} --hive mr --force --discard", "uncommitted")
+    worktree.remove("myrepo", BEAD, True, discard=True)
+    assert not tree.exists()
+
+
 def test_worktree_rm_json_reports_the_refusal_and_the_discard(hive, fakebd, capsys):
     tree = _claimed(hive, fakebd, _held)
     capsys.readouterr()
@@ -235,6 +251,7 @@ def test_a_scan_that_cannot_finish_refuses_until_discarded(
     remove(True)
 
     assert not tree.exists()
+    _says(_output(capsys), "removed without a complete check: ")
 
 
 def test_nothing_unique_is_removed_as_today(hive, fakebd, capsys, monkeypatch):

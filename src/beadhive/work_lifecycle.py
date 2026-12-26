@@ -231,7 +231,7 @@ class ShellWorkspace:
         self._judge_removal(bead, "The worktree was kept")
         worktree.remove(self._hive, bead, force=True, judged=True)
         if self.discarded:
-            typer.echo(f"  discarded: {self.discarded.named() or self.discarded.reason}")
+            typer.echo(f"  discarded: {self.discarded.deleted()}")
         return True
 
 

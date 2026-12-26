@@ -678,8 +678,7 @@ def _gate_unique_files(
 
 
 def _note_discarded(plan, path, loss, *, render) -> None:
-    files = loss.named() or loss.reason
-    _note(plan, "discarded", path=path, files=files, dry_run=plan.dry_run, render=render)
+    _note(plan, "discarded", path=path, files=loss.deleted(), dry_run=plan.dry_run, render=render)
 
 
 def _recheck_before_purge(cfg, entry, plan, clone_path, *, confirm, render) -> None:

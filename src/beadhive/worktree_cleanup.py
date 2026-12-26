@@ -174,6 +174,13 @@ class RemovalLoss:
             parts.append(self.reason)
         return "; ".join(parts)
 
+    def deleted(self) -> str:
+        """What ``--discard`` let go, for the message after the removal."""
+        parts = [self.named()] if self.files else []
+        if self.reason:
+            parts.append(f"removed without a complete check: {self.reason}")
+        return "; ".join(parts)
+
     def named(self, limit: int = 0) -> str:
         return precious.describe(self.files, limit or len(self.files))
 
@@ -289,6 +296,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     _refuse_unknown_removal(cfg, entry, target, force=force)
     loss = RemovalLoss() if judged else _removal_loss(cfg, entry, target)
     if loss and not discard:
+        note = ""
+        if not force and _wt_dirty(str(target)):  # git would refuse the command without it
+            force, note = True, " (--force: it also has uncommitted changes, deleted with it)"
         command = f"worktree rm {target.name} --hive {hive}{' --force' if force else ''} --discard"
         if as_json:
             typer.echo(
@@ -306,7 +316,7 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
             )
         typer.echo(
             f"✗ refusing to remove {target}: {loss.describe()}\n  Nothing was removed. Save what "
-            f"you need, or delete it with: `{config.BINARY_ALIAS} {command}`",
+            f"you need, or delete it with: `{config.BINARY_ALIAS} {command}`{note}",
             err=True,
         )
         raise typer.Exit(1)
@@ -335,7 +345,7 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
         return
     typer.echo(f"✓ removed {target}")
     if loss:
-        typer.echo(f"  discarded: {loss.named() or loss.reason}")
+        typer.echo(f"  discarded: {loss.deleted()}")
 
 
 def impl__prune_load_entries(cfg) -> tuple:
