@@ -97,6 +97,7 @@ work_settings = CapabilitySettings(
         "precious_globs",
         "junk_globs",
         "precious_min_bytes",
+        "precious_names",
         "regenerate_entries",
         "release_conflict_estimator",
         "release_fix_churn_budget",

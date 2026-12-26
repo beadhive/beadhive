@@ -126,10 +126,18 @@ Everything lives under `$BH_HOME/run/beads-serve/<sanitized hive key>/`:
 | `supervise.json` | The daemon intent written by `enable`. |
 | `supervision.json` | Last daemon supervision state, failure count, and diagnostic; no bearer token. |
 
-Consumers call `host_beads.resolve_session(main, capabilities, entry=...)`. It returns an
-unopened, context-verified `BeadsSession` for the running service and raises
-`ServiceUnavailable` (or `HiveNotServable` for embedded Dolt) otherwise. Passing the `entry` from
-`worktree.locate` skips a registry lookup worth about 0.44 s.
+Consumers call `host_beads.resolve_session(main, capabilities, entry=...)`. It checks the
+endpoint record, the serving process and the store identity, and returns a `BeadsSession`; opening
+it does the health, context, capability and readiness checks once. Either step raises
+`ServiceUnavailable` when the service cannot be used (`HiveNotServable` for embedded Dolt).
+Passing the `entry` from `worktree.locate` skips a registry lookup worth about 0.44 s.
+
+`bh work assign`, `claim`, `resume`, `submit`, `approve` and `bounce` run inside
+`host_beads.command_sessions()`, which opens one session per store and hands it to every caller
+until the command ends. Only the connection is shared; every read is still sent. A session is
+reused only for the same store, address, serving process and token, so a restart or a rotated token
+gets a new one. A shared session that fails a parent-link read is replaced once; a write is never
+sent again. Every other caller, the host daemon included, gets its own session.
 
 ## Cost
 

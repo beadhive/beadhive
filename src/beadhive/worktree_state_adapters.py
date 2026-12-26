@@ -28,7 +28,7 @@ from typing import Any
 
 from beadhive_worktrees import BeadStateLookup, ClaimRecords, MergeEvidence
 
-from . import bd, bd_cli, beads_routing, ghpr, registry
+from . import bd, bd_cli, beads_routing, ghpr, host_beads, registry
 from .config_consumer_ports import work_settings as config
 
 _GET_CAPABILITIES = frozenset({"issues.get"})
@@ -143,11 +143,21 @@ class RoutedBeadStateLookup:
         entry = _entry(main)
         with ExitStack() as stack:
             try:
-                session = stack.enter_context(session_factory(main, entry, capabilities))
+                manager = session_factory(main, entry, capabilities)
+                reused = getattr(manager, "context", None) is not None
+                session = stack.enter_context(manager)
             except (*beads_routing.unavailable_errors(), OSError, ValueError) as exc:
                 beads_routing.allow_cli_route(entry, exc)
                 return getattr(self._fallback, method)(*args, main)
-            return getattr(BeadsSessionBeadStateLookup(session), method)(*args, main)
+            try:
+                return getattr(BeadsSessionBeadStateLookup(session), method)(*args, main)
+            except beads_routing.read_failures():
+                if not reused:
+                    raise
+                host_beads.forget_session(session)
+        # The command's shared session failed this read (the service restarted or faltered
+        # since it was opened): negotiate afresh, once, with the route decision that goes with it.
+        return self._read(main, capabilities, method, *args)
 
     def probe(self, main: Path) -> list[Any] | None:
         return self._read(main, _LIST_CAPABILITIES, "probe")

@@ -48,6 +48,9 @@ MODES = ("refuse", "warn", "off")
 #: every new fleet key; ``managed_repos[].local_only`` has its own floor (``local_only_rollout``).
 KEY_MIN_READER: dict[str, str] = {
     "work.state_push": "0.42.6",
+    # The high-value name list of the worktree retention scan (bh-a5kqf7; absent from the
+    # v0.54.13 config schema).
+    "work.precious_names": "0.54.14",
     # Keys of the 0.45.0 cycle (absent from the v0.44.4 config schema; the next release is 0.45.0,
     # the first with the host-runtime contract, docs/HOST-RUNTIME.md).
     "hq.trust_profile": "0.45.0",

@@ -104,6 +104,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_bd_session_reads.py",
         "tests/test_bd_session_reads_real_service.py",
         "tests/test_bd_session_writes.py",  # the api-ready shell writes over the session
+        "tests/test_beads_command_sessions.py",
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_dispatch_state.py",
@@ -120,6 +121,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_work_review_route.py",
     ),
     "beadhive-core": (
+        "tests/test_beads_command_sessions.py",
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_claim_fence.py",

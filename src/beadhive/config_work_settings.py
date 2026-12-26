@@ -12,6 +12,7 @@ from .modules.config.contracts import (
     DEFAULT_JUNK_GLOBS,
     DEFAULT_PRECIOUS_GLOBS,
     DEFAULT_PRECIOUS_MIN_BYTES,
+    DEFAULT_PRECIOUS_NAMES,
     GATE_PROFILE_ALL,
     GATE_PROFILE_DEFAULT,
 )
@@ -581,6 +582,11 @@ def precious_min_bytes(cfg, entry) -> int:
     return int(work_value(cfg, entry, "precious_min_bytes", DEFAULT_PRECIOUS_MIN_BYTES))
 
 
+def precious_names(cfg, entry) -> list[str]:
+    """High-value file names looked for inside ignored folders, per-hive > global > defaults."""
+    return list(work_value(cfg, entry, "precious_names", DEFAULT_PRECIOUS_NAMES))
+
+
 def work_identity(cfg, entry, actor=""):
     """Merged agent identity profile (per-hive work.identity over global), normalized to
     {mode, name, email, signing_key, sign}. mode defaults to 'agent' when any field is set,
@@ -828,6 +834,7 @@ __all__ = [
     "precious_globs",
     "junk_globs",
     "precious_min_bytes",
+    "precious_names",
     "work_identity",
     "claim_authority",
     "attest_config",
