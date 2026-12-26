@@ -787,8 +787,9 @@ a detached worktree as `DETACHED`, which `prune` never removes. `--purge` does n
 the main clone, whose refs go with it: the retire assessment covers that.
 
 **A held worktree is not cleaned up by itself.** Run the `git branch` command from the message,
-then `bh worktree rm <leaf> --hive <prefix>`, without `--discard`. `prune` never removes a
-detached worktree, and saving its commits does not remove it.
+then `bh worktree rm <leaf> --hive <prefix>`. That needs no `--discard` when commits alone hold
+the worktree; if files or something unreadable hold it too, it still refuses. `prune` never
+removes a detached worktree, and saving its commits does not remove it.
 
 A worktree on any branch, the bead's or another, or detached at a commit something reaches, is
 not held by this: those commits stay. An unborn branch holds none. A commit made detached and
@@ -837,7 +838,9 @@ changed is refused before anything is deleted, with or without `--discard`.
 | the same with `--purge` | also the files above in the main clone | an archived clone keeps its files, so is not refused |
 
 `bh worktree rm --json` prints `removed: false` with `held` (path, bytes, note) and `reason` when
-it refuses, and adds `discarded` when `--discard` deleted something.
+it refuses, and adds `discarded` when `--discard` deleted something. An entry for unnamed commits
+also has `commit` (the newest one) and `count`; its `path` is not a file but `HEAD`, or the name
+of the note in the worktree's git folder that records them, such as `rebase-merge/autostash`.
 
 **What does not hold a `--purge`.** In the main clone, and only there, these exact paths are
 left out because they are written again. Every other file holds, and the refusal names the
