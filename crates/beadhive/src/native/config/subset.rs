@@ -21,12 +21,12 @@
 //!
 //! The same table gates the effective config of a verified schema-2 entry
 //! ([`payload_refusal`], bh-rl4txx): the merged payload must be a document this subset
-//! admits once its `hq` section is set aside. That section is what makes the host an
-//! HQ host at all, and no read port consults it beyond `config get` printing it; every
-//! other section stays out for the reason above (`git_workspace.hive_match` would change
-//! how a hive id resolves, a `kind: hq` entry is the Factory HQ singleton the registry
-//! special-cases, an `otel` section starts telemetry), so a payload holding one
-//! delegates.
+//! admits once its `hq` section and the audited sections (bh-col6v0) are set aside. `hq`
+//! is what makes the host an HQ host at all, and no read port consults it beyond `config
+//! get` printing it; the audited ones are listed with the reasons in `docs/NATIVE.md`.
+//! Every other section stays out for the reason above (`git_workspace.hive_match` would
+//! change how a hive id resolves, an `otel` section starts telemetry), so a payload
+//! holding one delegates.
 
 use std::collections::BTreeSet;
 
@@ -338,17 +338,122 @@ pub(crate) fn refusal(doc: &Value) -> Option<&'static str> {
     None
 }
 
+/// Sections of an entry's effective config that were audited (bh-col6v0; the table and
+/// the reasons are in `docs/NATIVE.md`): no read port answers differently for their
+/// presence, whatever they hold, and `config get` prints them from the same JSON Python
+/// loads. Python validated them before it wrote the entry, so no shape is held here.
+/// The host document ([`HOST`]) admits none of them: a port reads and edits that file
+/// itself.
+const AUDITED_TOP: [&str; 10] = [
+    "delimiter",
+    "dimensions",
+    "dolt",
+    "exclude",
+    "host",
+    "intake",
+    "orgs",
+    "plugins",
+    "release",
+    "worktrees",
+];
+
+/// The audited keys of the `work` section.
+const AUDITED_WORK: [&str; 8] = [
+    "dispatch",
+    "enforce_signing",
+    "identity",
+    "routing",
+    "validation",
+    "validation_broker",
+    "validation_slots",
+    "validation_trust",
+];
+
+/// The audited keys of a `managed_repos` entry (`hive`, `kind` and `furnish` have rules
+/// of their own).
+const AUDITED_HIVE: [&str; 7] = [
+    "dolt_remote",
+    "frame_policy",
+    "observaloop",
+    "orca",
+    "stores",
+    "upstream",
+    "worktree_init",
+];
+
+/// The audited keys of a `managed_repos` entry's `work` section.
+const AUDITED_HIVE_WORK: [&str; 11] = [
+    "attest",
+    "demo_cmd",
+    "dispatch",
+    "gate",
+    "state_push",
+    "validate",
+    "validation",
+    "validation_broker",
+    "validation_bypass",
+    "validation_remote",
+    "validation_routing",
+];
+
+/// Takes the `audited` keys out of `map`.
+fn set_aside(map: &mut Map<String, Value>, audited: &[&str]) {
+    map.retain(|key, _| !audited.contains(&key.as_str()));
+}
+
+/// Takes a `hive` section holding only `sync` out of `map`. Its one effect on a read is
+/// the unpublished-state line, which the entry reader settles
+/// ([`super::unpublished`]).
+fn set_aside_hive_sync(map: &mut Map<String, Value>) {
+    let only_sync = map
+        .get("hive")
+        .and_then(Value::as_object)
+        .is_some_and(|hive| hive.keys().all(|key| key == "sync"));
+    if only_sync {
+        map.remove("hive");
+    }
+}
+
+/// Takes what was audited out of one `managed_repos` entry. `furnish` and the kinds the
+/// host subset leaves out (`fork`, `hq`, and the empty text Python's schema reads as
+/// unset but keeps in the merged config) go only with a value the ports implement.
+fn set_aside_in_hive(hive: &mut Map<String, Value>) {
+    set_aside(hive, &AUDITED_HIVE);
+    set_aside_hive_sync(hive);
+    if let Some("full" | "none") = hive.get("furnish").and_then(Value::as_str) {
+        hive.remove("furnish");
+    }
+    if let Some("" | "fork" | "hq") = hive.get("kind").and_then(Value::as_str) {
+        hive.remove("kind");
+    }
+    if let Some(work) = hive.get_mut("work").and_then(Value::as_object_mut) {
+        set_aside(work, &AUDITED_HIVE_WORK);
+    }
+}
+
 /// Why the effective config `doc` of a verified schema-2 entry is not one a native read
-/// port answers from, or `None` when it is: `doc` without its `hq` section must be a
-/// document [`refusal`] admits. The `hq` section itself is Python's to validate (it did,
-/// before it wrote the entry); its values reach an answer only through `config get`,
-/// which prints them as Python does or delegates.
+/// port answers from, or `None` when it is: `doc` without its `hq` section and without
+/// what was audited ([`AUDITED_TOP`] and the lists after it) must be a document
+/// [`refusal`] admits. The `hq` section itself is Python's to validate (it did, before it
+/// wrote the entry); its values reach an answer only through `config get`, which prints
+/// them as Python does or delegates.
 pub(crate) fn payload_refusal(doc: &Value) -> Option<&'static str> {
     let Value::Object(map) = doc else {
         return Some(PAYLOAD_OUTSIDE);
     };
     let mut rest = map.clone();
     rest.remove("hq");
+    set_aside(&mut rest, &AUDITED_TOP);
+    set_aside_hive_sync(&mut rest);
+    if let Some(work) = rest.get_mut("work").and_then(Value::as_object_mut) {
+        set_aside(work, &AUDITED_WORK);
+    }
+    if let Some(hives) = rest.get_mut("managed_repos").and_then(Value::as_array_mut) {
+        hives
+            .iter_mut()
+            .filter_map(Value::as_object_mut)
+            .for_each(set_aside_in_hive);
+    }
     refusal(&Value::Object(rest)).map(|_| PAYLOAD_OUTSIDE)
 }
 
@@ -431,23 +536,100 @@ mod tests {
             // `git_workspace.hive_match` changes how a hive id resolves.
             json!({"schema_version": 1, "hq": hq, "git_workspace": {"hive_match": "triplet"}}),
             json!({"schema_version": 1, "hq": hq, "git_workspace": {"hive_match": "flexible"}}),
-            // The Factory HQ singleton, a fork, an unknown hive key.
+            // A kind or footprint Python does not know, an unknown hive key.
             json!({"schema_version": 1, "hq": hq, "managed_repos": [
-                {"provider": "local", "org": "factory", "repo": "hq", "prefix": "hq",
-                 "kind": "hq"}]}),
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": "spoon"}]}),
             json!({"schema_version": 1, "hq": hq, "managed_repos": [
-                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "kind": "fork"}]}),
+                {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "furnish": "some"}]}),
             json!({"schema_version": 1, "hq": hq, "managed_repos": [
                 {"provider": "g", "org": "o", "repo": "r", "prefix": "wd", "big": 1}]}),
             // Numbers out of shape, other sections, a duplicate hive.
             json!({"schema_version": 1, "hq": hq, "work": {"max_commits": 1.0}}),
             json!({"schema_version": 1, "hq": hq, "work": {"max_commits": 18_446_744_073_709_551_615_u64}}),
             json!({"schema_version": 1, "hq": hq, "otel": {"enabled": false}}),
-            json!({"schema_version": 1, "hq": hq, "plugins": {}}),
-            json!({"schema_version": 1, "hq": hq, "hive": {"sync": {}}}),
             json!({"schema_version": 1, "hq": hq, "managed_repos": [hive.clone(), hive]}),
         ] {
             assert_eq!(payload_refusal(&doc), Some(PAYLOAD_OUTSIDE), "{doc}");
+        }
+    }
+
+    /// A planted payload of the factory's shape: every audited key, dummy values.
+    fn audited() -> Value {
+        let dummies = |keys: &[&str]| -> Map<String, Value> {
+            keys.iter()
+                .map(|key| ((*key).to_string(), json!({"dummy": [null, 1.5]})))
+                .collect()
+        };
+        let mut hive = dummies(&AUDITED_HIVE);
+        hive.extend(
+            json!({"provider": "github", "org": "o", "repo": "r", "prefix": "wd",
+                   "kind": "fork", "furnish": "none", "hive": {"sync": {"dummy": 1}}})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        hive.insert("work".into(), Value::Object(dummies(&AUDITED_HIVE_WORK)));
+        let mut doc = dummies(&AUDITED_TOP);
+        doc.insert("schema_version".into(), json!(1));
+        doc.insert("hq".into(), json!({"route": "api"}));
+        doc.insert("hive".into(), json!({"sync": {"dummy": true}}));
+        doc.insert("work".into(), Value::Object(dummies(&AUDITED_WORK)));
+        doc.insert(
+            "managed_repos".into(),
+            json!([hive, {"provider": "local", "org": "factory", "repo": "hq",
+                          "prefix": "hq", "kind": "hq", "furnish": "full"}]),
+        );
+        Value::Object(doc)
+    }
+
+    #[test]
+    fn the_audited_sections_are_admitted_on_an_entry_and_nowhere_else() {
+        let doc = audited();
+        assert_eq!(payload_refusal(&doc), None, "{doc}");
+        // The host document, which ports read and edit, admits none of them.
+        for key in AUDITED_TOP {
+            let host = json!({"schema_version": 1, key: {}});
+            assert!(refusal(&host).is_some(), "{key}");
+        }
+        for key in AUDITED_WORK {
+            let host = json!({"schema_version": 1, "work": {key: {}}});
+            assert!(refusal(&host).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_section_nobody_audited_is_refused_at_every_level() {
+        for at in [
+            "",
+            "/work",
+            "/hive",
+            "/managed_repos/0",
+            "/managed_repos/0/work",
+            "/managed_repos/0/hive",
+        ] {
+            for key in ["unaudited", "log", "otel", "git_workspace", "orca_new"] {
+                let mut doc = audited();
+                doc.pointer_mut(at)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(key.into(), json!({}));
+                assert_eq!(payload_refusal(&doc), Some(PAYLOAD_OUTSIDE), "{at} {key}");
+            }
+        }
+        // An audited key is audited where it was found, not everywhere.
+        for (at, key) in [
+            ("", "identity"),
+            ("/work", "plugins"),
+            ("/managed_repos/0", "intake"),
+        ] {
+            let mut doc = audited();
+            doc.pointer_mut(at)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(key.into(), json!({}));
+            assert_eq!(payload_refusal(&doc), Some(PAYLOAD_OUTSIDE), "{at} {key}");
         }
     }
 }

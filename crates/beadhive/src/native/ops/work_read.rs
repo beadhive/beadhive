@@ -256,6 +256,15 @@ fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
 }
 
 /// `registry.hive_dir(entry)` under the workspace `root`.
+/// The Factory HQ entry's directory is `config.hq_dir()`, not its triplet under the
+/// workspace (`registry.hive_dir`), so a port that needs a directory leaves it to Python.
+fn under_the_workspace(entry: &Value) -> Result<(), Refusal> {
+    if field(entry, "kind") == "hq" {
+        return Err("the Factory HQ hive (its directory is not under the workspace)");
+    }
+    Ok(())
+}
+
 fn hive_at(root: &str, entry: Value) -> Hive {
     let dir = Path::new(root)
         .join(field(&entry, "provider"))
@@ -281,6 +290,7 @@ fn named_hive(host: &HostConfig, env: &Env, hive: &str) -> Result<Hive, Refusal>
     let entry = config::resolve_hive(host.hives(), hive)
         .ok_or("a --hive that resolves to no hive or to several")?
         .clone();
+    under_the_workspace(&entry)?;
     Ok(hive_at(&workspace_root(env)?, entry))
 }
 
@@ -291,6 +301,7 @@ pub(super) fn current_hive(host: &HostConfig, ctx: &Context) -> Result<Option<Hi
     let root = workspace_root(&ctx.env)?;
     if let Some((provider, org, repo)) = workspace_identity(&ctx.cwd, &root)? {
         let entry = entry_for(host, &provider, &org, &repo);
+        under_the_workspace(&entry)?;
         return Ok(Some(hive_at(&root, entry)));
     }
     let worktrees = worktree_root(&ctx.env)?;
@@ -336,6 +347,7 @@ fn worktree_hive(
     match parts.as_slice() {
         [provider, org, repo, _leaf, ..] => {
             let entry = entry_for(host, provider, org, repo);
+            under_the_workspace(&entry)?;
             Ok(Some(hive_at(root, entry)))
         }
         _ => Ok(None),

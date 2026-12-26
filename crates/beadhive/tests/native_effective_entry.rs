@@ -958,20 +958,173 @@ fn a_hive_match_of_prefix_delegates_every_read_port() {
     );
 }
 
-/// A `kind: hq` hive is the Factory HQ singleton the registry special-cases (its own
-/// directory, left out of "every hive").
+/// A fleet of the factory's shape (bh-col6v0): every audited section and key the
+/// factory's merged config holds, with dummy values, a fork and the Factory HQ entry.
+/// `widgets` is the hive's lines after its `prefix`.
+fn factory_shaped(widgets: &str) -> String {
+    format!(
+        "\
+schema_version: 1
+hq:
+  mode: dolt-server
+delimiter: ':'
+dimensions:
+  planted:
+    values: [a, b]
+dolt: {{}}
+exclude:
+  repos: [github/planted/none]
+orgs:
+  planted: {{}}
+plugins: {{}}
+release: {{}}
+intake: {{}}
+worktrees:
+  max_live: 9
+hive:
+  sync:
+    single_pusher: true
+work:
+  max_commits: 3
+  dispatch: {{}}
+  enforce_signing: false
+  identity: {{}}
+  routing: {{}}
+  validation: loose
+  validation_broker: {{}}
+  validation_slots: 2
+  validation_trust: {{}}
+managed_repos:
+- provider: github
+  org: planted
+  repo: widgets
+  prefix: wd
+{widgets}\
+\x20 worktree_init: []
+  observaloop: {{}}
+  orca: {{}}
+  stores:
+    internal: {{}}
+  frame_policy:
+    config_revision: planted
+    evict_after_s: 30
+  dolt_remote:
+    url: file:///planted
+  hive:
+    sync:
+      single_pusher: true
+  work:
+    attest: {{}}
+    demo_cmd: dummy
+    dispatch: {{}}
+    gate: {{}}
+    state_push: background
+    validate:
+      submit: dummy
+    validation: loose
+    validation_broker: {{}}
+    validation_bypass: false
+    validation_remote: {{}}
+    validation_routing: {{}}
+- provider: github
+  org: planted
+  repo: forked
+  prefix: fk
+  kind: fork
+  upstream: planted/upstream
+- provider: local
+  org: factory
+  repo: hq
+  prefix: hq
+  kind: hq
+"
+    )
+}
+
+const FACTORY_READS: [Case; 14] = [
+    case(&["config", "get", "delimiter"]),
+    case(&["config", "get", "dimensions"]),
+    case(&["config", "get", "dolt"]),
+    case(&["config", "get", "exclude"]),
+    case(&["config", "get", "orgs"]),
+    case(&["config", "get", "plugins"]),
+    case(&["config", "get", "release"]),
+    case(&["config", "get", "worktrees"]),
+    case(&["config", "get", "work"]),
+    case(&["config", "get", "hives.wd.work"]),
+    case(&["config", "get", "hives.hq.repo"]),
+    case(&["worktree", "path", "--bead", "wd-1", "--hive", "wd"]),
+    Case {
+        argv: &["hive", "context"],
+        cwd: REPO,
+    },
+    Case {
+        argv: &["hive", "context", "--hook-json"],
+        cwd: REPO,
+    },
+];
+
+/// The audited sections answer as Python does, the footprint included: the entry's own
+/// `furnish`, else what its kind implies. The work ports still leave the Factory HQ
+/// hive's directory to Python.
 #[test]
-fn a_factory_hq_hive_delegates_every_read_port() {
-    let fleet = format!(
-        "{FLEET}- provider: github\n  org: planted\n  repo: hqrepo\n  prefix: hq\n  kind: hq\n"
-    );
-    every_read_port_delegates(
-        "kindhq",
-        "",
-        &fleet,
-        &[(case(&["config", "get", "hives.hq.repo"]), 0)],
-        subset::PAYLOAD_OUTSIDE,
-    );
+fn a_factory_shaped_config_answers_as_python() {
+    let Some(root) = checkout_root() else {
+        return skipped();
+    };
+    for (name, widgets, footprint) in [
+        ("shape-own", "  kind: org-native\n  furnish: none\n", "none"),
+        ("shape-fork", "  kind: fork\n", "none"),
+        ("shape-blank", "  kind: ''\n", "full"),
+        ("shape-full", "  kind: external\n  furnish: full\n", "full"),
+    ] {
+        let world = World::new(name, "host: {}\n");
+        let ask = Ask {
+            writes: Writes::Once,
+            ..Ask::default()
+        };
+        let fleet = factory_shaped(widgets);
+        let report = oracle_asking(&root, &world, &fleet, &FACTORY_READS, &[], &ask);
+        python_wrote_an_answerable_entry(&report, &world.env(), &FACTORY_READS);
+        let served = at(&report, "served").as_array().unwrap();
+        for (case, python) in FACTORY_READS.iter().zip(served) {
+            assert_eq!(at(python, "code"), &json!(0), "{name} {case:?}: {python}");
+            answers_as_python(&world, &report, case, python);
+        }
+        let context = at(served.get(12).unwrap(), "stdout").as_str().unwrap();
+        assert!(
+            context.ends_with(&format!("footprint `{footprint}`.\n")),
+            "{name}: {context}"
+        );
+        assert_eq!(
+            native(
+                &world,
+                &report,
+                &case(&["worktree", "path", "--bead", "hq-1", "--hive", "hq"]),
+                NOW
+            ),
+            Err("the Factory HQ hive (its directory is not under the workspace)"),
+            "{name}"
+        );
+    }
+}
+
+/// One section nobody audited is enough, at the top or in a hive: every read port
+/// delegates.
+#[test]
+fn an_unaudited_section_delegates_every_read_port() {
+    for (name, fleet) in [
+        ("doctor", format!("{FLEET}doctor: {{}}\n")),
+        ("hivesection", format!("{FLEET}  harness: claude\n")),
+    ] {
+        every_read_port_delegates(
+            name,
+            "",
+            &fleet,
+            &[(case(&["config", "get", "work.max_commits"]), 0)],
+            subset::PAYLOAD_OUTSIDE,
+        );
+    }
 }
 
 /// A hive name outside the subset's characters (a space, a letter outside ASCII), a

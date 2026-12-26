@@ -283,9 +283,9 @@ pub(crate) fn load_read(invocation: &Invocation, ctx: &Context) -> Result<HostCo
     ) {
         Ok(hit) => {
             // The waiver covers where the config came from, never its shape: the merged
-            // payload must be one the strict subset admits, its `hq` section aside. A
-            // `git_workspace.hive_match`, a `kind: hq` hive or any section no port
-            // implements would make Python answer differently, so it delegates.
+            // payload must be one the strict subset admits, its `hq` and audited sections
+            // aside. A `git_workspace.hive_match` or a section nobody audited could make
+            // Python answer differently, so it delegates.
             if let Some(refusal) = subset::payload_refusal(&hit.doc) {
                 return Err(refusal);
             }

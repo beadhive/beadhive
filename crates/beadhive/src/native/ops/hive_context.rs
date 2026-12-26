@@ -215,7 +215,16 @@ pub(crate) fn answer(
         return Ok(silent);
     };
     // `registry.furnish_of`: no `furnish` key (the subset has none) infers from the kind.
-    let furnish = if kind == "external" { "none" } else { "full" };
+    // `registry.furnish_of`: the entry's own footprint, else inferred from its kind.
+    let furnish = field(entry, "furnish")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            if matches!(kind.as_str(), "fork" | "external") {
+                "none".into()
+            } else {
+                "full".into()
+            }
+        });
     let text = format!(
         "{AGF_HINT_BODY}\n\nThis hive: prefix `{prefix}`, kind `{kind}`, footprint `{furnish}`."
     );
@@ -270,6 +279,27 @@ mod tests {
         let json = out(&answer(&h, "/w", &path("/w/github/o/r"), true).unwrap());
         assert!(json.starts_with("{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"## AGF \\u2014 Agentic"));
         assert!(json.ends_with("footprint `full`.\"}}\n"));
+    }
+
+    #[test]
+    fn the_footprint_is_the_entrys_own_else_the_kinds() {
+        let footprint = |kind: &str, furnish: Option<&str>| {
+            let mut h = host(Some(kind));
+            if let (Some(value), Some(map)) =
+                (furnish, h.first_mut().and_then(Value::as_object_mut))
+            {
+                map.insert("furnish".into(), json!(value));
+            }
+            let text = out(&answer(&h, "/w", &path("/w/github/o/r"), false).unwrap());
+            text.rsplit_once("footprint `")
+                .map(|(_, tail)| tail.trim_end_matches("`.\n").to_string())
+                .unwrap()
+        };
+        assert_eq!(footprint("fork", None), "none");
+        assert_eq!(footprint("hq", None), "full");
+        assert_eq!(footprint("", None), "full");
+        assert_eq!(footprint("fork", Some("full")), "full");
+        assert_eq!(footprint("personal", Some("none")), "none");
     }
 
     #[test]
