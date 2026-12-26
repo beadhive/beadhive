@@ -189,9 +189,11 @@ def test_generated_projection_preserves_help_and_every_migrated_flag() -> None:
     # (bh-d7bncq) only ADDS: dropping it leaves the previous digest
     # a53ff3ae143a30b6400d82338b25ca0aa2741d1278c5ef9ec7c9915585dd8d90. `work claim --refresh`
     # (bh-axpe3j) only ADDS: dropping it leaves the previous digest
-    # 457b0bd6bc29b65222361bfcb322f308a3d53480f03cad47c0426888fc3033af.
+    # 457b0bd6bc29b65222361bfcb322f308a3d53480f03cad47c0426888fc3033af. `work abandon --discard`
+    # (bh-9yrn.4) only ADDS: dropping it leaves the bh-axpe3j digest
+    # b179e05c66fb65ec23c4c858af94d53bfc591c9afd1a1c63460e09d45b866b50.
     assert _digest(_click_inventory(work.app)) == (
-        "b179e05c66fb65ec23c4c858af94d53bfc591c9afd1a1c63460e09d45b866b50"
+        "923a801c96e044f54130de1fe022ef969f0befe8be66a98cf0b59196e007cc52"
     )
     assert _digest(_click_inventory(plan.app)) == (
         "7156c6aeee559e071428f3e3856586da7500742420cbec3286bbf95db4493f19"

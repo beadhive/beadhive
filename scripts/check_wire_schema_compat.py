@@ -1131,6 +1131,7 @@ def _without_approved_params(name: str, operation: dict[str, Any]) -> dict[str, 
     recovery_alias = {
         "worktree.status": "wt status",
         "worktree.prune": "wt prune",
+        "worktree.rm": "wt rm",
     }.get(name)
     if recovery_alias is not None:
         for alias in cli.get("aliases", []):

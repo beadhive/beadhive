@@ -7051,6 +7051,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "discard",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -7077,7 +7085,8 @@
             "dry_run",
             "backup",
             "confirm",
-            "purge"
+            "purge",
+            "discard"
           ],
           "path": "hive reclaim",
           "progress": {
@@ -7515,6 +7524,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "discard",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -7541,7 +7558,8 @@
             "dry_run",
             "backup",
             "confirm",
-            "purge"
+            "purge",
+            "discard"
           ],
           "path": "hive retire",
           "progress": {
@@ -18853,6 +18871,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "discard",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -18877,7 +18903,8 @@
           "parameters": [
             "bead",
             "hive",
-            "rm"
+            "rm",
+            "discard"
           ],
           "path": "work abandon",
           "progress": {
@@ -25531,6 +25558,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "discard",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -25560,7 +25595,8 @@
                 "bead",
                 "hive",
                 "force",
-                "as_json"
+                "as_json",
+                "discard"
               ],
               "path": "wt rm",
               "progress": {
@@ -25589,7 +25625,8 @@
             "bead",
             "hive",
             "force",
-            "as_json"
+            "as_json",
+            "discard"
           ],
           "path": "worktree rm",
           "progress": {
