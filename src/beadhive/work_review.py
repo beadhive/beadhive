@@ -161,10 +161,12 @@ def _dispatch(bead: str, as_: str, hive: str, command: Callable[[Any, str], Any]
     _render(outcome.notices)
 
 
+@host_beads.command_sessions()
 def approve(bead: str, as_: str, hive: str) -> None:
     _dispatch(bead, as_, hive, lambda commands, actor: commands.approve(bead, actor))
 
 
+@host_beads.command_sessions()
 def bounce(bead: str, message: str, as_: str, hive: str) -> None:
     reason = opt_str(message).strip()
     _dispatch(bead, as_, hive, lambda commands, actor: commands.bounce(bead, actor, reason))

@@ -25,6 +25,8 @@ The client package is resolved lazily by name (``scripts/check_package_imports.p
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import importlib
 import json
 import logging
@@ -178,6 +180,59 @@ def resolve_endpoint(
     return service_module().resolve(spec_for_dir(main, cfg=cfg, entry=entry), required_capabilities)
 
 
+@dataclass
+class _Shared:
+    """The open sessions of one command, owned by the thread that entered its scope."""
+
+    thread: int
+    by_identity: dict[tuple[object, ...], Any]
+    opened: list[Any]
+
+
+_SHARED: contextvars.ContextVar[_Shared | None] = contextvars.ContextVar(
+    "bh_beads_sessions", default=None
+)
+
+
+def _shared() -> _Shared | None:
+    scope = _SHARED.get()
+    if scope is None or scope.thread != threading.get_ident():
+        return None
+    return scope
+
+
+@contextlib.contextmanager
+def command_sessions() -> Iterator[None]:
+    """For the length of one command, open one Beads session per store and hand it to every
+    caller of :func:`resolve_session`, then close them all.
+
+    Only a connection is shared: every read is still sent. Outside this block, and on any other
+    thread, each caller gets its own session, so a long-running process holds none."""
+    if _shared() is not None:
+        yield
+        return
+    scope = _Shared(threading.get_ident(), {}, [])
+    token = _SHARED.set(scope)
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+        for session in scope.opened:
+            with contextlib.suppress(Exception):
+                session.close()
+
+
+def forget_session(session: Any) -> None:
+    """Stop handing ``session`` out, so the next caller negotiates afresh. It stays open for
+    whoever already holds it, until the command ends."""
+    scope = _shared()
+    if scope is None:
+        return
+    for identity, held in list(scope.by_identity.items()):
+        if held is session:
+            del scope.by_identity[identity]
+
+
 def resolve_session(
     main: Path,
     required_capabilities: frozenset[str] | None = None,
@@ -185,14 +240,38 @@ def resolve_session(
     cfg: dict | None = None,
     entry: dict | None = None,
 ) -> Any:
-    """An unopened ``BeadsSession`` over :func:`resolve_endpoint`, expecting this hive's context.
+    """A ``BeadsSession`` for the hive at ``main``, expecting this hive's context.
 
-    Opening it re-verifies project, database, and ``required_capabilities``.
+    The record, serving process and identity are checked on every call. Opening the session
+    verifies the rest, including ``required_capabilities``, with one negotiation. Inside
+    :func:`command_sessions` an already open session for the same store, process and token is
+    returned instead; otherwise the session is unopened and the caller's to close.
     """
     spec = spec_for_dir(main, cfg=cfg, entry=entry)
-    endpoint = service_module().resolve(spec, required_capabilities)
-    client = importlib.import_module("beadhive_beads_client")
-    return client.BeadsSession(endpoint, spec.expected(required_capabilities))
+    service = service_module()
+    session = service.connect(spec, required_capabilities)
+    scope = _shared()
+    if scope is None:
+        return session
+    held = scope.by_identity.get(session.identity)
+    if held is not None and held.context is not None:
+        missing = session.expected.required_capabilities.difference(held.context.capabilities)
+        if missing:
+            raise service.ServiceUnavailable(
+                f"no verified bd serve for {spec.workspace} (mismatch: Beads capability "
+                f"missing: {', '.join(sorted(missing))})",
+                state="mismatch",
+                start_command=spec.start_command,
+            )
+        return held
+
+    def share(opened: Any) -> None:
+        scope.by_identity[opened.identity] = opened
+        scope.opened.append(opened)
+
+    session.keep_open = True
+    session.on_open = share
+    return session
 
 
 # ---- host-daemon ownership intent ------------------------------------------------------------
