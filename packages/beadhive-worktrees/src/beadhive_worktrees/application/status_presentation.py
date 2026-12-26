@@ -29,7 +29,9 @@ def status_tags(st: Any) -> str:
     if st.safe:
         tags += "  SAFE"
     elif getattr(st, "precious", ()):
-        paths = ",".join(f"{item.path}({item.bytes}B)" for item in st.precious)
+        paths = ",".join(
+            f"{item.path}({getattr(item, 'note', '') or f'{item.bytes}B'})" for item in st.precious
+        )
         tags += f"  precious={paths}"
     if getattr(st, "legacy_root", False):
         tags += "  legacy-root"

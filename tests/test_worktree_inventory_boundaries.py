@@ -250,6 +250,7 @@ def test_classify_entry_partial_state_outcome_matrix(
                 "precious_globs": [".secret"],
                 "junk_globs": ["cache/**"],
                 "min_bytes": 42,
+                "precious_names": list(worktree.precious.DEFAULT_PRECIOUS_NAMES),
             },
         )
         for _, path, _ in rows

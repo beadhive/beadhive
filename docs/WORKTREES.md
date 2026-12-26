@@ -121,7 +121,9 @@ Three mechanisms keep the live count bounded; the branch is always the durable a
 - **After a merge.** `bh work merge` / `bh work finish` remove the merged bead's worktree
   (`worktrees.reclaim_on_merge`, default on; `--rm` forces it for one call). A tree with
   uncommitted or untracked changes is **never** removed — it is kept with a warning. The same
-  goes for an epic's worktree after `finish` / `land`; its container branch is kept with it.
+  goes for a tree [holding ignored files worth keeping](#what-is-kept-and-what-is-deleted) and
+  for an epic's worktree after `finish` / `land`; its container branch is kept with it. The
+  merge still lands and the bead still closes.
 - **Abandoned `verify-*` checkouts.** A clean-validation checkout is removed when its run
   ends (including on an exception or interrupt); one left behind by a killed run is reaped by the
   next validation run, `bh worktree prune`, or a provision that hits the cap.
@@ -748,6 +750,58 @@ counts `active` sees a plausible answer either way.
 
 The command **always repopulates fresh metadata** before classifying — it never reads stale
 cache data.
+
+### What is kept and what is deleted
+
+Removing a worktree deletes its ignored files. `status`, `prune`, the prune that the live cap
+runs, `merge` and `finish` use one check for what must not go that way. A worktree that fails
+it shows as `HELD`, and `merge` / `finish` keep it and name the files.
+
+**Kept**, when git ignores it:
+
+- A file whose name is in `work.precious_names` (env files, keys, certificates, credential and
+  secret files, terraform state, SQLite and DuckDB databases with their `-wal` and `-journal`
+  files), in any letter case, at the root or in any folder, `dist/`, `build/`, `target/`,
+  `__pycache__/`, `.venv/` and `node_modules/` included.
+- A nested repository (a `.git`, a bare repository, or a dolt `.dolt`) in any ignored folder.
+- What `work.precious_globs` matches, and any other path of at least
+  `work.precious_min_bytes` outside `work.junk_globs`. **Both see only the paths
+  `git status --ignored` lists:** an untracked or ignored file, or a whole ignored folder as one
+  entry. They do not look inside that folder, so `*.sql` keeps an ignored `backup.sql` at the
+  root but not `other/backup.sql` in an ignored `other/` under the size threshold. To keep a
+  file inside an ignored folder, add its name to `work.precious_names`.
+- An ignored folder that cannot be read, a listed name that is not UTF-8, or a worktree with
+  more ignored entries than one scan lists (500,000).
+
+**Deleted** with the worktree:
+
+- Junk folders (`work.junk_globs`) apart from the names and repositories above. Their size
+  does not count, and neither does the size of a folder holding a `CACHEDIR.TAG` (cargo's
+  `target/`, tool caches) or of `.repowise/`.
+- Files of installed packages, whatever their names: inside a package folder of a
+  virtualenv's `site-packages`, or inside a `node_modules/<package>/` that has a
+  `package.json`. **A file you put inside a package folder is deleted too.** A file directly
+  in `.venv/`, `site-packages/` or `node_modules/` is kept.
+- What tools generate: mypy's `.mypy_cache/<python>/cache*.db`, the seeded
+  `.repowise` databases (both with their side files) and `.bh/otel.env`.
+- Symbolic links. They are never followed, so what they point to is untouched.
+
+The check reads names and file types only. It does not see ignored files inside submodules.
+
+`prune` scans each worktree again right before removing it.
+
+**A `.env` that a setup rule copies in** is a real file, so it keeps every such worktree. Have
+the rule make a symbolic link to the one in the main clone instead: removing a link loses
+nothing.
+
+**Upgrade every host before setting `work.precious_names`:** an older `bh` rejects a config
+that carries the key.
+
+**To override:** `bh worktree rm <leaf> --hive <prefix> --force` removes the worktree whatever
+it holds. To stop holding a kind of file, set `work.precious_names` (per hive or global; the
+list replaces the default, and `[]` leaves only nested repositories, `precious_globs` and the
+size threshold). A `junk_globs` entry that names a file (`scratch.db`) releases it; an entry
+for a whole folder (`dist/**`) does not release the names inside it.
 
 ### `bh worktree prune` — SAFE-set removal
 
