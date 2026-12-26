@@ -1224,7 +1224,15 @@ def _simulate(rows: list[dict], groups: list[dict]) -> list[str]:
 # ---- lifecycle guard / seam helpers (shared with work_group; formerly work.py privates) -----
 
 
-def _bead_gates(bead, cwd, include_resolved=False) -> list[dict]:
+def gate_listing(cwd) -> list[dict] | None:
+    """Every gate of the hive, open and resolved, or None when the listing fails. A verb that asks
+    about several things reads this once and passes it as `rows`: the listing costs more with every
+    gate the hive has ever had. A None passed on makes each selector read for itself."""
+    gates = bd_cli.routes(cwd).gate_list(include_resolved=True)
+    return gates if isinstance(gates, list) else None
+
+
+def _bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dict]:
     """All bd gates whose description names `bead`. Identity is DESCRIPTION-based (matches
     `bd gate create --blocks <bead>` at submit), so a dep-less gate — e.g. on an epic, which
     can't carry a blocks edge — is still found. Empty list on a bd read failure.
@@ -1232,20 +1240,27 @@ def _bead_gates(bead, cwd, include_resolved=False) -> list[dict]:
     (bh-pwi2: an open review gate aged out of the window and approve couldn't see it).
     The name match is ANCHORED via `bd.names_bead` — an unanchored substring made `<epic>.1`
     the owner of `<epic>.10`'s gates (bh-1vvdp)."""
-    gates = bd_cli.routes(cwd).gate_list(include_resolved=include_resolved)
+    if rows is None:
+        gates = bd_cli.routes(cwd).gate_list(include_resolved=include_resolved)
+    else:
+        gates = [
+            g
+            for g in rows
+            if include_resolved or (isinstance(g, dict) and str(g.get("status")) == "open")
+        ]
     if not isinstance(gates, list):
         return []
     return [g for g in gates if isinstance(g, dict) and bd.names_bead(g.get("description"), bead)]
 
 
-def review_gates(bead, cwd) -> tuple[list[dict], list[dict]]:
+def review_gates(bead, cwd, *, rows=None) -> tuple[list[dict], list[dict]]:
     """The canonical review-gate selector (bh-c3il): EVERY gate for `bead` whose description
     carries the submit reason (`reason: review <sha>`), split ``(open, resolved)``. Submit
     consults it to reuse/supersede, approve resolves the whole open set, and the flow metrics
     read it — ONE selector, so the verbs can never disagree about which gates count."""
     matches = [
         g
-        for g in _bead_gates(bead, cwd, include_resolved=True)
+        for g in _bead_gates(bead, cwd, include_resolved=True, rows=rows)
         if is_review_gate_desc(str(g.get("description") or ""))
     ]
     open_ = [g for g in matches if str(g.get("status")) == "open"]
@@ -1418,7 +1433,7 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
         lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)}")
 
 
-def open_gate_lines(bead, cwd, skip_marker="") -> list[str]:
+def open_gate_lines(bead, cwd, skip_marker="", *, rows=None) -> list[str]:
     """One refusal line per OPEN gate blocking `bead`, classified by kind, so the merger sees
     WHY the merge is blocked and who clears it: review (not approved — `work approve`),
     security (needs a warden), anything else by id + reason snippet. Empty when nothing blocks.
@@ -1428,7 +1443,7 @@ def open_gate_lines(bead, cwd, skip_marker="") -> list[str]:
     itself owns and re-drives (the pr landing path's own `pr-merge` gate must not block an
     idempotent re-run of that same path)."""
     lines = []
-    for g in _bead_gates(bead, cwd):
+    for g in _bead_gates(bead, cwd, rows=rows):
         if str(g.get("status")) != "open":
             continue
         if skip_marker and skip_marker in str(g.get("description") or "").lower():
