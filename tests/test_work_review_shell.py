@@ -260,3 +260,20 @@ def test_refusals_render_to_stderr_with_the_policy_exit_code(shell):
     with pytest.raises(work.typer.Exit) as exit_:
         work.approve(bead=BEAD, as_="rev/bob", hive="myrepo")
     assert exit_.value.exit_code == 1
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_bounce_strips_an_approved_label_only_where_two_hosts_can_write_one(
+    shell, monkeypatch, shared
+):
+    writes, _runner = shell
+    monkeypatch.setattr(work_review.write_policy, "runs_shared", lambda _main: shared)
+
+    result = CliRunner().invoke(
+        cli.app, ["work", "bounce", BEAD, "-m", "no", "--as", "rev/eve", "--hive", "myrepo"]
+    )
+
+    assert result.exit_code == 0, result.output
+    patches = [body["patch"] for method, body in writes if method == "PATCH"]
+    removed = {"remove_labels": ["review:approved"]} in patches
+    assert removed is shared, writes

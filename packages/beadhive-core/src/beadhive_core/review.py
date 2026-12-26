@@ -98,6 +98,7 @@ class Gate:
     await_type: str = ""
     #: Why the store says it was closed: the FIRST close wins, so this names who closed it.
     close_reason: str = ""
+    created_at: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -535,12 +536,13 @@ class ReviewCommands:
         """What a refusal for want of an open gate adds when a bounce is why there is none."""
         if review_state(_labels(issue)) not in ("pending", CHANGES_REQUESTED):
             return ""
-        closed = next(
-            (g for g in gates if g.is_review and is_rejection_reason(g.close_reason)), None
-        )
-        if closed is None:
+        reviews = [g for g in gates if g.is_review]
+        last = max((g.created_at for g in reviews), default="")
+        newest = [g for g in reviews if g.created_at == last]
+        # An earlier round's bounce does not count: a resubmit opened a newer gate since.
+        if not newest or not all(is_rejection_reason(g.close_reason) for g in newest):
             return ""
-        return f" (the review changed: gate {closed.id}: {closed.close_reason})"
+        return f" (the review changed: gate {newest[-1].id}: {newest[-1].close_reason})"
 
     @staticmethod
     def _changed(run: _Run, bead: str, why: str) -> ReviewFailed:

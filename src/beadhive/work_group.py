@@ -688,21 +688,23 @@ def merge_group(cfg, group_arg, hive, rm):
     group = resolve_group(members, datas)
 
     review_states = bd.states_for(members, "review", main)
+    gates = work_logic.gate_listing(main)
     for m in members:
         if review_states[m] == "changes-requested":
             typer.echo(f"✗ {m} has changes-requested — resume & resubmit, don't merge", err=True)
             raise typer.Exit(1)
         # ANY open gate blocks the batch (broad on purpose — security:* gates block in parallel
         # with review); the refusal enumerates each open gate by kind (bh-c3il).
-        gate_lines = work_logic.open_gate_lines(m, main)
+        gate_lines = work_logic.open_gate_lines(m, main, rows=gates)
         if gate_lines:
             typer.echo(
                 f"✗ {m}: open gate(s) block the batch merge:\n" + "\n".join(gate_lines), err=True
             )
             raise typer.Exit(1)
-        rejection = work_metrics.standing_rejection(m, main)
+        rejection = work_metrics.standing_rejection(m, main, rows=gates)
         if rejection:
-            typer.echo(work_metrics.rejection_line(m, rejection), err=True)
+            line = work_metrics.rejection_line(m, rejection, submit=f"--group {group_arg}")
+            typer.echo(line, err=True)
             raise typer.Exit(1)
 
     _entry, _main, target, branch = worktree.locate(cfg, hive, branch=f"{BATCH_PREFIX}{group}")
@@ -787,7 +789,7 @@ def merge_group(cfg, group_arg, hive, rm):
     # fail-open, field-verified on epic bh-5cgm). A changes-requested member is caught by the loop
     # above, so a bounced batch (whose gate resolved on bounce) can't slip through here.
     if config.review_gate(cfg, entry) == "human":
-        _open, resolved = work_logic.review_gates(members[0], main)
+        _open, resolved = work_logic.review_gates(members[0], main, rows=gates)
         approved_head = any(
             work_logic.is_approved_review_gate(gate)
             and work_logic.resolved_review_gate_sha(str(gate.get("description") or ""), main)

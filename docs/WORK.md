@@ -1428,6 +1428,32 @@ bh work merge <id>
 A branch that no longer holds any work of its own has nothing to submit. The message then gives the
 `git reset --keep` command that puts the approved commit back.
 
+### When a rejection stands
+
+A rejection wins over an approval, also when the two are made at the same moment, from one host or
+two. `bh work approve` does not clear a rejection:
+
+- On a bead that reads `changes-requested`, or whose gate a bounce closed, `approve` refuses with
+  "the review changed" or "nothing to approve". The bead needs a resubmit before it can be approved.
+- "Outcome unknown" means a reply from the store was lost, so a write may or may not have landed.
+  Read the gate and the bead before you run the command again.
+
+`merge` and `finish` also read the review history, because a label can be overwritten (an older
+`bh` can do it). A gate listing or a label that reads approved does not hide a later bounce:
+
+| Refusal | Way out |
+|---|---|
+| `<id> has changes-requested` (the label) | `bh work resume <id>`, address the feedback, `submit`, `approve`, `merge` |
+| the latest review result is a rejection (`merge <id>`) | `bh work submit <id>`, `approve`, `merge`; `resume` refuses here, since the label does not read `changes-requested` |
+| the same, on a batch member (`merge --group`) | `bh work submit --group <ids>`, `approve`, `merge --group <ids>` |
+| the same, on an epic (`finish <epic>`) | `bh work submit <epic>`, `approve`, `finish <epic>` |
+| the review history could not be read | run the `merge` or `finish` again |
+
+An epic that a reviewer bounced must be submitted and approved again before `finish`. A bounce that
+`finish` recorded itself, for a merge conflict or a red gate, needs only another `finish`.
+
+A bounce that arrives while a merge is already running is not covered: the merge can land anyway.
+
 ### Uncommitted work in the bead's worktree
 
 A merge that conflicts replays the bead's branch in the bead's own worktree. It never discards

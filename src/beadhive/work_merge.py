@@ -756,8 +756,10 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     rejection = api.work_metrics.standing_rejection(epic, main, reviewer_only=True)
     if rejection:
         alias = api.config.BINARY_ALIAS
-        remedy = f"`{alias} work submit {epic}` and approve it before finishing"
-        api.typer.echo(api.work_metrics.rejection_line(epic, rejection, remedy), err=True)
+        api.typer.echo(
+            api.work_metrics.rejection_line(epic, rejection, then=f"`{alias} work finish {epic}`"),
+            err=True,
+        )
         raise api.typer.Exit(1)
     policy = api.work_logic.epic_history_policy(
         entry,
@@ -1288,7 +1290,7 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
         api._merge_bead(cfg, bead, hive, rm)
 
 
-def impl__guard_bead_merge_gates(api, bead, main, landing_pr):
+def impl__guard_bead_merge_gates(api, bead, main, landing_pr, gates=None):
     """Guard `bead` is mergeable: not changes-requested, and no open gate blocks it (broad on
     purpose — the warden's security:* gate blocks in parallel with review); the refusal
     enumerates each open gate by kind so the merger knows who clears what (bh-c3il). Under
@@ -1299,14 +1301,14 @@ def impl__guard_bead_merge_gates(api, bead, main, landing_pr):
         api.typer.echo(f"✗ {bead} has changes-requested — resume & resubmit, don't merge", err=True)
         raise api.typer.Exit(1)
     gate_lines = api.work_logic.open_gate_lines(
-        bead, main, skip_marker="pr-merge" if landing_pr else ""
+        bead, main, skip_marker="pr-merge" if landing_pr else "", rows=gates
     )
     if gate_lines:
         api.typer.echo(
             f"✗ {bead}: open gate(s) block the merge:\n" + "\n".join(gate_lines), err=True
         )
         raise api.typer.Exit(1)
-    rejection = api.work_metrics.standing_rejection(bead, main)
+    rejection = api.work_metrics.standing_rejection(bead, main, rows=gates)
     if rejection:
         api.typer.echo(api.work_metrics.rejection_line(bead, rejection), err=True)
         raise api.typer.Exit(1)
@@ -1336,7 +1338,9 @@ def _review_again(api, bead, bead_data) -> str:
     )
 
 
-def _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, target) -> str:
+def _guard_approved_head(
+    api, cfg, entry, main, bead, bead_data, branch, base, target, gates=None
+) -> str:
     """Under human review: the head of ``branch``, proven to be the commit its approval names, for
     the land to merge that commit and no other. Refuses otherwise, before anything is written
     (bh-ayaytq). ``""`` when there is nothing to compare: another review gate decides, or the branch
@@ -1348,7 +1352,8 @@ def _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, t
     head = api.worktree._ref_sha(main, f"refs/heads/{branch}")
     if not head:
         return ""
-    gate = api.work_logic.standing_approval(api.work_logic.review_gates(bead, main)[1])
+    resolved = api.work_logic.review_gates(bead, main, rows=gates)[1]
+    gate = api.work_logic.standing_approval(resolved)
     named = str(gate.get("description") or "")
     approved = api.work_logic.resolved_review_gate_sha(named, main)
     if _approved_state(api, entry, main, branch, base, head, approved):
@@ -2214,12 +2219,15 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
     # not landed still takes the gate refusal.
     contained = api.worktree.history(entry, branch, base)[0] == 0
     landed_here = contained and _landing_attributed(api, entry, base, bead, bead_data, branch)
+    gates = api.work_logic.gate_listing(main)
     if not (landed_here or (contained and api.already_landed(entry, branch, base))):
-        api._guard_bead_merge_gates(bead, main, landing_pr)
+        api._guard_bead_merge_gates(bead, main, landing_pr, gates)
     tip = (
         ""
         if landed_here
-        else _guard_approved_head(api, cfg, entry, main, bead, bead_data, branch, base, target)
+        else _guard_approved_head(
+            api, cfg, entry, main, bead, bead_data, branch, base, target, gates
+        )
     )
     api.work_logic.guard_container_refresh(
         entry, base, integration, action=f"merge {bead} into {base}"
@@ -2375,9 +2383,8 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         api.time.perf_counter() - started, {"bh.merge.kind": "bead", "bh.merge.how": how}
     )
     try:
-        api._emit_bead_flow(
-            bead, bead_data, main, {"bh.merge.kind": "bead", "bh.hive": api._hive(entry)}
-        )
+        attrs = {"bh.merge.kind": "bead", "bh.hive": api._hive(entry)}
+        api._emit_bead_flow(bead, bead_data, main, attrs, rows=gates)
     except Exception:
         pass
     api.otel.count_bead_transition("merged")

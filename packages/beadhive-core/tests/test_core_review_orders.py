@@ -34,6 +34,7 @@ from beadhive_core import (
     ReviewFailed,
     ReviewPolicy,
 )
+from beadhive_core.review import review_state
 
 BEAD = "bh-7"
 MATE = "bh-8"
@@ -66,6 +67,7 @@ class Store:
                 "status": "open",
                 "description": f"blocks {BEAD}\n\nReason: {reason}",
                 "await_type": "human",
+                "created_at": f"2026-12-26T00:00:{len(self.gates):02d}Z",
             }
         )
 
@@ -462,3 +464,100 @@ def test_a_lost_reply_is_reported_unknown_and_never_approves_over_a_rejection(
             )
             assert not ok, name
             assert "review:approved" not in _review(store), name
+
+
+@pytest.mark.parametrize(("route", "mode"), [(r, m) for r in ROUTES for m in MODES])
+def test_a_second_approval_after_an_earlier_round_does_not_report_a_change(
+    route: str, mode: str
+) -> None:
+    def second_round() -> Store:
+        store = _fresh()
+        assert _run(lambda: commands(store, route, mode).bounce(BEAD, "rev/eve"))[0]
+        store.resubmit("g2")
+        store.calls.clear()
+        return store
+
+    def approve(store: Store, actor: str) -> tuple[bool, str]:
+        return _run(lambda: commands(store, route, mode).approve(BEAD, actor))
+
+    probe = second_round()
+    approve(probe, "rev/bob")
+    listed_after_resolved = False
+    for k in range(1, len(probe.calls) + 1):
+        store = second_round()
+        inner: list[tuple[bool, str]] = []
+        store.hooks[k] = lambda store=store, inner=inner: inner.append(approve(store, "rev/carol"))
+
+        outer = approve(store, "rev/bob")
+
+        said = f"{outer[1]} {inner[0][1]}"
+        assert "the review changed" not in said, (k, said)
+        listed_after_resolved |= "nothing to approve" in inner[0][1]
+    assert listed_after_resolved
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_batch_mate_is_not_told_the_review_changed_after_an_earlier_round(route: str) -> None:
+    store = Store(labels={BEAD: ["review:pending"], MATE: ["review:pending"]})
+    for gate_id in ("g1", "g2"):
+        store.open_gate(gate_id, f"bh:review abc1234 batch wave: {BEAD}, {MATE}")
+        store.gates[-1]["description"] += f"\nblocks {MATE}"
+        if gate_id == "g1":
+            assert _run(lambda: commands(store, route).bounce(BEAD, "rev/eve"))[0]
+            store.set_state(BEAD, "pending")
+            store.set_state(MATE, "pending")
+    assert _run(lambda: commands(store, route).approve(BEAD, "rev/bob"))[0]
+
+    ok, said = _run(lambda: commands(store, route).approve(MATE, "rev/bob"))
+
+    assert not ok and "nothing to approve" in said, said
+    assert "the review changed" not in said, said
+
+
+@pytest.mark.parametrize(("route", "mode"), [(r, m) for r in ROUTES for m in MODES])
+def test_a_gate_a_bounce_closed_is_refused_before_the_bounce_labels_the_bead(
+    route: str, mode: str
+) -> None:
+    """A bounce that has closed the gate and not yet (or never) written the label."""
+
+    def approve(store: Store) -> tuple[bool, str]:
+        return _run(lambda: commands(store, route, mode).approve(BEAD, "rev/bob"))
+
+    probe = _fresh()
+    approve(probe)
+    store = _fresh()
+    store.hooks[probe.calls.index("gate resolve") + 1] = lambda: store.gates[0].update(
+        status="closed", close_reason="changes requested by rev/eve: no"
+    )
+
+    ok, said = approve(store)
+
+    assert not ok and "gate g1 was closed first" in said, said
+    assert "review:approved" not in _review(store)
+
+
+@pytest.mark.parametrize(
+    "labels", [["review:approved", CR], [CR, "review:approved"], ["review:pending", CR]]
+)
+def test_a_rejection_wins_over_any_label_beside_it(labels: list[str]) -> None:
+    assert review_state(labels) == "changes-requested"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_bounce_on_the_writer_removes_an_approval_that_landed_under_it(route: str) -> None:
+    """``review:approved`` added by a non-writer frame after the bounce's own state write."""
+
+    def bounce(store: Store) -> tuple[bool, str]:
+        return _run(lambda: commands(store, route).bounce(BEAD, "rev/eve", "no"))
+
+    probe = _fresh()
+    bounce(probe)
+    store = _fresh()
+    store.hooks[probe.calls.index("set-state") + 2] = lambda: store.labels[BEAD].append(
+        "review:approved"
+    )
+
+    ok, said = bounce(store)
+
+    assert ok, said
+    assert _review(store) == [CR], store.calls

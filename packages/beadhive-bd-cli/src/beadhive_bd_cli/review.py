@@ -43,6 +43,7 @@ class CliGateOperations:
                 reason=str(row.get("reason") or ""),
                 await_type=str(row.get("await_type") or ""),
                 close_reason=str(row.get("close_reason") or ""),
+                created_at=str(row.get("created_at") or ""),
             )
             for row in rows
             if isinstance(row, dict) and names_bead(row.get("description"), bead)

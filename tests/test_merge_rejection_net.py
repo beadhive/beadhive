@@ -12,7 +12,7 @@ import json
 import pytest
 import typer
 
-from beadhive import work
+from beadhive import work, work_metrics
 from test_work import (
     _CP,
     _land_two_bead_molecule,
@@ -49,13 +49,23 @@ def _overwritten(fakebd, bead, reason=REJECTION):
     fakebd.states.setdefault(bead, {})["review"] = "approved"
 
 
-def _refused(capsys, fakebd, bead, run):
+def _refused(capsys, fakebd, bead, run, *, way):
     capsys.readouterr()
     with pytest.raises(typer.Exit):
         run()
     err = capsys.readouterr().err
     assert "latest review result is a rejection" in err and "rev/eve" in err, err
+    # ``resume`` refuses a bead that does not read changes-requested, so it is never offered.
+    assert way in err and "resume" not in err, err
     assert fakebd.beads[bead]["status"] != "closed"
+
+
+def _way(submit, approve=None):
+    return f"`bh work submit {submit}`, then `bh work approve {approve or submit}`"
+
+
+def _gate_lists(fakebd):
+    return sum(args[:2] == ["gate", "list"] for _actor, args in fakebd.calls)
 
 
 def _approved(hive, fakebd):
@@ -76,7 +86,7 @@ def test_merge_refuses_a_rejection_recorded_under_an_approved_label(hive, fakebd
     _approved(hive, fakebd)
     _overwritten(fakebd, BEAD)
 
-    _refused(capsys, fakebd, BEAD, _merge)
+    _refused(capsys, fakebd, BEAD, _merge, way=_way(BEAD))
 
 
 def test_merge_refuses_when_the_review_gate_was_closed_by_a_bounce(hive, fakebd, capsys):
@@ -85,7 +95,48 @@ def test_merge_refuses_when_the_review_gate_was_closed_by_a_bounce(hive, fakebd,
         gate["close_reason"] = REJECTION
     fakebd.states[BEAD] = {"review": "approved"}
 
-    _refused(capsys, fakebd, BEAD, _merge)
+    _refused(capsys, fakebd, BEAD, _merge, way=_way(BEAD))
+
+
+def test_the_way_on_from_the_refusal_lands_the_bead(hive, fakebd, capsys, monkeypatch):
+    _approved(hive, fakebd)
+    _overwritten(fakebd, BEAD)
+    _refused(capsys, fakebd, BEAD, _merge, way=_way(BEAD))
+    dispatch = fakebd._dispatch
+
+    def with_events(actor, args):
+        if args[:2] == ["set-state", BEAD]:
+            _event(fakebd, BEAD, 4, args[2].partition("=")[2], "submitted again")
+        return dispatch(actor, args)
+
+    monkeypatch.setattr(fakebd, "_dispatch", with_events)
+
+    work.submit(bead=BEAD, hive="myrepo")
+    fakebd.approve(BEAD)
+    _merge()
+
+    assert fakebd.beads[BEAD]["status"] == "closed"
+
+
+@pytest.mark.parametrize(
+    ("run", "retry"), [("bead", "retry the merge"), ("molecule", "retry the `bh work finish mr-1`")]
+)
+def test_an_unreadable_history_is_refused_with_a_retry(
+    hive, fakebd, capsys, monkeypatch, run, retry
+):
+    if run == "bead":
+        _approved(hive, fakebd)
+    else:
+        _whole_molecule(hive, fakebd)
+    monkeypatch.setattr(work_metrics, "flow_events", lambda bead, main: None)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        _merge() if run == "bead" else work.finish(epic="mr-1", hive="myrepo")
+
+    err = capsys.readouterr().err
+    assert "could not be read" in err and retry in err, err
+    assert "is a rejection" not in err and "work submit" not in err, err
 
 
 def test_merge_lands_a_resubmit_that_was_approved_after_a_bounce(hive, fakebd):
@@ -102,7 +153,21 @@ def test_group_merge_refuses_a_member_with_a_rejection(hive, fakebd, capsys):
     _submit_and_approve_batch(hive, fakebd)
     _overwritten(fakebd, "mr-1.2")
 
-    _refused(capsys, fakebd, "mr-1.1", lambda: _merge("", "mr-1.1,mr-1.2"))
+    way = _way("--group mr-1.1,mr-1.2", "mr-1.2")
+    _refused(capsys, fakebd, "mr-1.1", lambda: _merge("", "mr-1.1,mr-1.2"), way=way)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_merge_lists_the_gates_once(hive, fakebd, batch):
+    if batch:
+        _submit_and_approve_batch(hive, fakebd)
+    else:
+        _approved(hive, fakebd)
+    fakebd.calls.clear()
+
+    _merge("", "mr-1.1,mr-1.2") if batch else _merge()
+
+    assert _gate_lists(fakebd) == 1
 
 
 @pytest.mark.parametrize("recorded", ["event", "comment"])
@@ -122,7 +187,9 @@ def test_finish_refuses_a_molecule_a_reviewer_rejected(hive, fakebd, capsys, mon
 
         monkeypatch.setattr(fakebd, "_dispatch", with_comments)
 
-    _refused(capsys, fakebd, "mr-1", lambda: work.finish(epic="mr-1", hive="myrepo"))
+    _refused(
+        capsys, fakebd, "mr-1", lambda: work.finish(epic="mr-1", hive="myrepo"), way=_way("mr-1")
+    )
 
 
 def test_finish_still_lands_a_molecule_after_its_merge_conflict_bounce(hive, fakebd):
