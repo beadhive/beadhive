@@ -25,9 +25,11 @@ status ([passthrough](#passthrough), [work lookups](#work-lookups) and their lis
 differences). The visible change is the time taken ([measured](#measured)).
 
 A lookup is fast only when Python has read the HQ config on this host within the entry's
-validity (`hq.sql.cache_ttl`, 30 s unless set, never more than 300 s). Otherwise, and in every
-case the port is not sure of, the command runs in Python as before, and that run renews the
-entry. Writes always run in Python. Nothing has to be switched on.
+validity. On the SQL route that is `hq.sql.cache_ttl` (30 s unless set, never more than
+300 s); on `hq.route: api` it is a fixed 30 s. A Python run inside the window does not extend
+the entry, so even steady use has one slow call about every window. Otherwise, and in every
+case the port is not sure of, the command runs in Python as before, and a run that finds no
+valid entry writes a new one. Writes always run in Python. Nothing has to be switched on.
 
 To turn it off, set `BH_NATIVE=0` (any value other than empty): for one command
 (`BH_NATIVE=0 bh bd show <id>`), or exported in the environment of a shell or a service. Every
@@ -467,7 +469,7 @@ What is not closed, and why:
 | A non-ASCII digit in `work ready`'s truncation notice | Native delegates after `bd` ran. | Python's `\d` matches any decimal digit; bd prints ASCII. |
 | A `git` query past its 2-minute bound | Native delegates; the payload runs the query again and waits. | The payload has no bound; the shim must not hang forever. |
 | Git tracing set in a git config file (`trace2.*Target` in `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, the system or repo config) | A delegation after a git query (a forward marker, a worktree probe that raises, a git past its bound, a top level that is not UTF-8) records the query twice. | The shim does not read git's configuration; tracing through the environment (`GIT_TRACE*`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) delegates before git. |
-| Accepted by the operator (2026-12-26): a write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
+| Accepted by the operator (2026-12-26), for `config get` too: a write error other than `EPIPE` on stdout after at least one byte reached either stream: on a hit the banner is out and the echo fails (`/dev/full`); off a hit, with no banner, stdout takes part of the answer and then fails (a file at its size limit, `EFBIG`; a disk that fills) | Python writes, on stderr, its `cli_command_error` event (a JSON log line with the time it ran), `✗ <class>: [Errno <n>] <strerror>`, then the interpreter's two exit lines, and exits 120. Native writes every other line byte for byte (stdout's bytes included) and exits 120: it omits the event line only. | The event carries the payload's own timestamp, and its rendering follows the payload's logging setup; the shim cannot write it byte for byte. Before any byte the shim delegates instead (next row). With stderr the stream that failed nothing reaches it on either side, and both exit 120 with the same stdout. Held by `a_verified_entry_writes_the_banner_before_the_answer_as_python_does` and `off_a_hit_a_stdout_that_fails_after_a_byte_leaves_out_only_the_event`. |
 | A write error other than `EPIPE` before any byte was written | Native writes nothing and hands the invocation to the payload, which reports the error itself. `bd` has then already run once, and the payload runs it again: for a `bd` forward (a stderr line, or a stdout of 8192 bytes or more, on `/dev/full`), and for `work brief` (its first echo on `/dev/full`), whose `bd show --json` runs twice and prints no tip in JSON mode. A forward without `--json` (`work issue`, `work list`, `work ready`) runs bd 1.3.4's `maybeShowTip` twice: the first run may print a tip (captured by the shim, never written) and record it as shown, a tip nobody saw, which the second run may then leave out. | The payload's report holds the timestamped event; the error shows only when the first write is tried, after `bd` ran. |
 | A write that fails on a terminal (`EIO` after a hangup), or with `EAGAIN` (a non-blocking stream) | Not tested. Before any byte native delegates; after one it exits as in the rows above, without the `✗` line or the exit's words for an errno it does not word (`EAGAIN`). | Not reproducible in a planted world without a terminal; a non-blocking standard stream is set by the parent. |
 | **Unresolved, needs operator acceptance:** a write error other than `EPIPE` after a byte when the exit's words are unknown: `--version` (any payload interpreter, locale or `PYTHON*` variable the shim cannot word), or an echoed answer when the shim sees no payload at all, under a UTF-8 locale with no `PYTHON*` variable | Python ends as above. Native exits 120 and writes the `✗` line of an echo, but neither the event line (above) nor the interpreter's two exit lines. | `--version` needs no payload (`tests/native_version.rs`), and with no payload a delegation would install it first or refuse, so neither has an interpreter to word for. Every other answer delegates before its port runs (next rows). Held by `a_stdout_that_fails_after_a_byte_ends_as_the_payload_does_but_its_event`. |
@@ -497,11 +499,21 @@ its installed `bh` (0.54.14) was not used or changed.
 | `worktree path` | 3.16 (3.6) | 0.01 (3.6) | 3.16 (1.9) | 0.02 (2.0) |
 | `hive context` | 3.26 (6.7) | 0.01 (7.0) | 3.08 (2.0) | 0.02 (2.0) |
 
-All 150 planted native samples were answered natively with Python's output and status
-(`worktree path` there is a refusal, exit 1). On the factory 105 native answers matched
-Python's stdout, stderr and status; 5 of 110 native samples fell back to Python. A first
-factory pass under more load (medians 2.7 to 10.4) gave the same picture. These are times for
-a live entry: they say nothing about how often there is one.
+The planted script made sure the entry had at least 12 s left before each sample. All 150
+planted native samples were answered natively with Python's output and status
+(`worktree path` there is a refusal, exit 1).
+
+On the factory 106 of 110 native samples were answered natively, and each matched Python's
+stdout, stderr and status once one line was removed from Python's stderr: `Could not find
+platform dependent libraries <exec_prefix>`, caused by the wrapper that counted Python starts.
+The other 4 fell back, one each of `bd list -n 5`, `bd search native`, `work list -n 5` and
+`worktree path --bead bh-stn7n8`. The reason was not recorded; an entry running out fits,
+since the run took about 390 s and the script never refreshed the entry.
+
+A first factory pass under more load (median load 2.7 to 10.4) gave the same picture for the
+times only. There `config get hq.route`, a key that is not set, fell back 11 of 11, three other
+lookups fell back once each, and none of the 96 native answers compared equal, because of that
+line. These are times for a live entry: they say nothing about how often there is one.
 
 ## What to port or fix next, by time saved {#next}
 
@@ -510,14 +522,21 @@ a count of real fallbacks: a call counts as native when a Python run could have 
 entry, whatever its flags. The times are **assumed** to be the medians below (`bd comments`,
 `list` and `search` at the `bd show` figure).
 
-Of 2,851 calls to the lookups above, at most 64 % fall inside the 30 s entry window. About 35
-minutes a week stay in Python, for three main reasons: no live entry (about 92 % of that
-time), a `config get` of a key that is not set (about 8 %), and writes under the `comments`
-verb, which are Python's by design.
+Of 2,851 calls under the command names above, at most 64 % fall inside a 30 s window. The
+2,851 include about 340 comment writes (the share the lookup spike found) and about 90
+`config get` calls of unset keys, none of which can be native. Without them, at most about 56 %
+of all 2,851 calls, or 66 % of those that can be native, fall inside the window.
 
-1. **A longer window** (`hq.sql.cache_ttl`, at most 300 s): 120 s wins back about 16 minutes a
-   week, 300 s about 22. No code, but it is the operator's setting, and a change made elsewhere
-   is then seen later, by Python too.
+Native would save at least about 35 minutes a week more than it does: about 92 % of that is
+lost for want of a live entry and about 8 % to unset keys. Comment writes are not counted in
+it. The times saved are medians measured earlier that day on this host (`work issue` 3.0 s,
+`brief` 2.7, `list` 2.7, `bd show` 1.6, `config get` 3.0, `worktree path` 3.3), with
+`bd comments`, `list` and `search` taken at the `bd show` figure; the [table](#measured) has
+them at 1.5 to 1.7 s.
+
+1. **A longer window**, SQL route only (`hq.sql.cache_ttl`, at most 300 s; `hq.route: api` is
+   fixed at 30 s): 120 s wins back about 16 minutes a week, 300 s about 22. No code, but it is
+   the operator's setting, and a change made elsewhere is then seen later, by Python too.
 2. **`config get` of an unset key**: about 3 minutes a week. It needs Python's closest-key
    suggestion ported.
 3. **Not for speed**: comment writes, and `work ready` (about 34 calls a week). `work brief`
