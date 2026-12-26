@@ -1243,13 +1243,22 @@ A later command serves it, with no HQ connection, only while all of these still 
   most 300 s) on the SQL route and the service's validity on the api route.
 
 Anything else is a miss. The command then does the full live read with every check, as before, and
-rewrites the entry. A snapshot that a cache served (the elected-tenure record or the degraded
-hive-local fallback) never seeds an entry. Fleet transactions never read or write it, and a
-publish or config write on this host drops every entry. A revision published from another host is
-learned when the validity ends. A read that moved the restore floor seeds nothing; the next read
-on the settled floor does. While an entry is still valid a command does not contact HQ, so it also
-keeps working through a short HQ outage, for at most that validity. An api host without
-`hq.api.floor_path` has no restore floor to key on and keeps one live read per command.
+writes what it read (which file: see below). A snapshot that a cache served (the elected-tenure
+record or the degraded hive-local fallback) never seeds an entry. Fleet transactions never read or
+write it, and a publish or config write on this host drops every entry. A revision published from
+another host is learned when the validity ends. A read that moved the restore floor seeds nothing;
+the next read on the settled floor does. While an entry is still valid a command does not contact
+HQ, so it also keeps working through a short HQ outage, for at most that validity. An api host
+without `hq.api.floor_path` has no restore floor to key on and keeps one live read per command.
+
+Only a `bh` command still in its startup writes the entry, because only it can record the
+[`nudges` count](#config-cache-schema-2). Every other process (`heartbeat_sender` beat, renew
+and conformance, also through `bh _service`; `bh-host-daemon`; `bh-mcp`; the frame bridge; any
+other module or library use; a command after its startup) writes a second file,
+`service-<name>`, which a command in startup and a native reader never open. Such a process
+reads whichever of the two was read from HQ last, under the same checks, so services make no
+more live reads than with one file. A command that follows only a service's read reads HQ once
+itself. A publish or config write on this host drops both.
 
 The entry holds the merged effective config that `config.load()` returns, so only that read is
 served from it. A command that reads the fleet layer on its own through `config.load_fleet()`

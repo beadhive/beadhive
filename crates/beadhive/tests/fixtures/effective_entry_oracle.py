@@ -47,6 +47,11 @@ It prints one JSON object:
 * ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
   the ``OSError`` this interpreter raises for it, as ``str(type(e).__name__) + ": " + str(e)``.
 
+``"service": true`` runs a service process (the same planted read, not a ``bh`` command) before
+and after each writer; ``service_entries`` holds, per case, the entry files after each of the
+two (never a service's own file). ``"keep_entries": true`` leaves the files an earlier report
+wrote in place.
+
 ``"serve_only": true`` runs no writer and leaves the entry directory as the test planted it
 (each ``writer`` item is ``null``): the served runs say what Python makes of a world the test
 changed after an earlier report wrote its entry (a hit prints the answer; a miss is the live
@@ -87,7 +92,7 @@ config_store._wall_clock = lambda: now
 _current = state_unpublished.current
 _at = datetime.datetime.fromtimestamp(now, datetime.UTC)
 state_unpublished.current = lambda **kw: _current(**{**kw, "now": _at})
-if phase == "write":
+if phase in ("write", "service"):
     snapshot = FleetConfigSnapshot(
         "api:planted", "a" * 40, "planted", now, now + 30.0,
         (FleetConfigDocument("fleet.yaml", fleet),),
@@ -98,6 +103,11 @@ else:
     def _live(*_args, **_kwargs):
         raise SystemExit("the served run read HQ live: no entry was reused")
     config_store._sql_attachment = _live
+if phase == "service":
+    # Not a `bh` command (a timer unit, the daemon, MCP): it only reads the config.
+    from beadhive import config
+    config.load()
+    raise SystemExit(0)
 sys.argv = ["bh", *argv]
 import runpy
 runpy.run_module("beadhive", run_name="__main__", alter_sys=True)
@@ -242,7 +252,8 @@ def entries(home: Path) -> list[dict]:
     """The entries in the directory, as Python wrote them (a planted file that is not one, a
     link or unparsable bytes, is left out: the test planted it)."""
     directory = home / "state" / "hq-effective-config"
-    found = sorted(p for p in directory.glob("*.json") if not p.name.startswith("host-"))
+    others = ("host-", "service-")
+    found = sorted(p for p in directory.glob("*.json") if not p.name.startswith(others))
     parsed = []
     for path in found:
         if path.is_symlink():
@@ -290,15 +301,23 @@ def main(argv: list[str]) -> int:
     home = Path(spec["env"]["BH_HOME"])
     writer, served, merged, closed_stderr, closed_stdout, after = [], [], [], [], [], []
     full_stdout, full_stderr, efbig_stdout = [], [], []
+    service_entries = []
     count = spec.get("bd_count")
     kinds = ("writer", "served", "merged", "closed_stderr", "closed_stdout")
     bd_runs = {kind: [] for kind in (*kinds, "full_stdout", "full_stderr", "efbig_stdout")}
     for at, args in enumerate(spec["runs"]):
         writes = not spec.get("serve_only") and (at == 0 or not spec.get("write_once"))
         if writes:
-            for item in (home / "state" / "hq-effective-config").glob("*.json"):
-                item.unlink()
+            if not spec.get("keep_entries"):
+                for item in (home / "state" / "hq-effective-config").glob("*.json"):
+                    item.unlink()
+            if spec.get("service"):
+                assert run("service", spec, args)["code"] == 0
+                before_writer = entries(home)
             writer.append(counted(count, bd_runs, "writer", run, "write", spec, args))
+            if spec.get("service"):
+                assert run("service", spec, args)["code"] == 0
+                service_entries.append([before_writer, entries(home)])
         else:
             writer.append(None)
         served.append(counted(count, bd_runs, "served", run, "serve", spec, args))
@@ -346,6 +365,7 @@ def main(argv: list[str]) -> int:
         "full_stderr": full_stderr,
         "efbig_stdout": efbig_stdout,
         "entries": after,
+        "service_entries": service_entries,
     }
     report["unpublished"] = unpublished_rule(home)
     if spec.get("errnos"):
