@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .gates import candidate_gates
 from .transport import BdTransport
 
 __all__ = ["CliRoutes", "github_pull_only_argv", "github_repull_argv", "public_snapshot_argv"]
@@ -140,6 +141,10 @@ class CliRoutes:
         if strict:
             return self._bd.json(args, self._cwd, strict=True)
         return self._bd.json(args, self._cwd)
+
+    def gates_naming(self, bead: str, *, include_resolved: bool = False) -> Any:
+        """The gates that may name ``bead``, not the whole listing (:mod:`.gates`)."""
+        return candidate_gates(self._bd, bead, self._cwd, include_resolved=include_resolved)
 
     def gate_list_raw(self, *, include_resolved: bool = False) -> Any:
         """Captured JSON form, preserving the distinction between ``null`` and command failure."""

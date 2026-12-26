@@ -86,8 +86,12 @@ class FakeBd:
 
     @property
     def writes(self):
-        reads = ("show", "gate list", "comments --json")
-        return [a for a in self.calls if " ".join(a[:2]) not in reads and a[:1] != ["show"]]
+        reads = ("gate list", "comments --json")
+        return [
+            a
+            for a in self.calls
+            if " ".join(a[:2]) not in reads and a[:1] not in (["show"], ["sql"])
+        ]
 
 
 class Api:
