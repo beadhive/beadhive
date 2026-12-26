@@ -777,12 +777,18 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 
 - A commit at a detached `HEAD` that no branch, tag, stash or remote reaches. The message gives
   the worktree, the newest such commit and the `git branch` command that saves them all.
-- The commit a rebase or bisect in progress started from, when nothing reaches it.
+- A commit an operation in progress notes, when nothing reaches it: where a rebase or bisect
+  started, what a merge is merging, and the uncommitted work `--autostash` set aside, which
+  `git status` does not show.
 - A worktree whose `HEAD` cannot be read, or where git cannot answer.
 
 `merge`, `finish`, `rm`, `abandon --rm`, `retire` and `reclaim` ask about these; `status` shows
 a detached worktree as `DETACHED`, which `prune` never removes. `--purge` does not ask them of
 the main clone, whose refs go with it: the retire assessment covers that.
+
+**A held worktree is not cleaned up by itself.** Run the `git branch` command from the message,
+then `bh worktree rm <leaf> --hive <prefix>`, without `--discard`. `prune` never removes a
+detached worktree, and saving its commits does not remove it.
 
 A worktree on any branch, the bead's or another, or detached at a commit something reaches, is
 not held by this: those commits stay. An unborn branch holds none. A commit made detached and

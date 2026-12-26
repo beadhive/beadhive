@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -61,6 +63,65 @@ def _landing(hive, fakebd, capsys, flow, arrange):
     assert fakebd.beads[flow.bead]["status"] == "closed", out
     _git("merge-base", "--is-ancestor", landed, "main", cwd=hive.main)
     return tree, branch, arranged, out.out + out.err
+
+
+def _note(tree, name) -> str:
+    """The commit the worktree's git folder notes under *name*."""
+    path = tree / _git("rev-parse", "--git-path", name, cwd=tree).stdout.strip()
+    return path.read_text().strip()
+
+
+def _edit_a_tracked_file(tree):
+    path = tree / _git("ls-files", cwd=tree).stdout.splitlines()[0]
+    path.write_text("planted uncommitted work\n")
+
+
+def _is_clean(tree) -> bool:
+    return not _git("status", "--porcelain", cwd=tree).stdout.strip()
+
+
+def _stopped_rebase_with_autostash(tree) -> str:
+    """A rebase stopped at a break: the edit is set aside and ``git status`` shows nothing."""
+    _edit_a_tracked_file(tree)
+    editor = "sequence.editor=sed -i 1ibreak"
+    _git("-c", editor, "rebase", "-q", "-i", "--autostash", "--force-rebase", "HEAD", cwd=tree)
+    assert _is_clean(tree)
+    return _note(tree, "rebase-merge/autostash")
+
+
+def _stopped_apply_rebase(tree, *, autostash=False) -> str:
+    """``rebase --apply`` stopped on a conflict, then ``reset --hard``: ``HEAD`` is on a branch's
+    commit and only ``rebase-apply`` names what was being rebased."""
+    base = _sha(tree)
+    for text, ref in (("theirs", "refs/heads/onto"), ("mine", "")):
+        _git("checkout", "-q", "--detach", base, cwd=tree)
+        (tree / "conflict.txt").write_text(f"{text}\n")
+        _git("add", "conflict.txt", cwd=tree)
+        _git("commit", "-q", "-m", text, cwd=tree)
+        if ref:
+            _git("update-ref", ref, "HEAD", cwd=tree)
+    mine = _sha(tree)
+    flags = ["--autostash"] if autostash else []
+    if autostash:
+        _edit_a_tracked_file(tree)
+    stopped = subprocess.run(
+        ["git", "rebase", "-q", "--apply", *flags, "onto"], cwd=tree, capture_output=True
+    )
+    assert stopped.returncode != 0
+    _git("reset", "-q", "--hard", cwd=tree)
+    assert _is_clean(tree)
+    return _note(tree, "rebase-apply/autostash") if autostash else mine
+
+
+def _merging(tree, *flags) -> str:
+    """A merge stopped before its commit that changes no file.  Returns what it merges."""
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree).stdout.strip()
+    _detached_commits(tree)
+    other = _sha(tree)
+    _git("checkout", "-q", branch, cwd=tree)
+    _git("merge", "-q", "-s", "ours", "--no-ff", "--no-commit", *flags, other, cwd=tree)
+    assert _is_clean(tree)
+    return other
 
 
 def _on_the_beads_branch(hive, tree):
@@ -161,12 +222,48 @@ def _bisected_from_nowhere(hive, tree):
     return sha
 
 
+def _autostash_of_a_rebase(hive, tree):
+    return _stopped_rebase_with_autostash(tree)
+
+
+def _autostash_of_an_apply_rebase(hive, tree):
+    return _stopped_apply_rebase(tree, autostash=True)
+
+
+def _autostash_of_a_merge(hive, tree):
+    """What is merged is on a branch, so only the autostash is unnamed."""
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree).stdout.strip()
+    other = _detached_commits(tree)
+    _git("update-ref", "refs/heads/other", other, cwd=tree)
+    _git("checkout", "-q", branch, cwd=tree)
+    _edit_a_tracked_file(tree)
+    _git("merge", "-q", "-s", "ours", "--no-ff", "--no-commit", "--autostash", other, cwd=tree)
+    assert _is_clean(tree)
+    return _note(tree, "MERGE_AUTOSTASH")
+
+
+def _apply_rebase(hive, tree):
+    return _stopped_apply_rebase(tree)
+
+
+def _merge_of_a_commit_nothing_names(hive, tree):
+    return _merging(tree)
+
+
 KEPT = {
     "one-commit": (_one, "the detached HEAD holds 1 commit"),
     "several-commits": (_several, "the detached HEAD holds 3 commit"),
     "only-a-worktree-ref": (_only_a_worktree_ref, "the detached HEAD holds 1 commit"),
     "rebase-in-progress": (_rebased_from_nowhere, "the rebase in progress holds 2 commit"),
     "bisect-in-progress": (_bisected_from_nowhere, "the bisect in progress holds 1 commit"),
+    "rebase-apply-in-progress": (_apply_rebase, "the rebase in progress holds 1 commit"),
+    "rebase-autostash": (_autostash_of_a_rebase, "the autostash of the rebase in progress"),
+    "rebase-apply-autostash": (
+        _autostash_of_an_apply_rebase,
+        "the autostash of the rebase in progress",
+    ),
+    "merge-autostash": (_autostash_of_a_merge, "the autostash of the merge in progress"),
+    "merge-head": (_merge_of_a_commit_nothing_names, "the merge in progress holds 1 commit"),
 }
 
 
@@ -184,10 +281,15 @@ def test_a_worktree_holding_an_unnamed_commit_is_kept_and_the_way_to_save_it_is_
     assert str(tree) in output and said in output
     save = f"git -C {tree} branch saved/{sha[:12]} {sha}"
     assert save in output
-    assert f"worktree rm {tree.name} --hive mr --discard" in output
+    assert f"worktree rm {tree.name} --hive mr`" in output and "--discard" not in output
 
-    _git(*save.split()[3:], cwd=tree)  # the printed command saves them, and the hold goes away
-    assert not precious.loose_commits(tree)
+    for command in output.split("`"):  # the printed commands save them all
+        if command.startswith(f"git -C {tree} branch "):
+            _git(*command.split()[3:], cwd=tree)
+
+    worktree.remove("myrepo", tree.name)
+
+    assert not tree.exists()
 
 
 def _detached_nowhere(hive, tree):
@@ -200,8 +302,15 @@ def _broken_branch(hive, tree):
     (hive.main / ".git" / "refs" / "heads" / "broken").write_text("planted junk\n")
 
 
+def _branch_at_a_tree(hive, tree):
+    """``HEAD``'s branch exists but names a tree: not unborn, though it has no commit."""
+    listing = _sha(tree, "HEAD^{tree}")
+    _git("symbolic-ref", "HEAD", "refs/heads/broken", cwd=tree)
+    (hive.main / ".git" / "refs" / "heads" / "broken").write_text(f"{listing}\n")
+
+
 @pytest.mark.parametrize("flow", LANDINGS)
-@pytest.mark.parametrize("arrange", [_detached_nowhere, _broken_branch])
+@pytest.mark.parametrize("arrange", [_detached_nowhere, _broken_branch, _branch_at_a_tree])
 def test_a_head_that_cannot_be_read_keeps_the_worktree(hive, fakebd, capsys, flow, arrange):
     tree, _, _, output = _landing(hive, fakebd, capsys, flow, arrange)
 
@@ -244,40 +353,78 @@ def test_a_commit_made_during_the_scan_is_seen(hive, fakebd, capsys, monkeypatch
     assert tree.exists() and made[0] in output, output
 
 
-def test_abandon_rm_refuses_an_unnamed_commit_until_discarded(hive, fakebd, capsys, monkeypatch):
+HOLDS = {"detached": _detached_commits, "autostash": _stopped_rebase_with_autostash}
+
+
+@pytest.fixture(params=list(HOLDS))
+def hold(request):
+    return HOLDS[request.param]
+
+
+def test_abandon_rm_refuses_an_unnamed_commit_until_discarded(
+    hive, fakebd, capsys, monkeypatch, hold
+):
     tree = _released(hive, fakebd, monkeypatch)
-    sha = _detached_commits(tree)
+    sha = hold(tree)
     fakebd.states.pop(BEAD, None)
     capsys.readouterr()
 
     with pytest.raises(typer.Exit):
         _abandon()
 
-    assert tree.exists() and sha in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert tree.exists() and sha in err
+    assert f"then run `bh work abandon {tree.name} --rm --hive myrepo`" in err
 
     _abandon(discard=True)
 
     assert not tree.exists()
-    assert f"1 commit(s) up to {sha}" in capsys.readouterr().out
+    assert f"commit(s) up to {sha}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
-def test_worktree_rm_refuses_an_unnamed_commit_until_discarded(hive, fakebd, capsys, force):
+def test_worktree_rm_refuses_an_unnamed_commit_until_discarded(hive, fakebd, capsys, force, hold):
     tree = _claimed(hive, fakebd, lambda t: None)
-    sha = _detached_commits(tree)
+    sha = hold(tree)
     capsys.readouterr()
 
     with pytest.raises(typer.Exit):
         worktree.remove("myrepo", tree.name, force)
 
-    assert tree.exists() and sha in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert tree.exists() and sha in err
+    assert f"then run `bh worktree rm {tree.name} --hive mr{' --force' if force else ''}`" in err
 
     worktree.remove("myrepo", tree.name, force, discard=True)
 
     assert not tree.exists()
 
 
-def test_prune_keeps_a_commit_made_after_it_classified(hive, fakebd, capsys, monkeypatch):
+def test_worktree_rm_json_names_the_commits_it_held_and_discarded(hive, fakebd, capsys):
+    tree = _claimed(hive, fakebd, lambda t: None)
+    sha = _detached_commits(tree)
+    named = {
+        "path": "HEAD",
+        "bytes": 0,
+        "note": "1 commit(s) held by the detached HEAD",
+        "commit": sha,
+        "count": 1,
+    }
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        worktree.remove("myrepo", tree.name, False, True)
+
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["removed"] is False and refused["held"] == [named]
+
+    worktree.remove("myrepo", tree.name, False, True, discard=True)
+
+    done = json.loads(capsys.readouterr().out)
+    assert done["removed"] is True and done["discarded"] == [named]
+
+
+def test_prune_keeps_a_commit_made_after_it_classified(hive, fakebd, capsys, monkeypatch, hold):
     flow = _flow("prune")
     tree = flow.set_up(hive, fakebd)
     classify = worktree._prune_classify
@@ -285,7 +432,7 @@ def test_prune_keeps_a_commit_made_after_it_classified(hive, fakebd, capsys, mon
 
     def classify_then_commit(*args):
         result = classify(*args)
-        made.append(_detached_commits(tree))
+        made.append(hold(tree))
         return result
 
     monkeypatch.setattr(worktree, "_prune_classify", classify_then_commit)
@@ -298,9 +445,11 @@ def test_prune_keeps_a_commit_made_after_it_classified(hive, fakebd, capsys, mon
 
 
 @pytest.mark.parametrize("operation", ["retire", "reclaim"])
-def test_hive_teardown_refuses_an_unnamed_commit_until_discarded(world, beads, capsys, operation):
+def test_hive_teardown_refuses_an_unnamed_commit_until_discarded(
+    world, beads, capsys, operation, hold
+):
     _clone, _clean, tree = _hive_with_trees(lambda t: None)
-    sha = _detached_commits(tree)
+    sha = hold(tree)
     capsys.readouterr()
 
     with pytest.raises(typer.Exit):
@@ -311,4 +460,4 @@ def test_hive_teardown_refuses_an_unnamed_commit_until_discarded(world, beads, c
     OPERATIONS[operation]("mr", discard=True)
 
     assert not tree.exists()
-    assert f"1 commit(s) up to {sha}" in capsys.readouterr().out
+    assert f"commit(s) up to {sha}" in capsys.readouterr().out

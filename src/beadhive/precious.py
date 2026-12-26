@@ -682,10 +682,15 @@ def uncommitted(path: str | Path) -> list[PreciousFile]:
 #: The refs that outlive a worktree.  Its own ``refs/bisect``, ``refs/worktree`` and
 #: ``refs/rewritten`` are removed with it, so what only they reach does not count.
 _LASTING_REFS = ("refs/heads", "refs/tags", "refs/remotes", "refs/stash")
-#: Where a rebase or a bisect in progress notes the commit it will go back to.
-_STARTED_FROM = (
+#: Where a rebase, merge or bisect in progress notes a commit only the worktree may name: where
+#: it goes back to, what it is merging, or the uncommitted work ``--autostash`` set aside.
+_NOTED_IN = (
     ("rebase-merge/orig-head", "the rebase in progress"),
     ("rebase-apply/orig-head", "the rebase in progress"),
+    ("rebase-merge/autostash", "the autostash of the rebase in progress"),
+    ("rebase-apply/autostash", "the autostash of the rebase in progress"),
+    ("MERGE_AUTOSTASH", "the autostash of the merge in progress"),
+    ("MERGE_HEAD", "the merge in progress"),
     ("BISECT_START", "the bisect in progress"),
 )
 
@@ -697,11 +702,12 @@ class LooseCommits:
     sha: str  # the newest one; a branch there keeps them all
     count: int
     held_by: str
+    at: str  # ``HEAD``, or the file in the worktree's git folder that names it
 
 
 def loose_commits(path: str | Path) -> list[LooseCommits]:
     """What removing the worktree at *path* would leave with no name: the commits at its detached
-    ``HEAD``, or where a rebase or bisect in progress started, that nothing in
+    ``HEAD``, or noted by an operation in progress (:data:`_NOTED_IN`), that nothing in
     :data:`_LASTING_REFS` reaches.  An unborn branch has none.  Raises when git cannot answer.
     """
     root = Path(path)
@@ -714,34 +720,35 @@ def loose_commits(path: str | Path) -> list[LooseCommits]:
         found = git("rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", check=False)
         return found.stdout.strip() if found.returncode == 0 else ""
 
-    held: list[tuple[str, str]] = []
+    held: list[tuple[str, str, str]] = []
     head = commit("HEAD")
     if head:
-        held.append((head, "the detached HEAD"))
+        held.append((head, "the detached HEAD", "HEAD"))
     else:  # an unborn branch is the one way to have no commit here
         branch = git("symbolic-ref", "--quiet", "HEAD").stdout.strip()
         listed = git("for-each-ref", branch)
         if listed.stdout.strip() or listed.stderr.strip():  # there, but it names no commit
             raise ValueError(f"HEAD names no commit: {branch}")
-    for name, holder in _STARTED_FROM:
+    for name, holder in _NOTED_IN:
         note = root / git("rev-parse", "--git-path", name).stdout.strip()
         try:
-            start = note.read_text(encoding="utf-8").strip()
+            noted = note.read_text(encoding="utf-8").split()  # an octopus merge has several
         except FileNotFoundError:
             continue
-        sha = commit(start)
-        if not sha:
-            raise ValueError(f"{holder} started from something that names no commit")
-        held.append((sha, holder))
+        for start in noted:
+            sha = commit(start)
+            if not sha:
+                raise ValueError(f"{holder} notes something that names no commit")
+            held.append((sha, holder, name))
 
     loose: dict[str, LooseCommits] = {}
-    for sha, holder in held:
+    for sha, holder, at in held:
         reached = git(
             "for-each-ref", "--count=1", "--format=%(refname)", f"--contains={sha}", *_LASTING_REFS
         )
         if not reached.stdout.strip() and sha not in loose:
             alone = git("rev-list", "--count", sha, "--not", "--branches", "--tags", "--remotes")
-            loose[sha] = LooseCommits(sha, int(alone.stdout), holder)
+            loose[sha] = LooseCommits(sha, int(alone.stdout), holder, at)
     return list(loose.values())
 
 

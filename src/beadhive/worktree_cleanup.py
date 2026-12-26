@@ -194,8 +194,23 @@ class RemovalLoss:
     def named(self, limit: int = 0) -> str:
         return precious.describe(self.files, limit or len(self.files))
 
+    def only_commits(self) -> bool:
+        """Whether saving the commits is all it takes: nothing else holds the worktree."""
+        return bool(self.commits) and not (self.files or self.reason)
+
     def records(self) -> list[dict]:
-        return [{"path": f.path, "bytes": f.bytes, "note": f.note} for f in self.files]
+        """For ``--json``: the files, then the commits under the same keys."""
+        files = [{"path": f.path, "bytes": f.bytes, "note": f.note} for f in self.files]
+        return files + [
+            {
+                "path": c.at,
+                "bytes": 0,
+                "note": f"{c.count} commit(s) held by {c.held_by}",
+                "commit": c.sha,
+                "count": c.count,
+            }
+            for c in self.commits
+        ]
 
 
 def impl_removal_loss(
@@ -374,6 +389,9 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
                 )
             )
         way = f"or delete it with: `{config.BINARY_ALIAS} {command}`{note}"
+        if loss.only_commits() and not note:  # once saved, no --discard is needed
+            plain = f"worktree rm {target.name} --hive {hive}{' --force' if force else ''}"
+            way = f"then run `{config.BINARY_ALIAS} {plain}`, {way}"
         if blocker:
             way = f"--discard cannot delete it either: {blocker}"
         typer.echo(
@@ -658,7 +676,8 @@ def impl_reclaim_merged(hive, ref) -> bool:
     if not target.exists():
         return True
     # The scan first and the status last: work written while the scan ran is still seen.
-    held = _held_reason(cfg, entry, target)
+    loss = _removal_loss(cfg, entry, target)
+    held = loss.describe()
     # Explicit flags: the user's git config can hide untracked files and submodule edits.
     flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
     # quotepath: a name that is not UTF-8 must arrive as an escape, not fail to decode.
@@ -669,7 +688,7 @@ def impl_reclaim_merged(hive, ref) -> bool:
         why = "; ".join(
             part for part in ("uncommitted changes (or unreadable status)" * dirty, held) if part
         )
-        flag = " --force" * dirty + " --discard" * bool(held)
+        flag = " --force" * dirty + " --discard" * (bool(loss) and not loss.only_commits())
         typer.echo(
             f"⚠ kept {target} and its branch: {why}; the branch is merged — save what you need, "
             f"then `{config.BINARY_ALIAS} worktree rm {target.name} --hive {entry['prefix']}"
