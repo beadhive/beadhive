@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from beadhive import config_store, host, precious, work, worktree
+from beadhive import config_store, host, precious, work, worktree, worktree_cleanup
 from test_work import (
     _TEMPLATE_EPIC,
     _commit,
@@ -383,3 +383,75 @@ def test_a_merge_keeps_a_worktree_with_a_name_that_is_not_utf8(hive, fakebd, cap
     tree, branch, output = _run(hive, fakebd, capsys, "merge", plant)
 
     _assert_kept(hive, tree, branch, output, ["UTF-8" if ignored else "uncommitted changes"])
+
+
+_LATIN1 = os.fsdecode(b"caf\xe9.txt")
+
+
+def _edit(tree):
+    (tree / _LATIN1).write_text("uncommitted\n")
+
+
+def _delete(tree):
+    (tree / _LATIN1).unlink()
+
+
+def _stage(tree):
+    _edit(tree)
+    _git("add", "-A", cwd=tree)
+
+
+@pytest.mark.parametrize("quotepath", ["true", "false"])
+@pytest.mark.parametrize("change", [_edit, _delete, _stage])
+@pytest.mark.parametrize("flow", ["prune", "live-cap"])
+def test_an_uncommitted_change_to_a_name_that_is_not_utf8_is_kept(
+    hive, fakebd, capsys, flow, change, quotepath
+):
+    flow = _flow(flow)
+    tree = flow.set_up(hive, fakebd)
+    # added after the merge: merging with such a name on main is not this check
+    _commit(hive.main, "feat: a latin-1 name", fname=_LATIN1)
+    _git("merge", "-q", "--ff-only", "main", cwd=tree)
+    _git("config", "core.quotepath", quotepath, cwd=hive.main)
+    change(tree)
+
+    flow.remove(hive)
+
+    assert tree.exists(), capsys.readouterr().out
+    assert worktree._wt_dirty(str(tree))
+
+
+@pytest.mark.parametrize("path", ["change.txt", "notes.txt"], ids=["tracked-edit", "untracked"])
+@pytest.mark.parametrize("flow", ["prune", "live-cap"])
+def test_work_written_during_the_rescan_is_not_pruned(
+    hive, fakebd, capsys, monkeypatch, flow, path
+):
+    flow = _flow(flow)
+    tree = flow.set_up(hive, fakebd)
+    rescan = worktree_cleanup._held_reason
+
+    def write_after_rescan(cfg, entry, target):
+        why = rescan(cfg, entry, target)
+        _write(tree, path, "written during the rescan\n")
+        return why
+
+    monkeypatch.setattr(worktree_cleanup, "_held_reason", write_after_rescan)
+    capsys.readouterr()
+
+    flow.remove(hive)
+
+    out = capsys.readouterr().out
+    assert (tree / path).exists(), out
+    assert (tree / path).read_text() == "written during the rescan\n"
+    assert "changed since it was checked" in out
+
+
+def test_a_status_that_cannot_be_read_counts_as_dirty(tmp_path, monkeypatch):
+    assert not worktree._wt_dirty(str(tmp_path / "gone"))
+    assert worktree._wt_dirty(str(tmp_path))  # git status fails: not a repository
+
+    def unreadable(*args, **kwargs):
+        raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "planted")
+
+    monkeypatch.setattr(worktree, "_run_git", unreadable)
+    assert worktree._wt_dirty(str(tmp_path))

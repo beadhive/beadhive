@@ -7,6 +7,7 @@ The pure lifecycle classifier stays in :mod:`beadhive.wt_status`. Implementation
 from __future__ import annotations
 
 import contextlib
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -563,44 +564,41 @@ def impl__classify_entries(
 
 
 def impl__wt_dirty(path: str) -> bool:
-    """True iff the worktree has uncommitted changes beyond bead-store JSONL exports.
+    """True iff the worktree has uncommitted changes beyond bead-store JSONL exports, or if that
+    cannot be told: a removal path asks, so a git that fails or cannot be read is never clean.
 
     Runs ``git status --porcelain`` directly in the worktree directory (with explicit flags: the
     user's config can hide untracked files and submodule changes) — the only reliable
     approach for linked worktrees, since the main clone's ``RepoMetadata.branches`` dirty flag
-    only reflects the main clone's checked-out branch.  Best-effort: if the path does not exist
-    or git fails, treated as clean (not dirty) so a missing worktree is never blocked by I/O.
+    only reflects the main clone's checked-out branch.  ``core.quotepath`` is set so a name that
+    is not UTF-8 arrives as an escape.  A path that does not exist holds nothing and is clean.
     """
     try:
         from . import hive
 
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return False
+        status = ["git", "-C", path, "-c", "core.quotepath=true", "status", "--porcelain"]
         if hive._jsonl_is_authoritative(path):
-            flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
-            res = _run_git(["git", "-C", path, "status", *flags], check=False, capture=True)
-            return res.returncode == 0 and bool((res.stdout or "").strip())
-        # A legacy branch can still track exported JSONL even after the hive's main branch
-        # stops tracking it. Exclude only files directly under .beads; --no-renames leaves a
-        # deleted source visible if an operator moves a real file into that directory.
-        res = _run_git(
-            [
-                "git",
-                "-C",
-                path,
-                "status",
-                "--porcelain",
+            flags = ["--untracked-files=normal", "--ignore-submodules=none"]
+        else:
+            # A legacy branch can still track exported JSONL even after the hive's main branch
+            # stops tracking it. Exclude only files directly under .beads; --no-renames leaves a
+            # deleted source visible if an operator moves a real file into that directory.
+            flags = [
                 "--no-renames",
                 "--untracked-files=all",
                 "--ignore-submodules=none",
                 "--",
                 ".",
                 ":(top,exclude,glob).beads/*.jsonl",
-            ],
-            check=False,
-            capture=True,
-        )
-        return res.returncode == 0 and bool((res.stdout or "").strip())
-    except Exception:
-        return False
+            ]
+        res = _run_git([*status, *flags], check=False, capture=True)
+        return res.returncode != 0 or bool((res.stdout or "").strip())
+    except Exception:  # noqa: BLE001 — in doubt, keep the tree
+        return True
 
 
 @contextlib.contextmanager

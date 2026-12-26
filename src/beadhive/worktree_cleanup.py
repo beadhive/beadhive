@@ -327,10 +327,11 @@ def impl__prune_remove_one(cfg, entries_by_prefix: dict, main: Path, st) -> bool
     entry = entries_by_prefix.get(prefix)
 
     why = ""
-    if _ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path):
-        why = "changed since it was checked"
-    elif Path(st.path).exists():  # scanned again: an ignored file may have arrived since
+    if Path(st.path).exists():  # scanned again: an ignored file may have arrived since
         why = _held_reason(cfg, entry, st.path)
+    # asked last, right before the removal: work written during the scan is seen
+    if not why and (_ref_sha(main, f"refs/heads/{st.branch}") != st.tip or _wt_dirty(st.path)):
+        why = "changed since it was checked"
     if why:
         typer.echo(f"  kept {st.path}  [{st.branch}]: {why}")
         return False

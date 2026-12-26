@@ -424,3 +424,26 @@ def test_scan_folder_refuses_what_is_not_a_folder_of_the_worktree(tmp_path, fold
 
     with pytest.raises((ValueError, OSError)):
         _folder(root, folder)
+
+
+@pytest.mark.parametrize("folder", ["kept", "mixed", "kept/inner"])
+def test_scan_folder_refuses_a_folder_git_does_not_ignore_as_a_whole(tmp_path, folder) -> None:
+    root = _ignoring(tmp_path, "*.sql")
+    _plant(root, "kept/tracked.txt", "kept/backup.sql", "kept/inner/tracked.txt")
+    _plant(root, "mixed/untracked.txt", "mixed/backup.sql")
+    _git(root, "add", "kept/tracked.txt", "kept/inner/tracked.txt")
+
+    with pytest.raises(ValueError, match="does not ignore"):
+        _folder(root, folder)
+
+
+def test_scan_folder_reads_dolt_and_git_without_regard_to_case(tmp_path) -> None:
+    root = _ignoring(tmp_path, "data/")
+    _plant(root, "data/db/.DOLT/noms/manifest", "data/repo/.GIT/HEAD", "data/repo/plain.txt")
+
+    assert _folder(root, "data/db") == ["data/db/"]
+    assert _folder(root, "data/db/.DOLT/noms") == ["data/db/"]
+    assert _folder(root, "data/repo") == ["data/repo/"]
+    assert _held(root) == ["data/db/", "data/repo/"]
+    with pytest.raises(ValueError, match="not a folder"):
+        _folder(root, "data/repo/.GIT")

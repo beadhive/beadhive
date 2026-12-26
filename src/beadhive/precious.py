@@ -264,10 +264,15 @@ def _any_of(names: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(map(fnmatch.translate, names)) or r"(?!)", re.IGNORECASE)
 
 
+#: folders that make their parent a repository, in any spelling
+_STORES = (".git", ".dolt")
+
+
 def _repository(entries: list[os.DirEntry]) -> str:
     """The kind of repository a folder is, else ``""``.  A git checkout has ``.git`` and a bare
     one ``HEAD``, ``objects`` and ``refs``; a dolt database has a ``.dolt`` folder."""
     named = {entry.name: entry for entry in entries}
+    named |= {name.lower(): item for name, item in named.items() if name.lower() in _STORES}
     if ".git" in named:
         return "git"
     if ".dolt" in named and named[".dolt"].is_dir(follow_symlinks=False):
@@ -342,7 +347,9 @@ def _walk_ignored(
             if kind := _repository(entries):
                 found.append(_held_repository(relative, kind))
                 continue
-            if relative.rsplit("/", 1)[-1] == ".dolt":  # listed by itself, not under its parent
+            if (
+                relative.rsplit("/", 1)[-1].lower() == ".dolt"
+            ):  # listed by itself, not under its parent
                 found.append(_held_repository(relative, "dolt"))
                 continue
             counting = counting and all(entry.name != _CACHE_TAG for entry in entries)
@@ -383,6 +390,32 @@ def _require_worktree_root(root: Path) -> None:
         raise ValueError(f"not the root of a worktree: {root} (scan_folder checks one folder)")
 
 
+def _ignored_status(root: Path):
+    """``git status`` with what it ignores; raises when git fails."""
+    return _run_git(
+        [
+            "git",
+            "-C",
+            str(root),
+            "status",
+            "--porcelain",
+            "--ignored",
+            "-z",
+            "--untracked-files=normal",
+        ],
+        capture=True,
+        env={**os.environ, "LC_ALL": "C"},  # the warnings below are matched by their text
+        encoding="utf-8",
+        errors="surrogateescape",  # a name that is not UTF-8 is this worktree's finding
+    )
+
+
+def _ignored_as_a_whole(root: Path, parts: tuple[str, ...]) -> bool:
+    """Whether git lists the folder, or one above it, as a single ignored entry."""
+    ignored = {path for code, path in _status_records(_ignored_status(root).stdout) if code == "!!"}
+    return any("/".join(parts[:end]) + "/" in ignored for end in range(1, len(parts) + 1))
+
+
 def _released(junk_patterns: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(item for item in junk_patterns if not item.endswith("/**"))
 
@@ -418,22 +451,7 @@ def scan_precious(
 
     root = Path(path)
     _require_worktree_root(root)
-    result = _run_git(
-        [
-            "git",
-            "-C",
-            str(root),
-            "status",
-            "--porcelain",
-            "--ignored",
-            "-z",
-            "--untracked-files=normal",
-        ],
-        capture=True,
-        env={**os.environ, "LC_ALL": "C"},  # the warnings below are matched by their text
-        encoding="utf-8",
-        errors="surrogateescape",  # a name that is not UTF-8 is this worktree's finding
-    )
+    result = _ignored_status(root)
     precious_patterns = tuple(str(item) for item in precious_globs)
     names = tuple(str(item) for item in precious_names)
     junk_patterns = _junk_patterns(junk_globs)
@@ -511,27 +529,34 @@ def scan_worktree(path: str | Path, settings, cfg, entry) -> list[PreciousFile]:
 
 
 def scan_folder(path: str | Path, folder: str, settings, cfg, entry) -> list[PreciousFile]:
-    """What in one folder of a worktree must be kept: *path* is the worktree root and *folder*
-    a directory below it, relative to the root.  The names, repositories, exemptions and bound
-    are those of :func:`scan_worktree`, and so is a precious glob naming the folder itself.
-    Size is not judged, and every file in the folder is, so ask about folders git ignores.
+    """What in one ignored folder of a worktree must be kept: *path* is the worktree root and
+    *folder* a directory below it, relative to the root.  The names, repositories, exemptions and
+    bound are those of :func:`scan_worktree`, and so is a precious glob naming the folder itself.
+    Two things :func:`scan_worktree` judges are not judged here: size, and a precious glob naming
+    a folder above this one.
 
-    Raises ``ValueError`` for anything but a directory reached from the root without a link.
+    Raises ``ValueError`` for anything but a directory reached from the root without a link, and
+    for a folder git does not ignore as a whole.
     """
     root = Path(path)
     _require_worktree_root(root)
     parts = PurePosixPath(folder).parts
-    if not parts or PurePosixPath(folder).is_absolute() or {"..", ".git"} & set(parts):
+    names_used = {part.lower() for part in parts}
+    if not parts or PurePosixPath(folder).is_absolute() or {"..", ".git"} & names_used:
         raise ValueError(f"not a folder below the worktree root: {folder!r}")
     relative = "/".join(parts)
     for end in range(1, len(parts) + 1):
         ancestor = root.joinpath(*parts[:end])
         if not stat.S_ISDIR(ancestor.lstat().st_mode):
             raise ValueError(f"not a directory reached without a link: {folder!r}")
-        if end == len(parts):
-            break
+    if not _ignored_as_a_whole(root, parts):
+        raise ValueError(f"git does not ignore this folder as a whole: {folder!r}")
+    for end in range(1, len(parts)):
+        ancestor = root.joinpath(*parts[:end])
         with os.scandir(ancestor) as listing:
-            kind = _repository(list(listing)) or ("dolt" if parts[end - 1] == ".dolt" else "")
+            kind = _repository(list(listing)) or (
+                "dolt" if parts[end - 1].lower() == ".dolt" else ""
+            )
         if kind:  # the folder is inside a repository, so it is part of one
             return _shown([_held_repository("/".join(parts[:end]), kind)])
     junk_patterns = _junk_patterns(settings.junk_globs(cfg, entry))
@@ -546,6 +571,8 @@ def scan_folder(path: str | Path, folder: str, settings, cfg, entry) -> list[Pre
     )
     listed = f"{relative}/"
     matched = _glob_match(listed, tuple(map(str, settings.precious_globs(cfg, entry))))
+    if any(item.path == listed for item in found):
+        return _shown(found)
     if matched is not None and _glob_match(listed, junk_patterns) is None:
         found.append(PreciousFile(listed, 0, "precious", matched))
     return _shown(found)
