@@ -16,7 +16,9 @@
 //! The port may delegate where Python stays silent, never the other way round. So it
 //! delegates on whatever it cannot judge as Python does: a log or marker it cannot read,
 //! a line holding a push failure's mark in another shape than `state_push.record` writes,
-//! a last line that is not finished, a log that changes size while it is read.
+//! a last line that is not finished, a log that changes size while it is read. One other
+//! shape is skipped, not doubted: a failed push written before the store key was added
+//! ([`storeless_failure`]).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -203,6 +205,7 @@ fn judge(tail: &Tail, pending: &[(String, f64)], cutoff: f64) -> Result<(), &'st
             }) => {
                 failing.entry(store).or_insert(at);
             }
+            None if storeless_failure(line) => {}
             None if line.contains(FAILURE_MARK) => return Err(UNJUDGED),
             None => {}
         }
@@ -219,6 +222,20 @@ fn judge(tail: &Tail, pending: &[(String, f64)], cutoff: f64) -> Result<(), &'st
         return Err(MAY_PRINT);
     }
     Ok(())
+}
+
+/// Whether `line` is a failed push with a stamp and a pid but no ` store=`: the shape
+/// written before the store key was added. `_LINE` requires ` store=`, so Python reads
+/// nothing from it, however old it is.
+fn storeless_failure(line: &str) -> bool {
+    line.split_once(" pid=").is_some_and(|(stamp, rest)| {
+        let after_pid = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        stamp_seconds(stamp).is_some()
+            && after_pid.len() < rest.len()
+            && after_pid
+                .strip_prefix(" ⚠ state push failed")
+                .is_some_and(|message| !message.contains(" store="))
+    })
 }
 
 /// One push outcome.
@@ -297,6 +314,23 @@ mod tests {
             "1970-01-02T00:00:00+00:00 pid=1 ✓ state pushed store=",
         ] {
             assert_eq!(at(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_a_whole_failure_line_without_a_store_is_skipped() {
+        let stamp = "1970-01-02T00:00:00+00:00";
+        let old = format!("{stamp} pid=1 ⚠ state push failed after 1.2s for /p (close): x");
+        assert!(storeless_failure(&old), "{old}");
+        for line in [
+            format!("{stamp} pid=1 ⚠ state push failed store=ab: x"),
+            format!("{stamp} pid=1 ⚠ state push failed store=zz"),
+            format!("{stamp} pid= ⚠ state push failed after 1s"),
+            "yesterday pid=1 ⚠ state push failed after 1s".to_string(),
+            format!("x {old}"),
+            "⚠ state push failed".to_string(),
+        ] {
+            assert!(!storeless_failure(&line), "{line}");
         }
     }
 

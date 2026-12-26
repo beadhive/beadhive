@@ -186,6 +186,20 @@ fn identity<'a>(root: &str, top: &'a str) -> Option<(&'a str, &'a str, &'a str)>
     }
 }
 
+/// The delegation for a hive whose `kind` the ports do not name.
+pub(super) const UNREAD_KIND: &str = "a hive kind the port does not interpret";
+
+/// `registry.furnish_of` for a `kind` the ports name, `None` for any other: an entry
+/// admits any string (`subset`), so an op that reads `kind` delegates on the rest. Forks
+/// are among the rest (`docs/NATIVE.md`, audited sections).
+pub(super) fn footprint_of(kind: &str) -> Option<&'static str> {
+    match kind {
+        "external" => Some("none"),
+        "org-native" | "personal" | "prototype" | "hq" | "" => Some("full"),
+        _ => None,
+    }
+}
+
 /// The finished answer for a toplevel, or a refusal where Python's outcome is not
 /// certain.
 pub(crate) fn answer(
@@ -214,8 +228,11 @@ pub(crate) fn answer(
     let (Some(prefix), Some(kind)) = (field(entry, "prefix"), field(entry, "kind")) else {
         return Ok(silent);
     };
-    // `registry.furnish_of`: no `furnish` key (the subset has none) infers from the kind.
-    let furnish = if kind == "external" { "none" } else { "full" };
+    let implied = footprint_of(&kind).ok_or(UNREAD_KIND)?;
+    // `registry.furnish_of`: the entry's own footprint, else inferred from its kind.
+    let furnish = field(entry, "furnish")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| implied.into());
     let text = format!(
         "{AGF_HINT_BODY}\n\nThis hive: prefix `{prefix}`, kind `{kind}`, footprint `{furnish}`."
     );
@@ -270,6 +287,50 @@ mod tests {
         let json = out(&answer(&h, "/w", &path("/w/github/o/r"), true).unwrap());
         assert!(json.starts_with("{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"## AGF \\u2014 Agentic"));
         assert!(json.ends_with("footprint `full`.\"}}\n"));
+    }
+
+    #[test]
+    fn the_footprint_is_the_entrys_own_else_the_kinds() {
+        let footprint = |kind: &str, furnish: Option<&str>| {
+            let mut h = host(Some(kind));
+            if let (Some(value), Some(map)) =
+                (furnish, h.first_mut().and_then(Value::as_object_mut))
+            {
+                map.insert("furnish".into(), json!(value));
+            }
+            let text = out(&answer(&h, "/w", &path("/w/github/o/r"), false).unwrap());
+            text.rsplit_once("footprint `")
+                .map(|(_, tail)| tail.trim_end_matches("`.\n").to_string())
+                .unwrap()
+        };
+        assert_eq!(footprint("external", None), "none");
+        for kind in ["org-native", "personal", "prototype", "hq", ""] {
+            assert_eq!(footprint(kind, None), "full", "{kind:?}");
+        }
+        assert_eq!(footprint("external", Some("full")), "full");
+        assert_eq!(footprint("personal", Some("none")), "none");
+    }
+
+    /// A fork and an invented kind are the payload's, with or without a `furnish`.
+    #[test]
+    fn a_kind_the_port_does_not_name_delegates() {
+        for kind in ["fork", "spoon", "External"] {
+            for furnish in [None, Some("full"), Some("none")] {
+                let mut h = host(Some(kind));
+                if let (Some(value), Some(map)) =
+                    (furnish, h.first_mut().and_then(Value::as_object_mut))
+                {
+                    map.insert("furnish".into(), json!(value));
+                }
+                assert!(
+                    matches!(
+                        answer(&h, "/w", &path("/w/github/o/r"), false),
+                        Err(UNREAD_KIND)
+                    ),
+                    "{kind:?} {furnish:?}"
+                );
+            }
+        }
     }
 
     #[test]
