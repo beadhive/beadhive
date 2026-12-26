@@ -6,7 +6,7 @@ the state when this was written. Pants was removed (see the
 supported path. The
 text is otherwise unchanged.
 
-**Status:** **ACCEPTED, with amendments A1–A14** (verdict: GO with conditions). The acceptance
+**Status:** **ACCEPTED, with amendments A1–A14 and A16** (verdict: GO with conditions). The acceptance
 is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
 is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
 gate is approved, as recorded on the bead. Until then this text is the recommendation, and if
@@ -466,7 +466,7 @@ Third-party plugins may still be **written** in Python after M5, but they run ou
 across the language-neutral plugin boundary (`bh-jq2d7v`). They are never loaded into bh.
 
 **Order of porting** (the M4 series, filed as idea beads only until M3 proves the approach;
-amended, A7 and A8):
+amended, A7, A8 and A16):
 
 1. **Hot and simple first.** M3, scoped by the command profile, covers dispatch, `--version`,
    help and completion, `bh hive context --hook-json`, the `bh bd` read verbs, the `bh work`
@@ -480,7 +480,9 @@ amended, A7 and A8):
    worktrees, the host daemon and Frame Bridge, the beads client (regenerated from OpenAPI with
    progenitor), and the HQ client and authority verification. The HQ client's SQL transport waits
    for a spike that re-proves the `StrictConnection` fence with `mysql_async` against Dolt. Then
-   `bh-mcp` (rmcp), once the operations behind its tools are native.
+   `bh-mcp` (rmcp), once the operations behind its tools are native. The `bh work` lifecycle
+   commands `assign`, `claim`, `resume` and `approve` are **not ported now** (amended,
+   [A16](#a16--the-lifecycle-commands-are-not-ported-to-rust-now)).
 2. **The plugin boundary before any subsystem that hosts plugins.** The boundary is
    `bh-plugin/1` ([Decision 3](#decision-3--the-process-boundary-first-the-catalog-is-the-contract),
    A7). Two Python-only, behaviour-neutral steps may land in parallel with M2 and M3:
@@ -1210,3 +1212,27 @@ decisions they change carry an "amended, A*n*" note in place.
 - **Effect on the decided text:** where the decided text says `yamlpatch` is the fallback, this
   amendment, once accepted, replaces that fallback with delegation to Python. Nothing else in
   the decisions changes.
+
+### A16 — the lifecycle commands are not ported to Rust now
+
+- **Status:** **Accepted.** The operator's decision.
+- **Date and source:** 2026-12-25 (Pacific), recorded on decision bead `bh-vxez4h`. Evidence:
+  [where the time goes](../spikes/bh-fs1xmp-lifecycle-latency.md) (`bh-fs1xmp`) and
+  [what a first native command needs](../spikes/bh-moy9m0-first-native-lifecycle-command.md)
+  (`bh-moy9m0`).
+- **The decision:** `bh work assign`, `claim`, `resume` and `approve` are **not ported to Rust
+  now**. No command goes first, and no build beads are filed.
+- **Why:**
+  - The ceiling, if a native `bh` answered every call, is about **35 minutes a week** for all
+    four and about **8** for `approve` alone. On the factory it is **0** today, because native
+    cannot read its config there. These are estimates from at most one real trace a command,
+    and `claim` has none.
+  - The port would carry the write guards that prevent double claims (`assign`, `claim`), or a
+    second copy of the review rules (`approve`).
+- **What would reopen it:** the native lookups of `bh-hoxky7` are released, and it is counted how
+  often they answer.
+- **`bh-pet5us`** (the worktree split) stays at P3: no part of it helps on its own.
+- **Filed from the spikes, both in Python:**
+  - `bh-dglmiz` (P1): an approval can overwrite a rejection made at the same moment.
+  - `bh-f5v5o4` (P2): skip the collector during import and leave without interpreter teardown,
+    the cheaper fix for the same latency.
