@@ -25,6 +25,7 @@ from beadhive import (
     config,
     config_publish_signal,
     config_store,
+    host_roles,
     hq_control_plane,
     hq_document_validation,
 )
@@ -1762,3 +1763,28 @@ def test_a_fleet_transaction_read_validates_live_despite_a_warm_record(host, mon
     with config_store.fleet_mutation(config._facade()):
         config.load()
     assert "fleet" in seen and "host" in seen
+
+
+def test_merged_settings_whose_check_warned_are_not_remembered(host, now, monkeypatch):
+    seen: list[str] = []
+    real = hq_document_validation.validate_settings_mapping
+
+    def warns(mapping, *, scope):
+        seen.append(scope)
+        host_roles.canonical_role("worker")  # as a deprecated role in the config would
+        real(mapping, scope=scope)
+
+    monkeypatch.setattr(hq_document_validation, "validate_settings_mapping", warns)
+    assert {"fleet", "host"} <= set(_miss(now, seen))
+    assert {"fleet", "host"} <= set(_miss(now, seen))  # neither was taken from the record
+
+
+def test_the_schema_version_guard_is_not_behind_the_record(host):
+    document = {"schema_version": 999}
+    with config_store._remembered_validation():
+        key = validation_verdicts.mapping_key("fleet", document)
+        validation_verdicts.record("settings", key)
+    with config_store._remembered_validation():
+        assert validation_verdicts.passed("settings", key)
+        with pytest.raises(config.ConfigError, match="schema_version|newer|upgrade"):
+            config_store._validate_settings(config._facade(), document, scope="fleet")

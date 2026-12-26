@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 import beadhive
-from beadhive import config, config_store, host_roles, hq_document_validation, hq_sql_config
+from beadhive import config_store, host_roles, hq_document_validation, hq_sql_config
 from beadhive.hq_document_validation import DocumentValidationError
 from beadhive.hq_sql_config import SqlConfigError, SqlFleetConfigRevisionStore
 from beadhive.modules.config.adapters import validation_verdicts
@@ -213,26 +213,19 @@ def test_a_remembered_pass_is_not_promoted_into_the_process_memos(home, validate
     assert validated == ["fleet.yaml"]
 
 
-@pytest.mark.parametrize("kind", ["documents", "settings"])
-def test_a_check_that_warned_is_not_remembered(home, validated, monkeypatch, kind):
+def test_documents_whose_check_warned_are_not_remembered(home, validated, monkeypatch):
     """``deprecated_host_role`` would otherwise be said by the first process only."""
-    real = hq_document_validation.validate_settings_mapping
+    spy = hq_document_validation.validate_document
 
-    def warns(mapping, *, scope):
+    def warns(path, content):
         host_roles.canonical_role("worker")
-        real(mapping, scope=scope)
+        spy(path, content)
 
-    monkeypatch.setattr(hq_document_validation, "validate_settings_mapping", warns)
-    before = host_roles.DEPRECATION_USES
-    for _ in range(2):
-        if kind == "documents":
-            _read()
-        else:
-            with config_store._remembered_validation():
-                config_store._validate_settings(config._facade(), {}, scope="fleet")
-    assert host_roles.DEPRECATION_USES >= before + 2  # warned by both processes
-    if _directory(home).exists():
-        assert kind not in json.loads(_entry(home).read_text())["passed"]
+    monkeypatch.setattr(hq_document_validation, "validate_document", warns)
+    _read()
+    _read()
+    assert validated == ["fleet.yaml", "fleet.yaml"]
+    assert "documents" not in json.loads(_entry(home).read_text())["passed"]
 
 
 # ---- files replaced under a running process --------------------------------------------------
@@ -456,17 +449,6 @@ def test_the_storage_version_check_is_not_behind_the_record(home):
     with config_store._remembered_validation():
         with pytest.raises(SqlConfigError, match="storage version"):
             hq_sql_config._validate_carrier(DOCUMENTS, version=2)
-
-
-def test_the_schema_version_guard_is_not_behind_the_record(home):
-    document = {"schema_version": 999}
-    with config_store._remembered_validation():
-        key = validation_verdicts.mapping_key("fleet", document)
-        validation_verdicts.record("settings", key)
-    with config_store._remembered_validation():
-        assert validation_verdicts.passed("settings", key)
-        with pytest.raises(config.ConfigError, match="schema_version|newer|upgrade"):
-            config_store._validate_settings(config._facade(), document, scope="fleet")
 
 
 def test_a_directory_of_another_owner_alone_means_full_validation(home, validated, monkeypatch):
