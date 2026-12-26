@@ -2365,8 +2365,8 @@ echo done > '@COUNT@.mark'
 "#;
 
 /// A caught signal does not kill `bd` outright: one that ends within the grace gets to
-/// finish. Nothing here is timed; the `bd` pauses so that a kill without grace would
-/// cut it off before its mark.
+/// finish. The `bd` pauses so that a kill without grace would cut it off before its mark;
+/// the grace is set to a minute, so a slow host cannot.
 #[test]
 fn an_interrupted_bd_that_ends_within_the_grace_finishes() {
     let Some(root) = checkout_root() else {
@@ -2377,7 +2377,8 @@ fn an_interrupted_bd_that_ends_within_the_grace_finishes() {
     let report = oracle(&root, &world, FLEET, &writer, &[]);
     let (package, purelib) = payload(&report);
     let lookup = case(&["work", "list", "--hive", "wd"]);
-    let (_, ours) = one_lookup(&world, &lookup, (&package, &purelib));
+    let more = json!({"grace_ms": 60_000});
+    let (_, ours) = one_lookup_with(&world, &lookup, (&package, &purelib), &more);
     assert_eq!(at(&ours.unwrap(), "code"), &json!(130));
     assert!(world.root.join(format!("{BD_RUNS}.mark")).exists());
 }
@@ -2466,17 +2467,28 @@ fn one_lookup_child() {
         file
     });
     let (cwd, package, purelib) = (dir("cwd"), dir("package"), dir("purelib"));
-    let answer = match spec.get("limit_ms").and_then(Value::as_u64) {
-        Some(limit) => decide_bounded_for_conformance(
+    let millis = |key: &str| {
+        spec.get(key)
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis)
+    };
+    let answer = match (millis("limit_ms"), millis("grace_ms")) {
+        (None, None) => {
+            decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib)
+        }
+        // The one not named keeps the port's own: 120 s, and a quarter of a second.
+        (limit, grace) => decide_bounded_for_conformance(
             &args,
             os_pairs(&vars),
             &cwd,
             NOW,
             &package,
             &purelib,
-            Duration::from_millis(limit),
+            (
+                limit.unwrap_or(Duration::from_mins(2)),
+                grace.unwrap_or(Duration::from_millis(250)),
+            ),
         ),
-        None => decide_for_conformance(&args, os_pairs(&vars), &cwd, NOW, &package, &purelib),
     };
     let answer = match answer {
         Ok((stdout, stderr, code)) => json!({
@@ -2501,8 +2513,8 @@ fn one_lookup(world: &World, case: &Case, payload: (&Path, &Path)) -> (Output, O
     one_lookup_with(world, case, payload, &json!({}))
 }
 
-/// [`one_lookup`] with more of the job: an `env` for the decision, `inherit`, `limit_ms`
-/// or `then` ([`one_lookup_child`]).
+/// [`one_lookup`] with more of the job: an `env` for the decision, `inherit`, `limit_ms`,
+/// `grace_ms`, or `then` ([`one_lookup_child`]).
 fn one_lookup_with(
     world: &World,
     case: &Case,
