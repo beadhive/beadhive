@@ -2219,7 +2219,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
     # not landed still takes the gate refusal.
     contained = api.worktree.history(entry, branch, base)[0] == 0
     landed_here = contained and _landing_attributed(api, entry, base, bead, bead_data, branch)
-    gates = api.work_logic.gate_listing(main)
+    gates = api.work_logic.gate_listing(main, bead)
     if not (landed_here or (contained and api.already_landed(entry, branch, base))):
         api._guard_bead_merge_gates(bead, main, landing_pr, gates)
     tip = (

@@ -208,7 +208,10 @@ def test_gate_lookup_reuses_the_unwindowed_list_and_anchors_the_bead_id():
 
     gates = CliGateOperations(bd, MAIN).gates_for("bh-epic.1")
 
-    assert bd.calls == [["bd", "-C", str(MAIN), "gate", "list", "--limit", "0", "--all", "--json"]]
+    # The narrowing query comes first; this fake cannot answer it, so the listing follows.
+    query, listing = bd.calls
+    assert query[:4] == ["bd", "-C", str(MAIN), "sql"] and "bh-epic.1" in query[4]
+    assert listing == ["bd", "-C", str(MAIN), "gate", "list", "--limit", "0", "--all", "--json"]
     assert [(g.id, g.status, g.await_type) for g in gates] == [
         ("g1", "open", "human"),
         ("g0", "closed", "human"),
