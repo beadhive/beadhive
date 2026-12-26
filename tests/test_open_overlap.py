@@ -26,6 +26,9 @@ from beadhive.failover_reclaim import Claim
 from beadhive.frame_merge import ConflictRow, FrameMergeOutcome, Status
 from test_work import fakebd, hive
 
+#: The cache key hashes the grouping rules, so a test that loads the inventory reads their source.
+_READS_RULES = pytest.mark.reads_repo(paths=["src/beadhive/module_inventory.py"])
+
 __all__ = ["fakebd", "hive"]
 
 HIVE = "fm"
@@ -266,6 +269,7 @@ def builds(monkeypatch):
     return calls
 
 
+@_READS_RULES
 def test_inventory_is_built_in_process_and_maps_the_labels(beadhive_tree, builds):
     out = _run(
         beadhive_tree,
@@ -278,6 +282,7 @@ def test_inventory_is_built_in_process_and_maps_the_labels(beadhive_tree, builds
     assert len(out) == 1 and "fm-7" in out[0] and "modules/work" in out[0]
 
 
+@_READS_RULES
 def test_inventory_cache_is_reused_for_the_same_tree(beadhive_tree, builds):
     first = open_overlap.load_inventory(beadhive_tree)
     key = json.loads((beadhive_tree / open_overlap.CACHE_KEY).read_text())
@@ -306,6 +311,7 @@ def test_inventory_cache_is_not_written_where_git_does_not_ignore_it(beadhive_tr
     assert _git(beadhive_tree, "status", "--porcelain") == ""
 
 
+@_READS_RULES
 def test_inventory_cache_is_rebuilt_when_the_grouping_rules_change(
     beadhive_tree, builds, monkeypatch
 ):
@@ -318,6 +324,7 @@ def test_inventory_cache_is_rebuilt_when_the_grouping_rules_change(
     assert key["rules"] == "rules-of-an-upgraded-bh"
 
 
+@_READS_RULES
 def test_inventory_cache_is_rebuilt_when_the_tree_moves(beadhive_tree, builds):
     open_overlap.load_inventory(beadhive_tree)
     _commit(beadhive_tree, {"src/beadhive/modules/plan/__init__.py": ""})
@@ -326,6 +333,7 @@ def test_inventory_cache_is_rebuilt_when_the_tree_moves(beadhive_tree, builds):
     assert "modules/plan" in {module["id"] for module in rebuilt["modules"]}
 
 
+@_READS_RULES
 @pytest.mark.parametrize("damage", ["key", "cache", "missing"])
 def test_inventory_cache_damaged_or_missing_is_rebuilt(beadhive_tree, builds, damage):
     first = open_overlap.load_inventory(beadhive_tree)
@@ -339,6 +347,7 @@ def test_inventory_cache_damaged_or_missing_is_rebuilt(beadhive_tree, builds, da
     assert len(builds) == 2
 
 
+@_READS_RULES
 def test_inventory_cache_write_failure_is_ignored(beadhive_tree, builds, monkeypatch):
     def full(_path, _data):
         raise OSError("no space left on device")
