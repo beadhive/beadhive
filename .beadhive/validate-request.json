@@ -1,0 +1,26 @@
+{
+  "bead": "release-d49242225b16",
+  "commit": "d49242225b16eff784bd1beeeab2f56c97042e5b",
+  "keys": [
+    {
+      "key": "stateful",
+      "shards": 6
+    },
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "integration",
+      "shards": 8
+    },
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "8dbdc841ea5f4cba2787d9b9fbcada661848aa7c"
+}
