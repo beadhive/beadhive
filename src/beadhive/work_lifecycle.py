@@ -41,7 +41,7 @@ from typing import Any
 
 import typer
 
-from . import bd_cli, beads_routing, log, otel
+from . import bd_cli, beads_routing, host_beads, log, otel
 from .config_consumer_ports import work_settings as config
 from .modules.work.domain import agent_admission
 
@@ -373,6 +373,7 @@ def admit_memory(cfg: Any) -> None:
 # ---- verbs -----------------------------------------------------------------------------------
 
 
+@host_beads.command_sessions()
 def assign(bead: str, to: str, as_: str, hive: str, preview: bool, as_json: bool) -> None:
     work = _work()
     otel.set_bead(bead)
@@ -388,6 +389,7 @@ def assign(bead: str, to: str, as_: str, hive: str, preview: bool, as_json: bool
         lifecycle.assign(bead, to, actor)
 
 
+@host_beads.command_sessions()
 def claim(
     bead: str,
     as_: str,
@@ -513,6 +515,7 @@ def provision_claim(cfg: Any, hive: str, main: Path, bead: str, actor: str) -> t
     return (str(checkout.target), _identity(cfg, checkout.handle or entry, actor))
 
 
+@host_beads.command_sessions()
 def resume(bead: str, as_: str, hive: str) -> None:
     work = _work()
     otel.set_bead(bead)
