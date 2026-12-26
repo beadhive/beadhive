@@ -773,6 +773,28 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 - An ignored folder that cannot be read, a listed name that is not UTF-8, or a worktree with
   more ignored entries than one scan lists (500,000).
 
+**Kept**, when only the worktree names it:
+
+- A commit at a detached `HEAD` that no branch, tag, stash or remote reaches. The message gives
+  the worktree, the newest such commit and the `git branch` command that saves them all.
+- A commit an operation in progress notes, when nothing reaches it: where a rebase or bisect
+  started, what a merge is merging, and the uncommitted work `--autostash` set aside, which
+  `git status` does not show.
+- A worktree whose `HEAD` cannot be read, or where git cannot answer.
+
+`merge`, `finish`, `rm`, `abandon --rm`, `retire` and `reclaim` ask about these; `status` shows
+a detached worktree as `DETACHED`, which `prune` never removes. `--purge` does not ask them of
+the main clone, whose refs go with it: the retire assessment covers that.
+
+**A held worktree is not cleaned up by itself.** Run the `git branch` command from the message,
+then `bh worktree rm <leaf> --hive <prefix>`. That needs no `--discard` when commits alone hold
+the worktree; if files or something unreadable hold it too, it still refuses. `prune` never
+removes a detached worktree, and saving its commits does not remove it.
+
+A worktree on any branch, the bead's or another, or detached at a commit something reaches, is
+not held by this: those commits stay. An unborn branch holds none. A commit made detached and
+then left by switching away is only in the worktree's reflog, which is not read.
+
 **Deleted** with the worktree:
 
 - Junk folders (`work.junk_globs`) apart from the names and repositories above. Their size
@@ -789,32 +811,36 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 The check reads names and file types only. It does not see ignored files inside submodules.
 
 `prune` scans each worktree again right before removing it. `prune`, `merge` and `finish` ask
-for uncommitted changes after that scan, so work written while it ran is seen.
+for commits and uncommitted changes after that scan, so work written while it ran is seen.
 
 ### Removing on purpose: `--discard`
 
 `bh work abandon <id> --rm`, `bh worktree rm`, `bh hive retire` and `bh hive reclaim` use the
 same check and **refuse** when they would delete something it keeps. They refuse before changing
-anything, name the files and their sizes, never their contents, and print the command to go on.
+anything, name the files and their sizes, never their contents, or the newest unnamed commit,
+and print the command to go on.
 They never prompt, with or without a terminal. A scan that cannot finish refuses too.
 
-`--discard` means: delete the files the refusal listed. No other flag implies it. It deletes
-what is there **when it runs**, which can be more than the refusal listed if files arrived since;
-`retire` and `reclaim` name what they deleted. With `--purge` it covers files only: an edit or a
-commit made in the main clone after the assessment still refuses, unless `--confirm` is given.
+`--discard` means: delete what the refusal listed, files and unnamed commits. No other flag
+implies it. It deletes what is there **when it runs**, which can be more than the refusal listed
+if files arrived since; `retire` and `reclaim` name what they deleted. With `--purge` it covers
+files only: an edit or a commit made in the main clone after the assessment still refuses,
+unless `--confirm` is given.
 
 A locked worktree, a symbolic link in a worktree's place, or a folder that cannot be read or
 changed is refused before anything is deleted, with or without `--discard`.
 
 | Command | Refuses for | Notes |
 |---|---|---|
-| `bh work abandon <id> --rm` | the files above, and uncommitted work | the bead and the worktree stay as they were |
-| `bh worktree rm` | the files above | with or without `--force`; without it git still refuses uncommitted work |
-| `bh hive retire` / `reclaim` | the files above, in every worktree it would remove | before the backup and before any removal |
+| `bh work abandon <id> --rm` | the files and commits above, and uncommitted work | the bead and the worktree stay as they were |
+| `bh worktree rm` | the files and commits above | with or without `--force`; without it git still refuses uncommitted work |
+| `bh hive retire` / `reclaim` | the files and commits above, in every worktree it would remove | before the backup and before any removal |
 | the same with `--purge` | also the files above in the main clone | an archived clone keeps its files, so is not refused |
 
 `bh worktree rm --json` prints `removed: false` with `held` (path, bytes, note) and `reason` when
-it refuses, and adds `discarded` when `--discard` deleted something.
+it refuses, and adds `discarded` when `--discard` deleted something. An entry for unnamed commits
+also has `commit` (the newest one) and `count`; its `path` is not a file but `HEAD`, or the name
+of the note in the worktree's git folder that records them, such as `rebase-merge/autostash`.
 
 **What does not hold a `--purge`.** In the main clone, and only there, these exact paths are
 left out because they are written again. Every other file holds, and the refusal names the

@@ -1915,6 +1915,26 @@ run started under `uv run` (`just release`, `just bump`) holds the default cache
 of that cache used to wait out `UV_LOCK_TIMEOUT` (300 s) for its own parent and then fail, at every
 quiet admission. A free co-located cache is still reclaimed.
 
+A clean is rate-limited (bh-1o3o4b): on a disk it cannot lift back over `trigger_free`, every
+admission would otherwise repeat it. Each clean records the time and the free space it gained, per
+cache directory, in `$BH_HOME/validation/uv-reclaim.json`. Until the interval passes that cache is
+skipped while there is room to spare, with a log line saying when it was cleaned and what came of
+it (`uv_reclaim.status: skipped`). The room needed depends on the last yield:
+
+- less than the minimum yield: free space at or above the floor;
+- the minimum yield or more: free space at or above the floor plus what that clean gained. A clean
+  needs a quiet host, so one worth having is not put off until a later run is refused.
+
+The floor is the largest `work.validation_disk` floor on the cache's own filesystem; with none in
+force (`enabled: false`, floor `0`) the default `10G` is used for this decision. A missing,
+unreadable, malformed or future-dated record is ignored. A clean that failed or timed out is
+rate-limited the same way. These two are environment overrides, not config keys:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BH_VALIDATION_UV_RECLAIM_INTERVAL` | `21600` | Seconds before the same cache is cleaned again; `0` (or a non-number) cleans at every admission. |
+| `BH_VALIDATION_UV_RECLAIM_MIN_FREED` | `1G` | A clean that gained at least this much is repeated early once free space falls within its gain of the floor. |
+
 | Key | Default | Meaning |
 |---|---|---|
 | `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
@@ -1951,7 +1971,12 @@ What `sqlite` does, and what it never does:
   the store) is answered by the scan.
 - **Concurrent processes** share the index in SQLite WAL mode with a busy timeout; upserts are
   idempotent and re-read the manifest inside their write transaction, so the last writer always
-  records the current manifest.
+  records the current manifest. A lookup selects from one snapshot that covers its own listing,
+  or is answered by the scan. A lookup that finds the database locked waits 250 ms and then
+  scans; a write waits up to 5 s. The 250 ms does not cover the waits on the index's own lock
+  files (`.lock` while a corrupt index is removed or an explicit rebuild removes the old one,
+  `.create.lock` while the schema is created), which have no time limit and are released when
+  their holder exits.
 
 Opting in costs one build on the first lookup (about 3.5 s for the factory's 21.6k runs). On the
 factory store (December 2026) a read-only proof read of the v0.54.1 release keys (11 keys, 28
@@ -1960,9 +1985,16 @@ can be deleted at any time; it is rebuilt on the next lookup.
 
 The key belongs to the host partition: set it with `bh config set work.validation_run_store
 sqlite --scope host` (the default scope). `--scope fleet` is refused, and only the host config
-document is read, so a fleet document or a per-hive override never switches a frame's store. The
-installed `bh` must include this change before the key is set: an older `bh` refuses the unknown
-key when it loads the host config. Rollback: `bh config unset work.validation_run_store`.
+document is read, so a fleet document or a per-hive override never switches a frame's store.
+
+**When it is safe to switch on.** Set the key only once every `bh` that reads this host config
+(the installed one, worktree checkouts, daemons) has the adapter: one without it refuses the
+unknown key when it loads the host config. Use `sqlite` only with a release newer than 0.54.14:
+earlier ones can answer with an old green while a newer red run is being added.
+
+**Switching off** (`bh config unset work.validation_run_store`) is safe at any time, and is
+required before installing a `bh` without the adapter. The manifests are complete without the
+index, and an index left behind is brought up to date if the key is set again.
 Design: [run-record store port](design/run-record-store-port.md); operator steps (opt in, rebuild,
 roll back): [run-record index how-to](runbooks/run-record-index.md).
 

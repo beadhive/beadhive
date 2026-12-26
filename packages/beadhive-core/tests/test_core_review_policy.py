@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -63,6 +63,15 @@ class Beads:
     fail: Mapping[str, Callable[[httpx.Request], httpx.Response]] = field(default_factory=dict)
     writes: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
     reads: int = 0
+    #: The gate port over the same store: a gate is also read back as an issue.
+    gates: Any = None
+
+    def gate(self, gate_id: str) -> dict[str, Any] | None:
+        gate = next((g for g in self.gates.rows if g.id == gate_id), None)
+        if gate is None:
+            return None
+        return {**self.issue(), "id": gate.id, "status": gate.status, "labels": [],
+                "close_reason": gate.close_reason}  # fmt: skip
 
     def issue(self) -> dict[str, Any]:
         return {
@@ -108,6 +117,8 @@ class Beads:
                 if self.missing
                 else httpx.Response(200, json=self.issue())
             )
+        if request.method == "GET" and (gate := self.gate(path.rpartition("/")[2])):
+            return httpx.Response(200, json=gate)
         body = json.loads(request.content or b"{}")
         self.writes.append((request.method, path, body))
         if request.method == "PATCH" and path == f"/v0/beads/issues/{BEAD}":
@@ -150,6 +161,11 @@ class Gates:
         if gate_id in self.fail_resolve:
             raise GateResolveFailed(gate_id, self.fail_resolve[gate_id])
         self.resolved.append((gate_id, reason, actor))
+        # As the store does: a closed gate keeps the first reason.
+        self.rows = [
+            replace(g, status="closed", close_reason=reason) if g.id == gate_id and g.is_open else g
+            for g in self.rows
+        ]
 
 
 @dataclass
@@ -185,6 +201,8 @@ class World:
     sessions: int = 0
 
     def commands(self) -> ReviewCommands:
+        self.beads.gates = self.gates
+
         def open_session() -> BeadsSession:
             self.sessions += 1
             return BeadsSession(
@@ -244,21 +262,15 @@ def test_approve_without_review_labels_writes_nothing_over_http() -> None:
     assert world.gates.resolved == [("g1", "approved by rev/bob", "rev/bob")]
 
 
-def test_approve_moves_stale_changes_requested_through_the_state_route() -> None:
+def test_approve_never_clears_a_rejection_even_with_a_gate_still_open() -> None:
     world = World(beads=Beads(labels=["review:changes-requested"]))
 
-    world.commands().approve(BEAD, "rev/bob")
+    with pytest.raises(ReviewFailed) as failure:
+        world.commands().approve(BEAD, "rev/bob")
 
-    assert world.states.calls == [
-        (
-            BEAD,
-            "review",
-            "approved",
-            "approved by rev/bob (clears stale changes-requested)",
-            "rev/bob",
-        )
-    ]
-    assert world.beads.writes == []
+    assert "the review changed" in _texts(failure)[-1]
+    assert world.states.calls == [] and world.beads.writes == []
+    assert world.gates.resolved == []
 
 
 @pytest.mark.parametrize("gates", [[], [KICKOFF], [PROSE], [RESOLVED]])
@@ -463,7 +475,10 @@ def test_gate_resolve_failure_propagates_its_exit_code_and_stops() -> None:
     with pytest.raises(ReviewFailed) as failure:
         world.commands().approve(BEAD, "rev/bob")
 
-    assert _texts(failure) == [f"✗ failed to resolve review gate g1 for {BEAD}"]
+    assert _texts(failure) == [
+        f"✗ failed to resolve review gate g1 for {BEAD} — outcome unknown; "
+        "read the gate before retrying"
+    ]
     assert failure.value.exit_code == 3
     assert world.gates.resolved == [] and world.beads.writes == []
 
@@ -474,7 +489,9 @@ def test_bounce_state_failure_stops_before_the_feedback_comment() -> None:
     with pytest.raises(ReviewFailed) as failure:
         world.commands().bounce(BEAD, "rev/bob", "x")
 
-    assert _texts(failure) == [f"✗ failed to set review state on {BEAD}"]
+    assert _texts(failure) == [
+        f"✗ failed to set review state on {BEAD} — outcome unknown; read the bead before retrying"
+    ]
     assert failure.value.exit_code == 4
     assert world.beads.writes == []
 
@@ -591,17 +608,14 @@ def test_bounce_off_the_writer_records_review_state_as_a_label_swap_and_comment_
     assert [w[:2] for w in world.beads.writes] == [("POST", f"/v0/beads/issues/{BEAD}/comments")]
 
 
-def test_approve_off_the_writer_clears_changes_requested_as_a_label_swap_and_comment_event() -> (
-    None
-):
+def test_approve_off_the_writer_refuses_a_rejected_bead_and_writes_nothing() -> None:
     labels = EventLabels(["review:changes-requested"])
     world = _event_world(labels, Beads(labels=["review:changes-requested"]))
 
-    world.commands().approve(BEAD, "rev/bob")
+    with pytest.raises(ReviewFailed):
+        world.commands().approve(BEAD, "rev/bob")
 
-    assert labels.current == ["review:approved"]
-    assert [what for what, _, _ in labels.writes] == ["label add", "label remove", "comment"]
-    assert "State change: review → approved" in labels.writes[2][1]
+    assert labels.current == ["review:changes-requested"] and labels.writes == []
     assert world.beads.writes == []
 
 
