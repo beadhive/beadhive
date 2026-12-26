@@ -585,6 +585,18 @@ def test_a_beads_store_in_the_clone_holds_a_purge(world, beads, capsys):
     _says(_output(capsys), ".beads/embeddeddolt/beads/", "nested dolt repository", "--discard")
 
 
+def test_a_repository_is_named_once(world):
+    clone, _remote = _make_clone()
+    _register()
+    _server_beads(clone)
+    _write(clone, ".beads/dolt/.dolt/noms/manifest", BIG)
+    _git("add", "-f", ".beads/metadata.json", cwd=clone)
+
+    found = _purge_findings(clone)
+
+    assert found.count(".beads/dolt/") == 1
+
+
 def test_the_refusal_names_what_to_look_at_before_bh_folders(world):
     clone, _remote = _make_clone()
     _register()
@@ -597,3 +609,222 @@ def test_the_refusal_names_what_to_look_at_before_bh_folders(world):
     found = _purge_findings(clone)
 
     assert found == ["other/deploy.key", ".bh/validation/"]
+
+
+# -- a refusal leaves everything as it was, here and on the remote ------------------------------
+
+
+def _remote_refs() -> str:
+    return _git("for-each-ref", cwd=Path(workspace_root()) / "_remotes" / "myrepo.git").stdout
+
+
+@pytest.mark.parametrize("blocked_by", ["held-file", "archive-exists"])
+@pytest.mark.parametrize("operation", ["retire", "reclaim"])
+def test_a_refusal_with_backup_has_pushed_nothing(world, beads, operation, blocked_by):
+    clone, clean, tree = _hive_with_trees(_held if blocked_by == "held-file" else lambda t: None)
+    if blocked_by == "archive-exists":
+        (retire._archive_dir(config.load()) / "github" / "myorg" / "myrepo").mkdir(parents=True)
+    _write(clone, "unpushed.txt")
+    _git("add", "unpushed.txt", cwd=clone)
+    _git("commit", "-q", "-m", "unpushed", cwd=clone)
+    before = _remote_refs(), _git("for-each-ref", cwd=clone).stdout
+
+    with pytest.raises(typer.Exit):
+        OPERATIONS[operation]("mr", backup=True)
+
+    assert (_remote_refs(), _git("for-each-ref", cwd=clone).stdout) == before
+    assert clean.exists() and tree.exists() and clone.exists() and _is_registered()
+
+
+def _during_teardown(monkeypatch, *, before=None, after=None):
+    """Run *before* and *after* around the real (not dry-run) worktree teardown."""
+    teardown = retire.teardown_worktrees
+
+    def wrapped(prefix, **kwargs):
+        real = not kwargs.get("dry_run")
+        if real and before:
+            before()
+        result = teardown(prefix, **kwargs)
+        if real and after:
+            after()
+        return result
+
+    monkeypatch.setattr(retire, "teardown_worktrees", wrapped)
+
+
+@pytest.mark.parametrize("meanwhile", ["edit", "new-file", "commit"])
+def test_purge_with_discard_still_keeps_work_done_meanwhile(world, beads, monkeypatch, meanwhile):
+    clone, _clean, _tree = _hive_with_trees(lambda t: None)
+    _held(clone)
+    name = "file.txt" if meanwhile == "edit" else "later.txt"
+
+    def work_on_the_clone():
+        _write(clone, name, "written during the teardown\n")
+        if meanwhile == "commit":
+            _git("add", name, cwd=clone)
+            _git("commit", "-q", "-m", "later", cwd=clone)
+
+    _during_teardown(monkeypatch, after=work_on_the_clone)
+
+    with pytest.raises(typer.Exit):
+        retire.retire_hive("mr", purge=True, discard=True)
+
+    assert (clone / name).read_text() == "written during the teardown\n"
+    assert _is_registered()
+
+
+def test_abandon_rm_asks_again_right_before_the_removal(hive, fakebd, capsys, monkeypatch):
+    from beadhive import work_lifecycle
+
+    tree = _released(hive, fakebd, monkeypatch)
+    check = work_lifecycle.ShellWorkspace.check_removal
+
+    def check_then_write(self, bead):
+        check(self, bead)
+        _write(tree, ".env")
+
+    monkeypatch.setattr(work_lifecycle.ShellWorkspace, "check_removal", check_then_write)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        _abandon()
+
+    assert (tree / ".env").exists()
+    _says(_output(capsys), "The worktree was kept")
+
+
+def test_work_status_is_asked_after_the_scan(hive, fakebd, monkeypatch):
+    tree = _claimed(hive, fakebd, lambda t: None)
+    _write_after_scan(monkeypatch, tree)
+    cfg = config.load()
+    entry = worktree.locate(cfg, "myrepo", BEAD)[0]
+
+    loss = worktree.removal_loss(cfg, entry, tree, uncommitted=True)
+
+    assert [item.path for item in loss.files] == ["notes.txt"]
+
+
+@pytest.mark.parametrize("operation", ["retire", "reclaim"])
+def test_a_refused_dry_run_prints_a_dry_run_command(world, beads, capsys, operation):
+    _hive_with_trees(_held)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        OPERATIONS[operation]("mr", dry_run=True)
+
+    _says(_output(capsys), f"hive {operation} mr --dry-run --discard")
+
+
+def test_retire_names_what_it_really_deleted(world, beads, capsys, monkeypatch):
+    clone, clean, _tree = _hive_with_trees(lambda t: None)
+    _held(clone)
+    _during_teardown(
+        monkeypatch,
+        before=lambda: _write(clean, "other/late.key"),
+        after=lambda: _write(clone, "other/later.key"),
+    )
+    capsys.readouterr()
+
+    retire.retire_hive("mr", purge=True, discard=True)
+
+    assert not clone.exists()
+    _says(_output(capsys), "other/late.key", "other/later.key")
+
+
+def test_host_retire_keeps_a_hive_with_unique_files_and_says_how_to_go_on(world, beads, capsys):
+    from beadhive import host_retire
+
+    clone, clean, tree = _hive_with_trees(_held)
+    capsys.readouterr()
+
+    step = host_retire._step_reclaim_hives(
+        config.load(), dry_run=False, backup=False, confirm=True, purge=False
+    )
+
+    assert step.status == "failed"
+    _untouched(clone, clean, tree)
+    _says(_output(capsys), "hive reclaim", "--discard")
+
+
+def _locked(tree: Path) -> str:
+    _git("worktree", "lock", str(tree), cwd=tree)
+    return "it is locked"
+
+
+def _symlinked(tree: Path) -> str:
+    moved = tree.with_name(f"{tree.name}-moved")
+    tree.rename(moved)
+    tree.symlink_to(moved)
+    return "it is a symbolic link"
+
+
+def _read_only_folder(tree: Path) -> str:
+    _write(tree, "other/cache/module.txt")
+    (tree / "other" / "cache").chmod(0o500)
+    return "cannot be read or changed"
+
+
+def _unreadable_folder(tree: Path) -> str:
+    _write(tree, "other/sealed/module.txt")
+    (tree / "other" / "sealed").chmod(0)
+    return "cannot be read or changed"
+
+
+BLOCKERS = [_locked, _symlinked, _read_only_folder, _unreadable_folder]
+
+
+def _unseal(tree: Path) -> None:
+    for name in ("cache", "sealed"):
+        if (tree / "other" / name).exists():
+            (tree / "other" / name).chmod(0o700)
+
+
+@pytest.mark.parametrize("block", BLOCKERS)
+def test_worktree_rm_discard_says_why_it_cannot_and_deletes_nothing(hive, fakebd, capsys, block):
+    tree = _claimed(hive, fakebd, _held)
+    why = block(tree)
+    capsys.readouterr()
+
+    try:
+        with pytest.raises(typer.Exit):
+            worktree.remove("myrepo", BEAD, force=True, discard=True)
+
+        assert (tree / ".env").exists() and (tree / ".git").exists()
+        _says(_output(capsys), why, "Nothing was removed")
+    finally:
+        _unseal(tree)
+
+
+@pytest.mark.parametrize("block", BLOCKERS)
+def test_retire_discard_says_why_it_cannot_before_anything(world, beads, capsys, block):
+    clone, clean, tree = _hive_with_trees(_held)
+    why = block(tree)
+    capsys.readouterr()
+
+    try:
+        with pytest.raises(typer.Exit):
+            retire.retire_hive("mr", discard=True)
+
+        _untouched(clone, clean, tree)
+        assert (tree / ".env").exists()
+        _says(_output(capsys), why)
+    finally:
+        _unseal(tree)
+
+
+@pytest.mark.parametrize("block", BLOCKERS)
+def test_abandon_rm_discard_says_why_it_cannot(hive, fakebd, capsys, monkeypatch, block):
+    tree = _released(hive, fakebd, monkeypatch)
+    _held(tree)
+    why = block(tree)
+    before = _bead_state(fakebd)
+    capsys.readouterr()
+
+    try:
+        with pytest.raises(typer.Exit):
+            _abandon(discard=True)
+
+        assert (tree / ".env").exists() and _bead_state(fakebd) == before
+        _says(_output(capsys), why)
+    finally:
+        _unseal(tree)

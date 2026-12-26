@@ -633,8 +633,11 @@ def purge_findings(path: str | Path, found: list[PreciousFile]) -> list[Precious
             except OSError:
                 pass  # in doubt the folder holds as it was found
         held.append(item)
+    once: dict[str, PreciousFile] = {}
+    for item in sorted(held, key=lambda item: item.category == "review"):
+        once.setdefault(item.path, item)  # a repository is named as one, not also as a folder
     return sorted(
-        held,
+        once.values(),
         key=lambda item: (
             item.category == "review",
             item.path.startswith(_JUDGED_BY_FILE),

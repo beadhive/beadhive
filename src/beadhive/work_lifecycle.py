@@ -207,6 +207,9 @@ class ShellWorkspace:
     def _judge_removal(self, bead: str, outcome: str) -> None:
         worktree = _work().worktree
         entry, _main, target, _branch = worktree.locate(self._cfg, self._hive, bead)
+        if blocker := worktree.removal_blocker(target):
+            typer.echo(f"✗ refusing to remove {target}: {blocker}\n  {outcome}.", err=True)
+            raise _core().LifecycleFailed(1)
         loss = worktree.removal_loss(self._cfg, entry, target, uncommitted=True)
         if not loss:
             return

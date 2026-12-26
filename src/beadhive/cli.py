@@ -1830,7 +1830,8 @@ def hive_retire(
     discard: bool = typer.Option(
         False,
         "--discard",
-        help="delete the files the refusal listed (they may exist nowhere else); "
+        help="delete the files the refusal listed, and any other such file there when this "
+        "runs (they may exist nowhere else); "
         "--confirm does not imply it",
     ),
 ):
@@ -1880,7 +1881,8 @@ def hive_reclaim(
     discard: bool = typer.Option(
         False,
         "--discard",
-        help="delete the files the refusal listed (they may exist nowhere else); "
+        help="delete the files the refusal listed, and any other such file there when this "
+        "runs (they may exist nowhere else); "
         "--confirm does not imply it",
     ),
 ):
@@ -3825,7 +3827,8 @@ def wt_rm(
     discard: bool = typer.Option(
         False,
         "--discard",
-        help="delete the files the refusal listed (they may exist nowhere else); "
+        help="delete the files the refusal listed, and any other such file there when this "
+        "runs (they may exist nowhere else); "
         "--force does not imply it",
     ),
 ):

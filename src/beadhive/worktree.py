@@ -2639,6 +2639,11 @@ def remove(hive, ref, force=False, as_json=False, *, discard=False, judged=False
     return _worktree_cleanup.impl_remove(hive, ref, force, as_json, discard=discard, judged=judged)
 
 
+def removal_blocker(path) -> str:
+    """Compatibility facade for ``worktree_cleanup.impl_removal_blocker``."""
+    return _worktree_cleanup.impl_removal_blocker(path)
+
+
 def removal_loss(cfg, entry, path, *, uncommitted: bool = False, purge: bool = False):
     """Compatibility facade for ``worktree_cleanup.impl_removal_loss``."""
     return _worktree_cleanup.impl_removal_loss(

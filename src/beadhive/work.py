@@ -2067,7 +2067,8 @@ def abandon(
     discard: bool = typer.Option(
         False,
         "--discard",
-        help="with --rm: delete the files the refusal listed (they may exist nowhere else)",
+        help="with --rm: delete the files the refusal listed, and any other such file or "
+        "uncommitted work there when this runs (they may exist nowhere else)",
     ),
 ):
     """Atomically release your claim, or reclaim a stale foreign lease with BH_DEV=ops/<name>

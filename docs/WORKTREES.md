@@ -798,7 +798,13 @@ same check and **refuse** when they would delete something it keeps. They refuse
 anything, name the files and their sizes, never their contents, and print the command to go on.
 They never prompt, with or without a terminal. A scan that cannot finish refuses too.
 
-`--discard` means: delete the files the refusal listed. No other flag implies it.
+`--discard` means: delete the files the refusal listed. No other flag implies it. It deletes
+what is there **when it runs**, which can be more than the refusal listed if files arrived since;
+`retire` and `reclaim` name what they deleted. With `--purge` it covers files only: an edit or a
+commit made in the main clone after the assessment still refuses, unless `--confirm` is given.
+
+A locked worktree, a symbolic link in a worktree's place, or a folder that cannot be read or
+changed is refused before anything is deleted, with or without `--discard`.
 
 | Command | Refuses for | Notes |
 |---|---|---|
@@ -845,8 +851,8 @@ nothing.
 **Upgrade every host before setting `work.precious_names`:** an older `bh` rejects a config
 that carries the key.
 
-**To override:** `bh worktree rm <leaf> --hive <prefix> --force` removes the worktree whatever
-it holds. To stop holding a kind of file, set `work.precious_names` (per hive or global; the
+**To override:** `bh worktree rm <leaf> --hive <prefix> --force --discard` removes the worktree
+with what it holds (`--force` alone does not). To stop holding a kind of file, set `work.precious_names` (per hive or global; the
 list replaces the default, and `[]` leaves only nested repositories, `precious_globs` and the
 size threshold). A `junk_globs` entry that names a file (`scratch.db`) releases it; an entry
 for a whole folder (`dist/**`) does not release the names inside it.

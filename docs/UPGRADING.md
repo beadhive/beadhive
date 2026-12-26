@@ -53,6 +53,11 @@ list in the refusal, save what you need, then add `--discard`. Do not add it to 
 unconditionally: it deletes what it lists. `bh hive retire --purge` and
 `bh hive reclaim --purge` also check the main clone. Files bh and bd write again do not count;
 run records under `.bh/` and a beads database in the clone do.
+`--discard` deletes what is there when it runs, which can be more than the refusal listed.
+
+`bh host retire` reclaims every hive the same way, so it now reports a hive that holds such files
+as refused and keeps its clone. Save what you need, or delete it with
+`bh hive reclaim <hive> --discard`, then run `bh host retire` again.
 See [WORKTREES](WORKTREES.md#removing-on-purpose---discard).
 
 ## bd 1.3.4 → 1.4.0 — the store migration

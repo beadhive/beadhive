@@ -68,6 +68,9 @@ class TeardownResult:
     """Paths of clean worktrees whose removal FAILED (git error) — surfaced, not swallowed,
     so the orchestrator can refuse before deleting a clone a live worktree still points at."""
 
+    discarded: dict = field(default_factory=dict)
+    """With ``discard``, what each removed worktree held right before its removal, by path."""
+
 
 def teardown_worktrees(
     hive: str, *, dry_run: bool = False, discard: bool = False
@@ -96,12 +99,15 @@ def teardown_worktrees(
     rows = [r for r in all_rows if r[0] == hive]
     root = config.worktrees_root().resolve()
 
+    entry = registry.resolve_hive(cfg, hive) if discard and rows else None
     with worktree.store_probe_cache():
-        return _teardown_rows(rows, root, result, dry_run=dry_run, discard=discard)
+        return _teardown_rows(
+            rows, root, result, dry_run=dry_run, discard=discard, cfg=cfg, entry=entry
+        )
 
 
 def _teardown_rows(
-    rows, root: Path, result: TeardownResult, *, dry_run: bool, discard: bool
+    rows, root: Path, result: TeardownResult, *, dry_run: bool, discard: bool, cfg, entry
 ) -> TeardownResult:
     """The per-worktree loop, extracted only so `teardown_worktrees` can hold the store-probe
     cache around the whole pass without re-indenting the body."""
@@ -126,6 +132,8 @@ def _teardown_rows(
             p = p.parent
 
         # Remove the clean worktree; worktree.remove handles git + _rmdir_empty_parents.
+        # asked right before the removal: what is there now is what --discard deletes
+        loss = worktree.removal_loss(cfg, entry, target) if discard else None
         try:
             worktree.remove(prefix, target.name, discard=discard)
         except typer.Exit:
@@ -135,6 +143,8 @@ def _teardown_rows(
             continue
 
         result.removed.append(str(target))
+        if loss:
+            result.discarded[str(target)] = loss
 
         for candidate in candidates:
             if not candidate.exists():
@@ -213,6 +223,8 @@ def _event_text(plan: RetirePlan, event: RetireEvent) -> str:
         return f"  worktree: {verb} {facts['path']}"
     if code == "unique_files":
         return f"✗ refusing: {facts['path']}: {facts['reason']}"
+    if code == "cannot_remove":
+        return f"✗ refusing: {facts['path']}: {facts['reason']}; nothing was removed or changed"
     if code == "discard_hint":
         return (
             "  nothing was removed or changed; save what you need, or delete it with: "
@@ -502,17 +514,20 @@ def _teardown_and_dispose(
     for reason in assessment.reasons:
         _note(plan, "assessment_reason", reason=reason, render=render)
 
-    _gate_backup(
-        clone_path,
-        assessment,
+    # --- Step 2b: what would stop or lose something. All before the backup, which pushes: a
+    # refusal leaves everything as it was, here and on the remote. ---
+    _gate_removable(
+        cfg,
+        entry,
         plan,
+        clone_path,
         backup=backup,
+        purge=purge,
         confirm=confirm,
-        dry_run=dry_run,
         render=render,
     )
-
-    # --- Step 2b: files found nowhere else. Before the backup: a refusal changes nothing. ---
+    if not purge and not dry_run:
+        _gate_archive_free(_archive_dir(cfg) / provider / org / repo, plan, render=render)
     losses = _gate_unique_files(
         cfg,
         entry,
@@ -523,6 +538,16 @@ def _teardown_and_dispose(
         discard=discard,
         unregister=unregister,
         confirm=confirm,
+        render=render,
+    )
+
+    _gate_backup(
+        clone_path,
+        assessment,
+        plan,
+        backup=backup,
+        confirm=confirm,
+        dry_run=dry_run,
         render=render,
     )
 
@@ -542,8 +567,8 @@ def _teardown_and_dispose(
     plan.teardown = teardown
     for path in teardown.removed:
         _note(plan, "worktree_removed", path=path, render=render)
-        if path in losses:
-            _note_discarded(plan, path, losses[path], render=render)
+        if loss := (losses if dry_run else teardown.discarded).get(path):
+            _note_discarded(plan, path, loss, render=render)
 
     # --- Gate: a clean worktree that FAILED to remove still points at the clone. ---
     # Do not move/delete a clone out from under a live worktree.
@@ -560,12 +585,17 @@ def _teardown_and_dispose(
             path=str(clone_path),
             render=render,
         )
+        loss = losses.get(str(clone_path))
         if not dry_run:
-            if not discard:
-                _recheck_before_purge(cfg, entry, plan, clone_path, confirm=confirm, render=render)
+            # listed right before the repository check, which is asked last
+            if discard:
+                loss = worktree.removal_loss(cfg, entry, clone_path, purge=True)
+            _recheck_before_purge(
+                cfg, entry, plan, clone_path, discard=discard, confirm=confirm, render=render
+            )
             shutil.rmtree(clone_path)
-        if str(clone_path) in losses:
-            _note_discarded(plan, str(clone_path), losses[str(clone_path)], render=render)
+        if loss:
+            _note_discarded(plan, str(clone_path), loss, render=render)
         plan.purged = True
     else:
         dest = _archive_dir(cfg) / provider / org / repo
@@ -577,15 +607,7 @@ def _teardown_and_dispose(
             render=render,
         )
         if not dry_run:
-            if dest.exists():
-                _note(
-                    plan,
-                    "archive_exists",
-                    path=str(dest),
-                    error=True,
-                    render=render,
-                )
-                _refuse(plan)
+            _gate_archive_free(dest, plan, render=render)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(clone_path), str(dest))
         plan.archived_to = str(dest)
@@ -646,15 +668,43 @@ def _teardown_and_dispose(
     return plan
 
 
+def _teardown_paths(cfg, entry, *, backup) -> list[Path]:
+    """The worktrees a run would remove: a dirty one is kept, unless ``--backup`` cleans it."""
+    prefix = str(entry.get("prefix", ""))
+    paths = [Path(path) for row, path, _ref in worktree.managed(cfg) if row == prefix]
+    return [path for path in paths if backup or worktree.is_clean(path)]
+
+
+def _gate_removable(cfg, entry, plan, clone_path, *, backup, purge, confirm, render):
+    """Refused where a delete would stop part way: a locked or linked worktree, or a folder
+    that cannot be changed. ``--confirm`` leaves such a worktree behind, as it does any that
+    fails to remove; a ``--purge`` of such a clone is refused all the same."""
+    blocked = []
+    if not confirm:
+        for path in _teardown_paths(cfg, entry, backup=backup):
+            if why := worktree.removal_blocker(path):
+                blocked.append((path, why))
+    if purge and (why := worktree.removal_blocker(clone_path)):
+        blocked.append((clone_path, why))
+    for path, why in blocked:
+        _note(plan, "cannot_remove", path=str(path), reason=why, error=True, render=render)
+    if blocked:
+        _refuse(plan)
+
+
+def _gate_archive_free(dest, plan, *, render):
+    if dest.exists():
+        _note(plan, "archive_exists", path=str(dest), error=True, render=render)
+        _refuse(plan)
+
+
 def _gate_unique_files(
     cfg, entry, plan, clone_path, *, backup, purge, discard, unregister, confirm, render
 ) -> dict:
     """What this run would delete for good, by path: each worktree it would remove, and with
     ``purge`` the clone. Refused unless ``discard``; returns it so a run can name what it
-    deleted. A dirty worktree is kept, so it is judged only when ``--backup`` may clean it."""
-    prefix = str(entry.get("prefix", ""))
-    paths = [Path(path) for row, path, _ref in worktree.managed(cfg) if row == prefix]
-    paths = [path for path in paths if backup or worktree.is_clean(path)]
+    deleted."""
+    paths = _teardown_paths(cfg, entry, backup=backup)
     if purge:
         paths.append(clone_path)
     losses = {}
@@ -668,7 +718,12 @@ def _gate_unique_files(
         _note(plan, "unique_files", path=path, reason=loss.describe(), error=True, render=render)
     flags = "".join(
         f" --{name}"
-        for name, given in (("purge", purge), ("backup", backup), ("confirm", confirm))
+        for name, given in (
+            ("dry-run", plan.dry_run),
+            ("purge", purge),
+            ("backup", backup),
+            ("confirm", confirm),
+        )
         if given
     )
     verb = "retire" if unregister else "reclaim"
@@ -681,10 +736,10 @@ def _note_discarded(plan, path, loss, *, render) -> None:
     _note(plan, "discarded", path=path, files=loss.deleted(), dry_run=plan.dry_run, render=render)
 
 
-def _recheck_before_purge(cfg, entry, plan, clone_path, *, confirm, render) -> None:
-    """Asked again right before the clone is deleted: the files first, the repository last."""
-    loss = worktree.removal_loss(cfg, entry, clone_path, purge=True)
-    if loss:
+def _recheck_before_purge(cfg, entry, plan, clone_path, *, discard, confirm, render) -> None:
+    """Asked again right before the clone is deleted: the files first, the repository last.
+    ``discard`` answers for files only, never for edits or commits made meanwhile."""
+    if not discard and (loss := worktree.removal_loss(cfg, entry, clone_path, purge=True)):
         reason = loss.describe()
         _note(plan, "unique_files", path=str(clone_path), reason=reason, error=True, render=render)
         _refuse(plan)

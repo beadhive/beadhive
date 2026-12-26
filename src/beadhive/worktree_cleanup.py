@@ -228,6 +228,34 @@ def impl_removal_loss(
     return RemovalLoss(tuple(files), "; ".join(reasons))
 
 
+def impl_removal_blocker(path) -> str:
+    """Why the checkout or clone at *path* cannot be deleted whole, else ``""``.  Asked before
+    a removal, which would otherwise stop part way with git's own error."""
+    target = Path(path)
+    if target.is_symlink():
+        return "it is a symbolic link, which would not be removed cleanly"
+    if not target.is_dir():
+        return ""
+    try:
+        pointer = (target / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+        if pointer and (target / pointer / "locked").exists():
+            return "it is locked (`git worktree unlock` releases it)"
+    except (OSError, UnicodeError):
+        pass  # not a linked worktree
+    sealed: list[str] = []
+    for directory, _folders, _files in os.walk(
+        target, onerror=lambda error: sealed.append(str(error.filename))
+    ):
+        if not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+            sealed.append(directory)
+        if sealed:
+            break
+    if sealed:  # also the last folder, which only the error handler saw
+        where = precious._printable(os.path.relpath(sealed[0], target))
+        return f"a folder in it cannot be read or changed: {where}"
+    return ""
+
+
 def impl__refuse_unknown_removal(cfg, entry, target: Path, *, force: bool) -> None:
     """Refuse to remove a worktree whose bead could not be RESOLVED (bh-167s0), unless forced.
 
@@ -299,7 +327,14 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
     hive_key = registry.hive_key(entry)
     hive = str(entry.get("prefix", ""))
     _refuse_unknown_removal(cfg, entry, target, force=force)
+    blocker = impl_removal_blocker(target)
     loss = RemovalLoss() if judged else _removal_loss(cfg, entry, target)
+    if blocker and not (loss and not discard):
+        if as_json:
+            refused = {"op": "rm", "hive": hive_key, "path": str(target), "removed": False}
+            typer.echo(json.dumps({**refused, "reason": blocker}, indent=2))
+        typer.echo(f"✗ refusing to remove {target}: {blocker}\n  Nothing was removed.", err=True)
+        raise typer.Exit(1)
     if loss and not discard:
         note = ""
         if not force and _wt_dirty(str(target)):  # git would refuse the command without it
@@ -319,9 +354,12 @@ def impl_remove(hive, ref, force=False, as_json=False, *, discard=False, judged=
                     indent=2,
                 )
             )
+        way = f"or delete it with: `{config.BINARY_ALIAS} {command}`{note}"
+        if blocker:
+            way = f"--discard cannot delete it either: {blocker}"
         typer.echo(
             f"✗ refusing to remove {target}: {loss.describe()}\n  Nothing was removed. Save what "
-            f"you need, or delete it with: `{config.BINARY_ALIAS} {command}`{note}",
+            f"you need, {way}",
             err=True,
         )
         raise typer.Exit(1)
