@@ -1,0 +1,556 @@
+[
+ {
+  "pair": 0,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 5.013,
+   "cpu": 4.226,
+   "load": 18.4
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.367,
+   "cpu": 0.777,
+   "load": 17.5
+  },
+  "store": {
+   "python": {
+    "bead": {
+     "assignee": "dev/lab",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "lab",
+     "dependencies": [
+      {
+       "await_type": "human",
+       "close_reason": "approved by disp/rev",
+       "closed_at": "<time>",
+       "created_at": "<time>",
+       "created_by": "dev/lab",
+       "dependency_type": "blocks",
+       "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+       "id": "<gate>",
+       "issue_type": "gate",
+       "owner": "lab@example.invalid",
+       "priority": 2,
+       "status": "closed",
+       "title": "Gate: human",
+       "updated_at": "<time>"
+      }
+     ],
+     "dependency_count": 1,
+     "dependent_count": 1,
+     "heartbeat_at": "<time>",
+     "id": "<bead>",
+     "issue_type": "task",
+     "lease_expires_at": "<time>",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "started_at": "<time>",
+     "status": "in_progress",
+     "title": "<title>",
+     "updated_at": "<time>"
+    },
+    "events": [
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "claimed",
+      "issue_id": "<bead>",
+      "new_value": "{\"assignee\":\"dev/lab\",\"status\":\"in_progress\"}",
+      "old_value": "{\"id\":\"<bead>\",\"title\":\"<title>\",\"status\":\"open\",\"priority\":2,\"issue_type\":\"task\",\"owner\":\"lab@example.invalid\",\"created_at\":\"<time>\",\"created_by\":\"lab\",\"updated_at\":\"<time>\"}"
+     },
+     {
+      "actor": "lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": "Added label: review:pending",
+      "event_type": "label_added",
+      "issue_id": "<bead>",
+      "new_value": null,
+      "old_value": null
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "label_removed",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": "review:pending"
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "closed",
+      "issue_id": "<gate>",
+      "new_value": "approved by disp/rev",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<gate>",
+      "new_value": "",
+      "old_value": ""
+     }
+    ],
+    "gate": {
+     "await_type": "human",
+     "close_reason": "approved by disp/rev",
+     "closed_at": "<time>",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "dev/lab",
+     "dependency_count": 0,
+     "dependent_count": 1,
+     "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+     "id": "<gate>",
+     "issue_type": "gate",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "status": "closed",
+     "title": "Gate: human",
+     "updated_at": "<time>"
+    }
+   },
+   "floor": {
+    "bead": {
+     "assignee": "dev/lab",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "lab",
+     "dependencies": [
+      {
+       "await_type": "human",
+       "close_reason": "approved by disp/rev",
+       "closed_at": "<time>",
+       "created_at": "<time>",
+       "created_by": "dev/lab",
+       "dependency_type": "blocks",
+       "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+       "id": "<gate>",
+       "issue_type": "gate",
+       "owner": "lab@example.invalid",
+       "priority": 2,
+       "status": "closed",
+       "title": "Gate: human",
+       "updated_at": "<time>"
+      }
+     ],
+     "dependency_count": 1,
+     "dependent_count": 1,
+     "heartbeat_at": "<time>",
+     "id": "<bead>",
+     "issue_type": "task",
+     "lease_expires_at": "<time>",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "started_at": "<time>",
+     "status": "in_progress",
+     "title": "<title>",
+     "updated_at": "<time>"
+    },
+    "events": [
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "claimed",
+      "issue_id": "<bead>",
+      "new_value": "{\"assignee\":\"dev/lab\",\"status\":\"in_progress\"}",
+      "old_value": "{\"id\":\"<bead>\",\"title\":\"<title>\",\"status\":\"open\",\"priority\":2,\"issue_type\":\"task\",\"owner\":\"lab@example.invalid\",\"created_at\":\"<time>\",\"created_by\":\"lab\",\"updated_at\":\"<time>\"}"
+     },
+     {
+      "actor": "lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": "Added label: review:pending",
+      "event_type": "label_added",
+      "issue_id": "<bead>",
+      "new_value": null,
+      "old_value": null
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "label_removed",
+      "issue_id": "<bead>",
+      "new_value": "",
+      "old_value": "review:pending"
+     },
+     {
+      "actor": "disp/rev",
+      "comment": null,
+      "event_type": "closed",
+      "issue_id": "<gate>",
+      "new_value": "approved by disp/rev",
+      "old_value": ""
+     },
+     {
+      "actor": "dev/lab",
+      "comment": null,
+      "event_type": "created",
+      "issue_id": "<gate>",
+      "new_value": "",
+      "old_value": ""
+     }
+    ],
+    "gate": {
+     "await_type": "human",
+     "close_reason": "approved by disp/rev",
+     "closed_at": "<time>",
+     "comment_count": 0,
+     "created_at": "<time>",
+     "created_by": "dev/lab",
+     "dependency_count": 0,
+     "dependent_count": 1,
+     "description": "Ad-hoc gate blocking <bead>\n\nReason: bh:review 0123abc",
+     "id": "<gate>",
+     "issue_type": "gate",
+     "owner": "lab@example.invalid",
+     "priority": 2,
+     "revision": "<rev>",
+     "status": "closed",
+     "title": "Gate: human",
+     "updated_at": "<time>"
+    }
+   }
+  }
+ },
+ {
+  "pair": 1,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.318,
+   "cpu": 0.808,
+   "load": 16.9
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.692,
+   "cpu": 4.147,
+   "load": 16.9
+  }
+ },
+ {
+  "pair": 2,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.437,
+   "cpu": 3.964,
+   "load": 15.2
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.207,
+   "cpu": 0.765,
+   "load": 14.5
+  }
+ },
+ {
+  "pair": 3,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.288,
+   "cpu": 0.801,
+   "load": 14.1
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.674,
+   "cpu": 4.184,
+   "load": 13.8
+  }
+ },
+ {
+  "pair": 4,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.436,
+   "cpu": 3.857,
+   "load": 13.2
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.267,
+   "cpu": 0.802,
+   "load": 12.8
+  }
+ },
+ {
+  "pair": 5,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.336,
+   "cpu": 0.817,
+   "load": 12.1
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.745,
+   "cpu": 4.126,
+   "load": 12.2
+  }
+ },
+ {
+  "pair": 6,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.7,
+   "cpu": 4.152,
+   "load": 12.3
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.417,
+   "cpu": 0.889,
+   "load": 12.2
+  }
+ },
+ {
+  "pair": 7,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.325,
+   "cpu": 0.815,
+   "load": 12.0
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.448,
+   "cpu": 3.904,
+   "load": 12.0
+  }
+ },
+ {
+  "pair": 8,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.362,
+   "cpu": 3.856,
+   "load": 12.5
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.286,
+   "cpu": 0.804,
+   "load": 12.7
+  }
+ },
+ {
+  "pair": 9,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.322,
+   "cpu": 0.832,
+   "load": 12.6
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.533,
+   "cpu": 4.048,
+   "load": 12.6
+  }
+ },
+ {
+  "pair": 10,
+  "first": "python",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.441,
+   "cpu": 3.947,
+   "load": 11.9
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.302,
+   "cpu": 0.762,
+   "load": 12.0
+  }
+ },
+ {
+  "pair": 11,
+  "first": "floor",
+  "same": {
+   "rc": true,
+   "stdout": true,
+   "stderr": true,
+   "store": true
+  },
+  "floor": {
+   "side": "floor",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 1.397,
+   "cpu": 0.88,
+   "load": 12.6
+  },
+  "python": {
+   "side": "python",
+   "rc": 0,
+   "stdout": "\u2713 Gate resolved: <gate>\n  Reason: approved by disp/rev\n\u2713 approved <bead>: resolved review gate(s) <gate> as disp/rev\n",
+   "stderr": "",
+   "wall": 4.807,
+   "cpu": 4.255,
+   "load": 12.6
+  }
+ }
+]
