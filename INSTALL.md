@@ -236,7 +236,7 @@ one source. **Nix is not required.**
 Whichever you choose:
 
 - **`bd` 1.3.4 or newer**, a released version, never a build from HEAD.
-- **`bd` must match the store.** a 1.4.x `bd` cannot read a store that has not been migrated
+- **`bd` must match the store.** A 1.4.x `bd` cannot read a store that has not been migrated
   (schema v66), and a 1.3.x `bd` cannot open a migrated one (v74). Migration is one way: read
   [the upgrade note](docs/UPGRADING.md) and back up before you move a store to 1.4.
 - **Dolt 2.7.7** ([supported Dolt version](#supported-dolt-version)). 2.3.5 is best effort.

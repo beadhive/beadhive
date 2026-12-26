@@ -153,7 +153,6 @@ def test_a_malformed_range_is_refused_never_ignored_or_clamped(tool, bad):
         ({"dolt": "2.3.4", "bd": "1.3.0"}, False),
         ({"dolt": "2.7.7", "bd": "1.4.0"}, True),  # existing hosts (bh-2jtgy2)
         ({"dolt": "2.7.7", "bd": "1.4.2"}, True),  # the latest pin (bh-jwmdl7)
-        ({"dolt": "2.7.7", "bd": "1.4.1"}, False),  # unrun
         ({"dolt": "2.7.7", "bd": "1.4.1"}, False),  # an unrun 1.4 patch
         ({"dolt": "2.7.7", "bd": "1.5.0"}, False),
         ({"dolt": None, "bd": "1.3.0"}, False),  # an unreadable pin cannot be vouched for
