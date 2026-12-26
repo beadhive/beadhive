@@ -17,6 +17,8 @@ import threading
 import time
 from pathlib import Path
 
+from harness.writer_fencing import pid_alive
+
 
 class ReadyFifo:
     """A named pipe on which children publish one line each; the parent blocks for them.
@@ -106,23 +108,31 @@ def fifo_write_source(path: Path | str, payload: str) -> str:
     return f"open({str(path)!r}, 'w').write({payload})\n"
 
 
-def _zombie(pid: int) -> bool:
+def open_pidfd(pid: int) -> int | None:
+    """A pidfd for *pid* (Linux 5.3+); None when the process is already gone.
+
+    While a process is being reaped Linux answers EINVAL for its pid for a moment, before ESRCH.
+    EINVAL therefore means gone unless the process still lives; then the error is raised."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[0] == "Z"
-    except OSError:
-        return False
+        return os.pidfd_open(pid)
+    except ProcessLookupError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.EINVAL and not pid_alive(pid):
+            return None
+        raise
 
 
 def wait_pid_gone(pid: int, timeout: float = 30.0) -> bool:
     """Block until *pid* exits (a zombie counts as gone); False when *timeout* elapses."""
     try:
-        pidfd = os.pidfd_open(pid)  # Linux 5.3+
-    except ProcessLookupError:
-        return True
+        pidfd = open_pidfd(pid)
     except (AttributeError, OSError) as exc:
-        if isinstance(exc, OSError) and exc.errno not in {errno.ENOSYS, errno.EPERM}:
+        if isinstance(exc, OSError) and exc.errno not in {errno.ENOSYS, errno.EPERM, errno.EINVAL}:
             raise
         return _wait_gone_portable(pid, timeout)
+    if pidfd is None:
+        return True
     try:
         poller = select.poll()
         poller.register(pidfd, select.POLLIN)
@@ -137,11 +147,7 @@ def _wait_gone_portable(pid: int, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     tick = threading.Event()
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except OSError:
-            return True
-        if _zombie(pid):
+        if not pid_alive(pid):
             return True
         tick.wait(0.05)
     return False

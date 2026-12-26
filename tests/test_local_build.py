@@ -391,6 +391,20 @@ def test_a_FAILED_build_still_leaves_the_tree_and_the_bookkeeping_exactly_as_it_
 
 
 @needs_uv
+def test_a_build_leaves_another_missing_worktrees_record(tmp_path):
+    """The record of a deleted worktree may hold work; only the build's own is cleared."""
+    root = _fixture_checkout(tmp_path)
+    other = tmp_path.parent / f"{tmp_path.name}-other"
+    _git(root, "worktree", "add", "--detach", "--quiet", str(other), "HEAD")
+    shutil.rmtree(other)
+
+    result = _run(root, "build")
+
+    assert result.returncode == 0, result.stderr
+    assert _bookkeeping(root) == {other.name}
+
+
+@needs_uv
 def test_the_next_run_reaps_a_worktree_left_by_a_killed_one(tmp_path):
     """SIGKILL cannot be trapped, so a killed build leaks its worktree by construction and only a
     later run can reap it. Both halves again — the directory AND the bookkeeping — and the sweep

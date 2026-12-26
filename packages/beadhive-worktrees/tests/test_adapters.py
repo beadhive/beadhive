@@ -80,8 +80,7 @@ def test_native_manager_preserves_attach_prune_order_and_failure_code(tmp_path) 
 
     assert failed.value.returncode == 19
     assert failed.value.path == spec.path
-    assert calls[0][-2:] == ["worktree", "prune"]
-    assert calls[1][-2:] == [str(spec.path), spec.branch]
+    assert calls[0][-2:] == [str(spec.path), spec.branch]
 
 
 def test_native_attach_never_forwards_base_to_git(tmp_path) -> None:
@@ -100,7 +99,6 @@ def test_native_attach_never_forwards_base_to_git(tmp_path) -> None:
     handle = manager.attach(spec)
 
     assert calls == [
-        ["git", "-C", str(main), "worktree", "prune"],
         ["git", "-C", str(main), "worktree", "add", str(spec.path), spec.branch],
     ]
     assert handle.base == "main"

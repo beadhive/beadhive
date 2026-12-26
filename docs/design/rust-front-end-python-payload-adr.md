@@ -1145,9 +1145,12 @@ decisions they change carry an "amended, A*n*" note in place.
        a script and drift-checked under the `architecture-contracts` impact key.
      - **What it lists, per module:**
        - an id and a kind (`package-library`, `package-plugin`, `capability`, `kernel`,
-         `adapter`, `integration`, `bootstrap`, `crate` or `flat-root`). `flat-root` is the one
-         module that owns `src/beadhive/*.py` and every directory under it that no other module
-         claims, the unbounded flat code that item 4 modularizes before it is ported;
+         `adapter`, `integration`, `bootstrap`, `crate`, `flat-root` or `flat-group`).
+         `flat-root` is the one module that owns what remains of the unbounded flat code: the
+         files of `src/beadhive/` and the directories under it that no other module claims.
+         `flat-group` modules name groups of those flat files for footprints; they are not
+         bounded modules, and item 4 applies to them as to `flat-root`. (`flat-group` and these
+         two sentences: amendment of 2026-12-25, accepted by the operator, `bh-ru8osq`.)
        - the path globs it owns;
        - its **public interface**, as names only: the import paths other modules use, a
          capability's `contracts` package, and later a crate's `pub` items;

@@ -12,9 +12,15 @@ Sources, all read from the tracked tree so the output never depends on the host:
 * ``docs/design/import-boundary-exceptions.toml`` (ledger entry ids per importing module);
 * ``crates/*/Cargo.toml`` (crates, bins, workspace path dependencies).
 
-Ownership is by directory glob, so a new file that adds no module, import package, consumer
-import path or ledger entry (or a new flat-root directory or layer-level file) does not change
-the document.  Every tracked ``.py`` / ``.rs`` file
+The flat files of ``src/beadhive`` that share a boundary are owned by the ``flat/<name>``
+modules of ``FLAT_GROUPS`` (kind ``flat-group``): footprint names for code that is still flat,
+not bounded modules a crate may port (A14 item 4).  ``root-flat`` owns the rest, listed file by
+file so that ownership stays disjoint; ``module_for_path`` also gives it a direct child of
+``src/beadhive`` that no module's glob claims, so a file not yet tracked still maps.
+
+Ownership elsewhere is by directory or prefix glob, so a new file that adds no module, import
+package, consumer import path or ledger entry (and no new flat-root directory, unclaimed flat or
+layer-level file) does not change the document.  Every tracked ``.py`` / ``.rs`` file
 under ``src/``, ``packages/`` and ``crates/`` maps to exactly one module: ``build_inventory``
 raises ``InventoryError`` on any unowned or ambiguous path, so the drift check enforces it
 (``unowned_paths`` and ``ambiguous_paths`` name the offenders).  Cargo manifests are read for
@@ -55,7 +61,8 @@ class InventoryError(ValueError):
     """The tracked tree cannot be mapped totally and uniquely onto modules."""
 
 
-#: A14 item 6 kinds, plus ``flat-root`` for the one module that owns the unbounded flat root.
+#: A14 item 6 kinds, plus ``flat-root`` for the one module that owns what is left of the
+#: unbounded flat root and ``flat-group`` for the named groups carved out of it.
 KINDS = (
     "package-library",
     "package-plugin",
@@ -66,6 +73,7 @@ KINDS = (
     "bootstrap",
     "crate",
     "flat-root",
+    "flat-group",
 )
 PORT_STATUSES = ("python", "modularizing", "porting", "rust")
 #: Hand-set port status by module id.  Everything else is ``python`` (``rust`` for a crate).
@@ -73,6 +81,172 @@ PORT_STATUS_OVERRIDES: Mapping[str, str] = {}
 
 ROOT_FLAT_ID = "root-flat"
 SRC = "src/beadhive"
+#: Named groups of flat files: module id -> file name patterns directly under ``src/beadhive``.
+#: A group's files share a prefix, or the comment above it says why they belong together.
+#: Patterns are disjoint: ``build_inventory`` refuses a file two of them claim.
+FLAT_GROUPS: Mapping[str, tuple[str, ...]] = {
+    # The bh backfill pipeline: one prefix.
+    "flat/backfill": ("backfill_*.py",),
+    # The bh command tree and its process entry: the cli prefix.
+    "flat/cli": ("cli.py", "cli_*.py"),
+    # The config facade and its parts: the config prefix, plus home_migration (split out of
+    # config.py).
+    "flat/config": ("config.py", "config_*.py", "home_migration.py"),
+    # The host daemon: the daemon_ prefix, plus its core and composition root (host_daemon*).
+    "flat/daemon": ("daemon_*.py", "host_daemon*.py"),
+    # Running agents: the dispatch loop, seats and roles, run records, and the gate observation
+    # that hands off to the runtime.
+    "flat/dispatch": (
+        "dispatch_*.py",
+        "gate_*.py",
+        "localloop.py",
+        "outcome.py",
+        "role.py",
+        "role_*.py",
+        "run_journal.py",
+        "runtime_handle.py",
+        "schedule.py",
+        "seat*.py",
+    ),
+    # bh doctor, plus its duplicate-bh check (also used by bh setup).
+    "flat/doctor": ("doctor.py", "doctor_*.py", "path_duplicates.py"),
+    # The Frame Bridge and the Gateway wire it serves.
+    "flat/frame-bridge": ("frame_bridge*.py", "gateway_*.py"),
+    # What may write: the write guard, the off-primary write policy, the in-data fence and claim
+    # authority.
+    "flat/guard": ("claim_authority.py", "fence_*.py", "guard.py", "write_policy*.py"),
+    # The hive lifecycle: onboard, register, migrate, repair, retire (hive_* other than
+    # hive_sync*).
+    "flat/hive": (
+        "hive.py",
+        "hive_fence_cli.py",
+        "hive_forward*.py",
+        "hive_frames_cli.py",
+        "hive_identity.py",
+        "hive_local_only.py",
+        "hive_migrate.py",
+        "hive_ready.py",
+        "hive_repair.py",
+        "hive_schema*.py",
+        "hive_services.py",
+        "local_only_rollout.py",
+        "onboard.py",
+        "registry*.py",
+        "retire.py",
+        "survey.py",
+    ),
+    # Moving bead state to and from remotes.
+    "flat/hive-sync": (
+        "hive_sync*.py",
+        "remote_behind.py",
+        "state_push*.py",
+        "state_unpublished.py",
+        "sync_policy.py",
+        "sync_remote.py",
+    ),
+    # This host (host_* other than host_daemon*), the roster of host manifests (hosts.py) and the
+    # frame heartbeat this host sends (heartbeat_*).  The fleet_* modules stay in root-flat.
+    "flat/host": (
+        "heartbeat_*.py",
+        "host.py",
+        "host_adopt.py",
+        "host_answers.py",
+        "host_beads.py",
+        "host_cli.py",
+        "host_fence.py",
+        "host_heartbeat*.py",
+        "host_lease*.py",
+        "host_manifest_contracts.py",
+        "host_provision.py",
+        "host_release_check.py",
+        "host_retire.py",
+        "host_roles.py",
+        "host_runtime_*.py",
+        "hosts.py",
+    ),
+    # Factory HQ: the hq prefix, plus the HQ instance identity (beadyard_identity*) and HQ
+    # publication of a frame release policy (frame_release_*).
+    "flat/hq": ("beadyard_identity*.py", "frame_release_*.py", "hq.py", "hq_*.py"),
+    # External reports: intake, triage, report-back and the GitHub projection.
+    "flat/intake": (
+        "adopt.py",
+        "escalate.py",
+        "github_*.py",
+        "intake_*.py",
+        "outbox_pacing.py",
+        "report.py",
+        "report_target.py",
+        "state.py",
+        "triage.py",
+    ),
+    # The operator read API: the operator prefix.
+    "flat/operator-api": ("operator_*.py",),
+    # Which frame holds a hive's writer: placement, failover, frame admission and the writer merge
+    # of frame refs.
+    "flat/placement": (
+        "director_failover.py",
+        "failover_*.py",
+        "frame_eligibility.py",
+        "frame_emergency.py",
+        "frame_merge.py",
+        "placement_spread.py",
+        "self_placement.py",
+        "writer_*.py",
+    ),
+    # The planning plane: the plan prefix, plus the molecule spec it files.
+    "flat/plan": ("molecule.py", "plan.py", "plan_*.py"),
+    # Optional integrations: the _plugin suffix, the herdr_ prefix and the plugin facade.
+    "flat/plugins": ("*_plugin.py", "herdr_*.py", "plugin_runtime_catalog.py", "plugins.py"),
+    # Cutting and publishing a release.
+    "flat/release": (
+        "contract_release*.py",
+        "release.py",
+        "release_*.py",
+        "version_bump_judge.py",
+        "wire_release.py",
+    ),
+    # The backend-neutral state stream.
+    "flat/state-stream": ("state_services.py", "state_stream*.py", "stream_cli.py"),
+    # The bead store: the Dolt engine, where stores live, migration and backup.
+    "flat/store": (
+        "backup*.py",
+        "dolt*.py",
+        "migration_*.py",
+        "native_backup.py",
+        "storage_migrate.py",
+        "store_*.py",
+        "transport_locator.py",
+    ),
+    # Running and recording quality gates (triage_store holds validation run summaries).
+    "flat/validation": (
+        "converge.py",
+        "post_fix_check.py",
+        "selective_validation.py",
+        "test_report.py",
+        "triage_store.py",
+        "validate_probe.py",
+        "validation_*.py",
+    ),
+    # The bh work verbs: the work prefix, plus worktree_merge (the integration merge tiers, which
+    # change together with work_merge).
+    "flat/work": ("work.py", "work_*.py", "worktree_merge.py"),
+    # Managed worktrees (wt_status is their status classifier).  Named one by one rather than as
+    # worktree_*.py, because worktree_merge belongs to flat/work.
+    "flat/worktree": (
+        "worktree.py",
+        "worktree_binding*.py",
+        "worktree_cleanup.py",
+        "worktree_git.py",
+        "worktree_init_adapters.py",
+        "worktree_inventory.py",
+        "worktree_lifecycle_observers.py",
+        "worktree_local_reclaim.py",
+        "worktree_repair.py",
+        "worktree_state_adapters.py",
+        "worktree_verify.py",
+        "wt_status.py",
+    ),
+}
 #: Layer directory under ``src/beadhive`` -> (module kind, id prefix).
 LAYERS: Mapping[str, tuple[str, str]] = {
     "modules": ("capability", "modules"),
@@ -101,6 +275,7 @@ CRATE_IMPACT_KEY = "rust"
 LEAF_CAPABILITIES = frozenset({"tracker"})
 CAPABILITY_EXCLUSIONS: Mapping[str, frozenset[str]] = {"intake": frozenset({"work", "planning"})}
 
+_FLAT_KINDS = ("flat-root", "flat-group")
 _SOURCE_SUFFIXES = (".py", ".rs")
 _SOURCE_ROOTS = ("src/", "packages/", "crates/")
 
@@ -148,12 +323,30 @@ def module_for_path(
     """Return the id of the one module owning repo-relative ``path``, or None if unowned.
 
     ``inventory`` is the loaded document or its ``modules`` list.  A path owned by more than
-    one module is an inventory defect and raises ``InventoryError`` (a ``ValueError``).
+    one module is an inventory defect and raises ``InventoryError`` (a ``ValueError``).  A direct
+    child of ``src/beadhive`` that no glob claims belongs to the flat root.
     """
-    owners = _owners(path.removeprefix("./"), _modules_of(inventory))
+    normalized = path.removeprefix("./")
+    modules = _modules_of(inventory)
+    owners = _owners(normalized, modules)
     if len(owners) > 1:
-        raise InventoryError(f"{path} is owned by several modules: {', '.join(sorted(owners))}")
-    return owners[0] if owners else None
+        raise InventoryError(_several_owners(path, owners))
+    if owners:
+        return owners[0]
+    if _is_flat_child(normalized) and any(m["id"] == ROOT_FLAT_ID for m in modules):
+        return ROOT_FLAT_ID
+    return None
+
+
+def _several_owners(path: str, owners: Sequence[str]) -> str:
+    message = f"{path} is owned by several modules: {', '.join(sorted(owners))}"
+    if any(owner.startswith("flat/") for owner in owners):
+        message += " (make the patterns of FLAT_GROUPS in beadhive/module_inventory.py disjoint)"
+    return message
+
+
+def _is_flat_child(path: str) -> bool:
+    return path.startswith(f"{SRC}/") and path != f"{SRC}/" and "/" not in path[len(SRC) + 1 :]
 
 
 def _in_scope(tracked: Iterable[str]) -> list[str]:
@@ -256,11 +449,27 @@ def _root_layers(tracked: Sequence[str]) -> list[dict[str, Any]]:
     return modules
 
 
+def _flat_groups(tracked: Sequence[str]) -> list[dict[str, Any]]:
+    """The ``FLAT_GROUPS`` modules that own at least one tracked file."""
+    files = [n for n, is_dir in _children(tracked, f"{SRC}/").items() if not is_dir]
+    modules: list[dict[str, Any]] = []
+    for module_id, patterns in FLAT_GROUPS.items():
+        used = [p for p in patterns if any(glob_matches(p, name) for name in files)]
+        if used:
+            owned = [f"{SRC}/{p}" for p in used]
+            modules.append(_module(module_id, "flat-group", owned, [], (), ROOT_IMPACT_KEY))
+    return modules
+
+
 def _root_flat(tracked: Sequence[str], claimed: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The flat root: direct files of src/beadhive, plus every unclaimed directory beneath it."""
-    owned = [f"{SRC}/*"]
+    """The flat root: the direct files of src/beadhive that no group claims, plus every unclaimed
+    directory beneath it."""
+    owned: list[str] = []
     for name, is_dir in sorted(_children(tracked, f"{SRC}/").items()):
-        if is_dir and name not in LAYERS and name != "bootstrap":
+        if not is_dir:
+            if not _owners(f"{SRC}/{name}", claimed):
+                owned.append(f"{SRC}/{name}")
+        elif name not in LAYERS and name != "bootstrap":
             owned.append(f"{SRC}/{name}/**")
     for layer in LAYERS:  # layer entries that are not themselves a module (``__init__``, ``_x/``)
         base = f"{SRC}/{layer}/"
@@ -386,7 +595,7 @@ def _add_package_consumers(
     """Extend each package's interface with the import paths other modules use."""
     owner_of = {n: pkg for pkg, meta in info.items() for n in meta["import_names"]}
     used: dict[str, set[str]] = {pkg: set() for pkg in info}
-    used[ROOT_FLAT_ID] = set()
+    used.update({m["id"]: set() for m in modules if m["kind"] in _FLAT_KINDS})
     tracked_set = set(tracked)
     for path in tracked:
         if not path.endswith(".py") or "/tests/" in path:
@@ -408,7 +617,7 @@ def _add_package_consumers(
             if in_pkg and top == "beadhive":
                 flat = _flat_root_import(dotted, tracked_set, modules)
                 if flat is not None:
-                    used[ROOT_FLAT_ID].add(flat)
+                    used[flat[0]].add(flat[1])
                 continue
             pkg = owner_of.get(top)
             if pkg is None or pkg == self_pkg:
@@ -423,10 +632,14 @@ def _add_package_consumers(
             )
 
 
+def _is_flat(module_id: str, modules: Sequence[Mapping[str, Any]]) -> bool:
+    return any(m["id"] == module_id and m["kind"] in _FLAT_KINDS for m in modules)
+
+
 def _flat_root_import(
     dotted: str, tracked: set[str], modules: Sequence[Mapping[str, Any]]
-) -> str | None:
-    """The public dotted path of a ``beadhive.*`` import when the flat root owns its file."""
+) -> tuple[str, str] | None:
+    """``(module id, public dotted path)`` of a ``beadhive.*`` import of flat-root code."""
     parts = dotted.split(".")
     if any(part.startswith("_") for part in parts):
         return None
@@ -434,8 +647,9 @@ def _flat_root_import(
         stem = f"{SRC}/{'/'.join(parts[1:end])}"
         for candidate in (f"{stem}.py", f"{stem}/__init__.py"):
             if candidate in tracked:
-                if _owners(candidate, modules) == [ROOT_FLAT_ID]:
-                    return ".".join(parts[:end])
+                owners = _owners(candidate, modules)
+                if owners and _is_flat(owners[0], modules):
+                    return owners[0], ".".join(parts[:end])
                 return None
     return None
 
@@ -448,6 +662,7 @@ def _assign_dependencies(modules: list[dict[str, Any]], info: Mapping[str, Any])
     libraries = [
         m["id"] for m in modules if m["kind"] == "package-library" and m["id"] != TEMPLATE_PACKAGE
     ]
+    flat = [m["id"] for m in modules if m["kind"] in _FLAT_KINDS]
     dist_to_id = {meta["dist"]: pkg for pkg, meta in info.items()}
     for module in modules:
         mid, kind = module["id"], module["kind"]
@@ -464,19 +679,15 @@ def _assign_dependencies(modules: list[dict[str, Any]], info: Mapping[str, Any])
             deps = kernels + caps + libraries
         elif kind == "bootstrap":
             deps = kernels + caps + layered + libraries
-        elif kind == "flat-root":
+        elif kind in _FLAT_KINDS:  # unbounded flat code, grouped or not
             deps = [
-                i
-                for i in by_id
-                if i != ROOT_FLAT_ID
-                and i != TEMPLATE_PACKAGE
-                and by_id[i]["kind"] != "package-plugin"
+                i for i in by_id if i != TEMPLATE_PACKAGE and by_id[i]["kind"] != "package-plugin"
             ]
         elif kind in {"package-library", "package-plugin"}:
             meta = info[mid]
             deps = [dist_to_id[r] for r in meta["requires"] if r in dist_to_id]
             if kind == "package-plugin" and "beadhive" in meta["requires"]:
-                deps += caps + kernels + [ROOT_FLAT_ID]
+                deps += caps + kernels + flat
         else:
             continue  # crates already carry their Cargo path dependencies
         module["allowed_dependencies"] = sorted(set(deps) - {mid})
@@ -502,7 +713,7 @@ def build_inventory(root: Path, tracked: Sequence[str]) -> dict[str, Any]:
     tracked = sorted(set(tracked))
     layered = _root_layers(tracked)
     packages, info = _packages(root, tracked)
-    modules = [*layered, *packages, *_crates(root, tracked)]
+    modules = [*layered, *_flat_groups(tracked), *packages, *_crates(root, tracked)]
     modules.append(_root_flat(tracked, modules))
     _assign_dependencies(modules, info)
     _add_package_consumers(root, tracked, modules, info)
@@ -515,6 +726,7 @@ def build_inventory(root: Path, tracked: Sequence[str]) -> dict[str, Any]:
             "the inventory is not total: "
             f"unowned {unowned[:10]!r}{'...' if len(unowned) > 10 else ''}, "
             f"ambiguous {ambiguous[:10]!r}{'...' if len(ambiguous) > 10 else ''}"
+            + "".join(f"; {_several_owners(p, _owners(p, modules))}" for p in ambiguous[:10])
         )
     return document
 

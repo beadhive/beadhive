@@ -748,6 +748,28 @@ def _batch_evidence_for_entry(
     )
 
 
+def impl__gone_rows(entry, rows) -> dict[str, list]:
+    """The rows whose folder is gone, each with what its record holds (nothing: ``[]``)."""
+    from . import worktree_cleanup
+
+    found = {}
+    for _, path, _ in rows:
+        if records := worktree_cleanup._gone_records(entry, path):
+            loss = worktree_cleanup._records_loss(registry.hive_dir(entry), records)
+            why = loss.describe()
+            label = "record of a gone folder"
+            held = precious.PreciousFile(label, 0, "precious", None, why)
+            found[path] = [held] if loss else []
+    return found
+
+
+def _held_record(st):
+    """A held record is HELD whatever its bead says; UNKNOWN stays, it taints the whole run."""
+    if st.classification == wt_status.WtClassification.UNKNOWN:
+        return replace(st, safe=False)
+    return replace(st, classification=wt_status.WtClassification.HELD, safe=False)
+
+
 def impl__classify_entry(
     entry,
     rows: list[tuple[str, str, str]],
@@ -776,9 +798,11 @@ def impl__classify_entry(
         entry, rows
     )
     disposition_relations = _bead_disposition_relations_for_entry(entry, bead_close_reasons)
-    dirty_by_path = {path: _wt_dirty(path) for _, path, _ in rows}
+    gone = impl__gone_rows(entry, rows)  # no folder to scan: the record answers
+    dirty_by_path = {path: path not in gone and _wt_dirty(path) for _, path, _ in rows}
     precious_by_path = {
-        path: precious.scan_worktree(path, config, cfg, entry) for _, path, _ in rows
+        path: gone[path] if path in gone else precious.scan_worktree(path, config, cfg, entry)
+        for _, path, _ in rows
     }
 
     # Read before anything is classified, so prune can refuse a branch that moved since.
@@ -819,6 +843,7 @@ def impl__classify_entry(
         replace(st, tip=tips.get(st.branch, ""), unlanded_reason=unlanded.get(st.branch, ""))
         for st in statuses
     ]
+    statuses = [_held_record(st) if gone.get(st.path) else st for st in statuses]
     return flag_legacy_root(statuses, config.worktrees_root(cfg))
 
 

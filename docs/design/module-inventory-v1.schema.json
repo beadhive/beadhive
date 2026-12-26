@@ -23,13 +23,13 @@
         "impact_key", "port_status", "ledger_entries"
       ],
       "properties": {
-        "id": {"type": "string", "minLength": 1, "description": "Unique module id, e.g. modules/config, packages/beadhive-core, crates/beadhive, bootstrap or root-flat."},
+        "id": {"type": "string", "minLength": 1, "description": "Unique module id, e.g. modules/config, packages/beadhive-core, crates/beadhive, bootstrap, flat/work or root-flat."},
         "kind": {
           "enum": [
             "package-library", "package-plugin", "capability", "kernel", "adapter",
-            "integration", "bootstrap", "crate", "flat-root"
+            "integration", "bootstrap", "crate", "flat-root", "flat-group"
           ],
-          "description": "The A14 kinds, plus flat-root for the single module that owns src/beadhive/*.py and every directory under it that no other module claims (A14 has no kind for the unbounded flat root)."
+          "description": "The A14 kinds, plus flat-root for the single module that owns the files of src/beadhive and every directory under it that no other module claims, and flat-group for the named groups of flat files, which are footprint names and not bounded modules (A14 has no kind for the unbounded flat code)."
         },
         "owned_paths": {
           "type": "array",
@@ -48,7 +48,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {"type": "string", "minLength": 1},
-          "description": "Module ids this module may depend on: the modular-dependency ADR direction table for root modules, pyproject workspace dependencies for packages, Cargo path dependencies for crates. A plugin package that depends on beadhive may use the contracts surfaces of capabilities and kernels, beadhive.testing and the runtime seam (root-flat)."
+          "description": "Module ids this module may depend on: the modular-dependency ADR direction table for root modules, pyproject workspace dependencies for packages, Cargo path dependencies for crates. A plugin package that depends on beadhive may use the contracts surfaces of capabilities and kernels, beadhive.testing and the runtime seam (root-flat and the flat groups)."
         },
         "impact_key": {"type": "string", "minLength": 1, "description": "The attest key that primarily owns the module. Documentation only, not the selection set: the evaluated selectors live in config."},
         "port_status": {"enum": ["python", "modularizing", "porting", "rust"]},

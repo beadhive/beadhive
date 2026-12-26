@@ -50,11 +50,10 @@ class NativeGitWorktreeManager:
         """Attach an EXISTING branch at the exact path, leaving its tip exactly where it is.
 
         ``spec.base`` is deliberately never passed to git: attach records it on the handle as
-        intent only and never rebases, resets, or fast-forwards the branch (E37). Stale admin
-        entries are pruned first so a worktree whose directory vanished out-of-band doesn't
-        block the re-attach.
+        intent only and never rebases, resets, or fast-forwards the branch (E37). The repository
+        is never pruned here: a record in the way is the caller's to judge and drop, since it may
+        hold work found nowhere else (bh-foutnw).
         """
-        self._run_git(["git", "-C", str(spec.main), "worktree", "prune"], check=False)
         command = ["git", "-C", str(spec.main), "worktree", "add", str(spec.path), spec.branch]
         self._execute(command, spec.path)
         return WorktreeHandle.of(spec)
