@@ -480,8 +480,8 @@ enum Limit {
     OneByte,
 }
 
-/// Whether an oracle run runs a service process (not a `bh` command) before and after each
-/// write (its report's `service_entries`).
+/// Whether an oracle run runs a service process (not a `bh` command) before and after
+/// each write (its report's `service_entries`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Service {
     #[default]
@@ -563,9 +563,10 @@ fn oracle_asking(
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-/// bh-hoxky7.4: a service process (a timer unit, the daemon, MCP) never writes the command's
-/// entry, so whether that entry is absent, counted or expired, what the native reader is left
-/// with is what the next command counted, and a service's own read alone answers nothing.
+/// bh-hoxky7.4: a service process (a timer unit, the daemon, MCP) never writes the
+/// command's entry, so whether that entry is absent, counted or expired, what the native
+/// reader is left with is what the next command counted, and a service's own read alone
+/// answers nothing.
 #[test]
 fn a_service_leaves_the_entry_for_the_next_command_to_count() {
     let Some(root) = checkout_root() else {
