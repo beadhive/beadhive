@@ -1271,7 +1271,10 @@ SHA-256 digests and source names, no config values) a `bh` process records that 
   validator was handed.
 
 A record counts only for the same installed code and `HOME`, and only while every `beadhive`
-module that was loaded when it was written has the same content. Only a pass is stored. Still run
+module that was loaded when it was written has the same content. A process neither uses nor writes
+a record once one of those files, or its installed distributions, changed after it started, so code
+replaced underneath a running process cannot vouch for the new code. A check that warned is not
+stored, so every process gives the warning. Only a pass is stored. Still run
 on every read: the connection and identity checks, the head, document hashes, the publication
 digest and witness, the restore floor, the partition and cross-document checks and the fleet-only
 HOST override refusal. Publication, seeding and repair always validate. A missing, damaged,
