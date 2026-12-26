@@ -1,0 +1,104 @@
+{
+ "work-fast-path": [
+  {
+   "wall": 2.727,
+   "cpu": 2.718,
+   "load": 27.5,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.473,
+   "cpu": 2.467,
+   "load": 27.3,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.624,
+   "cpu": 2.62,
+   "load": 27.3,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.695,
+   "cpu": 2.688,
+   "load": 27.2,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.9,
+   "cpu": 2.895,
+   "load": 27.3,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.618,
+   "cpu": 2.596,
+   "load": 27.5,
+   "modules": 823,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.636,
+   "cpu": 2.629,
+   "load": 27.6,
+   "modules": 823,
+   "beadhive_modules": 301
+  }
+ ],
+ "fast-path-gc-off-os-exit": [
+  {
+   "wall": 2.08,
+   "cpu": 2.075,
+   "load": 27.5,
+   "modules": 824,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 1.945,
+   "cpu": 1.94,
+   "load": 27.3,
+   "modules": 824,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.037,
+   "cpu": 2.031,
+   "load": 27.2,
+   "modules": 824,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.092,
+   "cpu": 2.08,
+   "load": 27.3,
+   "modules": 824,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.29,
+   "cpu": 2.286,
+   "load": 27.5,
+   "modules": 824,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.172,
+   "cpu": 2.157,
+   "load": 27.6,
+   "modules": 824,
+   "beadhive_modules": 301
+  },
+  {
+   "wall": 2.196,
+   "cpu": 2.19,
+   "load": 27.2,
+   "modules": 824,
+   "beadhive_modules": 301
+  }
+ ]
+}

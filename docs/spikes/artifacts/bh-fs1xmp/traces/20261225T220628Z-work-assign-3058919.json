@@ -1,0 +1,558 @@
+{
+ "verb": "work assign",
+ "started": "20261225T220628Z",
+ "rc": 0,
+ "wall": 25.66,
+ "cpu_total": 21.53,
+ "load_start": 36.18896484375,
+ "load_end": 37.642578125,
+ "phases_wall": {
+  "python_other": 0.733,
+  "import": 4.17,
+  "config": 0.221,
+  "guard": 1.006,
+  "git": 4.339,
+  "http": 11.201,
+  "bd": 2.74,
+  "statesync": 0.438,
+  "lock": 0.0,
+  "other_proc": 0.112,
+  "py_start": 0.082,
+  "py_exit": 0.618
+ },
+ "phases_cpu_bh_process": {
+  "python_other": 0.555,
+  "import": 3.841,
+  "config": 0.166,
+  "guard": 0.029,
+  "git": 0.242,
+  "http": 0.065,
+  "bd": 0.005,
+  "statesync": 0.007,
+  "lock": 0.0,
+  "other_proc": 0.001,
+  "py_start": 0.051
+ },
+ "calls": {
+  "http|http local GET /v0/beads/ready": {
+   "n": 10,
+   "wall": 8.789,
+   "child_cpu": 0.0
+  },
+  "git|worktree.ensure": {
+   "n": 2,
+   "wall": 7.945,
+   "child_cpu": 0.0
+  },
+  "git|uv sync": {
+   "n": 1,
+   "wall": 1.948,
+   "child_cpu": 12.479
+  },
+  "http|http local GET /v0/beads/issues": {
+   "n": 1,
+   "wall": 1.316,
+   "child_cpu": 0.0
+  },
+  "bd|bd gate list": {
+   "n": 1,
+   "wall": 1.261,
+   "child_cpu": 0.242
+  },
+  "git|git worktree add": {
+   "n": 1,
+   "wall": 1.127,
+   "child_cpu": 1.101
+  },
+  "guard|write guard": {
+   "n": 1,
+   "wall": 1.05,
+   "child_cpu": 0.0
+  },
+  "guard|bd sql [fence]": {
+   "n": 2,
+   "wall": 0.923,
+   "child_cpu": 0.48
+  },
+  "http|http local GET /v0/beads/issues/x": {
+   "n": 6,
+   "wall": 0.803,
+   "child_cpu": 0.0
+  },
+  "bd|bd state": {
+   "n": 1,
+   "wall": 0.567,
+   "child_cpu": 0.251
+  },
+  "bd|bd show": {
+   "n": 1,
+   "wall": 0.506,
+   "child_cpu": 0.235
+  },
+  "git|git log": {
+   "n": 3,
+   "wall": 0.48,
+   "child_cpu": 0.347
+  },
+  "statesync|hand_off": {
+   "n": 1,
+   "wall": 0.438,
+   "child_cpu": 0.0
+  },
+  "statesync|bd dolt commit": {
+   "n": 1,
+   "wall": 0.432,
+   "child_cpu": 0.259
+  },
+  "bd|bd dep list": {
+   "n": 1,
+   "wall": 0.406,
+   "child_cpu": 0.24
+  },
+  "config|config.load": {
+   "n": 25,
+   "wall": 0.248,
+   "child_cpu": 0.0
+  },
+  "http|http local PATCH /v0/beads/issues/x": {
+   "n": 1,
+   "wall": 0.211,
+   "child_cpu": 0.0
+  },
+  "other_proc|herdr status": {
+   "n": 1,
+   "wall": 0.112,
+   "child_cpu": 0.007
+  },
+  "git|git rev-parse": {
+   "n": 8,
+   "wall": 0.108,
+   "child_cpu": 0.048
+  },
+  "git|git config": {
+   "n": 9,
+   "wall": 0.1,
+   "child_cpu": 0.087
+  },
+  "git|mise trust": {
+   "n": 1,
+   "wall": 0.086,
+   "child_cpu": 0.038
+  },
+  "git|git merge-base": {
+   "n": 9,
+   "wall": 0.085,
+   "child_cpu": 0.059
+  },
+  "http|http local GET /healthz": {
+   "n": 10,
+   "wall": 0.034,
+   "child_cpu": 0.0
+  },
+  "http|http local POST /v0/beads/x": {
+   "n": 1,
+   "wall": 0.027,
+   "child_cpu": 0.0
+  },
+  "git|git show-ref": {
+   "n": 3,
+   "wall": 0.026,
+   "child_cpu": 0.016
+  },
+  "http|http local GET /v0/beads/context": {
+   "n": 10,
+   "wall": 0.023,
+   "child_cpu": 0.0
+  },
+  "git|sh": {
+   "n": 2,
+   "wall": 0.02,
+   "child_cpu": 0.018
+  },
+  "git|git rev-list": {
+   "n": 2,
+   "wall": 0.018,
+   "child_cpu": 0.013
+  },
+  "git|git ls-tree": {
+   "n": 1,
+   "wall": 0.018,
+   "child_cpu": 0.008
+  },
+  "git|git merge-tree": {
+   "n": 1,
+   "wall": 0.011,
+   "child_cpu": 0.008
+  },
+  "git|git diff-tree": {
+   "n": 1,
+   "wall": 0.011,
+   "child_cpu": 0.009
+  },
+  "git|git worktree list": {
+   "n": 1,
+   "wall": 0.01,
+   "child_cpu": 0.009
+  },
+  "sleep|sleep": {
+   "n": 3,
+   "wall": 0.003,
+   "child_cpu": 0.0
+  },
+  "lock|flock": {
+   "n": 3,
+   "wall": 0.0,
+   "child_cpu": 0.0
+  }
+ },
+ "timeline [start_s, label, wall_s, child_cpu_s]": [
+  [
+   3.361,
+   "write guard",
+   1.05,
+   0.0
+  ],
+  [
+   3.409,
+   "git rev-parse",
+   0.013,
+   0.005
+  ],
+  [
+   3.425,
+   "git rev-parse",
+   0.024,
+   0.007
+  ],
+  [
+   3.451,
+   "git worktree list",
+   0.01,
+   0.009
+  ],
+  [
+   3.465,
+   "git rev-parse",
+   0.009,
+   0.006
+  ],
+  [
+   3.484,
+   "bd sql [fence]",
+   0.534,
+   0.259
+  ],
+  [
+   4.017,
+   "sleep",
+   0.001,
+   0.0
+  ],
+  [
+   4.02,
+   "bd sql [fence]",
+   0.39,
+   0.221
+  ],
+  [
+   4.408,
+   "sleep",
+   0.001,
+   0.0
+  ],
+  [
+   4.415,
+   "git show-ref",
+   0.009,
+   0.006
+  ],
+  [
+   6.845,
+   "bd gate list",
+   1.261,
+   0.242
+  ],
+  [
+   8.303,
+   "bd show",
+   0.506,
+   0.235
+  ],
+  [
+   10.163,
+   "bd dep list",
+   0.406,
+   0.24
+  ],
+  [
+   10.852,
+   "hand_off",
+   0.438,
+   0.0
+  ],
+  [
+   10.856,
+   "bd dolt commit",
+   0.432,
+   0.259
+  ],
+  [
+   11.286,
+   "sleep",
+   0.001,
+   0.0
+  ],
+  [
+   11.438,
+   "bd state",
+   0.567,
+   0.251
+  ],
+  [
+   12.006,
+   "worktree.ensure",
+   2.172,
+   0.0
+  ],
+  [
+   14.15,
+   "git rev-list",
+   0.009,
+   0.006
+  ],
+  [
+   14.161,
+   "git log",
+   0.006,
+   0.006
+  ],
+  [
+   14.168,
+   "git config",
+   0.01,
+   0.009
+  ],
+  [
+   18.364,
+   "git merge-base",
+   0.012,
+   0.008
+  ],
+  [
+   18.382,
+   "git rev-parse",
+   0.015,
+   0.006
+  ],
+  [
+   18.4,
+   "git log",
+   0.454,
+   0.333
+  ],
+  [
+   18.856,
+   "git merge-base",
+   0.008,
+   0.008
+  ],
+  [
+   18.871,
+   "git merge-base",
+   0.008,
+   0.006
+  ],
+  [
+   18.882,
+   "git merge-base",
+   0.008,
+   0.005
+  ],
+  [
+   18.892,
+   "git merge-base",
+   0.007,
+   0.006
+  ],
+  [
+   18.9,
+   "git merge-base",
+   0.006,
+   0.005
+  ],
+  [
+   18.908,
+   "git merge-base",
+   0.013,
+   0.007
+  ],
+  [
+   18.925,
+   "git merge-base",
+   0.015,
+   0.007
+  ],
+  [
+   18.946,
+   "git rev-parse",
+   0.017,
+   0.006
+  ],
+  [
+   18.966,
+   "git merge-tree",
+   0.011,
+   0.008
+  ],
+  [
+   18.979,
+   "git diff-tree",
+   0.011,
+   0.009
+  ],
+  [
+   18.995,
+   "git log",
+   0.019,
+   0.008
+  ],
+  [
+   19.016,
+   "git ls-tree",
+   0.018,
+   0.008
+  ],
+  [
+   19.042,
+   "git rev-parse",
+   0.014,
+   0.006
+  ],
+  [
+   19.058,
+   "git rev-parse",
+   0.008,
+   0.006
+  ],
+  [
+   19.069,
+   "git rev-parse",
+   0.009,
+   0.006
+  ],
+  [
+   19.079,
+   "git merge-base",
+   0.008,
+   0.007
+  ],
+  [
+   19.089,
+   "git rev-list",
+   0.009,
+   0.008
+  ],
+  [
+   19.099,
+   "worktree.ensure",
+   5.773,
+   0.0
+  ],
+  [
+   19.108,
+   "git show-ref",
+   0.005,
+   0.004
+  ],
+  [
+   21.098,
+   "git show-ref",
+   0.012,
+   0.006
+  ],
+  [
+   21.518,
+   "herdr status",
+   0.112,
+   0.007
+  ],
+  [
+   21.65,
+   "git worktree add",
+   1.127,
+   1.101
+  ],
+  [
+   22.782,
+   "mise trust",
+   0.086,
+   0.038
+  ],
+  [
+   22.872,
+   "uv sync",
+   1.948,
+   12.479
+  ],
+  [
+   24.823,
+   "sh",
+   0.018,
+   0.016
+  ],
+  [
+   24.843,
+   "sh",
+   0.002,
+   0.002
+  ],
+  [
+   24.847,
+   "git config",
+   0.009,
+   0.007
+  ],
+  [
+   24.858,
+   "git config",
+   0.013,
+   0.012
+  ],
+  [
+   24.874,
+   "git config",
+   0.011,
+   0.007
+  ],
+  [
+   24.888,
+   "git config",
+   0.01,
+   0.01
+  ],
+  [
+   24.9,
+   "git config",
+   0.011,
+   0.01
+  ],
+  [
+   24.915,
+   "git config",
+   0.013,
+   0.01
+  ],
+  [
+   24.93,
+   "git config",
+   0.011,
+   0.011
+  ],
+  [
+   24.943,
+   "git config",
+   0.012,
+   0.012
+  ]
+ ]
+}
