@@ -3647,6 +3647,86 @@ mod unpublished_line {
         );
     }
 
+    /// A failed push written before the store key was added: `_LINE` needs ` store=`, so
+    /// Python reads nothing from it, and native skips it wherever it stands. A damaged
+    /// line of any other shape is still doubt.
+    #[test]
+    fn a_failure_line_without_a_store_is_skipped_as_python_skips_it() {
+        use Outcome::{Answers, Doubt, Reported};
+        let old = |age: u64| {
+            format!(
+                "{} pid=7 ⚠ state push failed after 1.2s for /planted (close): planted error\n",
+                stamp(age)
+            )
+        };
+        let around = |line: String| old(9500) + &line + &old(8000);
+        push_states_answer_as_python_does(
+            "push-storeless",
+            &[
+                row(
+                    "old lines alone",
+                    Some(old(9500) + &old(8000)),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "around a failure of this store",
+                    Some(around(failed(9000, "ab"))),
+                    &[],
+                    Reported,
+                ),
+                row(
+                    "around a failure of another store",
+                    Some(around(failed(9000, "cd")) + &pushed(100, "ab")),
+                    &[],
+                    Reported,
+                ),
+                row(
+                    "around a success of this store after its failure",
+                    Some(failed(9800, "ab") + &around(pushed(100, "ab"))),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "around a young failure",
+                    Some(around(failed(5, "cd"))),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "an old line covers no marker",
+                    Some(old(100)),
+                    &[("ab", 9000.0)],
+                    Reported,
+                ),
+                row(
+                    "an old line cut at the start of what is read",
+                    Some(long_log(&old(9000), &pushed(100, "cd"), true)),
+                    &[],
+                    Answers,
+                ),
+                row(
+                    "a damaged store key",
+                    Some(old(9500) + &failed(9000, "zz")),
+                    &[],
+                    Doubt,
+                ),
+                row(
+                    "a damaged stamp and no store",
+                    Some(format!("x {}", old(9000))),
+                    &[],
+                    Doubt,
+                ),
+                row(
+                    "an old line not finished",
+                    Some(old(9000).trim_end().to_string()),
+                    &[],
+                    Doubt,
+                ),
+            ],
+        );
+    }
+
     /// What cannot be judged, and the edges of the part of the log that is read: Python
     /// drops the first line of a tail that does not start the file, and never sees
     /// what is before.

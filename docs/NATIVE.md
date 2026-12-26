@@ -65,7 +65,16 @@ Such a state delegates: `unpublished state Python's startup may report`. Native 
 where Python may well stay silent, on what it cannot judge as Python does (`a push log or marker
 the reader cannot judge as Python does`): an unreadable log or marker, a marker without a numeric
 `since`, a line holding a push failure's mark in another shape than `state_push.record` writes, a
-last line that is not finished, or a log that changes size while it is read. With any other
+last line that is not finished, or a log that changes size while it is read.
+
+One other shape is skipped, not doubted (bh-col6v0): a line that starts with a stamp, `pid=<n>`
+and `⚠ state push failed` and holds no `store=` field, which is what `state_push.record` wrote
+before the store key was added. This is Python's own rule: `state_unpublished._LINE` requires
+`store=` with a space before it, so Python reads nothing from such a line, whatever its age. A
+failure mark in any other shape (a damaged stamp or pid, a damaged store key, text before the
+stamp) is still doubt.
+
+With any other
 `hive.sync` setting it takes every unpublished state as old enough, because it does not resolve the
 intervals. `--json`, `-j`, `--quiet` and `-q` silence the line on both sides.
 
