@@ -21,7 +21,9 @@ from test_worktree_submodules import (
     _commit_in,
     _commit_on_a_local_branch,
     _identify,
+    _landing,
     _paste,
+    _plain,
     _sha,
     _upstream,
 )
@@ -351,7 +353,28 @@ def test_a_long_list_is_cut_only_where_no_discard_is_offered(hive, fakebd):
 
     assert "n24.txt" in loss.describe()
     assert "n24.txt" not in loss.describe(20)
-    assert "and 5 more (`bh worktree status` prints all)" in loss.describe(20)
+    more = "and 5 more (`bh worktree status` prints all but edits hidden from git status)"
+    assert more in loss.describe(20)
+
+
+@pytest.mark.parametrize("flow", ["merge", "finish"])
+def test_a_landing_names_every_file_before_it_offers_discard(hive, fakebd, capsys, flow):
+    hidden: list[str] = []
+
+    def leave(tree):
+        for number in range(25):
+            (tree / SUB / f"n{number:02}.txt").write_text(f"planted {number}\n")
+        tracked = _git("ls-files", cwd=tree).stdout.splitlines()
+        hidden.append(next(path for path in tracked if path not in (".gitmodules", SUB)))
+        _git("update-index", "--assume-unchanged", hidden[0], cwd=tree)
+        (tree / hidden[0]).write_text(DUMMY)
+
+    _tree, _named, output = _landing(hive, fakebd, capsys, flow, (_plain, leave))
+
+    names = [f"{SUB}/n{number:02}.txt" for number in range(25)]
+    assert all(f"{name} (" in output for name in [*names, *hidden]), output
+    assert f"{hidden[0]} (edited, hidden from git status)" in output, output
+    assert "--discard" in output and " more (" not in output
 
 
 def test_a_status_git_cannot_give_is_not_taken_for_clean(hive, fakebd):

@@ -738,7 +738,7 @@ def impl_reclaim_merged(hive, ref) -> bool:
         return True
     # The scan first and the status last: work written while the scan ran is still seen.
     loss = _removal_loss(cfg, entry, target)
-    held = loss.describe(20)
+    held = loss.describe()
     # Explicit flags: the user's git config can hide untracked files and submodule edits.
     flags = ["--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
     # quotepath: a name that is not UTF-8 must arrive as an escape, not fail to decode.

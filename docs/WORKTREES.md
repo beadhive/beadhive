@@ -831,10 +831,10 @@ Nested submodules are covered, and so are embedded ones with their own `.git` fo
 store of one that was removed from the index. A commit only in a submodule's reflog is not
 read. `status` shows such files as `HELD`; the commits are asked about at removal.
 
-`rm`, `abandon --rm`, `retire` and `reclaim` name every file before they offer `--discard`;
-`merge`, `finish` and `prune` name 20 and `status` prints all. Where files or something unreadable
-hold the worktree too, neither command below releases it: `--discard` is still needed, and drops
-only what else is listed.
+`rm`, `abandon --rm`, `merge`, `finish`, `retire` and `reclaim` name every file before they offer
+`--discard`. `prune` offers none and names 20; `status` prints all but edits hidden from git
+status. Where files or something unreadable hold the worktree too, neither command below releases
+it: `--discard` is still needed, and drops only what else is listed.
 
 The message prints two commands, to be run by you; bh runs neither. The first keeps a copy on
 this machine: in the main clone's store of the submodule, which releases the worktree, or in a
@@ -849,8 +849,9 @@ them again.
 Known limits: in a store with no sign of work, a commit is taken as the remote's when a tag
 reaches it that was fetched from a local path or a bundle, or that `commit-tree` or `update-ref`
 made without a log entry; so is one whose log entries were deleted, also with a removed worktree
-of the submodule. The message of a local annotated tag on a commit the remote has goes with the
-store. Submodules that are partial clones or borrow objects through alternates are untested.
+of the submodule, or a stash that was tagged and then dropped. The message of a local annotated
+tag on a commit the remote has goes with the store. Submodules that are partial clones or borrow
+objects through alternates are untested.
 
 **Deleted** with the worktree:
 

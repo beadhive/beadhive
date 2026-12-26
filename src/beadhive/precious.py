@@ -114,7 +114,10 @@ def describe(found: list[PreciousFile] | tuple[PreciousFile, ...], limit: int = 
     """The held paths of one worktree, for a message."""
     shown = [f"{item.path} ({item.note or f'{item.bytes} bytes'})" for item in found[:limit]]
     if len(found) > limit:
-        shown.append(f"and {len(found) - limit} more (`bh worktree status` prints all)")
+        shown.append(
+            f"and {len(found) - limit} more (`bh worktree status` prints all but "
+            "edits hidden from git status)"
+        )
     return ", ".join(shown)
 
 
