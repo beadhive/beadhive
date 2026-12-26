@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::{roots, work_read};
+use super::{footprint_of, roots, work_read, UNREAD_KIND};
 use crate::native::argv::Invocation;
 use crate::native::{capture, Context, Finished, Handled};
 use crate::wire::Dumps;
@@ -165,20 +165,6 @@ fn identity<'a>(root: &str, top: &'a str) -> Option<(&'a str, &'a str, &'a str)>
     let parts: Vec<&str> = rest.split('/').collect();
     match (parts.first(), parts.get(1), parts.last()) {
         (Some(p), Some(o), Some(r)) if parts.len() >= 3 => Some((p, o, r)),
-        _ => None,
-    }
-}
-
-/// The delegation for a hive whose `kind` the ports do not name.
-pub(super) const UNREAD_KIND: &str = "a hive kind the port does not interpret";
-
-/// `registry.furnish_of` for a `kind` the ports name, `None` for any other: an entry
-/// admits any string (`subset`), so an op that reads `kind` delegates on the rest. Forks
-/// are among the rest (`docs/NATIVE.md`, audited sections).
-pub(super) fn footprint_of(kind: &str) -> Option<&'static str> {
-    match kind {
-        "external" => Some("none"),
-        "org-native" | "personal" | "prototype" | "hq" | "" => Some("full"),
         _ => None,
     }
 }

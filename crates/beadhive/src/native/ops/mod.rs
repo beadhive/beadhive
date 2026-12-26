@@ -30,6 +30,20 @@ mod work_ready;
 mod work_show;
 mod worktree_path;
 
+/// The delegation for a hive whose `kind` the ports do not name.
+pub(super) const UNREAD_KIND: &str = "a hive kind the port does not interpret";
+
+/// `registry.furnish_of` for a `kind` the ports name, `None` for any other: an entry
+/// admits any string (`subset`), so an op that reads `kind` delegates on the rest. Forks
+/// are among the rest (`docs/NATIVE.md`, audited sections).
+pub(super) fn footprint_of(kind: &str) -> Option<&'static str> {
+    match kind {
+        "external" => Some("none"),
+        "org-native" | "personal" | "prototype" | "hq" | "" => Some("full"),
+        _ => None,
+    }
+}
+
 /// A native handler.
 pub(crate) type Handler = fn(&Invocation, &Context) -> Handled;
 

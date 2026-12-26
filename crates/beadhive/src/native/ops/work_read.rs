@@ -60,7 +60,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{bd as passthrough, beads_api, hive_context, roots};
+use super::{bd as passthrough, beads_api, footprint_of, roots, UNREAD_KIND};
 use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig, Refusal};
 use crate::native::pyio::Interpreter;
@@ -255,16 +255,14 @@ fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
 
 /// Whether a port may answer for `entry`'s hive. The Factory HQ entry's directory is
 /// `config.hq_dir()`, not its triplet under the workspace (`registry.hive_dir`), and a
-/// `kind` the ports do not name is Python's ([`hive_context::footprint_of`]). No `kind`,
+/// `kind` the ports do not name is Python's ([`footprint_of`]). No `kind`,
 /// as on an unregistered checkout's minimal entry, is the empty one.
 fn ported_hive(entry: &Value) -> Result<(), Refusal> {
     let kind = field(entry, "kind");
     if kind == "hq" {
         return Err("the Factory HQ hive (its directory is not under the workspace)");
     }
-    hive_context::footprint_of(kind)
-        .map(|_| ())
-        .ok_or(hive_context::UNREAD_KIND)
+    footprint_of(kind).map(|_| ()).ok_or(UNREAD_KIND)
 }
 
 /// `registry.hive_dir(entry)` under the workspace `root`.
@@ -1025,11 +1023,7 @@ mod tests {
         }
         assert_eq!(ported_hive(&json!({"prefix": "fx"})), Ok(()));
         for kind in ["fork", "spoon"] {
-            assert_eq!(
-                ported_hive(&entry(kind)),
-                Err(hive_context::UNREAD_KIND),
-                "{kind:?}"
-            );
+            assert_eq!(ported_hive(&entry(kind)), Err(UNREAD_KIND), "{kind:?}");
         }
         assert!(ported_hive(&entry("hq")).is_err());
     }
