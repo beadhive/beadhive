@@ -88,7 +88,7 @@ from it.
 | `work brief` (`work.brief`) | Off a hit: `managed_repos`, `work.validate_cmd` (hive, then host). On a hit: nothing. | Off a hit, as Python prints it (`str()` of a number, boolean or `None`; a CSI sequence stripped as written). | On a hit, before any process: `a bd read on a verified entry hit (a bd read is not free of effects: only the payload runs it)`. Off a hit: a git that may trace (before git runs). |
 | `work issue`, `work list`, `work ready` (`work.issue`, `work.list`, `work.ready`) | Off a hit: `managed_repos`. On a hit: nothing. | Off a hit, written as Python's buffers write a forward ([below](#writing)). | On a hit, before any process: the `bd` read reason above. Off a hit, before git: a git that may trace. |
 | `work show` (`work.show`) | Nothing. | Never: not native-owned. | `not native-owned` |
-| `bh bd` passthrough (`bd`), routed or not | The host layer only (`passthrough.bd_enabled`, `managed_repos` for routing), never an entry. | A host the native loader reads itself. | On every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
+| `bh bd` passthrough (`bd`), routed or not | In the current directory: `passthrough.bd_enabled` and `log.level`, from the host layer, else from a verified entry without the strict subset ([audit](#passthrough)). Routed: the host layer only (also `managed_repos`), never an entry. | A host the native loader reads itself; in the current directory also a verified entry. | [The passthrough audit](#passthrough). Routed, on every HQ host: `the fleet layer may take part (an HQ checkout exists)` (or the subset's refusal of the `hq` section). |
 | `config set`, `config unset` (`config.set`, `config.unset`) | The host layer only, never an entry. | A host the native loader reads itself. | On every HQ host, as the passthrough. Before anything is read or written: the interpreter reason below. |
 | `bh --version` (no catalog operation) | Nothing. | Always: the embedded lockstep version, which is what the payload prints on an HQ host too, written as the payload's `print` without a flush ([below](#writing)). | Only when its write fails and the exit's words are unknown (no payload in sight, a payload on an interpreter other than 3.11, 3.12 or 3.14, a locale that is not UTF-8, a `PYTHON*` variable): `a write that failed before any byte was written, in words the shim cannot give`, after the decision. |
 
@@ -115,6 +115,65 @@ row to Python in planted worlds:
   and wide-integer worlds: one out-of-shape value per world (a hive name with a space and a
   non-ASCII letter, a validation command with a tab, a null `kind`), each written into a real
   answerable entry by Python, and every op delegates.
+
+## The `bh bd` passthrough on an HQ host {#passthrough}
+
+`bh bd show|comments|list|search` in the current directory answers from a verified entry
+(bh-29ib4p, method (c) of [the lookup spike](spikes/bh-gpn7mz-native-bead-lookups.md)). The merged
+config is **not** held to the strict subset: the entry's own checks stand
+([SQL route](#sql-route), [unpublished](#unpublished)), and only what Python reads on the way to
+`bd` is looked at. Every delegation is decided before anything is written; then the entry's
+startup lines (the authority banner) go to stderr, and `bd` starts once. If not one byte of the
+banner can be written the invocation is delegated, and Python, whose own print fails there, never
+starts `bd`. After one byte nothing delegates.
+
+The other verbs (`children`, `ready`, every write) and the routed forms still delegate on an HQ
+host. No Beads API route is taken from an entry: Python runs `bd` for these reads.
+
+### Config sections
+
+| Section | What Python does with it on this path | Finding |
+|---|---|---|
+| `passthrough` | The switch (`bd_enabled`), after `BH_DEBUG` and `BH_BD_PASS_ENABLED`. | Read. Off, or not a boolean: delegates (Python prints its refusal). |
+| `log` | `log.level` filters records; a debug record would reach stderr. | Read. Absent, or a level of `info` and above: answers. Anything else delegates. `log.format` only renders records. |
+| `hive.sync` | The unpublished-state line. | The entry reader's rule ([above](#unpublished)): with the section present, any pending or failed push delegates whatever its age; a clean log answers. `--json`, `-j`, `--quiet`, `-q` and `unpublished_after: off` answer regardless. Its push settings are not read for a read verb. |
+| `otel`, `observaloop` | Telemetry start-up and the worktree overlay. | `otel.enabled` on delegates (entry reader), as does an overlay file at or above the directory. Observaloop needs `otel` on. |
+| `hq` | Route, authority, floor, cache. | Checked by the entry reader. |
+| `managed_repos` (`hives`) | Routing for `--hive` / `-a`; the write policy and lease for writes. | Not read for a current-directory read. |
+| `git_workspace`, `delimiter`, `dimensions`, `exclude`, `orgs` | Routing and `bd create` labels. | Not read. A blank `GIT_WORKSPACE`, where Python would resolve the root from config, delegates. |
+| `worktrees` | Where to look for the telemetry overlay; worktree verbs. | No effect beyond the overlay rule above. |
+| `work`, `host` | Writes, lifecycle verbs, forwarding (`host.forward` needs a marker). | Not read: the write guards return before loading config for these verbs. A forward marker delegates. |
+| `plugins`, `backfill`, other sections | No plugin is imported and no hook runs on this path. | Not read. |
+| Any out-of-range or retired value (`orca.worktrees`, a stale `schema_version`, a `Literal`) | A config diagnostic at startup. | Counted by the writer: an entry with `nudges` other than `0` is a miss. |
+
+### Environment
+
+| Variable | Finding |
+|---|---|
+| Other `BH_*`, any `WS_*`, `PYTHON*`, completion | The startup gate delegates ([session variables](#session-variables)). |
+| `BH_DEBUG`, `BH_BD_PASS_ENABLED` | Implemented as `config._pass_enabled` reads them. |
+| `BH_DURABLE_CACHE_DIR`, `BH_DEV` | No effect on a read. |
+| `BH_SKIP_SETUP_CHECK` | The entry reader wants the setup cache itself. |
+| The entry's selecting variables (`BH_HOME`, `BH_CONFIG`, `BH_HQ`, `HOME`, ...) | Must be the writer's (`env_sha256`). |
+| `LC_ALL`, `LC_CTYPE`, `LANG` | Under the C or POSIX locale without `LC_ALL`, CPython adds `LC_CTYPE` to what `bd` inherits: delegates. |
+| `GIT_WORKSPACE` | Blank delegates. |
+| `BD_DOLT_AUTO_PUSH` | Set to `false` on both sides. |
+| `PATH` | `bd` must be found there and be a program (ELF or `#!`), else delegates. |
+| `OTEL_*`, `BEADS_FSCK_TIMEOUT`, `BH_STATE_TIMEOUT_CAP` | Read only with telemetry on, or for a store transfer. |
+
+### Differences from Python, for the operator
+
+None of these has been accepted yet.
+
+| Case | Python | Native |
+|---|---|---|
+| `SIGTERM` to `bh` alone (also `SIGHUP`, `SIGQUIT`) | Dies of the signal and leaves `bd` running, with no 120 s limit left on it. | Kills and reaps `bd`, then dies of the signal. Unchanged from the passthrough on a host without HQ. |
+| `bd`'s environment through the shim | The shim adds `BH_SHIM_ARGV0` (and its loop guard) to the payload, which `bd` inherits. | `bd` does not get them. |
+| The banner recorded in the entry is edited (by a process of the same user) | Prints the real banner. | Prints the recorded text ([the spike](spikes/bh-gpn7mz-native-bead-lookups.md), section 4). |
+| `bd` vanishes or cannot start after the banner is out (a race) | `127`, or its `cli_command_error` report. | `127`, or a `✗` line and exit `1` without the timestamped event. |
+| A locale named in `LANG` or `LC_CTYPE` that the host does not have | CPython falls back to C and adds `LC_CTYPE`. | Does not add it. |
+
+`SIGINT` now ends the passthrough with `130`, routed or not, as typer ends Python's (it was `1`).
 
 ## Seat and session variables {#session-variables}
 

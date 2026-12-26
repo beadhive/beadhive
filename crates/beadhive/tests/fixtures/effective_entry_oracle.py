@@ -42,6 +42,7 @@ It prints one JSON object:
   of the process's file size limit (``RLIMIT_FSIZE``, ``SIGXFSZ`` ignored), so its first write
   takes one byte and every write after it fails with ``EFBIG``: ``{"stdout": what the file
   took, "stderr", "code"}``.
+* ``serve``: the argument vector of one served run, to which a case's argv is appended.
 * ``unpublished``: what ``state_unpublished`` (and its writer, ``state_push``) defines that the
   native reader repeats: names, the tail's size, the line's pattern and the default threshold.
 * ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
@@ -348,6 +349,8 @@ def main(argv: list[str]) -> int:
         "entries": after,
     }
     report["unpublished"] = unpublished_rule(home)
+    # A served run as a command of its own, for a test that must signal the process itself.
+    report["serve"] = [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"]]
     if spec.get("errnos"):
         raised = {}
         for number in spec["errnos"]:

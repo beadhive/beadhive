@@ -331,14 +331,14 @@ fn a_sigterm_to_the_shim_kills_and_reaps_bd_then_the_shim_dies_of_it() {
 }
 
 #[test]
-fn a_sigint_to_the_shim_kills_and_reaps_bd_and_exits_1() {
+fn a_sigint_to_the_shim_kills_and_reaps_bd_and_exits_130() {
     let ignored = ignored_here(Signal::INT);
     with_blocked_bd("sigint", None, |shim, bd| {
         let done = interrupt(shim, bd, Signal::INT, ignored);
         if ignored {
             return ended_by_itself(&done);
         }
-        assert_eq!(done.status.code(), Some(1), "{:?}", done.status);
+        assert_eq!(done.status.code(), Some(130), "{:?}", done.status);
         assert_eq!((done.stdout.as_str(), done.stderr.as_str()), ("", ""));
     });
 }
@@ -783,7 +783,7 @@ fn a_sigint_mid_fan_out_kills_bd_runs_no_further_hive_and_empties_the_cache() {
     drop(stdin);
     let mut rest = String::new();
     out.read_to_string(&mut rest).unwrap();
-    assert_eq!((status.code(), rest.as_str()), (Some(1), ""));
+    assert_eq!((status.code(), rest.as_str()), (Some(130), ""));
     let cache = metadata_cache(&world).expect("the payload's finally empties the cache");
     assert!(cache.contains("\"repos\": {}"), "{cache}");
 }
