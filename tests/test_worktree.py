@@ -3268,7 +3268,8 @@ def test_remove_runs_the_native_manager_and_keeps_the_branch(tmp_path, monkeypat
     worktree.remove("mr", "rm-1")
 
     assert not target.exists()
-    assert removes == [["git", "-C", str(repo), "worktree", "remove", str(target)]]
+    config_flag = ["-c", "status.showUntrackedFiles=normal"]
+    assert removes == [["git", "-C", str(repo), *config_flag, "worktree", "remove", str(target)]]
     assert worktree._branch_exists(repo, branch)  # a manager's remove never deletes the branch
 
 
@@ -4035,10 +4036,8 @@ def test_rm_force_still_removes_an_unknown_worktree(tmp_path, monkeypatch):
     assert not target.exists()
 
 
-def test_the_rm_preflight_never_turns_an_ordinary_removal_into_a_crash(
-    tmp_path, monkeypatch, capsys
-):
-    """A safety check that can itself fail the verb is a safety check that gets deleted."""
+def test_an_rm_preflight_that_fails_keeps_the_worktree_until_forced(tmp_path, monkeypatch, capsys):
+    """What cannot be told is kept, with the same ``--force`` escape (bh-9yrn.4)."""
     cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
     branch = "wt/bead/issue/rm-boom"
     target = _add_real_worktree(repo, entry, "rm-boom", branch)
@@ -4048,7 +4047,11 @@ def test_the_rm_preflight_never_turns_an_ordinary_removal_into_a_crash(
         raise RuntimeError("classifier exploded")
 
     monkeypatch.setattr(worktree, "_classify_entry", boom)
-    worktree.remove("mr", "rm-boom")
+    with pytest.raises(typer.Exit):
+        worktree.remove("mr", "rm-boom")
+    assert target.exists() and "could not be checked (RuntimeError)" in capsys.readouterr().err
+
+    worktree.remove("mr", "rm-boom", force=True)
     assert not target.exists()
 
 

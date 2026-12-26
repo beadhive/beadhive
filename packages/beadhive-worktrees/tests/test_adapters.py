@@ -49,7 +49,17 @@ def test_native_manager_builds_new_attach_and_remove_commands(tmp_path) -> None:
             {"check": False},
         ),
         (
-            ["git", "-C", str(main), "worktree", "remove", str(target), "--force"],
+            [
+                "git",
+                "-C",
+                str(main),
+                "-c",
+                "status.showUntrackedFiles=normal",
+                "worktree",
+                "remove",
+                str(target),
+                "--force",
+            ],
             {"check": False},
         ),
     ]
@@ -107,7 +117,18 @@ def test_native_remove_without_force_keeps_the_dirty_refusal(tmp_path) -> None:
     handle = WorktreeHandle.for_removal(tmp_path / "main", tmp_path / "seat")
     NativeGitWorktreeManager(run_git).remove(handle, False)
 
-    assert calls == [["git", "-C", str(tmp_path / "main"), "worktree", "remove", str(handle.path)]]
+    assert calls == [
+        [
+            "git",
+            "-C",
+            str(tmp_path / "main"),
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "worktree",
+            "remove",
+            str(handle.path),
+        ]
+    ]
 
 
 def test_native_manager_declares_it_binds_nothing_and_releases_nothing() -> None:

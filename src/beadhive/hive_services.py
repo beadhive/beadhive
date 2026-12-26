@@ -249,6 +249,7 @@ class KernelHiveLifecycle:
             backup=request.backup,
             confirm=request.confirm,
             purge=request.purge,
+            discard=request.discard,
         )
         teardown = plan.teardown
         details = MappingProxyType(
