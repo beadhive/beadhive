@@ -24,6 +24,7 @@ import datetime
 import json
 import math
 import os
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
@@ -957,20 +958,63 @@ def _heads_off_remotes(path: str, own_branch: Callable[[str], bool]) -> list[str
     return reasons
 
 
-def _local_tag_objects(path: str) -> list[str]:
-    """Annotated tags on pushed commits.  Without asking the remote, their tag objects (message,
-    signature) cannot be shown to be anywhere else."""
-    rc, listed = _run(
-        ["for-each-ref", "--format=%(objecttype) %(refname:lstrip=2)", "refs/tags"], path
+def _way_past_refs(path: str) -> str:
+    """What to do about the refs ``--backup`` leaves alone, when they are among the risks."""
+    if not _refs_off_remotes(path):
+        return ""
+    return (
+        ". --backup does not push tags or other refs, and a pushed tag alone is not enough: put "
+        f"each on a branch of the remote (`git -C {shlex.quote(path)} push origin "
+        "<ref>:refs/heads/keep/<name>`), or run without --backup and with --confirm to give "
+        "them up"
     )
-    names = [line[4:] for line in listed.splitlines() if line.startswith("tag ")]
-    if rc != 0 or not names:
-        return []
-    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-    return [
-        f"{len(names)} annotated tag(s) whose tag object may exist only here: "
-        f"{', '.join(names[:5])}{more}"
-    ]
+
+
+#: Where bh keeps copies of work: with its safety branches, the refs that never hold anything.
+_COPY_REFS = ("refs/bh/backup/", "refs/bh/release-recovery/", "refs/bh/release-recovery-staged/")
+
+
+def goes_unasked(path: str, own_branch: Callable[[str], bool]) -> list[str]:
+    """What a delete of the clone at *path* takes although ``assess_retire(unique_only=True)``
+    does not hold it, one line for each kind, for the caller to say.  Raises when git fails."""
+    rc, listed = _run(["for-each-ref", "--format=%(objecttype) %(refname)"], path)
+    rc_all, unpushed = _run(
+        ["--no-replace-objects", "rev-list", "--all", "--not", "--remotes"], path
+    )
+    if rc != 0 or rc_all != 0:
+        raise OSError("git could not list the refs")
+    absent = set(unpushed.split())
+    annotated, copies = 0, []
+    for line in listed.splitlines():
+        kind, _, ref = line.partition(" ")
+        rc, commit = _run(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], path)
+        if ref.startswith(_COPY_REFS) or (
+            ref.startswith("refs/heads/") and own_branch(ref.removeprefix("refs/heads/"))
+        ):
+            copies.append((ref, commit if rc == 0 else ""))
+        elif kind == "tag" and ref.startswith("refs/tags/") and rc == 0 and commit not in absent:
+            annotated += 1
+    notes = []
+    if annotated:
+        notes.append(
+            f"{annotated} annotated tag(s) cannot be compared with the remote offline; "
+            "their messages go with the archive"
+        )
+    others = [f"--exclude={ref}" for ref, _commit in copies]
+    only = []
+    for ref, commit in copies:
+        if commit not in absent:
+            continue
+        rc, count = _run(
+            ["rev-list", "--count", commit, "--not", "--remotes", *others, "--all"], path
+        )
+        if rc != 0 or not count.isdigit():
+            raise OSError("git rev-list failed")
+        if int(count):
+            only.append(f"{ref.removeprefix('refs/heads/')} ({count} commit(s))")
+    if only:
+        notes.append(f"only in a copy bh made, and going with the archive: {', '.join(only)}")
+    return notes
 
 
 def assess_retire(
@@ -1004,8 +1048,8 @@ def assess_retire(
     ``unique_only`` asks only what exists nowhere else, from local data: a branch without an
     upstream and a detached ``HEAD`` count only for commits no remote-tracking ref reaches (in
     linked worktrees as well), a branch ``own_branch`` names is bh's own copy and does not count,
-    annotated tag objects do, and bd is never run (it may start a server), so the caller judges a
-    Dolt store inside the clone itself.
+    and bd is never run (it may start a server), so the caller judges a Dolt store inside the
+    clone itself.  :func:`goes_unasked` says what else such a delete takes.
 
     Parameters
     ----------
@@ -1131,7 +1175,7 @@ def assess_retire(
     try:
         found = _refs_off_remotes(path)
         if unique_only:
-            found = _heads_off_remotes(path, own_branch) + found + _local_tag_objects(path)
+            found = _heads_off_remotes(path, own_branch) + found
     except OSError:
         found = ["its commits could not be compared with the remotes"]
     if found:
@@ -1680,6 +1724,7 @@ def backup_unpushed(
             raise RuntimeError(
                 "backup did not make the repository safe to retire; remaining risks: "
                 + "; ".join(post.reasons)
+                + _way_past_refs(path)
             )
 
     return BackupResult(

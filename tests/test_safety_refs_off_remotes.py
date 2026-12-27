@@ -6,9 +6,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import typer
 
-from beadhive.safety import RetireVerdict, assess_retire
+from beadhive import retire
+from beadhive.safety import RetireVerdict, assess_retire, backup_unpushed
 from test_hive_archive import _make_archived_repo
+from test_hive_retire import _make_clone, _register
 from test_work import _git
 from test_worktree_submodules import _commit_in
 
@@ -83,3 +86,38 @@ def test_a_tag_on_a_pushed_commit_and_bh_refs_leave_it_safe(clone, plant):
     result = assess_retire(clone)
 
     assert result.verdict == RetireVerdict.SAFE, result.reasons
+
+
+def test_backup_refused_over_a_tag_names_it_and_the_way_on(clone):
+    _local_tag(clone)  # no branch holds the commit, so --backup has nothing to push for it
+
+    with pytest.raises(RuntimeError) as refused:
+        backup_unpushed(clone)
+
+    said = str(refused.value)
+    assert "tag 'keepme' reaches 1 commit(s) on no remote branch" in said
+    assert "push origin <ref>:refs/heads/keep/<name>" in said and "--confirm" in said
+
+    _git("push", "-q", "origin", "refs/tags/keepme", cwd=clone)
+    assert assess_retire(clone).verdict == RetireVerdict.NEEDS_BACKUP  # the tag alone is not enough
+    _git("push", "-q", "origin", "refs/tags/keepme:refs/heads/keep/keepme", cwd=clone)
+    assert assess_retire(clone).verdict == RetireVerdict.SAFE
+
+
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+def test_retire_with_backup_refuses_over_a_tag_and_keeps_the_clone(world, capsys, command):
+    made, _remote = _make_clone()
+    _register()
+    _git("config", "user.email", "test@ws.dev", cwd=made)
+    _local_tag(made)
+
+    with pytest.raises(typer.Exit):
+        command("mr", backup=True)
+
+    said = "".join(capsys.readouterr())
+    assert "tag 'keepme'" in said and "refs/heads/keep/<name>" in said
+    assert made.is_dir()
+
+    command("mr", confirm=True)  # the other way on
+
+    assert not made.exists()

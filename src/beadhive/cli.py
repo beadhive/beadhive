@@ -3698,7 +3698,7 @@ def _report_prune_result(result, adir: str, cfg, dry_run: bool, flags: str) -> N
     for kept in result.kept:
         verb = "would keep" if dry_run else "kept"
         typer.echo(f"  {verb}: {kept.triplet} ({format_bytes(kept.size_bytes)})")
-        for line in kept.holds:
+        for line in [*kept.holds, *kept.notes]:
             typer.echo(f"      {line}")
 
     if not result.removed:

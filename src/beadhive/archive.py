@@ -87,6 +87,8 @@ class KeptArchive:
     triplet: str
     size_bytes: int
     holds: list[str]
+    notes: list[str] = field(default_factory=list)
+    """What would go with it besides, and does not hold it."""
 
 
 @dataclass
@@ -172,11 +174,18 @@ def what_it_holds(cfg, clone: Path, triplet: str) -> list[str]:
     assessment = safety.assess_retire(
         clone,
         unique_only=True,
-        own_branch=lambda name: worktree.parse_safety_ref(name) is not None,
+        own_branch=_own_branch,
     )
     if assessment.verdict != safety.RetireVerdict.SAFE:
         holds += assessment.reasons
     return holds + precious.held_by_records(clone)
+
+
+def _own_branch(name: str) -> bool:
+    """Whether *name* is a safety copy bh made before rewriting a branch."""
+    from . import worktree
+
+    return worktree.parse_safety_ref(name) is not None
 
 
 def _bounded(check: Callable[[], list[str]], seconds: float) -> list[str]:
@@ -217,7 +226,8 @@ def prune_archived(
 
     An archive that :func:`what_it_holds` says anything about, or whose check takes longer
     than ``check_seconds``, is kept and listed in ``kept``.  With ``discard`` it is removed all
-    the same, and *announce* is given one line for each thing that goes with it, first.
+    the same.  *announce* is given one line for each thing that goes with a removed archive,
+    first; that includes what :func:`safety.goes_unasked` names, which holds nothing.
 
     Path-escape guard: each candidate path is resolved and checked to be strictly under the
     resolved ``archive_dir`` before any ``shutil.rmtree`` call.  A repo path that escapes the
@@ -240,16 +250,24 @@ def prune_archived(
             continue
 
         size = repo.size_bytes
-        holds = _bounded(
-            lambda: what_it_holds(cfg, resolved_path, repo.triplet),  # noqa: B023 — run at once
-            check_seconds,
-        )
+        notes: list[str] = []
+
+        def check(path=resolved_path, triplet=repo.triplet, notes=notes) -> list[str]:
+            holds = what_it_holds(cfg, path, triplet)
+            if precious.has_dot_git(path):
+                try:
+                    notes.extend(safety.goes_unasked(str(path), _own_branch))
+                except OSError:  # a broken clone is held for its own reasons, which stay
+                    return holds or ["its refs could not be listed"]
+            return holds
+
+        holds = _bounded(check, check_seconds)
         if holds and not discard:
-            result.kept.append(KeptArchive(repo.triplet, size, holds))
+            result.kept.append(KeptArchive(repo.triplet, size, holds, list(notes)))
             continue
         result.removed.append(repo.triplet)
         if announce:
-            for line in holds:
+            for line in [*holds, *notes]:
                 announce(f"{repo.triplet}: {line}")
 
         if not dry_run:

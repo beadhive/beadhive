@@ -90,11 +90,6 @@ def _submodule(clone: Path) -> str:
     return f"the submodule {SUB} holds"
 
 
-def _annotated_tag(clone: Path) -> str:
-    _git("tag", "-a", "-m", PLANTED, "v1", cwd=clone)
-    return "1 annotated tag(s) whose tag object may exist only here: v1"
-
-
 def _leftover_worktree(clone: Path) -> str:
     tree = clone.parents[3] / f"left-{clone.name}"
     _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
@@ -107,7 +102,6 @@ HOLDS = [
     _custom_ref,
     _note,
     _replace,
-    _annotated_tag,
     _leftover_worktree,
     _ignored_env,
     _ignored_database,
@@ -233,6 +227,68 @@ def test_what_a_remote_has_or_bh_made_does_not_hold(adir, plant):
 
     assert result.exit_code == 0, result.output
     assert not clone.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+def test_annotated_tags_on_pushed_commits_are_counted_and_hold_nothing(adir, dry_run):
+    clone = _clone(adir, "released")
+    for number in range(40):
+        _git("tag", "-a", "-m", PLANTED, f"v{number}", cwd=clone)
+
+    result = _prune(*(["--dry-run"] if dry_run else []))
+
+    said = result.output
+    assert result.exit_code == 0, said
+    [line] = [line for line in said.splitlines() if "annotated tag" in line]
+    assert "github/myorg/released: 40 annotated tag(s) cannot be compared" in line
+    assert "messages go with the archive" in line and PLANTED not in said
+    assert clone.is_dir() is dry_run
+
+
+def _safety_copy(clone: Path) -> str:
+    return "wt/bead/issue/zz-1.refine-20260101T000000Z-planted"
+
+
+def _premerge_copy(clone: Path) -> str:
+    return "wt/bead/issue/zz-1.premerge-20260101T000000Z-planted"
+
+
+def _backup_ref(clone: Path) -> str:
+    return "refs/bh/backup/zz-1/frame"
+
+
+def _release_recovery_ref(clone: Path) -> str:
+    return "refs/bh/release-recovery/planted"
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+@pytest.mark.parametrize("copy", [_safety_copy, _premerge_copy, _backup_ref, _release_recovery_ref])
+def test_work_only_in_a_copy_bh_made_is_named_and_holds_nothing(adir, copy, dry_run):
+    clone = _clone(adir, "copied")
+    name = copy(clone)
+    ref = name if name.startswith("refs/") else f"refs/heads/{name}"
+    _git("update-ref", ref, _aside(clone), cwd=clone)  # the branch it copied is gone
+
+    result = _prune(*(["--dry-run"] if dry_run else []))
+
+    assert result.exit_code == 0, result.output
+    assert f"only in a copy bh made, and going with the archive: {name} (1 commit(s))" in (
+        result.output
+    )
+    assert clone.is_dir() is dry_run
+
+
+def test_a_copy_of_work_still_on_a_branch_is_not_named(adir):
+    clone = _clone(adir, "copied")
+    sha = _aside(clone)
+    _git("branch", "topic", sha, cwd=clone)
+    _git("update-ref", "refs/bh/backup/zz-1/frame", sha, cwd=clone)
+
+    result = _prune()
+
+    assert result.exit_code == 1, result.output
+    assert "branch 'topic' has 1 commit(s)" in result.output
+    assert "only in a copy" not in result.output
 
 
 def test_a_timed_out_check_does_not_delay_the_exit(tmp_path):
