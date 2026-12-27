@@ -35,6 +35,7 @@ sanctioned beads-native primitives with ``--actor`` provenance.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
@@ -422,8 +423,15 @@ def render_dossier(dossier: Dossier) -> str:
 # upstream. A gate that only mentions the marker is somebody else's.
 PUBLISH_GATE_MARKER = "bh:publish"
 _PUBLISH_GATE_TYPE = "human"
-# The close reason every refusal names. What counts is the review gates' own approval rule.
+# The close reason every refusal names. The only other wording that counts is `approved by <name>`,
+# nothing after the name. Stricter than the review gates' rule, since a push cannot be taken back.
 _APPROVE_REASON = "approved"
+_APPROVED_BY = re.compile(r"approved by [^\s,;:]+")
+
+
+def _is_publish_approval(gate: dict) -> bool:
+    reason = str(gate.get("close_reason") or "").strip().lower()
+    return reason == _APPROVE_REASON or _APPROVED_BY.fullmatch(reason) is not None
 
 
 def _publish_gate_reason(bead: str) -> str:
@@ -478,17 +486,35 @@ def _is_open(gate: dict) -> bool:
     return gate.get("status") != "closed"
 
 
+def _created(gate: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(gate["created_at"]).astimezone(UTC)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _newest(gates: list[dict]) -> dict | None:
     """The one gate created after all the others, or None when there is no such gate."""
     if len(gates) == 1:
         return gates[0]
-    try:
-        dated = [(datetime.fromisoformat(g["created_at"]).astimezone(UTC), g) for g in gates]
-    except (KeyError, TypeError, ValueError):
+    dated = [(when, g) for g in gates if (when := _created(g)) is not None]
+    if len(dated) != len(gates):
         return None
     latest = max(when for when, _gate in dated)
     newest = [gate for when, gate in dated if when == latest]
     return newest[0] if len(newest) == 1 else None
+
+
+def _later_marked(gates: list[dict], decider: dict) -> list[dict]:
+    """Those of ``gates`` that carry the publication marker and are not known to be older than
+    ``decider``: bh's text with something changed or appended, or a note about publishing."""
+    since = _created(decider)
+    return [
+        g
+        for g in gates
+        if PUBLISH_GATE_MARKER in str(g.get("description") or "").lower()
+        and (since is None or (when := _created(g)) is None or when >= since)
+    ]
 
 
 def _unread_gates(bead: str) -> str:
@@ -508,9 +534,8 @@ def _new_gate_commands(bead: str) -> str:
 
 def publication_refusal(bead: str, cwd) -> str:
     """Why ``bead`` must not be filed upstream on its gates as they stand now, or ``""``. The
-    newest of bh's publication gates decides, and no other gate naming the bead may be open."""
-    from .work_logic import is_approved_review_gate  # lazy: off the work-plane import path
-
+    newest of bh's publication gates decides, unless a later gate that is not bh's also speaks of
+    publishing, and no other gate naming the bead may be open."""
     gates = _bead_gates(bead, cwd)
     if gates is None:
         return _unread_gates(bead)
@@ -524,12 +549,20 @@ def publication_refusal(bead: str, cwd) -> str:
             f"{bead} has publication gates with no single newest one ({ids}) — "
             f"{_new_gate_commands(bead)}."
         )
+    later = _later_marked([g for g in gates if g not in own], gate)
+    if later:
+        ids = ", ".join(str(g.get("id")) for g in later)
+        return (
+            f"{bead}'s publication gate {gate['id']} does not decide: a later gate ({ids}) says "
+            f"{PUBLISH_GATE_MARKER} in other words than bh's — read it, then "
+            f"{_new_gate_commands(bead)}."
+        )
     if _is_open(gate):
         return (
             f"{bead}'s publication gate {gate['id']} is open — a human approves it with "
             f"`bd gate resolve {gate['id']} --reason {_APPROVE_REASON}`."
         )
-    if not is_approved_review_gate(gate):
+    if not _is_publish_approval(gate):
         said = str(gate.get("close_reason") or "").strip()
         closed = f"closed with {said!r}" if said else "closed without a reason"
         return (

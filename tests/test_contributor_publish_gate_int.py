@@ -94,15 +94,31 @@ def test_an_approved_gate_pushes_exactly_this_bead(hive):
     assert hive.pushed == [["github", "push", "--issues", bead]]
 
 
-@pytest.mark.parametrize("reason", ["approved by releaser/bo", "  Approved: ship it"])
-def test_the_review_approval_wording_counts(hive, reason):
+@pytest.mark.parametrize("reason", ["approved by releaser/bo", "  APPROVED ", "Approved by ann"])
+def test_the_approval_wordings_count(hive, reason):
     bead = hive.bead()
     hive.resolve(hive.bh_gate(bead), reason)
     assert hive.publish(bead) == (0, "")
 
 
 @pytest.mark.parametrize(
-    "reason", ["declined, do not publish", "", None, "done", "Closed", "not approved", "ok"]
+    "reason",
+    [
+        "declined, do not publish",
+        "",
+        None,
+        "done",
+        "Closed",
+        "not approved",
+        "ok",
+        "approved? no",
+        "approved by nobody, declined",
+        "approved, pending legal - do NOT publish yet",
+        "approvedn't",
+        "approved: ship it",
+        "approved by ann; not yet",
+        "approved by",
+    ],
 )
 def test_a_gate_closed_without_approval_refuses_and_names_the_way_on(hive, reason):
     bead = hive.bead()
@@ -123,6 +139,45 @@ def test_the_command_a_refusal_names_opens_a_gate_that_approves(hive):
     error = _refused(hive, bead)
     reason = error.split('--reason "')[1].split('"')[0]
     hive.resolve(hive.gate(bead, reason), "approved")
+    assert hive.publish(bead) == (0, "")
+
+
+def test_an_approval_is_withdrawn_by_reopening_not_by_closing_again(hive):
+    bead = hive.bead()
+    gate = hive.bh_gate(bead)
+    hive.resolve(gate, "approved")
+    hive.resolve(gate, "declined, do not publish")  # reports success, stores nothing
+    assert [g["close_reason"] for g in hive.gates() if g["id"] == gate] == ["approved"]
+    bd("reopen", gate, cwd=hive.path, capture=True)
+    assert f"gate {gate} is open" in _refused(hive, bead)
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["{reason} - declined, see the thread", "BH:PUBLISH hold: do not send"],
+)
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_later_gate_that_speaks_of_publishing_stops_an_older_approval(
+    hive, monkeypatch, note, closed
+):
+    bead = hive.bead()
+    approved = hive.bh_gate(bead)
+    hive.resolve(approved, "approved")
+    reason = f"bh:publish {bead} — human publication gate (external upstream)"
+    later = hive.gate(bead, note.format(reason=reason))
+    if closed:
+        hive.resolve(later, "declined")
+    _at(monkeypatch, {approved: "2026-01-01T00:00:00Z", later: "2026-01-02T00:00:00Z"})
+    assert f"a later gate ({later})" in _refused(hive, bead)
+
+
+def test_an_older_note_about_publishing_does_not_stop_a_newer_approval(hive, monkeypatch):
+    bead = hive.bead()
+    older = hive.gate(bead, "security: hold bh:publish until scan")
+    hive.resolve(older)
+    approved = hive.bh_gate(bead)
+    hive.resolve(approved, "approved")
+    _at(monkeypatch, {older: "2026-01-01T00:00:00Z", approved: "2026-01-02T00:00:00Z"})
     assert hive.publish(bead) == (0, "")
 
 
