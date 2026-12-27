@@ -91,6 +91,20 @@ require `--allow-unverified-launcher`), then upgrade with `bh host runtime stage
 A long-running host's HQ server stays on Dolt 2.3.5 for now: see
 [the supported Dolt version](DOLT.md#supported-dolt-version).
 
+## `bh hq init` is local unless you ask for a remote
+
+One machine needs no HQ, so nothing sets one up or points you at one on its own.
+
+- **If you relied on the derived name:** `bh hq init` used to wire `<your gh login>/beadhive-hq`
+  when `hq.remote` was unset, without asking when there was no terminal. It now creates a local HQ
+  and stops.
+- **A host whose HQ already has a remote sees no change.**
+- **To add the remote:** `bh config set hq.remote <owner>/<repo>` then `bh hq init`, or
+  `bh hq init --create` to create a private one. Set this before an unattended setup that expects
+  a remote.
+- With no HQ configured, `bh hive ready` and `bh hive onboard` no longer ask for one, and
+  `bh doctor` leaves out its HQ route and trust profile sections.
+
 ## bd 1.4.0 → 1.4.2 — a binary swap
 
 **Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
@@ -3899,7 +3913,7 @@ Factory HQ (`~/.beadhive/hq/`) is the fleet's durable, remote-backed store — f
 
 | Command | Does |
 |---|---|
-| `bh hq init [--create] [--dry-run]` | Stand up (or idempotently re-wire) HQ: `bd`-init the local store (first run only), take a verified pre-push backup, scaffold `fleet.yaml`/`workspace.toml`/`hosts/`, then wire + push the remote. `--create` makes the remote as a private, empty repo when it doesn't exist yet. |
+| `bh hq init [--create] [--dry-run]` | `bd`-init the local HQ store (first run only). Only with `hq.remote` set or `--create`: take a verified pre-push backup, scaffold `fleet.yaml`/`workspace.toml`/`hosts/`, then wire + push the remote. `--create` makes the remote as a private, empty repo when it doesn't exist yet. |
 | `bh hq clone` | Bootstrap a **second** host with no local HQ: clone `main`, hydrate bead state from `refs/dolt/data`, register the `local/factory/hq` identity. Refuses if `~/.beadhive/hq` already exists — never clobbers. |
 | `bh hq push [--dry-run]` | Git mode commits/publishes tracked HQ config and HQ-owned Beads; SQL mode publishes only HQ Beads state. It never refreshes the hub aggregate; run `bh sync` for that. |
 | `bh hq status` | Read-only ahead/behind for both halves against the wired remote. |
