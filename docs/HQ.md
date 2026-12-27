@@ -665,17 +665,29 @@ certificate when `hq.api.operator_cert` is set.
   or a trusted fleet whose authority is operator-signed), bh stops before the apply, changes
   nothing, and tells you to publish over the SQL route (`BH_HQ_ROUTE=sql`).
 - Frame grants the publication fences are printed before the apply, which then continues.
-- A `stale_revision` that persists after reading the config again means hq-service still serves
-  the config head of the last rebind: run `bh hq authority rebind`.
+- A `stale_revision` names `bh hq authority rebind`. Read the config again and rerun; if it is
+  refused again, hq-service still serves the config head of the last rebind, so rebind.
+- A snapshot that is already the committed config succeeds with nothing published and nothing
+  applied.
+- `mode-*` and `profile-*` given `--operator-key`, and those that raise trust (`mode-trusted`,
+  `profile-open`, `profile-trusted`, or any profile looser than the one this host knows), are
+  refused on this route before any request: run them with `BH_HQ_ROUTE=sql`.
 - hq-service refuses to add or change a workspace document, and YAML outside what a ruamel
   publisher emits (comments, non-ASCII, tags, anchors, block scalars); use the SQL route for
   those.
+
+**When the apply is refused** with a code hq-service can also answer after committing the config
+(`stale_revision`, `working_set_dirty`), bh reads the committed config and asks for a fresh plan,
+which writes nothing. It then says which holds: nothing was changed, the config is committed but
+the authority is not bound to it (`bh hq authority rebind`), or it cannot be told.
 
 **When the reply to the apply is lost or unreadable**, bh sends the same bytes again, then
 compares the committed config with what it sent. If neither settles it, the command fails with
 "the outcome is unknown" and the publication id; read the config again and rerun if the change is
 missing. The apply body holds the whole fleet config and is kept, readable by its owner only, in
-`$BH_HOME/state/hq-publications/<publication id>.json`; it is removed once the outcome is known.
+`$BH_HOME/state/hq-publications/<publication id>.json`; it is removed once the outcome is known
+or it can no longer be applied. bh refuses a `hq-publications` directory that is a symlink, is not
+yours or is looser than 0700.
 A body left by an unknown outcome stays until you delete it. No command resends it.
 
 ### Fleet-config edits and the bound head {#config-edit-tolerance}

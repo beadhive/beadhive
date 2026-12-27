@@ -17,7 +17,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from beadhive import hq_control_plane
+from beadhive import hq_control_plane, hq_trust_profile
 from beadhive.cli import app
 from beadhive.hq_api_operator import signer as operator_signer
 from beadhive.hq_port import HqOutcomeUnknown, HqRefused, HqUnavailable
@@ -46,6 +46,7 @@ from test_hq_api_route_plane import (
 __all__ = ["api_host", "no_sql", "service"]  # fixtures of the api route tests
 
 PUBLICATION = "0f7a1c2e-5b3d-4e8a-9c1f-2a4b6c8d0e1f"
+AFTER = "after0123456789abcdef"
 CHANGED = FLEET_YAML.replace("delimiter: '/'", "delimiter: '-'")
 
 
@@ -67,14 +68,14 @@ class ConfigStub:
         record = {**AUTHORITY["record"], "config_head": self.config_head}
         return {**AUTHORITY, "head": self.authority_head, "record": record}
 
-    def error(self, status, code, reason):
+    def error(self, status, code, reason, retryable=False):
         return httpx.Response(
             status,
             json={
                 "error": {
                     "code": code,
                     "message": code,
-                    "retryable": False,
+                    "retryable": retryable,
                     "details": {"reason": reason},
                 }
             },
@@ -96,8 +97,11 @@ class ConfigStub:
 
     def _plan(self, body):
         if body["expected_config_head"] != self.config_head:
-            return self.error(409, "stale_revision", "the config head moved; read it again")
-        record = {"revision": 8, "config_head": "head-2"}
+            moved = f"the config head is {self.config_head[:12]}, not the expected_config_head"
+            return self.error(409, "stale_revision", moved, retryable=True)
+        publish = [(d["path"], d["content"]) for d in body["documents"]] != self.documents
+        after = AFTER if publish else self.config_head
+        record = {"revision": 8, "config_head": after}
         signing = base64.b64encode(AUTHORITY_DOMAIN + canonical(record, limit=1 << 20))
         return httpx.Response(
             200,
@@ -105,14 +109,17 @@ class ConfigStub:
                 "outcome": "planned",
                 "revision": self.authority_head,
                 "config_head": self.config_head,
-                "config_head_after": "head-2",
+                "config_head_after": after,
                 "record": record,
                 "signing_input": signing.decode(),
                 "issued_at": 100,
                 "expires_at": 1000,
                 "signature_needed": self.signature_needed,
                 "summary": {"fenced": self.fenced},
-                "config_publication": {"publish": True, "publication_id": PUBLICATION},
+                "config_publication": {
+                    "publish": publish,
+                    "publication_id": PUBLICATION if publish else "",
+                },
             },
         )
 
@@ -120,11 +127,13 @@ class ConfigStub:
         if raw == self.committed_body:
             if body.get("signature"):
                 return httpx.Response(200, json={"outcome": "replayed", "revision": "auth-10"})
-            return self.error(409, "stale_revision", "the config head moved; read it again")
+            moved = f"the config head is {self.config_head[:12]}, not the expected_config_head"
+            return self.error(409, "stale_revision", moved, retryable=True)
         if body["expected_config_head"] != self.config_head:
-            return self.error(409, "stale_revision", "the config head moved; read it again")
+            moved = f"the config head is {self.config_head[:12]}, not the expected_config_head"
+            return self.error(409, "stale_revision", moved, retryable=True)
         self.documents = [(d["path"], d["content"]) for d in body["documents"]]
-        self.config_head, self.authority_head = "head-2", "auth-10"
+        self.config_head, self.authority_head = AFTER, "auth-10"
         self.committed_body = raw
         return httpx.Response(200, json={"outcome": "accepted", "revision": "auth-10"})
 
@@ -174,7 +183,7 @@ def _publish(content=CHANGED, head="head-1"):
 
 def test_one_changed_key_is_published_and_read_back(home, stub):
     snapshot = _publish()
-    assert snapshot.commit_revision == "head-2"
+    assert snapshot.commit_revision == AFTER
     assert [d.content for d in snapshot.documents if d.path == "fleet.yaml"] == [CHANGED]
     plan = json.loads(stub.sent("/config/plan")[0])
     assert plan["expected_config_head"] == "head-1" and "can_sign" not in plan
@@ -223,7 +232,7 @@ def test_a_signer_signs_the_record_the_plan_names(tmp_path, stub):
 
 
 def test_a_signing_input_that_is_not_the_record_is_refused_unsigned(tmp_path, stub):
-    planned = stub._plan({"expected_config_head": "head-1"}).json()
+    planned = stub._plan({"expected_config_head": "head-1", "documents": []}).json()
     stub.plan_answer = httpx.Response(200, json={**planned, "signing_input": "cGxhbnRlZA=="})
 
     def never(record):
@@ -395,7 +404,7 @@ def _recover(adapter):
 def test_recover_sends_a_stored_body_inside_the_plan_window(tmp_path, stub):
     store = _stored(tmp_path)
     assert _recover(_adapter(tmp_path, stub))["outcome"] == "accepted"
-    assert store.load(PUBLICATION) is None and stub.config_head == "head-2"
+    assert store.load(PUBLICATION) is None and stub.config_head == AFTER
 
 
 @pytest.mark.parametrize("damage", ["missing", "truncated"])
@@ -427,6 +436,191 @@ def test_recover_after_the_plan_window_only_compares(tmp_path, stub, committed):
 def test_recover_refused_on_resend_is_not_reported_as_nothing_written(tmp_path, stub):
     store = _stored(tmp_path)
     stub.apply_answer = stub.error(409, "stale_revision", "the config head moved")
-    with pytest.raises(HqOutcomeUnknown, match="resend was refused stale_revision"):
+    with pytest.raises(HqOutcomeUnknown, match="stale_revision.*on a resend"):
         _recover(_adapter(tmp_path, stub))
     assert store.load(PUBLICATION) is not None
+
+
+# -- refusals that can follow the config commit ---------------------------------------------
+
+
+class _CommittedUnbound(ConfigStub):
+    """The config commits, the authority does not: the apply is refused and the reads still
+    serve the authority's own head, while the plan judges against the latest one."""
+
+    def __init__(self, code, retryable, ours=True):
+        super().__init__()
+        self.code, self.retryable, self.ours, self.latest = code, retryable, ours, None
+
+    def _plan(self, body):
+        if self.latest is None:
+            return super()._plan(body)
+        moved = f"the config head is {self.latest[:12]}, not the expected_config_head head-1"
+        return self.error(409, "stale_revision", moved, retryable=True)
+
+    def _apply(self, raw, body):
+        self.latest = AFTER if self.ours else "someoneelses0000"
+        return self.error(409, self.code, "planted", retryable=self.retryable)
+
+
+REFUSALS = [("stale_revision", True), ("working_set_dirty", False)]
+
+
+@pytest.mark.parametrize("code, retryable", REFUSALS)
+def test_a_refusal_after_the_config_commit_says_it_is_committed(tmp_path, code, retryable):
+    stub = _CommittedUnbound(code, retryable)
+    with pytest.raises(HqOutcomeUnknown) as raised:
+        _publish_through(tmp_path, stub)
+    message = str(raised.value)
+    assert f"IS committed (config head {AFTER})" in message and code in message
+    assert "bh hq authority rebind" in message and "nothing was" not in message.lower()
+    assert len(stub.sent("/config/apply")) == 1
+    assert not list((tmp_path / "publications").glob("*"))
+
+
+@pytest.mark.parametrize("code, retryable", REFUSALS)
+def test_a_refusal_over_a_head_that_moved_elsewhere_cannot_tell(tmp_path, code, retryable):
+    with pytest.raises(HqOutcomeUnknown, match="cannot be told.*|.*rebind") as raised:
+        _publish_through(tmp_path, _CommittedUnbound(code, retryable, ours=False))
+    assert "cannot be told" in str(raised.value) and "IS committed" not in str(raised.value)
+
+
+@pytest.mark.parametrize("code, retryable", REFUSALS)
+def test_a_refusal_over_an_unmoved_head_changed_nothing(tmp_path, stub, code, retryable):
+    stub.apply_answer = stub.error(409, code, "planted", retryable=retryable)
+    with pytest.raises(HqRefused, match="Nothing was changed.*bh hq authority rebind"):
+        _publish_through(tmp_path, stub)
+    assert len(stub.sent("/config/apply")) == 1
+    assert not list((tmp_path / "publications").glob("*"))
+
+
+def _publish_through(tmp_path, stub, documents=None):
+    return _adapter(tmp_path, stub).publish_config(
+        documents or (FleetConfigDocument("fleet.yaml", CHANGED),),
+        expected_revision="head-1",
+        deadline=time.monotonic() + 30,
+    )
+
+
+def test_a_stale_plan_names_the_rebind(home, stub):
+    stub.plan_answer = stub.error(409, "stale_revision", "the config head is x", retryable=True)
+    with pytest.raises(HqRefused, match="bh hq authority rebind"):
+        _publish()
+
+
+def test_an_unchanged_snapshot_succeeds_twice_and_applies_nothing(home, stub):
+    for _ in range(2):
+        result = CliRunner().invoke(app, ["config", "set", "delimiter", "-", "--scope", "fleet"])
+        assert result.exit_code == 0, result.output
+    assert len(stub.sent("/config/apply")) == 1
+
+
+# -- nothing reached the service --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["connect", "gateway-401", "gateway-403"])
+def test_no_send_that_could_be_processed_is_not_unknown(tmp_path, stub, how):
+    def answer(request):
+        if not request.url.path.endswith("/config/apply"):
+            return stub(request)
+        if how == "connect":
+            raise httpx.ConnectError("planted refused", request=request)
+        return httpx.Response(int(how[-3:]), json={"error": "planted"})
+
+    with pytest.raises(HqUnavailable, match="no apply reached hq-service"):
+        _publish_through(tmp_path, answer)
+    assert not list((tmp_path / "publications").glob("*"))
+
+
+def test_a_refused_connect_after_a_lost_send_stays_unknown(tmp_path, stub):
+    sends = []
+
+    def answer(request):
+        if not request.url.path.endswith("/config/apply"):
+            return stub(request)
+        sends.append(request)
+        if len(sends) == 1:
+            raise httpx.ReadTimeout("planted", request=request)
+        raise httpx.ConnectError("planted refused", request=request)
+
+    with pytest.raises(HqOutcomeUnknown):
+        _publish_through(tmp_path, answer)
+
+
+@pytest.mark.parametrize("how", ["loose", "symlink"])
+def test_a_publication_directory_others_can_reach_is_refused(tmp_path, stub, how):
+    directory = tmp_path / "publications"
+    if how == "loose":
+        directory.mkdir()
+        directory.chmod(0o750)
+    else:
+        (tmp_path / "elsewhere").mkdir(mode=0o700)
+        directory.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(HqUnavailable, match="mode 0700, not a symlink"):
+        _publish_through(tmp_path, stub)
+    assert stub.sent("/config/apply") == []
+    assert PublicationStore(directory).load(PUBLICATION) is None
+
+
+def test_recover_over_another_head_does_not_claim_nothing_was_written(tmp_path, stub):
+    _stored(tmp_path)
+    with pytest.raises(HqOutcomeUnknown, match="different config head") as raised:
+        _adapter(tmp_path, stub).recover_publication(
+            PUBLICATION, expected_revision="head-0", deadline=time.monotonic() + 30
+        )
+    assert "nothing was" not in str(raised.value).lower() and stub.calls == []
+
+
+# -- the mode and profile verbs on this route --------------------------------------------------
+
+#: verb -> refused on the api route before any request, with no key.
+VERBS = {
+    "mode": False,
+    "mode-signed": False,
+    "mode-trusted": True,
+    "profile": False,
+    "profile-open": True,
+    "profile-trusted": True,
+    "profile-verified": False,
+    "profile-attested": False,
+}
+
+
+@pytest.mark.parametrize("verb", sorted(VERBS))
+def test_a_verb_given_a_key_is_refused_before_any_request(home, stub, tmp_path, verb):
+    argv = ["hq", "authority", verb, "--confirm", "--operator-key", str(tmp_path / "no-such-key")]
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
+    # Only the config read every command makes: the verb itself planned and applied nothing.
+    assert [call for call in stub.calls if call[0] != "GET"] == []
+
+
+@pytest.mark.parametrize("verb", sorted(v for v, refused in VERBS.items() if refused))
+def test_a_verb_that_raises_trust_is_refused_before_any_request(home, stub, verb):
+    result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
+    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
+    # Only the config read every command makes: the verb itself planned and applied nothing.
+    assert [call for call in stub.calls if call[0] != "GET"] == []
+
+
+@pytest.mark.parametrize("verb", ["mode-signed", "profile-verified", "profile-attested"])
+def test_a_signed_host_is_sent_to_sql_not_asked_for_a_key(home, stub, verb):
+    result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
+    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
+    assert [call for call in stub.calls if call[0] != "GET"] == []
+
+
+@pytest.mark.parametrize("known, verb", [("attested", "profile-verified")])
+def test_a_profile_looser_than_the_known_one_is_refused(home, stub, monkeypatch, known, verb):
+    monkeypatch.setattr(hq_trust_profile, "current", lambda: known)
+    result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
+    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
+    assert [call for call in stub.calls if call[0] != "GET"] == []
+
+
+def test_mode_signed_on_the_api_route_prints_no_git_hq_note(home, stub, monkeypatch):
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")  # a signed host needs the key
+    stub.documents = [("fleet.yaml", FLEET_YAML + "  default_authority_mode: trusted\n")]
+    result = CliRunner().invoke(app, ["hq", "authority", "mode-signed", "--confirm"])
+    assert result.exit_code == 0, result.output
+    assert "Git HQ" not in result.output and '"published": true' in result.output

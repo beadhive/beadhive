@@ -1,0 +1,99 @@
+{
+  "name": "config-publish-invalid-path",
+  "source": "normative HTTP; records from beadhive hq_control_plane.renew/_rebind_frame_grant, frame_release_policy.prepare, hq_sql_operator.publish, hq_hive_policy.project_hive_policies; docs/DESIGN.md Operator publication",
+  "kind": "operator",
+  "note": "a path outside the config document kinds",
+  "now": 1793000000,
+  "attested": {
+    "principal_sub": "operator",
+    "scope": "lifecycle:operator"
+  },
+  "given": {
+    "mode": "signed",
+    "authority": "",
+    "frames": {
+      "frame-a": {
+        "active": {
+          "authority": {
+            "frame_id": "frame-a",
+            "holder_identity": "host-a",
+            "instance_ref": "inst-host-a",
+            "epoch": 3,
+            "key_fingerprint": "SHA256:1q5K4UDGff5thSkGT6jJnfmW/0F7wk3KvbPYlCIx8Nw",
+            "audience": "hq",
+            "config_revision": "cfg-1",
+            "candidate_expires_at": null
+          },
+          "state": "active",
+          "cordoned": false,
+          "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHj/j/YOvfch7uS6hONz0fFlIB+ekYf4wWuBWPRDasAA",
+          "desired": {
+            "release": {
+              "id": "rel-1",
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "caps": {
+              "isolation": "container",
+              "trust_zone": "self-hosted",
+              "arch": "x86_64",
+              "harnesses": [
+                "claude"
+              ],
+              "max_sessions": 2
+            },
+            "profile": "reviewed",
+            "declared": true
+          },
+          "receipt": {
+            "sequence": 0,
+            "sha": "",
+            "first_seen": null,
+            "consecutive": 0,
+            "lease": null,
+            "registration": null
+          },
+          "drain_deadline": null
+        },
+        "candidate": null,
+        "retired": [],
+        "epoch_floor": 3
+      }
+    },
+    "config": {
+      "documents": [
+        {
+          "path": "fleet.yaml",
+          "content": "{\"managed_repos\": [{\"provider\": \"github\", \"org\": \"beadhive\", \"repo\": \"p1-repo\", \"prefix\": \"p1\", \"kind\": \"org-native\", \"frame_policy\": {\"config_revision\": \"cfg-2\", \"evict_after_s\": 600}}, {\"provider\": \"github\", \"org\": \"beadhive\", \"repo\": \"p2-repo\", \"prefix\": \"p2\", \"kind\": \"org-native\", \"frame_policy\": {\"config_revision\": \"cfg-2\", \"evict_after_s\": 900, \"requires\": {\"isolation\": \"container\"}}}]}"
+        },
+        {
+          "path": "hosts/host-z.yaml",
+          "content": "{\"state\": \"active\", \"identity\": {\"kind\": \"none\", \"value\": \"\"}, \"capacity\": {}, \"harnesses\": {}, \"remote_only_hives\": [], \"host_id\": \"host-z\", \"label\": \"host-z\", \"os\": \"linux\", \"arch\": \"x86_64\", \"role\": \"executor\"}"
+        }
+      ]
+    },
+    "registry": [],
+    "liveness": false,
+    "derive": [],
+    "provisioned": [],
+    "pairs": [],
+    "incarnations": [],
+    "inboxes": [],
+    "history": [],
+    "working": [],
+    "floors": [],
+    "receipts": [],
+    "registrations": [],
+    "observations": []
+  },
+  "op": "config-publish",
+  "frame": "",
+  "plan": {
+    "body": "{\"documents\":[{\"path\":\"fleet.yaml\",\"content\":\"{\\\"managed_repos\\\": [{\\\"provider\\\": \\\"github\\\", \\\"org\\\": \\\"beadhive\\\", \\\"repo\\\": \\\"p1-repo\\\", \\\"prefix\\\": \\\"p1\\\", \\\"kind\\\": \\\"org-native\\\", \\\"frame_policy\\\": {\\\"config_revision\\\": \\\"cfg-3\\\", \\\"evict_after_s\\\": 1200}}, {\\\"provider\\\": \\\"github\\\", \\\"org\\\": \\\"beadhive\\\", \\\"repo\\\": \\\"p2-repo\\\", \\\"prefix\\\": \\\"p2\\\", \\\"kind\\\": \\\"org-native\\\", \\\"frame_policy\\\": {\\\"config_revision\\\": \\\"cfg-2\\\", \\\"evict_after_s\\\": 900, \\\"requires\\\": {\\\"isolation\\\": \\\"container\\\"}}}]}\"},{\"path\":\"hosts/host-z.yaml\",\"content\":\"{\\\"state\\\": \\\"active\\\", \\\"identity\\\": {\\\"kind\\\": \\\"none\\\", \\\"value\\\": \\\"\\\"}, \\\"capacity\\\": {}, \\\"harnesses\\\": {}, \\\"remote_only_hives\\\": [], \\\"host_id\\\": \\\"host-z\\\", \\\"label\\\": \\\"host-z\\\", \\\"os\\\": \\\"linux\\\", \\\"arch\\\": \\\"x86_64\\\", \\\"role\\\": \\\"executor\\\"}\"},{\"path\":\"etc/passwd\",\"content\":\"\"}],\"expected_config_head\":\"$CONFIG_HEAD\"}",
+    "expect": {
+      "status": 400,
+      "code": "config_invalid",
+      "retryable": false,
+      "reason": "config document path"
+    }
+  }
+}

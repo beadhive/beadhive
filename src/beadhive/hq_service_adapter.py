@@ -41,6 +41,7 @@ import logging
 import os
 import re
 import ssl
+import stat
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -265,6 +266,24 @@ def _operator_client(
 PUBLICATION_SENDS = 3
 #: The largest ``/config/apply`` reply read; hq-service answers with a revision and an outcome.
 MAX_CONFIG_REPLY = 8 * 1024 * 1024
+#: The apply refusals hq-service v0.1.14 makes only before the config commit
+#: (``store/operator_manifest.go``). Any other (``stale_revision``, ``working_set_dirty``) can
+#: also answer after it, so it proves nothing until the config head is read.
+PRE_COMMIT_REFUSALS = frozenset(
+    {
+        "bad_request",
+        "config_invalid",
+        "manifest_in_use",
+        "operator_apply_disabled",
+        "operator_signature_invalid",
+        "operator_signature_required",
+        "operator_state_invalid",
+        "plan_expired",
+        "plan_mismatch",
+    }
+)
+#: hq-service names a moved config head by its first characters (``store`` ``short``).
+_SHORT_HEAD = 12
 
 
 # ---- the stored apply body of a config publication (bh-ww127d, gap G8) -----------------
@@ -307,10 +326,20 @@ class PublicationStore:
             raise ValueError("publication id is not a UUID")
         return self._directory / f"{publication_id}.json"
 
+    def _check_directory(self) -> None:
+        """The files hold the fleet config: a symlinked, shared or foreign directory is
+        refused, never repaired."""
+        info = os.lstat(self._directory)
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+            raise PermissionError(
+                f"{self._directory} must be your own directory, mode 0700, not a symlink"
+            )
+
     def save(self, stored: Stored) -> None:
         """Write atomically and durably before anything is sent; raises ``OSError``."""
         path = self.path(stored.publication_id)
         self._directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._check_directory()
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         payload = {
             "v": PUBLICATION_STATE_VERSION,
@@ -333,6 +362,7 @@ class PublicationStore:
     def load(self, publication_id: str) -> Stored | None:
         """The stored body, or ``None`` when it is missing, truncated or not what was saved."""
         try:
+            self._check_directory()
             raw = json.loads(self.path(publication_id).read_text(encoding="utf-8"))
             if raw["v"] != PUBLICATION_STATE_VERSION or raw["publication_id"] != publication_id:
                 return None
@@ -352,6 +382,12 @@ class PublicationStore:
             self.path(publication_id).unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _unsent(exc: HqError) -> HqError:
+    """Mark *exc* as answering a request hq-service cannot have processed."""
+    exc.unsent = True  # type: ignore[attr-defined]
+    return exc
 
 
 def _no_route(method: str) -> HqUnavailable:
@@ -420,7 +456,7 @@ class HqServiceAdapter:
         """
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise HqDeadline("deadline spent before the request")
+            raise _unsent(HqDeadline("deadline spent before the request"))
         headers = {DEADLINE_HEADER: str(max(1, int(remaining * 1000)))}
         kwargs: dict[str, Any] = {"headers": headers, "timeout": remaining}
         if raw_body is not None:
@@ -436,8 +472,8 @@ class HqServiceAdapter:
             response = client.request(method, PREFIX + path, **kwargs)
         except (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ConnectError) as exc:
             if isinstance(exc, httpx.ConnectError) or time.monotonic() < deadline:
-                raise HqUnavailable(f"hq-service unreachable: {exc}") from exc
-            raise HqDeadline("deadline ran out connecting") from exc
+                raise _unsent(HqUnavailable(f"hq-service unreachable: {exc}")) from exc
+            raise _unsent(HqDeadline("deadline ran out connecting")) from exc
         except httpx.TimeoutException as exc:  # read/write timeout: the body was sent
             if write:
                 raise HqOutcomeUnknown(
@@ -461,14 +497,17 @@ class HqServiceAdapter:
             )
         except HqGatewayForbidden as exc:
             _tag_envelope(exc, response)
+            _unsent(exc)
             if not operator:
                 raise
             hint = OPERATOR_CERT_SET_HINT if self._operator_factory else OPERATOR_CERT_UNSET_HINT
             hinted = HqGatewayForbidden(exc.reason, f"{exc} ({hint})")
             _tag_envelope(hinted, response)
-            raise hinted from exc
+            raise _unsent(hinted) from exc
         except HqError as exc:
             _tag_envelope(exc, response)
+            if response.status_code in (401, 403):  # refused before any handling
+                _unsent(exc)
             raise
 
     def _operator(self) -> httpx.Client:
@@ -1085,6 +1124,7 @@ class HqServiceAdapter:
         domain: bytes,
         deadline: float,
         expected_revision: str | None,
+        definite: frozenset[str] = frozenset(),
     ) -> dict:
         """``POST {route}/plan``: the service's plan, checked before anything is signed.
 
@@ -1103,6 +1143,7 @@ class HqServiceAdapter:
                 deadline=deadline,
                 expected_revision=expected_revision,
                 envelope_errors=True,
+                definite=definite,
             )
             dropped = False
         except HqRefused as exc:
@@ -1380,7 +1421,8 @@ class HqServiceAdapter:
         cannot be stored. ``vet`` sees the plan (``summary.fenced``) before the apply. Returns
         ``{publication_id, revision, outcome, fenced}``; a reply that does not say the
         publication was accepted is :class:`HqOutcomeUnknown` unless the committed config is
-        confirmed to be the one sent."""
+        confirmed to be the one sent. A snapshot that is already the committed config is
+        ``outcome: "unchanged"`` with no publication id and nothing applied."""
         if self._publication_store is None:
             raise HqUnavailable("no publication store: nothing was sent")
         request: dict[str, Any] = {
@@ -1395,11 +1437,23 @@ class HqServiceAdapter:
             domain=AUTHORITY_DOMAIN,
             deadline=deadline,
             expected_revision=None,  # the plan's head is the authority's, not the config's
+            definite=frozenset({"stale_revision"}),  # retryable on the wire, final here
         )
         if plan.get("config_head") != expected_revision:
             raise HqRefused("stale_revision", "the plan was made at a different config head")
         publication = plan.get("config_publication")
         publication = publication if isinstance(publication, dict) else {}
+        if publication.get("publish") is False and plan.get("config_head_after") == (
+            expected_revision
+        ):
+            # Nothing to commit. The apply would only re-sign the authority, which already
+            # binds this head: the expected head is the one the verified read was bound to.
+            return {
+                "publication_id": None,
+                "revision": plan.get("revision"),
+                "outcome": "unchanged",
+                "fenced": [],
+            }
         publication_id = publication.get("publication_id")
         if not valid_publication_id(publication_id):
             raise HqUnavailable("hq-service config plan carries no publication id")
@@ -1424,7 +1478,7 @@ class HqServiceAdapter:
             store.save(stored)
         except OSError as exc:
             raise HqUnavailable(
-                f"the apply body could not be stored ({type(exc).__name__})"
+                f"the apply body could not be stored ({type(exc).__name__}: {exc})"
             ) from None
         fenced = (plan.get("summary") or {}).get("fenced") or []
         result = self._send_publication(store, stored, deadline=deadline, first=True)
@@ -1445,9 +1499,13 @@ class HqServiceAdapter:
                 self._unknown(publication_id, "its stored apply body is missing or unreadable"),
             )
         if stored.expected_config_head != expected_revision:
-            raise HqRefused(
-                "revision_conflict",
-                "the stored publication was made over a different config head",
+            raise HqOutcomeUnknown(
+                expected_revision,
+                self._unknown(
+                    publication_id,
+                    "the stored body was made over a different config head than the one given, "
+                    "so it was not sent",
+                ),
             )
         if self._clock() >= stored.saved_at + PLAN_WINDOW_S:
             confirmed = self._confirm_publication(stored, deadline=deadline)
@@ -1473,9 +1531,10 @@ class HqServiceAdapter:
         )
 
     def _send_publication(self, store: Any, stored: Any, *, deadline: float, first: bool) -> dict:
-        """Send the stored bytes, again after a lost reply. A refusal is definite (nothing
-        written, the body removed) only when it answers the very first send."""
-        why = ""
+        """Send the stored bytes, again after a lost reply. ``outstanding`` is whether an
+        earlier send may still have been processed: until then nothing is proven by a refusal,
+        nor after it that nothing was written."""
+        why, outstanding = "", not first
         for attempt in range(PUBLICATION_SENDS):
             # A read timeout spends its whole allowance, so each send gets only its share of
             # what is left: the resends and the comparison keep theirs.
@@ -1492,15 +1551,18 @@ class HqServiceAdapter:
                     commit_write=True,
                     envelope_errors=True,
                     max_reply=MAX_CONFIG_REPLY,
+                    definite=frozenset({"stale_revision"}),  # no resend can succeed
                 )
             except HqRefused as exc:
-                if first and attempt == 0:
+                if not outstanding and exc.code in PRE_COMMIT_REFUSALS:
                     store.remove(stored.publication_id)
                     raise
-                why = f"a resend was refused {exc.code}"
-                break
+                return self._after_refusal(
+                    store, stored, exc, deadline=deadline, outstanding=outstanding
+                )
             except HqError as exc:
-                why = f"{type(exc).__name__} on the apply"
+                why = f"{type(exc).__name__} on the apply: {exc}"
+                outstanding = outstanding or not getattr(exc, "unsent", False)
                 continue
             revision = payload.get("revision") if isinstance(payload, dict) else None
             outcome = payload.get("outcome") if isinstance(payload, dict) else None
@@ -1511,7 +1573,10 @@ class HqServiceAdapter:
                     "revision": revision,
                     "outcome": outcome,
                 }
-            why = "the apply reply does not say it was accepted"
+            why, outstanding = "the apply reply does not say it was accepted", True
+        if not outstanding:
+            store.remove(stored.publication_id)
+            raise HqUnavailable(f"no apply reached hq-service ({why})")
         confirmed = self._confirm_publication(stored, deadline=deadline)
         if confirmed is not None:
             store.remove(stored.publication_id)
@@ -1519,6 +1584,80 @@ class HqServiceAdapter:
         raise HqOutcomeUnknown(
             stored.expected_config_head, self._unknown(stored.publication_id, why)
         )
+
+    def _after_refusal(
+        self,
+        store: Any,
+        stored: Any,
+        refusal: HqRefused,
+        *,
+        deadline: float,
+        outstanding: bool,
+    ) -> dict:
+        """A refusal that may answer a publication already committed: read what is committed,
+        and say only what that proves. The body is removed once no send of it can matter."""
+        confirmed = self._confirm_publication(stored, deadline=deadline)
+        if confirmed is not None:
+            store.remove(stored.publication_id)
+            return confirmed
+        moved = self._config_head_moved(stored, deadline=deadline)
+        refused = f"hq-service refused the apply {refusal.reason}"
+        if moved is None:
+            why = f"{refused}, and the config head could not be read"
+        elif moved == "":
+            if not outstanding:
+                store.remove(stored.publication_id)
+                raise HqRefused(
+                    refusal.code,
+                    f"{refused}. Nothing was changed: hq-service's latest config is still the "
+                    "one this was made from. Run the command again; if it is refused again, run "
+                    "`bh hq authority rebind`",
+                )
+            why = f"{refused} on a resend; the config head has not moved so far"
+        else:
+            store.remove(stored.publication_id)
+            made = str(json.loads(stored.body).get("record", {}).get("config_head") or "")
+            if made and f"the config head is {made[:_SHORT_HEAD]}," in moved:
+                state = (
+                    f"this publication's config IS committed (config head {made}), but the "
+                    "authority is not bound to it, so hosts still read the previous config. Run "
+                    "`bh hq authority rebind`, then read the config"
+                )
+            else:
+                state = (
+                    f"the config head has moved ({moved}), and whether this change is committed "
+                    "cannot be told from here. Run `bh hq authority rebind`, then read the "
+                    "config and run the command again if the change is missing"
+                )
+            raise HqOutcomeUnknown(
+                stored.expected_config_head,
+                f"fleet config publication {stored.publication_id}: {refused}: {state}",
+            )
+        raise HqOutcomeUnknown(
+            stored.expected_config_head, self._unknown(stored.publication_id, why)
+        )
+
+    def _config_head_moved(self, stored: Any, *, deadline: float) -> str | None:
+        """Ask with a plan, which writes nothing and is judged against the latest config head:
+        ``""`` still the stored publication's, the service's reason when it is not, ``None``
+        when that cannot be told."""
+        body = json.loads(stored.body)
+        request = {key: body.get(key) for key in ("documents", "expected_config_head")}
+        try:
+            _, plan = self._call(
+                "POST",
+                "/config/plan",
+                request,
+                deadline=deadline,
+                envelope_errors=True,
+                definite=frozenset({"stale_revision"}),
+            )
+        except HqRefused as exc:
+            return exc.reason if "config head" in exc.reason else None
+        except HqError:
+            return None
+        same = isinstance(plan, dict) and plan.get("config_head") == stored.expected_config_head
+        return "" if same else None
 
     def _confirm_publication(self, stored: Any, *, deadline: float) -> dict | None:
         """``{publication_id, revision, outcome: "confirmed"}`` when the verified committed

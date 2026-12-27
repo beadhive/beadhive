@@ -3766,9 +3766,14 @@ class ApiConfigStore:
         try:
             return self.load_snapshot()
         except (HqUnavailable, HqRefused, HqDeadline, ControlPlaneError) as exc:
+            done = (
+                "needed no change"
+                if result["outcome"] == "unchanged"
+                else f"publication {result['publication_id']} was accepted"
+            )
             raise ControlPlaneError(
-                f"fleet config publication {result['publication_id']} was accepted at authority "
-                f"revision {result['revision']}, but reading it back failed: {exc}"
+                f"fleet config {done} at authority revision {result['revision']}, but reading it "
+                f"back failed: {exc}"
             ) from exc
 
     def load_snapshot_or_cached(self, *, warn=None):
@@ -4045,7 +4050,7 @@ class ApiControlPlane:
             )
         except HqRefused as exc:
             hint = ""
-            if exc.code == "stale_revision":
+            if exc.code == "stale_revision" and "authority rebind" not in exc.reason:
                 hint = (
                     ". Read the config again and rerun; if it is refused again, hq-service still "
                     "serves the config head of the last rebind: run `bh hq authority rebind`"

@@ -31,6 +31,21 @@ def _sql(plane) -> bool:
     return hasattr(plane, "_runtime_authority")
 
 
+def _api(plane) -> bool:
+    return getattr(plane, "config_backend", None) == "api"
+
+
+def _refuse_on_api(plane, *, operator_key, needs_key: bool = False) -> None:
+    """The api route does not sign fleet publications yet: a verb given a key, or one that
+    needs a key (it raises trust, or this host is in signed mode), is refused before any
+    request rather than published unsigned or told to pass a key this route refuses."""
+    if _api(plane) and (operator_key or needs_key):
+        raise ControlPlaneError(
+            "bh does not sign fleet publications on hq.route: api yet, so this verb is refused "
+            "here and nothing was requested: run the same command with BH_HQ_ROUTE=sql"
+        )
+
+
 def with_fleet_default(documents, value: str) -> tuple:
     """`documents` with ``fleet.yaml``'s ``hq.default_authority_mode`` set to `value`
     (``signed`` removes the key, so a fleet back on signed is readable by 0.23.x again, unless
@@ -118,6 +133,11 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
     if value not in authority_mode.FLEET_MODES:
         raise ControlPlaneError(f"fleet authority mode must be signed|trusted (got {value!r})")
     key = str(operator_key) if operator_key else ""
+    _refuse_on_api(
+        plane,
+        operator_key=key,
+        needs_key=value == "trusted" or authority_mode.key_required(key),
+    )
     if value == "trusted" and not key and not authority_mode.fleet_trusted():
         raise ControlPlaneError(
             "raising the fleet default to trusted needs the operator key once (--operator-key): "
@@ -152,7 +172,7 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
             "authority until it is re-signed: bh hq authority rebind --operator-key <key> "
             "--confirm"
         )
-    elif not _sql(plane) and published:
+    elif not _sql(plane) and not _api(plane) and published:
         result["note"] = (
             "Git HQ frames learn the new default on their next configuration read "
             "(bh hq authority mode on the frame) or when they meet an unsigned record"
@@ -163,6 +183,7 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
 def mode_cmd(value, *, operator_settings=None, operator_key=None, confirm=False, max_duration=None):
     plane = hq_operator_settings.select_plane(operator_settings)
     if not value:
+        _refuse_on_api(plane, operator_key=operator_key)
         return show(plane)
     if not confirm:
         raise ControlPlaneError("operator mutation requires --confirm")
@@ -301,6 +322,13 @@ def set_profile(plane, value: str, *, operator_key: str = "", ceiling=None) -> d
         raise ControlPlaneError(str(exc)) from None
     key = str(operator_key) if operator_key else ""
     known = hq_trust_profile.current()
+    _refuse_on_api(
+        plane,
+        operator_key=key,
+        needs_key=value in hq_trust_profile.TRUSTED_PROFILES
+        or trust_profiles.looser(value, known)
+        or authority_mode.key_required(key),
+    )
     if trust_profiles.looser(value, known) and not key:
         raise ControlPlaneError(
             f"raising the fleet trust profile from {known} to {value} needs the operator key "
@@ -347,6 +375,7 @@ def profile_cmd(
     """``bh hq authority profile`` (show) / ``profile-<name> --confirm`` (publish)."""
     plane = hq_operator_settings.select_plane(operator_settings)
     if not value:
+        _refuse_on_api(plane, operator_key=operator_key)
         return show_profile(plane)
     if not confirm:
         raise ControlPlaneError("operator mutation requires --confirm")
