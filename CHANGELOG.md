@@ -13,6 +13,34 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.17 (2026-12-27)
+
+### Feat
+
+- **hive**: add --discard to archive prune, in wire release 2.49.0
+
+### Fix
+
+- **tests**: pass the store env at bd init, and widen the stateful probe
+- **hive**: a server that ended since it was listed is not could-not-tell
+- **hive**: leave another user's unread Dolt server out, and read what one holds open
+- **hive**: a Dolt server is the clone's own only if all it uses is inside
+- **hive**: assess a clone without starting a Dolt server, and stop its own
+- **work**: refuse to land an epic while a gate that names it is open (bh-6strrt)
+- **work**: raise for an absent bd from the gate reads under strict reads (bh-ya4lu5)
+- **work**: refuse a land or claim when the gates cannot be read (bh-ya4lu5)
+- **tests**: spawn under the shared guard in every unit test (bh-1r2cmr)
+- **tests**: read the file system type on Linux only in the worktree-root test (bh-1r2cmr)
+- **hive**: close the prune review findings on stores, remotes and worktrees
+- **hive**: annotated tags no longer keep an archive; name what goes unasked
+- **hive**: prune only holds what exists nowhere else
+- **safety**: count commits only a tag, note or other ref reaches
+- **hive**: archive prune keeps archived clones that hold unique work
+
+### Refactor
+
+- **hive**: move the offline Dolt store check into adapters
+
 ## v0.54.16 (2026-12-27)
 
 ### Feat
