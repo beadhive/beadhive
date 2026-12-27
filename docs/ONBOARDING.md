@@ -453,7 +453,7 @@ mkdir -p "${GIT_WORKSPACE:-$HOME/workspace}"
 cd "${GIT_WORKSPACE:-$HOME/workspace}"
 ```
 
-`$GIT_WORKSPACE` is the canonical HQ launch directory. The `setup` skill sets it to
+`$GIT_WORKSPACE` is the directory to start your sessions from. The `setup` skill sets it to
 `~/workspace` if unset. When you open a Claude session from this directory, the dispatcher
 and related roles discover your hives automatically.
 
