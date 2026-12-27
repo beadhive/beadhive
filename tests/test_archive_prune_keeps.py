@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from beadhive import archive, dolt_offline
+from beadhive import archive
+from beadhive.adapters import dolt_offline
 from beadhive.cli import app
 from test_hive_archive import _cli_prune_env, _make_archived_repo
 from test_safety_refs_off_remotes import _aside, _custom_ref, _local_tag, _note, _replace

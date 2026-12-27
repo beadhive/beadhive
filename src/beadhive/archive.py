@@ -24,7 +24,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import dolt_offline, precious, registry, safety
+from . import precious, registry, safety
+from .adapters import dolt_offline
 
 #: How long the check of one archive may take before it counts as unfinished.
 CHECK_SECONDS = 120.0
@@ -154,7 +155,7 @@ def what_it_holds(cfg, clone: Path, triplet: str) -> list[str]:
     These are the checks of ``hive retire --purge``: the removal check for files, hidden edits
     and submodules, the retire assessment for commits and stashes (asked only for what exists
     nowhere else), and the records of deleted worktrees.  A Beads store inside the clone goes
-    unnamed once :mod:`beadhive.dolt_offline` shows a remote has all of it.
+    unnamed once :mod:`beadhive.adapters.dolt_offline` shows a remote has all of it.
     """
     from . import worktree
 

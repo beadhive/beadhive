@@ -4,11 +4,10 @@ own files with the ``dolt`` command: no server, no bd, no network."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-
-from . import safety
 
 #: the store folders bd keeps inside a clone
 STORES = (".beads/dolt/", ".beads/embeddeddolt/")
@@ -23,7 +22,11 @@ def _rows(database: Path, query: str) -> list[dict]:
         capture_output=True,
         text=True,
         timeout=60,
-        env={**safety._clean_env(), "DOLT_DISABLE_EVENT_FLUSH": "true"},
+        # inherited GIT_* dir variables would point away from the database
+        env={
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "DOLT_DISABLE_EVENT_FLUSH": "true",
+        },
     )
     if result.returncode != 0:
         raise OSError("dolt could not read the database")
