@@ -337,11 +337,26 @@ def test_release_policy_route():
 # ---- selection ----------------------------------------------------------------------------
 
 
+def _isolate_registration(monkeypatch) -> None:
+    """No SQL adapter for one test, whatever registered one before it; monkeypatch puts that
+    registration back (bh-jis9m9)."""
+    monkeypatch.setattr(hq_port, "_sql_factory", None)
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.delenv(hq_port.ROUTE_ENV, raising=False)
-    yield
-    hq_port.register_sql_adapter(None)
+    _isolate_registration(monkeypatch)
+
+
+def test_a_registration_from_before_is_set_aside_and_restored():
+    with pytest.MonkeyPatch.context() as earlier:
+        earlier.setattr(hq_port, "_sql_factory", object)
+        with pytest.MonkeyPatch.context() as during:
+            _isolate_registration(during)
+            test_no_silent_fallback(during)
+            test_default_route_is_sql_and_switching_is_config_only()
+        assert hq_port.sql_adapter_factory() is object
 
 
 def test_default_route_is_sql_and_switching_is_config_only():

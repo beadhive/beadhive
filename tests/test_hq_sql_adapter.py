@@ -16,11 +16,25 @@ from beadhive.hq_port import (
 from beadhive.hq_service_adapter import select_hq_port
 
 
+def _isolate_registration(monkeypatch) -> None:
+    """The real SQL adapter for one test, whatever was registered before it; monkeypatch puts
+    that registration back (bh-jis9m9)."""
+    monkeypatch.setattr(hq_port, "_sql_factory", hq_sql_adapter._default_factory)
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.delenv(hq_port.ROUTE_ENV, raising=False)
-    yield
-    hq_port.register_sql_adapter(hq_sql_adapter._default_factory)
+    _isolate_registration(monkeypatch)
+
+
+def test_a_registration_from_before_is_set_aside_and_restored():
+    with pytest.MonkeyPatch.context() as earlier:
+        earlier.setattr(hq_port, "_sql_factory", object)
+        with pytest.MonkeyPatch.context() as during:
+            _isolate_registration(during)
+            test_sql_route_resolves_to_the_registered_adapter(during)
+        assert hq_port.sql_adapter_factory() is object
 
 
 def test_sql_route_resolves_to_the_registered_adapter(monkeypatch):
