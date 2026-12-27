@@ -47,6 +47,7 @@ ON = (
     "    milestones: {draft_on_start: true, draft_on_merge: true}\n"
 )
 _NAME = "beadhive.intake_services"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
@@ -221,8 +222,6 @@ def test_with_intake_off_no_verb_loads_it(hive, fakebd, monkeypatch, verb) -> No
 #: bh-iqqfuu either, so a hook could always lose its milestone to them.
 LATE: dict[str, str] = {
     "beadhive.host_lease": "guard imports it inside its writer checks; seen late on `start` only",
-    "beadhive.hive_forward": "fence_data imports it when a held session or a reset asks",
-    "beadhive.hive_sync_settings": "state_unpublished imports it to mark a write unpublished",
 }
 
 
@@ -242,10 +241,9 @@ def at_first_write() -> set[str]:
         "work_intake.load_hooks({'intake': {'external': {'enabled': True}}})\n"
         "print(json.dumps(sorted(sys.modules)))\n"
     )
-    source = Path(beadhive.__file__).resolve().parents[1]
     result = subprocess.run(
         [sys.executable, "-c", script],
-        env={**os.environ, "PYTHONPATH": str(source)},
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         check=True,
         capture_output=True,
         text=True,
@@ -343,6 +341,8 @@ HOOKED = [
 ]
 
 
+# the at_first_write subprocess imports bh from this checkout
+@pytest.mark.reads_repo(paths=["packages/*/src/**", "src/beadhive/**"])
 @pytest.mark.parametrize(("verb", "tracked"), HOOKED, ids=[f.__name__[1:] for f, _ in HOOKED])
 def test_no_hook_imports_a_module_the_write_did_not_already_have(
     hive, fakebd, monkeypatch, capsys, at_first_write, verb, tracked
@@ -373,9 +373,7 @@ def test_no_hook_imports_a_module_the_write_did_not_already_have(
     assert "⚠ intake" not in err, err
     wrote = [args for _actor, args in fakebd.calls[before:] if "rep-1" in args]
     # the outbox was written, so the hook went all the way
-    assert any(args[:1] == ["update"] and "--metadata" in args for args in wrote), (
-        wrote
-    )  # it went all the way
+    assert any(args[:1] == ["update"] and "--metadata" in args for args in wrote), wrote
     assert hooked, "the hook ran and was watched"
     late = sorted(hooked - own - at_first_write - set(LATE))
     assert late == [], f"first imported by a hook, after the write: {late}"
