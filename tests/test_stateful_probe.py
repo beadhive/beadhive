@@ -720,6 +720,28 @@ def test_incident_2_selects_both_modules_the_guard_rejected() -> None:
     assert "private-path-policy" in dict(selection.groups)
 
 
+# The two landings that went red on a test `bh work check` had not selected (bh-y8on1v):
+# bh-ya4lu5 (tree d57f55a4a) and bh-n12eax (tree 92c23661f), by the `src` side of their changes.
+@pytest.mark.parametrize(
+    "changed, expected",
+    [
+        (
+            ("src/beadhive/work_logic.py", "tests/test_gate_lookup.py"),
+            ("tests/test_mcp_strict_bd_reads.py", "tests/test_bd_json_seam.py"),
+        ),
+        (
+            ("packages/beadhive-bd-cli/src/beadhive_bd_cli/gates.py",),
+            ("tests/test_gate_lookup.py",),
+        ),
+        (("src/beadhive/bd.py",), ("tests/test_mcp_strict_bd_reads.py",)),
+        (("src/beadhive/retire.py",), ("tests/test_store_init_env_guard.py",)),
+    ],
+)
+@pytest.mark.reads_repo(paths=["tests/stateful_probe.toml", "tests/contracts/**"])
+def test_a_change_runs_the_tests_its_landing_went_red_on(changed, expected) -> None:
+    assert set(expected) <= set(_run_by_the_recipe(changed))
+
+
 _BD_BOUNDARY = "tests/test_bd_cli_boundary.py"
 
 

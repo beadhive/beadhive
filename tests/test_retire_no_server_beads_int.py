@@ -67,7 +67,16 @@ def _running(clone) -> tuple[int, ...]:
 def test_assessing_a_server_mode_clone_starts_no_server(world, tmp_path, plant):
     clone, _remote = _make_clone()
     try:
-        _bd(clone, "init", "--server", "--prefix", "zz", "--non-interactive", "--quiet")
+        _bd(
+            clone,
+            "init",
+            "--server",
+            "--prefix",
+            "zz",
+            "--non-interactive",
+            "--quiet",
+            env=own_store_env(),
+        )
         plant(clone, tmp_path / "dolt-remote")
         had = safety._bd_has_dolt_remote(str(clone))  # bd's answer, which starts a server
         assert had is (plant is not _no_remote_left)
@@ -99,7 +108,16 @@ def test_a_pushed_server_mode_hive_goes_in_one_run(world, tmp_path, capsys, run)
     clone, _remote = _make_clone()
     _register()
     try:
-        _bd(clone, "init", "--server", "--prefix", "zz", "--non-interactive", "--quiet")
+        _bd(
+            clone,
+            "init",
+            "--server",
+            "--prefix",
+            "zz",
+            "--non-interactive",
+            "--quiet",
+            env=own_store_env(),
+        )
         _pushed(clone, tmp_path / "dolt-remote")
         _git("push", "-q", "origin", "main", cwd=clone)
         assert _running(clone), "the server bd started is still running"
