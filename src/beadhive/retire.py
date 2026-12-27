@@ -34,17 +34,24 @@ Exported API
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shutil
+import signal
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
 import typer
 
-from . import config, plugins, precious, registry, safety, worktree
+from . import config, plugins, precious, registry, safety, store_locator, worktree
+from .adapters import dolt_offline, process_tree
 from .identity import workspace_root
 from .modules.hives import RetireEvent
 from .safety import RetireVerdict
+
+#: how long a clone's own Dolt server is given to stop
+SERVER_STOP_SECONDS = 30.0
 
 
 @dataclass
@@ -241,6 +248,14 @@ def _event_text(plan: RetirePlan, event: RetireEvent) -> str:
         return f"✗ refusing: {facts['path']}: {facts['reason']}"
     if code == "cannot_remove":
         return f"✗ refusing: {facts['path']}: {facts['reason']}; nothing was removed or changed"
+    if code == "server_refused":
+        return f"✗ refusing: {facts['path']}: {facts['reason']}"
+    if code == "server_would_stop":
+        return f"  dolt server: would stop the clone's own ({facts['pids']})"
+    if code == "server_stopped":
+        return f"  dolt server: stopped the clone's own ({facts['pids']})"
+    if code == "server_unknown":
+        return f"  dolt server: could not tell ({facts['reason']}); --confirm accepts that"
     if code == "discard_hint":
         return (
             "  nothing was removed or changed; save what you need, or delete it with: "
@@ -535,6 +550,16 @@ def _teardown_and_dispose(
     for reason in assessment.reasons:
         _note(plan, "assessment_reason", reason=reason, render=render)
 
+    if running := _gate_servers(
+        plan,
+        clone_path,
+        confirm=confirm,
+        render=render,
+        unchanged="; nothing was removed or changed",
+    ):
+        if dry_run:
+            _note(plan, "server_would_stop", pids=_pids(running), render=render)
+
     # --- Step 2b: what would stop or lose something. All before the backup, which pushes: a
     # refusal leaves everything as it was, here and on the remote. ---
     _gate_removable(
@@ -632,6 +657,7 @@ def _teardown_and_dispose(
             str(path): worktree.removal_loss(cfg, entry, path) for path in _held_records(cfg, entry)
         }
         if not dry_run:
+            _stop_servers(plan, clone_path, confirm=confirm, render=render)
             shutil.rmtree(clone_path)
         for path, gone in held.items():
             _note_discarded(plan, path, gone, render=render)
@@ -649,6 +675,7 @@ def _teardown_and_dispose(
         )
         if not dry_run:
             _gate_archive_free(dest, plan, render=render)
+            _stop_servers(plan, clone_path, confirm=confirm, render=render)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(clone_path), str(dest))
         plan.archived_to = str(dest)
@@ -756,6 +783,69 @@ def _gate_removable(cfg, entry, plan, clone_path, *, backup, purge, confirm, ren
         _note(plan, "cannot_remove", path=str(path), reason=why, error=True, render=render)
     if blocked:
         _refuse(plan)
+
+
+def _pids(pids) -> str:
+    return f"pid {', '.join(map(str, pids))}"
+
+
+def _gate_servers(plan, clone_path, *, confirm, render, unchanged="") -> tuple[int, ...]:
+    """The clone's own Dolt servers, which the run stops.  Refused where a server cannot be shown
+    to be the clone's own yet may be using it, and ``--confirm`` alone accepts not being able to
+    tell.  Signals nothing."""
+    found = dolt_offline.servers(clone_path, store_locator.shared_server_dir())
+    reason = ""
+    if found.pointed:
+        reason = (
+            f"a Dolt server that does not run in it names it ({_pids(found.pointed)}); "
+            "stop that server yourself, then run this again"
+        )
+    elif found.unknown and not confirm:
+        reason = (
+            f"could not tell whether a Dolt server runs on it: {found.unknown}; "
+            "pass --confirm if none does"
+        )
+    if reason:
+        path = str(clone_path)
+        _note(
+            plan,
+            "server_refused",
+            path=path,
+            reason=reason + unchanged,
+            error=True,
+            render=render,
+        )
+        _refuse(plan)
+    if found.unknown:
+        _note(plan, "server_unknown", reason=found.unknown, render=render)
+    return found.inside
+
+
+def _stop_servers(plan, clone_path, *, confirm, render, clock=None) -> None:
+    """Asked right before the clone is moved or deleted: end the servers that run in it, which
+    would otherwise lose their store from under them.  SIGTERM only; one that stays refuses."""
+    clock = clock or process_tree.SystemClock()
+    if not (pids := _gate_servers(plan, clone_path, confirm=confirm, render=render)):
+        return
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = clock.monotonic() + SERVER_STOP_SECONDS
+    shared = store_locator.shared_server_dir()
+    while left := dolt_offline.servers(clone_path, shared).inside:
+        if clock.monotonic() >= deadline:
+            reason = f"its Dolt server did not stop ({_pids(left)}); stop it, then run this again"
+            _note(
+                plan,
+                "server_refused",
+                path=str(clone_path),
+                reason=reason,
+                error=True,
+                render=render,
+            )
+            _refuse(plan)
+        clock.sleep(process_tree.POLL_SECONDS)
+    _note(plan, "server_stopped", pids=_pids(pids), render=render)
 
 
 def _gate_archive_free(dest, plan, *, render):

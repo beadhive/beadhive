@@ -473,6 +473,17 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
      or detached HEAD commits.
    - `BLOCKED` — structural problem (`NOT_A_REPO`, or repo empty with no commits and no
      origin); cannot assess retirement safety.
+
+   The assessment starts no server: the remotes of a Beads store inside the clone are read
+   from its files with the `dolt` command. A store whose remotes cannot be read is
+   `NEEDS_BACKUP`.
+
+   A **Dolt server running inside the clone** is the clone's own: the run stops it (SIGTERM)
+   right before the clone is moved or deleted, and refuses if it does not stop. A refused run
+   stops nothing. A server that runs elsewhere but names a path in the clone, the shared server
+   included, is never stopped and refuses the run. Where `bh` cannot tell (a server whose folder
+   it may not read, or no process list) the run refuses unless `--confirm`. A server that
+   starts between that last look and the move, or while `--purge` deletes, is not seen.
 2. **Backup or consent gate** — `SAFE` proceeds. `NEEDS_BACKUP` requires `--backup` or
    `--confirm`. `BLOCKED` requires `--confirm`. After `--backup`, retire RE-ASSESSES; if
    the repo is not provably `SAFE` afterward, it refuses again (add `--confirm` to accept
@@ -588,7 +599,9 @@ checked first and **kept** when deleting it would lose something:
   uncommitted changes, branches, tags or stashes no remote-tracking ref has, or other files
   beside the databases. This is read from the files; no server is started. Tables Dolt ignores
   are never pushed and are not asked about;
-- a deleted worktree's record that holds something.
+- a deleted worktree's record that holds something;
+- a Dolt server running on the archive, or not being able to tell. `bh` stops no server here:
+  `--discard` deletes the archive all the same, names the pid and leaves the process running.
 
 Two things do not keep an archive; the prune says them and goes on, with the same exit status:
 

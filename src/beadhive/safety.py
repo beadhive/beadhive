@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from .adapters import dolt_offline
+
 
 def _clean_env() -> dict[str, str]:
     """Return the current environment without dir-pointing ``GIT_*`` variables.
@@ -112,6 +114,10 @@ class BranchInfo:
 # "refs/dolt/data exists locally" — conflating them was bh-rzj2p (a false assertion, not a
 # missing one, printed by ``assess_retire``).
 _BD_LOCAL_NO_REMOTE_REASON = "bd-managed store has no configured Dolt remote"
+
+
+# The third origin: a store inside the clone whose remotes could not be read.
+_BD_UNREAD_REMOTE_REASON = "the remotes of the bd store could not be read"
 
 
 def _bd_unprobed_remote_reason(payload: dict) -> str:
@@ -524,7 +530,15 @@ def _scan_bd_dolt_state(path: str, *, fetch: bool = False) -> DoltRefInfo:
     if payload.get("data_dir_exists") is False:
         return DoltRefInfo(status="absent")
 
-    if _bd_has_dolt_remote(path):
+    # A store inside the clone is read from its files: asking bd would start a server there.
+    clone = Path(path)
+    if any((clone / folder).is_dir() for folder in dolt_offline.STORES):
+        remote = dolt_offline.has_remote(clone)
+    else:
+        remote = _bd_has_dolt_remote(path)
+    if remote is None:
+        return DoltRefInfo(status="unknown", reason=_BD_UNREAD_REMOTE_REASON)
+    if remote:
         return DoltRefInfo(status="unknown", reason=_bd_unprobed_remote_reason(payload))
     return DoltRefInfo(status="no-remote", reason=_BD_LOCAL_NO_REMOTE_REASON)
 
@@ -1213,6 +1227,12 @@ def assess_retire(
                 "refs/dolt/data has diverged from origin — Beads issue state may be lost "
                 "on retirement"
             )
+    elif dolt.status == "unknown" and dolt.reason == _BD_UNREAD_REMOTE_REASON:
+        _escalate(RetireVerdict.NEEDS_BACKUP)
+        reasons.append(
+            "the remotes of the Beads store in this clone could not be read (is `dolt` "
+            "installed?) — Beads issue state may be lost on retirement"
+        )
     elif dolt.status == "unknown":
         # bd's embedded/local engine (bh-fl26): a Dolt remote is configured but bd exposes
         # no read-only way to confirm everything has been pushed there — conservatively

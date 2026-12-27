@@ -150,7 +150,7 @@ def test_a_copy_that_goes_with_the_clone_is_no_remote(adir, tmp_path, plant, sai
         reap_dolt_server(clone / ".beads")
 
 
-def test_a_pushed_store_whose_server_still_runs_is_deleted(adir, tmp_path):
+def test_a_server_that_still_runs_keeps_its_archive_and_discard_leaves_it_running(adir, tmp_path):
     clone = _clone(adir, "beads")
     server = 0
     try:
@@ -160,10 +160,17 @@ def test_a_pushed_store_whose_server_still_runs_is_deleted(adir, tmp_path):
         server = int((clone / ".beads" / "dolt-server.pid").read_text())
         os.kill(server, 0)  # still there: dolt answers through it
 
-        result = _prune()
+        kept = _prune()
 
-        assert result.exit_code == 0, result.output
-        assert not clone.exists()
+        assert kept.exit_code == 1, kept.output
+        assert f"(pid {server}), which bh does not stop" in kept.output and clone.exists()
+        assert "no remote has" not in kept.output  # the store itself is shown to be pushed
+
+        discarded = _prune("--discard")
+
+        assert discarded.exit_code == 0, discarded.output
+        assert f"(pid {server})" in discarded.output and not clone.exists()
+        os.kill(server, 0)  # named, and left running
     finally:
         if server:
             with contextlib.suppress(ProcessLookupError):
