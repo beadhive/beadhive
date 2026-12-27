@@ -69,7 +69,7 @@ def _writes(fakebd):
     return [a for _actor, a in fakebd.calls if a[:1] not in reads and a[:2] not in reads]
 
 
-def _refused(capsys, hive, fakebd, run, what="nothing was merged or changed"):
+def _refused(capsys, hive, fakebd, run, what="nothing was landed and no bead was changed"):
     before = _git("rev-parse", "HEAD", "--branches", cwd=hive.main).stdout
     statuses = {k: v.get("status") for k, v in fakebd.beads.items()}
     fakebd.calls.clear()

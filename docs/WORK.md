@@ -1331,7 +1331,10 @@ bh work finish <epic>            # epic-only alias of: bh work merge <epic> --mo
 
 This:
 
-1. Guards that the molecule is complete — all child beads are closed.
+1. Guards that the molecule is complete — all child beads are closed — and that no open gate
+   names the epic (`security:`, review, `release-hold:`, kickoff or any other), as `merge` does
+   for one bead. The gates are read again just before the landing, so one opened during
+   validation counts. A `landing: pr` hive's own `pr-merge` gate does not block a re-run.
 2. Validates the assembled `mol/<epic>` branch with the hive's `validate_cmd` (skipped under `loose`).
 3. Lands `mol/<epic>` onto the integration branch as one `--no-ff` merge bubble.
 4. Closes the epic + swarm and deletes `mol/<epic>`.
@@ -1450,6 +1453,8 @@ two. `bh work approve` does not clear a rejection:
 | the same, on a batch member (`merge --group`) | `bh work submit --group <ids>`, `approve`, `merge --group <ids>` |
 | the same, on an epic (`finish <epic>`) | `bh work submit <epic>`, `approve`, `finish <epic>` |
 | the review history could not be read | run the `merge` or `finish` again |
+| `open gate(s) block the land`: a gate names the epic (`finish <epic>`) | clear each gate as its line says, then `finish <epic>` |
+| `could not read its gates` | run the `merge` or `finish` again |
 
 An epic that a reviewer bounced must be submitted and approved again before `finish`. A bounce that
 `finish` recorded itself, for a merge conflict or a red gate, needs only another `finish`.

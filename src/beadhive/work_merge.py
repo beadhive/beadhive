@@ -195,6 +195,22 @@ def impl__guard_molecule_children(api, epic, main):
     return origin_reports
 
 
+def _guard_epic_gates(api, cfg, entry, epic, main, *, rows=None):
+    """Refuse a molecule land while a gate naming `epic` is open (bh-6strrt): broad on purpose, as
+    for one bead (`impl__guard_bead_merge_gates`). bd cannot wire a blocks edge onto an epic, so
+    these gates hold nothing back by themselves. The PR landing's own `pr-merge` gate is open by
+    design, and a re-run must get past it."""
+    landing_pr = api.config.work_landing(cfg, entry) == "pr"
+    gate_lines = api.work_logic.open_gate_lines(
+        epic, main, skip_marker="pr-merge" if landing_pr else "", rows=rows
+    )
+    if gate_lines:
+        api.typer.echo(
+            f"✗ {epic}: open gate(s) block the land:\n" + "\n".join(gate_lines), err=True
+        )
+        raise api.typer.Exit(1)
+
+
 def impl__guard_molecule_land_base(api, entry, epic, integration):
     """Recursive land (xn3o.7): resolve the land target one tier up via the integration_base climb,
     so `finish <container>` lands wt/bead/epic/<container> onto its nearest container ancestor —
@@ -266,6 +282,7 @@ def impl__open_molecule_pr(
         if rc != 0:
             api.typer.echo(f"✗ molecule validation failed (exit {rc}) — no PR opened", err=True)
             raise api.typer.Exit(rc)
+    _guard_epic_gates(api, cfg, entry, epic, main)  # one may have opened while validating
     api._open_landing_pr(cfg, entry, main, epic, epic_data, mol_branch, base)
 
 
@@ -753,7 +770,12 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
             raise api.typer.Exit(1)
         api._reconcile_landed_molecule(cfg, entry, main, epic, epic_data, mol_branch, base, hive)
         return
-    rejection = api.work_metrics.standing_rejection(epic, main, reviewer_only=True)
+    # One read for both guards, before anything a refusal would have to wait for or undo.
+    gates = api.work_logic.read_bead_gates(epic, main, include_resolved=True)
+    if gates is None:
+        api.work_logic.refuse_unread_gates(epic)
+    _guard_epic_gates(api, cfg, entry, epic, main, rows=gates)
+    rejection = api.work_metrics.standing_rejection(epic, main, reviewer_only=True, rows=gates)
     if rejection:
         alias = api.config.BINARY_ALIAS
         api.typer.echo(
@@ -853,6 +875,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     def merge_container():
         """Merge the assembled container onto `base` as ONE `--no-ff` bubble. A conflict aborts
         (nothing landed), bounces the epic with the conflicting paths and raises."""
+        _guard_epic_gates(api, cfg, entry, epic, main)  # one may have opened while validating
         try:
             mrc, out = api.worktree.merge_no_ff(
                 entry,
@@ -959,6 +982,8 @@ def _land_molecule(
         work_finish_exact.dispatch_shadow(api, cfg, entry, exact, base=base, mol_branch=mol_branch)
     started = api.time.perf_counter()
     with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
+        if validated:
+            _guard_epic_gates(api, cfg, entry, epic, main)  # as `merge_container` does
         if validated and work_finish_exact.land(
             api, cfg, entry, main, exact, base=base, mol_branch=mol_branch
         ):

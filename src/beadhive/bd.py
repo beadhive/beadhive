@@ -650,14 +650,22 @@ def json(args, cwd, *, strict=False, pin_process_cwd=False):
     `-C` alone does not scope — see `Engine.passthrough`'s docstring."""
     res = run(args + ["--json"], cwd, capture=True, pin_process_cwd=pin_process_cwd)
     if res.returncode != 0:
-        if (strict or _STRICT_READS.get(False)) and (binary := _runmod.missing_binary(res)):
-            raise BinaryMissing(_missing_binary_message(binary, narrating=False))
-        _warn_missing_binary(res, cwd)
+        failed_read(res, cwd, strict=strict)
         return None
     try:
         return _json.loads(res.stdout or "null")
     except _json.JSONDecodeError:
         return None
+
+
+def failed_read(res, cwd, *, strict=False) -> None:
+    """What a read that exited non-zero owes its caller before it answers None: inside
+    :func:`strict_reads` (or with `strict`) an absent bd raises :class:`BinaryMissing`, otherwise
+    it is narrated. An ordinary bd failure does neither. `json` calls this, and so does a package
+    route that reads :func:`run`'s result itself (bh-ya4lu5)."""
+    if (strict or _STRICT_READS.get(False)) and (binary := _runmod.missing_binary(res)):
+        raise BinaryMissing(_missing_binary_message(binary, narrating=False))
+    _warn_missing_binary(res, cwd)
 
 
 #: Narrate an absent binary once per (binary, HIVE) — see `_warn_missing_binary` for why the hive

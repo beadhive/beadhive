@@ -241,6 +241,22 @@ def test_the_accept_path_lands_m_whose_tree_is_the_attested_tree(hive, fakebd, t
     assert "landed M" in out and "postland stale arm is skipped" in out
 
 
+def test_a_gate_opened_on_the_epic_while_m_is_validated_stops_the_accept_land(
+    hive, fakebd, tmp_path, capsys
+):
+    _ready(hive, fakebd, tmp_path / "attest.log")
+    before = _sha(hive, "main")
+    opened = {"id": "x-sec", "status": "open"}
+    opened["description"] = f"Ad-hoc gate blocking {EPIC}\n\nReason: security: scan"
+    Gate(hive.monkeypatch, Reuse(), after=lambda: fakebd.gates.append(opened))
+
+    with pytest.raises(typer.Exit):
+        work.finish(epic=EPIC, hive="myrepo")
+
+    assert "security gate x-sec" in capsys.readouterr().err
+    assert _sha(hive, "main") == before and fakebd.beads[EPIC]["status"] != "closed"
+
+
 def test_the_accept_path_records_no_local_verdict_for_the_accepted_key(hive, fakebd, tmp_path):
     log = tmp_path / "attest.log"
     _ready(hive, fakebd, log)

@@ -29,6 +29,7 @@ from beadhive import mcp as mcp_mod
 from beadhive import registry as registry_mod
 from beadhive import triage as triage_mod
 from beadhive import work as work_mod
+from beadhive import work_logic as work_logic_mod
 from beadhive import work_show as work_show_mod
 from beadhive import worktree as worktree_mod
 
@@ -131,6 +132,19 @@ def test_show_payload_raises_instead_of_reporting_NO_GATES(monkeypatch, tmp_path
     with pytest.raises(bd_mod.BinaryMissing):
         with bd_mod.strict_reads():
             work_show_mod.show_payload({}, {"prefix": "bh"}, "bh-1", "wt/bead/issue/bh-1", tmp_path)
+
+
+@pytest.mark.parametrize("bead", ["", "bh-1"], ids=["every-gate", "one-bead"])
+def test_a_gate_read_with_no_bd_raises_only_inside_strict_reads(monkeypatch, tmp_path, bead):
+    """The gate reads take bd's result themselves, so they need the strict rule too: the listing,
+    and the query that falls back to it (bh-ya4lu5). Outside it, the gates are unread."""
+    _absent_bd(monkeypatch)
+
+    assert work_logic_mod.gate_listing(tmp_path, bead) is None
+
+    with pytest.raises(bd_mod.BinaryMissing):
+        with bd_mod.strict_reads():
+            work_logic_mod.gate_listing(tmp_path, bead)
 
 
 def test_schedule_payload_stops_blaming_the_epic_for_the_missing_binary(monkeypatch, tmp_path):
