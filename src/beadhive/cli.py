@@ -1530,7 +1530,8 @@ def contrib_outbound(
         typer.echo(f"  {r.get('id')}  [{r.get('issue_type', '?')}]  {r.get('title', '')}{note}")
     typer.echo(
         "  curate → open the human publication gate, then "
-        f"`{config.BINARY_ALIAS} contrib publish {hive} <id>` (after a human resolves the gate)"
+        f"`{config.BINARY_ALIAS} contrib publish {hive} <id>` (after a human runs "
+        "`bd gate resolve <gate-id> --reason approved`)"
     )
 
 

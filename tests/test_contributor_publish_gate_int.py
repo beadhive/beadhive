@@ -1,0 +1,272 @@
+"""The publication gate of ``contributor.publish`` on a real bd store (bh-zy6drl).
+
+The push is the one thing replaced: every ``bd github`` call is recorded here and never
+reaches bd, and no tracker token is in the environment."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections import namedtuple
+
+import pytest
+
+from beadhive import contributor
+from beadhive.state import OUTBOUND_PENDING
+from harness.beads import bd
+from harness.server_store import store_template, stores
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed"),
+]
+
+Completed = namedtuple("Completed", "returncode stdout stderr")
+
+SEAT = "contrib/ann"
+
+
+class Hive:
+    def __init__(self, path, pushed):
+        self.path = path
+        self.pushed = pushed
+
+    def _new(self, *args: str) -> str:
+        out = bd(*args, "--json", cwd=self.path, capture=True).stdout
+        return json.loads(out)["id"]
+
+    def bead(self) -> str:
+        return self._new("create", "upstream crash", "--labels", OUTBOUND_PENDING)
+
+    def gate(self, bead: str, reason: str) -> str:
+        return self._new("gate", "create", "--blocks", bead, "--type", "human", "--reason", reason)
+
+    def bh_gate(self, bead: str) -> str:
+        """The gate as ``open_publish_gate`` writes it."""
+        before = {g["id"] for g in self.gates()}
+        assert contributor.open_publish_gate(self.path, bead, SEAT) == (0, "")
+        (opened,) = [g["id"] for g in self.gates() if g["id"] not in before]
+        return opened
+
+    def gates(self) -> list[dict]:
+        out = bd("gate", "list", "--all", "--limit", "0", "--json", cwd=self.path, capture=True)
+        return json.loads(out.stdout or "null") or []
+
+    def resolve(self, gate: str, reason: str | None = None) -> None:
+        flag = [] if reason is None else ["--reason", reason]
+        bd("gate", "resolve", gate, *flag, cwd=self.path, capture=True)
+
+    def publish(self, bead: str) -> tuple[int, str]:
+        code, error, _message = contributor.publish(self.path, bead, SEAT)
+        return code, error
+
+
+@pytest.fixture
+def hive(tmp_path, tmp_path_factory, monkeypatch):
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    pushed: list[list[str]] = []
+    real = contributor.bd.run
+
+    def run(args, cwd, **kwargs):
+        if args[:1] == ["github"]:
+            pushed.append(list(args))
+            return Completed(0, "", "")
+        return real(args, cwd, **kwargs)
+
+    monkeypatch.setattr(contributor.bd, "run", run)
+    with stores(tmp_path) as held:
+        store = held.copy(store_template(tmp_path_factory, "pg"))
+        store.pin_ambient_port(monkeypatch)
+        yield Hive(store.path, pushed)
+
+
+def _refused(hive: Hive, bead: str) -> str:
+    code, error = hive.publish(bead)
+    assert (code, hive.pushed) == (1, []), error
+    return error
+
+
+def test_an_approved_gate_pushes_exactly_this_bead(hive):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    assert hive.publish(bead) == (0, "")
+    assert hive.pushed == [["github", "push", "--issues", bead]]
+
+
+@pytest.mark.parametrize("reason", ["approved by releaser/bo", "  Approved: ship it"])
+def test_the_review_approval_wording_counts(hive, reason):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), reason)
+    assert hive.publish(bead) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "reason", ["declined, do not publish", "", None, "done", "Closed", "not approved", "ok"]
+)
+def test_a_gate_closed_without_approval_refuses_and_names_the_way_on(hive, reason):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), reason)
+    error = _refused(hive, bead)
+    assert f"bd gate create --blocks {bead} --type human --reason" in error
+    assert "bd gate resolve <new-gate-id> --reason approved" in error
+
+
+def test_a_gate_closed_by_bd_close_refuses(hive):
+    bead = hive.bead()
+    bd("close", hive.bh_gate(bead), cwd=hive.path, capture=True)
+    _refused(hive, bead)
+
+
+def test_the_command_a_refusal_names_opens_a_gate_that_approves(hive):
+    bead = hive.bead()
+    error = _refused(hive, bead)
+    reason = error.split('--reason "')[1].split('"')[0]
+    hive.resolve(hive.gate(bead, reason), "approved")
+    assert hive.publish(bead) == (0, "")
+
+
+def test_no_gate_refuses(hive):
+    _refused(hive, hive.bead())
+
+
+def test_an_open_gate_refuses_and_names_the_approving_command(hive):
+    bead = hive.bead()
+    gate = hive.bh_gate(bead)
+    assert f"`bd gate resolve {gate} --reason approved`" in _refused(hive, bead)
+
+
+def test_a_new_gate_after_a_decline_holds_until_it_is_approved(hive):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "declined, do not publish")
+    again = hive.bh_gate(bead)  # a new one: the declined gate is not reused
+    assert f"bd gate resolve {again} " in _refused(hive, bead)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "security: hold bh:publish until scan",
+        "who runs bh:publish?",
+        "bh:publish {bead} — human publication gate (external upstream), or not",
+        "bh:publish {other} — human publication gate (external upstream) for {bead}",
+    ],
+)
+def test_a_foreign_gate_never_approves_and_is_not_reused(hive, text):
+    bead = hive.bead()
+    foreign = hive.gate(bead, text.format(bead=bead, other=hive.bead()))
+    hive.resolve(foreign, "approved")
+    _refused(hive, bead)
+    assert hive.bh_gate(bead) != foreign
+
+
+def test_a_publication_gate_of_another_type_does_not_count(hive):
+    bead = hive.bead()
+    reason = f"bh:publish {bead} — human publication gate (external upstream)"
+    gate = hive._new(
+        "gate", "create", "--blocks", bead, "--type", "timer", "--timeout", "1h", "--reason", reason
+    )
+    hive.resolve(gate, "approved")
+    _refused(hive, bead)
+
+
+@pytest.mark.parametrize(
+    "text", ["security: scan", "release hold", "bh:review " + "a" * 40, "who knows"]
+)
+def test_another_open_gate_on_the_bead_refuses(hive, text):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    other = hive.gate(bead, text)
+    assert other in _refused(hive, bead)
+    hive.resolve(other)
+    assert hive.publish(bead) == (0, "")
+
+
+def test_an_open_gate_of_another_bead_does_not_refuse(hive):
+    bead, other = hive.bead(), hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    hive.gate(other, "security: scan")
+    assert hive.publish(bead) == (0, "")
+
+
+def _at(monkeypatch, times: dict[str, str | None]) -> None:
+    """The store's gate rows with these creation times (bd stamps whole seconds)."""
+    real = contributor._bead_gates
+
+    def stamped(bead, cwd):
+        return [{**g, "created_at": times.get(g["id"], g["created_at"])} for g in real(bead, cwd)]
+
+    monkeypatch.setattr(contributor, "_bead_gates", stamped)
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "pushes"),
+    [("declined", "approved", True), ("approved", "declined", False)],
+)
+def test_the_newest_publication_gate_decides(hive, monkeypatch, older, newer, pushes):
+    bead = hive.bead()
+    first = hive.bh_gate(bead)
+    hive.resolve(first, older)
+    second = hive.bh_gate(bead)
+    hive.resolve(second, newer)
+    _at(monkeypatch, {first: "2026-01-01T00:00:00Z", second: "2026-01-02T00:00:00Z"})
+    assert (hive.publish(bead)[0] == 0) is pushes
+    assert bool(hive.pushed) is pushes
+
+
+@pytest.mark.parametrize("stamp", ["2026-01-01T00:00:00Z", "", "soon", None])
+def test_two_publication_gates_with_no_newest_refuse(hive, monkeypatch, stamp):
+    bead = hive.bead()
+    first = hive.bh_gate(bead)
+    hive.resolve(first, "approved")
+    second = hive.bh_gate(bead)
+    hive.resolve(second, "approved")
+    _at(monkeypatch, {first: "2026-01-01T00:00:00Z", second: stamp})
+    _refused(hive, bead)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Completed(1, "", "boom"),
+        Completed(0, "", ""),
+        Completed(0, "[{", ""),
+        Completed(0, '{"error": "x"}', ""),
+        Completed(0, '["gate"]', ""),
+    ],
+)
+def test_an_unreadable_gate_list_refuses(hive, monkeypatch, answer):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    run = contributor.bd.run
+
+    def unreadable(args, cwd, **kwargs):
+        return answer if args[:2] == ["gate", "list"] else run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(contributor.bd, "run", unreadable)
+    assert "could not be read" in _refused(hive, bead)
+    code, error = contributor.open_publish_gate(hive.path, bead, SEAT)
+    assert code == 1 and "could not be read" in error
+
+
+def test_the_gates_are_read_last_before_the_push(hive, monkeypatch):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    calls: list[list[str]] = []
+    run = contributor.bd.run
+
+    def recorded(args, cwd, **kwargs):
+        calls.append(list(args))
+        return run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(contributor.bd, "run", recorded)
+    assert hive.publish(bead) == (0, "")
+    push = calls.index(["github", "push", "--issues", bead])
+    assert calls[push - 1][:2] == ["gate", "list"]
+
+
+def test_a_partial_id_is_checked_and_pushed_as_the_bead_it_names(hive):
+    bead = hive.bead()
+    hive.resolve(hive.bh_gate(bead), "approved")
+    assert hive.publish(bead.split("-", 1)[1]) == (0, "")
+    assert hive.pushed == [["github", "push", "--issues", bead]]
