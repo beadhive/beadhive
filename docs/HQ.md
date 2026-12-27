@@ -653,6 +653,31 @@ operator-signed and every host in the default signed authority mode keeps readin
 v0.1.4 refuses any unsigned publication over an operator-signed authority. Against an older
 service that refuses `can_sign` as an unknown field, bh plans again without it and still signs.
 
+### Publishing fleet config on `hq.route: api` {#publish-config}
+
+`bh config set --scope fleet` (and the other fleet-config writers) publish over
+`POST /hq/lifecycle/v0/config/{plan,apply}` (hq-service v0.1.14), presenting the operator client
+certificate when `hq.api.operator_cert` is set.
+
+- bh runs the SQL publisher's carrier, host-only, secret, schema and plugin checks first. A
+  refused value sends nothing.
+- **Signatures are not wired yet.** When the plan needs the operator's signature (a signed fleet,
+  or a trusted fleet whose authority is operator-signed), bh stops before the apply, changes
+  nothing, and tells you to publish over the SQL route (`BH_HQ_ROUTE=sql`).
+- Frame grants the publication fences are printed before the apply, which then continues.
+- A `stale_revision` that persists after reading the config again means hq-service still serves
+  the config head of the last rebind: run `bh hq authority rebind`.
+- hq-service refuses to add or change a workspace document, and YAML outside what a ruamel
+  publisher emits (comments, non-ASCII, tags, anchors, block scalars); use the SQL route for
+  those.
+
+**When the reply to the apply is lost or unreadable**, bh sends the same bytes again, then
+compares the committed config with what it sent. If neither settles it, the command fails with
+"the outcome is unknown" and the publication id; read the config again and rerun if the change is
+missing. The apply body holds the whole fleet config and is kept, readable by its owner only, in
+`$BH_HOME/state/hq-publications/<publication id>.json`; it is removed once the outcome is known.
+A body left by an unknown outcome stays until you delete it. No command resends it.
+
 ### Fleet-config edits and the bound head {#config-edit-tolerance}
 
 The SQL authority is signed against one config head (H0) and carries a `hive_policies`
