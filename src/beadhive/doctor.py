@@ -1756,7 +1756,8 @@ def _data_trust_profile(cfg) -> dict | None:
 
     hq = config.hq_cfg(cfg)
     asked = any(hq.get(key) for key in ("trust_profile", "admission_policy", "authority_mode"))
-    if not (asked or config.hq_configured(cfg)):
+    # a profile learned from an HQ read is itself evidence that this host has an HQ
+    if not (asked or hq_trust_profile.learned() or config.hq_configured(cfg)):
         return None  # no HQ, so no fleet to admit anything to (bh-73dtoo)
     try:
         profile = hq_authority_enforce.trust_profile(cfg)

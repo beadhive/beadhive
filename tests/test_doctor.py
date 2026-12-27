@@ -1480,7 +1480,7 @@ def test_doctor_payload_keeps_the_hq_sections_for_a_configured_hq(
     fakebd,  # noqa: F811
     monkeypatch,
 ):
-    monkeypatch.setattr(config, "hq_configured", lambda cfg=None: True)
+    monkeypatch.setenv("BH_HQ_ROUTE", "sql")  # an explicit route configures an HQ
 
     assert set(doctor.doctor_payload().keys()) == _DOCTOR_SECTIONS | _ENVELOPE
 
