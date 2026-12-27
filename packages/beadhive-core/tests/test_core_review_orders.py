@@ -410,7 +410,6 @@ def test_a_batch_member_bounced_inside_the_approval_of_another_fails_it(
     def batch() -> Store:
         store = Store(labels={BEAD: ["review:pending"], MATE: ["review:pending"]})
         store.open_gate("g1", f"bh:review abc1234 batch wave: {BEAD}, {MATE}")
-        store.gates[0]["description"] += f"\nblocks {MATE}"
         return store
 
     probe = batch()
@@ -501,7 +500,6 @@ def test_a_batch_mate_is_not_told_the_review_changed_after_an_earlier_round(rout
     store = Store(labels={BEAD: ["review:pending"], MATE: ["review:pending"]})
     for gate_id in ("g1", "g2"):
         store.open_gate(gate_id, f"bh:review abc1234 batch wave: {BEAD}, {MATE}")
-        store.gates[-1]["description"] += f"\nblocks {MATE}"
         if gate_id == "g1":
             assert _run(lambda: commands(store, route).bounce(BEAD, "rev/eve"))[0]
             store.set_state(BEAD, "pending")

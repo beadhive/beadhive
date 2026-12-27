@@ -662,9 +662,13 @@ def _names_kickoff_for(desc, epic_id: str) -> bool:
     a kickoff gate) and anchors the id through `bd.names_bead`, the same selector the other three
     mirrors use, so the id matches as a whole token rather than a prefix."""
     text = str(desc or "")
-    if work_logic.gate_class({"description": text}) != "kickoff":
+    if "kickoff " not in text or not bd.names_bead(text, epic_id):
         return False
-    return "kickoff " in text and bd.names_bead(text, epic_id)
+    lowered = text.lower()
+    # `work start` reads kickoff gates: only one that could be a hold pays for the classifier.
+    if "security:" not in lowered and "-hold:" not in lowered:
+        return True
+    return work_logic.gate_class({"description": text}) == "kickoff"
 
 
 def _ungated_roots(epic_id: str, issues: list[dict], cwd) -> list[str] | None:

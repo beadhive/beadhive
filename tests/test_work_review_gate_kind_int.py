@@ -213,7 +213,9 @@ def test_approve_names_a_gate_that_only_reads_like_a_review_gate(hive, capsys):
 
     err = _refused(lambda: work.approve(bead=bead, as_=REVIEWER, hive=hive.repo), capsys)
 
-    assert loose in err and "not review gates" in err and "bd gate resolve" in err, err
+    assert (
+        loose in err and "read like review gates but are not" in err and "bd gate resolve" in err
+    ), err
     (line,) = work.work_logic.open_gate_lines(bead, hive.main)
     assert "not a review gate" in line and f"gate resolve {loose}" in line
     _close(hive, loose, "done")
@@ -309,6 +311,19 @@ def test_an_unmarked_security_gate_says_how_a_warden_clears_it(hive, reason, sec
     (line,) = work.work_logic.open_gate_lines(bead, hive.main)
 
     assert ("lacks the `security:` marker" in line) is security, line
-    assert f"gate resolve {made}" in line
+    assert (f"gate resolve {made}" in line) is not security, line
     _close(hive, made, "read and cleared")
     assert work.work_logic.open_gate_lines(bead, hive.main) == []
+
+
+def test_a_molecule_review_gate_is_opened_once(hive):
+    """bd opens an epic's gate and then refuses the blocking edge: it is still found and reused."""
+    args = ("create", "a molecule", "--type", "epic", "--silent")
+    epic = bd(*args, cwd=hive.main, capture=True).stdout.strip().splitlines()[-1]
+    sha = git("rev-parse", "--short", "HEAD", cwd=hive.main).stdout.strip()
+
+    assert work.work_logic.ensure_review_gate(hive.main, epic, sha, "human") is False
+    assert work.work_logic.ensure_review_gate(hive.main, epic, sha, "human") is True
+
+    (gate,) = _open(hive, epic)
+    assert work.work_logic.gate_class(gate) == "review", gate

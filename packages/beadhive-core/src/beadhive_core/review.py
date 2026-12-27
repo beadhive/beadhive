@@ -43,7 +43,7 @@ from beadhive_beads_client import (
 )
 from beadhive_beads_client.service import ServiceError
 
-from .gates import GateKind, classify_gate
+from .gates import GateKind, classify_gate, reads_like_review
 from .routing import default_table
 
 #: Operation-matrix rows the ports stand in for. Every one must stay a named CLI route; a test
@@ -545,12 +545,12 @@ class ReviewCommands:
         ids = [
             gate.id
             for gate in gates
-            if gate.is_open and gate.kind == "other" and "review" in gate.description.lower()
+            if gate.is_open and gate.kind == "other" and reads_like_review(gate.description)
         ]
         if not ids:
             return ""
         return (
-            f" (open gate(s) {', '.join(ids)} mention review but are not review gates: the reason "
+            f" (open gate(s) {', '.join(ids)} read like review gates but are not: the reason "
             "is not exactly what `bh work submit` writes, so no approve closes them; read each, "
             "then `BH_BD_PASS_ENABLED=1 bh bd gate resolve <id>` once what it waits for is done)"
         )

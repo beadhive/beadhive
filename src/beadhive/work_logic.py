@@ -1536,13 +1536,13 @@ def _by_hand(g: dict, gid: str) -> str:
     words = _URL.sub("", reason or str(g.get("reason") or "")).lower()
     if "security" in words:
         # Meant as a security gate but not marked as one, so no seat's approve finds it.
+        # No ready-to-paste command: whoever meets this line is rarely the warden.
         return (
             "looks like a security gate but lacks the `security:` marker, so no `work approve` "
-            f"closes it — a warden reads it ({_bd_line(f'show {gid}')}) and resolves it by hand "
-            f"({resolve})"
+            f"closes it — a warden {read} and then closes it by hand through `bd`'s gate commands"
         )
     way = f"{read}; once what it waits for is done, {resolve}"
-    if "review" in words:
+    if _gates().reads_like_review(str(g.get("description") or "")):
         way = (
             "not a review gate (its reason is not exactly what `work submit` writes), so no "
             f"`work approve` closes it — {way}"

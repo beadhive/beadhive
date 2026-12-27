@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-__all__ = ["GateKind", "classify_gate", "review_gate_sha"]
+__all__ = ["GateKind", "classify_gate", "reads_like_review", "review_gate_sha"]
 
 GateKind = Literal[
     "security",
@@ -45,6 +45,9 @@ _REVIEW = re.compile(
     + r"(?:bh:)?review (?P<sha>[0-9a-f]{7,40})"
     + rf"(?: batch (?:[^\n]+?: {_ID}(?:, {_ID})*|[^\s:]+)| {_PR})?\s*\Z"
 )
+#: A review reason anywhere in a description: what the refusals use to say why a gate that only
+#: reads like one does not count. Never a selector.
+_LOOKALIKE = re.compile(r"reason:.*\breview [0-9a-f]{7,40}\b", re.IGNORECASE | re.DOTALL)
 _PR_MERGE = re.compile(_HEAD + rf"pr-merge {_PR}\s*\Z")
 _PUBLISH = re.compile(_HEAD + r"bh:publish \S+ — human publication gate \(external upstream\)\s*\Z")
 #: The gate types a review gate has had (``work.review_gate``). No type given reads as ``human``.
@@ -56,6 +59,11 @@ def review_gate_sha(description: str) -> str:
     The text alone: :func:`classify_gate` also tests the holds and the gate's type."""
     found = _REVIEW.match(description)
     return found["sha"] if found else ""
+
+
+def reads_like_review(description: str) -> bool:
+    """True when the reason says ``review <sha>`` somewhere: worth explaining, never a review."""
+    return bool(_LOOKALIKE.search(description))
 
 
 def classify_gate(description: str, *, reason: str = "", await_type: str = "") -> GateKind:

@@ -1422,6 +1422,12 @@ Two properties hold regardless of mode:
 Under `work.review_gate: human`, `bh work merge <bead>` lands the commit that the bead's newest
 approved review gate names, or nothing. A batch merge asks the same of its shared branch.
 
+A review gate is one whose type is `human`, `timer`, `gh:run` or `gh:pr` and whose whole reason is
+what `bh work submit` writes: `bh:review <sha>` (or the older `review <sha>`), alone or followed by
+the batch's group and members or by the pull request. A gate with any other wording, or one that
+carries a `security:`, `release-hold:` or `intake-hold:` marker, is never a review gate: it blocks
+the merge as any open gate does, and the refusal names who closes it.
+
 | The bead branch, compared with the approved commit | `bh work merge <bead>` |
 |---|---|
 | unchanged | merges it |
