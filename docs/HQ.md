@@ -675,7 +675,14 @@ certificate when `hq.api.operator_cert` is set.
   `hq.default_authority_mode`, `hq.admission_policy`, `hive.write_policy`,
   `work.integration.mode` and `work.enforce_signing` (fleet and per hive),
   `work.validation_trust`, a hive's `frame_policy.requires` and `allowed_signers`. A value bh
-  does not know counts as looser. Tightening is published.
+  does not know counts as looser. Some changes are refused although they loosen nothing: any
+  change to a live `work.validation_trust` entry other than turning it off or removing passes
+  (`accept` to `shadow`, dropping an `accept_at` column, adding a `shadow` entry), and any
+  changed `frame_policy.requires` value, raising `max_sessions` included. Other tightening is
+  published. The rule judges one publication at a time: it does not see a loosening made in two,
+  such as removing a hive entry or its `frame_policy` and adding it back looser.
+- `profile-*` and `mode-*` are also refused when this host has learned a stricter setting than
+  the one asked for, even if the committed config already holds it.
 - `mode-*` and `profile-*` given `--operator-key`, or run on a signed host, are refused on this
   route before any request.
 - hq-service refuses to add or change a workspace document, and YAML outside what a ruamel
@@ -685,7 +692,8 @@ certificate when `hq.api.operator_cert` is set.
 **When the apply is refused** with a code hq-service can also answer after committing the config
 (`stale_revision`, `working_set_dirty`), bh reads the committed config and asks for a fresh plan,
 which writes nothing. It then says which holds: nothing was changed, the config is committed but
-the authority is not bound to it (`bh hq authority rebind`), or it cannot be told.
+the authority is not bound to it (`bh hq authority rebind`), the config is committed but the
+binding could not be read, or it cannot be told.
 
 **When the reply to the apply is lost or unreadable**, bh sends the same bytes again, then
 compares the committed config with what it sent. If neither settles it, the command fails with

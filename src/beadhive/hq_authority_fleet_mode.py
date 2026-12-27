@@ -47,6 +47,17 @@ def _refuse_on_api(plane, *, operator_key, needs_key: bool = False) -> None:
         )
 
 
+def _refuse_learning_on_api(plane, loosens: bool) -> None:
+    """A host learns nothing looser than it knows without the operator key, also when the
+    publication itself has nothing looser than the committed config for the rule to refuse."""
+    if _api(plane) and loosens:
+        raise ControlPlaneError(
+            "this host has learned a stricter setting, and taking a looser one needs the "
+            "operator key, which bh does not use on hq.route: api yet; nothing was published: "
+            "run the same command with BH_HQ_ROUTE=sql"
+        )
+
+
 def with_fleet_default(documents, value: str) -> tuple:
     """`documents` with ``fleet.yaml``'s ``hq.default_authority_mode`` set to `value`
     (``signed`` removes the key, so a fleet back on signed is readable by 0.23.x again, unless
@@ -145,6 +156,9 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
     store = plane.config_store(operator_key=key or None)
     snapshot = store.load_snapshot()
     published = authority_mode.committed_fleet_default(snapshot) != value
+    _refuse_learning_on_api(
+        plane, value == "trusted" and not published and not authority_mode.fleet_trusted()
+    )
     if published:
         snapshot = store.publish_snapshot(
             with_fleet_default(snapshot.documents, value),
@@ -330,7 +344,12 @@ def set_profile(plane, value: str, *, operator_key: str = "", ceiling=None) -> d
         raise ControlPlaneError("mutation requires separate --operator-key")
     store = plane.config_store(operator_key=key or None)
     snapshot = store.load_snapshot()
-    published = (hq_trust_profile.committed(snapshot) or trust_profiles.DEFAULT) != value
+    current = hq_trust_profile.committed(snapshot) or trust_profiles.DEFAULT
+    published = current != value
+    # A value looser than the committed one is left to the publication's rule.
+    _refuse_learning_on_api(
+        plane, trust_profiles.looser(value, known) and not trust_profiles.looser(value, current)
+    )
     if published:
         snapshot = store.publish_snapshot(
             with_profile(snapshot.documents, value), expected_revision=snapshot.commit_revision

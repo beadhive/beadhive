@@ -47,7 +47,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -1509,7 +1509,7 @@ class HqServiceAdapter:
             )
         if self._clock() >= stored.saved_at + PLAN_WINDOW_S:
             confirmed = self._confirm_publication(stored, deadline=deadline)
-            if confirmed is None:
+            if not confirmed:
                 raise HqOutcomeUnknown(
                     expected_revision,
                     self._unknown(
@@ -1578,7 +1578,7 @@ class HqServiceAdapter:
             store.remove(stored.publication_id)
             raise HqUnavailable(f"no apply reached hq-service ({why})")
         confirmed = self._confirm_publication(stored, deadline=deadline)
-        if confirmed is not None:
+        if confirmed:
             store.remove(stored.publication_id)
             return confirmed
         raise HqOutcomeUnknown(
@@ -1597,7 +1597,7 @@ class HqServiceAdapter:
         """A refusal that may answer a publication already committed: read what is committed,
         and say only what that proves. The body is removed once no send of it can matter."""
         confirmed = self._confirm_publication(stored, deadline=deadline)
-        if confirmed is not None:
+        if confirmed:
             store.remove(stored.publication_id)
             return confirmed
         moved = self._config_head_moved(stored, deadline=deadline)
@@ -1617,11 +1617,18 @@ class HqServiceAdapter:
         else:
             store.remove(stored.publication_id)
             made = str(json.loads(stored.body).get("record", {}).get("config_head") or "")
-            if made and f"the config head is {made[:_SHORT_HEAD]}," in moved:
+            ours = bool(made) and f"the config head is {made[:_SHORT_HEAD]}," in moved
+            if ours and confirmed is False:
                 state = (
                     f"this publication's config IS committed (config head {made}), but the "
                     "authority is not bound to it, so hosts still read the previous config. Run "
                     "`bh hq authority rebind`, then read the config"
+                )
+            elif ours:
+                state = (
+                    f"this publication's config IS committed (config head {made}), but whether "
+                    "the authority is bound to it could not be read. Read the config again; if "
+                    "the change is missing, run `bh hq authority rebind`"
                 )
             else:
                 state = (
@@ -1659,9 +1666,10 @@ class HqServiceAdapter:
         same = isinstance(plan, dict) and plan.get("config_head") == stored.expected_config_head
         return "" if same else None
 
-    def _confirm_publication(self, stored: Any, *, deadline: float) -> dict | None:
+    def _confirm_publication(self, stored: Any, *, deadline: float) -> dict | Literal[False] | None:
         """``{publication_id, revision, outcome: "confirmed"}`` when the verified committed
-        config is byte for byte the one sent, else ``None`` (including when it cannot be read)."""
+        config is byte for byte the one sent, ``False`` when it was read and differs, ``None``
+        when it cannot be read."""
         try:
             payload = self.read_config(deadline=deadline)
             committed = [(d["path"], d["content"]) for d in payload["documents"]]
@@ -1669,7 +1677,7 @@ class HqServiceAdapter:
         except (HqError, KeyError, TypeError, ValueError):
             return None
         if committed != stored.documents:
-            return None
+            return False
         return {
             "publication_id": stored.publication_id,
             "revision": revision,

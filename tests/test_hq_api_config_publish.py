@@ -17,7 +17,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from beadhive import hq_control_plane
+from beadhive import hq_authority_enforce, hq_control_plane, hq_trust_profile
 from beadhive.cli import app
 from beadhive.hq_api_operator import signer as operator_signer
 from beadhive.hq_port import HqOutcomeUnknown, HqRefused, HqUnavailable
@@ -478,6 +478,27 @@ def test_a_refusal_after_the_config_commit_says_it_is_committed(tmp_path, code, 
     assert not list((tmp_path / "publications").glob("*"))
 
 
+class _BoundButUnreadable(ConfigStub):
+    """The config commits and binds, then the reads of it fail."""
+
+    def __call__(self, request):
+        if self.committed_body is not None and request.url.path.endswith("/config"):
+            self.calls.append((request.method, "/config", request.content))
+            return self.error(503, "unavailable", "planted", retryable=True)
+        return super().__call__(request)
+
+
+def test_a_committed_publication_with_an_unreadable_binding_is_not_called_unbound(tmp_path):
+    stub = _BoundButUnreadable()
+    stub.lost = ["committed"]
+    with pytest.raises(HqOutcomeUnknown) as raised:
+        _publish_through(tmp_path, stub)
+    message = str(raised.value)
+    assert f"IS committed (config head {AFTER})" in message
+    assert "could not be read" in message and "not bound" not in message
+    assert len(stub.sent("/config/apply")) == 2
+
+
 @pytest.mark.parametrize("code, retryable", REFUSALS)
 def test_a_refusal_over_a_head_that_moved_elsewhere_cannot_tell(tmp_path, code, retryable):
     with pytest.raises(HqOutcomeUnknown, match="cannot be told.*|.*rebind") as raised:
@@ -599,6 +620,35 @@ def test_a_signed_host_is_sent_to_sql_not_asked_for_a_key(home, stub, verb):
     result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
     assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
     assert [call for call in stub.calls if call[0] != "GET"] == []
+
+
+@pytest.mark.parametrize(
+    "committed, known, verb",
+    [
+        ("", "attested", "profile-verified"),
+        ("  trust_profile: open\n", "attested", "profile-verified"),
+        ("  default_authority_mode: trusted\n", "", "mode-trusted"),
+    ],
+)
+def test_a_host_learns_nothing_looser_without_the_key(
+    home, stub, monkeypatch, committed, known, verb
+):
+    """SQL asks for the operator key here, and nothing looser than the committed config is
+    published for the rule to refuse."""
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")  # a signed host is refused earlier
+    monkeypatch.setattr(hq_authority_enforce, "fleet_trusted", lambda: False)
+    if known:
+        monkeypatch.setattr(hq_trust_profile, "current", lambda: known)
+    recorded = []
+    monkeypatch.setattr(hq_trust_profile, "record", lambda *a, **k: recorded.append(a))
+    monkeypatch.setattr(
+        hq_authority_enforce, "record_fleet_default", lambda *a, **k: recorded.append(a)
+    )
+    monkeypatch.setattr(hq_authority_enforce, "observe_fleet_default", lambda *a, **k: None)
+    stub.documents = [("fleet.yaml", FLEET_YAML + committed)]
+    result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
+    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
+    assert [call for call in stub.calls if call[0] != "GET"] == [] and recorded == []
 
 
 def test_mode_signed_on_the_api_route_prints_no_git_hq_note(home, stub, monkeypatch):
