@@ -51,8 +51,14 @@ The service has a bounded startup and request deadline.
 
 Startup probes `/healthz`, authenticates `/v0/beads/context`, compares the
 `v0` API and a bd release in `>=1.3.4,<2` and project/database identity, requires the
-declared capabilities, stamps `Bd-Project-Id`, then queries ready work to
-prove database readiness. A wrong context fails before any work read.
+declared capabilities, stamps `Bd-Project-Id`, then reads the store to prove
+database readiness. A wrong context fails before any work read.
+
+That read must also wake any expired defer, which only a ready read does. A
+server advertising `issues.list.filters` (bd 1.4.0+) is first asked for one
+deferred row whose `defer_until` is due (a UTC `defer_before`, a minute past the
+client's clock), and gets `ready?limit=1` only if there is one. A server without
+it (bd 1.3.x) gets `ready?limit=1` every time.
 
 Every request declares `Bd-Wire-Revision: 2` (`CLIENT_WIRE_REVISION`, the revision the
 pinned spec decodes); `Bd-Project-Id` follows the handshake, where the id is learned. Wire

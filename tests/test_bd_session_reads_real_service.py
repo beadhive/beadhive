@@ -192,9 +192,10 @@ def _fails(read) -> bool:
 
 
 def test_a_session_is_refused_wherever_a_ready_read_would_fail(store):
-    """What opening a session proves (bh-tax7xm). Its readiness read lists for an assignee nobody
-    has; ``bd``'s own suggestion, ``ready?limit=1``, computes all ready work first. Both are asked
-    of one store broken in turn: wherever the ready read fails, the readiness read and the opening
+    """What opening a session proves (bh-tax7xm). On a server that can filter on the defer date
+    its readiness read lists for a due defer (and asks for ready work only if there is one);
+    ``bd``'s own suggestion, ``ready?limit=1``, computes all ready work first. Both are asked of
+    one store broken in turn: wherever the ready read fails, the readiness read and the opening
     of a session fail too."""
     hive, _epic, _kids, unopened = store
     expected = unopened.expected

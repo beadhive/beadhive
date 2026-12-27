@@ -2,7 +2,7 @@
 
 Everything here counts requests at a loopback HTTP server that is published the way a supervised
 ``bd serve`` is, so product code resolves, checks and opens it exactly as it does the real one.
-Every negotiation ends with one readiness read, so that request counts the sessions.
+Every negotiation ends with one ``GET /v0/beads/ready``, so that request counts the sessions.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
@@ -25,8 +25,7 @@ from test_work import _git, _minted_host_identity, _wt, fakebd, hive
 
 __all__ = ["_minted_host_identity", "fakebd", "hive"]
 
-#: how the fake records the readiness read (``issues?assignee=bh:readiness-probe``)
-PROBE = "GET readiness-probe"
+READY = "GET /v0/beads/ready"
 NOW = "2026-12-25T00:00:00Z"
 
 
@@ -56,7 +55,7 @@ class Server:
         self.rows = rows
         self.gates: list[dict] = []  # a gate is an issue too: approve reads it back by id
         self.requests: list[str] = []
-        self.probe_ok = True
+        self.ready_ok = True
         self.project = "p"
         self.failures: dict[str, int] = {}
         self.drop: set[str] = set()
@@ -87,10 +86,7 @@ class Server:
             def _answer(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length)) if length else None
-                url = urlsplit(self.path)
-                path = url.path
-                if parse_qs(url.query).get("assignee") == ["bh:readiness-probe"]:
-                    path = "readiness-probe"
+                path = urlsplit(self.path).path
                 key = f"{self.command} {path}"
                 server.requests.append(key)
                 if key in server.drop:  # received, never answered
@@ -163,8 +159,8 @@ class Server:
                 "project_id": self.project,
                 "capabilities": sorted(core.LIFECYCLE_CAPABILITIES | core.REVIEW_CAPABILITIES),
             }
-        if path == "readiness-probe":
-            if not self.probe_ok:
+        if path == "/v0/beads/ready":
+            if not self.ready_ok:
                 return problem(500, "internal")
             return 200, {"items": [], "has_more": False}
         if self.failures.get(key):
@@ -241,7 +237,7 @@ def test_assign_and_claim_negotiate_once(hive, fakebd, served, seed, verb):
     result = _work(verb[0], bead, *verb[1:])
 
     assert result.exit_code == 0, result.output
-    assert served.requests.count(PROBE) == 1
+    assert served.requests.count(READY) == 1
     assert served.requests.count("GET /v0/beads/context") == 1
 
 
@@ -252,17 +248,17 @@ def test_resume_submit_approve_and_bounce_negotiate_once(hive, fakebd, served):
     _git("add", "f.txt", cwd=_wt(hive, bead))
     _git("commit", "-m", "feat: x", cwd=_wt(hive, bead))
 
-    def probe_requests(*args: str) -> int:
+    def ready_requests(*args: str) -> int:
         served.requests.clear()
         result = _work(*args)
         assert result.exit_code == 0, result.output
-        return served.requests.count(PROBE)
+        return served.requests.count(READY)
 
-    assert probe_requests("submit", bead, "--as", "dev/carol") == 1
-    assert probe_requests("bounce", bead, "-m", "again", "--as", "disp/lead") == 1
-    assert probe_requests("resume", bead, "--as", "dev/carol") == 1
-    assert probe_requests("submit", bead, "--as", "dev/carol") == 1
-    assert probe_requests("approve", bead, "--as", "disp/lead") == 1
+    assert ready_requests("submit", bead, "--as", "dev/carol") == 1
+    assert ready_requests("bounce", bead, "-m", "again", "--as", "disp/lead") == 1
+    assert ready_requests("resume", bead, "--as", "dev/carol") == 1
+    assert ready_requests("submit", bead, "--as", "dev/carol") == 1
+    assert ready_requests("approve", bead, "--as", "disp/lead") == 1
 
 
 def test_two_stores_get_one_session_each_and_never_share(served, hive, tmp_path, monkeypatch):
@@ -282,7 +278,7 @@ def test_two_stores_get_one_session_each_and_never_share(served, hive, tmp_path,
     finally:
         other.stop()
 
-    assert served.requests.count(PROBE) == other.requests.count(PROBE) == 1
+    assert served.requests.count(READY) == other.requests.count(READY) == 1
     assert not any("oo-1" in line for line in served.requests)
     assert not any("mr-7" in line for line in other.requests)
 
@@ -295,7 +291,7 @@ def test_a_second_read_sees_what_someone_else_changed(served, hive):
         served.rows["mr-1"]["status"] = "closed"
         assert lookup.show("mr-1", hive.main)["status"] == "closed"
 
-    assert served.requests.count(PROBE) == 1
+    assert served.requests.count(READY) == 1
     assert served.requests.count("GET /v0/beads/issues/mr-1") == 2
 
 
@@ -319,7 +315,7 @@ def _wrong_identity(server: Server) -> None:
 
 
 def _cannot_query(server: Server) -> None:
-    server.probe_ok = False
+    server.ready_ok = False
 
 
 @pytest.mark.parametrize(
@@ -341,7 +337,7 @@ def test_a_refused_session_says_what_the_full_probe_says(served, hive, breaking)
 
 def test_a_service_that_cannot_answer_queries_refuses_under_api(hive, fakebd, served):
     bead = _seed_alone(fakebd)
-    served.probe_ok = False
+    served.ready_ok = False
     _api_only(hive)
 
     result = _work("assign", bead, "--to", "dev/carol", "--as", "disp/lead")
@@ -354,7 +350,7 @@ def test_a_service_that_cannot_answer_queries_refuses_under_api(hive, fakebd, se
 
 def test_a_service_that_cannot_answer_queries_falls_back_to_bd(hive, fakebd, served):
     bead = _seed_child(fakebd)
-    served.probe_ok = False
+    served.ready_ok = False
 
     result = _work("assign", bead, "--to", "dev/carol", "--as", "disp/lead")
 
@@ -379,7 +375,7 @@ def test_a_restart_or_rotation_between_reads_gets_a_new_session(served, hive, re
             served.publish()
         assert lookup.show("mr-1", hive.main)["id"] == "mr-1"
 
-    assert served.requests.count(PROBE) == 2
+    assert served.requests.count(READY) == 2
 
 
 def test_a_read_that_fails_on_the_shared_session_negotiates_afresh_once(served, hive):
@@ -389,7 +385,7 @@ def test_a_read_that_fails_on_the_shared_session_negotiates_afresh_once(served, 
         lookup.show("mr-1", hive.main)
         served.failures["GET /v0/beads/issues/mr-1"] = 1
         assert lookup.show("mr-1", hive.main)["id"] == "mr-1"
-        assert served.requests.count(PROBE) == 2
+        assert served.requests.count(READY) == 2
 
         served.failures["GET /v0/beads/issues/mr-1"] = 2  # and never a third attempt
         with pytest.raises(RuntimeError):
@@ -404,7 +400,7 @@ def test_a_service_that_stops_answering_queries_mid_command_falls_back(served, h
     lookup = worktree_state_adapters.BEAD_STATE_LOOKUP
     with host_beads.command_sessions():
         lookup.show("mr-1", hive.main)
-        served.probe_ok = False
+        served.ready_ok = False
         served.failures["GET /v0/beads/issues/mr-1"] = 1
         assert lookup.show("mr-1", hive.main)["title"] == "from bd"
 
@@ -436,7 +432,7 @@ def test_outside_a_command_every_caller_opens_and_closes_its_own(served, hive):
             pass
         assert session.context is None
 
-    assert served.requests.count(PROBE) == 3
+    assert served.requests.count(READY) == 3
 
 
 def test_the_command_closes_its_sessions_and_the_next_one_negotiates(served, hive):
@@ -447,7 +443,7 @@ def test_the_command_closes_its_sessions_and_the_next_one_negotiates(served, hiv
                     pass
             assert session.context is not None
         assert session.context is None
-        assert served.requests.count(PROBE) == expected
+        assert served.requests.count(READY) == expected
 
 
 def test_another_thread_does_not_share_the_commands_session(served, hive):
@@ -465,7 +461,7 @@ def test_another_thread_does_not_share_the_commands_session(served, hive):
         worker.join()
 
     assert seen[0] is not mine
-    assert served.requests.count(PROBE) == 2
+    assert served.requests.count(READY) == 2
 
 
 def test_negotiation_keeps_the_probe_deadline_and_reads_keep_theirs(served, hive):

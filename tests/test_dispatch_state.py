@@ -66,8 +66,6 @@ class FakeDispatchService:
                     "capabilities": sorted(DISPATCH_CAPABILITIES),
                 },
             )
-        if request.url.params.get("assignee") == "bh:readiness-probe":
-            return httpx.Response(200, json={"items": [], "has_more": False})
         if path == "/v0/beads/ready":
             self.ready_calls += 1
             return httpx.Response(200, json={"items": self.ready_rows, "has_more": False})
@@ -195,7 +193,9 @@ def test_open_poll_ready_routes_through_the_api(monkeypatch):
 
     assert rows is not None
     assert [row["id"] for row in rows] == ["bh-1", "bh-2"]
-    assert fixture.ready_calls == 1  # the poll itself: opening the session computes no ready work
+    # Session negotiation itself probes `ready.list` once (`BeadsSession._negotiate`, limit=1);
+    # the actual poll is the second call.
+    assert fixture.ready_calls == 2
 
 
 def test_open_poll_ready_falls_back_to_none_when_the_service_is_unavailable(monkeypatch):
@@ -210,5 +210,6 @@ def test_open_poll_ready_forwards_parent_scoping(monkeypatch):
     dispatch_state.open_poll_ready(Path("/fake/main"), {"prefix": "mr"}, parent="ep-1")
 
     # No direct assertion surface on the request params here (see the package-local policy tests
-    # for that); this only proves the seam forwards the kwarg through without raising.
-    assert fixture.ready_calls == 1
+    # for that); this only proves the seam forwards the kwarg through without raising. The second
+    # call is the actual poll (the first is session negotiation's own `ready.list` probe).
+    assert fixture.ready_calls == 2

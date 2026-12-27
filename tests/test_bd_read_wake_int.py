@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,7 @@ from beadhive import (
     beads_routing,
     cli,
     fence_data,
+    host_beads,
     registry,
     store_locator,
     work_queue,
@@ -60,6 +62,7 @@ from beadhive import (
 )
 from harness import bd_contain
 from harness.bd_binary import bd_executable
+from harness.beads import bd
 from harness.writer_fencing import BD_SERVER, Cluster, Frame
 
 pytestmark = [
@@ -421,3 +424,209 @@ def test_a_forwarded_ready_read_wakes_on_the_primary_and_never_fails(operator_re
     else:
         assert bead not in _ids(res.stdout) and row["status"] == "deferred"
     assert head(local) == local_head  # the forwarder's own replica is never written
+
+
+# ---- opening a session wakes a due defer, so the work verbs see the bead (bh-tax7xm) -----------
+
+_WAKE_PREFIX = "wk"
+_WAKE_CONFIG = """providers: [github]
+work:
+  validate_cmd: "true"
+  review_gate: "human"
+  beads: {route: api}
+  identity: {mode: agent, name: "dev/default", email: "agents@test.dev"}
+managed_repos:
+  - {provider: github, org: wake, repo: served, prefix: wk, kind: personal}
+"""
+
+
+@pytest.fixture
+def served_hive(tmp_path, tmp_path_factory, monkeypatch):
+    """A registered hive on its own server-mode store with its own ``bd serve``, which product
+    code resolves itself."""
+    from beadhive import config_store, host
+    from beadhive_beads_client import service as beads_service
+    from harness.server_store import store_template, stores
+
+    template = store_template(tmp_path_factory, _WAKE_PREFIX, git_repo=True)
+    main = tmp_path / "ws" / "github" / "wake" / "served"
+    main.parent.mkdir(parents=True)
+    config = tmp_path / "config.yaml"
+    config.write_text(_WAKE_CONFIG)
+    (tmp_path / "home").mkdir()
+    for key, value in (
+        ("GIT_WORKSPACE", str(tmp_path / "ws")),
+        ("BH_CONFIG", str(config)),
+        ("BH_HOME", str(tmp_path / "bh")),
+        ("BH_WORKTREES", str(tmp_path / "wts")),
+        ("HOME", str(tmp_path / "home")),
+    ):
+        monkeypatch.setenv(key, value)
+    for key in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    config_store.clear_load_cache()
+    host.mint_if_needed()
+    with stores(tmp_path) as held:
+        store = held.copy_to(template, main)
+        store.pin_ambient_port(monkeypatch)
+        for args in (
+            ("config", "user.name", "planted"),
+            ("config", "user.email", "planted@test.dev"),
+            ("commit", "-q", "--allow-empty", "-m", "chore: seed"),
+        ):
+            subprocess.run(["git", "-C", str(main), *args], check=True, timeout=60)
+        runtime = tmp_path / "serve"
+        spec = beads_service.ServiceSpec(
+            workspace=f"test-store:{main}",
+            repo_root=main.resolve(),
+            project_id=store_locator.project_id(main),
+            database=store_locator.server_database(main),
+            bd_executable=bd_contain.wrap(Path(bd_executable() or "bd").resolve(), runtime),
+            paths=beads_service.ServicePaths(runtime),
+            start_command="tests/test_bd_read_wake_int.py",
+        )
+        monkeypatch.setattr(host_beads, "spec_for_dir", lambda *_a, **_k: spec)
+        monkeypatch.chdir(main)
+        started = beads_service.start(spec)
+        try:
+            yield main
+        finally:
+            with contextlib.suppress(OSError, beads_service.ServiceError):
+                beads_service.stop(spec)
+            if started.process is not None:
+                try:
+                    started.process.wait(timeout=spec.stop_seconds)
+                except subprocess.TimeoutExpired:
+                    started.process.kill()
+                    started.process.wait()
+            config_store.clear_load_cache()
+
+
+def _bead(hive: Path, *args: str) -> str:
+    done = bd("create", *args, "-p", "2", "--json", cwd=hive, capture=True)
+    return json.loads(done.stdout)["id"]
+
+
+def _snooze(hive: Path, bead: str, until: str = PAST) -> None:
+    bd("defer", bead, "--until", until, cwd=hive, capture=True)
+    assert _row(hive, bead)["status"] == "deferred"
+
+
+def _row(hive: Path, bead: str) -> dict:
+    out = json.loads(bd("show", bead, "--json", cwd=hive, capture=True).stdout)
+    return out[0] if isinstance(out, list) else out
+
+
+def _leases(hive: Path, bead: str) -> int:
+    query = f"SELECT COUNT(*) AS n FROM leases WHERE issue_id = '{bead}'"
+    out = json.loads(bd("sql", query, "--json", cwd=hive, capture=True).stdout)
+    return int(out[0]["n"])
+
+
+def _ok(*args: str) -> str:
+    result = _bh(*args)
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def test_claim_takes_a_bead_whose_defer_is_due(served_hive):
+    bead = _bead(served_hive, "--title", "snoozed", "-t", "task")
+    _snooze(served_hive, bead)
+    _ok("work", "claim", bead, "--as", "dev/carol")
+    assert _row(served_hive, bead)["status"] == "in_progress"
+    assert _leases(served_hive, bead) == 1
+
+
+def test_claim_of_an_assigned_bead_whose_defer_is_due_leases_it(served_hive):
+    bead = _bead(served_hive, "--title", "assigned", "-t", "task")
+    _ok("work", "assign", bead, "--to", "dev/carol", "--as", "disp/lead")
+    _snooze(served_hive, bead)
+    _ok("work", "claim", bead, "--as", "dev/carol")
+    assert _row(served_hive, bead)["status"] == "in_progress"
+    assert _leases(served_hive, bead) == 1
+
+
+def test_resume_takes_up_a_bead_whose_defer_is_due(served_hive):
+    bead = _bead(served_hive, "--title", "bounced", "-t", "task")
+    _ok("work", "claim", bead, "--as", "dev/carol")
+    bd("set-state", bead, "review=changes-requested", cwd=served_hive, capture=True)
+    _snooze(served_hive, bead)
+    _ok("work", "resume", bead, "--as", "dev/carol")
+    assert _row(served_hive, bead)["status"] == "in_progress"
+
+
+def test_abandon_releases_a_bead_whose_defer_is_due(served_hive):
+    bead = _bead(served_hive, "--title", "dropped", "-t", "task")
+    _ok("work", "claim", bead, "--as", "dev/default")  # abandon acts as the configured seat
+    _snooze(served_hive, bead)
+    _ok("work", "abandon", bead)
+    assert _row(served_hive, bead)["status"] == "open"
+
+
+def test_the_loop_dispatches_a_snoozed_only_child(served_hive):
+    epic = _bead(served_hive, "--title", "the epic", "-t", "epic")
+    child = _bead(served_hive, "--title", "its only child", "-t", "task", "--parent", epic)
+    _snooze(served_hive, child)
+    bd("update", epic, "--status", "in_progress", cwd=served_hive, capture=True)  # started
+    out = _ok("work", "loop", epic, "--as", "disp/lead", "--dry-run", "--json")
+    print(f"loop: {out}")
+    assert child in out and "deadlock" not in out
+    assert _row(served_hive, child)["status"] == "open"
+
+
+def test_intake_lists_a_report_whose_defer_is_due(served_hive):
+    bead = _bead(served_hive, "--title", "a report", "-t", "task", "-l", "intake:untriaged")
+    _snooze(served_hive, bead)
+    assert bead in _ok("work", "intake", "--json")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        ("-t", "task"),
+        ("-t", "epic"),
+        ("-t", "gate"),
+        ("-t", "message"),
+        ("-t", "task", "--ephemeral"),
+        ("-t", "message", "--ephemeral"),
+        ("-t", "task", "-l", "template"),
+    ],
+    ids=["task", "epic", "gate", "message", "wisp", "message-wisp", "template"],
+)
+def test_opening_a_session_wakes_a_due_defer_of_any_kind(served_hive, kind):
+    """The ready read's sweep covers every kind of row, so what asks for one must see them all."""
+    bead = _bead(served_hive, "--title", "snoozed", *kind)
+    _snooze(served_hive, bead)
+    with host_beads.resolve_session(served_hive):
+        pass
+    assert _row(served_hive, bead)["status"] == "open"
+
+
+def test_opening_a_session_wakes_a_defer_that_fell_due_a_moment_ago(served_hive):
+    """The due time is compared as an instant: neither side's time zone moves it."""
+    bead = _bead(served_hive, "--title", "just due", "-t", "task")
+    due = datetime.now(UTC) - timedelta(seconds=2)
+    _snooze(served_hive, bead, due.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    with host_beads.resolve_session(served_hive):
+        pass
+    assert _row(served_hive, bead)["status"] == "open"
+
+
+def test_opening_a_session_leaves_a_defer_that_is_not_due(served_hive):
+    bead = _bead(served_hive, "--title", "later", "-t", "task")
+    bd("defer", bead, "--until", "2999-01-01", cwd=served_hive, capture=True)
+    with host_beads.resolve_session(served_hive):
+        pass
+    assert _row(served_hive, bead)["status"] == "deferred"
+
+
+def test_opening_a_session_on_a_non_writer_replica_attempts_the_wake_as_before(replicas, tmp_path):
+    """The replica's deferred rows are due, so opening asks for the ready read, whose wake the
+    write guard refuses into the service's log: what the ready read at every opening did."""
+    s = replicas
+    before = _snapshot(s.replica, s.deferred)
+    with _serve(s.replica, tmp_path / "serve") as session:
+        log = (tmp_path / "serve" / "serve.log").read_text(errors="replace")
+        assert session.context is not None
+    assert (SKIPPED in log) == api_wakes(), log[-800:]
+    assert _snapshot(s.replica, s.deferred) == before

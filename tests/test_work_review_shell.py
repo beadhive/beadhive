@@ -161,7 +161,7 @@ def shell(hive, monkeypatch, recorded):
                 "capabilities": sorted(core.REVIEW_CAPABILITIES),
             }
             return httpx.Response(200, json=context)
-        if request.url.params.get("assignee") == "bh:readiness-probe":
+        if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
         if request.method == "GET" and path.endswith("/g1"):
             closed = {"id": "g1", "status": "closed", "close_reason": "approved by dev/default"}

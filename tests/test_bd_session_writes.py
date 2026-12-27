@@ -125,7 +125,7 @@ class Service:
                     "capabilities": self.capabilities,
                 },
             )
-        if request.url.params.get("assignee") == "bh:readiness-probe":
+        if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
         self.requests.append(request)
         if self.lose and path.endswith(self.lose):

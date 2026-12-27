@@ -109,7 +109,7 @@ class Beads:
                     "capabilities": sorted(LIFECYCLE_CAPABILITIES),
                 },
             )
-        if request.url.params.get("assignee") == "bh:readiness-probe":
+        if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
         assert request.headers["Bd-Project-Id"] == "proj"
         key = f"{request.method} {path}"

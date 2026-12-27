@@ -145,7 +145,7 @@ def served(hive, fakebd, monkeypatch):
                 "capabilities": sorted(core.LIFECYCLE_CAPABILITIES),
             }
             return httpx.Response(200, json=context)
-        if request.url.params.get("assignee") == "bh:readiness-probe":
+        if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
         bead = path.rsplit("/", 1)[-1]
         if request.method == "GET":

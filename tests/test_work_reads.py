@@ -383,8 +383,6 @@ class FakeReadyService:
                     "capabilities": sorted(QUEUE_CAPABILITIES),
                 },
             )
-        if request.url.params.get("assignee") == "bh:readiness-probe":
-            return httpx.Response(200, json={"items": [], "has_more": False})
         if path == "/v0/beads/ready":
             self.ready_calls.append(dict(request.url.params))
             return httpx.Response(200, json={"items": self.rows, "has_more": False})
@@ -420,7 +418,8 @@ def test_ready_json_unbounded_routes_through_the_api(monkeypatch):
 
     assert res.exit_code == 0
     assert [row["id"] for row in json.loads(res.stdout)] == ["bh-1", "bh-2"]
-    # the op asks for the unbounded page
+    # the FIRST call is the session's own negotiation probe (`list_ready(limit=1)`, see
+    # `BeadsSession._negotiate`) — the actual op is the LAST call, asking for the unbounded page.
     assert fixture.ready_calls[-1]["limit"] == "0"
 
 

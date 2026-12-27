@@ -96,8 +96,6 @@ class FakeDispatch:
                     "capabilities": sorted(self.capabilities),
                 },
             )
-        if request.url.params.get("assignee") == "bh:readiness-probe":
-            return httpx.Response(200, json={"items": [], "has_more": False})
         if path == "/v0/beads/ready":
             self.seen_params[path] = request.url.params
             limit = int(request.url.params.get("limit", "100"))

@@ -73,12 +73,8 @@ class FakeBeadsService:
 
     def operations(self) -> list[str]:
         """``"<METHOD> <path>"`` of every request after the session's own negotiation."""
-        skipped = {"/healthz", "/v0/beads/context"}
-        return [
-            f"{m} {p}"
-            for m, p, q, _b in self.requests
-            if p not in skipped and q.get("assignee") != "bh:readiness-probe"
-        ]
+        skipped = {"/healthz", "/v0/beads/context", "/v0/beads/ready"}
+        return [f"{m} {p}" for m, p, _q, _b in self.requests if p not in skipped]
 
     def writes(self) -> list[tuple[str, str, Any]]:
         return [(m, p, b) for m, p, _q, b in self.requests if m != "GET"]
@@ -106,7 +102,7 @@ class FakeBeadsService:
             if self.repo_root is not None:
                 context["repo_root"] = str(self.repo_root)
             return httpx.Response(200, json=context)
-        if request.url.params.get("assignee") == "bh:readiness-probe":
+        if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
         for suffix, status in list(self.fail.items()):
             method, _, tail = suffix.partition(" ")

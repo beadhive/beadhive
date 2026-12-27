@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
@@ -103,8 +104,12 @@ CLIENT_WIRE_REVISION = 2
 #: spec retires ``0`` and ``1`` as sent values, so the inference never collides with a real one.
 PRE_SIGNAL_WIRE_REVISION = 1
 _WIRE_REVISION_MEMBERS = ("wire_revision", "min_client_wire_revision")
-#: The assignee the readiness read lists for: nobody's, so the listing has no row to build.
-_PROBE_ASSIGNEE = "bh:readiness-probe"
+#: The behaviour a server advertises when its issue listing takes ``defer_before`` (bd 1.4.0+).
+_LIST_FILTERS = "issues.list.filters"
+#: How far past our own clock the readiness read looks for an expired defer. The service compares
+#: with the store's clock: looking too far only costs one ready read, looking too short would
+#: leave a bead that is due still ``deferred``.
+_DEFER_CLOCK_MARGIN = timedelta(seconds=60)
 #: Request inputs the pinned spec added after bd 1.3.0 that carry a spec ``default``, keyed by
 #: generated operation module (query parameters) and generated model class (body members). The
 #: generator always sends a defaulted input, and a bd 1.3.x server refuses a parameter or body
@@ -468,20 +473,35 @@ class BeadsSession:
                 time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
     def _probe_store(self) -> None:
-        """The readiness read: one authorised, project-stamped query of the store, matching no row.
+        """The readiness read: an authorised, project-stamped query of the store.
 
         ``healthz`` and ``context`` answer from the service process and never touch the database,
-        so this is what proves the store can be read and the project stamp is accepted. ``bd``
-        names ``ready?limit=1`` for it, but that computes all ready work before cutting the page.
-        A listing for an assignee nobody has reads the same tables (issues, wisps, labels,
-        dependencies, comments, config) and returns at once. Unlike a ready read it wakes no
-        expired defer.
+        so this is what proves the store can be read and the project stamp is accepted.
+
+        It must also wake an expired defer (status ``deferred``, ``defer_until`` past): claim,
+        resume, abandon, the work loop and intake read ``status`` and rely on it. Only a ready
+        read does that, and it computes all ready work before cutting the page. So a server that
+        can filter on ``defer_before`` is asked whether any defer is due, over every kind of row,
+        and gets the ready read only then. A server that cannot (bd 1.3.x) gets the ready read.
         """
-        assert self._sdk is not None
-        kwargs: dict[str, Any] = dict.fromkeys(_POST_1_3_DEFAULTED_PARAMS["list_issues"], UNSET)
-        self._unwrap(
-            list_issues.sync_detailed(client=self._sdk, limit=1, assignee=_PROBE_ASSIGNEE, **kwargs)
-        )
+        assert self._sdk is not None and self.context is not None
+        if _LIST_FILTERS in self.context.capabilities:
+            due = self._unwrap(
+                list_issues.sync_detailed(
+                    client=self._sdk,
+                    limit=1,
+                    status=["deferred"],
+                    defer_before=datetime.now(UTC) + _DEFER_CLOCK_MARGIN,
+                    all_=True,
+                    include_gates=True,
+                    include_infra=True,
+                    include_templates=True,
+                    include_ephemeral=True,
+                )
+            )
+            if not due.items:
+                return
+        self._unwrap(list_ready_work.sync_detailed(client=self._sdk, limit=1))
 
     def _fetch_context(self) -> tuple[ContextResponse, int | None]:
         """``GET /v0/beads/context``, tolerating a pre-signal server.

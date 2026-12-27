@@ -47,7 +47,7 @@ class FakeService:
                     "capabilities": caps,
                 },
             )
-        if request.url.params.get("assignee") == "bh:readiness-probe":
+        if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": [], "has_more": False})
         body = json.loads(request.content) if request.content else {}
         self.requests.append((request.method, path, body))
