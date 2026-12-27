@@ -374,6 +374,8 @@ def test_claim_won_requires_both_the_holder_and_the_transition():
     assert not work_next.claim_won({"assignee": "dev/other", "status": "in_progress"}, "dev/me")
     assert not work_next.claim_won({"assignee": "dev/me", "status": "open"}, "dev/me")
     assert not work_next.claim_won(None, "dev/me")
+    for status in ("", "closed", "deferred", "blocked", "hooked", "pinned", "a_custom_one"):
+        assert not work_next.claim_won({"assignee": "dev/me", "status": status}, "dev/me"), status
 
 
 def test_decline_codes_distinguish_empty_from_ineligible_from_lost():

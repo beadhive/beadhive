@@ -1137,11 +1137,7 @@ class Forwarder:
 
 def claim_won(row: dict, actor: str) -> bool:
     """bh's ``work_next.claim_won`` read-back semantics."""
-    return row.get("assignee") == actor and str(row.get("status") or "") not in (
-        "",
-        "open",
-        "closed",
-    )
+    return row.get("assignee") == actor and row.get("status") == "in_progress"
 
 
 # =============================================================================================

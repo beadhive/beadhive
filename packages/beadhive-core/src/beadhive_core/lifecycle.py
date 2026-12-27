@@ -37,6 +37,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn, Protocol
 
@@ -369,18 +370,54 @@ def batch_group(issue: Issue | None) -> str:
 
 
 def claim_won(issue: Issue | None, actor: str) -> bool:
-    """Did ``actor`` actually end up holding this bead? The re-verify half of claim-then-read.
+    """Does ``actor`` hold this bead? The re-verify half of claim-then-read.
 
     The claim is atomic, so a non-zero exit is a clean lost race, but a zero exit is confirmed
     rather than assumed (idempotent re-claims, unknown outcomes): the assignee must be ``actor``
-    AND the bead must have left ``open`` (a row still open did not transition; a closed one is
-    not held).
+    AND the status ``in_progress``, which is where every claim Beads grants ends up. No other
+    status is a held claim: Beads refuses to claim the rest, or, for ``open`` and a custom
+    active status, has a claim still to make.
     """
     if not isinstance(issue, Mapping):
         return False
-    if text(issue, "assignee") != actor:
+    return text(issue, "assignee") == actor and text(issue, "status") == "in_progress"
+
+
+#: Built-in statuses ``bd update --claim`` refuses (bd 1.3.4, 1.4.0 and 1.4.2), besides
+#: ``closed``. A custom status outside the ``active`` category is refused by Beads itself.
+_UNCLAIMABLE = ("deferred", "blocked", "pinned", "hooked")
+
+
+def _ran_out(until: str, now: datetime) -> bool:
+    """Whether the defer date ``until`` is past; False when it cannot be told."""
+    try:
+        return datetime.fromisoformat(until) <= now
+    except (ValueError, TypeError):
         return False
-    return text(issue, "status") not in ("", "open", "closed")
+
+
+def claim_refusal(
+    issue: Issue | None, bead: str, cli_name: str = "bh", *, now: datetime | None = None
+) -> str:
+    """Why ``bead`` cannot be claimed in the status it has, and how to lift that; '' when the
+    status does not stand in the way. Asked before a verb changes anything.
+
+    A defer whose date is past does not: Beads wakes such a bead when a session opens, which may
+    be after this read, and its claim refuses it if it has not."""
+    status = text(issue, "status")
+    if status not in _UNCLAIMABLE:
+        return ""
+    passthrough = f"BH_BD_PASS_ENABLED=1 {cli_name} bd"
+    if status == "deferred":
+        until = text(issue, "defer_until")
+        if until and _ran_out(until, now or datetime.now(UTC)):
+            return ""
+        what = f"deferred until {until}" if until else "deferred with no date"
+        lift = f"{passthrough} undefer {bead}"
+    else:
+        what = f"in status {status}, which Beads lets nobody claim"
+        lift = f"{passthrough} update {bead} --status open"
+    return f"✗ {bead} is {what} — not claimed, nothing changed; lift it with `{lift}`, then retry"
 
 
 def claim_residue(issue: Issue | None) -> str:
@@ -543,6 +580,7 @@ class LifecycleCommands:
         issue = self._read_open(bead)
         self._guard_not_other(issue, actor, bead)
         self._guard_seat(issue, actor, bead, verb="claimed by")
+        self._guard_claimable(issue, bead)
         already_held = claim_won(issue, actor)
         if not already_held:
             self._dispatch_gate(issue, bead)
@@ -657,10 +695,11 @@ class LifecycleCommands:
         state = self._state_reads.get_state(bead, REVIEW_DIMENSION)
         if state != "changes-requested":
             self._fail(f"✗ {bead} not in review:changes-requested (now: {state or 'none'})")
+        issue = self._read(bead)
+        self._guard_claimable(issue, bead)
         # A raw ``set-state`` bounce leaves the review gate open; resolve it here so a same-sha
         # resubmit cannot resurrect a stale gate that would deadlock merge against approve.
         self._resolve_orphaned_review_gates(bead, actor)
-        issue = self._read(bead)
         group = batch_group(issue)
         if group:
             # A batch member re-attaches the ONE shared worktree and never provisions its own;
@@ -681,6 +720,8 @@ class LifecycleCommands:
             # Re-asserting an already-held claim; the route streamed its own error.
             if exc.detail:
                 self._out.say(f"⚠ {exc.detail}", error=True)
+            if not claim_won(self._read(bead), actor):  # a write of unknown outcome may hold
+                self._fail(f"✗ {bead}: not resumed — {actor} does not hold the claim")
         self._record_frame(bead, actor)
         self._out.say(f"✓ resumed {bead} as {actor}; worktree {checkout.target}")
         return ResumeOutcome(bead, actor, checkout, group)
@@ -809,6 +850,10 @@ class LifecycleCommands:
         if current and current != actor:
             self._fail(f"✗ bead {bead} assigned to {current} (not {actor}) — refusing to steal")
 
+    def _guard_claimable(self, issue: Issue | None, bead: str) -> None:
+        if refusal := claim_refusal(issue, bead, self._policy.cli_name):
+            self._fail(refusal)
+
     def _guard_seat(self, issue: Issue, name: str, bead: str, *, verb: str) -> None:
         want = "dispatcher" if is_epic(issue) else "developer"
         if self.seat_of(name) in ("", want):
@@ -873,6 +918,7 @@ __all__ = [
     "WriteFailed",
     "batch_group",
     "batch_member_procedure",
+    "claim_refusal",
     "claim_residue",
     "claim_won",
     "is_epic",

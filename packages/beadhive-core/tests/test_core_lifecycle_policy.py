@@ -13,6 +13,7 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ from beadhive_core import (
     WriteFailed,
     batch_group,
     batch_member_procedure,
+    claim_refusal,
     claim_residue,
     claim_won,
 )
@@ -884,3 +886,91 @@ def test_the_issue_route_maps_not_found_and_failures_distinctly(world: World) ->
     world.beads.fail = {f"GET /v0/beads/issues/{BEAD}": lambda _r: _problem(500, "internal")}
     with pytest.raises(IssueReadFailed):
         world.run(lambda c: c._issues.get(BEAD))
+
+
+# ---- what counts as a held claim (bh-nbzifo) -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["", "open", "closed", "blocked", "deferred", "hooked", "pinned", "in_review", "nonsense"],
+)
+def test_only_in_progress_is_a_held_claim(status: str) -> None:
+    row = {"assignee": "dev/alice", "status": status}
+    assert not claim_won(row, "dev/alice")
+    assert claim_won({**row, "status": "in_progress"}, "dev/alice")
+    assert not claim_won({**row, "status": "in_progress"}, "dev/bob")
+
+
+_NOW = datetime(2030, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "row, said",
+    [
+        ({"status": "deferred"}, "deferred with no date"),
+        ({"status": "deferred", "defer_until": "2099-01-01T00:00:00Z"}, "until 2099-01-01"),
+        ({"status": "deferred", "defer_until": "not a date"}, "until not a date"),
+        ({"status": "deferred", "defer_until": "2000-01-01T00:00:00"}, "until 2000-01-01"),
+        ({"status": "blocked"}, "in status blocked"),
+        ({"status": "hooked"}, "in status hooked"),
+        ({"status": "pinned"}, "in status pinned"),
+    ],
+)
+def test_a_status_beads_will_not_claim_is_refused_with_the_way_out(row: dict, said: str) -> None:
+    refusal = claim_refusal(row, BEAD, "bh", now=_NOW)
+
+    assert said in refusal and "nothing changed" in refusal
+    way = "undefer" if row["status"] == "deferred" else "update"
+    assert f"BH_BD_PASS_ENABLED=1 bh bd {way} {BEAD}" in refusal
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"status": "deferred", "defer_until": "2029-12-31T23:59:59+00:00"},
+        {"status": "deferred", "defer_until": "2000-01-01T00:00:00Z"},
+        {"status": "open", "defer_until": "2099-01-01T00:00:00Z"},
+        {"status": "in_progress"},
+        {"status": "a_custom_one"},  # Beads decides by the category, which only it knows
+    ],
+)
+def test_a_status_that_does_not_stand_in_the_way_is_not_refused(row: dict) -> None:
+    assert claim_refusal(row, BEAD, "bh", now=_NOW) == ""
+
+
+@pytest.mark.parametrize("status", ["deferred", "blocked", "hooked", "pinned"])
+@pytest.mark.parametrize("verb", ["claim", "resume"])
+def test_claim_and_resume_refuse_before_anything_changes(
+    world: World, verb: str, status: str
+) -> None:
+    world.states.values["review"] = "changes-requested"
+    world.beads.assignee, world.beads.status = "dev/alice", status
+    world.gates.rows = [REVIEW_GATE]
+
+    world.refused(lambda c: getattr(c, verb)(BEAD, "dev/alice"))
+
+    assert "not claimed, nothing changed" in world.output.errors[-1]
+    assert world.gates.resolved == [] and world.beads.writes == []
+    assert [e for e in world.log if not e.startswith("say ")] == ["refresh"]
+
+
+def test_resume_does_not_report_a_claim_beads_refused(world: World) -> None:
+    world.states.values["review"] = "changes-requested"
+    world.beads.assignee, world.beads.status = "dev/alice", "a_custom_one"
+    world.leases.refuse = 1
+
+    world.refused(lambda c: c.resume(BEAD, "dev/alice"))
+
+    assert "not resumed" in world.output.errors[-1]
+    assert not any("resumed" in line for line in world.output.out)
+
+
+def test_resume_of_a_held_claim_survives_a_write_of_unknown_outcome(world: World) -> None:
+    world.states.values["review"] = "changes-requested"
+    world.beads.assignee, world.beads.status = "dev/alice", "in_progress"
+    world.leases.refuse = 1
+
+    world.run(lambda c: c.resume(BEAD, "dev/alice"))
+
+    assert world.output.out[-1].startswith(f"✓ resumed {BEAD}")
