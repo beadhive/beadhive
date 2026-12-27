@@ -1230,18 +1230,33 @@ def gate_listing(cwd, bead: str = "") -> list[dict] | None:
     selector read for itself. A verb about one `bead` names it: the rows then only have to hold
     that bead's gates, which costs far less than the listing (bh-s0g8rw)."""
     routes = bd_cli.routes(cwd)
-    gates = (
-        routes.gates_naming(bead, include_resolved=True)
-        if bead
-        else routes.gate_list(include_resolved=True)
-    )
-    return gates if isinstance(gates, list) else None
+    if bead:
+        return routes.gates_naming(bead, include_resolved=True)
+    return routes.listed_gates(include_resolved=True)
 
 
 def _bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dict]:
+    """:func:`read_bead_gates`, with an unreadable list read as no gates: for showing and
+    reporting. A guard must not use it — it would pass whatever gate it could not see."""
+    return read_bead_gates(bead, cwd, include_resolved, rows=rows) or []
+
+
+def refuse_unread_gates(subject, outcome: str = "nothing was merged or changed"):
+    """Refuse because `subject`'s gates could not be read (bh-ya4lu5): an open security or review
+    gate may be among them."""
+    typer.echo(
+        f"✗ {subject}: could not read its gates (the gate query and `bd gate list` failed or "
+        f"answered nothing readable), so {outcome}; retrying is safe",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
+def read_bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dict] | None:
     """All bd gates whose description names `bead`. Identity is DESCRIPTION-based (matches
     `bd gate create --blocks <bead>` at submit), so a dep-less gate — e.g. on an epic, which
-    can't carry a blocks edge — is still found. Empty list on a bd read failure.
+    can't carry a blocks edge — is still found. ``None`` when the gates could not be read,
+    ``[]`` only when they were read and there is none.
     `--limit 0` defeats bd's default 50-result window, which silently drops older gates
     (bh-pwi2: an open review gate aged out of the window and approve couldn't see it).
     The name match is ANCHORED via `bd.names_bead` — an unanchored substring made `<epic>.1`
@@ -1255,7 +1270,7 @@ def _bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dict]:
             if include_resolved or (isinstance(g, dict) and str(g.get("status")) == "open")
         ]
     if not isinstance(gates, list):
-        return []
+        return None
     return [g for g in gates if isinstance(g, dict) and bd.names_bead(g.get("description"), bead)]
 
 
@@ -1448,8 +1463,11 @@ def open_gate_lines(bead, cwd, skip_marker="", *, rows=None) -> list[str]:
     `skip_marker` is the one explicit opt-out: a description substring for gates the CALLER
     itself owns and re-drives (the pr landing path's own `pr-merge` gate must not block an
     idempotent re-run of that same path)."""
+    gates = read_bead_gates(bead, cwd, rows=rows)
+    if gates is None:
+        refuse_unread_gates(bead)
     lines = []
-    for g in _bead_gates(bead, cwd, rows=rows):
+    for g in gates:
         if str(g.get("status")) != "open":
             continue
         if skip_marker and skip_marker in str(g.get("description") or "").lower():
@@ -1475,11 +1493,10 @@ def _guard_not_held_report(bead, cwd, *, verb="claimed"):
     silent for every bead without a hold (so every bead of a hive that never imported one)."""
     from . import guard  # lazy: keep this module's import surface minimal
 
-    holds = [
-        g
-        for g in _bead_gates(bead, cwd)
-        if str(g.get("status")) == "open" and guard.is_intake_hold_gate(g)
-    ]
+    gates = read_bead_gates(bead, cwd)
+    if gates is None:
+        refuse_unread_gates(bead, f"nothing was {verb} or changed")
+    holds = [g for g in gates if str(g.get("status")) == "open" and guard.is_intake_hold_gate(g)]
     if not holds:
         return
     typer.echo(

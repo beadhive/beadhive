@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 
 import pytest
 
@@ -55,6 +56,15 @@ class _Bd:
         if isinstance(answer, BaseException):
             raise answer
         return answer
+
+    def run(self, args, cwd, **_kwargs):
+        """The listing, read raw; ``None`` is a failed command."""
+        self.calls.append([a for a in args if a != "--json"])
+        if isinstance(self.listing, BaseException):
+            raise self.listing
+        failed = self.listing is None
+        out = "" if failed else json.dumps(self.listing)
+        return subprocess.CompletedProcess(args, int(failed), out, "")
 
 
 LISTED = [{"id": "g-listed", "status": "open", "description": "blocking x.1"}]
@@ -182,6 +192,10 @@ def test_a_failed_listing_still_refuses(monkeypatch):
     with pytest.raises(GateLookupFailed):
         CliGateOperations(_Bd(), "/hive").gates_for("x.1")
     monkeypatch.setattr(work_logic.bd, "json", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        work_logic.bd, "run", lambda args, *_a, **_k: subprocess.CompletedProcess(args, 1, "", "")
+    )
+    assert work_logic.read_bead_gates("x.1", "/hive", include_resolved=True) is None
     assert work_logic._bead_gates("x.1", "/hive", include_resolved=True) == []
     assert work_logic.gate_listing("/hive", "x.1") is None
 

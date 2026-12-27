@@ -101,8 +101,14 @@ def standing_rejection(bead, main, *, reviewer_only=False, rows=None) -> str:
     `reviewer_only` (a molecule finish) counts a reviewer's bounce only: a merge conflict also
     records changes-requested on the epic, and re-running finish is its remedy. There the bounce
     comment is read as well, because ``bd set-state`` records no event when the epic already
-    reads changes-requested."""
+    reads changes-requested.
+
+    Gates that cannot be read refuse the land outright (bh-ya4lu5): the bounce may be theirs."""
     is_rejection_reason = importlib.import_module("beadhive_core").is_rejection_reason
+    if rows is None:
+        rows = work_logic.read_bead_gates(bead, main, include_resolved=True)
+        if rows is None:
+            work_logic.refuse_unread_gates(bead)
     opened, resolved = work_logic.review_gates(bead, main, rows=rows)
     gates = work_next.chronological_rows([*opened, *resolved])
     newest = [g for g in gates if g.get("created_at") == gates[-1].get("created_at")]

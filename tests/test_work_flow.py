@@ -9,6 +9,8 @@ read emits nothing for the affected metric (and NEVER raises), and a negative de
 from __future__ import annotations
 
 import datetime
+import json
+import subprocess
 from collections import namedtuple
 from pathlib import Path
 
@@ -63,6 +65,21 @@ def _bd_json_stub(events=None, gates=None, fail=False):
     return f
 
 
+def _stub_bd(monkeypatch, events=None, gates=None, fail=False):
+    """:func:`_bd_json_stub`, and the same gates for the listing, which is read as raw output so
+    that an empty answer is not taken for no gates (bh-ya4lu5). The query is left unanswered."""
+    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(events=events, gates=gates, fail=fail))
+    rows = [{"id": f"g{n}", **gate} for n, gate in enumerate(gates or [])]
+
+    def run(args, cwd, *_a, **_k):
+        listed = args[:2] == ["gate", "list"] and not fail
+        return subprocess.CompletedProcess(
+            args, 0 if listed else 1, json.dumps(rows) if listed else "", ""
+        )
+
+    monkeypatch.setattr(bd_mod, "run", run)
+
+
 def _names(calls):
     return [c[0] for c in calls]
 
@@ -97,7 +114,7 @@ def test_emit_bead_flow_happy_path_emits_full_set(monkeypatch, rec):
             "close_reason": "approved by review/example",
         }
     ]
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(events=events, gates=gates))
+    _stub_bd(monkeypatch, events=events, gates=gates)
 
     data = {"id": "mr-40", "created_at": _iso(created), "started_at": _iso(started)}
     work._emit_bead_flow("mr-40", data, Path("/x"), {"ws.merge.kind": "bead", "ws.hive": "mr"})
@@ -134,7 +151,7 @@ def test_emit_bead_flow_derives_review_pending_from_gate_when_no_event(monkeypat
             "close_reason": "approved by review/example",
         }
     ]
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(events=events, gates=gates))
+    _stub_bd(monkeypatch, events=events, gates=gates)
 
     data = {"id": "mr-43", "created_at": _iso(created), "started_at": _iso(started)}
     work._emit_bead_flow("mr-43", data, Path("/x"), {"ws.hive": "mr"})
@@ -200,7 +217,7 @@ def test_emit_bead_flow_normalizes_and_pairs_real_multi_round_history(monkeypatc
             "close_reason": "changes requested by review/worktree-copy-safety",
         },
     ]
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(events=events, gates=gates))
+    _stub_bd(monkeypatch, events=events, gates=gates)
 
     work._emit_bead_flow("bh-hnnlb", {"started_at": _iso(started)}, Path("/x"), {"ws.hive": "bh"})
 
@@ -270,7 +287,7 @@ def test_emit_bead_flow_never_treats_bounced_or_unknown_gate_as_approval(monkeyp
             "closed_at": "2026-09-13T01:30:00Z",
         },
     ]
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(events=[], gates=gates))
+    _stub_bd(monkeypatch, events=[], gates=gates)
 
     work._emit_bead_flow("mr-44", {"started_at": _iso(pending)}, Path("/x"), {"ws.hive": "mr"})
 
@@ -290,7 +307,7 @@ def test_emit_bead_flow_bd_read_failure_still_emits_cycle_and_never_raises(monke
         "created_at": _iso(now - datetime.timedelta(hours=1)),
         "started_at": _iso(now - datetime.timedelta(minutes=30)),
     }
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(fail=True))
+    _stub_bd(monkeypatch, fail=True)
 
     work._emit_bead_flow("mr-41", data, Path("/x"), {"ws.hive": "mr"})
 
@@ -361,7 +378,7 @@ def test_review_gates_selector_matches_review_not_kickoff(monkeypatch):
         },
         {"description": "blocking mr-50\n\nReason: review cafef00d", "status": "open"},
     ]
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(gates=gates))
+    _stub_bd(monkeypatch, gates=gates)
     open_, resolved = work_logic.review_gates("mr-50", Path("/x"))
     assert [g["status"] for g in open_] == ["open"]
     assert len(resolved) == 1 and "review deadbeef" in resolved[0]["description"]
@@ -377,7 +394,7 @@ def test_a_prefix_sibling_does_not_own_the_longer_beads_gate(monkeypatch):
     The fixture is the real observed shape from molecule bh-baml-m76."""
     ten = "Blocks: bh-baml-m76.10 (needs human review)\n\nReason: bh:review 37a6d65"
     gates = [{"description": ten, "status": "open"}]
-    monkeypatch.setattr(bd_mod, "json", _bd_json_stub(gates=gates))
+    _stub_bd(monkeypatch, gates=gates)
 
     # The collision itself: .1 is a literal substring of .10, but must not own its gate.
     assert "bh-baml-m76.1" in ten  # the defect's precondition still holds on the raw text

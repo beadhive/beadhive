@@ -689,6 +689,8 @@ def merge_group(cfg, group_arg, hive, rm):
 
     review_states = bd.states_for(members, "review", main)
     gates = work_logic.gate_listing(main)
+    if gates is None:
+        work_logic.refuse_unread_gates(", ".join(members))
     for m in members:
         if review_states[m] == "changes-requested":
             typer.echo(f"✗ {m} has changes-requested — resume & resubmit, don't merge", err=True)
