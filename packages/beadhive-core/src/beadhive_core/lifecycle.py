@@ -585,7 +585,12 @@ class LifecycleCommands:
         if not already_held:
             self._dispatch_gate(issue, bead)
             self._workspace.open_container(bead)
-            self._write(lambda: self._leases.acquire(bead, actor=actor))
+            try:
+                self._write(lambda: self._leases.acquire(bead, actor=actor))
+            except LifecycleFailed:
+                if way_out := self._way_out(self._read(bead), bead, actor):
+                    self._out.say(f"✗ {way_out}", error=True)
+                raise
             reread = self._read(bead)
             if reread is None or not claim_won(reread, actor):
                 raise LifecycleFailed(1)
@@ -720,8 +725,10 @@ class LifecycleCommands:
             # Re-asserting an already-held claim; the route streamed its own error.
             if exc.detail:
                 self._out.say(f"⚠ {exc.detail}", error=True)
-            if not claim_won(self._read(bead), actor):  # a write of unknown outcome may hold
-                self._fail(f"✗ {bead}: not resumed — {actor} does not hold the claim")
+            reread = self._read(bead)
+            if not claim_won(reread, actor):  # a write of unknown outcome may hold
+                why = self._way_out(reread, bead, actor) or f"{actor} does not hold the claim"
+                self._fail(f"✗ {bead}: not resumed — {why}")
         self._record_frame(bead, actor)
         self._out.say(f"✓ resumed {bead} as {actor}; worktree {checkout.target}")
         return ResumeOutcome(bead, actor, checkout, group)
@@ -853,6 +860,21 @@ class LifecycleCommands:
     def _guard_claimable(self, issue: Issue | None, bead: str) -> None:
         if refusal := claim_refusal(issue, bead, self._policy.cli_name):
             self._fail(refusal)
+
+    def _way_out(self, issue: Issue | None, bead: str, actor: str) -> str:
+        """The status a refused claim left ``actor``'s (or nobody's) bead in, and how to lift
+        it; '' when the status does not explain the refusal. For the custom statuses
+        :func:`claim_refusal` cannot judge beforehand."""
+        status = text(issue, "status")
+        if status in ("", "open", "closed", "in_progress"):
+            return ""
+        if text(issue, "assignee") not in ("", actor):
+            return ""
+        lift = f"undefer {bead}" if status == "deferred" else f"update {bead} --status open"
+        return (
+            f"{bead} is in status {status}, in which Beads did not grant the claim; lift it with "
+            f"`BH_BD_PASS_ENABLED=1 {self._policy.cli_name} bd {lift}`, then retry"
+        )
 
     def _guard_seat(self, issue: Issue, name: str, bead: str, *, verb: str) -> None:
         want = "dispatcher" if is_epic(issue) else "developer"

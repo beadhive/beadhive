@@ -154,3 +154,19 @@ def test_the_way_out_of_another_unclaimable_status_leads_to_a_claim(hive, capsys
     _claim(hive, bead)
 
     assert status(hive.main, bead)["status"] == "in_progress"
+
+
+def test_a_custom_status_beads_will_not_claim_is_named(hive, capsys):
+    bd("config", "set", "status.custom", "waiting:frozen", cwd=hive.main)
+    bead = _new(hive)
+    bd("update", bead, "--assignee", ME, "--status", "waiting", cwd=hive.main)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        _claim(hive, bead)
+
+    seen = capsys.readouterr()
+    assert "in status waiting" in seen.err and f"bd update {bead} --status open" in seen.err
+    bd("update", bead, "--status", "open", cwd=hive.main)
+    _claim(hive, bead)
+    assert status(hive.main, bead)["status"] == "in_progress"

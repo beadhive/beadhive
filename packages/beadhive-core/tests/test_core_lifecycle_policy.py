@@ -963,6 +963,8 @@ def test_resume_does_not_report_a_claim_beads_refused(world: World) -> None:
     world.refused(lambda c: c.resume(BEAD, "dev/alice"))
 
     assert "not resumed" in world.output.errors[-1]
+    assert "in status a_custom_one" in world.output.errors[-1]
+    assert f"bh bd update {BEAD} --status open" in world.output.errors[-1]
     assert not any("resumed" in line for line in world.output.out)
 
 
@@ -974,3 +976,16 @@ def test_resume_of_a_held_claim_survives_a_write_of_unknown_outcome(world: World
     world.run(lambda c: c.resume(BEAD, "dev/alice"))
 
     assert world.output.out[-1].startswith(f"✓ resumed {BEAD}")
+
+
+@pytest.mark.parametrize("status, named", [("a_custom_one", True), ("open", False)])
+def test_a_refused_claim_names_a_status_that_explains_it(
+    world: World, status: str, named: bool
+) -> None:
+    world.beads.assignee, world.beads.status = "dev/alice", status
+    world.leases.refuse = 1
+
+    world.refused(lambda c: c.claim(BEAD, "dev/alice"))
+
+    said = " ".join(world.output.errors)
+    assert (f"bh bd update {BEAD} --status open" in said) is named
