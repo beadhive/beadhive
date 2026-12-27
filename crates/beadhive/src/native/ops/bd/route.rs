@@ -34,9 +34,10 @@
 //!   status 0 counts as ok and anything else as failed: a non-zero status, a signal
 //!   death, a timeout (killed, 124), or no `bd` to start (`run.run`'s exit 127). Then a
 //!   blank line and `<ok> ok / <failed> failed / <skipped> skipped`, and exit status 1
-//!   when any target failed. A SIGINT stops the fan-out with exit status 1 (the payload's
-//!   `KeyboardInterrupt`; Click's `Aborted!` is not written, as in the current-directory
-//!   passthrough); SIGTERM, SIGHUP and SIGQUIT are died of, as they kill the payload.
+//!   when any target failed. A SIGINT stops the fan-out with exit status 130 (the
+//!   payload's `KeyboardInterrupt`; nothing of its exit is written, as in the
+//!   current-directory passthrough); SIGTERM, SIGHUP and SIGQUIT are died of, as they
+//!   kill the payload.
 //! - **The metadata cache** (`route.invalidate_targets`, in the payload's `finally`, so
 //!   after the summary and after a SIGINT, never after a fatal signal): with two or more
 //!   targets the payload replaces `<home>/cache/metadata.json` with an empty cache
@@ -67,11 +68,11 @@ use serde_json::Value;
 use super::spawned::{NotStarted, Session};
 use super::{
     absent, forward_marker_absent, interrupted, no_inherited_descriptors, prelude, Exit, Started,
-    Waited, BD_TIMEOUT, SIGINT, WAIT_FAILED,
+    Waited, BD_TIMEOUT, INTERRUPTED, SIGINT, WAIT_FAILED,
 };
 use crate::native::argv::Routing;
 use crate::native::config::{self, HostConfig, Refusal};
-use crate::native::ops::work_read;
+use crate::native::ops::roots;
 use crate::native::{Context, Env, Finished, Handled};
 use crate::process::Outcome;
 
@@ -141,9 +142,9 @@ pub(super) fn handle(routing: &Routing, args: &[String], ctx: &Context) -> Handl
         &mut session,
     );
     // A signal caught after the last bd: SIGINT is still the payload's
-    // `KeyboardInterrupt` (its `finally` runs, exit 1); any other still kills it first.
+    // `KeyboardInterrupt` (its `finally` runs, exit 130); any other still kills it first.
     let exit = match (exit, session.pending()) {
-        (Exit::Code(_), Some(SIGINT)) => Exit::Code(1),
+        (Exit::Code(_), Some(SIGINT)) => Exit::Code(INTERRUPTED),
         (Exit::Code(_), Some(signal)) => Exit::Die(signal),
         (exit, _) => exit,
     };
@@ -175,7 +176,10 @@ fn prepare(
     let root = if entries.is_empty() {
         String::new()
     } else {
-        work_read::workspace_root(&ctx.env)?
+        if roots::workspace_unset(&ctx.env)? {
+            return Err("a blank GIT_WORKSPACE (a routed read leaves it to the payload)");
+        }
+        roots::workspace_root(&ctx.env, &host.paths.home, &host.doc)?
     };
     let targets = entries
         .into_iter()
@@ -364,7 +368,7 @@ enum Step {
 
 /// Runs bd in `dir` under `session` and says what it came to.
 fn run_one(session: &mut Session, args: &[String], dir: &Path) -> Step {
-    match session.spawn(args, dir) {
+    match session.spawn(args, dir, None) {
         Ok(mut bd) => {
             let step = waited(&mut bd);
             bd.finish();
@@ -395,7 +399,7 @@ fn waited(child: &mut dyn Started) -> Step {
 /// How the fan-out ends on a signal caught between two bds.
 fn on_signal(signal: i32) -> Exit {
     if signal == SIGINT {
-        Exit::Code(1)
+        Exit::Code(INTERRUPTED)
     } else {
         Exit::Die(signal)
     }
@@ -649,12 +653,12 @@ mod tests {
     #[test]
     fn an_interrupt_ends_the_fan_out_without_a_summary() {
         let targets = [t("a", "/a", true), t("b", "/b", true)];
-        let (ran, out, _, exit) = fan(&targets, vec![Step::Stop(Exit::Code(1))], vec![]);
-        assert_eq!((ran.len(), exit), (1, Exit::Code(1)));
+        let (ran, out, _, exit) = fan(&targets, vec![Step::Stop(Exit::Code(130))], vec![]);
+        assert_eq!((ran.len(), exit), (1, Exit::Code(130)));
         assert_eq!(out, "=== a  /a ===\n");
-        // Caught between two bds: SIGINT exits 1, anything else is died of.
+        // Caught between two bds: SIGINT exits 130, anything else is died of.
         let (ran, out, _, exit) = fan(&targets, vec![], vec![SIGINT]);
-        assert_eq!((ran.len(), out.as_str(), exit), (0, "", Exit::Code(1)));
+        assert_eq!((ran.len(), out.as_str(), exit), (0, "", Exit::Code(130)));
         let (ran, _, _, exit) = fan(&targets, vec![], vec![15]);
         assert_eq!((ran.len(), exit), (0, Exit::Die(15)));
     }
@@ -702,10 +706,10 @@ mod tests {
         );
         // Past the bound: killed, a failure, and the fan-out goes on.
         assert_eq!(step(vec![]), (Step::Done(false), true));
-        // A SIGINT while waiting: the grace, the kill, and the fan-out stops with exit 1.
+        // A SIGINT while waiting: the grace, the kill, and the fan-out stops with exit 130.
         assert_eq!(
             step(vec![Waited::Signal(SIGINT)]),
-            (Step::Stop(Exit::Code(1)), true)
+            (Step::Stop(Exit::Code(130)), true)
         );
         assert_eq!(
             step(vec![Waited::Signal(15)]),

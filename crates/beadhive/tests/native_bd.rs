@@ -16,7 +16,7 @@
 //! - The switch's variables (bh-8snmro): with `BH_BD_PASS_ENABLED`, `BH_DEBUG` or
 //!   `BH_DEV` set, the shim answers exactly as the payload does (run through
 //!   `tests/fixtures/config_parity.py` in the same world), or delegates where the payload
-//!   refuses.
+//!   refuses. `BH_DURABLE_CACHE_DIR` (bh-7l8l28) is one more such case.
 //!
 //! - Hive routing (bh-huzz9g): `bh --hive <hive> bd ...` and `bh -a bd ...` answer
 //!   exactly as the payload does in the same world (frames, skip lines, the summary, the
@@ -331,14 +331,14 @@ fn a_sigterm_to_the_shim_kills_and_reaps_bd_then_the_shim_dies_of_it() {
 }
 
 #[test]
-fn a_sigint_to_the_shim_kills_and_reaps_bd_and_exits_1() {
+fn a_sigint_to_the_shim_kills_and_reaps_bd_and_exits_130() {
     let ignored = ignored_here(Signal::INT);
     with_blocked_bd("sigint", None, |shim, bd| {
         let done = interrupt(shim, bd, Signal::INT, ignored);
         if ignored {
             return ended_by_itself(&done);
         }
-        assert_eq!(done.status.code(), Some(1), "{:?}", done.status);
+        assert_eq!(done.status.code(), Some(130), "{:?}", done.status);
         assert_eq!((done.stdout.as_str(), done.stderr.as_str()), ("", ""));
     });
 }
@@ -413,6 +413,12 @@ fn switch_cases() -> Vec<SwitchCase> {
         case("dev-seat", true, &[("BH_DEV", "dev/x")], true),
         case("controller-seat", true, &[("BH_DEV", "ctrl/watch")], true),
         case("dev-seat-over-off", false, &[("BH_DEV", "dev/x")], false),
+        case(
+            "durable-cache-dir",
+            true,
+            &[("BH_DURABLE_CACHE_DIR", "/nonexistent/planted-cache")],
+            true,
+        ),
     ]
 }
 
@@ -777,7 +783,7 @@ fn a_sigint_mid_fan_out_kills_bd_runs_no_further_hive_and_empties_the_cache() {
     drop(stdin);
     let mut rest = String::new();
     out.read_to_string(&mut rest).unwrap();
-    assert_eq!((status.code(), rest.as_str()), (Some(1), ""));
+    assert_eq!((status.code(), rest.as_str()), (Some(130), ""));
     let cache = metadata_cache(&world).expect("the payload's finally empties the cache");
     assert!(cache.contains("\"repos\": {}"), "{cache}");
 }

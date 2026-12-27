@@ -24,7 +24,8 @@ It prints one JSON object:
   planted world with the wall clock fixed at ``now``: the first reads HQ "live" from a planted
   snapshot (the restore floor, the fleet document) and writes the schema-2 entry; the second
   must be served from that entry (a live read fails it). Each is ``{"stdout", "stderr",
-  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8.
+  "code"}``, as bytes decoded with ``surrogateescape``-free UTF-8; a stdout that is not UTF-8 also
+  comes exactly, as ``stdout_hex``.
 * ``merged``: only with ``"merged": true``, for each argv a third fresh process served from the
   entry with stderr sent to the same pipe as stdout (``stderr=STDOUT``): ``{"merged", "code"}``,
   both streams as one reader sees them, in the order the process wrote and flushed them (a
@@ -42,8 +43,16 @@ It prints one JSON object:
   of the process's file size limit (``RLIMIT_FSIZE``, ``SIGXFSZ`` ignored), so its first write
   takes one byte and every write after it fails with ``EFBIG``: ``{"stdout": what the file
   took, "stderr", "code"}``.
+* ``serve``: the argument vector of one served run, to which a case's argv is appended.
+* ``unpublished``: what ``state_unpublished`` (and its writer, ``state_push``) defines that the
+  native reader repeats: names, the tail's size, the line's pattern and the default threshold.
 * ``raised``: only with ``"errnos"``, for each errno ``"<class>: [Errno <n>] <strerror>"``,
   the ``OSError`` this interpreter raises for it, as ``str(type(e).__name__) + ": " + str(e)``.
+
+``"service": true`` runs a service process (the same planted read, not a ``bh`` command) before
+and after each writer; ``service_entries`` holds, per case, the entry files after each of the
+two (never a service's own file). ``"keep_entries": true`` leaves the files an earlier report
+wrote in place.
 
 ``"serve_only": true`` runs no writer and leaves the entry directory as the test planted it
 (each ``writer`` item is ``null``): the served runs say what Python makes of a world the test
@@ -74,14 +83,18 @@ from pathlib import Path
 # One fresh `bh` process: the wall clock fixed, the HQ read planted (`write`) or forbidden
 # (`serve`), then the payload's own module entry with the given argv.
 BOOT = r"""
-import sys
+import datetime, sys
 phase, now, fleet = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 argv = sys.argv[4:]
-from beadhive import config_store
+from beadhive import config_store, state_unpublished
 from beadhive.modules.config.domain.ports import FleetConfigDocument, FleetConfigSnapshot
 
 config_store._wall_clock = lambda: now
-if phase == "write":
+# The unpublished-state line judges age by the same planted clock (`current`'s `now`).
+_current = state_unpublished.current
+_at = datetime.datetime.fromtimestamp(now, datetime.UTC)
+state_unpublished.current = lambda **kw: _current(**{**kw, "now": _at})
+if phase in ("write", "service"):
     snapshot = FleetConfigSnapshot(
         "api:planted", "a" * 40, "planted", now, now + 30.0,
         (FleetConfigDocument("fleet.yaml", fleet),),
@@ -92,6 +105,11 @@ else:
     def _live(*_args, **_kwargs):
         raise SystemExit("the served run read HQ live: no entry was reused")
     config_store._sql_attachment = _live
+if phase == "service":
+    # Not a `bh` command (a timer unit, the daemon, MCP): it only reads the config.
+    from beadhive import config
+    config.load()
+    raise SystemExit(0)
 sys.argv = ["bh", *argv]
 import runpy
 runpy.run_module("beadhive", run_name="__main__", alter_sys=True)
@@ -112,7 +130,13 @@ def run(phase: str, spec: dict, case: list[str] | dict, merged: bool = False) ->
     )
     if merged:
         return {"merged": done.stdout.decode("utf-8", "replace"), "code": done.returncode}
+    try:
+        done.stdout.decode("utf-8")
+        exact = {}
+    except UnicodeDecodeError:
+        exact = {"stdout_hex": done.stdout.hex()}
     return {
+        **exact,
         "stdout": done.stdout.decode("utf-8", "replace"),
         "stderr": done.stderr.decode("utf-8", "replace"),
         "code": done.returncode,
@@ -236,7 +260,8 @@ def entries(home: Path) -> list[dict]:
     """The entries in the directory, as Python wrote them (a planted file that is not one, a
     link or unparsable bytes, is left out: the test planted it)."""
     directory = home / "state" / "hq-effective-config"
-    found = sorted(p for p in directory.glob("*.json") if not p.name.startswith("host-"))
+    others = ("host-", "service-")
+    found = sorted(p for p in directory.glob("*.json") if not p.name.startswith(others))
     parsed = []
     for path in found:
         if path.is_symlink():
@@ -246,6 +271,28 @@ def entries(home: Path) -> list[dict]:
         except (OSError, ValueError):
             continue
     return parsed
+
+
+def unpublished_rule(home: Path) -> dict:
+    """What the native reader takes from Python's definition of the unpublished-state line."""
+    from beadhive import state_push, state_unpublished
+
+    return {
+        "log": state_unpublished.LOG_NAME,
+        "tail_bytes": state_unpublished.TAIL_BYTES,
+        "marker_suffix": state_unpublished.FLUSH_SUFFIX,
+        "line": state_unpublished._LINE.pattern,
+        "default_after_s": state_unpublished.threshold_seconds({}),
+        "writer_log": state_push.LOG_NAME,
+        "writer_marker_suffix": state_push.FLUSH_SUFFIX,
+        "paths": [
+            str(path.relative_to(home))
+            for path in (
+                state_unpublished.default_log_path(),
+                state_unpublished.default_marker_dir(),
+            )
+        ],
+    }
 
 
 def main(argv: list[str]) -> int:
@@ -262,15 +309,23 @@ def main(argv: list[str]) -> int:
     home = Path(spec["env"]["BH_HOME"])
     writer, served, merged, closed_stderr, closed_stdout, after = [], [], [], [], [], []
     full_stdout, full_stderr, efbig_stdout = [], [], []
+    service_entries = []
     count = spec.get("bd_count")
     kinds = ("writer", "served", "merged", "closed_stderr", "closed_stdout")
     bd_runs = {kind: [] for kind in (*kinds, "full_stdout", "full_stderr", "efbig_stdout")}
     for at, args in enumerate(spec["runs"]):
         writes = not spec.get("serve_only") and (at == 0 or not spec.get("write_once"))
         if writes:
-            for item in (home / "state" / "hq-effective-config").glob("*.json"):
-                item.unlink()
+            if not spec.get("keep_entries"):
+                for item in (home / "state" / "hq-effective-config").glob("*.json"):
+                    item.unlink()
+            if spec.get("service"):
+                assert run("service", spec, args)["code"] == 0
+                before_writer = entries(home)
             writer.append(counted(count, bd_runs, "writer", run, "write", spec, args))
+            if spec.get("service"):
+                assert run("service", spec, args)["code"] == 0
+                service_entries.append([before_writer, entries(home)])
         else:
             writer.append(None)
         served.append(counted(count, bd_runs, "served", run, "serve", spec, args))
@@ -318,7 +373,11 @@ def main(argv: list[str]) -> int:
         "full_stderr": full_stderr,
         "efbig_stdout": efbig_stdout,
         "entries": after,
+        "service_entries": service_entries,
     }
+    report["unpublished"] = unpublished_rule(home)
+    # A served run as a command of its own, for a test that must signal the process itself.
+    report["serve"] = [sys.executable, "-P", "-c", BOOT, "serve", repr(spec["now"]), spec["fleet"]]
     if spec.get("errnos"):
         raised = {}
         for number in spec["errnos"]:

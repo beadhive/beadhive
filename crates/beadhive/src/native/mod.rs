@@ -38,6 +38,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub(crate) mod argv;
 pub mod capture;
@@ -228,6 +229,15 @@ pub(crate) struct Context {
     /// [`decide`] moves them into a native answer's [`Finished::startup`], which [`run`]
     /// writes before the answer's stdout and stderr.
     pub(crate) startup: OnceCell<Vec<u8>>,
+    /// The workspace root a port derived with no `$GIT_WORKSPACE`, for its `bd`.
+    pub(crate) workspace: OnceCell<String>,
+    /// The signal that interrupted a port's `bd`.
+    pub(crate) interrupted: OnceCell<i32>,
+    /// The bound on a port's `bd` (the engine's 120 s; a conformance test shortens it).
+    pub(crate) bd_timeout: Duration,
+    /// How long an interrupted `bd` has to end by itself ([`capture::GRACE`]; a
+    /// conformance test lengthens it, so that a slow host cannot decide its outcome).
+    pub(crate) bd_grace: Duration,
 }
 
 impl Context {
@@ -238,6 +248,10 @@ impl Context {
             cwd,
             entry: config::entry::Inputs::default(),
             startup: OnceCell::new(),
+            workspace: OnceCell::new(),
+            interrupted: OnceCell::new(),
+            bd_timeout: ops::BD_TIMEOUT,
+            bd_grace: capture::GRACE,
         }
     }
 }
@@ -360,10 +374,9 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
 /// ([`pyio::play`]); the exit status, or [`pyio::Played::Unwritten`].
 ///
 /// The startup lines go first. If they cannot be written, nothing more is and nothing
-/// more runs: Python's verb never starts then, and click exits 1. No native answer with
-/// startup lines ran a process Python would not: every port that reads `bd` delegates on
-/// a hit, and the answers left there (`config get`, `worktree path`, `hive context`)
-/// print what they decided without running `bd`.
+/// more runs: Python's verb never starts then, and click exits 1. A port that reads `bd`
+/// has run it by now, which Python's verb would not have (`docs/NATIVE.md`, accepted
+/// differences); its interrupts are its own ([`ops`], `work_read`).
 ///
 /// After them the answer is written as Python writes it: echoed, printed, or for a `bd`
 /// forward left to Python's buffers, which decide the order a reader of both streams
@@ -393,7 +406,7 @@ fn write_answer(
 /// A standard stream written with one `write(2)` per call, nothing buffered in this
 /// process: what reached the descriptor is known exactly, an error keeps its errno, and
 /// an answer left unwritten leaves nothing behind for the payload's process.
-struct Descriptor<'fd>(std::os::fd::BorrowedFd<'fd>);
+pub(crate) struct Descriptor<'fd>(pub(crate) std::os::fd::BorrowedFd<'fd>);
 
 impl Write for Descriptor<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -453,6 +466,32 @@ fn conformance_context(
     let mut ctx = Context::new(Env::from_vars(vars), cwd.to_path_buf());
     ctx.entry = config::entry::Inputs::fixed(now, package, purelib);
     ctx
+}
+
+/// [`decide_for_conformance`] with a port's `bd` bounded by `limit` and given `grace`
+/// after a signal, so that an overrun and an interrupt can be seen without depending on
+/// how fast the host is (tests only).
+///
+/// # Errors
+///
+/// The delegation reason.
+#[doc(hidden)]
+pub fn decide_bounded_for_conformance(
+    args: &[OsString],
+    vars: Vec<(OsString, OsString)>,
+    cwd: &Path,
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+    (limit, grace): (Duration, Duration),
+) -> Result<(Vec<u8>, Vec<u8>, u8), &'static str> {
+    let mut ctx = conformance_context(vars, cwd, now, package, purelib);
+    ctx.bd_timeout = limit;
+    ctx.bd_grace = grace;
+    match decide(args, &ctx) {
+        Handled::Done(done) => done.split(),
+        Handled::Delegate(reason) => Err(reason),
+    }
 }
 
 /// The conformance seam (tests only; not part of any interface): the native decision for
@@ -635,6 +674,25 @@ pub fn raised_for_conformance(errno: i32) -> Option<String> {
 /// Runs `args` natively when a port can answer them: `Some(exit code)` once the answer is
 /// written, `None` to forward to the payload (nothing has been written then).
 pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
+    run_with(args, config::entry::Inputs::default()).map(ExitCode::from)
+}
+
+/// [`run`] in this process's environment, directory and standard streams with the entry
+/// reader's clock and payload fixed (tests only; not part of any interface): the exit
+/// status, or `None` for a delegation. For the `bh bd` passthrough, whose banner and bd
+/// write to the real descriptors.
+#[doc(hidden)]
+#[must_use]
+pub fn run_for_conformance(
+    args: &[OsString],
+    now: f64,
+    package: &Path,
+    purelib: &Path,
+) -> Option<u8> {
+    run_with(args, config::entry::Inputs::fixed(now, package, purelib))
+}
+
+fn run_with(args: &[OsString], entry: config::entry::Inputs) -> Option<u8> {
     let env = Env::capture();
     // A working directory that cannot be read is something only Python should report.
     let Ok(cwd) = std::env::current_dir() else {
@@ -645,7 +703,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
         );
         return None;
     };
-    let ctx = Context::new(env, cwd);
+    let mut ctx = Context::new(env, cwd);
+    ctx.entry = entry;
     let decided = decide(args, &ctx);
     let Handled::Done(finished) = decided else {
         // The fallback counter (opt-in; a lookup in `ctx.env` while off). It can never
@@ -663,7 +722,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     match played {
         pyio::Played::Exited(code) => {
             counter::record(&ctx.env, args, &Handled::Done(finished));
-            Some(ExitCode::from(code))
+            Some(code)
         }
         pyio::Played::Unwritten => {
             counter::record(&ctx.env, args, &Handled::Delegate(pyio::UNWRITTEN));
@@ -677,6 +736,12 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn a_port_gives_an_interrupted_bd_a_quarter_second() {
+        let ctx = Context::new(Env::of(&[]), PathBuf::new());
+        assert_eq!(ctx.bd_grace, Duration::from_millis(250));
+    }
 
     fn ctx(pairs: &[(&str, &str)]) -> Context {
         Context::new(Env::of(pairs), PathBuf::from("/"))

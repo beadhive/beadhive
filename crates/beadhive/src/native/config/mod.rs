@@ -26,11 +26,11 @@
 //!   lead there: a `~/.ws` with no `BH_HOME`, a learned fleet authority mode
 //!   (`<home>/state/hq-fleet-authority-mode.json`), and any host document outside the
 //!   strict [`subset`].
-//! - **A verified entry instead** ([`load_read`], read-only ports only). On a trusted
-//!   `hq.route: api` host Python caches the effective config it derived from a live,
-//!   verified read in a schema-2 entry stamped with every digest a native reader needs
-//!   ([`entry`], M4 tier 1 option (b)). When the host layer is refused, a read-only port
-//!   answers from that entry if and only if it verifies: the HQ checkout (R4), the
+//! - **A verified entry instead** ([`load_read`], read-only ports only). On a trusted HQ
+//!   host (`hq.route: api` or `sql`) Python caches the effective config it derived from a
+//!   live, verified read in a schema-2 entry stamped with every digest a native reader
+//!   needs ([`entry`], M4 tier 1 option (b)). When the host layer is refused, a read-only
+//!   port answers from that entry if and only if it verifies: the HQ checkout (R4), the
 //!   learned authority mode (R5) and the strict subset (R6) are waived for that hit
 //!   alone, and the entry's startup lines (the authority banner) print first, on stderr
 //!   and flushed ahead of the answer's stdout as well as its stderr. The merged payload
@@ -60,6 +60,8 @@ pub mod edit;
 #[cfg(unix)]
 pub mod entry;
 pub mod subset;
+#[cfg(unix)]
+pub mod unpublished;
 mod yaml;
 
 /// Off Unix there is no entry reader (it needs `O_NOFOLLOW` and the owning uid): every
@@ -281,9 +283,9 @@ pub(crate) fn load_read(invocation: &Invocation, ctx: &Context) -> Result<HostCo
     ) {
         Ok(hit) => {
             // The waiver covers where the config came from, never its shape: the merged
-            // payload must be one the strict subset admits, its `hq` section aside. A
-            // `git_workspace.hive_match`, a `kind: hq` hive or any section no port
-            // implements would make Python answer differently, so it delegates.
+            // payload must be one the strict subset admits, its `hq` and audited sections
+            // aside. A `git_workspace.hive_match` or a section nobody audited could make
+            // Python answer differently, so it delegates.
             if let Some(refusal) = subset::payload_refusal(&hit.doc) {
                 return Err(refusal);
             }
