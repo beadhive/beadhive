@@ -875,6 +875,52 @@ _RETIRE_RANK: dict[RetireVerdict, int] = {
 }
 
 
+#: Refs the remote-tracking rule does not ask about: the remote's own, what is judged elsewhere
+#: (stashes, Beads' Dolt state) and bh's bookkeeping.
+_NOT_WORK_REFS = (
+    "refs/remotes/",
+    "refs/stash",
+    "refs/dolt/",
+    "refs/bh/",
+    "refs/bh-validate-prune/",
+)
+
+
+def _commits_off_remotes(path: str, tip: str) -> int:
+    rc, count = _run(
+        ["--no-replace-objects", "rev-list", "--count", tip, "--not", "--remotes"], path
+    )
+    if rc != 0 or not count.isdigit():
+        raise OSError("git rev-list failed")
+    return int(count)
+
+
+def _refs_off_remotes(path: str) -> list[str]:
+    """One reason for each ref, other than a branch, that reaches commits no remote-tracking ref
+    does, or holds something that is not a commit.  Local data only."""
+    rc, listed = _run(["for-each-ref", "--format=%(refname)"], path)
+    rc_all, unpushed = _run(
+        ["--no-replace-objects", "rev-list", "--all", "--not", "--remotes"], path
+    )
+    if rc != 0 or rc_all != 0:
+        return ["its refs could not be read"]
+    absent = set(unpushed.split())
+    reasons: list[str] = []
+    for ref in listed.splitlines():
+        if ref.startswith((*_NOT_WORK_REFS, "refs/heads/")):
+            continue
+        what = f"tag '{ref[10:]}'" if ref.startswith("refs/tags/") else f"ref '{ref}'"
+        rc, commit = _run(
+            ["--no-replace-objects", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], path
+        )
+        if rc != 0:
+            reasons.append(f"{what} holds an object that no remote branch can be shown to have")
+        elif commit in absent:
+            count = _commits_off_remotes(path, commit)
+            reasons.append(f"{what} reaches {count} commit(s) on no remote branch")
+    return reasons
+
+
 def assess_retire(repo_path: str | Path) -> RetireResult:
     """Pure read-only verdict for whether a repository is safe to retire.
 
@@ -894,6 +940,9 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
     * ``SAFE``         — ``READY`` with no stashes, no detached HEAD, and Dolt state (if
                          any) fully pushed and verified clean — see ``DoltRefInfo`` for the
                          per-status breakdown.
+
+    A tag, note or other ref outside ``refs/heads`` and ``refs/remotes`` that reaches commits no
+    remote-tracking ref does is ``NEEDS_BACKUP`` too.
 
     Parameters
     ----------
@@ -1007,6 +1056,15 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
             reasons.append("HEAD is detached with uncommitted changes")
         else:
             reasons.append("HEAD is detached — commits may be lost on garbage collection")
+
+    # --- What no remote-tracking ref reaches ---
+    try:
+        found = _refs_off_remotes(path)
+    except OSError:
+        found = ["its commits could not be compared with the remotes"]
+    if found:
+        _escalate(RetireVerdict.NEEDS_BACKUP)
+        reasons += found
 
     return RetireResult(verdict=verdict, reasons=reasons)
 
