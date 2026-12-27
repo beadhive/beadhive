@@ -252,6 +252,7 @@ def _served(tmp_path: Path, monkeypatch, *args: str) -> tuple[str, str]:
     argv = ["dolt", "sql-server", *args]
     listed = [(999999999, argv, str(cwd), os.getuid())]
     monkeypatch.setattr(dolt_offline, "_processes", lambda: listed)
+    monkeypatch.setattr(dolt_offline, "_ended", lambda _pid: False)  # there is no such process
     found = dolt_offline.servers(tmp_path / "clone", tmp_path / "shared")
     judged = "own" if found.inside else "pointed" if found.pointed else ""
     return judged or ("unknown" if found.unknown else "elsewhere"), found.unknown
@@ -485,3 +486,25 @@ def test_a_server_holding_the_clones_database_refuses_whatever_its_file_says(fak
     found = dolt_offline.servers(tmp_path / "clone", tmp_path / "shared")
 
     assert (found.inside, found.pointed) == ((), (pid,))
+
+
+@_READS_PROC
+@pytest.mark.parametrize("state", ["living", "zombie", "gone"])
+def test_a_server_that_ended_after_the_listing_is_not_could_not_tell(
+    fake_server, tmp_path, monkeypatch, state
+):
+    clone = tmp_path / "clone"
+    server = fake_server(clone / ".beads" / "dolt")
+    listed = [(server.pid, ["dolt", "sql-server"], str(clone / ".beads" / "dolt"), os.getuid())]
+    monkeypatch.setattr(dolt_offline, "_processes", lambda: listed)
+    monkeypatch.setattr(dolt_offline, "_open_files", lambda _pid: None)
+    if state != "living":
+        server.kill()
+        os.waitid(os.P_PID, server.pid, os.WEXITED | os.WNOWAIT)  # ended, not yet collected
+    if state == "gone":
+        server.wait(timeout=30)
+
+    found = dolt_offline.servers(clone, tmp_path / "shared")
+
+    assert (found.inside, found.pointed) == ((), ())
+    assert bool(found.unknown) is (state == "living")

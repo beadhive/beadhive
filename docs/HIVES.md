@@ -490,9 +490,13 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
    process list) it signals nothing and the run refuses unless `--confirm`. The config file is
    read as it is now, so the database files a server holds open are looked at too: one outside
    the clone means it is not the clone's own. A server that starts between the last look and
-   the move, or while `--purge` deletes, is not seen. Another user's server whose folder cannot
-   be read is left out unless it names a path in the clone, so one that reaches the clone only by
-   a relative path or a link nobody named is neither seen nor stopped.
+   the move, or while `--purge` deletes, is not seen. Nor is another user's server
+   whose folder cannot be read, unless it names a path inside the clone, on its
+   command line or in a config file `bh` can read. That covers one started inside the clone with
+   no path argument (under `sudo`, say), one whose config file `bh` cannot read but which points
+   into the clone, and one that reaches the clone only by a relative path or a link from
+   outside; none of them is stopped or refuses the run. `bh hive archive prune` uses the same
+   check, with the same limits.
 2. **Backup or consent gate** — `SAFE` proceeds. `NEEDS_BACKUP` requires `--backup` or
    `--confirm`. `BLOCKED` requires `--confirm`. After `--backup`, retire RE-ASSESSES; if
    the repo is not provably `SAFE` afterward, it refuses again (add `--confirm` to accept

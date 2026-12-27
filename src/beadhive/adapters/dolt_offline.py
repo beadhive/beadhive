@@ -196,6 +196,19 @@ def _open_files(pid: int) -> list[str] | None:
     return found
 
 
+def _ended(pid: int) -> bool:
+    """Whether *pid* is gone or a zombie; a process whose state cannot be read is not."""
+    if not Path("/proc/self/stat").exists():
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    except OSError:
+        return False
+    return stat[stat.rindex(b")") + 2 :][:1] in (b"Z", b"X")
+
+
 def started(pid: int) -> str:
     """When *pid* started, to tell it from a later process given the same number; empty when that
     cannot be read."""
@@ -346,6 +359,8 @@ def servers(clone: Path, shared: Path) -> Servers:
                 pointed.append(pid)
             continue
         opened = _open_files(pid) if cwd is not None else []
+        if cwd is not None and not opened and _ended(pid):
+            continue  # it ended after it was listed
         # the database files it holds show what it serves, whatever its arguments say now
         held = [Path(f) for f in opened or [] if "/.dolt/noms/" in f]
         if folders is None or (opened is None and here):
