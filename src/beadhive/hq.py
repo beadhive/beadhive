@@ -9,8 +9,11 @@ like the hub/cache (no remote, never a git-workspace provider). It lives at ``co
 then move the aggregation role onto it (``bd repo add`` every registered hive + sync). The old
 ``~/.ws/hub`` is subsumed — rebuildable, no data migration (re-add + sync at the new location).
 
-bh-e0y8.2 extends the SAME verb to turn the local-only store into a *distributable* repo: once
-the store exists, ``init`` also (idempotently) scaffolds the documented layout (``fleet.yaml`` +
+The store is LOCAL unless the user asks for more (bh-73dtoo): with no ``hq.remote`` set and no
+``--create``, ``init`` wires nothing, runs no ``gh`` or ``git push`` and contacts no network.
+
+bh-e0y8.2 extends the SAME verb to turn the local-only store into a *distributable* repo: once a
+remote is asked for, ``init`` also (idempotently) scaffolds the documented layout (``fleet.yaml`` +
 ``workspace.toml`` + ``hosts/``), wires the configured ``hq.remote``, and — after a VERIFIED
 three-level backup — pushes ``main`` and ``refs/dolt/data`` for the first time. A re-run once the
 remote is already configured is a clean no-op (superseding the old "refuse a second `hq init`"
@@ -166,14 +169,15 @@ def init_store() -> None:
 
 
 def init(*, dry_run: bool = False, auto: bool = False, create: bool = False) -> None:
-    """Stand up the Factory HQ store (first call only) and — idempotently — scaffold its
-    distributable layout, wire the configured remote, and push (bh-e0y8.2).
+    """Stand up the Factory HQ store (first call only) and — idempotently, and only when a
+    remote was asked for (``hq.remote`` or ``--create``) — scaffold its distributable layout,
+    wire that remote, and push (bh-e0y8.2, bh-73dtoo).
 
     First call ever (no HQ registered): creates the store (``init_store``), then wires the
-    remote. Every later call: the store already exists — skip straight to (idempotent) remote
-    wiring, which itself no-ops once the remote is configured. ``--dry-run`` previews the
-    pre-push backup plan with zero mutation; against a not-yet-created store it can only report
-    that the store itself would be created (there is nothing local yet to back up)."""
+    remote, if one was asked for. Every later call: the store already exists — skip straight to
+    (idempotent) remote wiring, which itself no-ops once the remote is configured. ``--dry-run``
+    previews the pre-push backup plan with zero mutation; against a not-yet-created store it can
+    only report that the store itself would be created (there is nothing local yet to back up)."""
     # bh-17eb: self-heal a stale un-migrated host config before validating — an idempotent
     # re-run on a host that already joined a fleet must not hard-fail here, before this host's
     # own `_wire_remote`/`scaffold_layout` even get a chance to run.
@@ -190,6 +194,8 @@ def init(*, dry_run: bool = False, auto: bool = False, create: bool = False) -> 
                 f"DRY-RUN would stand up Factory HQ store at {config.hq_dir()} "
                 f"(prefix '{registry.HQ_PREFIX}')"
             )
+            if not (create or _set_remote(cfg)):
+                _say_local(tag="DRY-RUN ")
             return
         init_store()
         cfg = config.load()  # init_store just registered HQ — reload before remote wiring
@@ -585,8 +591,8 @@ def status(*, as_json: bool = False) -> None:
     result = safety.scan(hq_dir, fetch=True)
     if not result.has_origin:
         typer.echo(
-            f"HQ ({hq_dir}) has no remote configured — run `{config.BINARY_ALIAS} hq init` "
-            "to wire one."
+            f"HQ ({hq_dir}) has no remote configured, so it is local to this machine. To add "
+            f"one, set hq.remote and run `{config.BINARY_ALIAS} hq init`."
         )
         return
 
@@ -957,7 +963,8 @@ def push(*, dry_run: bool = False) -> None:
     already = _git(["remote", "get-url", "origin"], hq_dir)
     if already.returncode != 0:
         typer.echo(
-            f"✗ HQ has no remote configured — run `{config.BINARY_ALIAS} hq init` to wire one",
+            "✗ HQ has no remote configured — set hq.remote and run "
+            f"`{config.BINARY_ALIAS} hq init`",
             err=True,
         )
         raise typer.Exit(1)
@@ -1220,6 +1227,22 @@ def _bd(args: list[str], cwd: Path):
     return run_bd(args, cwd, capture=True, timeout=BD_TIMEOUT)
 
 
+def _set_remote(cfg: dict) -> str:
+    """The ``hq.remote`` the user set, or "". Never a derived name, and never a ``gh`` call."""
+    return str(config.hq_cfg(cfg).get("remote", "") or "")
+
+
+def _say_local(*, tag: str = "") -> None:
+    """The outcome of ``hq init`` when nobody asked for a remote (bh-73dtoo)."""
+    typer.echo(
+        f"{tag}✓ this HQ is local, on this machine only: no remote, and nothing was contacted.\n"
+        "  That is enough for one machine. To give it a remote on purpose, either set an empty "
+        f"repo (`{config.BINARY_ALIAS} config set hq.remote <owner>/<repo>`) and run "
+        f"`{config.BINARY_ALIAS} hq init` again, or run `{config.BINARY_ALIAS} hq init --create` "
+        "to create a private one."
+    )
+
+
 def _remote_urls(remote: str) -> tuple[str, str]:
     """(git clone URL, bd Dolt remote URL) for ``<owner>/<repo>`` — GitHub, the only provider
     ``config.hq_remote`` can derive today (mirrors ``hub._hive_url``'s github fallback). bd's
@@ -1318,7 +1341,8 @@ def _wire_remote(
     cfg: dict, *, dry_run: bool = False, auto: bool = False, create: bool = False
 ) -> None:
     """Idempotently scaffold HQ's distributable layout, add its git remote, and push ``main`` +
-    ``refs/dolt/data`` — the FIRST time only. A no-op once the remote is already configured;
+    ``refs/dolt/data`` — the FIRST time only. Nothing at all unless ``hq.remote`` is set or
+    ``create`` is passed. A no-op once the remote is already configured;
     refuses (never force-pushes) when the remote is unreachable or already carries content.
     Before the very first push, takes and verifies a three-level backup (``_take_backup``) — the
     highest-value backup point in HQ's lifecycle, since giving a database a remote is what makes
@@ -1332,6 +1356,11 @@ def _wire_remote(
         typer.echo(f"✓ HQ remote already configured ({(already.stdout or '').strip()}) — no-op")
         return
 
+    if not (create or _set_remote(cfg)):
+        _say_local(tag="DRY-RUN " if dry_run else "")
+        return
+
+    # with --create and no hq.remote, the derived `<gh login>/beadhive-hq` is the suggestion
     remote = _confirm_remote(cfg, auto=auto)
     if not remote:
         typer.echo(

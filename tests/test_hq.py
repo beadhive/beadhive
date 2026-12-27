@@ -399,3 +399,83 @@ def test_hq_bd_and_hub_bd_resolve_to_different_stores(tmp_path, monkeypatch):
     CliRunner().invoke(app, ["hub", "bd", "ready"])
 
     assert [cmd[2] for cmd in calls] == [str(tmp_path), str(hub_dir)], calls
+
+
+# -- local unless a remote is asked for (bh-73dtoo) -------------------------
+
+
+def _forbid_the_network(monkeypatch):
+    """``gh`` (the login lookup included), ``git push`` and ``ls-remote`` all fail the test."""
+    real_run, real_git = hq.run, hq._git
+
+    def run(cmd, **kwargs):
+        assert cmd[0] != "gh", cmd
+        return real_run(cmd, **kwargs)
+
+    def git_(args, cwd):
+        assert args[0] not in ("push", "ls-remote", "fetch", "clone"), args
+        return real_git(args, cwd)
+
+    def no_login(*_args, **_kwargs):
+        raise AssertionError("looked up the gh login")
+
+    monkeypatch.setattr(hq, "run", run)
+    monkeypatch.setattr(hq, "_git", git_)
+    monkeypatch.setattr(hq.config, "hq_remote", no_login)
+
+
+@pytest.mark.parametrize("auto", [False, True], ids=["plain", "auto"])
+@pytest.mark.parametrize("tty", [False, True], ids=["no-terminal", "terminal"])
+def test_hq_init_without_a_remote_stays_on_this_machine(world, monkeypatch, capsys, tty, auto):
+    _stub_store_and_sync(monkeypatch)
+    _forbid_the_network(monkeypatch)
+    monkeypatch.setattr(hq.sys.stdin, "isatty", lambda: tty, raising=False)
+    monkeypatch.setattr(hq.typer, "prompt", lambda *a, **k: pytest.fail("prompted"))
+    (config.hq_dir() / ".beads").mkdir(parents=True)  # what bd init leaves; its stub does not
+
+    hq.init(auto=auto)  # returns: exit 0
+
+    assert registry.hive_of_kind(config.load(), registry.HQ_KIND) is not None
+    assert not git("remote", cwd=config.hq_dir()).stdout.strip()
+    out = capsys.readouterr().out
+    assert "this HQ is local, on this machine only" in out
+    assert "hq.remote" in out and "--create" in out  # how to add one on purpose
+
+
+def test_hq_init_dry_run_says_a_new_store_would_be_local(world, monkeypatch, capsys):
+    _forbid_the_network(monkeypatch)
+
+    hq.init(dry_run=True)
+
+    assert not config.hq_dir().exists()
+    out = capsys.readouterr().out
+    assert "would stand up Factory HQ store" in out and "local, on this machine only" in out
+
+
+@pytest.mark.parametrize(
+    ("cfg", "create"),
+    [({"hq": {"remote": "acme/our-hq"}}, False), ({}, True)],
+    ids=["hq.remote-set", "--create"],
+)
+def test_hq_wires_a_remote_only_when_one_is_asked_for(world, monkeypatch, cfg, create):
+    """Either way of asking reaches the reachability probe, the first step of the wiring."""
+    (config.hq_dir() / ".beads").mkdir(parents=True)
+    git("init", "-q", "-b", "main", str(config.hq_dir()))
+    monkeypatch.setattr(
+        hq.config, "hq_remote", lambda cfg=None, cwd=None: "acme/our-hq"
+    )  # set, or suggested with --create
+    probed: list[list[str]] = []
+    real_git = hq._git
+
+    def git_(args, cwd):
+        if args[0] == "ls-remote":
+            probed.append(list(args))
+            raise typer.Exit(3)
+        return real_git(args, cwd)
+
+    monkeypatch.setattr(hq, "_git", git_)
+
+    with pytest.raises(typer.Exit):
+        hq._wire_remote(cfg, auto=True, create=create)
+
+    assert probed == [["ls-remote", "--heads", "git@github.com:acme/our-hq.git"]]

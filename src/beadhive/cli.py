@@ -994,18 +994,18 @@ def hub_cmd(ctx: typer.Context):
 
 @hq_app.command(
     "init",
-    help="stand up the Factory HQ store (kind=hq singleton), move aggregation onto it, and "
-    "(idempotently) scaffold its distributable layout + wire/push the configured hq.remote. "
-    "Re-running once the remote is wired is a clean no-op. --create makes the remote (private, "
-    "empty) when it does not exist yet. --dry-run previews the pre-push backup plan with zero "
-    "mutation.",
+    help="stand up an HQ store on this machine. Optional: one machine needs no HQ. It stays "
+    "local, with no network use, unless hq.remote is set or --create is passed; then its layout "
+    "is written and pushed to that remote. Re-running once the remote is wired is a clean no-op. "
+    "--create makes the remote (private, empty) when it does not exist yet, suggesting "
+    "<your gh login>/beadhive-hq when hq.remote is unset. --dry-run previews with no writes.",
 )
 def hq_init(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="preview the pre-push backup plan; no writes"
     ),
     auto: bool = typer.Option(
-        False, "--auto", help="take the derived hq.remote without prompting (CI/headless)"
+        False, "--auto", help="do not prompt (CI/headless); never adds a remote by itself"
     ),
     create: bool = typer.Option(
         False,
