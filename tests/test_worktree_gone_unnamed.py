@@ -96,7 +96,7 @@ def test_the_archive_prune_command_keeps_and_names_a_held_record(world):
     result = CliRunner().invoke(app, ["hive", "archive", "prune", "--all-ages"])
 
     assert result.exit_code == 1, result.output
-    assert str(tree) in result.output and "--discard" not in result.output
+    assert str(tree) in result.output and "prune --all-ages --discard" in result.output
     assert _archive_of(plan).is_dir()
 
 

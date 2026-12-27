@@ -564,7 +564,7 @@ one object per repo with typed `age_days` and `size_bytes` fields.
 ### `bh hive archive prune`
 
 ```sh
-bh hive archive prune [--older-than N[d]] [--all-ages] [--dry-run]
+bh hive archive prune [--older-than N[d]] [--all-ages] [--dry-run] [--discard]
 ```
 
 Docker-`system-prune`-style reclamation. Removes archived repos whose age exceeds the
@@ -592,13 +592,15 @@ It is also kept when the check cannot finish: it fails, the folder is not a git 
 takes longer than 120 seconds for that archive. A kept archive is named with its size and the
 reasons (file names and sizes, never contents), the others are still pruned, and the command
 exits 1. `--dry-run` runs the same check and exits the same way. Save what you need from the
-kept clone (push it, or copy the files out) and run the prune again.
+kept clone (push it, or copy the files out) and run the prune again, or delete it with
+`--discard`. `--discard` also deletes what could not be checked.
 
 | Flag | Effect |
 |---|---|
 | `--older-than N[d]` | Remove repos archived more than N days ago (`30` or `30d`); default: `archive.window_days` config key (30) |
 | `--all-ages` | Remove every archived repo regardless of age |
 | `--dry-run` | Preview what would be removed and bytes reclaimed; mutate nothing |
+| `--discard` | Delete kept archives too, naming what each one holds before it goes |
 
 Path-escape guard: every candidate is resolved and confirmed to be strictly inside
 `archive.dir` before any `shutil.rmtree` call — a misconfigured or symlinked `archive.dir`

@@ -169,7 +169,8 @@ def test_a_held_or_unchecked_archive_is_kept_and_the_rest_pruned(adir, unseal, p
     assert result.exit_code == 1, said
     assert ("would keep" if dry_run else "kept") + ": github/myorg/held (" in said
     assert named in said
-    assert "--discard" not in said and PLANTED not in said
+    again = "--all-ages --dry-run --discard" if dry_run else "--all-ages --discard"
+    assert f"`bh hive archive prune {again}`" in said and PLANTED not in said
     assert ("would remove" if dry_run else "removed") + ": github/myorg/other" in said
     assert held.is_dir() and clean.is_dir() is dry_run
 
@@ -269,24 +270,46 @@ def test_a_timed_out_check_does_not_delay_the_exit(tmp_path):
 def test_discard_deletes_it_and_names_what_goes_first(adir, unseal, plant):
     held = _clone(adir, "held")
     named = plant(held)
-    said = []
 
-    result = _internal(adir, discard=True, announce=lambda line: said.append((line, held.is_dir())))
+    result = _prune("--discard")
 
-    assert result.removed == ["github/myorg/held"] and result.kept == []
-    assert any(named in line for line, _there in said), said
-    assert all(there for _line, there in said)
+    said = result.output
+    assert result.exit_code == 0, said
+    assert "deleting with github/myorg/held: " in said and named in said
+    assert said.index("deleting with") < said.index("removed: github/myorg/held")
+    assert PLANTED not in said
     if plant is not _unreadable:  # a folder nobody may read cannot be deleted either
         assert not held.exists()
 
 
+def test_a_discard_dry_run_names_it_and_deletes_nothing(adir):
+    held = _clone(adir, "held")
+    named = _ignored_env(held)
+
+    result = _prune("--discard", "--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert "would delete with github/myorg/held: " in result.output and named in result.output
+    assert held.is_dir()
+
+
+def test_the_internal_discard_announces_while_the_archive_is_there(adir):
+    held = _clone(adir, "held")
+    _ignored_env(held)
+    there = []
+
+    result = _internal(adir, discard=True, announce=lambda _line: there.append(held.is_dir()))
+
+    assert result.removed == ["github/myorg/held"] and result.kept == []
+    assert there and all(there) and not held.exists()
+
+
 def test_discard_names_nothing_for_a_clean_archive(adir):
     clean = _clone(adir, "clean")
-    said = []
 
-    _internal(adir, discard=True, announce=said.append)
+    result = _prune("--discard")
 
-    assert said == [] and not clean.exists()
+    assert "deleting with" not in result.output and not clean.exists()
 
 
 def test_a_check_out_of_time_keeps_the_archive_and_goes_on(adir, monkeypatch):

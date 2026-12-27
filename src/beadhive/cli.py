@@ -3682,7 +3682,7 @@ def _echo_prune_plan(adir: str, all_repos: bool, days: float, dry_run: bool) -> 
         typer.echo(f"{tag}prune: removing repos archived more than {days:.0f}d ago under {adir}")
 
 
-def _report_prune_result(result, adir: str, cfg, dry_run: bool) -> None:
+def _report_prune_result(result, adir: str, cfg, dry_run: bool, flags: str) -> None:
     """Print per-repo removal lines + the reclaimed/would-reclaim total; on a real (non-dry-run)
     prune, also invalidate the now-purged repos' metadata cache entries."""
     from . import archive as archive_mod
@@ -3719,8 +3719,8 @@ def _report_prune_result(result, adir: str, cfg, dry_run: bool) -> None:
     if result.kept:
         verb = "would be kept" if dry_run else "kept"
         typer.echo(
-            f"\n✗ {len(result.kept)} archive(s) {verb}; save what you need from "
-            f"{adir} and run this again",
+            f"\n✗ {len(result.kept)} archive(s) {verb}; save what you need from {adir}, "
+            f"or delete them with: `{config.BINARY_ALIAS} hive archive prune{flags} --discard`",
             err=True,
         )
         raise typer.Exit(1)
@@ -3740,6 +3740,11 @@ def archive_prune(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="preview what would be removed, mutating nothing"
     ),
+    discard: bool = typer.Option(
+        False,
+        "--discard",
+        help="also delete archives that hold work found nowhere else, or cannot be checked",
+    ),
 ):
     """Docker-``system-prune``-style reclamation of the archive graveyard.
 
@@ -3748,7 +3753,8 @@ def archive_prune(
     repo. ``--dry-run`` previews the plan without mutating anything.
 
     An archive that holds files, commits or stashes found nowhere else, or whose check cannot
-    finish, is kept and named; the others are still pruned and the command exits 1.
+    finish, is kept and named; the others are still pruned and the command exits 1. ``--discard``
+    deletes those too, naming what goes first.
 
     Reports total bytes reclaimed (e.g. ``Reclaimed 1.2 GB across 3 repos``).
     """
@@ -3771,10 +3777,14 @@ def archive_prune(
         older_than_days=days,
         remove_all=all_repos,
         dry_run=dry_run,
+        discard=discard,
         announce=lambda line: typer.echo(f"  ⚠ {verb} with {line}"),
     )
 
-    _report_prune_result(result, adir, cfg, dry_run)
+    flags = f" --older-than {older_than}" if older_than else ""
+    flags += " --all-ages" if all_repos else ""
+    flags += " --dry-run" if dry_run else ""
+    _report_prune_result(result, adir, cfg, dry_run, flags)
 
 
 # ---- worktree ---------------------------------------------------------------
