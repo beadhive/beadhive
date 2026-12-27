@@ -13,6 +13,52 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.16 (2026-12-27)
+
+### Feat
+
+- **flake**: move the latest channel to bd 1.4.2
+- **native**: answer work issue, brief and list on an HQ host (bh-unho8s)
+- **native**: admit the audited config sections on an HQ host entry
+- **native**: answer bh bd lookups from the verified entry on an HQ host
+- **native**: answer from the shared config entry on the SQL route
+
+### Fix
+
+- **tests**: isolate the SQL adapter registration in the HQ port tests (bh-jis9m9)
+- **plugins**: give outside_code a public surface (bh-f5v5o4)
+- **cli**: unfreeze at exit when an outside plugin was loaded (bh-f5v5o4)
+- **work**: let only a listed wisp hide an issues gate of the same id (bh-s0g8rw)
+- **retire**: name every held record found right before a purge (bh-qw1sgq)
+- **worktree**: hold the records that were still read as empty (bh-qw1sgq)
+- **worktree**: --discard gives up only a record a check named (bh-qw1sgq)
+- **retire**: look at each worktree once before a purge deletes the clone (bh-qw1sgq)
+- **worktree**: name a deleted worktree's work when a clone is archived (bh-qw1sgq)
+- **tests**: keep remembered config validation out of unrelated tests (bh-ggqwql)
+- **config**: pin the package folder before reusing a validation pass (bh-kynhns)
+- **config**: never record a validation pass for replaced or warning code (bh-kynhns)
+- **native**: answer a closed stream natively and read a hive checkout without GIT_* (bh-unho8s)
+- **native**: delegate a lookup whose folder is in doubt (bh-unho8s)
+- **native**: leave a hive kind the ports do not name to Python
+- **native**: skip a failed-push line without a store key, as Python does
+- **config**: skip a future-dated read when a service picks its entry file
+- **config**: keep a service's HQ read apart from the shared config entry
+- **native**: tighten the passthrough tests and listed differences
+- **native**: delegate on the push log only when Python would report it (bh-hoxky7.3)
+- **native**: pass BD_DOLT_AUTO_PUSH=false to every native bd (bh-qai376)
+- **native**: let BH_DURABLE_CACHE_DIR through the native allow-list (bh-7l8l28)
+
+### Refactor
+
+- **native**: share the hive kind helper from the ops table module (bh-unho8s)
+
+### Perf
+
+- **cli**: keep the collector off while bh loads, then freeze (bh-f5v5o4)
+- **work**: find one bead's gates by a query instead of listing every gate (bh-s0g8rw)
+- **config**: walk the loaded modules as strings (bh-kynhns)
+- **config**: remember which config bytes passed validation (bh-kynhns)
+
 ## v0.54.15 (2026-12-26)
 
 ### Fix
