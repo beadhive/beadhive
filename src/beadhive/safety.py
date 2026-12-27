@@ -24,8 +24,11 @@ import datetime
 import json
 import math
 import os
+import shlex
+import stat
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -526,7 +529,9 @@ def _scan_bd_dolt_state(path: str, *, fetch: bool = False) -> DoltRefInfo:
     return DoltRefInfo(status="no-remote", reason=_BD_LOCAL_NO_REMOTE_REASON)
 
 
-def _scan_dolt_ref(path: str, has_origin: bool, *, fetch: bool = False) -> DoltRefInfo:
+def _scan_dolt_ref(
+    path: str, has_origin: bool, *, fetch: bool = False, bd_probe: bool = True
+) -> DoltRefInfo:
     """Compare local ``refs/dolt/data`` to origin's copy — the durability signal for Beads'
     Dolt-backed issue state (BEAD-BACKENDS.md), which lives outside ``refs/heads/*`` and so
     is invisible to ``_scan_branches``.
@@ -545,7 +550,7 @@ def _scan_dolt_ref(path: str, has_origin: bool, *, fetch: bool = False) -> DoltR
     """
     rc, local_sha = _run(["rev-parse", "--verify", "--quiet", "refs/dolt/data"], path)
     if rc != 0 or not local_sha:
-        return _scan_bd_dolt_state(path, fetch=fetch)
+        return _scan_bd_dolt_state(path, fetch=fetch) if bd_probe else DoltRefInfo("absent")
 
     if not has_origin:
         return DoltRefInfo(status="no-remote")
@@ -629,7 +634,7 @@ def store_dolt_state(target, *, fetch: bool = False) -> DoltRefInfo:
     return _scan_dolt_ref(path, rc == 0 and bool(origin_url), fetch=fetch)
 
 
-def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
+def scan(repo_path: str | Path, *, fetch: bool = False, bd_probe: bool = True) -> ScanResult:
     """Scan a git repository and return a structured safety record.
 
     Extends scan.sh by inspecting ALL local branches (not just HEAD).
@@ -643,6 +648,8 @@ def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
         Opt-in: consult ``bd federation status`` (a real network fetch) for the Dolt
         state, yielding verified ahead/behind counts. The default ``False`` keeps
         today's read-only, no-network scan byte-for-byte unchanged.
+    bd_probe:
+        ``False`` never runs bd: it may start a server inside the repository.
 
     Returns
     -------
@@ -709,7 +716,7 @@ def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
             disk_bytes=disk_bytes,
             branches=branches,
             worktrees=worktrees,
-            dolt_ref=_scan_dolt_ref(path, has_origin=False, fetch=fetch),
+            dolt_ref=_scan_dolt_ref(path, has_origin=False, fetch=fetch, bd_probe=bd_probe),
         )
 
     # Has origin: derive category from all local branches
@@ -723,7 +730,7 @@ def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
         disk_bytes=disk_bytes,
         branches=branches,
         worktrees=worktrees,
-        dolt_ref=_scan_dolt_ref(path, has_origin=True, fetch=fetch),
+        dolt_ref=_scan_dolt_ref(path, has_origin=True, fetch=fetch, bd_probe=bd_probe),
     )
 
 
@@ -875,7 +882,234 @@ _RETIRE_RANK: dict[RetireVerdict, int] = {
 }
 
 
-def assess_retire(repo_path: str | Path) -> RetireResult:
+#: Refs the remote-tracking rule does not ask about: the remote's own, what is judged elsewhere
+#: (stashes, Beads' Dolt state) and bh's bookkeeping.
+_NOT_WORK_REFS = (
+    "refs/remotes/",
+    "refs/prefetch/",  # `git maintenance` puts fetched copies here
+    "refs/stash",
+    "refs/dolt/",
+    "refs/bh/",
+    "refs/bh-validate-prune/",
+)
+
+
+def _commits_off_remotes(path: str, tip: str) -> int:
+    rc, count = _run(
+        ["--no-replace-objects", "rev-list", "--count", tip, "--not", "--remotes"], path
+    )
+    if rc != 0 or not count.isdigit():
+        raise OSError("git rev-list failed")
+    return int(count)
+
+
+def _refs_off_remotes(path: str) -> list[str]:
+    """One reason for each ref, other than a branch, that reaches commits no remote-tracking ref
+    does, or holds something that is not a commit.  Local data only."""
+    rc, listed = _run(["for-each-ref", "--format=%(refname)"], path)
+    rc_all, unpushed = _run(
+        ["--no-replace-objects", "rev-list", "--all", "--not", "--remotes"], path
+    )
+    if rc != 0 or rc_all != 0:
+        return ["its refs could not be read"]
+    absent = set(unpushed.split())
+    reasons: list[str] = []
+    for ref in listed.splitlines():
+        if ref.startswith((*_NOT_WORK_REFS, "refs/heads/")):
+            continue
+        what = f"tag '{ref[10:]}'" if ref.startswith("refs/tags/") else f"ref '{ref}'"
+        rc, commit = _run(
+            ["--no-replace-objects", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], path
+        )
+        if rc != 0:
+            reasons.append(f"{what} holds an object that no remote branch can be shown to have")
+        elif commit in absent:
+            count = _commits_off_remotes(path, commit)
+            reasons.append(f"{what} reaches {count} commit(s) on no remote branch")
+    return reasons
+
+
+def _heads_off_remotes(path: str, own_branch: Callable[[str], bool]) -> list[str]:
+    """One reason for each branch, and each detached ``HEAD`` of the clone or of a linked
+    worktree, that reaches commits no remote-tracking ref does."""
+    rc, listed = _run(
+        ["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/"], path
+    )
+    rc_wt, worktrees = _run(["worktree", "list", "--porcelain"], path)
+    rc_all, unpushed = _run(
+        ["--no-replace-objects", "rev-list", "--all", "--not", "--remotes"], path
+    )
+    if rc != 0 or rc_wt != 0 or rc_all != 0:
+        return ["its branches could not be read"]
+    absent = set(unpushed.split())
+    reasons = []
+    for line in listed.splitlines():
+        tip, _, name = line.partition(" ")
+        if tip in absent and not own_branch(name):
+            count = _commits_off_remotes(path, tip)
+            reasons.append(f"branch '{name}' has {count} commit(s) on no remote branch")
+    for block in worktrees.split("\n\n"):
+        lines = dict(line.partition(" ")[::2] for line in block.splitlines())
+        if "detached" not in lines or not lines.get("HEAD", "").strip("0"):
+            continue
+        if count := _commits_off_remotes(path, lines["HEAD"]):
+            reasons.append(
+                f"the detached HEAD of {lines.get('worktree', '?')} has {count} commit(s) "
+                "on no remote branch"
+            )
+    return reasons
+
+
+def _way_past_refs(path: str) -> str:
+    """What to do about the refs ``--backup`` leaves alone, when they are among the risks."""
+    if not _refs_off_remotes(path):
+        return ""
+    return (
+        ". --backup does not push tags or other refs, and a pushed tag alone is not enough: put "
+        f"each on a branch of the remote (`git -C {shlex.quote(path)} push origin "
+        "<ref>:refs/heads/keep/<name>`). Or run without --backup and with --confirm: the clone "
+        "is then archived with these refs in it, and they go only if it is deleted (--purge, or "
+        "`bh hive archive prune --discard` later). --confirm also waives the dirty-worktree and "
+        "BLOCKED gates"
+    )
+
+
+#: Where bh keeps copies of work: with its safety branches, the refs that never hold anything.
+_COPY_REFS = ("refs/bh/backup/", "refs/bh/release-recovery/", "refs/bh/release-recovery-staged/")
+
+
+def goes_unasked(path: str, own_branch: Callable[[str], bool]) -> list[str]:
+    """What a delete of the clone at *path* takes although ``assess_retire(unique_only=True)``
+    does not hold it, one line for each kind, for the caller to say.  Raises when git fails."""
+    rc, listed = _run(["for-each-ref", "--format=%(objecttype) %(refname)"], path)
+    rc_all, unpushed = _run(
+        ["--no-replace-objects", "rev-list", "--all", "--not", "--remotes"], path
+    )
+    if rc != 0 or rc_all != 0:
+        raise OSError("git could not list the refs")
+    absent = set(unpushed.split())
+    annotated, copies = 0, []
+    for line in listed.splitlines():
+        kind, _, ref = line.partition(" ")
+        rc, commit = _run(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], path)
+        if ref.startswith(_COPY_REFS) or (
+            ref.startswith("refs/heads/") and own_branch(ref.removeprefix("refs/heads/"))
+        ):
+            copies.append((ref, commit if rc == 0 else ""))
+        elif kind == "tag" and ref.startswith("refs/tags/") and rc == 0 and commit not in absent:
+            annotated += 1
+    notes = []
+    if annotated:
+        notes.append(
+            f"{annotated} annotated tag(s) cannot be compared with the remote offline; "
+            "their messages go with the archive"
+        )
+    others = [f"--exclude={ref}" for ref, _commit in copies]
+    only = []
+    for ref, commit in copies:
+        if commit not in absent:
+            continue
+        rc, count = _run(
+            ["rev-list", "--count", commit, "--not", "--remotes", *others, "--all"], path
+        )
+        if rc != 0 or not count.isdigit():
+            raise OSError("git rev-list failed")
+        if int(count):
+            only.append(f"{ref.removeprefix('refs/heads/')} ({count} commit(s))")
+    if only:
+        notes.append(f"only in a copy bh made, and going with the archive: {', '.join(only)}")
+    return notes
+
+
+def _index_on_disk(folder: Path, where: list[str], names: set[bytes]) -> set[bytes]:
+    """Those of *names* whose index entry is what *folder* has on disk: the same bytes and kind,
+    whatever the file's times say.  No filter from the clone's config is run."""
+
+    def git(*args, data: bytes | None = None) -> bytes:
+        result = subprocess.run(
+            ["git", *where, *args], input=data, capture_output=True, env=_clean_env()
+        )
+        if result.returncode != 0:
+            raise OSError("git could not read a worktree's index")
+        return result.stdout
+
+    entries: dict[bytes, list[tuple[bytes, bytes]]] = {}
+    for record in git("ls-files", "--stage", "-z").split(b"\0"):
+        meta, _, name = record.partition(b"\t")
+        if name in names:
+            mode, sha, _stage = meta.split()
+            entries.setdefault(name, []).append((mode, sha))
+    modes = _run([*where, "config", "--bool", "core.filemode"], str(folder))[1] != "false"
+    same = set()
+    for name, found in entries.items():
+        if len(found) != 1:
+            continue  # a conflict: its stages are only in the index
+        [(mode, sha)] = found
+        file = os.path.join(os.fsencode(folder), name)
+        try:
+            state = os.lstat(file)
+        except FileNotFoundError:
+            continue
+        if mode == b"120000" and stat.S_ISLNK(state.st_mode):
+            on_disk = git("hash-object", "--no-filters", "--stdin", data=os.readlink(file))
+        elif mode in (b"100644", b"100755") and stat.S_ISREG(state.st_mode):
+            if modes and bool(state.st_mode & stat.S_IXUSR) != (mode == b"100755"):
+                continue
+            on_disk = git("hash-object", "--no-filters", "--", file)
+        else:
+            continue
+        if on_disk.strip() == sha:
+            same.add(name)
+    return same
+
+
+def _staged_only(path: str) -> list[str]:
+    """One line for each linked worktree outside the clone whose index, kept in the clone, holds
+    a version of a file that is not on its disk.  Raises when git fails."""
+    rc, common = _run(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+    if rc != 0:
+        raise OSError("git could not find the worktree records")
+    records = Path(common) / "worktrees"
+    reasons = []
+    for record in sorted(records.iterdir()) if records.is_dir() else []:
+        try:
+            pointer = Path((record / "gitdir").read_text(encoding="utf-8").rstrip("\n"))
+        except (OSError, UnicodeError) as exc:
+            raise OSError("a worktree record could not be read") from exc
+        folder = (record / pointer).parent
+        if not os.path.lexists(folder / pointer.name):
+            continue  # its folder is gone: the record's own check names it
+        where = ["-c", "core.fsmonitor=false", f"--git-dir={record}", f"--work-tree={folder}"]
+        changed = []
+        for query in (["diff-index", "--cached", "HEAD"], ["diff-files"]):
+            result = subprocess.run(
+                ["git", *where, *query, "--name-only", "-z"],
+                capture_output=True,
+                env=_clean_env(),
+            )
+            if result.returncode != 0:
+                raise OSError("git could not read a worktree's index")
+            changed.append(set(result.stdout.split(b"\0")) - {b""})
+        # diff-files goes by the files' times too, so a candidate is compared by content
+        candidates = changed[0] & changed[1]
+        if candidates:
+            candidates -= _index_on_disk(folder, where, candidates)
+        if only := sorted(candidates):
+            names = ", ".join(name.decode(errors="replace") for name in only[:5])
+            more = f" and {len(only) - 5} more" if len(only) > 5 else ""
+            reasons.append(
+                f"the linked worktree {folder} has staged versions that are not on its disk, "
+                f"kept only in this clone: {names}{more}"
+            )
+    return reasons
+
+
+def assess_retire(
+    repo_path: str | Path,
+    *,
+    unique_only: bool = False,
+    own_branch: Callable[[str], bool] = lambda _name: False,
+) -> RetireResult:
     """Pure read-only verdict for whether a repository is safe to retire.
 
     Calls ``scan()`` internally and maps the verify-safe.sh default-fail +
@@ -895,6 +1129,15 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
                          any) fully pushed and verified clean — see ``DoltRefInfo`` for the
                          per-status breakdown.
 
+    A tag, note or other ref outside ``refs/heads`` and ``refs/remotes`` that reaches commits no
+    remote-tracking ref does is ``NEEDS_BACKUP`` too.
+
+    ``unique_only`` asks only what exists nowhere else, from local data: a branch without an
+    upstream and a detached ``HEAD`` count only for commits no remote-tracking ref reaches (in
+    linked worktrees as well), a branch ``own_branch`` names is bh's own copy and does not count,
+    and bd is never run (it may start a server), so the caller judges a Dolt store inside the
+    clone itself.  :func:`goes_unasked` says what else such a delete takes.
+
     Parameters
     ----------
     repo_path:
@@ -907,7 +1150,7 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
         ``reasons`` — per-item explanations (empty list when verdict is ``SAFE``)
     """
     path = str(Path(repo_path).resolve())
-    record = scan(path)
+    record = scan(path, bd_probe=not unique_only)
     reasons: list[str] = []
     verdict = RetireVerdict.SAFE
 
@@ -925,7 +1168,9 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
 
     # --- No-origin cases ---
     if not record.has_origin:
-        if record.category == Category.NO_ORIGIN_EMPTY:
+        if unique_only and record.category != Category.NO_ORIGIN_EMPTY:
+            pass  # the commits are asked about below, against whatever remotes there are
+        elif record.category == Category.NO_ORIGIN_EMPTY:
             _escalate(RetireVerdict.BLOCKED)
             reasons.append("no origin remote and no commits — repository cannot be safely assessed")
         else:
@@ -935,6 +1180,11 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
 
     # --- Per-branch checks ---
     for branch in record.branches:
+        if unique_only:
+            if branch.dirty:
+                _escalate(RetireVerdict.NEEDS_BACKUP)
+                reasons.append(f"branch '{branch.name}' has uncommitted changes")
+            continue
         if branch.ahead > 0:
             _escalate(RetireVerdict.NEEDS_BACKUP)
             commit_s = "commit" if branch.ahead == 1 else "commits"
@@ -999,7 +1249,7 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
 
     # --- Detached HEAD: commits may not be reachable from any named branch ---
     rc, head_ref = _run(["rev-parse", "--abbrev-ref", "HEAD"], path)
-    if rc == 0 and head_ref == "HEAD":
+    if not unique_only and rc == 0 and head_ref == "HEAD":
         rc2, status_out = _run(["status", "--porcelain"], path)
         is_dirty = rc2 == 0 and bool(status_out.strip())
         _escalate(RetireVerdict.NEEDS_BACKUP)
@@ -1007,6 +1257,25 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
             reasons.append("HEAD is detached with uncommitted changes")
         else:
             reasons.append("HEAD is detached — commits may be lost on garbage collection")
+
+    # --- What no remote-tracking ref reaches ---
+    asked = [(_refs_off_remotes, "its commits could not be compared with the remotes")]
+    if unique_only:
+        asked = [
+            (lambda at: _heads_off_remotes(at, own_branch), asked[0][1]),
+            (_staged_only, "the index or a file of a linked worktree could not be read"),
+            *asked,
+        ]
+    found = []
+    for ask, failed in asked:  # one that cannot answer takes no other's reasons with it
+        try:
+            found += ask(path)
+        except OSError:
+            found.append(failed)
+    found = list(dict.fromkeys(found))
+    if found:
+        _escalate(RetireVerdict.NEEDS_BACKUP)
+        reasons += found
 
     return RetireResult(verdict=verdict, reasons=reasons)
 
@@ -1550,6 +1819,7 @@ def backup_unpushed(
             raise RuntimeError(
                 "backup did not make the repository safe to retire; remaining risks: "
                 + "; ".join(post.reasons)
+                + _way_past_refs(path)
             )
 
     return BackupResult(

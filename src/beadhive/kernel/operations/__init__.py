@@ -108,7 +108,7 @@ harness install|name:string:r,version:string:o,yes:boolean:o
 harness list|
 hive add|hive_id:string:r,prefix:string:o,kind:string:o,upstream:string:o
 hive archive list|as_json:boolean:o
-hive archive prune|older_than:string:o,all_repos:boolean:o,dry_run:boolean:o
+hive archive prune|older_than:string:o,all_repos:boolean:o,dry_run:boolean:o,discard:boolean:o
 hive check-push-fence|hive_dir:string:r
 hive classify|provider:string:r,org:string:r,repo:string:r
 hive context|hook_json:boolean:o

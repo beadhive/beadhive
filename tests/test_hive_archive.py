@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -31,10 +32,24 @@ runner = CliRunner()
 
 
 def _make_archived_repo(archive_dir: Path, provider: str, org: str, repo: str) -> Path:
-    """Create a fake archived repo directory with a minimal file."""
+    """A retired clone holding nothing unique: one commit, and its remote has it."""
     repo_dir = archive_dir / provider / org / repo
     repo_dir.mkdir(parents=True, exist_ok=True)
+    remote = archive_dir.parent / f"{archive_dir.name}-remotes" / provider / org / f"{repo}.git"
+    remote.parent.mkdir(parents=True, exist_ok=True)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def git(*args: str, cwd: Path = repo_dir) -> None:
+        identity = ["-c", "user.email=test@ws.dev", "-c", "user.name=WS Test"]
+        subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True, env=env)
+
+    git("init", "-q", "--bare", "-b", "main", str(remote))
+    git("init", "-q", "-b", "main")
     (repo_dir / "file.txt").write_text(f"content of {repo}")
+    git("add", "file.txt")
+    git("commit", "-q", "-m", "init")
+    git("remote", "add", "origin", str(remote))
+    git("push", "-q", "-u", "origin", "main")
     return repo_dir
 
 
@@ -114,7 +129,7 @@ def test_prune_removes_old_keeps_recent(tmp_path):
     _backdate(old_dir, days=40)
     _backdate(new_dir, days=5)
 
-    result = prune_archived(adir, older_than_days=30, remove_all=False, dry_run=False)
+    result = prune_archived(adir, cfg={}, older_than_days=30, remove_all=False, dry_run=False)
 
     assert "github/myorg/old" in result.removed
     assert "github/myorg/new" not in result.removed
@@ -132,7 +147,7 @@ def test_prune_all_removes_every_repo(tmp_path):
     _backdate(new_dir, days=1)
     _backdate(old_dir, days=90)
 
-    result = prune_archived(adir, older_than_days=30, remove_all=True, dry_run=False)
+    result = prune_archived(adir, cfg={}, older_than_days=30, remove_all=True, dry_run=False)
 
     assert len(result.removed) == 2
     assert not new_dir.exists()
@@ -146,7 +161,7 @@ def test_prune_dry_run_mutates_nothing(tmp_path):
     old_dir = _make_archived_repo(adir, "github", "myorg", "old")
     _backdate(old_dir, days=40)
 
-    result = prune_archived(adir, older_than_days=30, remove_all=False, dry_run=True)
+    result = prune_archived(adir, cfg={}, older_than_days=30, remove_all=False, dry_run=True)
 
     assert "github/myorg/old" in result.removed
     assert result.dry_run is True
@@ -165,7 +180,7 @@ def test_prune_bytes_reclaimed_accounting(tmp_path):
     # Record the size before pruning
     size_before = sum(f.stat().st_size for f in old_dir.rglob("*") if f.is_file())
 
-    result = prune_archived(adir, older_than_days=30, remove_all=False, dry_run=False)
+    result = prune_archived(adir, cfg={}, older_than_days=30, remove_all=False, dry_run=False)
 
     assert result.reclaimed_bytes == size_before
     assert not old_dir.exists()
@@ -184,7 +199,7 @@ def test_prune_path_escape_guard(tmp_path):
     provider_link.symlink_to(outside)
 
     # Attempt to prune everything (this should skip the escaped path)
-    result = prune_archived(adir, older_than_days=0, remove_all=True, dry_run=False)
+    result = prune_archived(adir, cfg={}, older_than_days=0, remove_all=True, dry_run=False)
 
     # The outside dir must still exist and be untouched
     assert outside.exists()

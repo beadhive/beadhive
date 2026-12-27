@@ -1030,6 +1030,9 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
     "worktree.rm": {"discard": {"type": "boolean"}},
     "hive.retire": {"discard": {"type": "boolean"}},
     "hive.reclaim": {"discard": {"type": "boolean"}},
+    # bh-67gav6 (operator approval 2026-12-26 Pacific, comment on the bead): wire 2.49.0 appends
+    # the optional boolean `bh hive archive prune --discard`, on the same terms.
+    "hive.archive.prune": {"discard": {"type": "boolean"}},
     "worktree.status": {
         "local_safe": {"type": "boolean"},
         "root": {"type": "array", "items": {}},

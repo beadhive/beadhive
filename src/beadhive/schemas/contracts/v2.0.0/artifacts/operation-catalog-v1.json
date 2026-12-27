@@ -5037,6 +5037,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "discard",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -5061,7 +5069,8 @@
           "parameters": [
             "older_than",
             "all_repos",
-            "dry_run"
+            "dry_run",
+            "discard"
           ],
           "path": "hive archive prune",
           "progress": {

@@ -238,7 +238,7 @@ the old host.
 | `bh hive reclaim <hive> [--dry-run] [--backup] [--confirm] [--purge]` | host-local guarded teardown: same as retire minus the unregister step — `managed_repos` untouched |
 | `bh hive sync-remote --all [--dry-run]` | guarded fleet-wide push+verify before a host switch: assess every hive, push unpushed git branches + dolt state, refuse dirty/blocked hives |
 | `bh hive archive ls [--json]` | list archived clones with age and size |
-| `bh hive archive prune [--older-than N[d]] [--all] [--dry-run]` | reclaim disk from the archive graveyard |
+| `bh hive archive prune [--older-than N[d]] [--all-ages] [--dry-run] [--discard]` | reclaim disk from the archive graveyard; an archive holding work found nowhere else is kept and the command exits 1 unless `--discard` |
 
 ## MCP tools (control plane)
 
