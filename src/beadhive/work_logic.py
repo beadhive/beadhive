@@ -1514,10 +1514,13 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
             f"`{config.BINARY_ALIAS} plan approve {epic[1]}`"
         )
     else:
-        lines.append(
-            f"  - {kind} gate {gid}: {_gate_reason(g)} — read it ({_bd_line(f'show {gid}')}); "
-            f"once what it waits for is done, {_bd_line(f'gate resolve {gid}')}"
-        )
+        read = f"read it ({_bd_line(f'show {gid}')})"
+        if "security" in str(g.get("description") or "").lower():
+            # Meant as a security gate but not marked as one: no command here may lift it.
+            way = f"looks like a security gate, which a warden clears — {read}"
+        else:
+            way = f"{read}; once what it waits for is done, {_bd_line(f'gate resolve {gid}')}"
+        lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)} — {way}")
 
 
 def open_gate_lines(bead, cwd, own_pr_merge=False, *, rows=None) -> list[str]:

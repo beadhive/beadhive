@@ -1344,7 +1344,8 @@ This:
    though a re-run of `finish` before the PR is merged refuses. `merge <bead>` and
    `merge --group` read the gates once, when the command starts, before they wait for the merge
    slot. When `merge`, `finish` or `land` closes a bead whose code had already landed, it prints
-   one line naming any gate still open.
+   one line naming any gate still open. `merge --group` checks the gates first, so a landed batch
+   with an open gate is refused; there the line only appears for a gate opened during the run.
 2. Validates the assembled `mol/<epic>` branch with the hive's `validate_cmd` (skipped under `loose`).
 3. Lands `mol/<epic>` onto the integration branch as one `--no-ff` merge bubble.
 4. Closes the epic + swarm and deletes `mol/<epic>`.

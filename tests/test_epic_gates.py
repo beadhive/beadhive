@@ -142,6 +142,21 @@ def test_each_open_gate_that_names_the_epic_refuses_and_says_who_clears_it(
     assert gate["id"] in err and says in err, err
 
 
+@pytest.mark.parametrize(
+    "reason",
+    ["[security: scan]", " security: scan", "Security scan pending", "audit of SECURITY first"],
+)
+def test_a_gate_that_means_security_is_never_offered_gate_resolve(hive, fakebd, capsys, reason):
+    _molecule(hive, fakebd)
+    gate = _gate(fakebd, EPIC, reason)
+
+    err = _refused(capsys, hive, fakebd, _finish)
+
+    (line,) = [line for line in err.splitlines() if gate["id"] in line]
+    assert "gate resolve" not in line, line
+    assert "warden" in line, line
+
+
 def test_a_gate_of_another_bead_or_a_nested_epic_does_not_hold_the_epic(hive, fakebd):
     _molecule(hive, fakebd)
     _gate(fakebd, f"{EPIC}.1")
