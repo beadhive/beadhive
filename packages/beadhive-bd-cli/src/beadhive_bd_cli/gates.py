@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from typing import Any
 
 from .transport import _ID_CHARS, BdTransport
 
-__all__ = ["candidate_gates"]
+__all__ = ["candidate_gates", "listed_gates"]
 
 #: The columns read, in ``UNION`` order: what a ``gate list`` row carries that a reader of gates
 #: may use. Labels live in another table and are not read.
@@ -60,15 +61,41 @@ _ALWAYS = frozenset({"id", "title", "priority", "created_at", "updated_at"})
 def candidate_gates(bd: BdTransport, bead: Any, cwd: Any, *, include_resolved: bool) -> Any:
     """Gate rows that include every gate naming ``bead``, shaped as ``bd gate list --json`` rows.
 
-    On any doubt it returns the whole listing's own answer, whatever that is (``None`` or another
-    non-list when the listing fails too), so a caller's handling of a failed read is unchanged."""
+    On any doubt the whole listing is read instead (:func:`listed_gates`), so ``None`` means the
+    gates could not be read at all."""
     rows = _narrowed(bd, str(bead), cwd, include_resolved)
     if rows is not None:
         return rows
+    return listed_gates(bd, cwd, include_resolved=include_resolved)
+
+
+def listed_gates(bd: BdTransport, cwd: Any, *, include_resolved: bool) -> list[dict] | None:
+    """``bd gate list``, or ``None`` when it could not be read (bh-ya4lu5): a failed or timed-out
+    command, an answer that is empty, cut off or not JSON, or rows that are not gates.
+
+    ``[]`` is a read that found no gate, spelled ``[]`` or ``null`` by bd. A caller that guards
+    on an open gate must not take ``None`` for it."""
     args = ["gate", "list", "--limit", "0"]
     if include_resolved:
         args.append("--all")
-    return bd.json(args, cwd)
+    try:
+        result = bd.run([*args, "--json"], cwd, capture=True)
+        if result.returncode != 0:
+            return None
+        rows = json.loads(result.stdout or "")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(_is_gate_row(row) for row in rows):
+        return None
+    return rows
+
+
+def _is_gate_row(row: Any) -> bool:
+    return isinstance(row, dict) and all(
+        isinstance(row.get(name), str) and row[name] for name in ("id", "status")
+    )
 
 
 def _query(bead: str, include_resolved: bool) -> str:

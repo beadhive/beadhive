@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .gates import candidate_gates
+from .gates import candidate_gates, listed_gates
 from .transport import BdTransport
 
 __all__ = ["CliRoutes", "github_pull_only_argv", "github_repull_argv", "public_snapshot_argv"]
@@ -145,6 +145,10 @@ class CliRoutes:
     def gates_naming(self, bead: str, *, include_resolved: bool = False) -> Any:
         """The gates that may name ``bead``, not the whole listing (:mod:`.gates`)."""
         return candidate_gates(self._bd, bead, self._cwd, include_resolved=include_resolved)
+
+    def listed_gates(self, *, include_resolved: bool = False) -> list[dict] | None:
+        """The listing, ``None`` when it could not be read (:func:`.gates.listed_gates`)."""
+        return listed_gates(self._bd, self._cwd, include_resolved=include_resolved)
 
     def gate_list_raw(self, *, include_resolved: bool = False) -> Any:
         """Captured JSON form, preserving the distinction between ``null`` and command failure."""

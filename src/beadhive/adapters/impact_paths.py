@@ -91,6 +91,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_intake_milestones_int.py",
         "tests/test_merge_slot.py",
         "tests/test_source_compiles_clean.py",
+        "tests/test_unread_gates.py",
     ),
     # The optional Gas City runtime (bh-1kvun): root never imports it; these root tests pin its
     # import-boundary class and its root-workspace-check wiring.
@@ -131,6 +132,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_gate_lookup.py",
         "tests/test_lease_api.py",  # DISPATCH_CAPABILITIES for the lease API seam
         "tests/test_source_compiles_clean.py",
+        "tests/test_unread_gates.py",
         "tests/test_work_assignment_boundaries.py",
         "tests/test_work_lifecycle_shell.py",
         "tests/test_work_queue.py",

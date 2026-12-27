@@ -262,19 +262,10 @@ def check_spec(spec: str, cfg) -> list[str]:
 
 
 def _gate_list(cwd, *, all_gates: bool = False) -> list | None:
-    """`bd gate list [--all]` as a LIST — [] when the hive has no gates at all (bd emits JSON
-    `null` there, which bd.json can't tell apart from a failed read), None only when the read
-    itself failed. The gate-reading seam for approve / verify / repair."""
-    res = bd_cli.routes(cwd).gate_list_raw(include_resolved=all_gates)
-    if res.returncode != 0:
-        return None
-    try:
-        data = json.loads(res.stdout or "null")
-    except json.JSONDecodeError:
-        return None
-    if data is None:
-        return []
-    return data if isinstance(data, list) else None
+    """`bd gate list [--all]` as a LIST — [] when the hive has no gates at all, None when the read
+    itself failed or answered nothing readable. The gate-reading seam for approve / verify /
+    repair."""
+    return bd_cli.routes(cwd).listed_gates(include_resolved=all_gates)
 
 
 def file_molecule(data: dict, cwd: Path, actor: str, cfg=None) -> FileResult:
