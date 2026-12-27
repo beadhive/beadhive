@@ -34,7 +34,6 @@ Exported API
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 import signal
@@ -550,15 +549,15 @@ def _teardown_and_dispose(
     for reason in assessment.reasons:
         _note(plan, "assessment_reason", reason=reason, render=render)
 
-    if running := _gate_servers(
+    running = _gate_servers(
         plan,
         clone_path,
         confirm=confirm,
         render=render,
         unchanged="; nothing was removed or changed",
-    ):
-        if dry_run:
-            _note(plan, "server_would_stop", pids=_pids(running), render=render)
+    )
+    if dry_run and running.inside:
+        _note(plan, "server_would_stop", pids=_own_servers(running), render=render)
 
     # --- Step 2b: what would stop or lose something. All before the backup, which pushes: a
     # refusal leaves everything as it was, here and on the remote. ---
@@ -789,7 +788,16 @@ def _pids(pids) -> str:
     return f"pid {', '.join(map(str, pids))}"
 
 
-def _gate_servers(plan, clone_path, *, confirm, render, unchanged="") -> tuple[int, ...]:
+def _own_servers(found) -> str:
+    """The servers a run stops, each with whose store it serves when that is a nested one."""
+    nested = dict(found.nested)
+    return ", ".join(
+        f"pid {pid} (store of {nested[pid]})" if pid in nested else f"pid {pid}"
+        for pid in found.inside
+    )
+
+
+def _gate_servers(plan, clone_path, *, confirm, render, unchanged=""):
     """The clone's own Dolt servers, which the run stops.  Refused where a server cannot be shown
     to be the clone's own yet may be using it, and ``--confirm`` alone accepts not being able to
     tell.  Signals nothing."""
@@ -797,7 +805,7 @@ def _gate_servers(plan, clone_path, *, confirm, render, unchanged="") -> tuple[i
     reason = ""
     if found.pointed:
         reason = (
-            f"a Dolt server that does not run in it names it ({_pids(found.pointed)}); "
+            f"a Dolt server that is not its own uses it ({_pids(found.pointed)}); "
             "stop that server yourself, then run this again"
         )
     elif found.unknown and not confirm:
@@ -818,20 +826,42 @@ def _gate_servers(plan, clone_path, *, confirm, render, unchanged="") -> tuple[i
         _refuse(plan)
     if found.unknown:
         _note(plan, "server_unknown", reason=found.unknown, render=render)
-    return found.inside
+    return found
+
+
+def _signal_server(pid, start, clone_path, shared) -> None:
+    """SIGTERM *pid* only if it is still the server that was looked at: the same start, and still
+    the clone's own.  The pidfd, where there is one, holds the process looked at."""
+    handle = None
+    try:
+        if hasattr(os, "pidfd_open"):
+            handle = os.pidfd_open(pid)
+        if not start or dolt_offline.started(pid) != start:
+            return
+        if pid not in dolt_offline.servers(clone_path, shared).inside:
+            return
+        if handle is None:
+            os.kill(pid, signal.SIGTERM)
+        else:
+            signal.pidfd_send_signal(handle, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass  # gone, or not ours to end: the wait after this says which
+    finally:
+        if handle is not None:
+            os.close(handle)
 
 
 def _stop_servers(plan, clone_path, *, confirm, render, clock=None) -> None:
     """Asked right before the clone is moved or deleted: end the servers that run in it, which
     would otherwise lose their store from under them.  SIGTERM only; one that stays refuses."""
     clock = clock or process_tree.SystemClock()
-    if not (pids := _gate_servers(plan, clone_path, confirm=confirm, render=render)):
+    found = _gate_servers(plan, clone_path, confirm=confirm, render=render)
+    if not found.inside:
         return
-    for pid in pids:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGTERM)
-    deadline = clock.monotonic() + SERVER_STOP_SECONDS
     shared = store_locator.shared_server_dir()
+    for pid, start in [(pid, dolt_offline.started(pid)) for pid in found.inside]:
+        _signal_server(pid, start, clone_path, shared)
+    deadline = clock.monotonic() + SERVER_STOP_SECONDS
     while left := dolt_offline.servers(clone_path, shared).inside:
         if clock.monotonic() >= deadline:
             reason = f"its Dolt server did not stop ({_pids(left)}); stop it, then run this again"
@@ -845,7 +875,7 @@ def _stop_servers(plan, clone_path, *, confirm, render, clock=None) -> None:
             )
             _refuse(plan)
         clock.sleep(process_tree.POLL_SECONDS)
-    _note(plan, "server_stopped", pids=_pids(pids), render=render)
+    _note(plan, "server_stopped", pids=_own_servers(found), render=render)
 
 
 def _gate_archive_free(dest, plan, *, render):

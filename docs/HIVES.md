@@ -478,12 +478,18 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
    from its files with the `dolt` command. A store whose remotes cannot be read is
    `NEEDS_BACKUP`.
 
-   A **Dolt server running inside the clone** is the clone's own: the run stops it (SIGTERM)
-   right before the clone is moved or deleted, and refuses if it does not stop. A refused run
-   stops nothing. A server that runs elsewhere but names a path in the clone, the shared server
-   included, is never stopped and refuses the run. Where `bh` cannot tell (a server whose folder
-   it may not read, or no process list) the run refuses unless `--confirm`. A server that
-   starts between that last look and the move, or while `--purge` deletes, is not seen.
+   A Dolt server is **the clone's own** only if it runs inside the clone and every data and
+   settings folder it uses (`--data-dir`, `--multi-db-dir`, `--doltcfg-dir`, `data_dir` and
+   `cfg_dir` of its `--config` file, databases linked into its data folder) is inside the clone
+   and outside the shared server's folder, links followed. The run stops such a server (SIGTERM)
+   right before the clone is moved or deleted, names the nested clone or worktree when the store
+   is one's, and refuses if it does not stop. A refused run stops nothing. A server that runs in
+   the clone and serves data elsewhere is left running and does not refuse the run. Any other
+   server that uses something inside the clone is never stopped and refuses the run. Where `bh`
+   cannot tell (a folder or config file it may not read, an option it does not know, or no
+   process list) it signals nothing and the run refuses unless `--confirm`. The config file is
+   read as it is now, not as the server read it. A server that starts between the last look and
+   the move, or while `--purge` deletes, is not seen.
 2. **Backup or consent gate** — `SAFE` proceeds. `NEEDS_BACKUP` requires `--backup` or
    `--confirm`. `BLOCKED` requires `--confirm`. After `--backup`, retire RE-ASSESSES; if
    the repo is not provably `SAFE` afterward, it refuses again (add `--confirm` to accept

@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+
+import yaml
 
 #: the store folders bd keeps inside a clone
 STORES = (".beads/dolt/", ".beads/embeddeddolt/")
@@ -101,6 +104,8 @@ def _proc_processes(proc: Path) -> list[Process]:
             argv = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
         except OSError:
             continue  # gone
+        if argv and argv[-1] == "":
+            argv = argv[:-1]  # the end of the last argument
         if not _is_server(argv):
             continue
         try:
@@ -117,23 +122,42 @@ def _output(command: list[str]) -> str:
     return subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
 
 
+def _lsof() -> str:
+    """The folders of the ``dolt`` processes, from ``lsof`` wherever it is; empty without it."""
+    for tool in ("lsof", "/usr/sbin/lsof"):
+        try:
+            return _output([tool, "-a", "-c", "dolt", "-d", "cwd", "-Fpn"])
+        except FileNotFoundError:
+            continue
+        except (OSError, subprocess.SubprocessError):
+            break
+    return ""
+
+
+#: a ``ps`` command line that runs ``dolt sql-server``; the path of dolt may hold spaces
+_PS_SERVER = re.compile(r"(dolt|\.{0,2}/(?:.*?/)??dolt) ((?:-.*? )?sql-server(?: .*)?)")
+
+
 def _ps_processes() -> list[Process]:
     """Where there is no ``/proc``: ``ps`` lists every user's servers, ``lsof`` gives the folders
-    it may read.  A server ``lsof`` says nothing of has an unreadable folder."""
+    it may read.  A server ``lsof`` says nothing of has an unreadable folder.  An argument that
+    holds a space comes apart here, and is then not understood."""
     listed = _output(["ps", "-axww", "-o", "pid=,command="])
     if not listed.strip():
         raise OSError("ps listed nothing")
     folders, pid = {}, 0
-    try:
-        for line in _output(["lsof", "-a", "-c", "dolt", "-d", "cwd", "-Fpn"]).splitlines():
-            if line.startswith("p"):
-                pid = int(line[1:])
-            elif line.startswith("n"):
-                folders[pid] = line[1:]
-    except (OSError, subprocess.SubprocessError):
-        pass  # every folder is then unreadable
-    rows = [line.split() for line in listed.splitlines()]
-    return [(int(row[0]), row[1:], folders.get(int(row[0]))) for row in rows if _is_server(row[1:])]
+    for line in _lsof().splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n"):
+            folders[pid] = line[1:]
+    found = []
+    for line in listed.splitlines():
+        number, _, command = line.strip().partition(" ")
+        if match := _PS_SERVER.fullmatch(command.strip()):
+            argv = [match[1], *match[2].split()]
+            found.append((int(number), argv, folders.get(int(number))))
+    return found
 
 
 def _processes() -> list[Process] | None:
@@ -147,42 +171,166 @@ def _processes() -> list[Process] | None:
         return None
 
 
+def started(pid: int) -> str:
+    """When *pid* started, to tell it from a later process given the same number; empty when that
+    cannot be read."""
+    if Path("/proc/self/stat").exists():
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_bytes()
+            # the command name may hold spaces and parentheses: fields start after the last ")"
+            return stat[stat.rindex(b")") + 2 :].split()[19].decode()
+        except (OSError, ValueError, IndexError):
+            return ""
+    try:
+        return _output(["ps", "-o", "lstart=", "-p", str(pid)]).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+# every option of ``dolt sql-server``, by what it takes
+_DATA_OPTIONS = frozenset({"--data-dir", "--multi-db-dir"})
+_VALUE_OPTIONS = _DATA_OPTIONS | frozenset(
+    "--config --doltcfg-dir --host --port --user --password --timeout --loglevel --logformat "
+    "--query-parallelism --max-connections --back-log --max-connections-timeout "
+    "--privilege-file --branch-control-file --allow-cleartext-passwords --socket "
+    "--remotesapi-port --golden --event-scheduler --mcp-port --mcp-user --mcp-password "
+    "--mcp-database".split()
+)
+_FLAGS = frozenset(
+    "--skip-root-user-initialization --readonly --no-auto-commit --remotesapi-readonly -r".split()
+)
+_SHORT_OPTIONS = frozenset({"-H", "-P", "-u", "-p", "-t", "-l", "-f"})
+
+
+def _options(argv: list[str]) -> list[tuple[str, str]] | None:
+    """The options of a server's command line with their values; ``None`` if any is unknown."""
+    found, rest = [], iter(argv[1:])
+    for arg in rest:
+        name, equals, value = arg.partition("=")
+        if arg == "sql-server" or arg in _FLAGS:
+            continue
+        if name in _VALUE_OPTIONS:
+            if not equals and (value := next(rest, None)) is None:
+                return None
+            found.append((name, value))
+        elif arg[:2] in _SHORT_OPTIONS:
+            if len(arg) == 2 and next(rest, None) is None:
+                return None
+        else:
+            return None
+    return found
+
+
+def _configured(path: Path) -> tuple[str, str] | None:
+    """``data_dir`` and ``cfg_dir`` of a server's config file, empty where it names none; ``None``
+    when the file cannot be read or understood."""
+    try:
+        if not path.is_file():
+            return None
+        document = yaml.safe_load(path.read_text()) or {}
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    values = tuple(document.get(key) or "" for key in ("data_dir", "cfg_dir"))
+    if not all(isinstance(value, str) and "$" not in value for value in values):
+        return None  # a variable is filled in from the server's own environment
+    return values
+
+
+def _folders(argv: list[str], cwd: str | None) -> tuple[list[Path], list[Path]] | None:
+    """The data folders and the settings folders a server uses, links to databases included;
+    ``None`` when its command line or config file cannot be understood."""
+    if (options := _options(argv)) is None:
+        return None
+    data = [value for name, value in options if name in _DATA_OPTIONS]
+    settings = [value for name, value in options if name == "--doltcfg-dir"]
+
+    def place(value: str) -> Path | None:
+        if value.startswith("/"):
+            return Path(value)
+        return Path(cwd, value) if cwd and value else None
+
+    for name, value in options:
+        if name != "--config":
+            continue
+        config_file = place(value)
+        if config_file is None or (read := _configured(config_file)) is None:
+            return None
+        data += [read[0]] if read[0] else []
+        settings += [read[1]] if read[1] else []
+    served = [place(value) for value in data] if data else [Path(cwd) if cwd else None]
+    kept = [place(value) for value in settings]
+    if None in served or None in kept:
+        return None
+    try:
+        links = [e for folder in served if folder.is_dir() for e in folder.iterdir()]
+    except OSError:
+        return None
+    return served + [e for e in links if e.is_symlink()], kept
+
+
+def _owner(folder: Path, clone: Path) -> str:
+    """The clone or worktree nested in *clone* that *folder* belongs to; empty for *clone*'s."""
+    top, here = Path(os.path.realpath(clone)), Path(os.path.realpath(folder))
+    while here != top and here != here.parent:
+        if (here / ".git").exists():
+            return here.relative_to(top).as_posix()
+        here = here.parent
+    return ""
+
+
 @dataclass(frozen=True)
 class Servers:
     """The Dolt servers that bear on a clone."""
 
-    #: run inside the clone: its own, and they end with it
+    #: run inside the clone and use nothing outside it: its own, and they end with it
     inside: tuple[int, ...] = ()
-    #: run elsewhere, or are the shared server, and name a path inside the clone
+    #: use something inside the clone and are not its own
     pointed: tuple[int, ...] = ()
     #: why it could not be told whether there are more; empty when it was told
     unknown: str = ""
+    #: which nested clone's or worktree's store a server of ``inside`` serves
+    nested: tuple[tuple[int, str], ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.inside or self.pointed or self.unknown)
 
 
 def servers(clone: Path, shared: Path) -> Servers:
-    """The Dolt servers running on *clone*.  A server is the clone's by where it runs, so another
-    clone's server, and the shared server in *shared*, are never counted as its own."""
+    """The Dolt servers that bear on *clone*.  A server is the clone's own only if it runs inside
+    it and every folder it uses is inside it and outside the shared server's folder *shared*.  One
+    that runs there and serves data elsewhere is nobody's business here."""
     listed = _processes()
-    # without a store a server could serve, what cannot be read does not matter
+    # without a store a server could serve, what cannot be read elsewhere does not matter
     matters = (clone / STORES[0]).is_dir()
     if listed is None:
         return Servers(unknown="the processes cannot be listed" if matters else "")
-    inside, pointed, unread = [], [], []
+    inside, pointed, unread, nested = [], [], [], []
+
+    def own(folder: Path) -> bool:
+        return _within(folder, clone) and not _within(folder, shared)
+
     for pid, argv, cwd in listed:
-        named = [value for arg in argv[1:] if (value := arg.rpartition("=")[2]).startswith("/")]
-        if cwd is not None and _within(cwd, clone) and not _within(cwd, shared):
+        here = cwd is not None and own(Path(cwd))
+        if (folders := _folders(argv, cwd)) is None:
+            named = [v for a in argv[1:] if (v := a.rpartition("=")[2]).startswith("/")]
+            if not here and any(_within(path, clone) for path in [*named, *([cwd] if cwd else [])]):
+                pointed.append(pid)
+            elif here or matters:
+                unread.append(pid)
+            continue
+        served, kept = folders
+        if here and all(own(folder) for folder in served + kept):
             inside.append(pid)
-        elif any(_within(path, clone) for path in [*([cwd] if cwd else []), *named]):
+            if label := next((n for f in served if (n := _owner(f, clone))), ""):
+                nested.append((pid, label))
+        elif any(_within(folder, clone) for folder in served + ([] if here else kept)):
             pointed.append(pid)
-        elif cwd is None and not any(a.startswith(("--data-dir=/", "--data-dir /")) for a in argv):
-            unread.append(pid)
     unknown = ""
-    if unread and matters:
-        unknown = f"where the Dolt server pid {', '.join(map(str, unread))} runs cannot be read"
-    return Servers(tuple(sorted(inside)), tuple(sorted(pointed)), unknown)
+    if unread:
+        unknown = f"what the Dolt server pid {', '.join(map(str, unread))} uses cannot be told"
+    return Servers(tuple(sorted(inside)), tuple(sorted(pointed)), unknown, tuple(nested))
 
 
 def _database(database: Path, clone: Path) -> list[str]:
