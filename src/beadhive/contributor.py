@@ -15,7 +15,7 @@ call: it UNDERSTANDS the external repo and carries two duties.
 Read-only re: OUR code and reports (mirrors the analyst contract, but persistent + hive-scoped): it
 does not write code or resolve gates. Its ONE write is the gated external publish, and even that is
 refused unless the actor is a ``contrib/`` seat (the generalized write-guard,
-``guard.publish_refusal``) AND a human has resolved the publication gate.
+``guard.publish_refusal``) AND a human has approved the publication gate.
 
 Dossier storage
 ---------------
@@ -35,6 +35,7 @@ sanctioned beads-native primitives with ``--actor`` provenance.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
@@ -417,11 +418,33 @@ def render_dossier(dossier: Dossier) -> str:
 # Outbound editor — queue, dedupe, gated publish
 # ---------------------------------------------------------------------------
 
-# The publication gate's reason marker (parallel to the review gate's `review <sha>` and the
-# warden's `security:` marker) — a hard, human-only gate that must be RESOLVED before an outbound
-# bead is filed upstream. `type=human` requires a manual `bd gate resolve`.
+# The publication gate is bh's own: a `human` gate whose whole text is bd's ad-hoc wrapper around
+# :func:`_publish_gate_reason`, approved by a close reason, before an outbound bead is filed
+# upstream. A gate that only mentions the marker is somebody else's.
 PUBLISH_GATE_MARKER = "bh:publish"
 _PUBLISH_GATE_TYPE = "human"
+# The close reason every refusal names. The only other wording that counts is `approved by <name>`,
+# nothing after the name. Stricter than the review gates' rule, since a push cannot be taken back.
+_APPROVE_REASON = "approved"
+_APPROVED_BY = re.compile(r"approved by [^\s,;:]+")
+
+
+def _is_publish_approval(gate: dict) -> bool:
+    reason = str(gate.get("close_reason") or "").strip().lower()
+    return reason == _APPROVE_REASON or _APPROVED_BY.fullmatch(reason) is not None
+
+
+def _publish_gate_reason(bead: str) -> str:
+    return f"{PUBLISH_GATE_MARKER} {bead} — human publication gate (external upstream)"
+
+
+def _is_publish_gate(gate: dict, bead: str) -> bool:
+    text = f"Ad-hoc gate blocking {bead}\n\nReason: {_publish_gate_reason(bead)}"
+    return (
+        gate.get("issue_type") == "gate"
+        and gate.get("await_type") == _PUBLISH_GATE_TYPE
+        and gate.get("description") == text
+    )
 
 
 def list_outbound(cwd) -> list[dict]:
@@ -449,51 +472,126 @@ def outbound_queue(cwd, threshold: float = 0.5) -> dict:
     return {"rows": rows, "dupes": pairs}
 
 
-def _bead_gates(bead, cwd, include_resolved=True) -> list[dict]:
-    """Every gate whose description names ``bead`` (open + resolved). Mirrors
-    ``work_logic._bead_gates`` but owned here to keep this module off the work-plane import path.
-    Shares that module's ANCHORED matcher (``bd.names_bead``) so the mirror cannot drift back into
-    the prefix collision — the publish gate is as much an integrity boundary as the review gate
-    (bh-1vvdp)."""
-    gates = bd_cli.routes(cwd).gate_list(include_resolved=True)
-    if not isinstance(gates, list):
-        return []
-    out = []
-    for g in gates:
-        if bd.names_bead(g.get("description"), bead):
-            if include_resolved or str(g.get("status")) == "open":
-                out.append(g)
-    return out
+def _bead_gates(bead, cwd) -> list[dict] | None:
+    """Every gate whose description names ``bead`` (open + resolved), or None when the list could
+    not be read — never "no gates", which would pass an open one. Owned here to keep this module
+    off the work-plane import path; shares the ANCHORED matcher (``bd.names_bead``, bh-1vvdp)."""
+    gates = bd_cli.routes(cwd).listed_gates(include_resolved=True)
+    if gates is None:
+        return None
+    return [g for g in gates if bd.names_bead(g.get("description"), bead)]
 
 
-def publish_gate(bead, cwd) -> tuple[list[dict], list[dict]]:
-    """The publication gates for ``bead`` — every gate carrying the ``bh:publish`` marker — split
-    ``(open, resolved)``. The hard human gate the contributor consults before filing upstream."""
-    matches = [
+def _is_open(gate: dict) -> bool:
+    return gate.get("status") != "closed"
+
+
+def _created(gate: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(gate["created_at"]).astimezone(UTC)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _newest(gates: list[dict]) -> dict | None:
+    """The one gate created after all the others, or None when there is no such gate."""
+    if len(gates) == 1:
+        return gates[0]
+    dated = [(when, g) for g in gates if (when := _created(g)) is not None]
+    if len(dated) != len(gates):
+        return None
+    latest = max(when for when, _gate in dated)
+    newest = [gate for when, gate in dated if when == latest]
+    return newest[0] if len(newest) == 1 else None
+
+
+def _later_marked(gates: list[dict], decider: dict) -> list[dict]:
+    """Those of ``gates`` that carry the publication marker and are not known to be older than
+    ``decider``: bh's text with something changed or appended, or a note about publishing."""
+    since = _created(decider)
+    return [
         g
-        for g in _bead_gates(bead, cwd, include_resolved=True)
+        for g in gates
         if PUBLISH_GATE_MARKER in str(g.get("description") or "").lower()
+        and (since is None or (when := _created(g)) is None or when >= since)
     ]
-    open_ = [g for g in matches if str(g.get("status")) == "open"]
-    resolved = [g for g in matches if str(g.get("status")) != "open"]
-    return open_, resolved
+
+
+def _unread_gates(bead: str) -> str:
+    return (
+        f"the gates of {bead} could not be read (`bd gate list --all`) — an open gate may be "
+        "among them, so nothing was done"
+    )
+
+
+def _new_gate_commands(bead: str) -> str:
+    return (
+        f"open a publication gate with `bd gate create --blocks {bead} --type human --reason "
+        f'"{_publish_gate_reason(bead)}"`, then a human approves it with '
+        f"`bd gate resolve <new-gate-id> --reason {_APPROVE_REASON}`"
+    )
+
+
+def publication_refusal(bead: str, cwd) -> str:
+    """Why ``bead`` must not be filed upstream on its gates as they stand now, or ``""``. The
+    newest of bh's publication gates decides, unless a later gate that is not bh's also speaks of
+    publishing, and no other gate naming the bead may be open."""
+    gates = _bead_gates(bead, cwd)
+    if gates is None:
+        return _unread_gates(bead)
+    own = [g for g in gates if _is_publish_gate(g, bead)]
+    if not own:
+        return f"{bead} has no publication gate — {_new_gate_commands(bead)}."
+    gate = _newest(own)
+    if gate is None:
+        ids = ", ".join(str(g.get("id")) for g in own)
+        return (
+            f"{bead} has publication gates with no single newest one ({ids}) — "
+            f"{_new_gate_commands(bead)}."
+        )
+    later = _later_marked([g for g in gates if g not in own], gate)
+    if later:
+        ids = ", ".join(str(g.get("id")) for g in later)
+        return (
+            f"{bead}'s publication gate {gate['id']} does not decide: a later gate ({ids}) says "
+            f"{PUBLISH_GATE_MARKER} in other words than bh's — read it, then "
+            f"{_new_gate_commands(bead)}."
+        )
+    if _is_open(gate):
+        return (
+            f"{bead}'s publication gate {gate['id']} is open — a human approves it with "
+            f"`bd gate resolve {gate['id']} --reason {_APPROVE_REASON}`."
+        )
+    if not _is_publish_approval(gate):
+        said = str(gate.get("close_reason") or "").strip()
+        closed = f"closed with {said!r}" if said else "closed without a reason"
+        return (
+            f"{bead}'s publication gate {gate['id']} was {closed}, which is not an approval — "
+            f"to ask again, {_new_gate_commands(bead)}."
+        )
+    held = ", ".join(str(g.get("id")) for g in gates if _is_open(g))
+    if held:
+        return f"{bead} has open gates ({held}) — nothing is published while one is open."
+    return ""
 
 
 def open_publish_gate(cwd, bead, actor) -> tuple[int, str]:
-    """Open the hard, human-only publication gate blocking ``bead`` (idempotent — reuses an already
-    open one). Contributor-only: a non-contributor seat is refused (the seat that stages an outbound
-    item for publish is the same seat that files it). Returns ``(exit, error)``."""
+    """Open the hard, human-only publication gate blocking ``bead`` (idempotent — reuses bh's own
+    open one, never another gate). Contributor-only: a non-contributor seat is refused (the seat
+    that stages an outbound item for publish is the same seat that files it). Returns
+    ``(exit, error)``."""
     if not guard.is_contributor(actor):
         return 1, (
             f"opening a publication gate is the contributor seat's job (contrib/<name>) — "
             f"{actor!r} is not a contributor."
         )
-    open_gates, _resolved = publish_gate(bead, cwd)
-    if open_gates:
+    gates = _bead_gates(bead, cwd)
+    if gates is None:
+        return 1, _unread_gates(bead)
+    if any(_is_publish_gate(g, bead) and _is_open(g) for g in gates):
         return 0, ""  # already gated — idempotent
-    reason = f"{PUBLISH_GATE_MARKER} {bead} — human publication gate (external upstream)"
     res = bd_cli.routes(cwd).gate_create(
-        bead, _PUBLISH_GATE_TYPE, reason, actor=actor, capture=True
+        bead, _PUBLISH_GATE_TYPE, _publish_gate_reason(bead), actor=actor, capture=True
     )
     if res.returncode:
         return res.returncode, f"could not open publication gate: {bd.err_line(res)}"
@@ -504,10 +602,10 @@ def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     """File ONE curated outbound bead upstream, behind every gate. The contributor's single write.
 
     Refuses, in order: a non-contributor seat / a bare-sync-or-multi-item push (the generalized
-    write-guard, ``guard.publish_refusal`` — "dirty" pushes); an already-published bead; an UNGATED
-    push (no RESOLVED human publication gate). Only then files via the gated single-item path
-    ``bd github push --issues <bead>``, flips ``outbound:pending`` → ``publish:approved``, and
-    stamps ``external_ref`` (gh-#) for the resolution watch (bh-haak). Returns
+    write-guard, ``guard.publish_refusal`` — "dirty" pushes); an already-published bead; a push
+    the gates do not allow (:func:`publication_refusal`). Only then files via the gated single-item
+    path ``bd github push --issues <bead>``, flips ``outbound:pending`` → ``publish:approved``,
+    and stamps ``external_ref`` (gh-#) for the resolution watch (bh-haak). Returns
     ``(exit, error, message)``."""
     push_args = ["github", "push", "--issues", bead]
     refusal = guard.publish_refusal(push_args, actor)
@@ -517,6 +615,7 @@ def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     data = bd.show(bead, cwd)
     if data is None:
         return 1, f"{bead} not found", ""
+    bead = str(data.get("id") or bead)  # bd resolves a partial id; the gates name the whole one
     if not is_outbound_candidate(data.get("labels")):
         return (
             1,
@@ -527,18 +626,10 @@ def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
             "",
         )
 
-    _open, resolved = publish_gate(bead, cwd)
-    if not resolved:
-        return (
-            1,
-            (
-                f"{bead} has no RESOLVED publication gate — an outbound push is refused until a "
-                f"human resolves the hard publication gate. Open it with "
-                f"`{config.BINARY_ALIAS} contrib outbound` staging, then a human runs "
-                "`bd gate resolve`."
-            ),
-            "",
-        )
+    # Read last: nothing comes between this answer and the push.
+    refusal = publication_refusal(bead, cwd)
+    if refusal:
+        return 1, refusal, ""
 
     res = bd_cli.routes(cwd).github_push_issue(bead, actor=actor)
     if res.returncode:

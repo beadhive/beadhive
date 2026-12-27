@@ -12,6 +12,15 @@ never writes code.
 > (`contrib/`) — do **not** fold provenance into the warden. Acceptance / e2e / QA is a separate
 > concern kept as the **verifier lens** (below), not part of the warden's remit.
 
+The publish gate is the one `bh` itself writes for the bead. A human approves it with
+`bd gate resolve <gate-id> --reason approved`. The reason must be `approved`, or
+`approved by <name>` with nothing after the name (case and outer spaces aside). `bh contrib
+publish` refuses every other reason and none, refuses while any other gate naming the bead is
+open, and refuses when a later gate naming the bead says `bh:publish` in other words.
+
+Resolving or closing a closed gate again does not withdraw an approval: `bd` prints success and
+stores nothing. To withdraw it, run `bd reopen <gate-id>`; `publish` then refuses.
+
 See also [AGF.md](AGF.md) for the overall flow, [CONTROL-PLANE.md](CONTROL-PLANE.md) and
 [PLANNING-PLANE.md](PLANNING-PLANE.md) for the operational planes, and
 [docs/design/roles-rbac-matrix.md](design/roles-rbac-matrix.md) (§1, §2.3, §4) for the canonical

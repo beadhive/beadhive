@@ -14,6 +14,7 @@ wiring is asserted without a real beads DB or network.
 
 from __future__ import annotations
 
+import json
 from collections import namedtuple
 
 import pytest
@@ -197,8 +198,25 @@ class _FakeBd:
         self.calls: list[list[str]] = []
 
     def run(self, args, cwd, actor="", capture=False, text_input=None):
+        if args[:2] == ["gate", "list"]:
+            return Completed(0, json.dumps([self._gate()]), "")
         self.calls.append(list(args))
         return Completed(0, "", "")
+
+    def _gate(self) -> dict:
+        """bh's own publication gate, as bd lists it: open, or approved."""
+        reason = f"bh:publish {self.gate_bead} — human publication gate (external upstream)"
+        gate = {
+            "id": "gate-1",
+            "issue_type": "gate",
+            "await_type": "human",
+            "status": "closed" if self.gate_resolved else "open",
+            "created_at": "2026-01-01T00:00:00Z",
+            "description": f"Ad-hoc gate blocking {self.gate_bead}\n\nReason: {reason}",
+        }
+        if self.gate_resolved:
+            gate["close_reason"] = "approved"
+        return gate
 
     def json(self, args, cwd):
         verb = args[0] if args else ""
@@ -206,10 +224,6 @@ class _FakeBd:
             return self.queue
         if verb == "find-duplicates":
             return {"pairs": self.dupes}
-        if verb == "gate":
-            status = "resolved" if self.gate_resolved else "open"
-            desc = f"bh:publish {self.gate_bead} — human publication gate (external upstream)"
-            return [{"id": "gate-1", "status": status, "description": desc}]
         return None
 
     def show(self, bead, cwd):
@@ -340,8 +354,14 @@ def test_open_publish_gate_refused_for_non_contributor(monkeypatch):
 def test_open_publish_gate_creates_human_gate(monkeypatch):
     fake = _FakeBd()
     # gate list returns no open publish gate → a fresh one is created.
-    fake.json = lambda args, cwd: [] if args[:1] == ["gate"] else None
-    monkeypatch.setattr(contributor.bd, "run", fake.run)
+    run = fake.run
+
+    def no_gates(args, cwd, **kwargs):
+        if args[:2] == ["gate", "list"]:
+            return Completed(0, "[]", "")
+        return run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(contributor.bd, "run", no_gates)
     monkeypatch.setattr(contributor.bd, "json", fake.json)
     code, error = contributor.open_publish_gate("/tmp/hive", "fork-widget-1", "contrib/ann")
     assert code == 0, error
