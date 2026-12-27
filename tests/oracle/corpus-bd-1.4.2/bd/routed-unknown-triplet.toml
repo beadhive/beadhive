@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["--hive", "github/o/nope", "bd", "list"]
+status.code = 1
+fs.sandbox = true

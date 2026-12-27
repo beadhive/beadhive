@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["config", "set", "work.max_commits", "notanint"]
+status.code = 1
+fs.sandbox = true

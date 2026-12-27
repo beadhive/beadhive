@@ -73,10 +73,10 @@ def _bundled(
 
 @pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_current_release_candidate_is_eligible_for_each_channel_with_its_own_bd() -> None:
-    """F5, F6 (bh-evydg6): the real tree carries both bundles: stable bd 1.3.4, latest bd 1.4.0."""
+    """F5, F6 (bh-evydg6): the real tree carries both bundles: stable bd 1.3.4, latest bd 1.4.2."""
     assert POLICY.check(ROOT, None, "stable") == "1.3.4"
-    assert POLICY.check(ROOT, None, "latest") == "1.4.0"
-    assert POLICY.check(ROOT) == "1.4.0"  # the default channel is latest
+    assert POLICY.check(ROOT, None, "latest") == "1.4.2"
+    assert POLICY.check(ROOT) == "1.4.2"  # the default channel is latest
 
 
 @pytest.mark.parametrize("version", ["1.2.99", "1.4.0-rc.1", "dev", ""])
@@ -309,7 +309,7 @@ def test_the_command_line_takes_each_channel(channel: str) -> None:
         cwd=ROOT,
     )
     assert done.returncode == 0, done.stderr
-    held = {"stable": "1.3.4 (>= 1.3.4, < 1.4.0)", "latest": "1.4.0 (>= 1.4.0)"}[channel]
+    held = {"stable": "1.3.4 (>= 1.3.4, < 1.4.0)", "latest": "1.4.2 (>= 1.4.0)"}[channel]
     assert done.stdout.strip() == f"{channel} channel toolchain eligible: Beads {held}"
 
 

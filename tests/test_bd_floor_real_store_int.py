@@ -34,7 +34,7 @@ from harness.beads import own_store_env
 
 _TEST_BD = Path(
     os.environ.get("BH_TEST_BD")
-    or Path.home() / ".local" / "lib" / "beadhive" / "bd-test-1.4.0" / "bd"
+    or Path.home() / ".local" / "lib" / "beadhive" / "bd-test-1.4.2" / "bd"
 )
 
 

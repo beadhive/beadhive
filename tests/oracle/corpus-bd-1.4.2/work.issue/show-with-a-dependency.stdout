@@ -1,0 +1,13 @@
+○ fx-bbb · Fixture task B   [P2 · OPEN]
+Created by: Fixture · Type: task
+Created: 2026-01-01 · Updated: 2026-01-01
+
+DESCRIPTION
+
+  Task B waits for A.                                                         
+
+
+
+DEPENDS ON
+  → ○ fx-aaa: Fixture task A P2
+

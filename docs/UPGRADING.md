@@ -18,19 +18,19 @@ and the setup Guide say the same.
   triggers have not yet been exercised by a real run (only its `push` rehearsal). To upgrade,
   run the same route again for the new release; these routes install no `bd`, so keep your own at
   1.3.4 or newer.
-- **Second supported path: the Nix flake**, which also installs and pins the toolchain. The
-  channel commands are `nix profile add github:beadhive/beadhive/stable#stable` and
-  `nix profile add github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the
-  channel (`release_channel`). Each ships its own bd (the cutover pin, `bh-evydg6`): `stable`
-  bd 1.3.4, `latest` bd 1.4.0 from the cutover release. `#default` is the toolchain only, on
-  bd 1.3.x. See the
-  [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
-  To upgrade, run `nix profile list` to find the entry's name (a channel bundle added with the
-  commands above is `stable` or `latest`; the toolchain-only `#default` is `beadhive`), then
-  `nix profile upgrade <name>`. Running `nix profile add` again is not an upgrade: it warns that
-  the entry is already added, exits 0 and keeps the old version. A name that matches no entry
-  also exits 0, with a warning, so check `bh --version`. An entry added from a release tag or an
-  exact commit does not move: `nix profile remove <name>`, then add the new ref.
+- **Second supported path: the Nix flake**, which also installs and pins the toolchain. The channel
+  commands are `nix profile add github:beadhive/beadhive/stable#stable` and `nix profile add
+  github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the channel
+  (`release_channel`). Each ships its own bd (the cutover pin, `bh-evydg6`): `stable` bd 1.3.4,
+  `latest` bd 1.4.2 from v0.54.16 (1.4.0 from the cutover release until then). `#default` is the
+  toolchain only, on bd 1.3.x. See the [release channels ADR](design/release-channels-adr.md). The
+  install matrix does not cover it. To upgrade, run `nix profile list` to find the entry's name (a
+  channel bundle added with the commands above is `stable` or `latest`; the toolchain-only
+  `#default` is `beadhive`), then `nix profile upgrade <name>`. Running `nix profile add` again is
+  not an upgrade: it warns that the entry is already added, exits 0 and keeps the old version. A
+  name that matches no entry also exits 0, with a warning, so check `bh --version`. An entry added
+  from a release tag or an exact commit does not move: `nix profile remove <name>`, then add the new
+  ref.
 - **A long-running host (daemon, frame) upgrades through the release pointer**, not by
   reinstalling. After `bh host runtime adopt` (the one step that needs root, on a system unit) the
   upgrade is `bh host runtime stage <version>`, `bh host runtime switch <version>` and
@@ -42,6 +42,52 @@ and the setup Guide say the same.
   off immediately, following [Ad-hoc PyPI](#ad-hoc-pypi--the-managed-path-any-version). The
   `beadhive` package stays on PyPI (the native `bh` downloads its payload from it), and `uv`
   itself stays.
+
+## bd 1.4.0 → 1.4.2 — a binary swap
+
+**Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
+earlier ship bd 1.4.0.
+
+bd 1.4.1 and 1.4.2 add no schema migration: a store stays at v74 (ignored schema v31), nothing
+migrates on open, and 1.4.0 and 1.4.2 clients can use one server, in either order (bh-jwmdl7,
+disposable stores, x86_64 Linux). Upgrade with `nix profile upgrade latest` (the entry name that
+`nix profile list` shows) and check `bd version`. Hosts may stay on 1.4.0; bh accepts both.
+
+**The shared server: wait with the restart.** 1.4.1 and later start a bd-managed Dolt server with
+`secure_file_priv` set, and 1.4.2 prints a warning on stderr for each command while a server that bd
+started runs without it, which is the case for one that 1.4.0 started. **Do not restart for this
+until every client of the server is on bd 1.4.1 or later**: a 1.4.0 that starts it again leaves the
+setting out. Then restart it once, from a hive that uses it. A restart interrupts every client of
+the server.
+
+- **`dolt.server_credentials` unset:** `bd dolt stop && bd dolt start`. If the server got its
+  credentials from the shell that started it, restart it from such a shell.
+- **`dolt.server_credentials` set:** a plain restart starts the shared server without the S3
+  credentials bh injects, and later `s3://` pushes and pulls fail. bh injects them only when it
+  starts the server itself (a clone, a first hydration, a storage migration), while any bd command
+  auto-starts a stopped server without them. So pause other work on the host and restart from a
+  subshell that holds them, using the installed environment's `python`
+  ([credentials](TWO-STORES.md)):
+
+  ```sh
+  dir="$(mktemp -d)"
+  python -m beadhive.dolt_server_credentials render --path "$dir/env" --format shell &&
+    (. "$dir/env" && bd dolt stop && bd dolt start)
+  rm -rf "$dir"
+  python -m beadhive.dolt_server_credentials status
+  ```
+
+  `status` names any variable the running server is `missing`; restart again if it does.
+- **A server run by systemd or launchd:** bd did not start it, so bd prints no warning for it and
+  no restart is needed for this. The commands above do not apply to it.
+
+Every other server bd started (a hive's own server-mode server) warns in the same way: restart each
+from its own hive.
+
+**Closing beads.** From 1.4.1 a bead that is only assigned by name (not `in_progress` or
+`hooked`) can be closed by anyone; 1.4.0 refused a close by anyone but the assignee. A live claim
+is still protected. Also new: `bd prune` keeps a closed bead that a live bead depends on, and
+`bd close` records `CLAUDE_CODE_SESSION_ID` as `closed_by_session`.
 
 ## Removals that now refuse: `--discard`
 
@@ -63,25 +109,25 @@ See [WORKTREES](WORKTREES.md#removing-on-purpose---discard).
 ## bd 1.3.4 → 1.4.0 — the store migration
 
 **Status: the pin is released; the migration is per store.** `packages.<system>.latest` ships bd
-1.4.0 (since v0.53.0) and `packages.<system>.stable` ships bd 1.3.4, both with Dolt 2.7.7 (the
-cutover pin, `bh-evydg6`; operator decision 2026-12-17, option A). `default` and `beads` stay on
-the stable toolchain, so upgrading an existing profile never delivers bd 1.4.0; install the latest
-toolchain deliberately (`#latest`). The Docker image and `docker/toolchain-metadata.json` follow
-`latest`. Installing bd 1.4.0 does not migrate a store: run this section for each store you have.
-`stable` is promoted by fast-forward from released tags of `main`, so the same `bh`
-ships in both: bh therefore never compares `bd` versions to decide anything but the store. It
-refuses a tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the
-bd, the store schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew
-error; on a v66 store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a
-bd 1.4.0 on a v66 store is bd's own refusal (reads fail with `database is at v66, binary expects
-v74`; migrate and pull refuse on a remote-backed store), which bh does not intercept.
+1.4.2 from v0.54.16 (1.4.0 from v0.53.0 until then; see [1.4.0 to
+1.4.2](#bd-140--142--a-binary-swap)) and `packages.<system>.stable` ships bd 1.3.4, both with Dolt
+2.7.7 (the cutover pin, `bh-evydg6`; operator decision 2026-12-17, option A). `default` and `beads`
+stay on the stable toolchain, so upgrading an existing profile never delivers bd 1.4.x; install the
+latest toolchain deliberately (`#latest`). The Docker image and `docker/toolchain-metadata.json`
+follow `latest`. Installing bd 1.4.0 does not migrate a store: run this section for each store you
+have. `stable` is promoted by fast-forward from released tags of `main`, so the same `bh` ships in
+both: bh therefore never compares `bd` versions to decide anything but the store. It refuses a
+tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the bd, the store
+schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew error; on a v66
+store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.0 on a v66
+store is bd's own refusal (reads fail with `database is at v66, binary expects v74`; migrate and
+pull refuse on a remote-backed store), which bh does not intercept.
 `scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:
-1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). This section is the runbook. It
-was rehearsed on copies of all 39
-databases of the factory's shared server
+1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). This section is the runbook. It was
+rehearsed on copies of all 39 databases of the factory's shared server
 ([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)); the test lane is
-[bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Back up first (Phase 1) before you run any
-step on a live store.
+[bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Back up first (Phase 1) before you run any step
+on a live store.
 
 **Read this first:**
 
@@ -240,7 +286,8 @@ not matter, they migrate different hives):
 
 1. **Upgrade every bd on the host together**: install the release from Phase 0 step 1 (on a Nix
    host `nix profile upgrade <name>`, or remove and add `github:beadhive/beadhive/<tag>#default`,
-   as in [Move a host to 2.7.7](#move-a-host-to-277)). Check: `bd version` prints `1.4.0`,
+   as in [Move a host to 2.7.7](#move-a-host-to-277)). Check: `bd version` prints `1.4.2`
+   (`1.4.0` from a release before the 1.4.2 pin; the rehearsal of this runbook used 1.4.0),
    `dolt version` 2.6 or later, `gc version` `1.5.2` where a city exists, and no other `bd`
    earlier on `PATH` (`type -a bd`).
 2. **Start the store server.** Factory:

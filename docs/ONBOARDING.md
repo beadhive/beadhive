@@ -242,7 +242,7 @@ depends on `uv`; for the installer script, `uv` (0.12.1 or newer) must be on `PA
 These routes install neither `bd` nor `dolt`. Choose one of three sources; **Nix is not
 required**: **Homebrew** (`brew install beads`, which pulls in `dolt`), **your own `bd` and
 `dolt` on `PATH`**, or **the Nix flake** below. `bd` must be 1.3.4 or newer and match your store
-(1.4.0 cannot read an unmigrated store, 1.3.x cannot open a migrated one, migration is one way);
+(1.4.x cannot read an unmigrated store, 1.3.x cannot open a migrated one, migration is one way);
 Dolt 2.7.7 is the supported version, and Homebrew's current Dolt may not be it. See
 [bd and dolt: three choices](../INSTALL.md#bd-and-dolt-three-choices).
 
@@ -251,7 +251,7 @@ pinned toolchain with it; needs nix, see [INSTALL.md](../INSTALL.md#second-path-
 
 ```sh
 nix profile add github:beadhive/beadhive/stable#stable   # the promoted channel (bd 1.3.4)
-nix profile add github:beadhive/beadhive/latest#latest   # follows every release (bd 1.4.0)
+nix profile add github:beadhive/beadhive/latest#latest   # follows every release (bd 1.4.2)
 bh --version --json                                      # "release_channel": "stable" or "latest"
 ```
 
@@ -263,8 +263,8 @@ does not move: `nix profile remove <name>`, then add the new ref. Check `bh --ve
 
 The output name is the channel and the build stamps `bh` with it, so `bh --version --json` and
 `bh doctor` say which channel you are on. Each channel ships its own bd (the cutover pin,
-`bh-evydg6`): `stable` ships bd 1.3.4 and never takes 1.4.0, and `latest` ships bd 1.4.0
-(since v0.53.0). See the
+`bh-evydg6`): `stable` ships bd 1.3.4 and never takes 1.4.x, and `latest` ships bd 1.4.2.
+See the
 [release channels ADR](design/release-channels-adr.md). `#default` is the toolchain only, on bd
 1.3.x (the ADR's OD6); the `bh-native` output runs `bh` in its own Python environment with no
 `uv` and no first-run download. Both channels carry it from the first release after 0.50.0.
@@ -418,7 +418,7 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
   whichever it finds.
 - **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
   never a build from HEAD. bh needs a released `bd` 1.3.4 or newer that matches your store
-  (1.4.0 cannot read an unmigrated store, 1.3.x cannot open a migrated one, and migration is one
+  (1.4.x cannot read an unmigrated store, 1.3.x cannot open a migrated one, and migration is one
   way), so check `bd version` after you install or upgrade.
   The managed path in [INSTALL.md](../INSTALL.md#second-path-the-nix-flake-managed) pins `bd`.
   A host that has a HEAD build, or an older `bd`, should read

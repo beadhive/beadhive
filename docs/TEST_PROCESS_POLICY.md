@@ -129,7 +129,7 @@ prefix-named default, so two live stores with one prefix never share (and drop) 
 | `test_runtime_loop_contract`, `test_bd_session_reads_real_service`, `test_intake_api_store_real_service`, `test_work_queue` (its `real_service` case) | backend |
 | `test_localloop_int`, `test_integration_templates_int` (`harness.integration_templates`) | backend since bh-ry0i0n |
 | `test_hq_backup_server_mode_int` | host: the HQ backup writes a Dolt native backup to a host `file://` path the server itself must reach; a container server writes inside the container |
-| `test_bd_floor_real_store_int` | host: each store must be created by a specific bd binary (a 1.3.x and the 1.4.0 test bd), which is the subject |
+| `test_bd_floor_real_store_int` | host: each store must be created by a specific bd binary (a 1.3.x and the 1.4.x test bd), which is the subject |
 | `test_hive_forward_int` | host: an external-mode store against the test's own TLS-only `dolt sql-server` (the TLS server is the subject) |
 | `packages/beadhive-bd-cli` (`test_coordination_int`, `test_ports_real_bd`), `packages/beadhive-core` (`test_core_*_real_service`) | host: package tests never import the root harness |
 | `scripts/test_bd_next.py` | host: refuses to run its suites outside the fence |

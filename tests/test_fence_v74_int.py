@@ -380,7 +380,7 @@ def test_repair_follows_the_outcome_table_on_a_dolt_stand_in(tmp_path):
 
 
 def _bd_14() -> Path:
-    """The bd 1.4.0 TEST binary (``[tools.bd-test]``; never on PATH), or skip: ``BH_TEST_BD``,
+    """The bd 1.4.x TEST binary (``[tools.bd-test]``; never on PATH), or skip: ``BH_TEST_BD``,
     else its own prefix under ``BH_TEST_BD_PREFIX``, else under the ACCOUNT's home (the test
     process's ``HOME`` is a scratch directory), as ``just test-bd-next`` installs it."""
     import pwd
@@ -393,16 +393,22 @@ def _bd_14() -> Path:
     try:
         binary = lane.resolve_binary(lane.manifest_tool(), environ)
     except lane.LaneError as exc:
-        pytest.skip(f"no bd 1.4.0 test binary: {str(exc).splitlines()[0]}")
+        pytest.skip(f"no bd 1.4.x test binary: {str(exc).splitlines()[0]}")
     if not lane.version_matches(lane.bd_version(binary), lane.manifest_tool()["version"]):
         pytest.skip(f"{binary} is not bd {lane.manifest_tool()['version']}")
     return binary
 
 
+def _test_bd_version() -> str:
+    from scripts import test_bd_next as lane
+
+    return lane.manifest_tool()["version"]
+
+
 @pytest.mark.dolt_server
-def test_repair_after_the_bd_1_4_0_test_binary_migrates_a_cut_over_v66_store(tmp_path):
+def test_repair_after_the_bd_1_4_test_binary_migrates_a_cut_over_v66_store(tmp_path):
     """Rows 1-6 on a REAL store: the pinned bd (v66) makes it and runs it cut over, then the
-    bd 1.4.0 test binary migrates it to v74 (``bd migrate schema --force``, the runbook's Phase 2
+    bd 1.4.x test binary migrates it to v74 (``bd migrate schema --force``, the runbook's Phase 2
     step 3). The 44 triggers survive and the node is short (44 of 56); the repair brings the
     writer to 56, after which bd 1.4.0's own writes pass and are stamped; a non-writer is refused
     by the repair before and after, and by the guard on bd 1.4.0's create. Every bd call carries
@@ -424,12 +430,13 @@ def test_repair_after_the_bd_1_4_0_test_binary_migrates_a_cut_over_v66_store(tmp
         node.provision_ident(WRITER)
         _idempotent(node, 44)  # row 1, bd 1.3
 
-        # bd 1.4.0 from here on, for the frame and the node: a one-entry shim first on PATH.
-        shim = tmp_path / "bd-1.4.0"
+        # the 1.4.x test bd from here on, for frame and node: a one-entry shim first on PATH.
+        shim = tmp_path / "bd-next"
         shim.mkdir()
         (shim / "bd").symlink_to(bd14)
         s.env["PATH"] = f"{shim}{os.pathsep}{s.env['PATH']}"
-        assert "1.4.0" in s.bd("version").check().stdout
+        version = f"bd version {_test_bd_version()} "
+        assert s.bd("version").check().stdout.startswith(version)
         s.bd("migrate", "schema", "--force", "--json", timeout=300).check()
         version = s.query("select max(version) v from schema_migrations")[0]["v"]
         assert int(version) == 74, version

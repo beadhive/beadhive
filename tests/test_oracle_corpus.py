@@ -28,10 +28,15 @@ FENCED = pytest.mark.skipif(
 )
 
 #: One recording per bd release (bh-evydg6): the installed bd picks the corpus, so every test below
-#: runs against the recording that matches the toolchain it runs under (stable 1.3.4, latest 1.4.0).
+#: runs against the recording that matches the toolchain it runs under (stable 1.3.4, latest
+#: 1.4.2; a 1.4.0 host keeps its own).
 CORPUS = oco.corpus_for_installed_bd(oco.CORPUS_ROOT)
 TEMPLATES = oco.TEMPLATES_ROOT
-ALL_CORPORA = (oco.CORPUS_ROOT, oco.CORPUS_ROOT.with_name("corpus-bd-1.4.0"))
+ALL_CORPORA = (
+    oco.CORPUS_ROOT,
+    oco.CORPUS_ROOT.with_name("corpus-bd-1.4.0"),
+    oco.CORPUS_ROOT.with_name("corpus-bd-1.4.2"),
+)
 
 #: The M3 commands (epic bh-3p67sy) that have a catalog operation, by operation. ``--version`` is
 #: not one: the catalog excludes the root callback (see UNRECORDED below).
@@ -572,6 +577,7 @@ def test_the_bytes_dump_scrubs_the_world_path_and_declares_only_that(tmp_path):
         ("bd: bd version 1.3.4 (7ef2fd05e)", "corpus"),
         ("bd: bd version 1.4.0 (98652e20e)", "corpus-bd-1.4.0"),
         ("bd: bd version 1.4.1 (abcdef)", "corpus"),  # no recording: the tools check names it
+        ("bd: bd version 1.4.2 (581c4b783)", "corpus-bd-1.4.2"),
         ("bd: bd version 1.4.0-rc.1", "corpus"),
         ("bd: bd version 1.4.0 (dev)", "corpus-bd-1.4.0"),  # the tag is what selects it
         ("bd: garbage", "corpus"),
@@ -581,7 +587,14 @@ def test_the_installed_bd_selects_its_recording(line, expected):
     assert oco.corpus_for_installed_bd(oco.CORPUS_ROOT, line).name == expected
 
 
-@pytest.mark.parametrize(("name", "bd"), [("corpus", "1.3.4"), ("corpus-bd-1.4.0", "1.4.0")])
+@pytest.mark.parametrize(
+    ("name", "bd"),
+    [
+        ("corpus", "1.3.4"),
+        ("corpus-bd-1.4.0", "1.4.0"),
+        ("corpus-bd-1.4.2", "1.4.2"),
+    ],
+)
 def test_each_toolchains_bd_has_a_complete_recording_that_verifies(name, bd):
     """The oracle drift check must be green with the stable bd and with the latest bd, so each
     has its own digest-checked recording of the same cases, tagged with its own bd."""

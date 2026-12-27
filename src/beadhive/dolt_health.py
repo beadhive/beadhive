@@ -878,13 +878,13 @@ PROBE_FAILURE_REASONS = (REASON_PROBE_FAILED, REASON_PROBE_TIMEOUT)
 #: instead of "unknown". Truthy values: 1 / true / yes / on.
 ENV_SCHEMA_FALLBACK = "BH_BD_SCHEMA_FALLBACK"
 
-#: Measured `LatestVersion()` per bd release line (each by this module's own scratch probe:
-#: 1.3.0 and 1.3.4 -> 66, 1.4.0 -> 74). Used ONLY as a labelled fallback when the probe fails and
+#: Measured `LatestVersion()` per bd release line (1.3.0 and 1.3.4 -> 66, 1.4.0 and 1.4.2 -> 74).
+#: Used ONLY as a labelled fallback when the probe fails and
 #: `BH_BD_SCHEMA_FALLBACK` is on — never cached as measured. Pattern is matched against the
 #: `bd --version` string.
 KNOWN_BD_SCHEMA_VERSIONS: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(r"\bversion 1\.3\.\d+\b"), 66),
-    (re.compile(r"\bversion 1\.4\.0\b"), 74),
+    (re.compile(r"\bversion 1\.4\.[02]\b"), 74),
 )
 
 

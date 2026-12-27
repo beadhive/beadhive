@@ -1194,7 +1194,7 @@ fence-canary:
         packages/beadhive-hq-storage-dolt/tests -m "fence_canary"
 
 # OPT-IN, never a gate (bh-2jtgy2): the real-bd tests against the bd TEST binary ([tools.bd-test]
-# in scripts/toolchain.toml, bd 1.4.0, installed into its own prefix and never on PATH; production
+# in scripts/toolchain.toml, bd 1.4.2, installed into its own prefix and never on PATH; production
 # stays on [tools.bd]). Fenced, fresh disposable stores only; `bd --version` is in the run log
 # (build/test-bd-next/<stamp>/run.log). suite: real-service | integration | fence-canary | all.
 # scope=all runs the whole -m integration lane instead of the bd core subset; against=production is

@@ -47,7 +47,7 @@ Version = tuple[int, int, int]
 MINIMUM_BEADS_VERSION: Version = (1, 3, 4)
 #: Each channel's bd range, ``(minimum inclusive, maximum exclusive or None)``, applied to a
 #: release that carries the two toolchains (ADR docs/design/release-channels-adr.md Decision 2;
-#: bh-evydg6): `stable` ships bd 1.3.4 and never takes 1.4.0, `latest` ships bd 1.4.0.
+#: bh-evydg6): `stable` ships bd 1.3.4 and never takes 1.4.x, `latest` ships bd 1.4.2.
 CHANNEL_RANGES: dict[str, tuple[Version, Version | None]] = {
     "stable": (MINIMUM_BEADS_VERSION, (1, 4, 0)),
     "latest": ((1, 4, 0), None),

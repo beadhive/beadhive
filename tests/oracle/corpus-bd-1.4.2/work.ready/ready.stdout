@@ -1,0 +1,8 @@
+○ fx-epic P1 [epic] Fixture epic
+○ fx-aaa P2 Fixture task A
+
+--------------------------------------------------------------------------------
+Ready: 2 issues with no active blockers
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)

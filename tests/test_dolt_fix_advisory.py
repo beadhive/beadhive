@@ -19,6 +19,7 @@ user to (bh-zl3br), because nothing fixes which Dolt or schema upstream's main b
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -177,7 +178,7 @@ def test_setup_check_surfaces_the_advisory(tmp_path, monkeypatch, capsys):
 # ---- advice about what to install (bh-zl3br) -------------------------------------
 
 
-@pytest.mark.reads_repo(paths=["flake.nix"])
+@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_the_released_bd_advice_covers_the_stable_pin_the_claim_floor_and_the_migrated_store():
     """One phrase tells users which bd to install, and it is channel-neutral (the store decides,
     bh-evydg6): it names a released 1.3.x (the claim floor's own minor line, 1.3.4 or newer as the
@@ -193,9 +194,12 @@ def test_the_released_bd_advice_covers_the_stable_pin_the_claim_floor_and_the_mi
         f"a released bd {major}.{minor}.x, {major}.{minor}.4 or newer; "
         f"a store migrated to schema v{schema} needs bd {needed} or newer"
     )
-    # the stable toolchain ships the 1.3 line the advice names, and the latest ships the 1.4.0
+    # the stable toolchain ships the 1.3 line the advice names, and latest a later 1.4.x patch
     assert f'stable = "{major}.{minor}.4";' in flake
-    assert f'latest = "{needed}";' in flake
+    manifest = json.loads((ROOT / "docker" / "toolchain-metadata.json").read_text())
+    latest = next(row["version"] for row in manifest if row["name"] == "bd")
+    assert f'latest = "{latest}";' in flake
+    assert tuple(int(n) for n in latest.split(".")) >= bd_floor.MIN_BD_FOR_MIGRATED_STORE
     assert dolt_fix_advisory(f"bd version {major}.{minor}.4") is None
 
 

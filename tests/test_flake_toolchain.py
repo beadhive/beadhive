@@ -99,19 +99,19 @@ BEADS_RELEASES = {
             "darwin_arm64": "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=",
         },
     ),
-    "1.4.0": (
-        "98652e20e06d6e1f5d20c54533dd5640119f6bc2",
+    "1.4.2": (
+        "581c4b783230bee1a89d4f4818922f19881697cc",
         {
-            "linux_amd64": "sha256-qhXtBkWtVszM+xUtY2yIh3o7hxXFwMSlF9py2rC4HF0=",
-            "linux_arm64": "sha256-rus63zvsXW2FpoLW5F20L2dND4dOTdF7jMdQR90jOtA=",
-            "darwin_arm64": "sha256-K7aMZbpEdnySyJWK11+qs2sFhtoAglQwx/sK8lJyADk=",
+            "linux_amd64": "sha256-FLfY7dPEWheZ9Fvf388aV92FqD7AVDLZvMj060NNZ2s=",
+            "linux_arm64": "sha256-mEu4clXLopQ0OyLMLng1Me3y4IhCoetLVWgxPdgPMxg=",
+            "darwin_arm64": "sha256-eEVrHo2x93Azs2I3rct3ISxoiC1XFI6ufVMK8HWOdnM=",
         },
     ),
 }
 
 
 def test_the_flake_carries_both_bd_releases_as_immutable_archives():
-    """F1, F2 (bh-evydg6): bd 1.3.4 (stable) and 1.4.0 (latest), each with its release commit and
+    """F1, F2 (bh-evydg6): bd 1.3.4 (stable) and 1.4.2 (latest), each with its release commit and
     the SRI hash GitHub publishes for every asset, fetched by URL from its own release tag."""
     text = FLAKE.read_text()
     for version, (commit, assets) in BEADS_RELEASES.items():
@@ -131,15 +131,15 @@ def test_the_flake_carries_both_bd_releases_as_immutable_archives():
 
 
 def test_each_channel_is_mapped_to_its_bd_and_default_follows_stable():
-    """F1-F3: `stable` ships 1.3.4, `latest` ships 1.4.0, and `default` and `beads` are the
-    stable toolchain, so upgrading an existing profile never delivers the one-way 1.4.0. Each
+    """F1-F3: `stable` ships 1.3.4, `latest` ships 1.4.2, and `default` and `beads` are the
+    stable toolchain, so upgrading an existing profile never delivers the one-way 1.4.x. Each
     channel bundle (bh-6wfosk.3) is built on its own channel's toolchain."""
     text = FLAKE.read_text()
     channel = re.search(r"beadsChannel = \{(.*?)\};", text, re.DOTALL)
     assert channel
     assert re.findall(r'(\w+) = "([^"]+)";', channel.group(1)) == [
         ("stable", "1.3.4"),
-        ("latest", "1.4.0"),
+        ("latest", "1.4.2"),
     ]
     assert "beadsRelease = beadsReleaseFor beadsChannel.stable;" in text
     outputs = text[text.index("packages = forAll") :]
@@ -151,11 +151,11 @@ def test_each_channel_is_mapped_to_its_bd_and_default_follows_stable():
 
 
 def test_the_image_and_its_metadata_follow_latest():
-    """F4: the Docker image is built from the latest toolchain, so its metadata names bd 1.4.0."""
+    """F4: the Docker image is built from the latest toolchain, so its metadata names bd 1.4.2."""
     text = FLAKE.read_text()
     assert '(toolchainFor "latest" pkgs)' in text
     rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
-    assert rows["bd"]["version"] == "1.4.0"
+    assert rows["bd"]["version"] == "1.4.2"
 
 
 def test_dolt_is_the_immutable_277_release_archive():

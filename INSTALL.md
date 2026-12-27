@@ -219,8 +219,8 @@ target. Then [choose where `bd` and `dolt` come from](#bd-and-dolt-three-choices
 one source. **Nix is not required.**
 
 1. **Homebrew.** `brew install beads` installs `bd` and, as its dependency, `dolt`. Homebrew
-   installs its current releases and pins nothing. On 2026-12-23 those were `bd` 1.4.2 (Beadhive
-   tested 1.3.4 and 1.4.0, not 1.4.2) and Dolt 2.9.0, and **Dolt 2.9.0 is not a supported
+   installs its current releases and pins nothing. On 2026-12-23 those were `bd` 1.4.2 (the version
+   the `latest` channel pins; checked on x86_64 Linux only) and Dolt 2.9.0, and **Dolt 2.9.0 is not a supported
    version**: put a supported `dolt` earlier on `PATH` (choice 2) or use choice 3.
    **If your store is not migrated (schema v66), pin before you upgrade or use another source.**
    `brew upgrade` moves `bd` to 1.4.2, which refuses an unmigrated store until you run an explicit
@@ -231,16 +231,16 @@ one source. **Nix is not required.**
    [Dolt](https://github.com/dolthub/dolt/releases/tag/v2.7.7) release binaries. `command -v bd dolt`
    shows which copies win.
 3. **The Nix flake** ([second path](#second-path-the-nix-flake-managed)). It pins both together
-   with `bh`: `stable` ships bd 1.3.4 and `latest` ships bd 1.4.0, each with Dolt 2.7.7.
+   with `bh`: `stable` ships bd 1.3.4 and `latest` ships bd 1.4.2, each with Dolt 2.7.7.
 
 Whichever you choose:
 
 - **`bd` 1.3.4 or newer**, a released version, never a build from HEAD.
-- **`bd` must match the store.** `bd` 1.4.0 cannot read a store that has not been migrated
+- **`bd` must match the store.** A 1.4.x `bd` cannot read a store that has not been migrated
   (schema v66), and a 1.3.x `bd` cannot open a migrated one (v74). Migration is one way: read
   [the upgrade note](docs/UPGRADING.md) and back up before you move a store to 1.4.
 - **Dolt 2.7.7** ([supported Dolt version](#supported-dolt-version)). 2.3.5 is best effort.
-  `bd` 1.4.0 needs Dolt 2.6 or newer.
+  `bd` 1.4.x needs Dolt 2.6 or newer.
 
 `bh setup check` warns, without failing, when `bd` is below the floor, when `dolt` is not a
 supported version, or when it cannot read a version.
@@ -285,9 +285,14 @@ the entry's name (`stable` or `latest` after the lines above), then
 added, exits 0 and keeps the old version. An entry added from a release tag or an exact commit
 does not move: `nix profile remove <name>`, then add the new ref. Check `bh --version`.
 
+An upgrade on `latest` from bd 1.4.0 to 1.4.2 changes two things to know first: a bead only
+assigned by name can now be closed by anyone, and the restart that clears 1.4.2's
+`secure_file_priv` warning waits until every client of the server is on 1.4.1 or later. See
+[bd 1.4.0 to 1.4.2](docs/UPGRADING.md#bd-140--142--a-binary-swap).
+
 The branch picks the release and the output picks the channel; the build stamps `bh` with its
 channel, which `bh --version --json` and `bh doctor` report. `stable` ships bd 1.3.4 and
-`latest` ships bd 1.4.0 (since v0.53.0); see the
+`latest` ships bd 1.4.2; see the
 [release channels ADR](docs/design/release-channels-adr.md). `#default` is the toolchain only
 (no `bh`), so it is not an install command for `bh`.
 
