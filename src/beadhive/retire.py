@@ -652,15 +652,26 @@ def _teardown_and_dispose(
                 covered=left_dirty,
                 render=render,
             )
+        # first, so that only the delete comes after the listing: stopping a server takes time
+        stopped = not dry_run and _stop_servers(plan, clone_path, confirm=confirm, render=render)
         # listed now, not from the first listing: a folder may have gone since
         held = {
             str(path): worktree.removal_loss(cfg, entry, path) for path in _held_records(cfg, entry)
         }
+        nameless = precious.held_by_nameless_records(clone_path, seen=list(held))
+        if not discard and (held or nameless):  # appeared after the last check: kept, not named
+            reasons = [(path, gone.describe()) for path, gone in held.items()]
+            left = "; its Dolt server was stopped and stays stopped" if stopped else ""
+            for path, reason in [*reasons, *nameless]:
+                reason += left
+                _note(plan, "unique_files", path=path, reason=reason, error=True, render=render)
+            _refuse(plan)
         if not dry_run:
-            _stop_servers(plan, clone_path, confirm=confirm, render=render)
             shutil.rmtree(clone_path)
         for path, gone in held.items():
             _note_discarded(plan, path, gone, render=render)
+        for path, line in nameless:
+            _note(plan, "discarded", path=path, files=line, dry_run=dry_run, render=render)
         if loss:
             _note_discarded(plan, str(clone_path), loss, render=render)
         plan.purged = True
@@ -854,13 +865,14 @@ def _signal_server(pid, start, clone_path, shared) -> None:
             os.close(handle)
 
 
-def _stop_servers(plan, clone_path, *, confirm, render, clock=None) -> None:
+def _stop_servers(plan, clone_path, *, confirm, render, clock=None) -> bool:
     """Asked right before the clone is moved or deleted: end the servers that run in it, which
-    would otherwise lose their store from under them.  SIGTERM only; one that stays refuses."""
+    would otherwise lose their store from under them.  SIGTERM only; one that stays refuses.
+    True when one was stopped."""
     clock = clock or process_tree.SystemClock()
     found = _gate_servers(plan, clone_path, confirm=confirm, render=render)
     if not found.inside:
-        return
+        return False
     shared = store_locator.shared_server_dir()
     for pid, start in [(pid, dolt_offline.started(pid)) for pid in found.inside]:
         _signal_server(pid, start, clone_path, shared)
@@ -879,6 +891,7 @@ def _stop_servers(plan, clone_path, *, confirm, render, clock=None) -> None:
             _refuse(plan)
         clock.sleep(process_tree.POLL_SECONDS)
     _note(plan, "server_stopped", pids=_own_servers(found), render=render)
+    return True
 
 
 def _gate_archive_free(dest, plan, *, render):
@@ -894,17 +907,20 @@ def _gate_unique_files(
     ``purge`` the clone. Refused unless ``discard``; returns it so a run can name what it
     deleted."""
     paths = _teardown_paths(cfg, entry, backup=backup)
+    held = _held_records(cfg, entry) if purge else []
     if purge:
-        paths += [*_held_records(cfg, entry), clone_path]
+        paths += [*held, clone_path]
     losses = {}
     for path in paths:
         loss = worktree.removal_loss(cfg, entry, path, purge=path == clone_path)
         if loss:
             losses[str(path)] = loss
-    if not losses or discard:
+    nameless = precious.held_by_nameless_records(clone_path, seen=held) if purge else []
+    if discard or not (losses or nameless):
         return losses
-    for path, loss in losses.items():
-        _note(plan, "unique_files", path=path, reason=loss.describe(), error=True, render=render)
+    reasons = [(path, loss.describe()) for path, loss in losses.items()]
+    for path, reason in [*reasons, *nameless]:
+        _note(plan, "unique_files", path=path, reason=reason, error=True, render=render)
     stuck = [
         Path(path)
         for path, loss in losses.items()

@@ -1454,6 +1454,11 @@ def record_holds(gone: GoneWorktree) -> RecordHolds:
     return RecordHolds(tuple(commits), tuple(found), unreadable_index)
 
 
+def _what(holds: RecordHolds) -> str:
+    commits = (f"{c.count} commit(s) in {c.held_by}, the newest {c.sha}" for c in holds.commits)
+    return ", ".join([*holds.found, *commits])
+
+
 def held_by_records(main: str | Path) -> list[str]:
     """One line for each record of a deleted worktree of *main* that holds something: what goes
     when the clone does."""
@@ -1465,16 +1470,71 @@ def held_by_records(main: str | Path) -> list[str]:
         return [f"its worktree records could not be read ({type(exc).__name__})"]
     lines = []
     for item in gone:
-        holds = record_holds(item)
-        if not holds:
-            continue
-        what = [
-            *holds.found,
-            *(f"{c.count} commit(s) in {c.held_by}, the newest {c.sha}" for c in holds.commits),
-        ]
-        path = _printable(str(item.path))
-        lines.append(f"{path}: the record of this deleted worktree holds {', '.join(what)}")
-    return lines
+        if holds := record_holds(item):
+            path = _printable(str(item.path))
+            lines.append(f"{path}: the record of this deleted worktree holds {_what(holds)}")
+    return [*lines, *(line for _, line in held_by_nameless_records(main))]
+
+
+def _speaks_for_a_folder(record: Path, *, moved: bool) -> bool:
+    """Whether the ``gitdir`` file of *record* says where its worktree is, and that folder is
+    either gone, for :func:`gone_worktrees` to judge, or still this record's own.  Where the
+    clone may have *moved*, a pointer back by name to a place that is no more is one too."""
+    try:
+        noted = _identity(record)[-1].rstrip("\n")
+        if not noted.strip():
+            return False
+        dot = Path(os.path.normpath(record / noted))
+        if _missing(dot):
+            return True
+        text = dot.read_text(encoding="utf-8", errors="surrogateescape")
+        back = dot.parent / text.partition("gitdir:")[2].strip()
+        if (back.parent.name, back.name) != ("worktrees", record.name):
+            return False
+        return (moved and _missing(back)) or os.path.samefile(back, record)
+    except (OSError, ValueError):
+        return False
+
+
+def held_by_nameless_records(
+    main: str | Path, *, seen: list | None = None
+) -> list[tuple[str, str]]:
+    """``(record, line)`` for each record that holds something and that :func:`gone_worktrees`
+    passes over although no folder is its own: its ``gitdir`` file is missing, empty or cannot be
+    followed, or names a ``.git`` that is something else's.  No verb that works by path sees it,
+    so only what takes the whole clone can lose it.
+
+    Before the clone is deleted *seen* lists the gone worktrees already judged by path.  Then
+    every other gone one that holds something is named too, as a ``gitdir`` file with wrong text
+    leads to a path no one asks about; and a ``.git`` must point back to this very record."""
+    main = Path(main)
+    if not has_dot_git(main):
+        return []
+    found = []
+    try:
+        records = _common_git_folder(main) / "worktrees"
+        judged = {os.path.realpath(path) for path in seen or ()}
+        gone = {} if seen is None else {item.record: item for item in gone_worktrees(main)}
+        for record in sorted(records.iterdir()) if records.is_dir() else []:
+            item = gone.get(record)
+            if item is not None:
+                if os.path.realpath(item.path) in judged:
+                    continue
+                what = f"{_printable(str(item.path))}: the record of this deleted worktree"
+            else:
+                if not record.is_dir() or _speaks_for_a_folder(record, moved=seen is None):
+                    continue
+                # no folder is known: a name nothing has, for the commands that would save from it
+                path = main.parent / f"{main.name}-record-{record.name}"
+                item = GoneWorktree(path, record, "", False, path, ())
+                what = "this worktree record's gitdir file leads to no worktree of its own, and"
+                what = f"{_printable(str(record))}: {what}"
+            if holds := record_holds(item):
+                found.append((_printable(str(record)), f"{what} holds {_what(holds)}"))
+    except Exception as exc:  # noqa: BLE001 — said, not passed over
+        why = f"its worktree records could not be read ({type(exc).__name__})"
+        return [(_printable(str(main)), why)]
+    return found
 
 
 def has_submodules(path: str | Path) -> bool:
