@@ -95,7 +95,7 @@ same; the evidence is [`docs/spikes/bh-62jgil-install-matrix.md`](https://github
    `workflow_run` triggers have not yet been exercised by a real run.
 2. **Second: the Nix flake** (`nix profile add github:beadhive/beadhive/stable#stable` or
    `.../latest#latest`; `bh --version --json` prints the channel; `stable` ships bd 1.3.4 and
-   `latest` bd 1.4.2 (1.4.0 from v0.53.0 until `bh-jwmdl7`); see the
+   `latest` bd 1.4.2 (1.4.0 from v0.53.0 through v0.54.15); see the
    [release channels ADR](https://github.com/beadhive/beadhive/blob/main/docs/design/release-channels-adr.md)).
    This is the Guide's **managed** route.
 

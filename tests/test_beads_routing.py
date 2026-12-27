@@ -100,9 +100,18 @@ def test_an_unservable_or_unaddressable_hive_is_a_session_refusal(monkeypatch):
 #: The migrated verbs' installed command-line contract: arguments and flags, in order.
 MIGRATED_VERBS = {
     ("work", "assign"): ["bead", "--to", "--as", "--hive", "--preview", "--json"],
-    ("work", "claim"): ["bead", "--as", "--group", "--collapse", "--hive", "--preview", "--json"],
+    ("work", "claim"): [
+        "bead",
+        "--as",
+        "--group",
+        "--collapse",
+        "--hive",
+        "--preview",
+        "--json",
+        "--refresh",
+    ],
     ("work", "resume"): ["bead", "--as", "--hive"],
-    ("work", "abandon"): ["bead", "--hive", "--rm"],
+    ("work", "abandon"): ["bead", "--hive", "--rm", "--discard"],
     ("work", "start"): ["epic", "--as", "--hive"],
     ("work", "next"): ["--as", "--hive", "--json", "--epic"],
     ("work", "ready"): ["--hive"],  # every other flag forwards to `bd ready` verbatim

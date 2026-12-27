@@ -197,7 +197,8 @@ boundaries.
 | `BH_HQ_SQL_HIVE_LEASE` (env) | Hive-lease acceptance under signed liveness: `proposal` (default) or `receiver`. `proposal` resolves the holder from this frame's verified signed proposals whose epoch equals the hive's current `refs/bh/epoch` fence; ties and conflicts fail closed. `receiver` restores 0.22.7 behavior, where only the receiver's protected row counts. Ignored in `receiver` liveness mode, and for any hive whose placement row the director wrote (0.23.0 drops the proposal resolver for it, so a frame's own proposal on that hive is refused); any other value is an error. See [the 0.22.8 release note](releases/signed-hive-lease-0.22.8.md). |
 | `BH_HQ_AUTHORITY_MODE` (env) | Process-level override for `hq.authority_mode`: `signed`, `trusted` or `inherit`. Resolution order: this env var > deprecated `BH_HQ_AUTHORITY_ENFORCE` > `hq.authority_mode` (host config, or the operator settings file when `BH_HQ_OPERATOR_SETTINGS` is set) > `inherit` (= the learned fleet default, else `signed`). An invalid value fails closed to `signed` with an error. |
 | `BH_HQ_AUTHORITY_ENFORCE` (env) | **Deprecated; use `BH_HQ_AUTHORITY_MODE=trusted`.** `true` (default) or `false`. `false` resolves to `trusted` with a deprecation warning and keeps its **old content waiver**: unlike `trusted` it also ignores cordon, admission state, release pins and caps, so the frame is self-asserted. UNSUPPORTED, dev/prototype only; to be removed (`bh-ihckx`, 0.24.1). Per host and per process environment; no fleet publish or `host.yaml` key. Any other value is an error. See [HQ - deprecated switch](HQ.md#unsupported-disabling-hq-authority-enforcement). |
-| `BH_HQ_CONFIG_CACHE` (env) | Process-level opt-out for the cross-process effective-config cache (on by default; `off`, `0`, `false` or `no` turns it off). In `trusted` authority mode only (a `signed` host keeps one live, signature-verified read per command), a `bh` process that read and verified the committed HQ config live leaves the effective config it derived, owner-only under `$BH_HOME/state/hq-effective-config/`, and the next process on the host reuses it instead of reading HQ while the HOST file, the code, the HQ route, the authority mode and the restore floor (`hq.sql.floor_path`, or `hq.api.floor_path` on `hq.route: api`) are unchanged and the snapshot is still inside its own validity (`hq.sql.cache_ttl`, never more than 300 s). Anything else is a live read with every check, which rewrites the entry. A host with no restore floor never reuses. A byte-identical HOST file is also schema-checked once per installed code, not per process. See [HQ - cross-process config cache](HQ.md#config-cache). |
+| `BH_STARTUP_GC` (env) | The `bh` command line keeps the garbage collector off while it loads, then freezes what loading built and switches it on before the command runs (about 0.4 to 0.6 s a command). `off`, `0`, `false` or `no` keeps the collector on throughout. Services (`bh host`, `bh mcp`) and in-process callers are never affected, so one-off `bh host` verbs get no gain. Setting the variable to any value makes the native front end hand commands to Python. What is frozen is not finalized at exit either (much of the saving), except when a third-party plugin was loaded into the process: then it is unfrozen at exit. |
+| `BH_HQ_CONFIG_CACHE` (env) | Process-level opt-out for the cross-process effective-config cache (on by default; `off`, `0`, `false` or `no` turns it off). In `trusted` authority mode only (a `signed` host keeps one live, signature-verified read per command), a `bh` process that read and verified the committed HQ config live leaves the effective config it derived, owner-only under `$BH_HOME/state/hq-effective-config/`, and the next process on the host reuses it instead of reading HQ while the HOST file, the code, the HQ route, the authority mode and the restore floor (`hq.sql.floor_path`, or `hq.api.floor_path` on `hq.route: api`) are unchanged and the snapshot is still inside its own validity (`hq.sql.cache_ttl`, never more than 300 s). Anything else is a live read with every check, which rewrites the entry. A host with no restore floor never reuses. A byte-identical HOST file is also schema-checked once per installed code, not per process. A read that does go to HQ still skips validating bytes that already passed ([remembered validation passes](HQ.md#config-validation-passes)); the same switch turns that off. See [HQ - cross-process config cache](HQ.md#config-cache). |
 | `BH_FRAME_HEARTBEAT` (env) | **Transitional** (retired with the heartbeat/receiver model, bh-qlgmm). `required` (default; unset or empty also means required) or `advisory`; any other value is an error. `advisory` keeps publishing and verifying heartbeats but stops a stale or missing beat from failing the `authenticated_fresh_heartbeat` eligibility predicate (a `waived` warning is printed to stderr); every other predicate, including the lease-derived ones, still fails closed. On a frame whose incarnation is data-switched to session rows (0.23.0) it is logged as ignored and has no effect. It is a **single-executor-frame escape only**: it must be cleared on every frame before any additional executor frame is admitted. Per process environment; no `host.yaml` key or fleet publish, so older readers sharing the HOST file are unaffected. Retire it in gated steps: (A1) the frame's eligibility reads session rows, or the decoupled heartbeat sender has run with no lapse for one full-gate soak window; (A2) unset `BH_FRAME_HEARTBEAT` in every unit, shim and profile on the frame and restart them; (A3) confirm `bh host eligible --hive <prefix> --json` stays eligible through a full gate with no `waived` warnings in the journal; (A4) only then remove the code. Never delete the code first. Rollback before A4: set `advisory` again (single-frame only). See [rotation window](design/frame-release-upgrade-runbook.md) for what it does not cover. |
 | `hq.sql.<role>.*` | Per role (`reader`, `publisher`, `runtime`, `observer`, `authority_writer`): `host`, `port`, `database`, `user`, `tls_mode`, `server_name`, `ca_file`, `credential.config_path/profile/key`, and `connect_timeout`, `read_timeout`, `write_timeout`, `operation_timeout`. |
 | `BH_HQ_OPERATOR_SETTINGS` (env) | Path to a JSON/YAML file with an `hq.sql` section (`reader`, `authority_writer`, `runtime: null`, pins, optional `authority_max_duration_s` (ceiling for opt-in `--duration`; default unlimited), optional `authority_mode` under `hq` (`trusted` lets key-less operator commands publish), optional `inbox_retention_s`, and for the director `placement_writer`) that supplies the operator binding for `bh hq authority rebind\|grant\|observe\|bind-beadyard\|status\|check\|prune-inbox`, `bh host release-upgrade plan\|apply\|check` and the frame lifecycle verbs `bh host admit\|cordon\|drain\|park\|resume\|quarantine\|frame-retire\|emergency-admit\|emergency-revoke` (wire 2.9.0, bh-siluj; needed on an operator host that is also a frame) instead of this host's `host.yaml`. From 0.23.0 the `--operator-settings <file>` flag on the same verbs takes precedence over this env var. Refused when it binds `runtime` or lacks `authority_writer`. `bh hq placement` and the host daemon's failover loop read the same file for `hq.sql.placement_writer` (see below). Shape and laptop renew procedure: [HQ](HQ.md#authority-laptop-renew). |
@@ -1915,6 +1916,26 @@ run started under `uv run` (`just release`, `just bump`) holds the default cache
 of that cache used to wait out `UV_LOCK_TIMEOUT` (300 s) for its own parent and then fail, at every
 quiet admission. A free co-located cache is still reclaimed.
 
+A clean is rate-limited (bh-1o3o4b): on a disk it cannot lift back over `trigger_free`, every
+admission would otherwise repeat it. Each clean records the time and the free space it gained, per
+cache directory, in `$BH_HOME/validation/uv-reclaim.json`. Until the interval passes that cache is
+skipped while there is room to spare, with a log line saying when it was cleaned and what came of
+it (`uv_reclaim.status: skipped`). The room needed depends on the last yield:
+
+- less than the minimum yield: free space at or above the floor;
+- the minimum yield or more: free space at or above the floor plus what that clean gained. A clean
+  needs a quiet host, so one worth having is not put off until a later run is refused.
+
+The floor is the largest `work.validation_disk` floor on the cache's own filesystem; with none in
+force (`enabled: false`, floor `0`) the default `10G` is used for this decision. A missing,
+unreadable, malformed or future-dated record is ignored. A clean that failed or timed out is
+rate-limited the same way. These two are environment overrides, not config keys:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BH_VALIDATION_UV_RECLAIM_INTERVAL` | `21600` | Seconds before the same cache is cleaned again; `0` (or a non-number) cleans at every admission. |
+| `BH_VALIDATION_UV_RECLAIM_MIN_FREED` | `1G` | A clean that gained at least this much is repeated early once free space falls within its gain of the floor. |
+
 | Key | Default | Meaning |
 |---|---|---|
 | `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
@@ -1951,7 +1972,12 @@ What `sqlite` does, and what it never does:
   the store) is answered by the scan.
 - **Concurrent processes** share the index in SQLite WAL mode with a busy timeout; upserts are
   idempotent and re-read the manifest inside their write transaction, so the last writer always
-  records the current manifest.
+  records the current manifest. A lookup selects from one snapshot that covers its own listing,
+  or is answered by the scan. A lookup that finds the database locked waits 250 ms and then
+  scans; a write waits up to 5 s. The 250 ms does not cover the waits on the index's own lock
+  files (`.lock` while a corrupt index is removed or an explicit rebuild removes the old one,
+  `.create.lock` while the schema is created), which have no time limit and are released when
+  their holder exits.
 
 Opting in costs one build on the first lookup (about 3.5 s for the factory's 21.6k runs). On the
 factory store (December 2026) a read-only proof read of the v0.54.1 release keys (11 keys, 28
@@ -1960,9 +1986,16 @@ can be deleted at any time; it is rebuilt on the next lookup.
 
 The key belongs to the host partition: set it with `bh config set work.validation_run_store
 sqlite --scope host` (the default scope). `--scope fleet` is refused, and only the host config
-document is read, so a fleet document or a per-hive override never switches a frame's store. The
-installed `bh` must include this change before the key is set: an older `bh` refuses the unknown
-key when it loads the host config. Rollback: `bh config unset work.validation_run_store`.
+document is read, so a fleet document or a per-hive override never switches a frame's store.
+
+**When it is safe to switch on.** Set the key only once every `bh` that reads this host config
+(the installed one, worktree checkouts, daemons) has the adapter: one without it refuses the
+unknown key when it loads the host config. Use `sqlite` only with a release newer than 0.54.14:
+earlier ones can answer with an old green while a newer red run is being added.
+
+**Switching off** (`bh config unset work.validation_run_store`) is safe at any time, and is
+required before installing a `bh` without the adapter. The manifests are complete without the
+index, and an index left behind is brought up to date if the key is set again.
 Design: [run-record store port](design/run-record-store-port.md); operator steps (opt in, rebuild,
 roll back): [run-record index how-to](runbooks/run-record-index.md).
 
@@ -2180,6 +2213,7 @@ is refused, and a value in `fleet.yaml` or a per-hive `release` override is igno
 | Key | Default | Values | Effect |
 |---|---|---|---|
 | `work.state_pull` | `auto` | `auto`, `always`; per hive or global | `bh work claim`, `resume` and `next` start with `bd dolt pull` of the hive's bead state. `auto` skips it, printing one line, only when it can bring nothing new. `always` pulls every time. Any other value reads as `always`. |
+| `bh work claim --refresh` | off | flag, one call | Pulls for this call whatever `work.state_pull` and the pull record say. Use it after a restore or a push made outside `bh`. `resume` and `next` do not take it: they follow `work.state_pull`, so set `always` where they must pull. |
 | `work.state_pull_hq_timeout` | `5` | seconds above 0; per hive or global | The longest `auto` waits, in total, for HQ to show the hive's lease. Past it the claim pulls. |
 
 **The pull is a refresh, not a lock.** It never made a claim exclusive: a failed pull only warns,
@@ -2213,14 +2247,16 @@ successful pull is `<bh home>/run/state-pull/<store>.json`; deleting it only cos
 names the remote with credentials masked.
 
 **Two people can still hold one bead** in the cases no check on the host can see: a restore that
-puts the record back along with the store without rebooting the host (a memory snapshot, or
-copying both the bd data and the bh home back), or a raw `bd dolt push` (outside `bh`) followed
-by a restore that bypasses `bh` and puts the old `origin/main` tracking ref back too. In those
-cases, claiming without first deleting `<bh home>/run/state-pull/` can lead to two people holding
-one bead, and `bd update --claim` does not prevent it, because it is atomic only inside this
-host's database. Delete that directory, or set `work.state_pull: always`, before the next claim
-after such a restore. A restored disk snapshot needs no step: the host boots again, and the boot
-id no longer matches.
+puts the record back along with the store without rebooting the host (a memory snapshot, a data
+volume or filesystem snapshot rolled back without a reboot, or copying both the bd data and the
+bh home back), or a raw `bd dolt push` (outside `bh`) followed by a restore that bypasses `bh`
+and puts the old `origin/main` tracking ref back too. In those cases, claiming without first
+deleting `<bh home>/run/state-pull/` can lead to two people holding one bead, and
+`bd update --claim` does not prevent it, because it is atomic only inside this host's database.
+After such a restore, claim with `--refresh` for the next claim in each hive (it refreshes only
+that hive's record), delete that directory, which covers them all, or set
+`work.state_pull: always`. A disk restore that reboots the host needs no step: the boot id no
+longer matches.
 
 During an HQ outage each claim waits for the limit and then pulls.
 

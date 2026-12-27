@@ -49,7 +49,17 @@ def test_native_manager_builds_new_attach_and_remove_commands(tmp_path) -> None:
             {"check": False},
         ),
         (
-            ["git", "-C", str(main), "worktree", "remove", str(target), "--force"],
+            [
+                "git",
+                "-C",
+                str(main),
+                "-c",
+                "status.showUntrackedFiles=normal",
+                "worktree",
+                "remove",
+                str(target),
+                "--force",
+            ],
             {"check": False},
         ),
     ]
@@ -70,8 +80,7 @@ def test_native_manager_preserves_attach_prune_order_and_failure_code(tmp_path) 
 
     assert failed.value.returncode == 19
     assert failed.value.path == spec.path
-    assert calls[0][-2:] == ["worktree", "prune"]
-    assert calls[1][-2:] == [str(spec.path), spec.branch]
+    assert calls[0][-2:] == [str(spec.path), spec.branch]
 
 
 def test_native_attach_never_forwards_base_to_git(tmp_path) -> None:
@@ -90,7 +99,6 @@ def test_native_attach_never_forwards_base_to_git(tmp_path) -> None:
     handle = manager.attach(spec)
 
     assert calls == [
-        ["git", "-C", str(main), "worktree", "prune"],
         ["git", "-C", str(main), "worktree", "add", str(spec.path), spec.branch],
     ]
     assert handle.base == "main"
@@ -107,7 +115,18 @@ def test_native_remove_without_force_keeps_the_dirty_refusal(tmp_path) -> None:
     handle = WorktreeHandle.for_removal(tmp_path / "main", tmp_path / "seat")
     NativeGitWorktreeManager(run_git).remove(handle, False)
 
-    assert calls == [["git", "-C", str(tmp_path / "main"), "worktree", "remove", str(handle.path)]]
+    assert calls == [
+        [
+            "git",
+            "-C",
+            str(tmp_path / "main"),
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "worktree",
+            "remove",
+            str(handle.path),
+        ]
+    ]
 
 
 def test_native_manager_declares_it_binds_nothing_and_releases_nothing() -> None:

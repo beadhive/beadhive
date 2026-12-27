@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import select
 import shutil
 import signal
 import sys
@@ -23,6 +22,7 @@ from typer.testing import CliRunner
 
 from beadhive import host_beads, registry
 from beadhive.cli import app
+from harness.readiness import wait_pid_gone
 
 pytestmark = pytest.mark.reads_host(kinds=["proc"])
 
@@ -430,18 +430,6 @@ def test_supervision_loop_retries_after_intent_directory_io_failure(tmp_path, mo
     assert "Cannot reconcile Beads supervision intents" in caplog.text
 
 
-def _wait_exited(pid: int, timeout: float) -> bool:
-    """Block on the pid's pidfd (readable at exit, so no polling sleep) for a non-child process."""
-    try:
-        fd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        return True
-    try:
-        return bool(select.select([fd], [], [], timeout)[0])
-    finally:
-        os.close(fd)
-
-
 def _reap_own_child(pid_file: Path) -> None:
     """Kill, by pid, only the stand-in child this test spawned behind bwrap; assert it is gone.
 
@@ -455,9 +443,9 @@ def _reap_own_child(pid_file: Path) -> None:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         return
-    if not _wait_exited(pid, 5):
+    if not wait_pid_gone(pid, 5):
         os.kill(pid, signal.SIGKILL)
-    assert _wait_exited(pid, 5), f"stand-in child {pid} left running"
+    assert wait_pid_gone(pid, 5), f"stand-in child {pid} left running"
 
 
 def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(

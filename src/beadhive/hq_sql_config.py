@@ -67,6 +67,7 @@ from .hq_document_validation import (
 from .hq_sql_deadline import flock_until
 from .hq_sql_transport import FnoxBroker, SqlTransportError, connect
 from .hq_storage_composition import runtime_statements
+from .modules.config.adapters import validation_verdicts
 from .modules.config.domain.ports import (
     FleetConfigDocument,
     FleetConfigSnapshot,
@@ -273,7 +274,8 @@ def _validate_carrier(documents, *, version=None):
         with _valid_carriers_lock:
             if key in _VALID_CARRIERS:
                 return
-    _check_carrier(documents, version=version)
+    if _check_carrier(documents, version=version) is False:
+        return  # per-document checks remembered from disk: not a live pass to memoize
     if key is not None:
         with _valid_carriers_lock:
             _VALID_CARRIERS[key] = None
@@ -331,6 +333,11 @@ def _check_carrier(documents, *, version=None):
 
     if any(partition_of(path) == HOST for path in leaves(parsed)):
         raise SqlConfigDocumentInvalid("host-only values cannot enter committed fleet config")
+    # Everything above, the partition included, runs on every read. What follows looks at one
+    # document at a time and is remembered for these exact bytes (bh-kynhns).
+    key = validation_verdicts.documents_key(documents)
+    if validation_verdicts.passed("carrier", key):
+        return False
     for document in documents:
         if document.path == "fleet.yaml":
             source = parsed
@@ -369,6 +376,8 @@ def _check_carrier(documents, *, version=None):
                 )
 
         reject_secret_values(source)
+    validation_verdicts.record("carrier", key)
+    return True
 
 
 def _validate(documents):

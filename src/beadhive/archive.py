@@ -6,6 +6,8 @@ provides the read and reclaim commands:
 
 - ``list_archived(archive_dir)``  → ``list[ArchivedRepo]`` sorted by descending age.
 - ``prune_archived(archive_dir, *, older_than_days, all, dry_run)`` → ``PruneResult``.
+  Age alone decides what goes; what a deleted worktree's record holds in an archive is named
+  first.
 
 Guard: ``prune_archived`` resolves every candidate path and asserts it is strictly inside
 ``archive_dir`` before calling ``shutil.rmtree`` — so a misconfigured or symlinked
@@ -17,8 +19,11 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import precious
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -128,12 +133,16 @@ def prune_archived(
     older_than_days: float,
     remove_all: bool = False,
     dry_run: bool = False,
+    announce: Callable[[str], None] | None = None,
 ) -> PruneResult:
     """Remove archived repos that are older than ``older_than_days`` days.
 
     When ``remove_all`` is True, every archived repo is removed regardless of age.
     When ``dry_run`` is True, nothing is mutated — the result reports what *would* be removed
     and the total bytes that would be reclaimed.
+
+    *announce* is given one line for each record of a deleted worktree that holds something,
+    before its archive is removed.
 
     Path-escape guard: each candidate path is resolved and checked to be strictly under the
     resolved ``archive_dir`` before any ``shutil.rmtree`` call.  A repo path that escapes the
@@ -157,6 +166,9 @@ def prune_archived(
 
         size = repo.size_bytes
         result.removed.append(repo.triplet)
+        if announce:
+            for line in precious.held_by_records(resolved_path):
+                announce(f"{repo.triplet}: {line}")
 
         if not dry_run:
             shutil.rmtree(resolved_path, ignore_errors=True)

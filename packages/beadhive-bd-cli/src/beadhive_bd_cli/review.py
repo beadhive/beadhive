@@ -13,6 +13,7 @@ from typing import Any
 from bd_api_v0_client.models import IssueDetails
 from beadhive_core import Gate, GateLookupFailed, GateResolveFailed, StateUpdateFailed
 
+from .gates import candidate_gates
 from .transport import BdTransport, err_line, names_bead
 
 __all__ = ["CliGateOperations", "CliReviewSession", "CliStateLabels", "CliStateOperations"]
@@ -21,10 +22,10 @@ __all__ = ["CliGateOperations", "CliReviewSession", "CliStateLabels", "CliStateO
 class CliGateOperations:
     """``GateOperations`` over the named ``work.gate.lookup`` / ``work.gate.resolve`` routes.
 
-    Lookup is the same ``bd gate list --limit 0 --all`` read the review-gate selector has always
-    used (``--limit 0`` defeats bd's 50-row window, bh-pwi2), narrowed with the anchored
-    :func:`~beadhive_bd_cli.transport.names_bead` match (bh-1vvdp). Unlike that selector, a failed
-    read raises instead of reading as "no gates", so approve and bounce fail closed on it.
+    Lookup is the same :func:`~beadhive_bd_cli.gates.candidate_gates` read the review-gate selector
+    uses, narrowed with the anchored :func:`~beadhive_bd_cli.transport.names_bead` match
+    (bh-1vvdp). Unlike that selector, a failed read raises instead of reading as "no gates", so
+    approve and bounce fail closed on it.
     """
 
     def __init__(self, bd: BdTransport, main: Any) -> None:
@@ -32,7 +33,7 @@ class CliGateOperations:
         self._main = main
 
     def gates_for(self, bead: str) -> list[Gate]:
-        rows = self._bd.json(["gate", "list", "--limit", "0", "--all"], self._main)
+        rows = candidate_gates(self._bd, bead, self._main, include_resolved=True)
         if not isinstance(rows, list):
             raise GateLookupFailed("`bd gate list` failed or returned no JSON list")
         return [
@@ -42,6 +43,8 @@ class CliGateOperations:
                 description=str(row.get("description") or ""),
                 reason=str(row.get("reason") or ""),
                 await_type=str(row.get("await_type") or ""),
+                close_reason=str(row.get("close_reason") or ""),
+                created_at=str(row.get("created_at") or ""),
             )
             for row in rows
             if isinstance(row, dict) and names_bead(row.get("description"), bead)
@@ -137,6 +140,7 @@ class CliReviewSession:
             status=str(row.get("status") or ""),
             assignee=str(row.get("assignee") or ""),
             labels=[str(label) for label in row.get("labels") or ()],
+            close_reason=str(row.get("close_reason") or ""),
         )
 
     def update_issue(self, bead: str, request: Any) -> None:

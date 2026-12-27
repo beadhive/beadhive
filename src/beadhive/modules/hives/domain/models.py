@@ -219,6 +219,7 @@ class RetireHiveRequest:
     backup: bool = False
     confirm: bool = False
     purge: bool = False
+    discard: bool = False
 
     def __post_init__(self) -> None:
         _text(self.hive_id, "hive_id")

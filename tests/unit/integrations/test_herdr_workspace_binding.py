@@ -164,7 +164,8 @@ def test_the_native_lifecycle_service_releases_herdr_before_git_removes(tmp_path
     herdr = FakeHerdrCli()
 
     def run_git(args, **_kwargs):
-        order.append("git " + " ".join(args[3:5]))
+        verb = args.index("worktree")  # git options may come before it
+        order.append("git " + " ".join(args[verb : verb + 2]))
         return type("Result", (), {"returncode": 0, "stderr": ""})()
 
     def herdr_cli(*args):

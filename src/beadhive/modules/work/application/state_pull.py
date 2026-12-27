@@ -249,9 +249,9 @@ def _debug(step: str, exc: BaseException) -> None:
     _log.debug("state pull proof: %s failed: %.300s", step, exc)
 
 
-def gate(cfg, main: Path, record: Path, reads: Reads) -> Gate:
-    """Decide whether this refresh of ``main`` may be skipped, against the store's ``record``
-    file. Never raises: an unreadable input pulls."""
+def gate(cfg, main: Path, record: Path, reads: Reads, *, force: bool = False) -> Gate:
+    """Decide whether this refresh of ``main`` may be skipped (never with ``force``), against
+    the store's ``record`` file. Never raises: an unreadable input pulls."""
     pull = Gate(skip=False)
     try:
         last = read_record(record)
@@ -263,7 +263,8 @@ def gate(cfg, main: Path, record: Path, reads: Reads) -> Gate:
             return pull
         pushing = _marker(record).exists()
         if (
-            last is not None
+            not force
+            and last is not None
             and not pushing
             and _still_holds(last, main, writer, live[0], boot, reads)
         ):

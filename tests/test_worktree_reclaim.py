@@ -145,8 +145,13 @@ def _wire(monkeypatch, tmp_path, target: Path, status_out: str, rc: int = 0):
         "_run_git",
         lambda *a, **k: SimpleNamespace(returncode=rc, stdout=status_out),
     )
-    # What the ignored files hold is test_worktree_precious_removal's subject.
+    # What the ignored files, HEAD and marked files hold is for test_worktree_precious_removal,
+    # test_worktree_loose_commits and test_hidden_edit_removal.
+    monkeypatch.setattr(worktree_cleanup.precious, "loose_commits", lambda path: [])
+    monkeypatch.setattr(worktree_cleanup.precious, "submodule_commits", lambda path: [])
+    monkeypatch.setattr(worktree_cleanup.precious, "has_submodules", lambda path: False)
     monkeypatch.setattr(worktree_cleanup.precious, "scan_worktree", lambda *a, **k: [])
+    monkeypatch.setattr(worktree_cleanup.tracked_edits, "hidden_edits", lambda path: [])
     removed = []
     monkeypatch.setattr(worktree_cleanup, "remove", lambda *a, **k: removed.append(a))
     return removed

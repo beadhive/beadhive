@@ -18,19 +18,19 @@ and the setup Guide say the same.
   triggers have not yet been exercised by a real run (only its `push` rehearsal). To upgrade,
   run the same route again for the new release; these routes install no `bd`, so keep your own at
   1.3.4 or newer.
-- **Second supported path: the Nix flake**, which also installs and pins the toolchain. The
-  channel commands are `nix profile add github:beadhive/beadhive/stable#stable` and
-  `nix profile add github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the
-  channel (`release_channel`). Each ships its own bd (the cutover pin, `bh-evydg6`): `stable`
-  bd 1.3.4, `latest` bd 1.4.2 (1.4.0 from the cutover release). `#default` is the toolchain only, on
-  bd 1.3.x. See the
-  [release channels ADR](design/release-channels-adr.md). The install matrix does not cover it.
-  To upgrade, run `nix profile list` to find the entry's name (a channel bundle added with the
-  commands above is `stable` or `latest`; the toolchain-only `#default` is `beadhive`), then
-  `nix profile upgrade <name>`. Running `nix profile add` again is not an upgrade: it warns that
-  the entry is already added, exits 0 and keeps the old version. A name that matches no entry
-  also exits 0, with a warning, so check `bh --version`. An entry added from a release tag or an
-  exact commit does not move: `nix profile remove <name>`, then add the new ref.
+- **Second supported path: the Nix flake**, which also installs and pins the toolchain. The channel
+  commands are `nix profile add github:beadhive/beadhive/stable#stable` and `nix profile add
+  github:beadhive/beadhive/latest#latest`; `bh --version --json` prints the channel
+  (`release_channel`). Each ships its own bd (the cutover pin, `bh-evydg6`): `stable` bd 1.3.4,
+  `latest` bd 1.4.2 from v0.54.16 (1.4.0 from the cutover release until then). `#default` is the
+  toolchain only, on bd 1.3.x. See the [release channels ADR](design/release-channels-adr.md). The
+  install matrix does not cover it. To upgrade, run `nix profile list` to find the entry's name (a
+  channel bundle added with the commands above is `stable` or `latest`; the toolchain-only
+  `#default` is `beadhive`), then `nix profile upgrade <name>`. Running `nix profile add` again is
+  not an upgrade: it warns that the entry is already added, exits 0 and keeps the old version. A
+  name that matches no entry also exits 0, with a warning, so check `bh --version`. An entry added
+  from a release tag or an exact commit does not move: `nix profile remove <name>`, then add the new
+  ref.
 - **A long-running host (daemon, frame) upgrades through the release pointer**, not by
   reinstalling. After `bh host runtime adopt` (the one step that needs root, on a system unit) the
   upgrade is `bh host runtime stage <version>`, `bh host runtime switch <version>` and
@@ -44,6 +44,9 @@ and the setup Guide say the same.
   itself stays.
 
 ## bd 1.4.0 → 1.4.2 — a binary swap
+
+**Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
+earlier ship bd 1.4.0.
 
 bd 1.4.1 and 1.4.2 add no schema migration: a store stays at v74 (ignored schema v31), nothing
 migrates on open, and 1.4.0 and 1.4.2 clients can use one server, in either order (bh-jwmdl7,
@@ -86,27 +89,45 @@ from its own hive.
 is still protected. Also new: `bd prune` keeps a closed bead that a live bead depends on, and
 `bd close` records `CLAUDE_CODE_SESSION_ID` as `closed_by_session`.
 
+## Removals that now refuse: `--discard`
+
+Scripts that run `bh work abandon <id> --rm` can now be refused, with a non-zero exit and nothing
+changed: while the worktree holds uncommitted work, or ignored files found nowhere else (env
+files, keys, databases, nested repositories). `bh worktree rm` (also with `--force`),
+`bh hive retire` and `bh hive reclaim` refuse for the ignored files in the same way. Read the
+list in the refusal, save what you need, then add `--discard`. Do not add it to a script
+unconditionally: it deletes what it lists. `bh hive retire --purge` and
+`bh hive reclaim --purge` also check the main clone. Files bh and bd write again do not count;
+run records under `.bh/` and a beads database in the clone do.
+`--discard` deletes what is there when it runs, which can be more than the refusal listed.
+
+`bh host retire` reclaims every hive the same way, so it now reports a hive that holds such files
+as refused and keeps its clone. Save what you need, or delete it with
+`bh hive reclaim <hive> --discard`, then run `bh host retire` again.
+See [WORKTREES](WORKTREES.md#removing-on-purpose---discard).
+
 ## bd 1.3.4 → 1.4.0 — the store migration
 
 **Status: the pin is released; the migration is per store.** `packages.<system>.latest` ships bd
-1.4.2 (1.4.0 from v0.53.0; see [1.4.0 to 1.4.2](#bd-140--142--a-binary-swap)) and
-`packages.<system>.stable` ships bd 1.3.4, both with Dolt 2.7.7 (the cutover pin, `bh-evydg6`;
-operator decision 2026-12-17, option A). `default` and `beads` stay on the stable toolchain, so
-upgrading an existing profile never delivers bd 1.4.x; install the latest toolchain deliberately
-(`#latest`). The Docker image and `docker/toolchain-metadata.json` follow `latest`. Installing bd
-1.4.0 does not migrate a store: run this section for each store you have. `stable` is promoted by
-fast-forward from released tags of `main`, so the same `bh` ships in both: bh therefore never
-compares `bd` versions to decide anything but the store. It refuses a tagged 1.3.x bd by name when
-the hive's store is at schema v74 (the message names the bd, the store schema, the minimum bd 1.4.0
-and `RELEASED_BD_ADVICE`), before bd's own schema-skew error; on a v66 store a 1.3.x bd keeps
-working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.0 on a v66 store is bd's own
-refusal (reads fail with `database is at v66, binary expects v74`; migrate and pull refuse on a
-remote-backed store), which bh does not intercept. `scripts/check-channel-toolchain.py --channel`
-holds each channel's bundle to its range (`stable`: 1.3.4 up to, not including, 1.4.0; `latest`:
-1.4.0 or newer). This section is the runbook. It was rehearsed on copies of all 39 databases of the
-factory's shared server ([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)); the test
-lane is [bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Back up first (Phase 1) before you run
-any step on a live store.
+1.4.2 from v0.54.16 (1.4.0 from v0.53.0 until then; see [1.4.0 to
+1.4.2](#bd-140--142--a-binary-swap)) and `packages.<system>.stable` ships bd 1.3.4, both with Dolt
+2.7.7 (the cutover pin, `bh-evydg6`; operator decision 2026-12-17, option A). `default` and `beads`
+stay on the stable toolchain, so upgrading an existing profile never delivers bd 1.4.x; install the
+latest toolchain deliberately (`#latest`). The Docker image and `docker/toolchain-metadata.json`
+follow `latest`. Installing bd 1.4.0 does not migrate a store: run this section for each store you
+have. `stable` is promoted by fast-forward from released tags of `main`, so the same `bh` ships in
+both: bh therefore never compares `bd` versions to decide anything but the store. It refuses a
+tagged 1.3.x bd by name when the hive's store is at schema v74 (the message names the bd, the store
+schema, the minimum bd 1.4.0 and `RELEASED_BD_ADVICE`), before bd's own schema-skew error; on a v66
+store a 1.3.x bd keeps working (`bd_floor.MIN_ATOMIC_CLAIM_BD` stays 1.3.4), and a bd 1.4.0 on a v66
+store is bd's own refusal (reads fail with `database is at v66, binary expects v74`; migrate and
+pull refuse on a remote-backed store), which bh does not intercept.
+`scripts/check-channel-toolchain.py --channel` holds each channel's bundle to its range (`stable`:
+1.3.4 up to, not including, 1.4.0; `latest`: 1.4.0 or newer). This section is the runbook. It was
+rehearsed on copies of all 39 databases of the factory's shared server
+([bh-wu4iq3](spikes/bh-wu4iq3-bd-1-4-0-migration-rehearsal.md)); the test lane is
+[bh-2jtgy2](spikes/bh-2jtgy2-bd-1-4-0-test-lane.md). Back up first (Phase 1) before you run any step
+on a live store.
 
 **Read this first:**
 

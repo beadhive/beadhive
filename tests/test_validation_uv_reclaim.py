@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from beadhive import validation_disk
 from beadhive import validation_uv_reclaim as reclaim
 
 REPO = Path(__file__).resolve().parent.parent
@@ -115,7 +117,15 @@ def _ws(tmp_path):
 @pytest.fixture
 def armed(tmp_path, monkeypatch):
     """A reclaim that WOULD run: low disk, scratch cache, scratch slot root, quiet host, not CI."""
-    for name in ("BH_VALIDATION_UV_RECLAIM", reclaim.LOCKS_ENV, "CI", "GITHUB_ACTIONS"):
+    for name in (
+        "BH_VALIDATION_UV_RECLAIM",
+        "BH_VALIDATION_DISK_FLOOR",
+        reclaim.LOCKS_ENV,
+        reclaim.INTERVAL_ENV,
+        reclaim.MIN_FREED_ENV,
+        "CI",
+        "GITHUB_ACTIONS",
+    ):
         monkeypatch.delenv(name, raising=False)
     slots = tmp_path / "slots"
     slots.mkdir()
@@ -411,3 +421,310 @@ def test_only_the_held_cache_is_skipped_and_a_free_one_is_still_reclaimed(armed,
     assert calls == [os.path.realpath(managed)]
     assert [c["status"] for c in rec["caches"]] == ["deferred", "ok"]
     assert rec["status"] == "deferred"
+
+
+# --- rate limit by last clean time and bytes freed (bh-1o3o4b) -----------------------------------
+
+HOUR = 3600
+NOW = 1_000_000.0
+
+
+class _Disk:
+    """A fake cache filesystem and clock: each clean gains ``gain`` bytes of free space."""
+
+    def __init__(self, free: int = 11 * GIB, gain: int = 0, status: int = 0, hang: bool = False):
+        self.free, self.gain, self.status, self.now, self.cleans = free, gain, status, NOW, []
+        self.hang = hang
+        self.lines: list[str] = []
+
+    def statvfs(self, path):
+        return SimpleNamespace(f_frsize=1, f_blocks=200 * GIB, f_bavail=self.free)
+
+    def runner(self, argv, timeout):
+        self.cleans.append(argv[argv.index("--cache-dir") + 1])
+        if self.hang:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        self.free += self.gain
+        return SimpleNamespace(returncode=self.status, stdout="", stderr="")
+
+    def admit(self, armed, state, cfg=None, **extra):
+        return reclaim.maybe_reclaim(
+            cfg or {},
+            statvfs=self.statvfs,
+            runner=self.runner,
+            clock=lambda: self.now,
+            state_path=state,
+            echo=self.lines.append,
+            **{**armed, **extra},
+        )
+
+
+@pytest.fixture
+def state(tmp_path):
+    return tmp_path / "bh-home" / "validation" / "uv-reclaim.json"
+
+
+@pytest.mark.parametrize(("gain", "low"), [(5 * GIB, False), (GIB // 10, True)])
+def test_a_recent_clean_is_not_repeated_and_says_why(armed, state, gain, low):
+    disk = _Disk(gain=gain)
+    first = disk.admit(armed, state)  # no record: cleans
+    assert first["status"] == "ok" and first["freed_bytes"] == gain
+    disk.now += 5 * HOUR
+    again = disk.admit(armed, state)
+    assert again["status"] == "skipped" and len(disk.cleans) == 1, again
+    assert ("under 1.0G" in again["note"]) is low and "300 min ago" in again["note"]
+    assert disk.lines == [f"  → uv cache reclaim skipped: {again['note']}"]
+
+
+@pytest.mark.parametrize("gain", [0, 5 * GIB])
+def test_an_old_clean_is_repeated(armed, state, gain):
+    disk = _Disk(gain=gain)
+    disk.admit(armed, state)
+    disk.now += 6 * HOUR
+    assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 2
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "status", "ended"),
+    [({"status": 1}, "failed", "failed"), ({"hang": True}, "timeout", "timed out")],
+)
+def test_a_failed_clean_is_rate_limited_and_not_called_a_clean(armed, state, kwargs, status, ended):
+    disk = _Disk(**kwargs)
+    assert disk.admit(armed, state)["status"] == status
+    again = disk.admit(armed, state)
+    assert again["status"] == "skipped" and len(disk.cleans) == 1
+    assert f"had a clean 0 min ago that {ended}" in again["note"]
+    assert "freed" not in again["note"] and "was cleaned" not in again["note"]
+
+
+def _entry(armed, **entry) -> str:
+    return json.dumps({os.path.realpath(armed["paths"]["uv_cache"]): entry})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"",
+        b"{not json",
+        b"\xff\xfe",
+        b"[1]",
+        b"[" * 100_000,
+        {"cleaned_at": "soon", "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": NOW, "status": "ok"},
+        {"cleaned_at": NOW, "freed_bytes": -1, "status": "ok"},
+        {"cleaned_at": NOW, "freed_bytes": float("inf"), "status": "ok"},
+        {"cleaned_at": float("nan"), "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": True, "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": 10**400, "freed_bytes": 0, "status": "ok"},
+        {"cleaned_at": NOW, "freed_bytes": 10**400, "status": "ok"},
+        {"cleaned_at": NOW + 1, "freed_bytes": 0, "status": "ok"},  # in the future
+        {"cleaned_at": NOW, "freed_bytes": 0},
+        {"cleaned_at": NOW, "freed_bytes": 0, "status": ["ok"]},
+        {"cleaned_at": NOW, "freed_bytes": 0, "status": "deferred"},
+    ],
+)
+def test_a_bad_record_costs_a_clean_never_a_skip(armed, state, text):
+    state.parent.mkdir(parents=True)
+    state.write_bytes(text if isinstance(text, bytes) else _entry(armed, **text).encode())
+    disk = _Disk()
+    assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 1
+    assert disk.admit(armed, state)["status"] == "skipped"  # and the record is repaired
+
+
+def test_a_record_that_cannot_be_read_or_written_costs_a_clean(armed, state):
+    state.mkdir(parents=True)  # a directory where the file should be
+    disk = _Disk()
+    assert disk.admit(armed, state)["status"] == "ok"
+    assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 2
+    assert list(state.parent.iterdir()) == [state]  # no staging left behind
+
+
+def test_a_record_for_another_cache_folder_does_not_apply(armed, state, tmp_path):
+    other = tmp_path / "other-cache"
+    other.mkdir()
+    disk = _Disk()
+    disk.admit(armed, state, paths={"uv_cache": other})
+    assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 2
+    # Both folders are remembered: neither is cleaned again.
+    assert disk.admit(armed, state, paths={"uv_cache": other})["status"] == "skipped"
+    assert disk.admit(armed, state)["status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("free", "cfg"),
+    [
+        (9 * GIB, {}),
+        (11 * GIB, {"work": {"validation_disk": {"floor": "12G"}}}),
+        (11 * GIB, {"work": {"validation_disk": {"floors": {"uv_cache": "12G"}}}}),
+    ],
+)
+def test_below_a_disk_floor_the_record_is_ignored(armed, state, free, cfg):
+    disk = _Disk(free=free)
+    disk.admit(armed, state, cfg)
+    assert disk.admit(armed, state, cfg)["status"] == "ok" and len(disk.cleans) == 2
+
+
+def test_a_second_process_reads_the_record_the_first_wrote_under_the_locks(armed, state):
+    (armed["slot_root"] / "slot-0").touch()
+    disk = _Disk()
+    peers = []
+
+    def runner(argv, timeout):
+        peers.append(_Disk().admit(armed, state))  # arrives during the clean
+        return disk.runner(argv, timeout)
+
+    reclaim.maybe_reclaim(
+        {}, statvfs=disk.statvfs, runner=runner, clock=lambda: NOW, state_path=state, **armed
+    )
+    assert [p["status"] for p in peers] == ["deferred"]
+    assert disk.admit(armed, state)["status"] == "skipped" and len(disk.cleans) == 1
+
+
+def test_a_deferred_reclaim_records_nothing(armed, state):
+    disk = _Disk()
+    assert disk.admit(armed, state, uv_processes=lambda: [4242])["status"] == "deferred"
+    assert disk.admit(armed, state, cache_busy=lambda cache: True)["status"] == "deferred"
+    assert not state.exists()
+
+
+@pytest.mark.parametrize(
+    ("interval", "statuses"),
+    [("60", ["skipped", "ok"]), ("0", ["ok", "ok"]), ("soon", ["ok", "ok"])],
+)
+def test_the_interval_override(armed, state, monkeypatch, interval, statuses):
+    monkeypatch.setenv(reclaim.INTERVAL_ENV, interval)
+    disk = _Disk()
+    disk.admit(armed, state)
+    seen = []
+    for step in (59, 1):
+        disk.now += step
+        seen.append(disk.admit(armed, state)["status"])
+    assert seen == statuses
+
+
+@pytest.mark.parametrize(("value", "low"), [("8G", True), ("1G", False), ("junk", False)])
+def test_the_min_freed_override(armed, state, monkeypatch, value, low):
+    monkeypatch.setenv(reclaim.MIN_FREED_ENV, value)
+    disk = _Disk(gain=5 * GIB)
+    disk.admit(armed, state)
+    assert ("under" in disk.admit(armed, state)["note"]) is low
+
+
+def test_the_record_lives_under_bh_home_by_default(armed, tmp_path):
+    armed["paths"]["bh_home"] = tmp_path / "bh-home"
+    disk = _Disk()
+    disk.admit(armed, None)
+    record = tmp_path / "bh-home" / "validation" / "uv-reclaim.json"
+    assert list(json.loads(record.read_text(encoding="utf-8"))) == disk.cleans
+
+
+def test_an_unmeasured_clean_still_reports_ok_and_is_not_remembered(armed, state):
+    disk = _Disk()
+    real = disk.statvfs
+
+    def statvfs(path):
+        if disk.cleans:
+            raise OSError("gone")
+        return real(path)
+
+    disk.statvfs = statvfs
+    assert disk.admit(armed, state)["status"] == "ok" and not state.exists()
+
+
+def test_a_productive_clean_is_repeated_before_a_later_run_would_be_refused(armed, state):
+    """Finish 1 frees 5G; finish 2 is quiet at 10.2G; finish 3 finds a slot held."""
+    slot = armed["slot_root"] / "slot-0"
+    slot.touch()
+    disk = _Disk(free=11 * GIB, gain=5 * GIB)
+    disk.admit(armed, state)
+    assert disk.free == 16 * GIB
+    disk.now += HOUR
+    disk.free, disk.gain = int(10.2 * GIB), 3 * GIB
+    assert disk.admit(armed, state)["status"] == "ok" and len(disk.cleans) == 2
+    disk.free -= GIB // 2  # run 2 writes, and holds its slot
+    with _held(slot):
+        assert disk.admit(armed, state)["status"] == "deferred"
+    validation_disk.admit(
+        {},
+        statvfs=disk.statvfs,
+        paths=dict.fromkeys(validation_disk.TARGETS, armed["paths"]["uv_cache"]),
+    )  # raises DiskFloorBreach if finish 3 were refused
+
+
+@pytest.mark.parametrize(
+    ("gain", "free", "status"),
+    [
+        (5 * GIB, 15 * GIB, "skipped"),
+        (5 * GIB, 15 * GIB - 1, "ok"),
+        (GIB, 11 * GIB - 1, "ok"),
+        (GIB - 1, 10 * GIB, "skipped"),  # a low yield is honoured down to the floor
+        (GIB - 1, 10 * GIB - 1, "ok"),
+    ],
+)
+def test_the_room_a_skip_needs_grows_with_a_productive_yield(armed, state, gain, free, status):
+    disk = _Disk(gain=gain)
+    disk.admit(armed, state)
+    disk.free = free
+    assert disk.admit(armed, state)["status"] == status
+
+
+def test_the_min_freed_override_decides_what_is_productive(armed, state, monkeypatch):
+    disk = _Disk(gain=5 * GIB)
+    disk.admit(armed, state)
+    disk.free = 11 * GIB
+    monkeypatch.setenv(reclaim.MIN_FREED_ENV, "8G")
+    assert disk.admit(armed, state)["status"] == "skipped"
+    monkeypatch.delenv(reclaim.MIN_FREED_ENV)
+    assert disk.admit(armed, state)["status"] == "ok"
+
+
+@pytest.mark.parametrize("via", ["env", "disabled", "zero"])
+def test_without_a_disk_floor_the_default_one_still_applies(armed, state, monkeypatch, via):
+    cfg: dict = {}
+    if via == "env":
+        monkeypatch.setenv("BH_VALIDATION_DISK_FLOOR", "0")
+    else:
+        off = {"enabled": False} if via == "disabled" else {"floor": "none"}
+        cfg = {"work": {"validation_disk": off}}
+    disk = _Disk(free=9 * GIB)
+    disk.admit(armed, state, cfg)
+    assert disk.admit(armed, state, cfg)["status"] == "ok" and len(disk.cleans) == 2
+    disk.free = 11 * GIB
+    assert disk.admit(armed, state, cfg)["status"] == "skipped"
+
+
+@pytest.mark.parametrize(("tmp_device", "status"), [("tmpfs", "skipped"), ("disk", "ok")])
+def test_only_floors_on_the_caches_own_filesystem_apply(armed, state, tmp_path, tmp_device, status):
+    ram = tmp_path / "ram"
+    armed["paths"]["tmpdir"] = ram
+    cfg = {"work": {"validation_disk": {"floors": {"tmpdir": "50G"}}}}
+    device = lambda path: tmp_device if path == ram else "disk"  # noqa: E731
+    disk = _Disk()
+    disk.admit(armed, state, cfg, device=device)
+    assert disk.admit(armed, state, cfg, device=device)["status"] == status
+
+
+@pytest.mark.parametrize("second", ["failed", "deferred"])
+def test_a_skip_does_not_hide_a_worse_second_cache(armed, state, tmp_path, second):
+    managed = tmp_path / "bh-home" / "framework-cache" / "uv"
+    managed.mkdir(parents=True)
+    disk = _Disk()
+    disk.admit(armed, state)  # only the default cache has a record
+    disk.status = 1
+    busy = os.path.realpath(managed) if second == "deferred" else None
+    rec = disk.admit(
+        armed, state, managed_caches=[managed], cache_busy=lambda cache: str(cache) == busy
+    )
+    assert [c["status"] for c in rec["caches"]] == ["skipped", second]
+    assert rec["status"] == second
+
+
+def test_the_record_is_replaced_whole_never_rewritten_in_place(tmp_path):
+    """A reader of the old file keeps the old, complete record: a plain write would change it."""
+    state, seen = tmp_path / "uv-reclaim.json", tmp_path / "open-by-a-reader"
+    reclaim.write_record(state, tmp_path / "a", now=NOW, freed=0, status="ok")
+    before = state.read_text(encoding="utf-8")
+    os.link(state, seen)
+    reclaim.write_record(state, tmp_path / "b", now=NOW, freed=0, status="ok")
+    assert seen.read_text(encoding="utf-8") == before
+    assert set(reclaim.read_records(state)) == {str(tmp_path / "a"), str(tmp_path / "b")}

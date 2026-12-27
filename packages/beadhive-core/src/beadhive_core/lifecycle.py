@@ -255,6 +255,9 @@ class Workspace(Protocol):
         """Remove the bead's worktree if it exists; return whether one existed."""
         ...
 
+    # Optional (bh-9yrn.4): ``check_removal(bead)`` raises :class:`LifecycleFailed` when removing
+    # the worktree would lose files; asked before ``abandon --rm`` changes anything.
+
 
 class Output(Protocol):
     """Operator output, streamed in order with the shell capabilities' own lines."""
@@ -730,6 +733,9 @@ class LifecycleCommands:
         reclaim = bool(holder and holder != actor)
         if reclaim and not actor.startswith(("super/", "dir/", "disp/", "ops/", "cust/", "ctrl/")):
             self._fail(f"✗ {bead}: {actor} may not reclaim {holder}'s claim (nothing changed)")
+        check_removal = getattr(self._workspace, "check_removal", None)
+        if remove and check_removal is not None:
+            check_removal(bead)
         if held:
             try:
                 self._leases.abandon(bead, actor=actor, read=issue, reclaim=reclaim)

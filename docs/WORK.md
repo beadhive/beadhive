@@ -28,7 +28,7 @@ brief → claim → (work in worktree) → show → refine → check → submit 
 | `bh work brief <id>` | Print the bead's requirements/goals + the hive's validation command. Read-only. |
 | `bh work start <epic> --as disp/<name>` | **Dispatcher, epic-only.** Guard epic + `kickoff=approved` + dispatcher seat, open `mol/<epic>` off the integration branch (integration-plane kickoff), mark the epic `in_progress`. Alias of `claim` for an epic. |
 | `bh work assign <id> --to <name>` | **Orchestrator-only.** Stamp assignee + provision the worktree with that identity. Leaves status `open`. Seat-typed: epic → `disp/<name>`, any other bead → `dev/<name>`. |
-| `bh work claim <id> [--as <name>]` | Worker's ack: re-attach/provision the worktree with your identity + signing, refuse if it's someone else's or the wrong seat, then `bd update --claim` (→ `in_progress`). Prints the brief. It first refreshes bead state with `bd dolt pull` (a refresh, not a lock), skipped when nothing new can be on the remote ([`work.state_pull`](CONFIGURATION.md#work-state-pull)). |
+| `bh work claim <id> [--as <name>]` | Worker's ack: re-attach/provision the worktree with your identity + signing, refuse if it's someone else's or the wrong seat, then `bd update --claim` (→ `in_progress`). Prints the brief. It first refreshes bead state with `bd dolt pull` (a refresh, not a lock), skipped when nothing new can be on the remote ([`work.state_pull`](CONFIGURATION.md#work-state-pull)). `--refresh` pulls for this one call anyway (after a restore or a push made outside `bh`); `resume` and `next` do not take it and follow `work.state_pull`. |
 | `bh work next [--as <name>] [--epic <id>] [--json]` | **Unattended driver.** Take the next ready bead atomically: pick from ready order, claim, then **re-verify the holder**, retrying the next candidate when another worker won the race. `--epic` restricts candidates to one molecule (what `bh work loop` passes); unscoped the candidate set is the whole hive. Declines cleanly (exit 3) when nothing is takeable. See [work next](#work-next--the-safe-inbound-transition). |
 | `bh work show <id> [--view V]… [--json]` | Render the bead branch's local history (`base..wt/bead/<id>`) from several angles to judge noise before submit. Read-only. See [Self-refine](#self-refine-show--refine). |
 | `bh work refine <id> (--plan F \| --autosquash \| --since REF) [--dry-run]` | Squash local checkpoint noise into conventional digests behind a backup branch + a byte-identical gate, retaining per-digest author dates. See [Self-refine](#self-refine-show--refine). |
@@ -493,7 +493,9 @@ it runs `uv cache clean <names>` for the workspace packages only (names derived 
 `[tool.uv.workspace]` members and the root project, never a list), keeping third-party wheels and
 build backends; live `.venv` directories keep their hard-linked copies. uv's own cache lock is
 awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's `disk` record as
-`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it. Chosen over building with caching disabled,
+`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it.
+A cache cleaned in the last 6 h is not cleaned again while free space leaves room above the disk
+floor (see CONFIGURATION). Chosen over building with caching disabled,
 which would also refetch every third-party wheel. The clean runs only on a quiet host
 (bh-55z75u.3): it takes every host validation slot and every `quiesce_locks` file exclusively for
 the clean, and on Linux needs no other `uv`/`uvx` process of the user running; otherwise it is
@@ -1427,6 +1429,32 @@ bh work merge <id>
 
 A branch that no longer holds any work of its own has nothing to submit. The message then gives the
 `git reset --keep` command that puts the approved commit back.
+
+### When a rejection stands
+
+A rejection wins over an approval, also when the two are made at the same moment, from one host or
+two. `bh work approve` does not clear a rejection:
+
+- On a bead that reads `changes-requested`, or whose gate a bounce closed, `approve` refuses with
+  "the review changed" or "nothing to approve". The bead needs a resubmit before it can be approved.
+- "Outcome unknown" means a reply from the store was lost, so a write may or may not have landed.
+  Read the gate and the bead before you run the command again.
+
+`merge` and `finish` also read the review history, because a label can be overwritten (an older
+`bh` can do it). A gate listing or a label that reads approved does not hide a later bounce:
+
+| Refusal | Way out |
+|---|---|
+| `<id> has changes-requested` (the label) | `bh work resume <id>`, address the feedback, `submit`, `approve`, `merge` |
+| the latest review result is a rejection (`merge <id>`) | `bh work submit <id>`, `approve`, `merge`; `resume` refuses here, since the label does not read `changes-requested` |
+| the same, on a batch member (`merge --group`) | `bh work submit --group <ids>`, `approve`, `merge --group <ids>` |
+| the same, on an epic (`finish <epic>`) | `bh work submit <epic>`, `approve`, `finish <epic>` |
+| the review history could not be read | run the `merge` or `finish` again |
+
+An epic that a reviewer bounced must be submitted and approved again before `finish`. A bounce that
+`finish` recorded itself, for a merge conflict or a red gate, needs only another `finish`.
+
+A bounce that arrives while a merge is already running is not covered: the merge can land anyway.
 
 ### Uncommitted work in the bead's worktree
 

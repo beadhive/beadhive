@@ -138,7 +138,9 @@ def live_reads(seconds: float = HQ_SECONDS) -> state_pull.Reads:
     return state_pull.Reads(writer=local_writer, head=local_head, lease=lease, boot=host_boot_id)
 
 
-def gate(cfg, main, *, reads: state_pull.Reads | None = None) -> state_pull.Gate:
+def gate(
+    cfg, main, *, reads: state_pull.Reads | None = None, force: bool = False
+) -> state_pull.Gate:
     """Decide whether this refresh of ``main`` may be skipped. Never raises."""
     pull = state_pull.Gate(skip=False)
     try:
@@ -150,7 +152,7 @@ def gate(cfg, main, *, reads: state_pull.Reads | None = None) -> state_pull.Gate
         reads = reads or live_reads(hq_seconds(cfg, entry))
     except Exception:  # noqa: BLE001 - an unresolvable hive pulls
         return pull
-    return state_pull.gate(cfg, main, record, reads)
+    return state_pull.gate(cfg, main, record, reads, force=force)
 
 
 @contextlib.contextmanager

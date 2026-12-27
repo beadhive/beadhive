@@ -211,12 +211,12 @@ def test_a_worktree_with_files_found_nowhere_else_is_kept_and_they_are_named(
     _assert_kept(hive, tree, branch, output, names)
     assert all((tree / name).exists() for name in names)
     if flow in ("merge", "finish"):
-        assert f"worktree rm {tree.name} --hive mr --force" in output
+        assert f"worktree rm {tree.name} --hive mr --discard" in output
 
 
 @pytest.mark.parametrize("flow", ["prune", "merge"])
 @pytest.mark.parametrize("row", list(HELD))
-def test_status_says_held_and_force_still_removes(hive, fakebd, capsys, flow, row):
+def test_status_says_held_and_discard_removes(hive, fakebd, capsys, flow, row):
     plant, names = HELD[row]
     tree, _, _ = _run(hive, fakebd, capsys, flow, plant)
 
@@ -226,7 +226,7 @@ def test_status_says_held_and_force_still_removes(hive, fakebd, capsys, flow, ro
     line = capsys.readouterr().out
     assert " HELD" in line and names[0] in line, line
 
-    worktree.remove("myrepo", BEAD, True)
+    worktree.remove("myrepo", BEAD, discard=True)
     assert not tree.exists()
 
 

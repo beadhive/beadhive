@@ -1019,6 +1019,17 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
         "section": {"type": "array", "items": {}},
         "full": {"type": "boolean"},
     },
+    # bh-axpe3j (operator approval 2026-12-25 Pacific, comment on the bead): wire 2.48.0
+    # appends the optional boolean `bh work claim --refresh`. Without it the verb keeps its
+    # exact request, output and exit codes.
+    "work.claim": {"refresh": {"type": "boolean"}},
+    # bh-9yrn.4 (operator approval 2026-12-25 Pacific, comment on the bead): wire 2.48.0 also
+    # appends the optional boolean `--discard` to these four removal verbs. Callers that omit it
+    # keep their exact request and output; the refusal without it is the approved behaviour.
+    "work.abandon": {"discard": {"type": "boolean"}},
+    "worktree.rm": {"discard": {"type": "boolean"}},
+    "hive.retire": {"discard": {"type": "boolean"}},
+    "hive.reclaim": {"discard": {"type": "boolean"}},
     "worktree.status": {
         "local_safe": {"type": "boolean"},
         "root": {"type": "array", "items": {}},
@@ -1120,6 +1131,7 @@ def _without_approved_params(name: str, operation: dict[str, Any]) -> dict[str, 
     recovery_alias = {
         "worktree.status": "wt status",
         "worktree.prune": "wt prune",
+        "worktree.rm": "wt rm",
     }.get(name)
     if recovery_alias is not None:
         for alias in cli.get("aliases", []):

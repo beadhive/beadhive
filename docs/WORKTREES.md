@@ -773,6 +773,89 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
 - An ignored folder that cannot be read, a listed name that is not UTF-8, or a worktree with
   more ignored entries than one scan lists (500,000).
 
+**Kept**, when only the worktree names it:
+
+- A commit at a detached `HEAD` that no branch, tag, stash or remote reaches. The message gives
+  the worktree, the newest such commit and the `git branch` command that saves them all.
+- A commit an operation in progress notes, when nothing reaches it: where a rebase or bisect
+  started, what a merge is merging, and the uncommitted work `--autostash` set aside, which
+  `git status` does not show.
+- A worktree whose `HEAD` cannot be read, or where git cannot answer.
+
+**Kept**, when `git status` does not show it:
+
+- An edit to a file marked assume-unchanged or skip-worktree. The message names the file. A marked
+  file that is unedited, or absent (as in a sparse checkout), holds nothing. `status` and
+  `prune --dry-run` do not look for these in the superproject; the removal does. In submodules,
+  nested ones too, they count as files a submodule holds (below), so `status` shows them.
+  `work refine` and a container or child refresh stop at such an edit in the superproject, also at a
+  changed exec bit under `core.fileMode=false`, because git writes the file again. The message prints
+  the `git update-index` commands, with names relative to the worktree root. One limit: git
+  takes a `core.fsmonitor` at its word, so a monitor that answers wrongly hides an edit to an unmarked
+  file from git itself, and from this check.
+
+`merge`, `finish`, `rm`, `abandon --rm`, `retire` and `reclaim` ask about these; `status` shows
+a detached worktree as `DETACHED`, which `prune` never removes. `--purge` does not ask them of
+the main clone, whose refs go with it: the retire assessment covers that.
+
+**A held worktree is not cleaned up by itself.** Run the `git branch` command from the message,
+then `bh worktree rm <leaf> --hive <prefix>`. That needs no `--discard` when commits alone hold
+the worktree; if files or something unreadable hold it too, it still refuses. `prune` never
+removes a detached worktree, and saving its commits does not remove it.
+
+A worktree on any branch, the bead's or another, or detached at a commit something reaches, is
+not held by this: those commits stay. An unborn branch holds none. A commit made detached and
+then left by switching away is only in the worktree's reflog, which is not read.
+
+**Kept**, when only a submodule has it. Each worktree has its own store for every submodule, so
+all of it goes with the worktree:
+
+- A commit that no remote-tracking branch of the submodule reaches: at its `HEAD`, on a local
+  branch or tag, in a stash entry, or noted by an operation in progress. A submodule's own
+  branches do not count, unlike the superproject's. A commit that a ref in the main clone's store
+  of the same submodule reaches is not lost and does not count. Two kinds of commit came from the
+  remote and do not count either: where a shallow history ends, and what a tag reaches in a store
+  with no sign of work. That is a store whose `HEAD` log starts at the clone, whose logs outside
+  `logs/refs/remotes` record only `clone:`, `checkout:` and `branch: Created from`, and which has
+  no stash and no other worktree. In any other store a commit that only a tag holds keeps the
+  worktree, and the message names the tag. A `--single-branch` clone pinned to a tag's commit is
+  kept until `git fetch --tags`.
+- An uncommitted change, an edit hidden by assume-unchanged or skip-worktree, or a file the rules
+  above keep, inside an initialized submodule.
+- Any file in a submodule folder that is not empty and has no `.git`, as after
+  `git submodule deinit -f`. Only an empty folder holds nothing.
+- A submodule pointer that is not committed.
+- Staged changes, or an operation in progress, in the store of a submodule that has no checkout,
+  as after `git submodule deinit` or `git rm`. The message prints the command that writes the
+  staged files into a folder beside the worktree.
+- A submodule that cannot be read.
+
+Nested submodules are covered, and so are embedded ones with their own `.git` folder and the
+store of one that was removed from the index. A commit only in a submodule's reflog is not
+read. `status` shows such files as `HELD`; the commits are asked about at removal.
+
+`rm`, `abandon --rm`, `merge`, `finish`, `retire` and `reclaim` name every file before they offer
+`--discard`. `prune` offers none and names 20; `status` prints all but edits hidden from git
+status. Where files or something unreadable hold the worktree too, neither command below releases
+it: `--discard` is still needed, and drops only what else is listed.
+
+The message prints two commands, to be run by you; bh runs neither. The first keeps a copy on
+this machine: in the main clone's store of the submodule, which releases the worktree, or in a
+bare repository beside the worktree, after which `--discard` is still needed. The second pushes
+to the submodule's remote as `saved/<commit>`, which releases the worktree and publishes the
+commits to whoever can read that remote. git removes a worktree with submodules only with
+`--force`, so the printed commands carry it, and `rm` then names every uncommitted change.
+`retire` and `reclaim` cannot remove a worktree whose submodule git cannot read, even with
+`--discard`: remove it with `bh worktree rm <leaf> --hive <prefix> --force --discard`, then run
+them again.
+
+Known limits: in a store with no sign of work, a commit is taken as the remote's when a tag
+reaches it that was fetched from a local path or a bundle, or that `commit-tree` or `update-ref`
+made without a log entry; so is one whose log entries were deleted, also with a removed worktree
+of the submodule, or a stash that was tagged and then dropped. The message of a local annotated
+tag on a commit the remote has goes with the store. Submodules that are partial clones or borrow
+objects through alternates are untested.
+
 **Deleted** with the worktree:
 
 - Junk folders (`work.junk_globs`) apart from the names and repositories above. Their size
@@ -786,9 +869,138 @@ it shows as `HELD`, and `merge` / `finish` keep it and name the files.
   `.repowise` databases (both with their side files) and `.bh/otel.env`.
 - Symbolic links. They are never followed, so what they point to is untouched.
 
-The check reads names and file types only. It does not see ignored files inside submodules.
+The check reads names and file types only.
 
-`prune` scans each worktree again right before removing it.
+`prune` scans each worktree again right before removing it. `prune`, `merge` and `finish` ask
+for commits and uncommitted changes after that scan, so work written while it ran is seen.
+
+### A worktree whose folder is gone
+
+Git keeps a record of each linked worktree in the main clone, in `.git/worktrees/<name>/`. When
+the folder is deleted by hand, or purged from a temporary directory, the record is all that is
+left, and it can be the only place that holds work. `bh` never runs `git worktree prune`. It
+drops one record at a time, and only a **plainly empty** one: all of
+
+- no submodule commit that its remote does not have, and no staged change or operation in
+  progress in a submodule store;
+- `HEAD` names a branch that exists, or a commit a branch, tag, stash or remote reaches;
+- the index equals `HEAD`;
+- no merge, rebase, cherry-pick, revert, sequencer, bisect or notes merge in progress;
+- no refs of its own (`refs/worktree/`, `refs/bisect/`, `refs/rewritten/`), and no hand-made ref
+  beside `HEAD` (such as `MY_HEAD`) naming a commit no branch, tag, stash or remote reaches;
+- `config.worktree` has nothing beyond sparse checkout and what `bh` writes when it stamps a
+  worktree (`user.*`, signing, `beadhive.*`).
+
+Anything else, or a check that cannot run, keeps the record. So does a folder that is still
+there without its `.git` file, and a locked record is left to git. A record without a readable
+`HEAD` is held too. In a submodule store, a file only deleted from the index does not count:
+git empties that index itself (`git switch --recurse-submodules`), and the file is in the commit.
+`status` and `prune` show
+such a worktree as `HELD`. `rm` (also with `--force`), `claim`, `assign`, `resume` of the same
+bead or path, the cleanup after a `merge` or `finish`, and `retire --purge` keep it and say what
+it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone and name it.
+`bh hive archive prune` removes archives by age alone, as for anything else in them, and names
+each such record before it deletes the archive (`--dry-run` shows them without deleting). A refused
+`claim` also prints the command that gives the record up (`bh worktree rm <id> --hive <prefix>
+--discard`), and `abandon --rm` works on a worktree whose folder is gone.
+
+A record is dropped by its own directory, never with `git worktree remove <path>`: that looks
+the record up by path and deletes the folder too, which may be a new worktree by then. Just
+before, `bh` checks again that the record is the one it judged, that its `.git` file is still
+missing and that it is not locked. It then moves the record out of `worktrees/` (to
+`.git/bh/dropping-*`), where `git worktree add` and `repair` cannot reach it, checks once more
+and deletes it, or moves it back if the folder returned. Only a record judged plainly empty, or
+one given up with `--discard`, is dropped at all. One that holds something and changes while it
+is checked (its folder or a lock comes and goes) is still held; `claim` neither refuses for it nor
+drops it, and git says why the attach fails. What remains is a `git` command that
+read the record before the move and writes to it afterwards. `scripts/local-build.sh` clears
+only the entry of its own build worktree.
+
+To get the work back, recreate the folder and let git attach it again. `git worktree repair`
+takes **no path** here: given the path of a folder that has no `.git` file, it fails.
+
+```text
+mkdir -p <path> && git -C <main clone> worktree repair
+git -C <path> checkout-index -a     # the files, as last staged
+```
+
+If the record's index cannot be read, the message adds a command between the two that keeps a
+copy of it beside the worktree and starts a new one with `git read-tree HEAD`; what was staged
+is then only in that copy. Pasting the command again does nothing, and an earlier copy is never
+overwritten.
+
+Everything the record held is then in an ordinary worktree, and the checks and save commands
+below apply to it. A folder that was **moved** needs only `git -C <main clone> worktree repair
+<new path>`. Staged changes inside a submodule are not checked out again by `submodule update`;
+the message prints the command that writes them into a folder beside the worktree.
+`--discard`, in `rm`, `abandon --rm` and `retire --purge`, deletes the record with what it
+holds, when the refusal or the run named it. A record no check named, because its folder was
+there while it was judged, is judged again and kept if it holds anything.
+
+Right before `--purge` deletes the clone, each worktree of the hive is looked at once more. One
+that is there and not clean stops it unless `--confirm` is given or `--backup` left it that way;
+one that is there, clean and holding something stops it unless `--discard` or `--confirm` is.
+
+Not covered: a commit only a reflog names (as with any removal), edits that were never staged
+(they went with the folder), and git's own `git worktree prune` and `git gc`, which drop these
+records without asking `bh` (`gc.worktreePruneExpire` sets how old they must be).
+
+### Removing on purpose: `--discard`
+
+`bh work abandon <id> --rm`, `bh worktree rm`, `bh hive retire` and `bh hive reclaim` use the
+same check and **refuse** when they would delete something it keeps. They refuse before changing
+anything, name the files and their sizes, never their contents, or the newest unnamed commit,
+and print the command to go on.
+They never prompt, with or without a terminal. A scan that cannot finish refuses too.
+
+`--discard` means: delete what the refusal listed, files and unnamed commits. No other flag
+implies it. It deletes what is there **when it runs**, which can be more than the refusal listed
+if files arrived since; `retire` and `reclaim` name what they deleted. With `--purge` it covers
+files only: an edit or a commit made in the main clone after the assessment still refuses,
+unless `--confirm` is given.
+
+A locked worktree, a symbolic link in a worktree's place, or a folder that cannot be read or
+changed is refused before anything is deleted, with or without `--discard`.
+
+| Command | Refuses for | Notes |
+|---|---|---|
+| `bh work abandon <id> --rm` | the files and commits above, and uncommitted work | the bead and the worktree stay as they were |
+| `bh worktree rm` | the files and commits above | with or without `--force`; without it git still refuses uncommitted work |
+| `bh hive retire` / `reclaim` | the files and commits above, in every worktree it would remove | before the backup and before any removal |
+| the same with `--purge` | also the files above in the main clone | an archived clone keeps its files, so is not refused |
+
+`bh worktree rm --json` prints `removed: false` with `held` (path, bytes, note) and `reason` when
+it refuses, and adds `discarded` when `--discard` deleted something. An entry for unnamed commits
+also has `commit` (the newest one) and `count`; its `path` is not a file but `HEAD`, or the name
+of the note in the worktree's git folder that records them, such as `rebase-merge/autostash`.
+
+**What does not hold a `--purge`.** In the main clone, and only there, these exact paths are
+left out because they are written again. Every other file holds, and the refusal names the
+files and repositories to look at first, then `.beads/` and `.bh/` by file or subfolder.
+
+| Path | Why |
+|---|---|
+| `.beads/.gitignore` | bd init writes it |
+| `.beads/README.md` | bd init writes it |
+| `.beads/.local_version` | bd records its own version on each run |
+| `.beads/last-touched` | bd records the last bead written |
+| `.beads/export-state.json` | bd's bookkeeping for its JSONL export |
+| `.beads/dolt-server.port` | bd writes it when it starts a server |
+| `.beads/dolt-server.pid` | bd writes it when it starts a server |
+| `.beads/dolt-server.lock` | bd's lock file |
+| `.beads/dolt.gate.lock` | bd's lock file |
+| `.beads/embeddeddolt.gate.lock` | bd's lock file |
+| `.beads/backup.lock` | bd's lock file |
+| `.bh/otel.env` | bh writes it from the observability config (observaloop_env) |
+| `.bh/observability/otel.env` | bh writes it from the observability config (observaloop_env) |
+| `.bh/generated/module-inventory-v1.json` | bh's cache of the tree (open_overlap) |
+| `.bh/generated/module-inventory-v1.key.json` | bh's cache of the tree (open_overlap) |
+| `.beads/issues.jsonl` | an export, only when `metadata.json` says the store is on a server, the clone has no `dolt*` store folder and `no-db` is not set |
+
+Expect a clone that has run validation to hold all the same: `.bh/validation/`,
+`.bh/testreport/` and `.bh/release/` are records of past runs, under names that no list can
+give. So do `.beads/config.yaml` and `.beads/metadata.json` where git does not track them, a
+beads database in the clone, and build caches.
 
 **A `.env` that a setup rule copies in** is a real file, so it keeps every such worktree. Have
 the rule make a symbolic link to the one in the main clone instead: removing a link loses
@@ -797,11 +1009,12 @@ nothing.
 **Upgrade every host before setting `work.precious_names`:** an older `bh` rejects a config
 that carries the key.
 
-**To override:** `bh worktree rm <leaf> --hive <prefix> --force` removes the worktree whatever
-it holds. To stop holding a kind of file, set `work.precious_names` (per hive or global; the
-list replaces the default, and `[]` leaves only nested repositories, `precious_globs` and the
-size threshold). A `junk_globs` entry that names a file (`scratch.db`) releases it; an entry
-for a whole folder (`dist/**`) does not release the names inside it.
+**To override:** `bh worktree rm <leaf> --hive <prefix> --force --discard` removes the
+worktree with what it holds (`--force` alone does not). To stop holding a kind of file, set
+`work.precious_names` (per hive or global; the list replaces the default, and `[]` leaves only
+nested repositories, `precious_globs` and the size threshold). A `junk_globs` entry that names a
+file (`scratch.db`) releases it; an entry for a whole folder (`dist/**`) does not release the
+names inside it.
 
 ### `bh worktree prune` — SAFE-set removal
 
@@ -942,7 +1155,7 @@ Git and process state; otherwise it is kept and reported with a reason code:
 | target and parent paths contain no symlinks; cache root and traversed parent paths contain no unsafe links | `unsafe_link` |
 | no special filesystem nodes, nested mounts, or nested Git ownership | `ignored_precious`, `unsafe_link`, `ownership_unknown` |
 | `git worktree lock` absent | `locked` |
-| no tracked changes, non-ignored untracked files, or ignored precious files (only ignored `.venv` cache files and leaf links are disposable) | `dirty` |
+| no tracked changes (including edits to files marked assume-unchanged or skip-worktree), non-ignored untracked files, or ignored precious files (only ignored `.venv` cache files and leaf links are disposable) | `dirty` |
 | no merge/rebase/cherry-pick/revert/bisect in progress, no `index.lock` | `in_progress` |
 | no local presenter binding or claim/incarnation record (inactive ownership cannot be proven locally) | `ownership_unknown` |
 | no live bh validation marker (legacy leaf/checkout marker or current run-id pointer with authoritative running manifest) | `validation_active` |
@@ -964,7 +1177,9 @@ them with `bh worktree prune` once HQ is back.
 Removal refreshes registration, locks, HEAD, merge/publication ancestry, Git operation
 markers, validation markers, presenter bindings, claim records, precious files and the
 process table before `git worktree remove` (never `--force`), and branches are never
-deleted. `--repo` also prunes that repository's stale admin entries (`git worktree prune`).
+deleted. `--repo` also lists a repository that has records of missing worktrees, under
+`stale_admin`, and leaves them: [such a record may hold work](#a-worktree-whose-folder-is-gone),
+which `bh worktree prune` judges.
 
 Exit status: `0` the run completed (kept targets are expected), `1` a removal failed or a path
 named on the command line was kept, `2` usage. When `bh worktree rm`/`prune` hit

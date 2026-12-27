@@ -605,6 +605,25 @@ def _migrate_legacy_ledger(entry) -> int:
     return imported
 
 
+#: Hives whose flat-ledger probe has already run in this process (bh-8u6fxl).
+_LEGACY_PROBED: set[str] = set()
+
+
+def _import_legacy_ledger_once(entry) -> bool:
+    """Run :func:`_migrate_legacy_ledger` once per hive per process; whether it imported rows.
+
+    ``False`` means a scan taken before this call still stands. An incomplete import (corrupt
+    input, failed write) is retried by the next process: until then it is a miss, which runs the
+    validation. A probe that raises is not remembered.
+    """
+    hive = str(registry.hive_dir(entry))
+    if hive in _LEGACY_PROBED:
+        return False
+    imported = _migrate_legacy_ledger(entry)
+    _LEGACY_PROBED.add(hive)
+    return imported > 0
+
+
 def _refusal(latest: dict | None) -> str:
     """Why the newest retained manifest for an identity cannot back a green pointer."""
     if latest is None:
@@ -910,7 +929,7 @@ def record(
         return
     # A canonical write is also the last safe moment to carry forward unrelated legacy rows.
     # The source is read-only and bounded by the retired ledger's 200-row cap.
-    _migrate_legacy_ledger(entry)
+    _import_legacy_ledger_once(entry)
     tree, key = tree_of(entry, rev), cmd_hash(cmd)
     # The run history is authoritative. The retired 0.15.1 flat file is a one-time read-only
     # migration input; new decisions never derive identity from a mutable row.
@@ -985,10 +1004,9 @@ def verdict(entry, rev: str, cmd: str, ttl: int | None = None, cfg=None) -> dict
     tree, key = tree_of(entry, rev), cmd_hash(cmd)
     hive = registry.hive_dir(entry)
     source = validation_records.latest_run(hive, tree=tree, command_hash=key)
-    if source is None:
-        # New path first.  The retired flat file is consulted only on a canonical miss and at
-        # most once after its atomic completion marker lands.
-        _migrate_legacy_ledger(entry)
+    if source is None and _import_legacy_ledger_once(entry):
+        # New path first: the retired flat file is consulted only on a canonical miss, and the
+        # history is scanned again only when that import added runs to it.
         source = validation_records.latest_run(hive, tree=tree, command_hash=key)
     if (
         source is None

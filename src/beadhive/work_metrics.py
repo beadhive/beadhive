@@ -12,6 +12,7 @@ import importlib
 import re
 
 from . import bd, bd_cli, otel, state, work_logic, work_next
+from .config_consumer_ports import work_settings as config
 from .work_guards import first
 
 
@@ -79,6 +80,71 @@ def comment_events(bead, cwd, *, shared: bool | None = None) -> list[dict]:
         return []
     rows = bd_cli.routes(cwd).comment_rows(bead)
     return importlib.import_module("beadhive_core").state_events_from_comments(rows, bead)
+
+
+# A bounce's feedback comment, exactly as ``ReviewCommands.bounce`` words it.
+_BOUNCE_COMMENT = re.compile(r"^changes requested by \S+(:|$)")
+_EVENT_REASON = re.compile(r"^Reason: (.*)$", re.MULTILINE)
+
+
+HISTORY_UNREAD = "its review history could not be read"
+
+
+def standing_rejection(bead, main, *, reviewer_only=False, rows=None) -> str:
+    """The rejection that is `bead`'s latest review result, else ``""``: merge's second net
+    (bh-dglmiz). It reads the review history, so a label reading approved does not hide a bounce.
+
+    Rejected when the newest review gate was closed by a bounce, or a transition to
+    changes-requested follows the last submit (``review=pending``). A history that cannot be read
+    is refused too.
+
+    `reviewer_only` (a molecule finish) counts a reviewer's bounce only: a merge conflict also
+    records changes-requested on the epic, and re-running finish is its remedy. There the bounce
+    comment is read as well, because ``bd set-state`` records no event when the epic already
+    reads changes-requested."""
+    is_rejection_reason = importlib.import_module("beadhive_core").is_rejection_reason
+    opened, resolved = work_logic.review_gates(bead, main, rows=rows)
+    gates = work_next.chronological_rows([*opened, *resolved])
+    newest = [g for g in gates if g.get("created_at") == gates[-1].get("created_at")]
+    if newest and all(is_rejection_reason(str(g.get("close_reason") or "")) for g in newest):
+        return f"review gate {newest[-1].get('id')}: {newest[-1].get('close_reason')}"
+    events = flow_events(bead, main)
+    if events is None:
+        return HISTORY_UNREAD
+    rejected, submitted = "", None
+    for event in events:
+        destination = work_next.transition_destination(event, "review")
+        if destination == work_next.REVIEW_PENDING:
+            rejected, submitted = "", parse_ts(event.get("created_at"))
+        elif destination == work_next.REVIEW_CHANGES_REQUESTED:
+            found = _EVENT_REASON.search(str(event.get("description") or ""))
+            reason = found.group(1).strip() if found else ""
+            if not reviewer_only or is_rejection_reason(reason):
+                rejected = reason or "review=changes-requested"
+    if rejected or not reviewer_only:
+        return rejected
+    comments = bd_cli.routes(main).comment_rows(bead)
+    if not isinstance(comments, list):
+        return HISTORY_UNREAD
+    for row in comments:
+        said = str(row.get("text") or "")
+        at = parse_ts(row.get("created_at"))
+        if _BOUNCE_COMMENT.match(said) and (submitted is None or (at and at > submitted)):
+            rejected = said.splitlines()[0]
+    return rejected
+
+
+def rejection_line(bead, rejection, *, submit="", then="merge") -> str:
+    """The refusal for `rejection` and the way on from it. `bead` does not read
+    changes-requested here, so ``resume`` would refuse: the way on is another review. `submit` is
+    what follows ``work submit`` when that is not `bead` (a batch); `then` is the refused verb."""
+    if rejection == HISTORY_UNREAD:
+        return f"✗ {bead}: {rejection}, so a rejection cannot be ruled out — retry the {then}"
+    alias = config.BINARY_ALIAS
+    return (
+        f"✗ {bead}: the latest review result is a rejection ({rejection}) — run "
+        f"`{alias} work submit {submit or bead}`, then `{alias} work approve {bead}`, then {then}"
+    )
 
 
 def event_text(event) -> str:
@@ -195,7 +261,7 @@ def emit_cycle(data, attrs) -> None:
     emit_delta(otel.record_cycle_time_active, now, started, attrs)
 
 
-def emit_bead_flow(bead, data, main, attrs) -> None:
+def emit_bead_flow(bead, data, main, attrs, *, rows=None) -> None:
     emit_cycle(data, attrs)
     now = datetime.datetime.now(datetime.UTC)
     started = parse_ts(first(data or {}, "started_at", "started"))
@@ -206,7 +272,7 @@ def emit_bead_flow(bead, data, main, attrs) -> None:
         first_pending_at = review_pending_at(events)
         otel.record_rework(sum(1 for event in events if is_changes_requested(event)), attrs)
 
-    open_review, resolved_review = work_logic.review_gates(bead, main)
+    open_review, resolved_review = work_logic.review_gates(bead, main, rows=rows)
     all_review = [*open_review, *resolved_review]
     first_gate = next(iter(work_next.chronological_rows(all_review)), None)
     gate = _approved_review_gate(resolved_review)

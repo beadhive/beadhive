@@ -105,7 +105,6 @@ class SubprocessGit:
 
     def worktree_remove(self, source: Path, dest: Path) -> None:
         self._git(source, "worktree", "remove", "--force", str(dest))
-        self._git(source, "worktree", "prune")
 
 
 @dataclass(frozen=True)

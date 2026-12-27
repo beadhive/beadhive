@@ -13,6 +13,63 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.15 (2026-12-26)
+
+### Fix
+
+- **arch**: keep component label answers when flat groups exist
+- **tests**: read EINVAL from pidfd_open as gone unless the process lives (bh-o4hf12)
+- **worktree**: never read a held record that changed as an empty one (bh-foutnw)
+- **build**: clear only the build's own worktree record (bh-foutnw)
+- **worktree**: drop a gone record by its own directory, never by path (bh-foutnw)
+- **worktree**: see staged work in a submodule store with no checkout (bh-foutnw)
+- **worktree**: keep the record of a missing worktree that holds work (bh-foutnw)
+- **worktree**: name every file before a landing offers --discard (bh-wdb4f6)
+- **worktree**: keep what only a submodule holds (bh-wdb4f6)
+- **worktree**: print update-index commands that work, and hold a write for a lost exec bit (bh-wdb4f6)
+- **worktree**: say how to go on from a hidden edit, and heed core.fileMode (bh-0vrrr3)
+- **worktree**: keep a worktree with edits that git status does not show (bh-0vrrr3)
+- **validation**: read a run manifest again after a failed read
+- **validation**: keep the run index from answering with an older run
+- **work**: hold what a stopped rebase or merge keeps out of sight
+- **work**: keep a worktree whose commits nothing else reaches
+- **work**: say the right way on from a rejection, and list gates once (bh-dglmiz)
+- **work**: a rejection wins over an approval made at the same moment (bh-dglmiz)
+- **validation**: skip a uv reclaim only while there is room to spare
+
+### Perf
+
+- **validation**: scan the run history once on a verdict miss
+- **validation**: rate-limit the uv cache reclaim by last clean
+
+## v0.54.14 (2026-12-26)
+
+### Feat
+
+- **wire**: add --discard to the four removal verbs in wire release 2.48.0
+- **work**: add claim --refresh to force a state pull, in wire release 2.48.0
+
+### Fix
+
+- **retire**: refuse before anything is written, and let --discard answer for files only
+- **retire**: leave files bh and bd write again out of the --purge check
+- **worktree**: say what a refusal and a discard really cover
+- **work**: validate a batch claim before --refresh pulls, and say when there is no remote
+- **worktree**: refuse to delete files found nowhere else unless --discard
+- **worktree**: keep a worktree when its dirty state cannot be read
+- **work**: pull after a reboot or when the tracking ref is ahead of main
+- **work**: keep the pull record ahead of every push, and bound the claim's HQ read
+- **worktree**: close the gaps found in review of the ignored-file scan
+- **worktree**: keep worktrees holding ignored files found nowhere else
+- **worktree**: keep commits that did not land when pruning
+- **work**: see changes that git config hides before removing a worktree
+- **work**: keep uncommitted files when an epic lands
+
+### Perf
+
+- **beads**: open one bead-server session per command (bh-yhopnq)
+- **work**: skip the claim's state pull when nothing new can be on the remote
+
 ## v0.54.13 (2026-12-25)
 
 ### Fix

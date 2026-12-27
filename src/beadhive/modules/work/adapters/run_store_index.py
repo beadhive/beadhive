@@ -27,7 +27,10 @@ manifest: the adapter and :meth:`SqliteIndexRunStore.rebuild` only *read* the ``
    changed. A settled run's lookup fields never change: the only manifest rewrites after a run
    ends attach summary, priority, memory and artifact metadata (``validation_records``), so a
    settled row is current for selection even when an older bh rewrote its manifest.
-3. *Candidates.* The rows matching the query are selected, and each candidate's manifest is
+3. *Candidates.* The rows matching the query are selected in one read transaction, only while
+   the index still records this lookup's listing and holds one row per listed directory (else
+   the lookup is taken again, and the row count also exposes a lost row). Each candidate's
+   manifest is
    opened, ``fstat``-ed and parsed; its identity must equal the row's, else the row is stale
    and is repaired and the lookup is taken again. The returned manifests are the files' current
    contents, filtered by :meth:`RunQuery.matches` exactly as the scan filters them.
@@ -76,8 +79,11 @@ INDEX_NAME = "runs.sqlite3"
 #: stores the manifest identity as decimal TEXT (version 1's INTEGER columns overflowed on an
 #: identity int of 2**63 or more, such as a large inode on some filesystems).
 SCHEMA_VERSION = "2"
-#: How long one SQLite statement waits on another process's write lock before failing over.
+#: How long one SQLite statement of a write or a rebuild waits on another process's write lock.
 BUSY_TIMEOUT_MS = 5000
+#: The same for a lookup, which has the scan to fall back on: the first statement that waits this
+#: long ends the lookup.
+LOOKUP_BUSY_TIMEOUT_MS = 250
 #: Lifecycles after which a run's lookup fields never change again.
 SETTLED_LIFECYCLES = frozenset({"completed", "abandoned"})
 #: Lookups re-taken after repairing stale candidates before the scan answers instead.
@@ -336,7 +342,7 @@ class SqliteIndexRunStore:
             return None
         for repaired in (False, True):
             try:
-                with self._connect() as db:
+                with self._connect(LOOKUP_BUSY_TIMEOUT_MS) as db:
                     return self._answer(db, query, where)
             except sqlite3.Error as exc:
                 if repaired or not _is_corrupt(exc) or not self._reset(blocking=False):
@@ -357,11 +363,16 @@ class SqliteIndexRunStore:
             if not self._reconcile(db, names):
                 return None
             self._refresh_unsettled(db)
-            rows = db.execute(
-                f"SELECT run_id, {_IDENTITY_COLUMNS} FROM runs WHERE "
-                f"(state = '{_INDEXED}' AND {clause}) OR state = '{_OPAQUE}' ORDER BY run_id",
-                params,
-            ).fetchall()
+            with _reading(db):
+                # One snapshot: another process may have reconciled an older listing, or
+                # changed rows, since this one did.
+                if not self._current(db, names):
+                    continue
+                rows = db.execute(
+                    f"SELECT run_id, {_IDENTITY_COLUMNS} FROM runs WHERE "
+                    f"(state = '{_INDEXED}' AND {clause}) OR state = '{_OPAQUE}' ORDER BY run_id",
+                    params,
+                ).fetchall()
             if len(rows) > BROAD_QUERY_ROWS and 2 * len(rows) > len(names):
                 return None
             found: list[dict] = []
@@ -397,25 +408,32 @@ class SqliteIndexRunStore:
             return None
         return f"{len(names)}:{hashlib.blake2b(joined, digest_size=16).hexdigest()}"
 
+    def _current(self, db: sqlite3.Connection, names: list[str]) -> bool:
+        """Whether the index was last reconciled to ``names`` and still has that many rows."""
+        (count,) = db.execute("SELECT COUNT(*) FROM runs").fetchone()
+        return count == len(names) and _meta(db, "listing") == self._fingerprint(names)
+
     def _reconcile(self, db: sqlite3.Connection, names: list[str]) -> bool:
-        """Make the index's runs exactly ``names``: read unseen runs, drop vanished rows.
+        """Make the index cover ``names``: read unseen runs, drop rows of vanished directories.
 
         ``False`` when a name cannot be indexed (the scan answers). The unseen manifests are
         read before the write transaction, so a first build does not hold the write lock while
         it reads the whole store; inside it, the set is recomputed, so a row another process
-        dropped meanwhile is read again rather than lost. After the commit the rows' names equal
-        ``names`` and the recorded fingerprint is theirs."""
+        dropped meanwhile is read again rather than lost. ``names`` was listed before the
+        transaction, so a row outside it is dropped only if its directory is really gone: it may
+        be a run another process added since. The recorded fingerprint is that of ``names``."""
         fingerprint = self._fingerprint(names)
         if fingerprint is None:
             return False
-        if _meta(db, "listing") == fingerprint:
+        if self._current(db, names):
             return True
         known = {run_id for (run_id,) in db.execute("SELECT run_id FROM runs")}
         listed = set(names)
         unseen = {name: self._row(name) for name in names if name not in known}
         with _writing(db):
             known = {run_id for (run_id,) in db.execute("SELECT run_id FROM runs")}
-            db.executemany("DELETE FROM runs WHERE run_id = ?", [(r,) for r in known - listed])
+            gone = [(r,) for r in known - listed if not os.path.isdir(self.runs_dir / r)]
+            db.executemany("DELETE FROM runs WHERE run_id = ?", gone)
             db.executemany(
                 _INSERT_ABSENT,
                 [(unseen.get(name) or self._row(name)).values() for name in sorted(listed - known)],
@@ -460,8 +478,10 @@ class SqliteIndexRunStore:
     def _read(self, run_id: str) -> tuple[ManifestIdentity | None, dict | None]:
         """The manifest and the identity of exactly the version read; the scan's acceptance
         rules (a regular file holding a JSON object for this run, decoded as ``read_text``
-        decodes it). An unreadable file still reports its identity, so it is re-read only once
-        it changes; a special file is never opened (the scan skips it too)."""
+        decodes it). A file with unusable content still reports its identity, so it is re-read
+        only once it changes. A failed read (``OSError``, such as too many open files) says
+        nothing about the content and reports no identity, so the next check reads it again. A
+        special file is never opened (the scan skips it too)."""
         path = self._manifest(run_id)
         identity = self._stat(run_id)
         if identity is None:
@@ -473,7 +493,9 @@ class SqliteIndexRunStore:
                     return None, None
                 identity = _identity_of(st)
                 text = stream.read()
-        except (OSError, ValueError):
+        except OSError:
+            return None, None
+        except ValueError:
             return identity, None
         try:
             value = json.loads(text)
@@ -494,17 +516,15 @@ class SqliteIndexRunStore:
         return self.index_path.with_name(self.index_path.name + ".lock")
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, busy_ms: int = BUSY_TIMEOUT_MS) -> Iterator[sqlite3.Connection]:
         import fcntl
 
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self._lock_path, "a+") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
-            db = sqlite3.connect(
-                self.index_path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None
-            )
+            db = sqlite3.connect(self.index_path, timeout=busy_ms / 1000, isolation_level=None)
             try:
-                db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+                db.execute(f"PRAGMA busy_timeout = {busy_ms}")
                 # A derived cache: WAL's NORMAL sync never corrupts it, at worst it loses the
                 # last commits on power loss, which verification and reconcile then redo.
                 db.execute("PRAGMA synchronous = NORMAL")
@@ -710,3 +730,13 @@ def _writing(db: sqlite3.Connection) -> Iterator[None]:
         db.execute("ROLLBACK")
         raise
     db.execute("COMMIT")
+
+
+@contextmanager
+def _reading(db: sqlite3.Connection) -> Iterator[None]:
+    """One read transaction: every statement inside sees the same snapshot."""
+    db.execute("BEGIN")
+    try:
+        yield
+    finally:
+        db.execute("COMMIT")

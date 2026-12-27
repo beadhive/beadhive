@@ -117,10 +117,15 @@ def test_a_non_writer_lists_and_shows_gates_as_reads(frame, capsys, where, mode)
     supersede, resume, approve, bounce) run off the writer like any read: no open decision, no
     identity, no readiness warning."""
     hive = frame("open", mode, where)
-    for args in (["gate", "list", "--limit", "0", "--all"], ["gate", "show", "os-g1"]):
+    reads = (
+        ["gate", "list", "--limit", "0", "--all"],
+        ["gate", "show", "os-g1"],
+        ["sql", "SELECT id FROM issues"],  # the narrowing gate lookup (bh-s0g8rw)
+    )
+    for args in reads:
         result = engine.BdEngine().invoke([*args, "--json"], cwd=hive, capture=True)
         assert result.returncode == 0, result.stderr
-    assert [_bd_args(c)[:2] for c in frame.calls] == [["gate", "list"], ["gate", "show"]]
+    assert [_bd_args(c)[:-1] for c in frame.calls] == list(reads)
     assert "⚠" not in capsys.readouterr().err
 
 
@@ -146,7 +151,11 @@ def test_an_intake_hold_gate_is_seen_off_the_writer_and_refuses_the_claim(frame,
     monkeypatch.setattr(bd, "_run", run)
     with pytest.raises(typer.Exit):
         work_logic._guard_not_held_report(BEAD, hive)
-    assert _bd_args(frame.calls[0])[:2] == ["gate", "list"]
+    # The narrowing query reaches bd off the writer (not refused as a write); this fake cannot
+    # answer it, so the listing follows.
+    query, listing = (_bd_args(c) for c in frame.calls[:2])
+    assert query[0] == "sql" and query[1].startswith("SELECT ")
+    assert listing[:2] == ["gate", "list"]
 
 
 # ---- rows: review state -------------------------------------------------------------------------

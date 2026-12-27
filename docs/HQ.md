@@ -1259,6 +1259,28 @@ verified read of the committed snapshot per process, as before.
 A byte-identical HOST file is also schema-checked once per installed code instead of once per
 command. `BH_HQ_CONFIG_CACHE=off` turns both off.
 
+#### Remembered validation passes {#config-validation-passes}
+
+A read that misses the cache still asks HQ for everything, but in `trusted` authority mode it does
+not validate the same bytes twice (bh-kynhns). Under `$BH_HOME/state/hq-config-verdicts/` (owner-only,
+SHA-256 digests and source names, no config values) a `bh` process records that a check passed:
+
+- each committed document's own syntax, schema and secret checks, keyed by the exact ordered paths
+  and contents;
+- settings validation of the fleet mapping and of the merged mapping, keyed by exactly what the
+  validator was handed.
+
+A record counts only for the same installed code and `HOME`, and only while every `beadhive`
+module that was loaded when it was written has the same content. A process neither uses nor writes
+a record once one of those files, or its installed distributions, changed after it started, so code
+replaced underneath a running process cannot vouch for the new code. A check that warned is not
+stored, so every process gives the warning. Only a pass is stored. Still run
+on every read: the connection and identity checks, the head, document hashes, the publication
+digest and witness, the restore floor, the partition and cross-document checks and the fleet-only
+HOST override refusal. Publication, seeding and repair always validate. A missing, damaged,
+oversized, foreign or group-accessible record means full validation, never an error. A `signed`
+host, and `BH_HQ_CONFIG_CACHE=off`, neither read nor write one.
+
 #### Schema 2: the fields a native reader re-checks {#config-cache-schema-2}
 
 From bh-dxg2hd the entry is schema 2. Besides Python's own fields it records what a native `bh`
