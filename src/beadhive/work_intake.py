@@ -40,8 +40,9 @@ def load_hooks(cfg) -> None:
     if not enabled:
         return
     try:
-        from . import intake_services  # noqa: F401 - imported for the hooks
-    except ImportError as exc:
+        # state: the hooks' label check reads it, through registry.closed_dimensions
+        from . import intake_services, state  # noqa: F401 - imported for the hooks
+    except Exception as exc:  # noqa: BLE001 - a half-written file too, not only a missing one
         typer.echo(
             f"✗ intake.external.enabled is on, but intake could not be loaded: {exc}\n"
             f"  Nothing was changed. Repair the install, or set intake.external.enabled to false.",
