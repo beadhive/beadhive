@@ -91,6 +91,8 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_intake_milestones_int.py",
         "tests/test_merge_slot.py",
         "tests/test_source_compiles_clean.py",
+        "tests/test_swarm_list.py",
+        "tests/test_swarm_list_int.py",
         "tests/test_unread_gates.py",
     ),
     # The optional Gas City runtime (bh-1kvun): root never imports it; these root tests pin its

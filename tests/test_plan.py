@@ -1557,7 +1557,7 @@ def test_status_list_unset_kickoff_shows_dash(hive, monkeypatch):
     assert "—" in result.output
 
 
-def test_status_list_uses_two_bd_calls_and_preserves_legacy_rendering(hive, monkeypatch):
+def test_status_list_uses_fixed_bd_calls_and_preserves_legacy_rendering(hive, monkeypatch):
     """Swarm count does not change call count; batching changes no output bytes."""
     swarms = [
         {
@@ -1586,7 +1586,8 @@ def test_status_list_uses_two_bd_calls_and_preserves_legacy_rendering(hive, monk
     )
     assert rendered == expected
     calls = [args for _actor, args in fb.calls]
-    assert len(calls) == 2
+    assert len(calls) == 3  # the fake leaves the query unanswered; test_swarm_list.py answers it
+    assert sum(args[:1] == ["sql"] for args in calls) == 1
     assert sum(args[:2] == ["swarm", "list"] for args in calls) == 1
     assert sum(args[:1] == ["list"] and "--id" in args for args in calls) == 1
     assert not any(args[:1] == ["state"] for args in calls)

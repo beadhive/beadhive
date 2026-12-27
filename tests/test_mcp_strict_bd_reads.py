@@ -20,10 +20,12 @@ MCP tests are gated behind importorskip so CI stays green without the [mcp] extr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import pytest
 
 from beadhive import bd as bd_mod
+from beadhive import bd_cli as bd_cli_mod
 from beadhive import config as config_mod
 from beadhive import mcp as mcp_mod
 from beadhive import registry as registry_mod
@@ -145,6 +147,20 @@ def test_a_gate_read_with_no_bd_raises_only_inside_strict_reads(monkeypatch, tmp
     with pytest.raises(bd_mod.BinaryMissing):
         with bd_mod.strict_reads():
             work_logic_mod.gate_listing(tmp_path, bead)
+
+
+@pytest.mark.parametrize("surface", [True, False], ids=["strict-reads", "strict-argument"])
+def test_a_swarm_list_with_no_bd_raises_when_strict(monkeypatch, tmp_path, surface):
+    """The query that asks first swallows its failure, so ``bd swarm list`` has to raise
+    (bh-p09pbu)."""
+    _absent_bd(monkeypatch)
+    routes = bd_cli_mod.routes(tmp_path)
+
+    assert routes.swarm_list() is None
+
+    with pytest.raises(bd_mod.BinaryMissing):
+        with bd_mod.strict_reads() if surface else contextlib.nullcontext():
+            routes.swarm_list(strict=not surface)
 
 
 def test_schedule_payload_stops_blaming_the_epic_for_the_missing_binary(monkeypatch, tmp_path):
