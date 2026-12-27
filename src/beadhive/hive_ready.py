@@ -669,7 +669,7 @@ def _schema_version_check(entry, root: Path) -> Check:
         return Check("bd schema version", False, "warn", f"malformed fleet entry — {exc}")
     hq_dir = config.hq_dir()
     if not (hq_dir / ".beads").is_dir():
-        return Check("bd schema version", False, "na", "no Factory HQ — `bh hq init`")
+        return Check("bd schema version", False, "na", "no HQ — not recorded (none needed)")
     local = dolt_health.local_bd_schema_version()
     if local.version is None:
         if local.reason_code in dolt_health.PROBE_FAILURE_REASONS:
@@ -763,15 +763,17 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
         checks.append(Check("dolt remote", False, "na", "no internal store to compare"))
     else:
         checks.append(_dolt_remote_check(cfg, entry, root))
-    # Escalation parent: every host needs a kind=hq hive so `bh escalate` always has a
-    # target — 'escalation parent: none' is on track to become invalid config (bh-ufne).
+    # Escalation parent: where `bh escalate` files. Never required — one machine needs no HQ
+    # (bh-73dtoo), so its absence is information and the line stays green.
     hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
     checks.append(
-        _required(
+        Check(
             "escalation parent",
-            hq_entry is not None,
-            f"HQ registered (kind={registry.HQ_KIND})",
-            f"no kind=hq hive — `{config.BINARY_ALIAS} hq init`",
+            False,
+            "ok",
+            f"HQ registered (kind={registry.HQ_KIND})"
+            if hq_entry is not None
+            else "no HQ — none is needed on one machine",
         )
     )
     checks.append(_runtime_check(cfg, entry))

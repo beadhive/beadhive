@@ -28,19 +28,19 @@ validation gate, intentional).
 
 No-HQ path (bh-ufne): consent-prompted auto-init, never lose the signal
 -----------------------------------------------------------------------
-Every host SHOULD have an HQ as part of initial setup, so when no kind=hq hive is registered
-the command OFFERS to stand one up: on an interactive TTY it confirms
-"no HQ store is registered — initialize one now?" (default yes) and, on consent, runs the
-``hq init`` core (``hq.init_store`` — a direct call, never a subprocess) then files the
-escalation there normally.  On decline — or in a non-interactive context where prompting is
-impossible — the full escalation content (title, tool, actor/role) is printed with a clear
-WARNING that it was NOT filed anywhere, and the command exits nonzero.  The signal is never
-silently lost, and it is never silently filed somewhere unexpected: filing into the local
-rig's own intake is explicitly REJECTED as a default.
+An HQ is optional (one machine needs none), but escalating is a feature that needs one, so when no
+kind=hq hive is registered the command OFFERS to stand up a local one: on an interactive TTY it
+confirms "no HQ store is registered — initialize one now?" (default yes) and, on consent, runs the
+``hq init`` core (``hq.init_store`` — a direct call, never a subprocess) then files the escalation
+there normally. On decline — or in a non-interactive context where prompting is impossible — the
+full escalation content (title, tool, actor/role) is printed with a clear WARNING that it was NOT
+filed anywhere, and the command exits nonzero. The signal is never silently lost, and it is never
+silently filed somewhere unexpected: filing into the local rig's own intake is explicitly REJECTED
+as a default.
 
 Direction (future): escalation routing chains may become configurable (different escalation
-parents per hive), but 'escalation parent: none' is intended to become INVALID hive
-configuration — ``hive onboard`` / ``hive ready`` already surface the missing HQ.
+parents per hive). Having no parent stays valid (bh-73dtoo): ``hive onboard`` / ``hive ready``
+report it as information, and only this verb says that nothing was filed.
 
 Routing is FLAT → HQ only.  The up-chain auto-routing upgrade is deferred and is a
 smart-target change to this verb, not a rewrite of the write path.
@@ -105,10 +105,10 @@ def _is_interactive() -> bool:
 def _offer_hq_init() -> bool:
     """Consent-prompted HQ auto-init (bh-ufne). True iff the HQ was stood up.
 
-    Interactive TTY only; the prompt defaults to yes (every host SHOULD have an HQ from
-    initial setup). On consent, calls the ``hq init`` core (``hq.init_store``) directly —
-    never a subprocess. ``hub.sync`` failures inside ``init_store`` do not block filing:
-    the durable store exists locally once it returns."""
+    Interactive TTY only; the prompt defaults to yes (the user just asked to file something that
+    needs an HQ, and the store is local). On consent, calls the ``hq init`` core
+    (``hq.init_store``) directly — never a subprocess. ``hub.sync`` failures inside ``init_store``
+    do not block filing: the durable store exists locally once it returns."""
     if not _is_interactive():
         return False
     if not typer.confirm("no HQ store is registered — initialize one now?", default=True):

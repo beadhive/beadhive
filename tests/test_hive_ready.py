@@ -51,7 +51,7 @@ def _register(
         entry["furnish"] = furnish
     cfg.setdefault("managed_repos", []).append(entry)
     if hq:
-        # A registered escalation parent (kind=hq) is a required check (bh-ufne).
+        # A registered escalation parent (kind=hq); optional (bh-73dtoo).
         cfg["managed_repos"].append(
             {
                 "provider": "local",
@@ -175,23 +175,23 @@ def test_zero_footprint_hive_is_not_ready_when_the_plugin_is_not_installed(world
     assert "not ready" in out
 
 
-def test_missing_hq_escalation_parent_fails(world, capsys):
-    """No kind=hq hive registered → the required escalation-parent check fails the gate,
-    pointing at `bh hq init` (bh-ufne)."""
+def test_no_hq_leaves_the_hive_ready_and_says_none_is_needed(world, capsys):
+    """One machine needs no HQ (bh-73dtoo): the line is green and suggests no command."""
     _make_ready(world, hq=False)
 
-    assert _run(verbose=True) == 1
+    assert _run(verbose=True) == 0
     out = capsys.readouterr().out
-    assert "✗ escalation parent" in out
-    assert "hq init" in out
+    assert "✓ escalation parent" in out and "none is needed on one machine" in out
+    assert "hq init" not in out
 
 
 def test_hq_escalation_parent_check_line_ok(world, capsys):
-    """With a registered HQ the escalation-parent line is green under # Required."""
+    """With a registered HQ the line is green and names it."""
     _make_ready(world)
 
     assert _run(verbose=True) == 0
-    assert "✓ escalation parent" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "✓ escalation parent" in out and "HQ registered" in out
 
 
 def test_prime_md_presence_warns_but_never_fails(world, capsys):

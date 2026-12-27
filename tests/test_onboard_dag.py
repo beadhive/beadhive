@@ -104,23 +104,25 @@ def test_existing_clean_folder_runs_full_dag_in_order(world, synced, monkeypatch
     assert registry.find_entry(config.load(), "github", "acme", "widget") is not None
 
 
-def test_onboard_warns_fenced_when_no_hq_registered(world, synced, monkeypatch, capsys):
-    """No kind=hq hive → the hq-parent step records a fenced warning pointing at `bh hq init`
-    (non-fatal: onboarding completes, exit stays 0, nothing is auto-created) (bh-ufne)."""
+def test_onboard_without_an_hq_says_none_is_needed_and_warns_nothing(
+    world, synced, monkeypatch, capsys
+):
+    """No kind=hq hive is normal on one machine (bh-73dtoo): information, no warning, no command
+    to run, and nothing is created."""
     target = _make_repo(world)
     monkeypatch.setattr(registry, "classify", lambda *a, **k: "personal-or-prototype")
     ctx = _ctx(world, target)
 
-    plan = onboard.run_onboard(ctx)  # no typer.Exit — the warning never fails the onboard
+    plan = onboard.run_onboard(ctx)
 
     assert "hq-parent" in plan.steps_run
-    assert any("hq init" in w for w in plan.warnings)
-    assert plan.registered is True and plan.hub_synced is True  # everything else still ran
-    # No HQ was auto-created during onboard.
+    assert plan.warnings == []
+    assert plan.registered is True and plan.hub_synced is True
     assert registry.hive_of_kind(config.load(), registry.HQ_KIND) is None
     out = capsys.readouterr()
-    assert "hq init" in out.err  # step-time fence
-    assert "⚠" in out.out  # summarized in the rendered plan
+    assert "no HQ — none is needed on one machine" in out.out
+    assert "hq init" not in out.out + out.err
+    assert "escalation" not in out.err
 
 
 def test_onboard_no_hq_warning_when_hq_registered(world, synced, monkeypatch):
