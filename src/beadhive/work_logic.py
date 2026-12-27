@@ -1430,15 +1430,68 @@ def gate_rows(bead, cwd) -> list[dict]:
 _KICKOFF_EPIC = re.compile(r"^kickoff ([\w-]+(?:\.[\w-]+)*)")
 
 
+#: A description of bh's own PR landing gate: bd's header line, then exactly the reason
+#: `_ensure_pr_gate` has written since PR landing exists (``pr-merge`` + `_pr_ref`), and no more.
+_OWN_PR_MERGE = re.compile(r"\A[^\n]*\n\nReason: pr-merge PR(?: #\d+)?(?: https?://\S+)?\s*\Z")
+
+#: The bead an ``bd gate create --blocks`` gate blocks, from the header bd writes.
+_BLOCKED = re.compile(r"\A[^\n]* blocking ([\w.-]+)\n")
+
+
+def is_own_pr_merge_gate(gate) -> bool:
+    """True for the gate a `landing: pr` merge opened itself, which its re-run gets past. Its
+    type and its whole reason must match: other wording that mentions ``pr-merge`` is someone
+    else's gate and blocks."""
+    return str(gate.get("await_type") or "") == "gh:pr" and bool(
+        _OWN_PR_MERGE.match(str(gate.get("description") or ""))
+    )
+
+
+def _bd_line(rest: str) -> str:
+    return f"`BH_BD_PASS_ENABLED=1 {config.BINARY_ALIAS} bd {rest}`"
+
+
+def _blocked_by(g: dict, bead) -> str:
+    """The bead gate `g` blocks, which is not always the one its text was found by."""
+    found = _BLOCKED.match(str(g.get("description") or ""))
+    return found[1] if found else str(bead)
+
+
+def _review_way_out(g: dict, bead) -> str:
+    waits = str(g.get("await_type") or "human")
+    if waits == "human":
+        return f"not approved yet — `{config.BINARY_ALIAS} work approve {bead}`"
+    if waits == "gh:pr":
+        return f"waits on its PR — once merged, `{config.BINARY_ALIAS} work land {bead}`"
+    return f"waits on a {waits} condition — once met, {_bd_line('gate check')}"
+
+
+def report_open_gates(bead, cwd) -> None:
+    """Name, in one line, the gates still open on a bead that was just closed because its code
+    had already landed. A report only: it never refuses and never changes the exit code."""
+    try:
+        gates = read_bead_gates(bead, cwd)
+    except Exception:  # noqa: BLE001 - the close is done; a failed report must not fail the verb
+        gates = None
+    if gates is None:
+        typer.echo(f"⚠ {bead} is closed; its gates could not be read", err=True)
+        return
+    named = [
+        f"{g.get('id', '?')} ({_gate_kind(g)}: {_gate_reason(g)})"
+        for g in gates
+        if str(g.get("status")) == "open"
+    ]
+    if named:
+        typer.echo(f"⚠ {bead} is closed with open gate(s): {', '.join(named)}", err=True)
+
+
 def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
     """Append one classified refusal line for open gate `g` onto `lines` — the per-gate
     kind/wording tail of `open_gate_lines`'s loop, pulled out to shrink its CCN (bh-3oq2.5)."""
     gid = str(g.get("id") or "?")
     kind = _gate_kind(g)
     if kind == "review":
-        lines.append(
-            f"  - review gate {gid}: not approved yet — `{config.BINARY_ALIAS} work approve {bead}`"
-        )
+        lines.append(f"  - review gate {gid}: {_review_way_out(g, bead)}")
     elif kind == "security":
         lines.append(
             f"  - security gate {gid}: needs a warden — "
@@ -1452,7 +1505,8 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
     elif kind == "intake-hold":
         lines.append(
             f"  - intake-hold gate {gid}: held report — no seat approves it; "
-            "only the intake module's close resolves it"
+            "only the intake module's close resolves it: if the report is to be turned down, "
+            f"`{config.BINARY_ALIAS} work reject {_blocked_by(g, bead)} --reason <why>`"
         )
     elif kind == "kickoff" and (epic := _KICKOFF_EPIC.search(_gate_reason(g))):
         lines.append(
@@ -1460,18 +1514,21 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
             f"`{config.BINARY_ALIAS} plan approve {epic[1]}`"
         )
     else:
-        lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)}")
+        lines.append(
+            f"  - {kind} gate {gid}: {_gate_reason(g)} — read it ({_bd_line(f'show {gid}')}); "
+            f"once what it waits for is done, {_bd_line(f'gate resolve {gid}')}"
+        )
 
 
-def open_gate_lines(bead, cwd, skip_marker="", *, rows=None) -> list[str]:
+def open_gate_lines(bead, cwd, own_pr_merge=False, *, rows=None) -> list[str]:
     """One refusal line per OPEN gate blocking `bead`, classified by kind, so the merger sees
     WHY the merge is blocked and who clears it: review (not approved — `work approve`),
     security (needs a warden), anything else by id + reason snippet. Empty when nothing blocks.
     Deliberately BROAD — ANY open gate counts, not just review: that breadth is what lets the
     warden's `security:*` gate block the merge in parallel with review (do not narrow it).
-    `skip_marker` is the one explicit opt-out: a description substring for gates the CALLER
-    itself owns and re-drives (the pr landing path's own `pr-merge` gate must not block an
-    idempotent re-run of that same path)."""
+    `own_pr_merge` is the one explicit opt-out, for the caller that owns and re-drives the pr
+    landing: that path's own gate (`is_own_pr_merge_gate`) must not block its idempotent
+    re-run."""
     gates = read_bead_gates(bead, cwd, rows=rows)
     if gates is None:
         refuse_unread_gates(bead)
@@ -1479,7 +1536,7 @@ def open_gate_lines(bead, cwd, skip_marker="", *, rows=None) -> list[str]:
     for g in gates:
         if str(g.get("status")) != "open":
             continue
-        if skip_marker and skip_marker in str(g.get("description") or "").lower():
+        if own_pr_merge and is_own_pr_merge_gate(g):
             continue
         _append_gate_line(g, bead, lines)
     return lines

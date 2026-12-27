@@ -964,6 +964,36 @@ def test_finish_conflict_on_re_merge_bounces_the_epic_and_leaves_the_remote(
     assert fakebd.states["mr-1"]["review"] == "changes-requested"
 
 
+def test_a_gate_opened_during_validation_lands_and_pushes_nothing_in_shared_mode(
+    hive, fakebd, monkeypatch, capsys
+):
+    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1"]["issue_type"] = "epic"
+    _share(hive, monkeypatch)
+    before = _sha(hive.main), _sha(hive.remote)
+    validate = work._validate_molecule_checkout
+
+    def validating(*args, **kwargs):
+        fakebd.gates.append(
+            {
+                "id": "late",
+                "status": "open",
+                "description": "Ad-hoc gate blocking mr-1\n\nReason: security: scan",
+            }
+        )
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(work, "_validate_molecule_checkout", validating)
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        work.finish(epic="mr-1", hive="myrepo")
+
+    assert "security gate late" in capsys.readouterr().err
+    assert (_sha(hive.main), _sha(hive.remote)) == before
+    assert fakebd.beads["mr-1"]["status"] != "closed"
+
+
 # ---- local mode and the group boundary --------------------------------------------------------
 
 

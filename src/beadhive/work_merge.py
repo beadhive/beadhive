@@ -80,12 +80,12 @@ def impl__close_swarm_bead(api, epic, main):
 
 
 def impl__pr_merge_gates(api, bead, main):
-    """The OPEN `pr-merge` gates blocking `bead` — the landing-PR analog of `review_gates`
-    (same description-marker selector convention, bh-c3il)."""
+    """The OPEN gates a PR landing of `bead` opened itself (`is_own_pr_merge_gate`): the ones a
+    re-run reuses and `work land` resolves."""
     return [
         g
         for g in api.work_logic._bead_gates(bead, main)
-        if str(g.get("status")) == "open" and "pr-merge" in str(g.get("description") or "").lower()
+        if str(g.get("status")) == "open" and api.work_logic.is_own_pr_merge_gate(g)
     ]
 
 
@@ -201,9 +201,7 @@ def _guard_epic_gates(api, cfg, entry, epic, main, *, rows=None):
     these gates hold nothing back by themselves. The PR landing's own `pr-merge` gate is open by
     design, and a re-run must get past it."""
     landing_pr = api.config.work_landing(cfg, entry) == "pr"
-    gate_lines = api.work_logic.open_gate_lines(
-        epic, main, skip_marker="pr-merge" if landing_pr else "", rows=rows
-    )
+    gate_lines = api.work_logic.open_gate_lines(epic, main, own_pr_merge=landing_pr, rows=rows)
     if gate_lines:
         api.typer.echo(
             f"✗ {epic}: open gate(s) block the land:\n" + "\n".join(gate_lines), err=True
@@ -649,6 +647,7 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
             err=True,
         )
         raise api.typer.Exit(1)
+    api.work_logic.report_open_gates(epic, main)
     cleaned = ", tore down the seat, deleted the container" if reclaimed else ""
     api.typer.echo(
         f"✓ molecule {epic} was already landed ({mol_branch} → {base}) — reconciled "
@@ -1147,6 +1146,7 @@ def impl_land(api, bead, hive):
             err=True,
         )
         raise api.typer.Exit(1)
+    api.work_logic.report_open_gates(bead, main)
     api._clear_review_label(bead, data, main)
     reclaimed = True
     if api._is_epic(data):
@@ -1325,9 +1325,7 @@ def impl__guard_bead_merge_gates(api, bead, main, landing_pr, gates=None):
     if api.bd.state(bead, "review", main) == "changes-requested":
         api.typer.echo(f"✗ {bead} has changes-requested — resume & resubmit, don't merge", err=True)
         raise api.typer.Exit(1)
-    gate_lines = api.work_logic.open_gate_lines(
-        bead, main, skip_marker="pr-merge" if landing_pr else "", rows=gates
-    )
+    gate_lines = api.work_logic.open_gate_lines(bead, main, own_pr_merge=landing_pr, rows=gates)
     if gate_lines:
         api.typer.echo(
             f"✗ {bead}: open gate(s) block the merge:\n" + "\n".join(gate_lines), err=True
@@ -1623,6 +1621,7 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
             err=True,
         )
         raise api.typer.Exit(1)
+    api.work_logic.report_open_gates(bead, main)
     _reap_accepted_safety_refs(api, entry, branch, boundary="merge reconcile")
     _reap_backups_after_land(api, cfg, entry, main, [bead], base)
     api.typer.echo(

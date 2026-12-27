@@ -653,6 +653,9 @@ def _reconcile_landed_group(
         worktree.reclaim_merged(hive, branch)
     for m, blockers in kept_open.items():
         typer.echo(work_logic.kept_open_line(m, blockers))
+    for m in members:
+        if outcomes[m][0]:
+            work_logic.report_open_gates(m, main)
     if failed:
         typer.echo(
             f"✗ batch {group} is ALREADY MERGED ({branch} → {base}) but these members could not "
