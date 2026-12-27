@@ -509,7 +509,7 @@ class ReviewCommands:
             if not open_review:
                 self._refuse_intake_hold(run, bead, gates)
                 bounced = self._bounced_under(issue, gates)
-                bounced += self._lookalikes(gates)
+                bounced += self._lookalikes(gates, self._policy.cli_name)
                 raise run.fail(f"✗ no open review gate for {bead} — nothing to approve{bounced}")
             self._guard_human(run, bead, open_review)
             self._guard_self_review(run, bead, actor, _text(issue.assignee).strip())
@@ -539,7 +539,7 @@ class ReviewCommands:
         return f" (the review changed: gate {newest[-1].id}: {newest[-1].close_reason})"
 
     @staticmethod
-    def _lookalikes(gates: Sequence[Gate]) -> str:
+    def _lookalikes(gates: Sequence[Gate], cli: str) -> str:
         """What a refusal for want of a review gate adds when an open gate only reads like one:
         which, why it is not one, and how it is closed (bh-ngsnbe)."""
         ids = [
@@ -549,10 +549,11 @@ class ReviewCommands:
         ]
         if not ids:
             return ""
+        resolve = f"`BH_BD_PASS_ENABLED=1 {cli} bd gate resolve <id>`"
         return (
-            f" (open gate(s) {', '.join(ids)} read like review gates but are not: the reason "
-            "is not exactly what `bh work submit` writes, so no approve closes them; read each, "
-            "then `BH_BD_PASS_ENABLED=1 bh bd gate resolve <id>` once what it waits for is done)"
+            f" (open gate(s) {', '.join(ids)} read like review gates but are not: the reason is "
+            f"not exactly what `{cli} work submit` writes, so no approve closes them; read each, "
+            f"then {resolve} once what it waits for is done)"
         )
 
     @staticmethod
