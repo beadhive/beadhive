@@ -473,6 +473,30 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
      or detached HEAD commits.
    - `BLOCKED` — structural problem (`NOT_A_REPO`, or repo empty with no commits and no
      origin); cannot assess retirement safety.
+
+   The assessment starts no server: the remotes of a Beads store inside the clone are read
+   from its files with the `dolt` command. A store whose remotes cannot be read is
+   `NEEDS_BACKUP`.
+
+   A Dolt server is **the clone's own** only if it runs inside the clone and every data and
+   settings folder it uses (`--data-dir`, `--multi-db-dir`, `--doltcfg-dir`, `data_dir` and
+   `cfg_dir` of its `--config` file, databases linked into its data folder) is inside the clone
+   and outside the shared server's folder, links followed. The run stops such a server (SIGTERM)
+   right before the clone is moved or deleted, names the nested clone or worktree when the store
+   is one's, and refuses if it does not stop. A refused run stops nothing. A server that runs in
+   the clone and serves data elsewhere is left running and does not refuse the run. Any other
+   server that uses something inside the clone is never stopped and refuses the run. Where `bh`
+   cannot tell (a folder or config file it may not read, an option it does not know, or no
+   process list) it signals nothing and the run refuses unless `--confirm`. The config file is
+   read as it is now, so the database files a server holds open are looked at too: one outside
+   the clone means it is not the clone's own. A server that starts between the last look and
+   the move, or while `--purge` deletes, is not seen. Nor is another user's server
+   whose folder cannot be read, unless it names a path inside the clone, on its
+   command line or in a config file `bh` can read. That covers one started inside the clone with
+   no path argument (under `sudo`, say), one whose config file `bh` cannot read but which points
+   into the clone, and one that reaches the clone only by a relative path or a link from
+   outside; none of them is stopped or refuses the run. `bh hive archive prune` uses the same
+   check, with the same limits.
 2. **Backup or consent gate** — `SAFE` proceeds. `NEEDS_BACKUP` requires `--backup` or
    `--confirm`. `BLOCKED` requires `--confirm`. After `--backup`, retire RE-ASSESSES; if
    the repo is not provably `SAFE` afterward, it refuses again (add `--confirm` to accept
@@ -588,7 +612,9 @@ checked first and **kept** when deleting it would lose something:
   uncommitted changes, branches, tags or stashes no remote-tracking ref has, or other files
   beside the databases. This is read from the files; no server is started. Tables Dolt ignores
   are never pushed and are not asked about;
-- a deleted worktree's record that holds something.
+- a deleted worktree's record that holds something;
+- a Dolt server running on the archive, or not being able to tell. `bh` stops no server here:
+  `--discard` deletes the archive all the same, names the pid and leaves the process running.
 
 Two things do not keep an archive; the prune says them and goes on, with the same exit status:
 

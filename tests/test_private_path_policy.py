@@ -394,6 +394,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # Read before an archived clone is deleted (bh-67gav6): Dolt's own store marker names a
     # database inside it; nothing is created there.
     | _owned("adapters/dolt_offline.py", "unpushed", ".dolt")
+    | _owned("adapters/dolt_offline.py", "_databases", ".dolt")
     # The host runtime release store (docs/HOST-RUNTIME.md, bh-vukgy5): the seal and the
     # `.inuse` lock file live inside $BH_HOME/releases/<v>, a release directory, not a repo.
     | _owned("host_runtime_reader.py", "read_seal", ".bh-release")

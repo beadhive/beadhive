@@ -1937,6 +1937,16 @@ def _retire_event_text(result, event) -> str:
         return f"  worktree: {verb} {facts['path']}"
     if code == "unique_files":
         return f"✗ refusing: {facts['path']}: {facts['reason']}"
+    if code == "cannot_remove":
+        return f"✗ refusing: {facts['path']}: {facts['reason']}; nothing was removed or changed"
+    if code == "server_refused":
+        return f"✗ refusing: {facts['path']}: {facts['reason']}"
+    if code == "server_would_stop":
+        return f"  dolt server: would stop the clone's own ({facts['pids']})"
+    if code == "server_stopped":
+        return f"  dolt server: stopped the clone's own ({facts['pids']})"
+    if code == "server_unknown":
+        return f"  dolt server: could not tell ({facts['reason']}); --confirm accepts that"
     if code == "discard_hint":
         return (
             "  nothing was removed or changed; save what you need, or delete it with: "

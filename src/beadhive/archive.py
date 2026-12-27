@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import precious, registry, safety
+from . import precious, registry, safety, store_locator
 from .adapters import dolt_offline
 
 #: How long the check of one archive may take before it counts as unfinished.
@@ -174,6 +174,13 @@ def what_it_holds(cfg, clone: Path, triplet: str) -> list[str]:
     loss = replace(loss, files=tuple(files))
     holds = [loss.describe(offer_discard=False)] if loss else []
     holds += unproven
+    running = dolt_offline.servers(clone, store_locator.shared_server_dir())
+    if pids := sorted(running.inside + running.pointed):
+        holds.append(
+            f"a Dolt server runs on it (pid {', '.join(map(str, pids))}), which bh does not stop"
+        )
+    if running.unknown:
+        holds.append(f"could not tell whether a Dolt server runs on it: {running.unknown}")
     assessment = safety.assess_retire(
         clone,
         unique_only=True,
