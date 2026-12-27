@@ -179,6 +179,8 @@ class FakeQueueService:
                     "capabilities": sorted(QUEUE_CAPABILITIES),
                 },
             )
+        if request.url.params.get("assignee") == "bh:readiness-probe":
+            return httpx.Response(200, json={"items": [], "has_more": False})
         if path == "/v0/beads/ready":
             return httpx.Response(200, json={"items": self.rows, "has_more": False})
         if path == "/v0/beads/issues" and request.method == "GET":

@@ -204,7 +204,7 @@ def _api(store: Store) -> httpx.MockTransport:
                     "capabilities": sorted(REVIEW_CAPABILITIES),
                 },
             )
-        if path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         bead = path.split("/")[4]
         body = json.loads(request.content or b"{}")

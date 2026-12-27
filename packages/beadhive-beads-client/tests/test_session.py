@@ -62,8 +62,6 @@ def test_negotiation_stamps_project_and_returns_generated_page() -> None:
         if request.url.path == "/v0/beads/context":
             return httpx.Response(200, json=context())
         assert request.headers["Bd-Project-Id"] == "expected"
-        if request.url.path == "/v0/beads/ready":
-            return httpx.Response(200, json={"items": [], "has_more": False})
         return httpx.Response(200, json={"items": [], "has_more": False})
 
     with BeadsSession(
@@ -143,7 +141,7 @@ def test_negotiation_tolerates_a_pre_signal_server_and_sends_both_headers(
     assert CLIENT_WIRE_REVISION == 2
     assert all(r.headers["Bd-Wire-Revision"] == "2" for r in seen)
     paths = [r.url.path for r in seen]
-    assert paths[:3] == ["/healthz", "/v0/beads/context", "/v0/beads/ready"]
+    assert paths[:3] == ["/healthz", "/v0/beads/context", "/v0/beads/issues"]
     # The project stamp follows the handshake, which is where the id is learned.
     assert "Bd-Project-Id" not in seen[1].headers
     assert all(r.headers["Bd-Project-Id"] == "expected" for r in seen[2:])
@@ -386,7 +384,7 @@ def test_typed_problem_and_ambiguous_write_are_distinct() -> None:
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/v0/beads/context":
             return httpx.Response(200, json=context())
-        if request.url.path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         if request.method == "GET":
             return httpx.Response(
@@ -621,7 +619,7 @@ def test_get_issue_asks_for_dependents_only_when_told_to() -> None:
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/v0/beads/context":
             return httpx.Response(200, json=context())
-        if request.url.path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         row = {
             "id": "x-1",
@@ -675,7 +673,7 @@ def test_batch_apply_posts_the_ordered_plan_and_resolves_keys() -> None:
             ctx = context()
             ctx["capabilities"] = [*CAPABILITIES, "issues.batchApply"]
             return httpx.Response(200, json=ctx)
-        if request.url.path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         assert request.url.path == "/v0/beads/issues:batchApply"
         assert request.method == "POST"
@@ -801,7 +799,7 @@ def _settings_session(seen: list[httpx.Request], capabilities: list[str]) -> Bea
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/v0/beads/context":
             return httpx.Response(200, json={**context(), "capabilities": capabilities})
-        if request.url.path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         if request.url.path == "/v0/beads/config":
             items = [
@@ -906,7 +904,7 @@ def _gated_session(
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path == "/v0/beads/context":
             return httpx.Response(200, json=served)
-        if request.url.path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         answer = table[(request.method, request.url.path)]
         if isinstance(answer, Exception):
@@ -1134,7 +1132,7 @@ def test_a_refused_gated_write_is_a_typed_problem() -> None:
             return httpx.Response(
                 200, json={**context_v14(), "capabilities": [*CAPABILITIES, "issues.heartbeat"]}
             )
-        if request.url.path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         return httpx.Response(409, json=problem)
 

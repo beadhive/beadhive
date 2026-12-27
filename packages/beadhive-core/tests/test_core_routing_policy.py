@@ -315,6 +315,8 @@ class FakeReady:
                     "rearmed": False,
                 },
             )
+        if path == "/v0/beads/issues":  # the session's readiness read
+            return httpx.Response(200, json={"items": [], "has_more": False})
         assert path == "/v0/beads/ready"
         self.hits.append(int(request.url.params.get("limit", "0")))
         return httpx.Response(200, json={"items": [], "has_more": False})
@@ -339,7 +341,6 @@ def test_call_api_dispatches_the_named_session_method_not_a_generic_transport() 
     with _session(fixture) as session:
         page = TABLE.call_api(session, "work.ready.list", limit=7)
     assert page.items == []
-    # negotiation itself calls list_ready once with limit=1; call_api's own call carries limit=7.
     assert fixture.hits[-1] == 7
 
 

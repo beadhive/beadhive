@@ -570,7 +570,7 @@ class _BatchApplyService:
                     "capabilities": sorted(plan_filing._core().PLANNING_CAPABILITIES),
                 },
             )
-        if path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         assert path == "/v0/beads/issues:batchApply"
         body = json.loads(request.content or b"{}")

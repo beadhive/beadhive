@@ -25,10 +25,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from beadhive import bd, beads_routing
-from beadhive_beads_client import BeadsSession, ExpectedContext, LocalEndpoint
+from beadhive_beads_client import (
+    BeadsSession,
+    ExpectedContext,
+    IncompatibleService,
+    LocalEndpoint,
+    RemoteEndpoint,
+    ServiceProblem,
+)
 from harness import server_store
 
 pytestmark = pytest.mark.real_service
@@ -170,3 +178,66 @@ def test_a_bound_read_sees_the_bd_write_made_before_it(store):
         assert "rsr:written" not in (bd.show(kids[1], hive) or {}).get("labels", [])
         _bd("label", "add", kids[1], "rsr:written", cwd=hive)
         assert "rsr:written" in (bd.show(kids[1], hive) or {}).get("labels", [])
+
+
+_REFUSALS = (IncompatibleService, ServiceProblem, httpx.HTTPError)
+
+
+def _fails(read) -> bool:
+    try:
+        read()
+    except _REFUSALS:
+        return True
+    return False
+
+
+def test_a_session_is_refused_wherever_a_ready_read_would_fail(store):
+    """What opening a session proves (bh-tax7xm). Its readiness read lists for an assignee nobody
+    has; ``bd``'s own suggestion, ``ready?limit=1``, computes all ready work first. Both are asked
+    of one store broken in turn: wherever the ready read fails, the readiness read and the opening
+    of a session fail too."""
+    hive, _epic, _kids, unopened = store
+    expected = unopened.expected
+    token_file = hive / "planted-token"
+    token_file.write_text("planted-token\n")
+    port = _free_port()
+    endpoint = RemoteEndpoint(f"http://127.0.0.1:{port}", "planted-token")
+
+    def opens(to: RemoteEndpoint = endpoint, context: ExpectedContext = expected) -> None:
+        with BeadsSession(to, context):
+            pass
+
+    with BeadsSession(LocalEndpoint(hive, port, token_file=token_file), expected) as session:
+        probe = session._probe_store
+        assert not _fails(probe) and not _fails(opens)
+
+        for token in ("planted-token-wrong", None):
+            assert _fails(lambda t=token: opens(RemoteEndpoint(endpoint.url, t))), token
+        other = ExpectedContext("planted-other", expected.database, repo_root=hive)
+        with pytest.raises(IncompatibleService, match="identity mismatch"):
+            opens(context=other)
+        # the project stamp is checked on the readiness read itself
+        assert session._http is not None
+        stamp = session._http.headers["Bd-Project-Id"]
+        session._http.headers["Bd-Project-Id"] = "planted-other"
+        assert _fails(probe)
+        session._http.headers["Bd-Project-Id"] = stamp
+
+        # a store that cannot be read, one table at a time (``bd sql`` itself needs ``config``
+        # and ``wisps``, so those two could not be put back and are left out)
+        for table in ("issues", "dependencies", "labels", "comments"):
+            _bd("sql", f"RENAME TABLE {table} TO {table}_gone", cwd=hive)
+            try:
+                ready, read = _fails(lambda: session.list_ready(limit=1)), _fails(probe)
+                assert read or not ready, table
+                assert _fails(opens) == read, table
+            finally:
+                _bd("sql", f"RENAME TABLE {table}_gone TO {table}", cwd=hive)
+        assert not _fails(probe)
+
+        server_store.stop_server(hive)  # the store's own server is gone
+        ready, read = _fails(lambda: session.list_ready(limit=1)), _fails(probe)
+        assert read or not ready
+        assert _fails(opens) == read
+
+    assert _fails(opens)  # the service is gone

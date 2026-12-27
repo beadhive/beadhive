@@ -109,7 +109,7 @@ class Service:
                     "capabilities": self.capabilities,
                 },
             )
-        if path == "/v0/beads/ready":
+        if request.url.params.get("assignee") == "bh:readiness-probe":
             return httpx.Response(200, json={"items": [], "has_more": False})
         if path in self.fail:
             return httpx.Response(
@@ -168,8 +168,12 @@ class Service:
         )
 
     def paths(self) -> list[str]:
-        skip = {"/healthz", "/v0/beads/context", "/v0/beads/ready"}
-        return [r.url.path for r in self.requests if r.url.path not in skip]
+        skip = {"/healthz", "/v0/beads/context"}
+        return [
+            r.url.path
+            for r in self.requests
+            if r.url.path not in skip and r.url.params.get("assignee") != "bh:readiness-probe"
+        ]
 
 
 class RecordedBd:
@@ -258,7 +262,11 @@ def test_child_rows_and_children_ride_the_bound_session(tmp_path, service, no_bd
     assert [r["id"] for r in rows] == ["mr-1.1", "mr-1.2", "mr-1.3"]  # dotted stream, closed too
     assert rows[1]["closed_at"] == "2026-01-01T00:00:00Z"
     assert [r["id"] for r in kids] == ["mr-1.3"]  # narrowed to the parent EDGE, open only
-    first, second = [r.url.params for r in service.requests if r.url.path == "/v0/beads/issues"]
+    first, second = [
+        r.url.params
+        for r in service.requests
+        if r.url.path == "/v0/beads/issues" and "assignee" not in r.url.params
+    ]
     assert (first["parent"], first["sort"], first["limit"]) == ("mr-1", "priority", "0")
     assert (first["all"], first["include_infra"]) == ("true", "true")
     assert (second.get("all", "false"), second.get("include_infra", "false")) == ("false", "false")

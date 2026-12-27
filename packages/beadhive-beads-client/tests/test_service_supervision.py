@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, PROBLEM)
         if path == "/v0/beads/context":
             return self.reply(200, context)
-        if path == "/v0/beads/ready":
+        if path == "/v0/beads/issues":
             return self.reply(200, {"items": [], "has_more": False})
         return self.reply(404, dict(PROBLEM, status=404, code="not_found"))
 
