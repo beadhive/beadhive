@@ -81,6 +81,10 @@ def listed_gates(bd: BdTransport, cwd: Any, *, include_resolved: bool) -> list[d
     try:
         result = bd.run([*args, "--json"], cwd, capture=True)
         if result.returncode != 0:
+            # Optional on a transport: only one that can say why a run failed has it. Root's
+            # raises here for an absent bd under strict reads, which is never "no gates".
+            if failed := getattr(bd, "failed_read", None):
+                failed(result, cwd)
             return None
         rows = json.loads(result.stdout or "")
     except (OSError, ValueError, subprocess.SubprocessError):
