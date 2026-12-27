@@ -257,7 +257,8 @@ mod tests {
         let run = crate::testing::exclusive(|| check.run(&hang));
         assert_eq!(run, CheckRun::TimedOut);
         assert!(clock.now() >= Duration::from_secs(5));
-        let missing = check.run(&root.join("absent"));
+        // A spawn that fails forks all the same.
+        let missing = crate::testing::exclusive(|| check.run(&root.join("absent")));
         assert!(matches!(missing, CheckRun::NotStarted(_)), "{missing:?}");
         std::fs::remove_dir_all(root).unwrap();
     }

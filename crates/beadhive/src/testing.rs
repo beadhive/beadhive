@@ -22,14 +22,12 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 ///   with "Text file busy".
 static FIXTURE_LOCK: RwLock<()> = RwLock::new(());
 
-#[cfg(unix)]
 pub(crate) fn writing<T>(f: impl FnOnce() -> T) -> T {
     let _guard = FIXTURE_LOCK.write().unwrap_or_else(PoisonError::into_inner);
     f()
 }
 
 /// Runs `f`, which spawns processes, with no other test holding a lock or a script open.
-#[cfg(unix)]
 pub(crate) fn exclusive<T>(f: impl FnOnce() -> T) -> T {
     writing(f)
 }
