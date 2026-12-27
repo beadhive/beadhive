@@ -13,6 +13,27 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.54.18 (2026-12-27)
+
+### Fix
+
+- **cli**: load state with intake before the first write
+- **cli**: load intake before the first write when it is on
+- **contrib**: accept only an exact approval for an upstream push (bh-zy6drl)
+- **contrib**: count only an approved publication gate before an upstream push (bh-zy6drl)
+- **work**: offer no gate resolve for a gate that mentions security
+- **work**: close the leftover gaps around open gates at landing
+- **beads-client**: keep waking due defers when a session opens
+- **work**: name the status when a refused claim leaves the bead unheld
+- **work**: do not report a deferred bead as claimed
+- **hive**: keep and name a record that could still go without a word
+
+### Perf
+
+- **cli**: load neither intake nor Herdr when a bh work command starts
+- **beads-client**: open a bead session without computing all ready work
+- **plan**: read every molecule in one query instead of one bd lookup per swarm (bh-p09pbu)
+
 ## v0.54.17 (2026-12-27)
 
 ### Feat
