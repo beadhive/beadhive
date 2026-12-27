@@ -17,6 +17,7 @@ import time
 import typer
 
 from . import config, home_migration, identity, log, otel, plugins
+from .kernel import startup_gc
 
 # ---- help / shell-completion detection ----------------------------------------
 
@@ -386,6 +387,7 @@ def _root(
     ),
 ):
     """Workspace beads CLI. -a/-r route `bd`/`git` across hives (need git_workspace)."""
+    startup_gc.resume()  # the command tree is built; the command runs collected (bh-f5v5o4)
     if ctx.invoked_subcommand not in _LONG_LIVED_VERBS:
         # One-shot verb: resolve the effective config once for every child it spawns instead of
         # re-qualifying the SQL fleet snapshot per `bd`/`git` launch (bh-olnhf). The serving

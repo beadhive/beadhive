@@ -42,6 +42,7 @@ from typing import Any
 
 from beadhive_backfill import BackfillError
 from beadhive_backfill import HistoryPass as _BaseHistoryPass
+from beadhive_plugins.outside_code import note_import
 from beadlog import BeadEvent, BeadRef, canonical_json
 from beadlog_sources import (
     BUILTIN_READERS,
@@ -222,6 +223,7 @@ def read_sources(
     artifacts: list[Any] = []
     headers: list[ReaderHeader] = []
     for name, registration in sources:
+        note_import(registration.target or "")
         reader = load_reader(registration)
         options = source_options(name, backfill, namespaces)
         artifacts.extend(reader.read(ReadRequest(root=cwd, options=options)))
