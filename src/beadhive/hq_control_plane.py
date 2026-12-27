@@ -3725,9 +3725,9 @@ class ApiConfigStore:
     Every snapshot is bound to the signed authority record (bh-h9dn1): the authority envelope
     the config read carries must be the head and record a separate verified ``GET /authority``
     serves, or the read is refused (:class:`HqPlaneRefused` ``authority_unbound``). A pinned
-    ``revision`` must still be the current config head, as on the SQL store. Publication and
-    recovery have no hq-service route yet (gap G8): every other public store method raises
-    :class:`HqPlaneUnavailable` naming itself."""
+    ``revision`` must still be the current config head, as on the SQL store. Publication is
+    ``/config/{plan,apply}`` (:meth:`publish_snapshot`); every other public store method has no
+    hq-service route and raises :class:`HqPlaneUnavailable` naming itself."""
 
     def __init__(self, plane):
         self._plane = plane
@@ -3737,6 +3737,39 @@ class ApiConfigStore:
         if revision is not None and revision != snapshot.commit_revision:
             raise ControlPlaneError("requested configuration revision is no longer current")
         return snapshot
+
+    def publish_snapshot(self, documents, *, expected_revision, deadline=None):
+        """Publish the ordered snapshot over ``expected_revision`` and return the committed one.
+
+        The SQL publisher's own carrier, host-only, secret, schema and plugin checks run here,
+        before any request. A publication that needs the operator's signature is refused: the
+        api route is not given the key yet."""
+        from . import config_publish_signal
+        from .hq_sql_config import SqlConfigError, _check_plugin_settings
+        from .hq_sql_config import _validated_with_fleet_json as validated
+
+        try:
+            documents = validated(tuple(documents))
+            previous = self.load_snapshot(deadline=deadline)
+            if previous.commit_revision != expected_revision:
+                raise ControlPlaneError(
+                    "the committed config changed since it was read; nothing was sent. Read it "
+                    "again and run the command again"
+                )
+            _check_plugin_settings(documents, previous.documents)
+        except SqlConfigError as exc:
+            raise ControlPlaneError(f"fleet config refused, nothing was sent: {exc}") from None
+        try:
+            result = self._plane._publish_config(documents, expected_revision, deadline)
+        finally:
+            config_publish_signal.published()  # seen by this process's next config load
+        try:
+            return self.load_snapshot()
+        except (HqUnavailable, HqRefused, HqDeadline, ControlPlaneError) as exc:
+            raise ControlPlaneError(
+                f"fleet config publication {result['publication_id']} was accepted at authority "
+                f"revision {result['revision']}, but reading it back failed: {exc}"
+            ) from exc
 
     def load_snapshot_or_cached(self, *, warn=None):
         """:meth:`load_snapshot`, degrading an unavailable service to the cached verified
@@ -3762,6 +3795,29 @@ class ApiConfigStore:
             raise _no_api_route(f"config_store.{name}")
 
         return unrouted
+
+
+def _announce_fenced(plan) -> None:
+    """Print, before the apply, the frames the service's plan says the publication fences."""
+    fenced = (plan.get("summary") or {}).get("fenced") or []
+    if not fenced:
+        return
+    print(f"notice: this publication fences {len(fenced)} frame grant(s):", file=sys.stderr)
+    for entry in fenced:
+        print(
+            "  frame {frame_id} ({slot}) on hive {prefix}: {reason}".format_map(
+                {
+                    key: str(entry.get(key) or "?")
+                    for key in ("frame_id", "slot", "prefix", "reason")
+                }
+            ),
+            file=sys.stderr,
+        )
+    if any(entry.get("reason") == "revision" for entry in fenced):
+        print(
+            "  a `revision` entry is renewed with `bh hq authority rebind --frame <frame>`",
+            file=sys.stderr,
+        )
 
 
 #: Processes that already warned about a degraded api config read (once per floor path).
@@ -3975,6 +4031,36 @@ class ApiControlPlane:
 
     def config_store(self, *, operator_key=None, duration=None, ceiling=None):
         return ApiConfigStore(self)
+
+    def _publish_config(self, documents, expected_revision, deadline):
+        """``port.publish_config``, with what to do next added to each way it can fail."""
+        if deadline is None:  # one share each: plan, the sends and the comparison
+            deadline = time.monotonic() + self._deadline_s * 4
+        try:
+            return self.port.publish_config(
+                documents,
+                expected_revision=expected_revision,
+                vet=_announce_fenced,
+                deadline=deadline,
+            )
+        except HqRefused as exc:
+            hint = ""
+            if exc.code == "stale_revision":
+                hint = (
+                    ". Read the config again and rerun; if it is refused again, hq-service still "
+                    "serves the config head of the last rebind: run `bh hq authority rebind`"
+                )
+            raise HqPlaneRefused(exc.code, f"publish_config: {exc.reason}{hint}") from exc
+        except HqOutcomeUnknown as exc:
+            raise ControlPlaneError(f"publish_config: {exc}") from exc
+        except (HqUnavailable, HqDeadline) as exc:
+            hint = ""
+            if " 404" in str(exc):
+                hint = (
+                    " (no /config/plan route: it needs hq-service v0.1.14; publish with "
+                    "BH_HQ_ROUTE=sql)"
+                )
+            raise HqPlaneUnavailable(f"publish_config: {exc}{hint}; nothing was applied") from exc
 
     # ---- join and provisioning (bh-obhfx): the port's admission writes ------------------
     # No SQL login, no grant, no secret: hq-service holds the only database account, so

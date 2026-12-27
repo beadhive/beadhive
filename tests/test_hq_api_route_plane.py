@@ -312,8 +312,8 @@ def test_other_lifecycle_verbs_on_an_api_host_keep_the_unrouted_error(api_host, 
 
 def test_an_unrouted_store_method_fails_naming_it(api_host):
     store = hq_control_plane.control_plane().config_store()
-    with pytest.raises(HqUnavailable, match="config_store.publish_snapshot"):
-        store.publish_snapshot((), expected_revision="head-1")
+    with pytest.raises(HqUnavailable, match="config_store.repair_snapshot"):
+        store.repair_snapshot((), expected_revision="head-1")
 
 
 def test_an_unreachable_service_is_unavailable_naming_the_method(api_host, monkeypatch, no_sql):
