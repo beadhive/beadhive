@@ -426,6 +426,7 @@ def claim(
         work._print_work_preview(cfg, hive, bead, actor, op="claim", as_json=as_json)
         return
     work.guard.guard_capability("claim", hive, cfg=cfg, verb="work claim")
+    work.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     admit_memory(cfg)
     if collapse:
         if bead or group:
@@ -468,6 +469,7 @@ def _refresh_batch(cfg: Any, hive: str, member: str) -> None:
 def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str, *, refresh: bool = False) -> Any:
     """Claim one bead and return its structured ``ClaimResult`` envelope (no success output)."""
     work = _work()
+    work.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     otel.set_bead(bead)
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, as_)

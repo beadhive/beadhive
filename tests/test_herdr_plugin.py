@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+import beadhive
 from beadhive import guard, herdr_plugin, herdr_views, plugins, registry, work, worktree_bindings
 from beadhive.cli import app
 from beadhive.herdr_launch_profile import consume_herdr_launch_receipt
@@ -2768,6 +2770,26 @@ def test_launch_preflight_finishes_before_native_claim(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert events == ["integration", "session", "lease", "claim"]
     assert "stage=claim" in result.output
+
+
+def test_launch_with_intake_on_and_unloadable_takes_no_lease_or_claim(tmp_path, monkeypatch):
+    """The claim's intake hook runs after the claim, so the launch loads intake first
+    (bh-iqqfuu)."""
+    _launch_fixture(monkeypatch, tmp_path)
+    cfg = {"harness": "codex", "intake": {"external": {"enabled": True}}}
+    monkeypatch.setattr(herdr_plugin.config, "load", lambda: cfg)
+    monkeypatch.delitem(sys.modules, "beadhive.intake_services", raising=False)
+    monkeypatch.delattr(beadhive, "intake_services", raising=False)
+    monkeypatch.setitem(sys.modules, "beadhive.intake_services", None)
+    mutations = []
+    monkeypatch.setattr(herdr_plugin, "_launch_lease", lambda *_args: mutations.append("lease"))
+    monkeypatch.setattr(work, "_claim_single_bead", lambda *_args: mutations.append("claim"))
+
+    result = runner.invoke(app, ["plugin", "herdr", "launch", "widget-1"])
+
+    assert result.exit_code == 1
+    assert "intake could not be loaded" in result.output
+    assert mutations == []
 
 
 def test_launch_profile_core_failure_precedes_herdr_and_claim(monkeypatch):

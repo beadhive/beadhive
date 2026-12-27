@@ -26,6 +26,30 @@ def _external_intake_enabled(cfg) -> bool:
     return section.get("enabled") is True
 
 
+def load_hooks(cfg) -> None:
+    """Import what the claim and merge hooks use, before the verb's first write (bh-iqqfuu).
+
+    The hooks run after the claim or the landing, and a milestone they cannot record there is not
+    recorded again by anything. So on a host that opted in, every verb that ends in one of them
+    calls this as soon as it has the config: an intake that cannot be loaded stops the verb while
+    nothing has changed."""
+    try:
+        enabled = _external_intake_enabled(cfg)
+    except AttributeError:  # a malformed section: left to the hooks, as before
+        return
+    if not enabled:
+        return
+    try:
+        from . import intake_services  # noqa: F401 - imported for the hooks
+    except ImportError as exc:
+        typer.echo(
+            f"✗ intake.external.enabled is on, but intake could not be loaded: {exc}\n"
+            f"  Nothing was changed. Repair the install, or set intake.external.enabled to false.",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+
+
 def render_disposition(code, error, message):
     if error:
         typer.echo(f"✗ {error}", err=True)
@@ -688,8 +712,11 @@ def on_work_claimed(cfg, entry, main, beads, actor: str, hive: str = "") -> None
     try:
         if not _external_intake_enabled(cfg):
             return
-        from . import intake_services
+    except AttributeError:  # a malformed section must never fail a claim
+        return
+    from . import intake_services  # already loaded: the verb called load_hooks
 
+    try:
         if not intake_services.draft_on_start(cfg):
             return
     except Exception:  # noqa: BLE001 - a malformed section must never fail a claim

@@ -1714,6 +1714,7 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
     _refuse_public("start", epic)
     cfg = config.load()
+    work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     entry, main, _target, _branch = worktree.locate(cfg, hive, epic, kind="epic")
     actor = identity.resolve_actor(as_, config.work_identity(cfg, entry)["name"] or "")
     data = _guard_dispatcher_epic(epic, main, actor, verb="started by")

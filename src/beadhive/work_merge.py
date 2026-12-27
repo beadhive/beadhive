@@ -1092,6 +1092,7 @@ def impl_finish(api, epic, hive, override_validation="", override_actor=""):
     # `work finish` a publish verb); under open + work.integration.mode shared it is one of the
     # git verbs a non-writer may run (bh-ktyvw6).
     api.guard.guard_capability("publish", hive, cfg=cfg, verb="work finish")
+    api.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     if override_actor and not override_validation:
         api.typer.echo("✗ --override-as requires --override-validation REASON", err=True)
         raise api.typer.Exit(1)
@@ -1265,6 +1266,7 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
     warn_if_expiring()
     cfg = api.config.load()
     api.guard.guard_capability("publish", hive, cfg=cfg, verb="work merge")
+    api.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     if not isinstance(rm, bool):  # --rm unset: follow worktrees.reclaim_on_merge
         rm = api.config.worktrees_reclaim_on_merge(cfg)
     if override_actor and not override_validation:
