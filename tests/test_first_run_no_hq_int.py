@@ -8,6 +8,7 @@ and the shared Dolt server is this test's own, on a free port.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -81,16 +82,43 @@ def _bh(env: dict[str, str], cwd: Path, *args: str, exits: tuple[int, ...] = (0,
     return output
 
 
+#: The only lines that may mention an HQ to someone who has none: they say none is needed.
+_NO_HQ_INFORMATION = (
+    "no HQ — none is needed on one machine",
+    "no HQ — not recorded",
+    "• ran hq-parent",  # onboard naming its step, which printed the line above
+)
+
+
+def _hq_advice(output: str) -> list[str]:
+    return [
+        line.strip()
+        for line in output.splitlines()
+        if re.search(r"\bhq\b|hq[-_.]|\bhq\s", line, re.I)
+        and not any(allowed in line for allowed in _NO_HQ_INFORMATION)
+    ]
+
+
 def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     env, repo, gh_calls = fresh_home
     bh_home = Path(env["BH_HOME"])
 
-    _bh(env, repo, "config", "init")
+    first = _bh(env, repo, "config", "init")
+    first += _bh(env, repo, "setup", "check", exits=(0, 1))  # this bare host may lack a tool
     onboarded = _bh(env, repo, "hive", "onboard", "github/acme/widget", "--prefix", "widget")
-    _bh(env, repo, "work", "ready")
+    listed = _bh(env, repo, "work", "ready")
     # exit 1 allowed: this bare machine has no plugin and no git-workspace; only the HQ line matters
     verbose = _bh(env, repo, "hive", "ready", "-v", exits=(0, 1))
 
+    report = _bh(env, repo, "doctor", exits=(0, 1))
+    as_json = _bh(env, repo, "doctor", "--json", exits=(0, 1))
+
+    assert (found := _hq_advice(first + onboarded + listed + verbose + report)) == [], "\n".join(
+        found
+    )
+    assert "# HQ route" not in report and "# HQ trust profile" not in report
+    # no section in JSON either (its build time is still listed under timings)
+    assert not re.search(r'"(hq_route|trust_profile)": \{', as_json)
     assert "none is needed on one machine" in onboarded
     assert "hq init" not in onboarded + verbose
     assert "✓ escalation parent" in verbose
@@ -99,4 +127,5 @@ def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     assert not (bh_home / "hq").exists()  # nothing made an HQ along the way
     assert not git("remote", cwd=repo).stdout.strip()
     asked = gh_calls.read_text().splitlines()
-    assert all(call.startswith("repo view acme/widget") for call in asked), asked
+    # read-only questions about this repo and gh itself; nothing is created, and no HQ is looked up
+    assert all(c == "--version" or c.startswith("repo view acme/widget ") for c in asked), asked

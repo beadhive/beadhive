@@ -185,6 +185,32 @@ def test_no_hq_leaves_the_hive_ready_and_says_none_is_needed(world, capsys):
     assert "hq init" not in out
 
 
+@pytest.mark.parametrize(
+    "hq",
+    [
+        {"remote": "acme/our-hq"},
+        {"sql": {"enabled": True}},
+        {"route": "api", "api": {"url": "https://hq.example.invalid"}},
+    ],
+    ids=["hq.remote", "sql", "api"],
+)
+def test_a_configured_hq_that_is_not_here_still_fails(world, hq):
+    """Green is only for a machine nothing points at an HQ (bh-73dtoo)."""
+    check = hive_ready._escalation_parent_check({"hq": hq, "managed_repos": []})
+
+    assert (check.required, check.state) == (True, "missing")
+    assert "hq clone" in check.detail and "docs/JOIN-HQ.md" in check.detail
+    assert "hq init" not in check.detail
+
+
+@pytest.mark.parametrize("cfg", [{}, {"hq": {}}, {"hq": {"mode": "git", "remote": ""}}])
+def test_an_unset_hq_needs_no_parent(world, cfg):
+    check = hive_ready._escalation_parent_check({**cfg, "managed_repos": []})
+
+    assert (check.required, check.state) == (False, "ok")
+    assert "none is needed" in check.detail
+
+
 def test_hq_escalation_parent_check_line_ok(world, capsys):
     """With a registered HQ the line is green and names it."""
     _make_ready(world)

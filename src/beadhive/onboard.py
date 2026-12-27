@@ -2373,12 +2373,24 @@ def _act_footprint(ctx: Ctx) -> None:
 
 
 def _act_hq_parent(ctx: Ctx) -> None:
-    """Say whether this machine has an escalation parent (kind=hq). Information only.
+    """Surface the escalation parent (kind=hq). Never fails the onboard or creates an HQ.
 
-    One machine needs no HQ (bh-73dtoo, superseding bh-ufne's warning): onboard never creates
-    one, warns about none and suggests none."""
-    if registry.hive_of_kind(ctx.cfg, registry.HQ_KIND) is None:
+    With no HQ configured, none is needed (bh-73dtoo): information only. A configured HQ that
+    is not on this machine is warned about (bh-ufne)."""
+    from . import config
+
+    if registry.hive_of_kind(ctx.cfg, registry.HQ_KIND) is not None:
+        return
+    if not config.hq_configured(ctx.cfg):
         typer.echo("• escalation parent: no HQ — none is needed on one machine")
+        return
+    warning = (
+        "an HQ is configured but not on this machine; "
+        f"run `{config.BINARY_ALIAS} hq clone` (see docs/JOIN-HQ.md)"
+    )
+    typer.echo(f"{_GLYPH_WARN} {warning} — onboarding continues.", err=True)
+    if ctx.plan is not None:
+        ctx.plan.warnings.append(warning)
 
 
 def _act_hub_sync(ctx: Ctx) -> None:

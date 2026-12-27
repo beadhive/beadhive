@@ -1466,9 +1466,23 @@ def test_host_daemon_doctor_section_is_explicit_when_not_configured(monkeypatch)
 
 
 def test_doctor_payload_has_all_section_keys(hive, fakebd):  # noqa: F811
-    """doctor_payload() returns a structured dict keyed by every diagnostics section."""
+    """doctor_payload() returns a structured dict keyed by every diagnostics section. The two HQ
+    sections are there only when an HQ is configured (bh-73dtoo)."""
     payload = doctor.doctor_payload()
-    assert set(payload.keys()) == _DOCTOR_SECTIONS | _ENVELOPE
+    assert set(payload.keys()) == (_DOCTOR_SECTIONS - _HQ_SECTIONS) | _ENVELOPE
+
+
+_HQ_SECTIONS = {"hq_route", "trust_profile"}
+
+
+def test_doctor_payload_keeps_the_hq_sections_for_a_configured_hq(
+    hive,  # noqa: F811
+    fakebd,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setattr(config, "hq_configured", lambda cfg=None: True)
+
+    assert set(doctor.doctor_payload().keys()) == _DOCTOR_SECTIONS | _ENVELOPE
 
 
 def test_doctor_payload_sections_are_structured(hive, fakebd):  # noqa: F811

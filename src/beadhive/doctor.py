@@ -1749,11 +1749,15 @@ def _render_authority_expiry(d: dict) -> None:
         typer.echo(f"    authority mode: {d['mode']}")
 
 
-def _data_trust_profile(cfg) -> dict:
+def _data_trust_profile(cfg) -> dict | None:
     """The fleet trust profile: the effective profile and every override on one line, and the
     effective admission rule (trust-profiles ADR section 2, bh-bc2rj, bh-sfp9o.4)."""
     from . import hq_authority_enforce, hq_trust_profile
 
+    hq = config.hq_cfg(cfg)
+    asked = any(hq.get(key) for key in ("trust_profile", "admission_policy", "authority_mode"))
+    if not (asked or config.hq_configured(cfg)):
+        return None  # no HQ, so no fleet to admit anything to (bh-73dtoo)
     try:
         profile = hq_authority_enforce.trust_profile(cfg)
     except Exception as exc:  # noqa: BLE001 - doctor reports, never raises
@@ -1793,8 +1797,9 @@ def _render_write_policy(d: dict) -> None:
         typer.echo(line)
 
 
-def _data_hq_route() -> dict:
-    """This host's HQ route, hq-service-host mark and ``hq.sql`` status (bh-d9anb)."""
+def _data_hq_route() -> dict | None:
+    """This host's HQ route, hq-service-host mark and ``hq.sql`` status (bh-d9anb). ``None``
+    without a configured HQ."""
     from .hq_sql_guard import doctor_data
 
     return doctor_data()
@@ -2558,7 +2563,12 @@ def _data_ram_backed(cfg, meminfo_path: Path | None = None) -> dict:
             ("bh_home", Path(config.home())),
             ("bh_cache", Path(config.cache_dir())),
             ("bh_hub", Path(config.hub_dir())),
-            ("bh_hq", Path(config.hq_dir())),
+            # without an HQ, configured or on disk, there is no HQ state to report (bh-73dtoo)
+            *(
+                [("bh_hq", Path(config.hq_dir()))]
+                if Path(config.hq_dir()).exists() or config.hq_configured(cfg)
+                else []
+            ),
         ],
         statfs_type=config.statfs_type,
         threshold_bytes=config.worktrees_ram_warn_bytes(cfg),
@@ -4228,6 +4238,9 @@ def _collect(
             data[name] = warnings_section()
         else:
             data[name] = _timed(timings, name, builders[name])
+    for name in ("hq_route", "trust_profile"):
+        if data.get(name, {}) is None:
+            del data[name]  # no HQ configured: no section, in text or JSON (bh-73dtoo)
     if not sections:
         # list-typed placeholders keep the always-present keys iterable for payload consumers
         # (MCP, alerts); `skipped_sections` below is what says they were NOT checked.

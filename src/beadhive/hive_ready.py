@@ -111,6 +111,23 @@ def _runtime_check(cfg, entry) -> Check:
     return Check("work.runtime", True, "ok", name)
 
 
+def _escalation_parent_check(cfg) -> Check:
+    """Where `bh escalate` files. With no HQ configured, none is needed and the line is green
+    information (bh-73dtoo). A configured HQ that is not on this machine fails the gate."""
+    label = "escalation parent"
+    if registry.hive_of_kind(cfg, registry.HQ_KIND) is not None:
+        return Check(label, False, "ok", f"HQ registered (kind={registry.HQ_KIND})")
+    if not config.hq_configured(cfg):
+        return Check(label, False, "ok", "no HQ — none is needed on one machine")
+    return Check(
+        label,
+        True,
+        "missing",
+        f"an HQ is configured but not on this machine — `{config.BINARY_ALIAS} hq clone` "
+        "(see docs/JOIN-HQ.md)",
+    )
+
+
 def _seat_program_check(cfg, entry) -> Check | None:
     """Optional: under `work.runtime: local`, does the program each loop-spawned role execs
     resolve on this shell's PATH (bh-hywm7)? `bh work loop` refuses before any claim when one
@@ -543,7 +560,8 @@ def _dolt_remote_check(cfg, entry, root: Path) -> Check:
 
     label = "dolt remote"
     if not (entry or {}).get("dolt_remote"):
-        return Check(label, False, "na", "no HQ remote descriptor")
+        detail = "no HQ remote descriptor" if config.hq_configured(cfg) else "no remote declared"
+        return Check(label, False, "na", detail)
     try:
         report = reconcile.reconcile_hive(
             entry, cfg, dry_run=True, check_credentials=False, hive_dir=root
@@ -669,7 +687,8 @@ def _schema_version_check(entry, root: Path) -> Check:
         return Check("bd schema version", False, "warn", f"malformed fleet entry — {exc}")
     hq_dir = config.hq_dir()
     if not (hq_dir / ".beads").is_dir():
-        return Check("bd schema version", False, "na", "no HQ — not recorded (none needed)")
+        why = "HQ not on this machine" if config.hq_configured() else "no HQ"
+        return Check("bd schema version", False, "na", f"{why} — not recorded")
     local = dolt_health.local_bd_schema_version()
     if local.version is None:
         if local.reason_code in dolt_health.PROBE_FAILURE_REASONS:
@@ -763,19 +782,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
         checks.append(Check("dolt remote", False, "na", "no internal store to compare"))
     else:
         checks.append(_dolt_remote_check(cfg, entry, root))
-    # Escalation parent: where `bh escalate` files. Never required — one machine needs no HQ
-    # (bh-73dtoo), so its absence is information and the line stays green.
-    hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
-    checks.append(
-        Check(
-            "escalation parent",
-            False,
-            "ok",
-            f"HQ registered (kind={registry.HQ_KIND})"
-            if hq_entry is not None
-            else "no HQ — none is needed on one machine",
-        )
-    )
+    checks.append(_escalation_parent_check(cfg))
     checks.append(_runtime_check(cfg, entry))
     # Declared footprint: tracked furniture is required only on furnished hives;
     # zero-footprint hives (the default) are green without any repo files.

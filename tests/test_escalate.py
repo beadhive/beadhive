@@ -177,6 +177,19 @@ def test_no_hq_fails_gracefully_with_init_pointer(monkeypatch):
     assert new_id == ""
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+def test_a_configured_but_absent_hq_points_at_joining_it(monkeypatch, capsys, interactive):
+    """With hq.remote set, a new local HQ is neither offered nor suggested (bh-73dtoo)."""
+    _wire_no_hq(monkeypatch, interactive=interactive)  # no consent: a prompt fails the test
+    cfg = {**_cfg_without_hq(), "hq": {"remote": "acme/our-hq"}}
+
+    code, error, new_id = escalate.file_escalation("test problem", cfg=cfg)
+
+    assert (code, new_id) == (1, "")
+    for text in (error, capsys.readouterr().err):
+        assert "hq clone" in text and "docs/JOIN-HQ.md" in text and "hq init" not in text
+
+
 def test_no_hq_consent_inits_hq_and_files_there(tmp_path, monkeypatch):
     """Interactive consent path: the ``hq init`` core runs (direct call, no subprocess) and
     the escalation then files into the fresh HQ normally."""

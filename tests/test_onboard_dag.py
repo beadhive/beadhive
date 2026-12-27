@@ -125,6 +125,20 @@ def test_onboard_without_an_hq_says_none_is_needed_and_warns_nothing(
     assert "escalation" not in out.err
 
 
+def test_onboard_warns_when_a_configured_hq_is_not_here(world, synced, monkeypatch):
+    """hq.remote set and no HQ on this machine is a fault, and the fix is joining it."""
+    cfg = config.load()
+    cfg["hq"] = {"remote": "acme/our-hq"}
+    config.save(cfg)
+    target = _make_repo(world)
+    monkeypatch.setattr(registry, "classify", lambda *a, **k: "personal-or-prototype")
+
+    plan = onboard.run_onboard(_ctx(world, target))
+
+    assert any("hq clone" in w and "docs/JOIN-HQ.md" in w for w in plan.warnings)
+    assert not any("hq init" in w for w in plan.warnings)
+
+
 def test_onboard_no_hq_warning_when_hq_registered(world, synced, monkeypatch):
     """With a registered HQ the hq-parent step is silent — no warning recorded."""
     cfg = config.load()

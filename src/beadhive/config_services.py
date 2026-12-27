@@ -115,6 +115,25 @@ def hq_cfg(cfg=None):
     return cfg.get("hq", {}) or {}
 
 
+def hq_configured(cfg=None) -> bool:
+    """Whether anything here configures an HQ, present on this machine or not (bh-73dtoo).
+
+    The one decision behind what a missing HQ means: nothing configured is the normal one-machine
+    setup and is never advised about; a configured HQ that is absent is a fault. Configured is
+    ``hq.remote``, a non-Git ``hq.mode``, an explicit ``hq.route`` (or ``BH_HQ_ROUTE``), an
+    ``hq.sql`` block, ``hq.service_host``, or a selected central HQ."""
+    hq = hq_cfg(cfg)
+    return bool(
+        hq.get("remote")
+        or str(hq.get("mode") or "git") != "git"
+        or hq.get("route")
+        or os.environ.get("BH_HQ_ROUTE")
+        or hq.get("sql")
+        or hq.get("service_host")
+        or _config.fleet_sql_selected()
+    )
+
+
 def gh_login(cwd=None) -> str:
     """The active `gh` account's login, or "" when gh is absent, logged out, or unreachable.
 
@@ -897,6 +916,7 @@ __all__ = [
     "managed_repos",
     "managed_repo_path",
     "hq_cfg",
+    "hq_configured",
     "gh_login",
     "hq_remote",
     "host_cfg",

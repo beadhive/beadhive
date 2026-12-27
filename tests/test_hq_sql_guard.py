@@ -165,3 +165,9 @@ def test_refuse_only_stays_silent_unless_refusing(monkeypatch, capsys):
     _host(monkeypatch, route="sql", sql_guard="refuse")
     with pytest.raises(SqlPlaneRetired, match="prune-inbox"):
         hq_sql_guard.guard_sql_open("prune-inbox", host_only=True, refuse_only=True)
+
+
+def test_doctor_says_nothing_about_a_route_without_an_hq(monkeypatch):
+    """An unconfigured host is not told to move to an HQ service (bh-73dtoo)."""
+    _host(monkeypatch)
+    assert hq_sql_guard.doctor_data() is None

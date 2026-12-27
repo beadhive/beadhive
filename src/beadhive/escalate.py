@@ -102,15 +102,15 @@ def _is_interactive() -> bool:
     return sys.stdin.isatty()
 
 
-def _offer_hq_init() -> bool:
+def _offer_hq_init(cfg) -> bool:
     """Consent-prompted HQ auto-init (bh-ufne). True iff the HQ was stood up.
 
     Interactive TTY only; the prompt defaults to yes (the user just asked to file something that
     needs an HQ, and the store is local). On consent, calls the ``hq init`` core
     (``hq.init_store``) directly — never a subprocess. ``hub.sync`` failures inside ``init_store``
     do not block filing: the durable store exists locally once it returns."""
-    if not _is_interactive():
-        return False
+    if not _is_interactive() or config.hq_configured(cfg):
+        return False  # a configured HQ is joined, not replaced by a new local one
     if not typer.confirm("no HQ store is registered — initialize one now?", default=True):
         return False
     from . import hq as hq_mod  # lazy: hq imports hub (bd-touching); escalate stays light
@@ -119,7 +119,14 @@ def _offer_hq_init() -> bool:
     return True
 
 
-def _print_unfiled(title: str, *, tool: str, actor: str, role: str) -> None:
+def _how_to_get_an_hq(cfg) -> str:
+    """The next step after nothing was filed: join the configured HQ, else make a local one."""
+    if config.hq_configured(cfg):
+        return f"run '{config.BINARY_ALIAS} hq clone' (see docs/JOIN-HQ.md)"
+    return f"run '{config.BINARY_ALIAS} hq init'"
+
+
+def _print_unfiled(cfg, title: str, *, tool: str, actor: str, role: str) -> None:
     """Render the unfiled escalation to stderr so the signal is never silently lost."""
     typer.echo(
         "⚠ WARNING: this escalation was NOT filed anywhere — no HQ store is registered.",
@@ -129,7 +136,7 @@ def _print_unfiled(title: str, *, tool: str, actor: str, role: str) -> None:
     if tool:
         typer.echo(f"  tool:  {tool}", err=True)
     typer.echo(f"  actor: {actor}" + (f" (role: {role})" if role else ""), err=True)
-    typer.echo(f"  run '{config.BINARY_ALIAS} hq init' and re-raise the escalation.", err=True)
+    typer.echo(f"  {_how_to_get_an_hq(cfg)} and re-raise the escalation.", err=True)
 
 
 def _stamp_extra(label_kv: str, new_id: str, hq_dir, actor: str) -> None:
@@ -201,15 +208,15 @@ def file_escalation(
     # No-HQ path (bh-ufne): consent-prompted auto-init, else print-and-refuse — before any
     # bd call. Local-same-repo filing is explicitly rejected as a default.
     hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
-    if hq_entry is None and _offer_hq_init():
+    if hq_entry is None and _offer_hq_init(cfg):
         cfg = config.load()  # init_store just registered the HQ — reload to pick it up
         hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
     if hq_entry is None:
-        _print_unfiled(message, tool=tool, actor=actor, role=role_from_seat(seat))
+        _print_unfiled(cfg, message, tool=tool, actor=actor, role=role_from_seat(seat))
         return (
             1,
             "escalation NOT filed — no HQ store is registered; "
-            f"run '{config.BINARY_ALIAS} hq init' and re-raise (content printed above)",
+            f"{_how_to_get_an_hq(cfg)} and re-raise (content printed above)",
             "",
         )
 
