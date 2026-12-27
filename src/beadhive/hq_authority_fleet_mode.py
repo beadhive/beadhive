@@ -36,8 +36,9 @@ def with_fleet_default(documents, value: str) -> tuple:
     (``signed`` removes the key, so a fleet back on signed is readable by 0.23.x again, unless
     ``hq.trust_profile``'s authority column is unsigned: then ``signed`` stays explicit, as an
     override of that column, bh-bc2rj)."""
-    from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
+
+    from .modules.config.adapters.yaml_store import round_trip_yaml
 
     if value not in authority_mode.FLEET_MODES:
         raise ControlPlaneError(f"fleet authority mode must be signed|trusted (got {value!r})")
@@ -47,8 +48,9 @@ def with_fleet_default(documents, value: str) -> tuple:
             result.append(document)
             continue
         found = True
-        yaml = YAML()
-        yaml.preserve_quotes = True
+        # The config writer's own dumper: any other layout or a folded long string would
+        # rewrite untouched lines, and hq-service's YAML allow-list refuses folded strings.
+        yaml = round_trip_yaml()
         data = yaml.load(document.content) or CommentedMap()
         hq = data.get("hq")
         if hq is None:
@@ -240,8 +242,9 @@ def join_cmd(
 def with_profile(documents, value: str) -> tuple:
     """`documents` with ``fleet.yaml``'s ``hq.trust_profile`` set to `value` (``verified``, the
     default, removes the key so the fleet stays readable by bh releases that predate it)."""
-    from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
+
+    from .modules.config.adapters.yaml_store import round_trip_yaml
 
     trust_profiles.get(value)
     result, found = [], False
@@ -250,8 +253,9 @@ def with_profile(documents, value: str) -> tuple:
             result.append(document)
             continue
         found = True
-        yaml = YAML()
-        yaml.preserve_quotes = True
+        # The config writer's own dumper: any other layout or a folded long string would
+        # rewrite untouched lines, and hq-service's YAML allow-list refuses folded strings.
+        yaml = round_trip_yaml()
         data = yaml.load(document.content) or CommentedMap()
         hq = data.get("hq")
         if hq is None:
