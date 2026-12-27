@@ -1,62 +1,88 @@
-# Adoption — the four rungs
+# Adoption — levels, and the four rungs
 
-This is the **depth** axis: it works, so what is the next rung and what does it buy? It is not
-about *how* you install `bh` — that is [INSTALL.md](../INSTALL.md)'s route comparison (managed
-path / Docker), and this document deliberately does not restate it.
+This is the **depth** axis: it works, so what can you add and what does it buy? It is not about
+*how* you install `bh`, which is [INSTALL.md](../INSTALL.md).
 
-Four rungs. Each one names what it **buys**, what it **costs**, and a **"you are here if"**
-probe you can actually run — so you can jump straight to your rung instead of reading this
-top to bottom.
+**Start at level 0 and stay there unless you want something it does not do.** A level says how
+much HQ you have. An HQ is an extra store that looks across repos and machines; one machine
+needs none.
 
-**They are not one straight line, and reading them as one sends you through work you do not
-need:**
+| Level | What you have | Rung | Who it is for |
+|---|---|---|---|
+| **0** | no HQ (the default) | 1 | everyone, at first |
+| **1** | a local HQ, on this machine only | — | a feature asked for one |
+| **2** | you joined an existing HQ as a bead frame | 4 | someone who runs that HQ gave you the details |
+| **3** | you run your own shared HQ | 2 | advanced: you mean to operate it |
 
-- **Rung 3 is orthogonal.** The managed toolchain is about tool *integrity*, not reach. Take it
-  before rung 2, after rung 4, or never.
-- **Rung 4 uses the selected HQ config mode.** Git mode needs rung 2's wired remote to clone
-  HQ. SQL mode needs the reviewed central config seed and HOST attachment, but no HQ checkout
-  or HQ GitHub credential. Both modes need source-repository provider access.
+Agents do not move a user up a level on their own. Levels 2 and 3 start only when the user says
+"I'm joining an existing HQ as a bead frame" or "I'm setting up an HQ". Never guess an HQ
+address. Beadhive's own HQ is private and is not for users.
+
+**Rung 3, the managed toolchain, is not a level.** It is about tool *integrity*, not reach. Take
+it at any time, or never.
 
 | Rung | Shape | Buys | Costs |
 |---|---|---|---|
-| **1** | one laptop, local-only | the whole loop on one repo | no backup; no second machine yet |
-| **2** | HQ has a remote | backup + more than one repo | a private repo, and a push discipline |
+| **1** | one machine, no HQ | the whole loop on your repos | no second machine |
+| **2** | your HQ has a remote | backup of the HQ, shared fleet settings | a private repo, and a push discipline |
 | **3** | the managed toolchain (nix) | four driven tools, pinned together | root for the nix install; ~130s, 2–3 GB cold |
 | **4** | a Linux executor in the fleet | a machine that keeps working while you sleep | Git remote or central config; a VM to run |
 
 ---
 
-## Rung 1 — one laptop, local-only
+<a id="rung-1--one-laptop-local-only"></a> <!-- markdownlint-disable-line MD033 -->
 
-You are trying it out on one repo. This machine is **both** the supervisor interface and the
-HQ, and HQ has no remote — that is the posture, not an omission.
+## Level 0 — one machine, no HQ (rung 1)
+
+This is where everyone starts, and it is complete.
 
 ```sh
 bh config init                              # scaffold ~/.beadhive
 bh mcp install                              # Claude Code: claude mcp add bh --scope user
-bh hq init                                  # local-only HQ; no remote wired, deliberately
 bh hive onboard <provider>/<org>/<repo>     # zero-footprint by default
 bh work ready
 ```
 
-From a checkout of this repo, `just local-install posture=laptop` runs the same shape.
+**Buys.** The whole loop (plan, dispatch, review, merge) on your repos, on one machine. Each
+repo's beads travel with that repo's own git remote.
 
-**Buys.** The whole loop — plan, dispatch, review, merge — against one repo, on one machine.
-Nothing is held back at this rung; every `bh work` verb works.
-
-**Costs, stated.** No backup of HQ, and no second machine until a remote is wired.
-
-**You are here if:**
-
-```sh
-bh hq status    # "has no remote configured" → rung 1
-```
+**You are here if** you never set up or joined an HQ.
 
 ---
 
-## Rung 2 — HQ remote: backup, and more than one repo
+## Level 1 — a local HQ
 
-The graduation step, and the one most people reach for the day HQ becomes worth keeping.
+Only when something you want needs it, for example `bh escalate` or filing work that is not about
+one repo.
+
+```sh
+bh hq init      # a store on this machine only: no GitHub repo, no server
+```
+
+With no remote set, this contacts no network. **Costs.** No backup of that HQ.
+
+```sh
+bh hq status    # "has no remote configured" → level 1
+```
+
+`just local-install posture=laptop`, from a checkout of this repo, installs a level 1 machine.
+
+---
+
+<a id="level-2"></a> <!-- markdownlint-disable-line MD033 -->
+
+## Level 2 — join an existing HQ as a bead frame (rung 4)
+
+Only when someone who runs an HQ gave you its details, or you are adding your own second machine
+to the HQ you run. See **[Join an existing HQ](JOIN-HQ.md)**. The roles and limits are under
+[rung 4](#rung-4--a-linux-executor-adopted-into-hq) below.
+
+<a id="rung-2--hq-remote-backup-and-more-than-one-repo"></a> <!-- markdownlint-disable-line MD033 -->
+
+## Level 3 (rung 2) — your own shared HQ: a remote
+
+Advanced and optional. Start only when you mean to operate an HQ ("I'm setting up an HQ"). More
+than one repo does not need it. [HQ.md](HQ.md) is the page for running one.
 
 Create an empty **private** repo for HQ under your account or org, then:
 
@@ -66,7 +92,7 @@ bh hq push              # publishes the Git and HQ Beads halves; needs a wired r
 bh hq status            # read-only ahead/behind for the Git and HQ Beads halves
 ```
 
-With a remote wired, more than one hive starts paying off:
+With a remote wired, these work across your hives:
 
 ```sh
 bh hive onboard <provider>/<org>/<repo>   # …and repeat
@@ -95,7 +121,9 @@ bh hq status    # prints git + dolt ahead/behind instead of "no remote configure
 
 ---
 
-## Rung 3 — the managed toolchain
+<a id="rung-3--the-managed-toolchain"></a> <!-- markdownlint-disable-line MD033 -->
+
+## Rung 3 — the managed toolchain (any level)
 
 **Orthogonal to rung 2 — take it in any order, or skip it.** This rung is not about reach at
 all. `bh` drives four other tools — `bd`, `dolt`, `gh` and `git-workspace` — and this is the
@@ -135,7 +163,9 @@ bh setup check    # 4 of 4 → rung 3. Anything less is an unmanaged toolchain.
 
 ---
 
-## Rung 4 — a Linux executor, joined to the fleet {#rung-4--a-linux-executor-adopted-into-hq}
+<a id="rung-4--a-linux-executor-adopted-into-hq"></a> <!-- markdownlint-disable-line MD033 -->
+
+## Rung 4 — a Linux executor, joined to the fleet (level 2)
 
 The laptop stops executing and starts supervising. In Git config mode, the new host joins by
 cloning HQ from its remote, so that route requires rung 2. In SQL config mode, the host attaches
@@ -212,7 +242,7 @@ hive and everyone else still able to file into it.
 **You are here if:**
 
 ```sh
-bh host list    # two hosts, neither stale. One host means you are still on rung 1 or 2.
+bh host list    # two hosts, neither stale. One host means you have not reached rung 4.
 ```
 
 ---
@@ -233,6 +263,7 @@ copies of each other.
 
 Reference, once you know which rung you are on:
 
-- [HQ.md](HQ.md) — what Factory HQ is and what it stores (rungs 2 and 4).
+- [HQ.md](HQ.md) — what Factory HQ is and what it stores (levels 1 and 3).
+- [JOIN-HQ.md](JOIN-HQ.md) — joining an HQ as a bead frame (level 2).
 - [HIVES.md](HIVES.md) — onboarding, hive kinds, prefix and identity derivation.
-- [WORK.md](WORK.md) — `bh work`, the bead lifecycle driver you get from rung 1 onward.
+- [WORK.md](WORK.md) — `bh work`, the bead lifecycle driver you get from level 0 onward.

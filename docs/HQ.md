@@ -1,5 +1,9 @@
 # Factory HQ — the fleet's durable, authoritative store
 
+**Optional. One machine needs no HQ.** This page is for running your own shared HQ, an advanced
+operation: start it only if you mean to ("I'm setting up an HQ"). To join an HQ someone else
+runs, read [JOIN-HQ.md](JOIN-HQ.md) instead. Beadhive's own HQ is private and is not for users.
+
 **Factory HQ** is the fleet's authoritative home for HQ-origin Beads and HQ configuration
 (module: `hq.py`). The cross-hive read aggregate is a separate, disposable per-host [hub](HUB.md)
 built by `bh sync`. Fleet configuration uses explicit `hq.mode`: Git mode reads `fleet.yaml`;

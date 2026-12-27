@@ -149,8 +149,8 @@ first and reports *already satisfied* rather than failing or redoing.
 
 `steps/` is walked in order. The numbering leaves gaps so steps can be inserted without
 renumbering, and the boundary that matters is after the first hive: everything after `080`
-(`085` a local HQ, `090`-`092` the rung transitions) is entered only on request. A run that stops at the boundary
-has reached `rung-1-reached` and is finished.
+(`085` a local HQ, `090`-`092` the rung transitions) is entered only on request. A run that
+stops at the boundary has reached `rung-1-reached` and is finished.
 
 Step content is authored per-step and lives entirely in `steps/`; this file carries only the
 envelope — goal, prerequisites, the fork, and how a run is scored.

@@ -850,6 +850,14 @@ checked. After adopt, `current/bin/bh` is the wheel's own shim: a release runs w
 time (staging a release still uses it to build the environment). The standalone payload stays the
 right shape for a workstation, not for a host.
 
+### Pinning an exact source revision
+
+Pinning an exact source revision (for example a Fleet handoff's `<fleet-commit>`) is a source
+build, not a channel install: use `nix profile add github:beadhive/beadhive/<fleet-commit>#bh`,
+which provides `bh`, `bh-host-daemon` and `beadhive-frame-bridge` from the committed `uv.lock`
+with the `otel` extra, and runs on NixOS without `programs.nix-ld`. The later runtime catalog
+bead `bh-h441d.1` consumes this one package; it owns the broader catalog and deployment work.
+
 ## Adoption
 
 `bh host runtime adopt` (Python, `bh-2x5kma`; ADR "Migration from today's layout") moves a host

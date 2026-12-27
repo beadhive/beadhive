@@ -43,6 +43,54 @@ and the setup Guide say the same.
   `beadhive` package stays on PyPI (the native `bh` downloads its payload from it), and `uv`
   itself stays.
 
+## Moving off uv tool, pipx or pip
+
+**STRONGLY recommended: move off immediately.** `uv tool install`, pipx and pip are
+**no longer the path forward** for installing `bh`. Upgrading that copy is not the fix; switch.
+
+1. **Install natively first**, by Homebrew (`brew install beadhive/tap/beadhive`), the attested
+   installer script or cargo binstall. The second choice is the Nix flake
+   (`nix profile add github:beadhive/beadhive/latest#latest`, or `stable#stable`).
+2. **Keep MCP working.** The Claude Code plugin and OpenCode run `bh-mcp`. Homebrew and the flake
+   ship it; the installer script and cargo binstall ship only `bh`, so add the link (the one
+   binary answers to both names): `ln -sf bh ~/.beadhive/bin/bh-mcp` (cargo binstall:
+   `ln -sf bh ~/.cargo/bin/bh-mcp`).
+3. **Never `uv tool uninstall` on a host that has adopted the release pointer.** This holds even
+   when nothing uses the old copy and the grep below is empty: uv deletes whatever now sits at its
+   recorded entry points, so it removes the release-pointer links `~/.local/bin/bh`, `bh-mcp` and
+   `bh-host-daemon`. The host has adopted if `ls -l ~/.local/bin/bh*` shows links into
+   `.beadhive` (or your `BH_HOME`), or `bh host runtime status` names a `current` release.
+4. **Do NOT uninstall the old copy yet** either if any of these applies:
+   - this host runs a daemon or a frame, or has any beadhive unit, and a unit, drop-in or link
+     still depends on the old copy (Frame Bridge and dolt `ExecStartPre` can still run the uv
+     environment's python). Check with
+     `grep -rn 'uv/tools/beadhive' /etc/systemd/system ~/.config/systemd/user`
+     (macOS: `~/Library/LaunchAgents`);
+   - you use the `github` or `xtdb` extra, or plugin packages added with `--with`. There is no
+     native or flake replacement for those yet.
+5. **Otherwise remove the old copy** so it does not shadow the new one on `PATH`: whichever of
+   `uv tool uninstall beadhive`, `pipx uninstall beadhive` or `pip uninstall beadhive` matches.
+   Then open a new shell and check `bh --version` and `bh doctor`.
+
+**Keep `uv` itself.** The native `bh` uses `uv` to fetch its Python payload; only the
+`uv tool` copy of `beadhive` goes. The `beadhive` package also stays on PyPI, because that is
+where the payload comes from. The Nix flake carries the `otel` and `release-verify` extras, and a
+release-pointer host adds one with `bh host runtime stage <version> --extra <name>`.
+
+## Long-running hosts
+
+This applies only to a machine that runs a daemon or a frame. A workstation does not need it.
+
+A long-running host takes a native install route once and then upgrades through the release
+pointer, never by reinstalling. On a non-frame host run `bh host runtime adopt` once (it may
+require `--allow-unverified-launcher`), then upgrade with `bh host runtime stage`, `switch` and
+`confirm`. A frame refuses that flag and switches only in a declared rollout; follow the
+[adopt runbook](runbooks/adopt-release-pointer.md). See
+[Bootstrap a host](HOST-RUNTIME.md#bootstrap-a-host).
+
+A long-running host's HQ server stays on Dolt 2.3.5 for now: see
+[the supported Dolt version](DOLT.md#supported-dolt-version).
+
 ## bd 1.4.0 → 1.4.2 — a binary swap
 
 **Applies from v0.54.16**, the first release whose `latest` channel ships bd 1.4.2; v0.54.15 and
