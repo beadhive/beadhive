@@ -680,9 +680,12 @@ certificate when `hq.api.operator_cert` is set.
   (`accept` to `shadow`, dropping an `accept_at` column, adding a `shadow` entry), and any
   changed `frame_policy.requires` value, raising `max_sessions` included. Other tightening is
   published. The rule judges one publication at a time: it does not see a loosening made in two,
-  such as removing a hive entry or its `frame_policy` and adding it back looser.
-- `profile-*` and `mode-*` are also refused when this host has learned a stricter setting than
-  the one asked for, even if the committed config already holds it.
+  such as removing a hive entry or its `frame_policy` and adding it back looser, and it treats a
+  hive renamed in both prefix and repository (or in prefix and the letter case of its org) as
+  new, judged against the fleet defaults.
+- The rule guards what is published, not what a host learns. A host whose authority mode is
+  `trusted` takes a looser committed `hq.trust_profile` or `hq.admission_policy` on any config
+  read (`bh config get` included), on this route as on SQL and Git HQ.
 - `mode-*` and `profile-*` given `--operator-key`, or run on a signed host, are refused on this
   route before any request.
 - hq-service refuses to add or change a workspace document, and YAML outside what a ruamel

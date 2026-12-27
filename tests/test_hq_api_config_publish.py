@@ -427,10 +427,22 @@ def test_recover_after_the_plan_window_only_compares(tmp_path, stub, committed):
         assert _recover(adapter)["outcome"] == "confirmed"
         assert store.load(PUBLICATION) is None
     else:
-        with pytest.raises(HqOutcomeUnknown, match="older than 15 minutes"):
+        with pytest.raises(HqOutcomeUnknown, match="older than 15 minutes.*not the one it"):
             _recover(adapter)
         assert store.load(PUBLICATION) is not None
     assert stub.sent("/config/apply") == []
+
+
+def test_recover_after_the_plan_window_says_when_the_config_was_not_read(tmp_path):
+    stub = _BoundButUnreadable()
+    stub.committed_body = b"planted"  # the reads fail from the start
+    store = _stored(tmp_path)
+    adapter = _adapter(tmp_path, stub, clock=lambda: 1000.0 + PLAN_WINDOW_S)
+    with pytest.raises(HqOutcomeUnknown) as raised:
+        _recover(adapter)
+    assert "could not be read" in str(raised.value)
+    assert "not the one it carried" not in str(raised.value)
+    assert store.load(PUBLICATION) is not None and stub.sent("/config/apply") == []
 
 
 def test_recover_refused_on_resend_is_not_reported_as_nothing_written(tmp_path, stub):
@@ -630,11 +642,11 @@ def test_a_signed_host_is_sent_to_sql_not_asked_for_a_key(home, stub, verb):
         ("  default_authority_mode: trusted\n", "", "mode-trusted"),
     ],
 )
-def test_a_host_learns_nothing_looser_without_the_key(
+def test_the_learned_setting_check_alone_refuses_a_looser_value(
     home, stub, monkeypatch, committed, known, verb
 ):
-    """SQL asks for the operator key here, and nothing looser than the committed config is
-    published for the rule to refuse."""
+    """The check alone: the config reads that would learn the committed value first are patched
+    out. A real trusted host takes that value on any read, so this is not what it does."""
     monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")  # a signed host is refused earlier
     monkeypatch.setattr(hq_authority_enforce, "fleet_trusted", lambda: False)
     if known:

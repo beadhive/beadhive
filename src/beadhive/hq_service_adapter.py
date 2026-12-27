@@ -1510,12 +1510,16 @@ class HqServiceAdapter:
         if self._clock() >= stored.saved_at + PLAN_WINDOW_S:
             confirmed = self._confirm_publication(stored, deadline=deadline)
             if not confirmed:
+                found = (
+                    "the committed config could not be read"
+                    if confirmed is None
+                    else "the committed config is not the one it carried"
+                )
                 raise HqOutcomeUnknown(
                     expected_revision,
                     self._unknown(
                         publication_id,
-                        "its plan is older than 15 minutes, so it is not sent again, and the "
-                        "committed config is not the one it carried",
+                        f"its plan is older than 15 minutes, so it is not sent again, and {found}",
                     ),
                 )
             store.remove(publication_id)
