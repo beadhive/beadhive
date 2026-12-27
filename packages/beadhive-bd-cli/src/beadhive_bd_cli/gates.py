@@ -5,8 +5,9 @@ the whole hive, which costs more with every gate the hive has ever had. :func:`c
 asks the store for the gates whose description contains the id instead. The query only narrows:
 the caller's :func:`~beadhive_bd_cli.transport.names_bead` still decides every row.
 
-**This is the one place that knows bd's tables.** The query mirrors how bd 1.4.0 to 1.4.2 picks
-the rows of ``gate list`` (``issueops.ListGates``): gate type on both planes (``issues`` and
+**This and** :mod:`beadhive_bd_cli.swarms` **are the places that know bd's tables.** The query
+mirrors how bd 1.4.0 to 1.4.2 picks the rows of ``gate list`` (``issueops.ListGates``): gate type
+on both planes (``issues`` and
 ``wisps``, the wisp record winning a shared id), closed rows dropped without ``--all``, templates
 and pinned rows kept, ordered by priority, newest first, then id.
 

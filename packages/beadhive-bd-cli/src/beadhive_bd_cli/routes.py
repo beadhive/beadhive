@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .gates import candidate_gates, listed_gates
+from .swarms import swarm_list
 from .transport import BdTransport
 
 __all__ = ["CliRoutes", "github_pull_only_argv", "github_repull_argv", "public_snapshot_argv"]
@@ -425,9 +426,7 @@ class CliRoutes:
         )
 
     def swarm_list(self, *, strict: bool = False) -> Any:
-        if strict:
-            return self._bd.json(["swarm", "list"], self._cwd, strict=True)
-        return self._bd.json(["swarm", "list"], self._cwd)
+        return swarm_list(self._bd, self._cwd, strict=strict)
 
     def swarm_status(self, epic: str, *, strict: bool = False) -> Any:
         if strict:

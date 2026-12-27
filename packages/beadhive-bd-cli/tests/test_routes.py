@@ -13,6 +13,7 @@ from beadhive_bd_cli import (
     github_repull_argv,
     public_snapshot_argv,
 )
+from beadhive_bd_cli.swarms import _query
 
 
 class RecordingBd:
@@ -111,6 +112,7 @@ def test_named_read_routes_own_every_argv_shape() -> None:
             Path("/hive"),
             False,
         ),  # fmt: skip
+        ("json", ["sql", _query()], Path("/hive"), False),  # unanswered, so bd is asked
         ("json", ["swarm", "list"], Path("/hive"), True),
         ("json", ["swarm", "status", "bh-e"], Path("/hive"), True),
         (
