@@ -21,10 +21,10 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import precious, registry, safety
+from . import dolt_offline, precious, registry, safety
 
 #: How long the check of one archive may take before it counts as unfinished.
 CHECK_SECONDS = 120.0
@@ -148,8 +148,9 @@ def what_it_holds(cfg, clone: Path, triplet: str) -> list[str]:
     Empty when nothing would be lost.  Names and sizes only.
 
     These are the checks of ``hive retire --purge``: the removal check for files, hidden edits
-    and submodules, the retire assessment for commits and stashes, and the records of deleted
-    worktrees.
+    and submodules, the retire assessment for commits and stashes (asked only for what exists
+    nowhere else), and the records of deleted worktrees.  A Beads store inside the clone goes
+    unnamed once :mod:`beadhive.dolt_offline` shows a remote has all of it.
     """
     from . import worktree
 
@@ -157,8 +158,22 @@ def what_it_holds(cfg, clone: Path, triplet: str) -> list[str]:
         return ["it is not a git clone, so what it holds cannot be told"]
     entry = registry.find_entry(cfg, *triplet.split("/")) or {}
     loss = worktree.removal_loss(cfg, entry, clone, purge=True, uncommitted=True)
+    unproven, files, stores = [], [], {}
+    for item in loss.files:
+        store = next((s for s in dolt_offline.STORES if item.path.startswith(s)), "")
+        if store and store not in stores:
+            stores[store] = dolt_offline.unpushed(clone / store, clone)
+            unproven += stores[store]
+        if not store or stores[store]:
+            files.append(item)
+    loss = replace(loss, files=tuple(files))
     holds = [loss.describe(offer_discard=False)] if loss else []
-    assessment = safety.assess_retire(clone)
+    holds += unproven
+    assessment = safety.assess_retire(
+        clone,
+        unique_only=True,
+        own_branch=lambda name: worktree.parse_safety_ref(name) is not None,
+    )
     if assessment.verdict != safety.RetireVerdict.SAFE:
         holds += assessment.reasons
     return holds + precious.held_by_records(clone)

@@ -3,6 +3,8 @@ cannot finish (bh-67gav6).  Every archive here is a disposable clone under a pla
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from typer.testing import CliRunner
 from beadhive import archive
 from beadhive.cli import app
 from test_hive_archive import _cli_prune_env, _make_archived_repo
+from test_safety_refs_off_remotes import _aside, _custom_ref, _local_tag, _note, _replace
 from test_work import _git
 from test_worktree_submodules import SUB, _add_submodule, _commit_in
 
@@ -67,7 +70,7 @@ def _hidden_edit(clone: Path) -> str:
 
 def _unpushed(clone: Path) -> str:
     _commit_in(clone)
-    return "1 unpushed commit"
+    return "branch 'main' has 1 commit(s) on no remote branch"
 
 
 def _stash(clone: Path) -> str:
@@ -87,7 +90,25 @@ def _submodule(clone: Path) -> str:
     return f"the submodule {SUB} holds"
 
 
+def _annotated_tag(clone: Path) -> str:
+    _git("tag", "-a", "-m", PLANTED, "v1", cwd=clone)
+    return "1 annotated tag(s) whose tag object may exist only here: v1"
+
+
+def _leftover_worktree(clone: Path) -> str:
+    tree = clone.parents[3] / f"left-{clone.name}"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    _commit_in(tree)
+    return f"the detached HEAD of {tree} has 1 commit(s) on no remote branch"
+
+
 HOLDS = [
+    _local_tag,
+    _custom_ref,
+    _note,
+    _replace,
+    _annotated_tag,
+    _leftover_worktree,
     _ignored_env,
     _ignored_database,
     _untracked,
@@ -164,6 +185,84 @@ def test_an_archive_with_nothing_unique_is_deleted(adir, dry_run):
 
     assert result.exit_code == 0, result.output
     assert clean.is_dir() is dry_run
+
+
+def _branch_without_upstream(clone: Path) -> None:
+    _git("branch", "--no-track", "topic", "HEAD", cwd=clone)
+
+
+def _detached_on_pushed(clone: Path) -> None:
+    _git("checkout", "-q", "--detach", cwd=clone)
+
+
+def _tag_on_pushed(clone: Path) -> None:
+    _git("tag", "light", cwd=clone)
+
+
+def _bh_safety_copy(clone: Path) -> None:
+    _git("branch", "wt/bead/issue/zz-1.refine-20260101T000000Z-planted", _aside(clone), cwd=clone)
+
+
+def _bh_ref(clone: Path) -> None:
+    _git("update-ref", "refs/bh/lease/zz", _aside(clone), cwd=clone)
+
+
+def _beads_store_elsewhere(clone: Path) -> None:
+    _ignore(clone, ".beads/")
+    (clone / ".beads").mkdir()
+    (clone / ".beads" / "metadata.json").write_text('{"dolt_mode": "server"}')
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        _branch_without_upstream,
+        _detached_on_pushed,
+        _tag_on_pushed,
+        _bh_safety_copy,
+        _bh_ref,
+        _beads_store_elsewhere,
+    ],
+)
+def test_what_a_remote_has_or_bh_made_does_not_hold(adir, plant):
+    clone = _clone(adir, "clean")
+    plant(clone)
+
+    result = _prune()
+
+    assert result.exit_code == 0, result.output
+    assert not clone.exists()
+
+
+def test_a_timed_out_check_does_not_delay_the_exit(tmp_path):
+    """The check hangs for good, with a child it waits on; the process still ends.  The timeout
+    here only stops a broken run from hanging the suite."""
+    (tmp_path / "archive" / "github" / "myorg" / "slow").mkdir(parents=True)
+    script = tmp_path / "prune.py"
+    script.write_text(
+        "import subprocess, sys\n"
+        "from pathlib import Path\n"
+        "from beadhive import archive\n"
+        "def hang(*_args):\n"
+        "    child = [sys.executable, '-c', 'import sys; sys.stdin.read()']\n"
+        "    subprocess.run(child, stdin=subprocess.PIPE, capture_output=True)\n"
+        "    import threading; threading.Event().wait()\n"
+        "archive.what_it_holds = hang\n"
+        "result = archive.prune_archived(\n"
+        "    Path(sys.argv[1]), cfg={}, older_than_days=0, check_seconds=0.1\n"
+        ")\n"
+        "print(result.kept[0].holds[0])\n"
+    )
+
+    done = subprocess.run(
+        [sys.executable, str(script), str(tmp_path / "archive")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "the check could not finish in 0.1s" in done.stdout
 
 
 @pytest.mark.parametrize("plant", HOLDS + CANNOT_FINISH)

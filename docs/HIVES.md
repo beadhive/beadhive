@@ -512,6 +512,8 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
 - Failed worktree teardowns prevent clone deletion; a live worktree must not be orphaned by
   moving the clone it references.
 - `--dry-run` previews everything and mutates nothing.
+- A commit that only a tag, note or other local ref reaches counts as unpushed work. `--backup`
+  does not push those refs, so push them yourself, or give `--confirm` without `--backup`.
 - Soft-archive is the default (reversible); `--purge` and `archive prune` are the only
   irreversible deletes and both require explicit commands. `archive prune` keeps what
   [holds work found nowhere else](#bh-hive-archive-prune).
@@ -574,8 +576,16 @@ checked first and **kept** when deleting it would lose something:
 - ignored files that exist nowhere else, edits hidden from `git status`, or submodule content
   (the [removal check](WORKTREES.md#what-is-kept-and-what-is-deleted) of `retire --purge`, with
   the same list of files `bh` writes itself);
-- uncommitted changes, unpushed or unnamed commits, stashes, or Beads state with no known
-  backup (the assessment `retire` runs);
+- uncommitted changes, stashes, and commits that no remote-tracking ref reaches: on a branch,
+  a tag, a note, another ref, or a detached `HEAD` of the clone or of a linked worktree. A
+  branch without an upstream or a detached `HEAD` whose commits are all on a remote does not
+  count, and neither do `bh`'s own refs (`refs/bh/`, the `.refine-` and `.premerge-` safety
+  branches);
+- an annotated tag, whose tag object cannot be shown to be on a remote without asking it;
+- a Beads database inside the clone that the `dolt` command cannot show to be on a remote:
+  uncommitted changes, branches, tags or stashes no remote-tracking ref has, or other files
+  beside the databases. This is read from the files; no server is started. Tables Dolt ignores
+  are never pushed and are not asked about;
 - a deleted worktree's record that holds something.
 
 It is also kept when the check cannot finish: it fails, the folder is not a git clone, or it

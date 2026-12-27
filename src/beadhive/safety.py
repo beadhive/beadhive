@@ -26,6 +26,7 @@ import math
 import os
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -526,7 +527,9 @@ def _scan_bd_dolt_state(path: str, *, fetch: bool = False) -> DoltRefInfo:
     return DoltRefInfo(status="no-remote", reason=_BD_LOCAL_NO_REMOTE_REASON)
 
 
-def _scan_dolt_ref(path: str, has_origin: bool, *, fetch: bool = False) -> DoltRefInfo:
+def _scan_dolt_ref(
+    path: str, has_origin: bool, *, fetch: bool = False, bd_probe: bool = True
+) -> DoltRefInfo:
     """Compare local ``refs/dolt/data`` to origin's copy — the durability signal for Beads'
     Dolt-backed issue state (BEAD-BACKENDS.md), which lives outside ``refs/heads/*`` and so
     is invisible to ``_scan_branches``.
@@ -545,7 +548,7 @@ def _scan_dolt_ref(path: str, has_origin: bool, *, fetch: bool = False) -> DoltR
     """
     rc, local_sha = _run(["rev-parse", "--verify", "--quiet", "refs/dolt/data"], path)
     if rc != 0 or not local_sha:
-        return _scan_bd_dolt_state(path, fetch=fetch)
+        return _scan_bd_dolt_state(path, fetch=fetch) if bd_probe else DoltRefInfo("absent")
 
     if not has_origin:
         return DoltRefInfo(status="no-remote")
@@ -629,7 +632,7 @@ def store_dolt_state(target, *, fetch: bool = False) -> DoltRefInfo:
     return _scan_dolt_ref(path, rc == 0 and bool(origin_url), fetch=fetch)
 
 
-def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
+def scan(repo_path: str | Path, *, fetch: bool = False, bd_probe: bool = True) -> ScanResult:
     """Scan a git repository and return a structured safety record.
 
     Extends scan.sh by inspecting ALL local branches (not just HEAD).
@@ -643,6 +646,8 @@ def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
         Opt-in: consult ``bd federation status`` (a real network fetch) for the Dolt
         state, yielding verified ahead/behind counts. The default ``False`` keeps
         today's read-only, no-network scan byte-for-byte unchanged.
+    bd_probe:
+        ``False`` never runs bd: it may start a server inside the repository.
 
     Returns
     -------
@@ -709,7 +714,7 @@ def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
             disk_bytes=disk_bytes,
             branches=branches,
             worktrees=worktrees,
-            dolt_ref=_scan_dolt_ref(path, has_origin=False, fetch=fetch),
+            dolt_ref=_scan_dolt_ref(path, has_origin=False, fetch=fetch, bd_probe=bd_probe),
         )
 
     # Has origin: derive category from all local branches
@@ -723,7 +728,7 @@ def scan(repo_path: str | Path, *, fetch: bool = False) -> ScanResult:
         disk_bytes=disk_bytes,
         branches=branches,
         worktrees=worktrees,
-        dolt_ref=_scan_dolt_ref(path, has_origin=True, fetch=fetch),
+        dolt_ref=_scan_dolt_ref(path, has_origin=True, fetch=fetch, bd_probe=bd_probe),
     )
 
 
@@ -921,7 +926,59 @@ def _refs_off_remotes(path: str) -> list[str]:
     return reasons
 
 
-def assess_retire(repo_path: str | Path) -> RetireResult:
+def _heads_off_remotes(path: str, own_branch: Callable[[str], bool]) -> list[str]:
+    """One reason for each branch, and each detached ``HEAD`` of the clone or of a linked
+    worktree, that reaches commits no remote-tracking ref does."""
+    rc, listed = _run(
+        ["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/"], path
+    )
+    rc_wt, worktrees = _run(["worktree", "list", "--porcelain"], path)
+    rc_all, unpushed = _run(
+        ["--no-replace-objects", "rev-list", "--all", "--not", "--remotes"], path
+    )
+    if rc != 0 or rc_wt != 0 or rc_all != 0:
+        return ["its branches could not be read"]
+    absent = set(unpushed.split())
+    reasons = []
+    for line in listed.splitlines():
+        tip, _, name = line.partition(" ")
+        if tip in absent and not own_branch(name):
+            count = _commits_off_remotes(path, tip)
+            reasons.append(f"branch '{name}' has {count} commit(s) on no remote branch")
+    for block in worktrees.split("\n\n"):
+        lines = dict(line.partition(" ")[::2] for line in block.splitlines())
+        if "detached" not in lines or not lines.get("HEAD", "").strip("0"):
+            continue
+        if count := _commits_off_remotes(path, lines["HEAD"]):
+            reasons.append(
+                f"the detached HEAD of {lines.get('worktree', '?')} has {count} commit(s) "
+                "on no remote branch"
+            )
+    return reasons
+
+
+def _local_tag_objects(path: str) -> list[str]:
+    """Annotated tags on pushed commits.  Without asking the remote, their tag objects (message,
+    signature) cannot be shown to be anywhere else."""
+    rc, listed = _run(
+        ["for-each-ref", "--format=%(objecttype) %(refname:lstrip=2)", "refs/tags"], path
+    )
+    names = [line[4:] for line in listed.splitlines() if line.startswith("tag ")]
+    if rc != 0 or not names:
+        return []
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return [
+        f"{len(names)} annotated tag(s) whose tag object may exist only here: "
+        f"{', '.join(names[:5])}{more}"
+    ]
+
+
+def assess_retire(
+    repo_path: str | Path,
+    *,
+    unique_only: bool = False,
+    own_branch: Callable[[str], bool] = lambda _name: False,
+) -> RetireResult:
     """Pure read-only verdict for whether a repository is safe to retire.
 
     Calls ``scan()`` internally and maps the verify-safe.sh default-fail +
@@ -944,6 +1001,12 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
     A tag, note or other ref outside ``refs/heads`` and ``refs/remotes`` that reaches commits no
     remote-tracking ref does is ``NEEDS_BACKUP`` too.
 
+    ``unique_only`` asks only what exists nowhere else, from local data: a branch without an
+    upstream and a detached ``HEAD`` count only for commits no remote-tracking ref reaches (in
+    linked worktrees as well), a branch ``own_branch`` names is bh's own copy and does not count,
+    annotated tag objects do, and bd is never run (it may start a server), so the caller judges a
+    Dolt store inside the clone itself.
+
     Parameters
     ----------
     repo_path:
@@ -956,7 +1019,7 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
         ``reasons`` — per-item explanations (empty list when verdict is ``SAFE``)
     """
     path = str(Path(repo_path).resolve())
-    record = scan(path)
+    record = scan(path, bd_probe=not unique_only)
     reasons: list[str] = []
     verdict = RetireVerdict.SAFE
 
@@ -974,7 +1037,9 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
 
     # --- No-origin cases ---
     if not record.has_origin:
-        if record.category == Category.NO_ORIGIN_EMPTY:
+        if unique_only and record.category != Category.NO_ORIGIN_EMPTY:
+            pass  # the commits are asked about below, against whatever remotes there are
+        elif record.category == Category.NO_ORIGIN_EMPTY:
             _escalate(RetireVerdict.BLOCKED)
             reasons.append("no origin remote and no commits — repository cannot be safely assessed")
         else:
@@ -984,6 +1049,11 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
 
     # --- Per-branch checks ---
     for branch in record.branches:
+        if unique_only:
+            if branch.dirty:
+                _escalate(RetireVerdict.NEEDS_BACKUP)
+                reasons.append(f"branch '{branch.name}' has uncommitted changes")
+            continue
         if branch.ahead > 0:
             _escalate(RetireVerdict.NEEDS_BACKUP)
             commit_s = "commit" if branch.ahead == 1 else "commits"
@@ -1048,7 +1118,7 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
 
     # --- Detached HEAD: commits may not be reachable from any named branch ---
     rc, head_ref = _run(["rev-parse", "--abbrev-ref", "HEAD"], path)
-    if rc == 0 and head_ref == "HEAD":
+    if not unique_only and rc == 0 and head_ref == "HEAD":
         rc2, status_out = _run(["status", "--porcelain"], path)
         is_dirty = rc2 == 0 and bool(status_out.strip())
         _escalate(RetireVerdict.NEEDS_BACKUP)
@@ -1060,6 +1130,8 @@ def assess_retire(repo_path: str | Path) -> RetireResult:
     # --- What no remote-tracking ref reaches ---
     try:
         found = _refs_off_remotes(path)
+        if unique_only:
+            found = _heads_off_remotes(path, own_branch) + found + _local_tag_objects(path)
     except OSError:
         found = ["its commits could not be compared with the remotes"]
     if found:
