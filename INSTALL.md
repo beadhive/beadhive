@@ -529,6 +529,20 @@ Run these in order.
 
    An empty list is success: a new hive has no beads yet.
 
+   **Where the repo must be:** `<workspace>/<provider>/<org>/<repo>`, for example
+   `<workspace>/github/<org>/<repo>`. `<workspace>` is `$GIT_WORKSPACE` if you set it, otherwise
+   `~/.beadhive/ws` (or `~/workspace` if you already keep repos there). If it is not there yet,
+   add `--clone-url <url>` and `bh` clones it.
+
+   **A GitHub repo:** `bh` asks `gh` whether you can push, and onboarding stops if it cannot tell.
+
+   - You can push to the repo: run `gh auth login` first.
+   - You cannot log in, or want this hive on this machine only: add
+     `--skip-check push-access-confirmed`. Its beads are then not published.
+
+   `bh hive ready` may also list optional plugin parts as missing. That does not stop
+   `bh work ready`.
+
 That's it. `bh` is installed, verified, and configured. No HQ is needed. Where to go next:
 
 - **Guided path (recommended):** `bh setup guide`, step 4 above. It is the

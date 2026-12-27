@@ -28,8 +28,18 @@ step:
          inference from cwd. Ask for it if the user has not given it:
            bh hive onboard github/<org>/<repo>
 
-         Add --clone-url <url> only when the target directory is absent and
-         the repo must be cloned down first.
+         The repo must be at <workspace>/<provider>/<org>/<repo>, where
+         <workspace> is $GIT_WORKSPACE if set, else ~/.beadhive/ws (or
+         ~/workspace if repos are already kept there). Add --clone-url <url>
+         only when that directory is absent and the repo must be cloned.
+
+         A GitHub repo needs one of two things, or onboarding stops:
+           gh auth login                          the user can push to it
+           --skip-check push-access-confirmed     they cannot log in, or
+                                                  want this hive on this
+                                                  machine only (its beads
+                                                  are then not published)
+         Ask which applies; do not add the skip on your own.
 
       2. Offer the command. Zero-footprint is the DEFAULT: nothing is
          committed into the repo unless a furnishing flag is passed. Name

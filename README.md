@@ -151,6 +151,11 @@ bh hive onboard <provider>/<org>/<repo>     # zero-footprint by default
 bh work ready
 ```
 
+The repo must be at `<workspace>/<provider>/<org>/<repo>` (`<workspace>` is `$GIT_WORKSPACE`, else
+`~/.beadhive/ws`, or `~/workspace` if you already keep repos there), or pass `--clone-url <url>`.
+For a GitHub repo, run `gh auth login` first if you can push to it. If you cannot log in, or want
+the hive on this machine only, add `--skip-check push-access-confirmed`.
+
 Run `bh setup guide` to finish setup — a guided, probe-first walk from a bare install to a
 configured workspace. It covers the sequence above plus the parts that aren't one command
 (orgs, providers, git-workspace), checking each step's state before it acts, so it is also
