@@ -1,0 +1,18 @@
+{
+  "bead": "bh-1r2cmr",
+  "commit": "416dd32b7d490de884a1d1f2b033aad420bdff29",
+  "keys": [
+    {
+      "key": "stateful",
+      "shards": 6
+    },
+    {
+      "key": "rust",
+      "shards": 1
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "77bb4d9917b965da229669010b1db2a63b38e577"
+}
