@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -120,6 +121,73 @@ def _negotiating_session(
         ExpectedContext("expected", "scratch"),
         transport=httpx.MockTransport(handler),
     )
+
+
+_DUE_ROW = {
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "id": "bh-1",
+    "title": "snoozed",
+    "priority": 2,
+    "status": "deferred",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z",
+}
+
+
+def _opening_reads(*, filters: bool, due: list[dict[str, object]]) -> list[httpx.Request]:
+    """The store reads opening a session makes, on a server with or without the list filters."""
+    seen: list[httpx.Request] = []
+    served = context_v14() if filters else context()
+    if filters:
+        served["capabilities"] = [*CAPABILITIES, "issues.list.filters"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            return httpx.Response(200, json=served)
+        rows = due if request.url.path == "/v0/beads/issues" else []
+        return httpx.Response(200, json={"items": rows, "has_more": False})
+
+    with BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    ):
+        pass
+    return seen[2:]
+
+
+def test_opening_asks_only_whether_a_defer_is_due_when_the_server_can_say() -> None:
+    before = datetime.now(UTC)
+    [asked] = _opening_reads(filters=True, due=[])
+    after = datetime.now(UTC)
+
+    assert asked.url.path == "/v0/beads/issues"
+    params = asked.url.params
+    assert (params["status"], params["limit"]) == ("deferred", "1")
+    # every kind of row the wake sweeps
+    for flag in ("all", "include_gates", "include_infra", "include_templates", "include_ephemeral"):
+        assert params[flag] == "true", flag
+    due_before = datetime.fromisoformat(params["defer_before"])
+    assert due_before.utcoffset() == timedelta(0)
+    # a minute past this clock: a service whose store is a little ahead is not missed
+    assert before + timedelta(seconds=60) <= due_before <= after + timedelta(seconds=60)
+
+
+def test_opening_follows_a_due_defer_with_the_ready_read_that_wakes_it() -> None:
+    reads = _opening_reads(filters=True, due=[_DUE_ROW])
+    assert [r.url.path for r in reads] == ["/v0/beads/issues", "/v0/beads/ready"]
+    assert reads[1].url.params["limit"] == "1"
+
+
+def test_opening_reads_ready_work_on_a_server_that_cannot_filter_on_the_defer_date() -> None:
+    [read] = _opening_reads(filters=False, due=[_DUE_ROW])
+    assert read.url.path == "/v0/beads/ready"
+    assert read.url.params["limit"] == "1"
 
 
 @pytest.mark.parametrize(
