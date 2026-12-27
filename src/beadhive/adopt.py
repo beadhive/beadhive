@@ -34,9 +34,6 @@ one subprocess seam and the shaping logic stays trivially unit-testable.
 
 from __future__ import annotations
 
-from .adapters.intake import SOURCE_KEY
-from .modules.intake import INTAKE_DIM
-
 # Native system-of-record provenance fields carried from an origin report onto the filed epic.
 PROVENANCE_FIELDS = ("source_system", "external_ref")
 
@@ -54,6 +51,12 @@ def _seed_title(beads: list[dict]) -> str:
     extra = len(beads) - 1
     suffix = f" (+{extra} more)" if extra > 0 else ""
     return f"Adopt: {first}{suffix}"
+
+
+#: ``adapters.intake.SOURCE_KEY`` and ``modules.intake.INTAKE_DIM``, spelled here because importing
+#: either loads all of intake, at every ``bh work`` startup (bh-iqqfuu).
+SOURCE_KEY = "intake.source"
+INTAKE_DIM = "intake"
 
 
 def is_bound_report(bead: dict) -> bool:

@@ -6,11 +6,24 @@ import contextlib
 import json
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 
-from . import identity, intake_services, otel, phase_timings, registry, triage
+from . import identity, otel, phase_timings, registry
 from .config_consumer_ports import work_settings as config
+
+# ``intake_services`` and ``triage`` load all of intake, and every ``bh work`` command imports this
+# module: each function that needs one imports it itself (bh-iqqfuu).
+if TYPE_CHECKING:
+    from . import intake_services
+
+
+def _external_intake_enabled(cfg) -> bool:
+    """``intake_services.external_intake_settings(cfg)[0]``, read without loading intake, so that
+    a claim or merge on a host that did not opt in never loads it."""
+    section = ((cfg.get("intake") or {}).get("external")) or {}
+    return section.get("enabled") is True
 
 
 def render_disposition(code, error, message):
@@ -21,6 +34,8 @@ def render_disposition(code, error, message):
 
 
 def intake(hive: str = "", source: str = "", as_json: bool = False, no_dupes: bool = False):
+    from . import triage
+
     cfg = config.load()
     triage.print_intake(
         registry.hive_dir_for(cfg, hive), source=source, dupes=not no_dupes, as_json=as_json
@@ -38,6 +53,8 @@ def accept(
 ):
     """Accept an intake report. With ``work`` / ``new_work`` it also makes the report track work
     (``accept_to_work``); without them it is the plain accept it always was."""
+    from . import triage
+
     otel.set_bead(bead)
     cfg = config.load()
     actor = identity.resolve_actor(as_)
@@ -50,6 +67,8 @@ def accept(
 
 
 def reject(bead: str, reason: str, as_: str = "", hive: str = ""):
+    from . import triage
+
     otel.set_bead(bead)
     cfg = config.load()
     cwd = registry.hive_dir_for(cfg, hive)
@@ -64,6 +83,8 @@ def reroute(
     as_: str = "",
     hive: str = "",
 ):
+    from . import triage
+
     otel.set_bead(bead)
     cfg = config.load()
     cwd = registry.hive_dir_for(cfg, hive)
@@ -74,6 +95,8 @@ def reroute(
 
 
 def promote(bead: str, as_: str = "", hive: str = ""):
+    from . import triage
+
     otel.set_bead(bead)
     cfg = config.load()
     cwd = registry.hive_dir_for(cfg, hive)
@@ -257,6 +280,8 @@ def link(
 ):
     """Make a report track a work bead (``--to``), or stop (``--remove``); off unless
     ``intake.external.enabled``. Several reports may track one work bead."""
+    from . import intake_services
+
     otel.set_bead(bead)
     cfg = config.load()
     if remove == bool(to):
@@ -290,6 +315,8 @@ def accept_to_work(
     as_json: bool = False,
 ):
     """``accept --work <id>`` / ``--new-work``: accept the report and make it track work."""
+    from . import intake_services
+
     entry = _import_entry(cfg, hive)
     result = intake_services.accept_to_work(
         cfg,
@@ -383,6 +410,8 @@ def investigate(
     """Link reproduction work to a report with the ``investigates`` relation (never ``tracks``),
     remove one such link, or with neither ``--work`` nor ``--new-work`` list the report's links.
     Off unless ``intake.external.enabled``; never touches a tracker."""
+    from . import intake_services
+
     otel.set_bead(bead)
     if work and new_work:
         typer.echo("✗ pass at most one of --work <id> or --new-work", err=True)
@@ -417,6 +446,8 @@ def import_issue(
 ):
     """Import an external issue as an untriaged, held internal report bead (read-only toward the
     tracker; off unless ``intake.external.enabled``)."""
+    from . import intake_services
+
     cfg = config.load()
     entry = _import_entry(cfg, hive)
     directory = Path(registry.hive_dir(entry))
@@ -431,6 +462,8 @@ def discover(hive: str = "", full: bool = False, as_json: bool = False, as_: str
     """Discover the hive's external issues, pull-only, through the import upsert (off unless
     ``intake.external.enabled``; never a tracker or public-store write). ``full`` re-pulls every
     issue including closed ones and reconciles which ones are gone."""
+    from . import intake_services
+
     cfg = config.load()
     entry = _import_entry(cfg, hive)
     directory = Path(registry.hive_dir(entry))
@@ -484,10 +517,10 @@ def on_work_merged(
     unexpected exception included, becomes a warning on stderr and the merge carries on. It
     sends nothing and writes no tracker.
     """
-    if not intake_services.external_intake_settings(cfg)[0]:
+    if not _external_intake_enabled(cfg):
         return
     try:
-        from . import worktree
+        from . import intake_services, worktree
 
         works = list(beads)
         if members is not None:
@@ -578,6 +611,8 @@ def delivery_release(tag: str, as_: str = "", hive: str = "", as_json: bool = Fa
     reports whose merge it contains to ``delivery:released`` and draft a record when the hive
     turned that on. A merge the release cannot be shown to contain stays ``merged``. Nothing is
     sent; off unless ``intake.external.enabled``."""
+    from . import intake_services
+
     cfg = config.load()
     entry = _import_entry(cfg, hive)
     actor = identity.resolve_actor(as_)
@@ -624,6 +659,8 @@ def delivery_sweep(repair: bool = False, as_: str = "", hive: str = "", as_json:
     """``bh work delivery sweep [--repair]``: list the rejected reports that still carry a
     ``delivery`` value and, with ``--repair``, clear it. A dry run by default; writes only the
     bead store and never contacts the tracker."""
+    from . import intake_services
+
     cfg = config.load()
     entry = _import_entry(cfg, hive)
     actor = identity.resolve_actor(as_)
@@ -649,6 +686,10 @@ def on_work_claimed(cfg, entry, main, beads, actor: str, hive: str = "") -> None
     stderr, so the claim's own output is unchanged. It sends nothing and writes no tracker.
     """
     try:
+        if not _external_intake_enabled(cfg):
+            return
+        from . import intake_services
+
         if not intake_services.draft_on_start(cfg):
             return
     except Exception:  # noqa: BLE001 - a malformed section must never fail a claim
@@ -738,6 +779,8 @@ def delivery_notice(
     under the event's fixed wording for every report that tracks ``work`` (still
     ``delivery:pending``). Nothing is sent; off unless ``intake.external.enabled``, the outbox
     and ``intake.external.milestones.draft_on_<verb>``."""
+    from . import intake_services
+
     otel.set_bead(work)
     cfg = config.load()
     entry = _import_entry(cfg, hive)
@@ -856,6 +899,8 @@ def _stored_operation_row(op) -> dict:
 
 
 def _outbox_payload(call, verb: str) -> dict:
+    from . import intake_services
+
     value = call.value
     payload: dict = {"ok": call.code == 0, "verb": verb, "reason": call.reason, "error": call.error}
     if value is None:
@@ -987,6 +1032,8 @@ def _stored_lines(stored) -> list[str]:
 def render_outbox(call, verb: str, as_json: bool, timings=None) -> None:
     """Print one ``bh work outbox <verb>`` result (human or ``--json``); non-zero on a refusal.
     ``timings`` (``--json`` only) adds the measured ``timings`` block (``bh-17g6b``)."""
+    from . import intake_services
+
     value = call.value
     batch_failed = isinstance(value, intake_services.BatchSendOutcome) and not value.ok
     if as_json:
@@ -1055,6 +1102,8 @@ def _outbox(verb: str, hive: str, as_json: bool, run, timings=None) -> None:
 
 def outbox_draft(bead: str, text: str, as_: str = "", hive: str = "", as_json: bool = False):
     """Draft an operator reply to a bound report's issue (O1): nothing is sent."""
+    from . import intake_services
+
     otel.set_bead(bead)
     actor = identity.resolve_actor(as_)
     _outbox(
@@ -1078,6 +1127,8 @@ def outbox_reopen(
 ):
     """Draft the reopen of one report whose issue reads closed, with the reply that explains it
     (``--text`` or ``--reply-file``, else a template): nothing is approved or sent."""
+    from . import intake_services
+
     otel.set_bead(bead)
     actor = identity.resolve_actor(as_)
     if text and reply_file:
@@ -1115,6 +1166,8 @@ def outbox_show(
     as_json: bool = False,
 ):
     """The dry-run render of one record (``<id>``), or the listing of the hive's records."""
+    from . import intake_services
+
     _outbox(
         "show",
         hive,
@@ -1134,6 +1187,8 @@ def outbox_approve(
     as_json: bool = False,
 ):
     """Approve the digests the operator reviewed; each ``--op`` mints its own single-use grant."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _outbox(
         "approve",
@@ -1149,6 +1204,8 @@ def outbox_send(
     outbox_id: str, kind: str = "", as_: str = "", hive: str = "", as_json: bool = False
 ):
     """Send one approved operation (write-ahead, receipt)."""
+    from . import intake_services
+
     with _measured(as_json) as timings:
         actor = identity.resolve_actor(as_)
         _outbox(
@@ -1171,6 +1228,8 @@ def outbox_send_approved(
 ):
     """Send every approved operation in one process (``bh-pc9rf``), paced; the first ``SIGINT``
     drains the operation in flight and stops the batch (``bh-eqtxv``)."""
+    from . import intake_services
+
     with _measured(as_json) as timings, interrupt_stop() as stop:
         actor = identity.resolve_actor(as_)
         _outbox(
@@ -1195,6 +1254,8 @@ def interrupt_stop() -> Iterator[intake_services.SendStop]:
     exception) the handler that was installed before the call is restored, whatever it was."""
     import signal
     import threading
+
+    from . import intake_services
 
     stop = intake_services.SendStop()
     if threading.current_thread() is not threading.main_thread():
@@ -1277,6 +1338,8 @@ def outbox_backfill_close(
     dry_run: bool = False, as_: str = "", hive: str = "", as_json: bool = False
 ):
     """Draft the missing issue closes of reports already closed (drafts only; never sends)."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     cfg = config.load()
     entry = _import_entry(cfg, hive)
@@ -1294,6 +1357,8 @@ def outbox_backfill_close(
 
 def outbox_reconcile(outbox_id: str = "", as_: str = "", hive: str = "", as_json: bool = False):
     """Settle unknown outcomes by reading the issue back (never sends)."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _outbox(
         "reconcile",
@@ -1315,6 +1380,8 @@ def outbox_discard(
     as_json: bool = False,
 ):
     """Abandon an unsent operation (or, with ``--accept-unknown``, one whose outcome is unknown)."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _outbox(
         "discard",
@@ -1330,6 +1397,8 @@ def outbox_retry(
     outbox_id: str, kind: str = "", as_: str = "", hive: str = "", as_json: bool = False
 ):
     """Return a failed operation to drafted (a new render, digest and approval are needed)."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _outbox(
         "retry",
@@ -1511,6 +1580,8 @@ def _thread(verb: str, report: str, hive: str, as_json: bool, run) -> None:
 
 def thread_show(bead: str, hive: str = "", as_json: bool = False):
     """The stored thread of a bound report (no tracker request)."""
+    from . import intake_services
+
     _thread(
         "show",
         bead,
@@ -1524,6 +1595,8 @@ def thread_show(bead: str, hive: str = "", as_json: bool = False):
 
 def thread_ingest(bead: str, as_: str = "", hive: str = "", as_json: bool = False):
     """Ingest a bound report's comments, then reconcile deletions (reads only)."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _thread(
         "ingest",
@@ -1540,6 +1613,8 @@ def thread_considered(
     bead: str, through: int, as_: str = "", hive: str = "", as_json: bool = False
 ):
     """Mark the thread considered through ``through`` (no tracker request)."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _thread(
         "considered",
@@ -1656,6 +1731,8 @@ def render_wake(call, report: str, all_: bool, as_json: bool) -> None:
 def needs_info(bead: str, ask: str, as_: str = "", hive: str = "", as_json: bool = False):
     """Put a bound report on ``intake:needs-info`` and draft the question as a reply (never
     sent without an operator); off unless ``intake.external.needs_info.enabled``."""
+    from . import intake_services
+
     otel.set_bead(bead)
     cfg = config.load()
     entry = _import_entry(cfg, hive)
@@ -1669,6 +1746,8 @@ def needs_info(bead: str, ask: str, as_: str = "", hive: str = "", as_json: bool
 def wake(bead: str = "", all_: bool = False, as_: str = "", hive: str = "", as_json: bool = False):
     """Wake a waiting report its reporter answered (or ``--all`` of them, opt-in); off unless
     ``intake.external.needs_info.enabled``."""
+    from . import intake_services
+
     if bool(bead) == all_:
         typer.echo("✗ pass exactly one of <report> or --all", err=True)
         raise typer.Exit(2)
@@ -1930,6 +2009,8 @@ def _labels_sync(
     as_json: bool,
     timings,
 ):
+    from . import intake_services
+
     if report and all_:
         typer.echo("✗ pass a <report> or --all, not both", err=True)
         raise typer.Exit(2)
@@ -1985,6 +2066,8 @@ def labels_define(
     as_json: bool = False,
 ):
     """``bh work labels define``: the definitions plan and digest; ``--approve`` applies it."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _cfg, _entry, call = _hive_call(
         hive,
@@ -2018,6 +2101,8 @@ def labels_define(
 
 def labels_review(hive: str = "", as_json: bool = False):
     """``bh work labels review``: the batch of drafted label changes and its digest."""
+    from . import intake_services
+
     _cfg, _entry, call = _hive_call(
         hive,
         lambda cfg, entry, directory: intake_services.labels_review(
@@ -2056,6 +2141,8 @@ def labels_approve(batch: str, as_: str = "", hive: str = "", as_json: bool = Fa
 
 
 def _labels_approve(batch: str, as_: str, hive: str, as_json: bool, timings):
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _cfg, _entry, call = _hive_call(
         hive,
@@ -2242,13 +2329,15 @@ def write_review_packets(run, out: Path) -> tuple[Path, ...]:
 
 def triage_review(
     pending: bool = False,
-    batch_size: int = intake_services.DEFAULT_REVIEW_BATCH_SIZE,
+    batch_size: int = 20,  # intake_services.DEFAULT_REVIEW_BATCH_SIZE
     out: str = "",
     as_: str = "",
     hive: str = "",
     as_json: bool = False,
 ):
     """``bh work triage review --pending``: cluster-aware review packets for the pending set."""
+    from . import intake_services
+
     if not pending:
         typer.echo("✗ pass --pending (review packets are built for the pending set)", err=True)
         raise typer.Exit(2)
@@ -2319,6 +2408,8 @@ def triage_propose(
     bead: str, source: str, review_of: str = "", as_: str = "", hive: str = "", as_json=False
 ):
     """``bh work triage propose <report> <file|->`` (``--review-of <pass>``: a verdict)."""
+    from . import intake_services
+
     otel.set_bead(bead)
     pass_no = 0
     if review_of:
@@ -2396,6 +2487,8 @@ def proposal_check_row(check, item=None) -> dict:
 
 def triage_check(pending: bool = False, as_: str = "", hive: str = "", as_json: bool = False):
     """``bh work triage check [--pending]``: every pre-apply check; exit 1 when any fails."""
+    from . import intake_services
+
     actor = identity.resolve_actor(as_)
     _cfg, _entry, call = _hive_call(
         hive,
@@ -2501,6 +2594,8 @@ def triage_apply(
     as_json: bool = False,
 ):
     """``bh work triage apply --reviewed [--dry-run]``: apply the reviewed proposals."""
+    from . import intake_services
+
     if not reviewed:
         typer.echo(
             "✗ pass --reviewed (only proposals a review stands behind are ever applied)", err=True

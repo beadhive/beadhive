@@ -24,7 +24,7 @@ import pytest
 import typer
 from tests.test_intake_import_composition import ACTOR, Rig
 
-from beadhive import guard, intake_services, registry, work_intake
+from beadhive import guard, intake_services, registry, triage, work_intake
 from beadhive.modules.intake import IntakeStoreError
 from beadhive.testing.intake import draft
 
@@ -315,9 +315,7 @@ def test_the_accept_command_body_routes_work_options_and_leaves_a_plain_accept_a
     assert rig.store.tracked_work(one) is not None
 
     seen: list[tuple] = []
-    monkeypatch.setattr(
-        work_intake.triage, "accept", lambda *a, **k: seen.append((a, k)) or (0, "", "ok")
-    )
+    monkeypatch.setattr(triage, "accept", lambda *a, **k: seen.append((a, k)) or (0, "", "ok"))
     monkeypatch.setattr(registry, "hive_dir_for", lambda cfg, hive: rig.hive)
     work_intake.accept("w-9", "bug", "1", "dev/me", "widget")
 

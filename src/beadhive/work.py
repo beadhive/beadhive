@@ -2081,6 +2081,8 @@ def abandon(
 
     --rm also refuses, changing nothing, while the worktree holds uncommitted work or files
     found nowhere else; --discard deletes them with it."""
+    if rm:
+        worktree.load_presenters()  # the removal follows the released claim
     return work_lifecycle.abandon(bead, hive, rm, discard is True)
 
 
