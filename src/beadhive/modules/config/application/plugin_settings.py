@@ -34,6 +34,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from beadhive_plugins.outside_code import note_import
+
 from ..contracts import PLUGIN_ID_RE, RESERVED_PLUGIN_IDS
 from .resolution import deep_merge
 
@@ -249,6 +251,7 @@ def _load_check(plugin_id: str, entry_points: EntryPoints) -> _Check | None:
             return None
         if len({ep.value for ep in matches}) > 1:
             return _Check(unusable="more than one installed package declares its settings check")
+        note_import(getattr(matches[0], "value", ""))
         declared = matches[0].load()
         return _build_check(declared() if callable(declared) else declared)
     except (Exception, SystemExit) as exc:  # third-party code: its message may hold anything

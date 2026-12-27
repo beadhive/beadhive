@@ -1154,6 +1154,17 @@ _IN_PROGRESS = (
     "sequencer",
     "BISECT_START",
     "BISECT_LOG",
+    "NOTES_MERGE_REF",
+    "NOTES_MERGE_PARTIAL",
+)
+#: a ref beside ``HEAD``, not below ``refs/``, and what it holds
+_ROOT_REF = re.compile(r"[A-Z][A-Z0-9_-]*")
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+#: the ones git writes itself and leaves behind after ordinary work
+_GITS_OWN_REFS = frozenset(
+    {"HEAD", "ORIG_HEAD", "FETCH_HEAD", "REBASE_HEAD", "AUTO_MERGE", "BISECT_EXPECTED_REV"}
+    # messages, not refs: one may begin with an object id
+    | {"COMMIT_EDITMSG", "MERGE_MSG", "SQUASH_MSG", "TAG_EDITMSG", "NOTES_EDITMSG"}
 )
 #: the worktree settings that say nothing of work: sparse checkout, and what bh writes on claim
 _PLAIN_SETTINGS = frozenset(
@@ -1280,8 +1291,47 @@ def _staged(git_folder: Path, *, deletions: bool = True) -> bool:
     return result.returncode == 1
 
 
+def _root_refs(git_folder: Path) -> dict[str, str]:
+    """The root refs of *git_folder*, each with the object it names.  A reftable repository has
+    no file for them, so git is asked."""
+    if (git_folder / "reftable").is_dir():
+        args = ["for-each-ref", "--include-root-refs", "--format=%(refname) %(objectname)"]
+        listed = _sub_git(args, store=git_folder)
+        if listed.stderr.strip():
+            raise ValueError("its root refs could not all be read")
+        pairs = (line.partition(" ") for line in listed.stdout.splitlines())
+        return {name: sha for name, _, sha in pairs if _ROOT_REF.fullmatch(name)}
+    found = {}
+    for entry in git_folder.iterdir():
+        if _ROOT_REF.fullmatch(entry.name) and entry.is_file():
+            with entry.open("rb") as handle:
+                words = handle.read(200).decode("utf-8", errors="replace").split()
+            if words and _OBJECT_ID.fullmatch(words[0]):
+                found[entry.name] = words[0]
+    return found
+
+
 def _in_progress(git_folder: Path) -> list[str]:
-    return [name for name in _IN_PROGRESS if not _missing(git_folder / name)]
+    steps = [name for name in _IN_PROGRESS if not _missing(git_folder / name)]
+    if (git_folder / "reftable").is_dir():
+        refs = _root_refs(git_folder)
+        steps += [name for name in _IN_PROGRESS if name in refs and name not in steps]
+    return steps
+
+
+def _reached(record: Path, sha: str) -> bool:
+    args = ["for-each-ref", "--count=1", f"--contains={sha}", *_LASTING_REFS]
+    found = _sub_git(args, store=record, check=False)
+    return found.returncode == 0 and bool(found.stdout.strip())
+
+
+def _hand_made_refs(record: Path) -> list[str]:
+    """Root refs git did not write, naming what no branch, tag, stash or remote reaches."""
+    return [
+        f"{name} at {sha}"
+        for name, sha in sorted(_root_refs(record).items())
+        if name not in _GITS_OWN_REFS and name not in _IN_PROGRESS and not _reached(record, sha)
+    ]
 
 
 def _head_holds(record: Path) -> tuple[str, bool]:
@@ -1296,10 +1346,7 @@ def _head_holds(record: Path) -> tuple[str, bool]:
         return "HEAD names no commit (its branch is gone, or has none yet)", False
     if git("symbolic-ref", "--quiet", "HEAD").stdout.startswith("refs/heads/"):
         return "", True
-    reached = _sub_git(
-        ["for-each-ref", "--count=1", f"--contains={sha}", *_LASTING_REFS], store=record
-    )
-    if reached.stdout.strip():
+    if _reached(record, sha):
         return "", True
     return f"a detached HEAD at {sha}, which no branch, tag, stash or remote reaches", True
 
@@ -1333,16 +1380,23 @@ def _staged_copy(root: Path, store: Path) -> str:
 
 def _store_unsaved(root: Path, store: Path, name: str) -> list[str]:
     """What the submodule store of the worktree at *root* holds besides commits, when no
-    checkout of it shows that: staged changes and an operation in progress."""
+    checkout of it shows that: staged changes and an operation in progress.  Its own linked
+    worktrees keep their index there too."""
+    linked = store / "worktrees"
+    folders = [(store, name)]
+    if linked.is_dir():
+        folders += [(one, f"{name}, worktree {_printable(one.name)}") for one in linked.iterdir()]
     found = []
-    if _staged(store, deletions=False):
-        found.append(
-            f"staged changes in the submodule {name} (write them beside the worktree with "
-            f"`{_staged_copy(root, store)}`)"
-        )
-    found += [
-        f"an operation in progress in the submodule {name} ({step})" for step in _in_progress(store)
-    ]
+    for folder, label in folders:
+        if _staged(folder, deletions=False):
+            found.append(
+                f"staged changes in the submodule {label} (write them beside the worktree with "
+                f"`{_staged_copy(root, folder)}`)"
+            )
+        found += [
+            f"an operation in progress in the submodule {label} ({step})"
+            for step in _in_progress(folder)
+        ]
     return found
 
 
@@ -1377,6 +1431,9 @@ def record_holds(gone: GoneWorktree) -> RecordHolds:
     with check("private refs"):
         if refs := _private_refs(record):
             found.append(f"refs of its own ({_printable(', '.join(refs))})")
+    with check("root refs"):
+        if refs := _hand_made_refs(record):
+            found.append(f"refs of its own ({_printable(', '.join(refs))})")
     with check("settings"):
         if names := _own_settings(record):
             found.append(f"settings of its own ({_printable(', '.join(names))})")
@@ -1395,6 +1452,29 @@ def record_holds(gone: GoneWorktree) -> RecordHolds:
                     )
                 found += _store_unsaved(gone.path, store, name)
     return RecordHolds(tuple(commits), tuple(found), unreadable_index)
+
+
+def held_by_records(main: str | Path) -> list[str]:
+    """One line for each record of a deleted worktree of *main* that holds something: what goes
+    when the clone does."""
+    if not has_dot_git(main):  # no clone here: git would answer for one above
+        return []
+    try:
+        gone = gone_worktrees(main)
+    except Exception as exc:  # noqa: BLE001 — said, not passed over
+        return [f"its worktree records could not be read ({type(exc).__name__})"]
+    lines = []
+    for item in gone:
+        holds = record_holds(item)
+        if not holds:
+            continue
+        what = [
+            *holds.found,
+            *(f"{c.count} commit(s) in {c.held_by}, the newest {c.sha}" for c in holds.commits),
+        ]
+        path = _printable(str(item.path))
+        lines.append(f"{path}: the record of this deleted worktree holds {', '.join(what)}")
+    return lines
 
 
 def has_submodules(path: str | Path) -> bool:

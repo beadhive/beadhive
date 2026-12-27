@@ -76,6 +76,8 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_bd_cli_boundary.py",
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
+        "tests/test_gate_lookup.py",
+        "tests/test_gate_lookup_int.py",
         "tests/test_github_checkpoint_repro_int.py",
         "tests/test_guard_primary.py",
         "tests/test_intake_api_store.py",
@@ -126,6 +128,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_check_declared_dependencies.py",
         "tests/test_claim_fence.py",
         "tests/test_dispatch_state.py",
+        "tests/test_gate_lookup.py",
         "tests/test_lease_api.py",  # DISPATCH_CAPABILITIES for the lease API seam
         "tests/test_source_compiles_clean.py",
         "tests/test_work_assignment_boundaries.py",
@@ -197,6 +200,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_wire_schemas.py",
         "tests/test_plugins.py",
         "tests/test_source_compiles_clean.py",
+        "tests/test_startup_gc.py",
         "tests/test_two_store_e2e_int.py",
     ),
     # Root tests that adapt today's host slots to the validation broker port (bh-uljpc), select

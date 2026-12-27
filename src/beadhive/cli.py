@@ -1945,6 +1945,11 @@ def _retire_event_text(result, event) -> str:
     if code == "discarded":
         verb = "would discard" if result.dry_run else "discarded"
         return f"  {verb} from {facts['path']}: {facts['files']}"
+    if code == "held_record":
+        return (
+            f"  ⚠ {facts['holds']}; it goes into {facts['archive']} with the clone, where "
+            f"`{config.BINARY_ALIAS} hive archive prune` deletes it by age"
+        )
     if code == "changed_since_assessed":
         return f"✗ refusing: {facts['path']} changed since it was assessed; it was kept"
     if code == "purge":
@@ -3740,8 +3745,13 @@ def archive_prune(
 
     _echo_prune_plan(adir, all_repos, days, dry_run)
 
+    verb = "would delete" if dry_run else "deleting"
     result = archive_mod.prune_archived(
-        adir, older_than_days=days, remove_all=all_repos, dry_run=dry_run
+        adir,
+        older_than_days=days,
+        remove_all=all_repos,
+        dry_run=dry_run,
+        announce=lambda line: typer.echo(f"  ⚠ {verb} with {line}"),
     )
 
     _report_prune_result(result, adir, cfg, dry_run)

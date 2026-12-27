@@ -1224,11 +1224,17 @@ def _simulate(rows: list[dict], groups: list[dict]) -> list[str]:
 # ---- lifecycle guard / seam helpers (shared with work_group; formerly work.py privates) -----
 
 
-def gate_listing(cwd) -> list[dict] | None:
-    """Every gate of the hive, open and resolved, or None when the listing fails. A verb that asks
-    about several things reads this once and passes it as `rows`: the listing costs more with every
-    gate the hive has ever had. A None passed on makes each selector read for itself."""
-    gates = bd_cli.routes(cwd).gate_list(include_resolved=True)
+def gate_listing(cwd, bead: str = "") -> list[dict] | None:
+    """Every gate of the hive, open and resolved, or None when the read fails. A verb that asks
+    about several things reads this once and passes it as `rows`; a None passed on makes each
+    selector read for itself. A verb about one `bead` names it: the rows then only have to hold
+    that bead's gates, which costs far less than the listing (bh-s0g8rw)."""
+    routes = bd_cli.routes(cwd)
+    gates = (
+        routes.gates_naming(bead, include_resolved=True)
+        if bead
+        else routes.gate_list(include_resolved=True)
+    )
     return gates if isinstance(gates, list) else None
 
 
@@ -1241,7 +1247,7 @@ def _bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dict]:
     The name match is ANCHORED via `bd.names_bead` — an unanchored substring made `<epic>.1`
     the owner of `<epic>.10`'s gates (bh-1vvdp)."""
     if rows is None:
-        gates = bd_cli.routes(cwd).gate_list(include_resolved=include_resolved)
+        gates = bd_cli.routes(cwd).gates_naming(bead, include_resolved=include_resolved)
     else:
         gates = [
             g

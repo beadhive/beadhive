@@ -885,8 +885,9 @@ drops one record at a time, and only a **plainly empty** one: all of
   progress in a submodule store;
 - `HEAD` names a branch that exists, or a commit a branch, tag, stash or remote reaches;
 - the index equals `HEAD`;
-- no merge, rebase, cherry-pick, revert, sequencer or bisect in progress;
-- no refs of its own (`refs/worktree/`, `refs/bisect/`, `refs/rewritten/`);
+- no merge, rebase, cherry-pick, revert, sequencer, bisect or notes merge in progress;
+- no refs of its own (`refs/worktree/`, `refs/bisect/`, `refs/rewritten/`), and no hand-made ref
+  beside `HEAD` (such as `MY_HEAD`) naming a commit no branch, tag, stash or remote reaches;
 - `config.worktree` has nothing beyond sparse checkout and what `bh` writes when it stamps a
   worktree (`user.*`, signing, `beadhive.*`).
 
@@ -897,7 +898,9 @@ git empties that index itself (`git switch --recurse-submodules`), and the file 
 `status` and `prune` show
 such a worktree as `HELD`. `rm` (also with `--force`), `claim`, `assign`, `resume` of the same
 bead or path, the cleanup after a `merge` or `finish`, and `retire --purge` keep it and say what
-it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone. A refused
+it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone and name it.
+`bh hive archive prune` removes archives by age alone, as for anything else in them, and names
+each such record before it deletes the archive (`--dry-run` shows them without deleting). A refused
 `claim` also prints the command that gives the record up (`bh worktree rm <id> --hive <prefix>
 --discard`), and `abandon --rm` works on a worktree whose folder is gone.
 
@@ -930,7 +933,13 @@ Everything the record held is then in an ordinary worktree, and the checks and s
 below apply to it. A folder that was **moved** needs only `git -C <main clone> worktree repair
 <new path>`. Staged changes inside a submodule are not checked out again by `submodule update`;
 the message prints the command that writes them into a folder beside the worktree.
-`--discard`, in `rm` and `retire --purge`, deletes the record with what it holds.
+`--discard`, in `rm`, `abandon --rm` and `retire --purge`, deletes the record with what it
+holds, when the refusal or the run named it. A record no check named, because its folder was
+there while it was judged, is judged again and kept if it holds anything.
+
+Right before `--purge` deletes the clone, each worktree of the hive is looked at once more. One
+that is there and not clean stops it unless `--confirm` is given or `--backup` left it that way;
+one that is there, clean and holding something stops it unless `--discard` or `--confirm` is.
 
 Not covered: a commit only a reflog names (as with any removal), edits that were never staged
 (they went with the folder), and git's own `git worktree prune` and `git gc`, which drop these

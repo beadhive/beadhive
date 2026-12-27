@@ -24,6 +24,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from beadhive_plugins.outside_code import note_import
+
 log = logging.getLogger(__name__)
 
 RuntimeFactory = Callable[[Any, Any], Any]
@@ -139,6 +141,7 @@ def load_entry_point(
     ep = matches[0]
     dist = _dist_name(ep)
     where = f"{ENTRY_POINT_GROUP!r} entry point {name!r} (from {dist})"
+    note_import(getattr(ep, "value", ""))
     try:
         obj = ep.load()
     except Exception as exc:

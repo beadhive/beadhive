@@ -8,6 +8,7 @@ is importing its root conftest, so plugin hooks and xdist workers observe the sa
 
 from __future__ import annotations
 
+import contextlib
 import os
 import uuid
 from importlib.util import find_spec
@@ -87,6 +88,28 @@ def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
     )
     monkeypatch.setattr(fleet_reader_guard, "fleet_readers", lambda: [])
     monkeypatch.setattr(fleet_reader_guard, "switches", lambda: [])
+
+
+#: The modules that test remembered config validation (bh-kynhns). Each declares that it reads
+#: ``src/beadhive/**``.
+_REMEMBERED_VALIDATION_MODULES = ("test_config_load_cache", "test_config_validation_verdicts")
+
+
+@pytest.fixture(autouse=True)
+def _remembered_config_validation_off(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config load on a trusted host would otherwise hash every loaded ``beadhive`` source to
+    key the passes it remembers (bh-ggqwql): each such test would read ``src/beadhive/**`` as
+    data, and declaring that would select it on every source change. Every check runs instead,
+    as on a signed host."""
+    if request.module.__name__.rpartition(".")[2] in _REMEMBERED_VALIDATION_MODULES:
+        return
+    from beadhive.modules.config.adapters import validation_verdicts
+
+    monkeypatch.setattr(
+        validation_verdicts, "remembering", lambda *a, **k: contextlib.nullcontext()
+    )
 
 
 _DOCTOR_MODULES = ("test_doctor", "test_machine_json", "test_mcp_doctor_resource")
