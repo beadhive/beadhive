@@ -362,6 +362,11 @@ def batch_member_procedure(bead: str, group: str) -> str:
     return str(_core().batch_member_procedure(bead, group, config.BINARY_ALIAS))
 
 
+def claim_refusal(data: Any, bead: str) -> str:
+    """Why ``bead``'s status stops a claim, and how to lift it; '' when it does not."""
+    return str(_core().lifecycle.claim_refusal(data, bead, config.BINARY_ALIAS))
+
+
 def admit_memory(cfg: Any) -> None:
     """Refuse (exit 1, with the numbers) when ``work.agent_admission`` is on and memory is short."""
     from . import validation_memory

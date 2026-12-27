@@ -45,6 +45,7 @@ from .lifecycle import (
     WriteFailed,
     batch_group,
     batch_member_procedure,
+    claim_refusal,
     claim_residue,
     claim_won,
 )
@@ -242,6 +243,7 @@ __all__ = [
     "batch_group",
     "batch_member_procedure",
     "by_parent",
+    "claim_refusal",
     "claim_residue",
     "claim_won",
     "compile_molecule",

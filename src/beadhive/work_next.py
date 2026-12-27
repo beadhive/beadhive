@@ -504,14 +504,14 @@ def claim_won(data: Mapping | None, actor: str) -> bool:
     the loser exits non-zero), so the exit code already decides the race. This is the idempotence
     and sanity check on top: the caller re-reads the bead and asks this, which also covers a
     re-claim by the same actor and a write whose outcome is unknown. Requires BOTH that the
-    assignee is us and that the bead actually left `open`; a row that still reads open didn't
-    transition, and treating that as a win would hand the caller a bead nothing is holding.
+    assignee is us and that the bead reads `in_progress`, where every claim bd grants ends up;
+    any other status would hand the caller a bead nothing is holding.
     """
     if not isinstance(data, Mapping):
         return False
     if str(data.get("assignee") or "") != actor:
         return False
-    return str(data.get("status") or "") not in ("", "open", "closed")
+    return str(data.get("status") or "") == "in_progress"
 
 
 def decline(rows: Sequence[Mapping], tried: Sequence[str]) -> str:

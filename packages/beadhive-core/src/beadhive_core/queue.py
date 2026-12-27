@@ -462,8 +462,8 @@ class QueueCommands:
         ``issues.claim`` is a server-side compare-and-set: another holder is a 409
         (``already_claimed``) and a no-longer-claimable bead a 409 (``not_claimable``), each a
         definite lost race reported as ``False``. A 200 is still believed only through
-        :func:`claim_won` over the row Beads returns (assignee is ``actor`` AND the bead left
-        ``open``); ``already_claimed: true`` on a 200 is the idempotent re-claim of a bead
+        :func:`claim_won` over the row Beads returns (assignee is ``actor`` AND the status is
+        ``in_progress``); ``already_claimed: true`` on a 200 is the idempotent re-claim of a bead
         ``actor`` already held, which ``claim_won`` accepts. When the write's outcome is unknown
         (:class:`beadhive_beads_client.IndeterminateWrite`) it is reconciled by READING the bead,
         never by replaying the write."""

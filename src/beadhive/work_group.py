@@ -306,7 +306,7 @@ def claim_group(cfg, hive, group_arg, as_):
     Guards each member first (open, and not another actor's), resolves the shared group name from
     the existing `batch:<group>` labels, provisions/stamps the one batch worktree (forked off the
     members' molecule), then `bd update --claim`s each member as the single actor."""
-    from . import bd, work_logic  # lazy: guards/_stamp live in work_logic; avoids the cycle
+    from . import bd, work_lifecycle, work_logic  # lazy: guards/_stamp; avoids the cycle
 
     members = _members(group_arg)
     entry, main, _target, _branch = worktree.locate(cfg, hive, members[0])
@@ -316,6 +316,9 @@ def claim_group(cfg, hive, group_arg, as_):
         data = bd.show(m, main)
         work_logic._guard_open(data, m)
         work_logic._guard_not_other(data, actor, m)
+        if refusal := work_lifecycle.claim_refusal(data, m):
+            typer.echo(refusal, err=True)
+            raise typer.Exit(1)
         work_logic._guard_not_held_report(m, main)
         datas[m] = data
     # Reconcile the scheduler's collapsed groups (bh-n5z3.5): `bh work schedule` emits
