@@ -72,6 +72,9 @@ def test_assessing_a_server_mode_clone_starts_no_server(world, tmp_path, plant):
         had = safety._bd_has_dolt_remote(str(clone))  # bd's answer, which starts a server
         assert had is (plant is not _no_remote_left)
         assert _running(clone), "bd starts a server inside the clone, and it stays"
+        # what a server holds open is evidence only if a real one holds its database open
+        held = [f for pid in _running(clone) for f in dolt_offline._open_files(pid)]
+        assert any("/.dolt/noms/" in f for f in held), held
         assert dolt_offline.has_remote(clone) is had
         _bd(clone, "dolt", "stop")
         assert _running(clone) == ()

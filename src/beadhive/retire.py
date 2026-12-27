@@ -34,6 +34,7 @@ Exported API
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -833,9 +834,11 @@ def _signal_server(pid, start, clone_path, shared) -> None:
     """SIGTERM *pid* only if it is still the server that was looked at: the same start, and still
     the clone's own.  The pidfd, where there is one, holds the process looked at."""
     handle = None
-    try:
-        if hasattr(os, "pidfd_open"):
+    if hasattr(os, "pidfd_open"):
+        # an old kernel or a sandbox refuses it: the start time below then stands alone
+        with contextlib.suppress(OSError):
             handle = os.pidfd_open(pid)
+    try:
         if not start or dolt_offline.started(pid) != start:
             return
         if pid not in dolt_offline.servers(clone_path, shared).inside:

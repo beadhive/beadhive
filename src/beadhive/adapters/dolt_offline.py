@@ -88,7 +88,8 @@ def _within(path: str | Path, folder: Path) -> bool:
     return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(folder))
 
 
-Process = tuple[int, list[str], str | None]  # pid, command line, folder or None if unreadable
+# pid, command line, folder or None if unreadable, user or None if unreadable
+Process = tuple[int, list[str], str | None, int | None]
 
 
 def _is_server(argv: list[str]) -> bool:
@@ -109,12 +110,16 @@ def _proc_processes(proc: Path) -> list[Process]:
         if not _is_server(argv):
             continue
         try:
+            uid = entry.stat().st_uid
+        except OSError:
+            uid = None
+        try:
             cwd = os.readlink(entry / "cwd")
         except FileNotFoundError:
             continue  # gone
         except OSError:
             cwd = None  # another user's
-        found.append((int(entry.name), argv, cwd))
+        found.append((int(entry.name), argv, cwd, uid))
     return found
 
 
@@ -122,11 +127,11 @@ def _output(command: list[str]) -> str:
     return subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
 
 
-def _lsof() -> str:
-    """The folders of the ``dolt`` processes, from ``lsof`` wherever it is; empty without it."""
+def _lsof(*query: str) -> str:
+    """What ``lsof``, wherever it is, answers to *query*; empty without it."""
     for tool in ("lsof", "/usr/sbin/lsof"):
         try:
-            return _output([tool, "-a", "-c", "dolt", "-d", "cwd", "-Fpn"])
+            return _output([tool, *query])
         except FileNotFoundError:
             continue
         except (OSError, subprocess.SubprocessError):
@@ -142,21 +147,22 @@ def _ps_processes() -> list[Process]:
     """Where there is no ``/proc``: ``ps`` lists every user's servers, ``lsof`` gives the folders
     it may read.  A server ``lsof`` says nothing of has an unreadable folder.  An argument that
     holds a space comes apart here, and is then not understood."""
-    listed = _output(["ps", "-axww", "-o", "pid=,command="])
+    listed = _output(["ps", "-axww", "-o", "pid=,uid=,command="])
     if not listed.strip():
         raise OSError("ps listed nothing")
     folders, pid = {}, 0
-    for line in _lsof().splitlines():
+    for line in _lsof("-a", "-c", "dolt", "-d", "cwd", "-Fpn").splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
         elif line.startswith("n"):
             folders[pid] = line[1:]
     found = []
     for line in listed.splitlines():
-        number, _, command = line.strip().partition(" ")
+        number, _, rest = line.strip().partition(" ")
+        uid, _, command = rest.strip().partition(" ")
         if match := _PS_SERVER.fullmatch(command.strip()):
             argv = [match[1], *match[2].split()]
-            found.append((int(number), argv, folders.get(int(number))))
+            found.append((int(number), argv, folders.get(int(number)), int(uid)))
     return found
 
 
@@ -169,6 +175,25 @@ def _processes() -> list[Process] | None:
         return _ps_processes()
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+def _open_files(pid: int) -> list[str] | None:
+    """The paths *pid* holds open, links followed; ``None`` when they cannot be read."""
+    if not Path("/proc/self/fd").exists():
+        listed = _lsof("-p", str(pid), "-Fn").splitlines()
+        return [line[1:] for line in listed if line.startswith("n/")]
+    folder, found = Path(f"/proc/{pid}/fd"), []
+    try:
+        for entry in folder.iterdir():
+            try:
+                found.append(os.readlink(entry))
+            except FileNotFoundError:
+                continue  # closed since it was listed
+    except FileNotFoundError:
+        return []  # gone
+    except OSError:
+        return None
+    return found
 
 
 def started(pid: int) -> str:
@@ -311,21 +336,32 @@ def servers(clone: Path, shared: Path) -> Servers:
     def own(folder: Path) -> bool:
         return _within(folder, clone) and not _within(folder, shared)
 
-    for pid, argv, cwd in listed:
+    for pid, argv, cwd, uid in listed:
         here = cwd is not None and own(Path(cwd))
-        if (folders := _folders(argv, cwd)) is None:
-            named = [v for a in argv[1:] if (v := a.rpartition("=")[2]).startswith("/")]
-            if not here and any(_within(path, clone) for path in [*named, *([cwd] if cwd else [])]):
+        folders = _folders(argv, cwd)
+        named = [v for a in argv[1:] if (v := a.rpartition("=")[2]).startswith("/")]
+        # bd starts a clone's server as the user who runs it: another user's, unread, is not one
+        if cwd is None and uid is not None and uid != os.getuid():
+            if any(_within(path, clone) for path in [*named, *(sum(folders or (), []))]):
+                pointed.append(pid)
+            continue
+        opened = _open_files(pid) if cwd is not None else []
+        # the database files it holds show what it serves, whatever its arguments say now
+        held = [Path(f) for f in opened or [] if "/.dolt/noms/" in f]
+        if folders is None or (opened is None and here):
+            if not here and any(
+                _within(path, clone) for path in [*named, *held, *([cwd] if cwd else [])]
+            ):
                 pointed.append(pid)
             elif here or matters:
                 unread.append(pid)
             continue
         served, kept = folders
-        if here and all(own(folder) for folder in served + kept):
+        if here and all(own(path) for path in served + kept + held):
             inside.append(pid)
             if label := next((n for f in served if (n := _owner(f, clone))), ""):
                 nested.append((pid, label))
-        elif any(_within(folder, clone) for folder in served + ([] if here else kept)):
+        elif any(_within(path, clone) for path in served + held + ([] if here else kept)):
             pointed.append(pid)
     unknown = ""
     if unread:

@@ -3,6 +3,7 @@ starts no Dolt server, the clone's own running one is stopped, and no other is e
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 from pathlib import Path
@@ -29,11 +30,14 @@ def fake_server(tmp_path_factory):
     the waiting, before bash would look for a script called ``sql-server``."""
     scripts, started = tmp_path_factory.mktemp("fake-server"), []
 
-    def start(folder: Path, *args: str, deaf: bool = False) -> subprocess.Popen:
+    def start(
+        folder: Path, *args: str, deaf: bool = False, opens: Path | None = None
+    ) -> subprocess.Popen:
         folder.mkdir(parents=True, exist_ok=True)
         script = scripts / f"{len(started)}.sh"
         trap = "trap '' TERM\n" if deaf else ""
-        script.write_text(f"{trap}echo ready\nread line\nexit 0\n")
+        held = f"exec 9<'{opens}'\n" if opens else ""
+        script.write_text(f"{trap}{held}echo ready\nread line\nexit 0\n")
         process = subprocess.Popen(
             ["dolt", "sql-server", *args],
             executable="/bin/bash",
@@ -91,7 +95,7 @@ def test_a_shared_server_kept_inside_the_clone_is_never_its_own(fake_server, tmp
     assert (found.inside, found.pointed) == ((), (pid,))
 
 
-@pytest.mark.parametrize("listed", [None, [(7, ["dolt", "sql-server"], None)]])
+@pytest.mark.parametrize("listed", [None, [(7, ["dolt", "sql-server"], None, os.getuid())]])
 def test_what_cannot_be_read_is_could_not_tell(tmp_path, monkeypatch, listed):
     monkeypatch.setattr(dolt_offline, "_processes", lambda: listed)
     clone = tmp_path / "clone"
@@ -105,21 +109,21 @@ def test_what_cannot_be_read_is_could_not_tell(tmp_path, monkeypatch, listed):
 def test_an_unread_server_with_its_data_elsewhere_is_not_the_clones(tmp_path, monkeypatch):
     (tmp_path / "clone" / ".beads" / "dolt").mkdir(parents=True)
     argv = ["dolt", "sql-server", f"--data-dir={tmp_path}/other"]
-    monkeypatch.setattr(dolt_offline, "_processes", lambda: [(7, argv, None)])
+    monkeypatch.setattr(dolt_offline, "_processes", lambda: [(7, argv, None, os.getuid())])
 
     assert not dolt_offline.servers(tmp_path / "clone", tmp_path / "shared")
 
 
 def test_without_proc_ps_lists_and_lsof_places(monkeypatch):
     answers = {
-        "ps": "  7 /usr/bin/dolt sql-server -P 1\n  8 dolt sql-server\n  9 vim sql-server\n",
+        "ps": " 7 500 /usr/bin/dolt sql-server -P 1\n 8 0 dolt sql-server\n 9 0 vim sql-server\n",
         "lsof": "p7\nfcwd\nn/somewhere\n",
     }
     monkeypatch.setattr(dolt_offline, "_output", lambda command: answers[command[0]])
 
-    assert [(pid, cwd) for pid, _argv, cwd in dolt_offline._ps_processes()] == [
-        (7, "/somewhere"),
-        (8, None),
+    assert [(pid, cwd, uid) for pid, _argv, cwd, uid in dolt_offline._ps_processes()] == [
+        (7, "/somewhere", 500),
+        (8, None, 0),
     ]
 
 
@@ -246,7 +250,8 @@ def _served(tmp_path: Path, monkeypatch, *args: str) -> tuple[str, str]:
     """How a server run in ``clone/.beads/dolt`` with *args* is judged, and the unknown note."""
     cwd = tmp_path / "clone" / ".beads" / "dolt"
     argv = ["dolt", "sql-server", *args]
-    monkeypatch.setattr(dolt_offline, "_processes", lambda: [(7, argv, str(cwd))])
+    listed = [(999999999, argv, str(cwd), os.getuid())]
+    monkeypatch.setattr(dolt_offline, "_processes", lambda: listed)
     found = dolt_offline.servers(tmp_path / "clone", tmp_path / "shared")
     judged = "own" if found.inside else "pointed" if found.pointed else ""
     return judged or ("unknown" if found.unknown else "elsewhere"), found.unknown
@@ -375,18 +380,108 @@ def test_lsof_is_looked_for_in_sbin_too(monkeypatch):
 
     monkeypatch.setattr(dolt_offline, "_output", output)
 
-    assert dolt_offline._lsof() == "/usr/sbin/lsof ran"
+    assert dolt_offline._lsof("-v") == "/usr/sbin/lsof ran"
 
 
 def test_ps_reads_a_dolt_path_with_spaces(monkeypatch):
     answers = {
-        "ps": "  7 /Users/a b/my tools/dolt sql-server -P 1\n"
-        "  8 /opt/dolt --data-dir=/x sql-server\n  9 grep /usr/bin/dolt sql-server\n",
+        "ps": " 7 500 /Users/a b/my tools/dolt sql-server -P 1\n"
+        " 8 500 /opt/dolt --data-dir=/x sql-server\n 9 500 grep /usr/bin/dolt sql-server\n",
         "lsof": "",
     }
     monkeypatch.setattr(dolt_offline, "_output", lambda command: answers[command[0]])
 
-    assert [(pid, argv[0]) for pid, argv, _cwd in dolt_offline._ps_processes()] == [
+    assert [(pid, argv[0]) for pid, argv, _cwd, _uid in dolt_offline._ps_processes()] == [
         (7, "/Users/a b/my tools/dolt"),
         (8, "/opt/dolt"),
     ]
+
+
+_CONTAINER = ["dolt", "sql-server", "--host=0.0.0.0", "--port=3306"]
+
+
+@pytest.mark.parametrize(
+    ("args", "other_user", "judged"),
+    [
+        ([], True, "elsewhere"),
+        ([], False, "unknown"),
+        (["--data-dir={clone}/.beads/dolt"], True, "pointed"),
+        (["--config={tmp}/server.yaml"], True, "pointed"),
+        (["--surprise={clone}/.beads/dolt"], True, "pointed"),
+    ],
+    ids=["another-users", "ours", "names-the-clone", "its-config-does", "unknown-option-does"],
+)
+def test_another_users_unread_server_counts_only_if_it_names_the_clone(
+    tmp_path, monkeypatch, args, other_user, judged
+):
+    clone = tmp_path / "clone"
+    (clone / ".beads" / "dolt").mkdir(parents=True)
+    (tmp_path / "server.yaml").write_text(f"data_dir: {clone}/.beads/dolt\n")
+    argv = _CONTAINER + [arg.format(clone=clone, tmp=tmp_path) for arg in args]
+    uid = os.getuid() + 1 if other_user else os.getuid()
+    monkeypatch.setattr(dolt_offline, "_processes", lambda: [(999999999, argv, None, uid)])
+
+    found = dolt_offline.servers(clone, tmp_path / "shared")
+
+    said = "pointed" if found.pointed else "unknown" if found.unknown else "elsewhere"
+    assert (said, found.inside) == (judged, ())
+
+
+@_READS_PROC
+@pytest.mark.parametrize("error", [errno.ENOSYS, errno.EPERM], ids=["old-kernel", "sandbox"])
+def test_without_a_pidfd_the_server_is_still_stopped(world, fake_server, monkeypatch, error):
+    clone, _remote = _make_clone()
+    _register()
+    server = fake_server(clone / ".git" / "served")
+
+    def refused(_pid, _flags=0):
+        raise OSError(error, os.strerror(error))
+
+    monkeypatch.setattr(os, "pidfd_open", refused, raising=False)
+
+    code, output = _reclaim()
+
+    assert code == 0, output
+    assert server.wait(timeout=30) != 0
+
+
+def _database_file(folder: Path) -> Path:
+    path = folder / "noms" / "manifest"
+    path.parent.mkdir(parents=True)
+    path.write_text("planted-dummy-value")
+    return path
+
+
+@_READS_PROC
+@pytest.mark.parametrize("how", ["dolt-linked-out", "config-rewritten"])
+def test_a_server_holding_a_database_outside_is_never_signalled(world, fake_server, tmp_path, how):
+    clone, _remote = _make_clone()
+    _register()
+    data = clone / ".git" / "served"
+    args = []
+    if how == "dolt-linked-out":
+        held = _database_file(tmp_path / "other" / ".dolt")
+        (data / "zz").mkdir(parents=True)
+        (data / "zz" / ".dolt").symlink_to(tmp_path / "other" / ".dolt")
+        held = data / "zz" / ".dolt" / "noms" / "manifest"
+    else:  # the file says the clone, the server was started on something else
+        held = _database_file(tmp_path / "other" / ".dolt")
+        (tmp_path / "server.yaml").write_text(f"data_dir: {data}\n")
+        args = [f"--config={tmp_path}/server.yaml"]
+    server = fake_server(data, *args, opens=held)
+
+    code, output = _reclaim("--confirm")
+
+    assert code == 1, output
+    assert f"(pid {server.pid})" in output and server.poll() is None and clone.exists()
+
+
+@_READS_PROC
+def test_a_server_holding_the_clones_database_refuses_whatever_its_file_says(fake_server, tmp_path):
+    held = _database_file(tmp_path / "clone" / ".beads" / "dolt" / "zz" / ".dolt")
+    (tmp_path / "server.yaml").write_text(f"data_dir: {tmp_path}/other\n")
+    pid = fake_server(tmp_path / "outside", f"--config={tmp_path}/server.yaml", opens=held).pid
+
+    found = dolt_offline.servers(tmp_path / "clone", tmp_path / "shared")
+
+    assert (found.inside, found.pointed) == ((), (pid,))

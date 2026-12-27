@@ -488,8 +488,11 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
    server that uses something inside the clone is never stopped and refuses the run. Where `bh`
    cannot tell (a folder or config file it may not read, an option it does not know, or no
    process list) it signals nothing and the run refuses unless `--confirm`. The config file is
-   read as it is now, not as the server read it. A server that starts between the last look and
-   the move, or while `--purge` deletes, is not seen.
+   read as it is now, so the database files a server holds open are looked at too: one outside
+   the clone means it is not the clone's own. A server that starts between the last look and
+   the move, or while `--purge` deletes, is not seen. Another user's server whose folder cannot
+   be read is left out unless it names a path in the clone, so one that reaches the clone only by
+   a relative path or a link nobody named is neither seen nor stopped.
 2. **Backup or consent gate** — `SAFE` proceeds. `NEEDS_BACKUP` requires `--backup` or
    `--confirm`. `BLOCKED` requires `--confirm`. After `--backup`, retire RE-ASSESSES; if
    the repo is not provably `SAFE` afterward, it refuses again (add `--confirm` to accept
