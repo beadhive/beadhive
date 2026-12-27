@@ -616,8 +616,8 @@ class ReviewCommands:
         Handled when its owner is clearing it, or when it is the only thing left open — so a
         non-owner hits the owner-only refusal instead of a misleading "no review gate".
         """
-        security = next((gate for gate in gates if gate.is_security), None)
-        if security is not None and security.is_open and (is_warden(actor) or not open_review):
+        security = next((gate for gate in gates if gate.is_security and gate.is_open), None)
+        if security is not None and (is_warden(actor) or not open_review):
             if not is_warden(actor):
                 raise run.fail(
                     f"✗ security gate {security.id or '?'} is warden-only to resolve — "
@@ -636,8 +636,8 @@ class ReviewCommands:
             self._observer.transition("security_cleared", {"bh.assurance.gate": "security"})
             run.say(f"✓ cleared {bead}: resolved security gate {security.id} as {actor}")
             return ReviewOutcome("approve", bead, actor, (security.id,), tuple(run.notices))
-        hold = next((gate for gate in gates if gate.is_release_hold), None)
-        if hold is not None and hold.is_open and (is_releaser(actor) or not open_review):
+        hold = next((gate for gate in gates if gate.is_release_hold and gate.is_open), None)
+        if hold is not None and (is_releaser(actor) or not open_review):
             if not is_releaser(actor):
                 raise run.fail(
                     f"✗ release-hold gate {hold.id or '?'} is releaser-only to resolve — "

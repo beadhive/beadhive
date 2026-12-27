@@ -254,3 +254,25 @@ def test_public_bead_ids_are_recognised_by_prefix(ws, monkeypatch, tmp_path):
     entry, scope = store_target.bead_scope(cfg, "widpub-abc")
     assert scope == "public" and str(entry["repo"]) == "widget"
     assert store_target.bead_scope(cfg, "wid-abc") is None
+
+
+@pytest.mark.parametrize("read", ["json", "gates"])
+def test_a_store_read_follows_strict_reads_when_bd_is_absent(ws, monkeypatch, read):
+    """An absent bd is an error under strict reads, never an empty answer (bh-sf9o8t)."""
+    from beadhive import bd as bd_mod
+    from beadhive import run as run_mod
+
+    internal = store_target.resolve_store(_legacy())
+    internal.beads_dir.mkdir(parents=True, exist_ok=True)
+    transport = store_target.StoreTransport(internal, bd_mod)
+    absent = run_mod.run(["bh-no-such-binary"], check=False, capture=True)
+    monkeypatch.setattr(bd_mod, "run", lambda *args, **kwargs: absent)
+
+    def ask():
+        if read == "json":
+            return transport.json(["list"], internal.repo_dir)
+        return store_target.routes(internal).listed_gates(include_resolved=False)
+
+    assert ask() is None
+    with bd_mod.strict_reads(), pytest.raises(bd_mod.BinaryMissing):
+        ask()

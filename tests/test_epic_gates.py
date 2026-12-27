@@ -126,8 +126,8 @@ def test_a_gate_opened_during_validation_refuses_the_land(hive, fakebd, capsys, 
         (f"{EPIC}.1", f"release-hold: {EPIC} — held", "--as releaser/"),
         (EPIC, "bh:review abc1234", f"bh work approve {EPIC}"),
         (EPIC, "intake-hold: report", "only the intake module"),
-        (EPIC, "operator hold", "operator hold"),
-        (EPIC, "pr-merge #7", "pr-merge #7"),  # nothing lands by PR here
+        (EPIC, "operator hold", "bh bd gate resolve"),
+        (EPIC, "pr-merge #7", "bh bd gate resolve"),  # nothing lands by PR here
     ],
     ids=["kickoff", "release-hold", "review", "intake-hold", "ad-hoc", "stray-pr-merge"],
 )
@@ -140,6 +140,21 @@ def test_each_open_gate_that_names_the_epic_refuses_and_says_who_clears_it(
     err = _refused(capsys, hive, fakebd, _finish)
 
     assert gate["id"] in err and says in err, err
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["[security: scan]", " security: scan", "Security scan pending", "audit of SECURITY first"],
+)
+def test_a_gate_that_means_security_is_never_offered_gate_resolve(hive, fakebd, capsys, reason):
+    _molecule(hive, fakebd)
+    gate = _gate(fakebd, EPIC, reason)
+
+    err = _refused(capsys, hive, fakebd, _finish)
+
+    (line,) = [line for line in err.splitlines() if gate["id"] in line]
+    assert "gate resolve" not in line, line
+    assert "warden" in line, line
 
 
 def test_a_gate_of_another_bead_or_a_nested_epic_does_not_hold_the_epic(hive, fakebd):
@@ -179,6 +194,66 @@ def test_a_pr_landing_reruns_past_its_own_gate_and_stops_at_another(hive, fakebd
     assert "security gate" in _refused(capsys, hive, fakebd, _finish)
 
 
+OWN_REASON = "pr-merge PR #7 https://github.com/o/r/pull/7"
+
+
+@pytest.mark.parametrize(
+    "reason, values",
+    [
+        ("security: pr-merge token", {"await_type": "human"}),
+        ("security: pr-merge token", {"await_type": "gh:pr"}),
+        (OWN_REASON, {"await_type": "human"}),
+        (f"{OWN_REASON} security: leaked key", {"await_type": "gh:pr"}),
+        (f"{OWN_REASON}\nsecurity: leaked key", {"await_type": "gh:pr"}),
+        ("pr-merge hold until the audit is done", {"await_type": "gh:pr"}),
+    ],
+    ids=["security", "security-gh", "own-text-human", "own-text-more", "own-text-2nd", "word"],
+)
+def test_only_bhs_own_pr_merge_gate_is_passed_by_a_pr_rerun(
+    hive, fakebd, fakegh, capsys, reason, values
+):
+    hive.cfg_path.write_text(CONFIG_YAML_PR)
+    _molecule(hive, fakebd)
+    gate = _gate(fakebd, EPIC, reason, **values)
+
+    err = _refused(capsys, hive, fakebd, _finish)
+
+    assert gate["id"] in err and not fakegh.created(), err
+
+
+@pytest.mark.parametrize(
+    "reason", [OWN_REASON, "pr-merge PR #7", "pr-merge PR https://x/pull/7", "pr-merge PR"]
+)
+def test_every_form_bh_ever_wrote_for_its_own_gate_is_passed(reason):
+    """`pr-merge` + `_pr_ref(pr)`, unchanged since PR landing exists."""
+    gate = {"await_type": "gh:pr", "description": f"Ad-hoc gate blocking x\n\nReason: {reason}"}
+
+    assert work.work_logic.is_own_pr_merge_gate(gate)
+
+
+def test_work_land_resolves_its_own_gate_and_names_the_ones_still_open(
+    hive, fakebd, fakegh, capsys
+):
+    hive.cfg_path.write_text(CONFIG_YAML_PR)
+    _molecule(hive, fakebd)
+    _finish()
+    fakegh.prs = [
+        {"number": 7, "url": fakegh.create_url, "state": "MERGED", "mergedAt": "2026-01-01"}
+    ]
+    other = _gate(fakebd, EPIC, "security: pr-merge token", await_type="human")
+    capsys.readouterr()
+
+    work.land(bead=EPIC, hive="myrepo")
+
+    err = capsys.readouterr().err
+    assert other["status"] == "open" and f"{other['id']} (security:" in err, err
+    assert [g["status"] for g in fakebd.gates if OWN_REASON[:8] in g["description"]] == [
+        "closed",
+        "open",
+    ]
+    assert fakebd.beads[EPIC]["status"] == "closed"
+
+
 def test_a_gate_opened_during_validation_opens_no_pr(hive, fakebd, fakegh, capsys, monkeypatch):
     hive.cfg_path.write_text(CONFIG_YAML_PR)
     _molecule(hive, fakebd)
@@ -204,13 +279,17 @@ def test_a_gate_on_a_child_that_names_the_epic_in_its_text_refuses(hive, fakebd,
     assert f"security gate {gate['id']}" in err, err
 
 
-def test_an_epic_already_on_main_is_closed_whatever_gate_is_open(hive, fakebd):
+def test_an_epic_already_on_main_is_closed_whatever_gate_is_open(hive, fakebd, capsys):
     """Nothing is left to hold back: the re-run only closes, as for a bead already landed."""
     _molecule(hive, fakebd)
     _land_by_hand(hive)
-    _gate(fakebd, EPIC)
+    gate = _gate(fakebd, EPIC)
+    capsys.readouterr()
 
     _lands(fakebd, _finish)
+
+    named = [line for line in capsys.readouterr().err.splitlines() if gate["id"] in line]
+    assert len(named) == 1 and "closed with open gate(s)" in named[0], named
 
 
 def test_a_finish_after_the_landing_pr_was_merged_closes_the_epic(hive, fakebd, fakegh):

@@ -1334,7 +1334,18 @@ This:
 1. Guards that the molecule is complete — all child beads are closed — and that no open gate
    names the epic (`security:`, review, `release-hold:`, kickoff or any other), as `merge` does
    for one bead. The gates are read again just before the landing, so one opened during
-   validation counts. A `landing: pr` hive's own `pr-merge` gate does not block a re-run.
+   validation counts. A `landing: pr` hive's own `pr-merge` gate does not block a re-run; only
+   the gate bh opened itself counts as that one (type `gh:pr`, reason `pr-merge PR #<n> <url>`),
+   so any other gate that mentions `pr-merge` blocks.
+
+   **From which point a new gate no longer stops the landing.** For an epic, the last read is just
+   before the merge commit, or before the PR is opened: a gate opened after that (during the
+   post-merge validation, during a shared land's push, or while the PR is open) does not stop it,
+   though a re-run of `finish` before the PR is merged refuses. `merge <bead>` and
+   `merge --group` read the gates once, when the command starts, before they wait for the merge
+   slot. When `merge`, `finish` or `land` closes a bead whose code had already landed, it prints
+   one line naming any gate still open. `merge --group` checks the gates first, so a landed batch
+   with an open gate is refused; there the line only appears for a gate opened during the run.
 2. Validates the assembled `mol/<epic>` branch with the hive's `validate_cmd` (skipped under `loose`).
 3. Lands `mol/<epic>` onto the integration branch as one `--no-ff` merge bubble.
 4. Closes the epic + swarm and deletes `mol/<epic>`.

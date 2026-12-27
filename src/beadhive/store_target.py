@@ -390,9 +390,15 @@ class StoreTransport:
             kwargs["timeout"] = timeout
         return self._inner.run(list(args), self.scoped_cwd(cwd), **kwargs)
 
+    def failed_read(self, res, cwd, *, strict=False) -> None:
+        """The shell's rule for a failed read (:func:`beadhive.bd.failed_read`): under strict
+        reads an absent bd raises rather than reading as an empty answer."""
+        self._inner.failed_read(res, self.scoped_cwd(cwd), strict=strict)
+
     def json(self, args, cwd, *, strict=False):
         res = self.run([*args, "--json"], cwd, capture=True)
         if res.returncode != 0:
+            self.failed_read(res, cwd, strict=strict)
             return None
         try:
             return _json.loads(res.stdout or "null")
