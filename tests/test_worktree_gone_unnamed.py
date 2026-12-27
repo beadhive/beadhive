@@ -19,6 +19,7 @@ from test_hive_retire import _add_managed_worktree, _make_clone, _register
 from test_removal_discard import beads
 from test_work import _git, fakebd, hive
 from test_worktree_gone import (
+    _detached_commit,
     _gone,
     _nothing,
     _output,
@@ -400,3 +401,328 @@ def test_a_plain_reftable_record_does_not_hold(tmp_path):
     [gone] = precious.gone_worktrees(main)
 
     assert not precious.record_holds(gone)
+
+
+# -- bh-fo8to5: a record without its gitdir file, a late record at a purge, a detached commit ---
+
+
+def _nameless(row):
+    clone, tree = _retired_world(row)
+    (clone / ".git" / "worktrees" / tree.name / "gitdir").unlink()
+    return clone, clone / ".git" / "worktrees" / tree.name
+
+
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+def test_archiving_names_a_held_record_without_its_gitdir(world, capsys, command):
+    _clone, record = _nameless(_staged)
+
+    plan = command("mr")
+
+    said = _output(capsys)
+    kept = _archive_of(plan) / ".git" / "worktrees" / record.name
+    assert str(kept) in said and "staged changes" in said
+    assert str(kept) in " ".join(precious.held_by_records(_archive_of(plan)))
+
+
+@pytest.mark.parametrize("confirm", [False, True], ids=["plain", "confirm"])
+def test_retire_purge_refuses_a_held_record_without_its_gitdir(world, capsys, confirm):
+    clone, record = _nameless(_staged)
+
+    with pytest.raises(typer.Exit):
+        retire.retire_hive("mr", purge=True, confirm=confirm)
+
+    said = _output(capsys)
+    assert (record / "index").is_file() and str(record) in said and "--discard" in said
+
+    assert retire.retire_hive("mr", purge=True, confirm=confirm, discard=True).purged
+    said = _output(capsys)
+    assert not clone.exists() and f"discarded from {record}" in said and "staged changes" in said
+
+
+def test_a_plainly_empty_record_without_its_gitdir_stops_nothing(world, beads):
+    clone, record = _nameless(_nothing)
+
+    assert precious.held_by_records(clone) == []
+    assert retire.retire_hive("mr", purge=True).purged and not record.exists()
+
+
+@pytest.mark.parametrize("nameless", [False, True], ids=["record", "nameless-record"])
+def test_a_record_that_appears_after_the_last_check_keeps_the_clone(
+    world, capsys, monkeypatch, nameless
+):
+    clone, _remote = _make_clone()
+    _register()
+    check = retire._recheck_before_purge
+
+    def checked_then_appeared(*args, **kwargs):
+        check(*args, **kwargs)
+        tree = _add_managed_worktree(clone, "late", dirty=False)
+        _gone(tree, _staged)
+        if nameless:
+            (clone / ".git" / "worktrees" / "late" / "gitdir").unlink()
+
+    monkeypatch.setattr(retire, "_recheck_before_purge", checked_then_appeared)
+
+    with pytest.raises(typer.Exit):
+        retire.retire_hive("mr", purge=True)
+
+    said = _output(capsys)
+    assert (clone / ".git" / "worktrees" / "late" / "index").is_file()
+    assert "refusing" in said and "staged changes" in said
+
+
+def test_a_discarded_detached_commit_is_named_by_its_id(world, capsys):
+    clone, tree = _retired_world(_detached_commit)
+    sha = (clone / ".git" / "worktrees" / tree.name / "HEAD").read_text().strip()
+
+    assert retire.retire_hive("mr", purge=True, discard=True).purged
+
+    assert f"whose folder is gone, detached HEAD at {sha}" in _output(capsys)
+
+
+# -- gitdir files that are there and lead nowhere of the record's own ----------------------------
+
+
+def _foreign_repo(tree: Path) -> bytes:
+    tree.mkdir(parents=True)
+    _git("init", "-q", cwd=tree)
+    return f"{tree}/.git\n".encode()
+
+
+def _foreign_pointer(tree: Path) -> bytes:
+    other = tree.parent / "other-store" / "worktrees" / tree.name
+    other.mkdir(parents=True)
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {other}\n")
+    return f"{tree}/.git\n".encode()
+
+
+GITDIRS = {
+    "empty": lambda tree: b"",
+    "newline": lambda tree: b"\n",
+    "blanks": lambda tree: b"  \t\n",
+    "too-long": lambda tree: b"/" + b"a" * 5000 + b"/.git\n",
+    "another-repository": _foreign_repo,
+    "another-record": _foreign_pointer,
+}
+
+
+@pytest.mark.parametrize("how", list(GITDIRS))
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+@pytest.mark.parametrize("confirm", [False, True], ids=["plain", "confirm"])
+def test_purge_keeps_a_record_whose_gitdir_leads_nowhere(world, capsys, how, command, confirm):
+    clone, tree = _retired_world(_staged)
+    record = clone / ".git" / "worktrees" / tree.name
+    (record / "gitdir").write_bytes(GITDIRS[how](tree))
+
+    with pytest.raises(typer.Exit):
+        command("mr", purge=True, confirm=confirm)
+
+    said = _output(capsys)
+    assert (record / "index").is_file() and "staged changes" in said, said
+
+
+@pytest.mark.parametrize("how", list(GITDIRS))
+def test_archiving_names_a_record_whose_gitdir_leads_nowhere(world, capsys, how):
+    clone, tree = _retired_world(_staged)
+    (clone / ".git" / "worktrees" / tree.name / "gitdir").write_bytes(GITDIRS[how](tree))
+
+    # ``--confirm``: a folder that holds something else is not a clean worktree
+    plan = retire.retire_hive("mr", confirm=True)
+
+    said = _output(capsys)
+    assert "staged changes" in said, said
+    assert "staged changes" in " ".join(precious.held_by_records(_archive_of(plan)))
+
+
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+def test_a_gitdir_that_is_not_utf8_is_named_and_deletes_nothing(world, command):
+    clone, tree = _retired_world(_staged)
+    record = clone / ".git" / "worktrees" / tree.name
+    (record / "gitdir").write_bytes(os.fsencode(tree.parent) + b"/\xff\xfe/.git\n")
+
+    [line] = precious.held_by_records(clone)
+
+    assert "staged changes" in line and line.encode("utf-8") and "\\xff\\xfe" in line
+    # git lists that path too, which the run cannot decode: it ends before it removes anything
+    with pytest.raises((typer.Exit, UnicodeError)):
+        command("mr", purge=True, confirm=True)
+    assert (record / "index").is_file()
+
+
+def test_a_live_worktree_of_a_moved_clone_is_not_nameless(hive, seat, tmp_path):
+    _staged(seat)
+    moved = tmp_path / "moved"
+    os.rename(hive.main, moved)
+
+    assert precious.held_by_nameless_records(moved) == []
+
+
+@pytest.mark.parametrize("confirm", [False, True], ids=["plain", "confirm"])
+def test_purge_refuses_when_the_records_cannot_be_read(world, capsys, monkeypatch, confirm):
+    clone, tree = _retired_world(_staged)
+
+    def unreadable(main):
+        raise PermissionError("planted")
+
+    monkeypatch.setattr(precious, "_common_git_folder", unreadable)
+
+    assert "could not be read" in " ".join(precious.held_by_records(clone))
+    with pytest.raises(typer.Exit):
+        retire.retire_hive("mr", purge=True, confirm=confirm)
+
+    assert (clone / ".git" / "worktrees" / tree.name / "index").is_file()
+    assert "could not be read (PermissionError)" in _output(capsys)
+
+
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+def test_a_record_that_appears_while_the_server_stops_keeps_the_clone(
+    world, capsys, monkeypatch, command
+):
+    clone, _remote = _make_clone()
+    _register()
+
+    def stops_slowly(*args, **kwargs):
+        tree = _add_managed_worktree(clone, "late", dirty=False)
+        _gone(tree, _staged)
+        return True
+
+    monkeypatch.setattr(retire, "_stop_servers", stops_slowly)
+
+    with pytest.raises(typer.Exit):
+        command("mr", purge=True)
+
+    said = _output(capsys)
+    assert (clone / ".git" / "worktrees" / "late" / "index").is_file()
+    assert "staged changes" in said and "stays stopped" in said
+
+
+# -- a worktree path that is not UTF-8: no worse than without any of this --------------------------
+
+ODD = os.fsdecode(b"odd-\xff")
+
+
+def _odd_worktree(clone: Path) -> Path:
+    """A managed worktree whose folder name is not UTF-8, on a branch whose name is."""
+    tree = _add_managed_worktree(clone, "held", dirty=False)
+    _git("worktree", "move", str(tree), str(tree.parent / ODD), cwd=clone)
+    return tree.parent / ODD
+
+
+def test_archive_prune_finishes_with_a_worktree_path_that_is_not_utf8(world, beads):
+    clone, _remote = _make_clone()
+    _register()
+    _detached_commit(_odd_worktree(clone))
+    archive_dir = retire._archive_dir(retire.config.load()) / "github" / "myorg" / "myrepo"
+    archive_dir.parent.mkdir(parents=True)
+    shutil.move(str(clone), str(archive_dir))
+
+    result = CliRunner().invoke(app, ["hive", "archive", "prune", "--all-ages"])
+
+    # as without the rest of this change: the archive is kept and the run reaches its summary
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "the check could not finish (UnicodeDecodeError)" in result.output
+    assert "1 archive(s) kept" in result.output and archive_dir.is_dir()
+
+
+def test_worktree_list_json_holds_no_lone_surrogate(world, beads):
+    clone, _remote = _make_clone()
+    _register()
+    _odd_worktree(clone)
+
+    result = CliRunner().invoke(app, ["worktree", "list", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert "\\udc" not in result.output
+    result.output.encode("utf-8")
+    assert "git could not enumerate" in result.output
+
+
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+def test_a_worktree_path_that_is_not_utf8_deletes_nothing(world, command):
+    clone, _remote = _make_clone()
+    _register()
+    tree = _odd_worktree(clone)
+    _gone(tree, _staged)
+
+    with pytest.raises((typer.Exit, UnicodeError)):
+        command("mr", purge=True, confirm=True)
+
+    assert (clone / ".git" / "worktrees" / "held" / "index").is_file()
+
+
+# -- gitdir text that is wrong, and a pointer at a clone that is gone ------------------------------
+
+
+def _cut_off(record: Path, tree: Path) -> None:
+    (record / "gitdir").write_text(f"{tree}"[:-3])
+
+
+def _no_dot_git(record: Path, tree: Path) -> None:
+    (record / "gitdir").write_text(f"{tree}\n")
+
+
+def _second_line(record: Path, tree: Path) -> None:
+    (record / "gitdir").write_text(f"{tree}/.git\nmore\n")
+
+
+def _gone_clone(record: Path, tree: Path) -> None:
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {tree.parent}/gone/.git/worktrees/{record.name}\n")
+
+
+WRONG = {
+    "cut-off": _cut_off,
+    "no-dot-git": _no_dot_git,
+    "second-line": _second_line,
+    "gone-clone": _gone_clone,
+}
+
+
+@pytest.mark.parametrize("how", list(WRONG))
+@pytest.mark.parametrize("command", [retire.retire_hive, retire.reclaim_hive])
+def test_confirmed_purge_keeps_a_record_no_managed_path_matches(world, capsys, how, command):
+    clone, tree = _retired_world(_staged)
+    record = clone / ".git" / "worktrees" / tree.name
+    WRONG[how](record, tree)
+
+    with pytest.raises(typer.Exit):
+        command("mr", purge=True, confirm=True)
+
+    said = _output(capsys)
+    assert (record / "index").is_file() and "staged changes" in said, said
+
+    assert command("mr", purge=True, confirm=True, discard=True).purged
+    assert "staged changes" in _output(capsys)
+
+
+def _as_is(clone: Path, tree: Path) -> None:
+    pass
+
+
+def _relative(clone: Path, tree: Path) -> None:
+    record = clone / ".git" / "worktrees" / tree.name
+    (tree / ".git").write_text(f"gitdir: {os.path.relpath(record, tree)}\n")
+    (record / "gitdir").write_text(f"{os.path.relpath(tree / '.git', record)}\n")
+
+
+def _through_a_link(clone: Path, tree: Path) -> None:
+    link = tree.parent / "link"
+    link.symlink_to(clone)
+    (tree / ".git").write_text(f"gitdir: {link}/.git/worktrees/{tree.name}\n")
+
+
+def _locked(clone: Path, tree: Path) -> None:
+    _git("worktree", "lock", str(tree), cwd=clone)
+    _git("worktree", "unlock", str(tree), cwd=clone)
+
+
+@pytest.mark.parametrize("layout", [_as_is, _relative, _through_a_link, _locked])
+def test_a_live_dirty_worktree_is_not_nameless_before_a_purge(world, layout):
+    clone, _remote = _make_clone()
+    _register()
+    tree = _add_managed_worktree(clone, "live", dirty=False)
+    _staged(tree)
+    layout(clone, tree)
+
+    assert precious.held_by_nameless_records(clone, seen=[]) == []

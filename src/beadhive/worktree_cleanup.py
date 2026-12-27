@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import tempfile
@@ -162,6 +163,10 @@ def impl__rmdir_empty_parents(leaf_path, cfg):
     )
 
 
+#: the commit :func:`precious.record_holds` names for a detached ``HEAD``
+_DETACHED = re.compile(r"a detached HEAD at ([0-9a-f]+)")
+
+
 @dataclass(frozen=True)
 class RemovalLoss:
     """What removing a checkout would delete for good.  True when there is something, or when
@@ -220,8 +225,9 @@ class RemovalLoss:
         parts += [f"{loose.count} commit(s) up to {loose.sha}" for loose in self.commits]
         if self.reason:
             parts.append(f"removed without a complete check: {self.reason}")
-        if self.gone:
-            parts.append("the record of a worktree whose folder is gone")
+        if self.gone:  # the id finds the commit again in another clone
+            at = "".join(f", detached HEAD at {sha}" for sha in _DETACHED.findall(self.gone))
+            parts.append(f"the record of a worktree whose folder is gone{at}")
         return "; ".join(parts)
 
     def named(self, limit: int = 0) -> str:
