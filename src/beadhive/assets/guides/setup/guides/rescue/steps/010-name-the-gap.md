@@ -30,7 +30,7 @@ step:
          what you chose", not "something broke".
       3. WHAT IT COSTS, in rungs (docs/ADOPTION.md), not in adjectives:
          which later command stops working, and which do not. `dolt`
-         missing blocks `bh hq init`; MCP unwired costs a convenience and
+         missing blocks `bh hive onboard`; MCP unwired costs a convenience and
          no capability at all.
 
       Finish by stating whether a fill is even OFFERABLE. It is not for a
@@ -75,7 +75,7 @@ and this Guide will not offer to.
 ## Cost in rungs, not in adjectives
 
 The user is deciding whether to spend the next ten minutes installing something. "Some features
-may be limited" does not help them; "`dolt` is missing, so `bh hq init` at step 070 will not
+may be limited" does not help them; "`dolt` is missing, so `bh hive onboard` at step 080 will not
 run — everything up to it will" does. [ADOPTION.md](https://github.com/beadhive/beadhive/blob/main/docs/ADOPTION.md)
 is the shared vocabulary for that, and the setup Guide's end states are already scored against
 it.

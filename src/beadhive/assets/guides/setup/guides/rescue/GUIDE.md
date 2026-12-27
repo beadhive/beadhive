@@ -104,7 +104,7 @@ costed and recorded instead of stepped over in silence.
   and a second agent harness are always *accepted*, never installed. Offering to install
   Claude Code so that an optional Claude-only step can pass is not a trade to put in front of
   anyone.
-- **State the cost in rungs, not in adjectives.** "You will not be able to run `bh hq init`
+- **State the cost in rungs, not in adjectives.** "You will not be able to run `bh hive onboard`
   until `dolt` is here" is actionable; "some features may be limited" is not.
 
 ## Structure

@@ -127,7 +127,7 @@ alone will abort a perfectly correct PyPI install.
   a gate, so the outcome is: name what is missing, say what it costs, continue.
 
 Naming the tools matters. "3 of 4" tells the user nothing they can act on; "`dolt` is missing,
-which you will need before `bh hq init` — `bh dep install dolt`" does, and the last third of
+which you will need before `bh hive onboard` — `bh dep install dolt`" does, and the last third of
 that sentence is `tools[].remedy` read verbatim.
 
 ## Failure routing — two labels, two strategies

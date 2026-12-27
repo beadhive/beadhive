@@ -7,8 +7,8 @@ description: |
   route (the native release Rust bh, the supported default; the managed
   nix path; or PyPI as the best-effort fallback), install
   and verify `bh`, then configure it — `bh config init`, MCP wiring, the
-  harness plugin, Factory HQ, and a first hive — until `bh work ready`
-  answers. Offers and explains every command before running it, and never
+  harness plugin, and a first hive — until `bh work ready`
+  answers. No HQ is set up unless the user asks. Offers and explains every command before running it, and never
   installs nix on the user's behalf. Activate when asked to "install bh",
   "install Beadhive", "set up Beadhive on this machine", "get me started
   with bh", "walk me through the bh install", "finish setting up bh", or

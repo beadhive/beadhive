@@ -3,7 +3,11 @@
 step:
   id: first-hive
   title: Onboard ONE hive and prove the loop with bh work ready
-  requires: [hq-init]
+  # 065 is optional and legitimately skips off Claude Code, so this must accept a skipped
+  # predecessor. Depending on it anyway is what keeps the walk linear: without the edge, 065
+  # is a leaf and a run that stopped there would be scored as having finished with no hive.
+  requires: [plugin]
+  accepts_skipped: true
   performer: either
   action:
     type: prompt
@@ -49,8 +53,9 @@ step:
          failure.
 
       4. Announce the finish: "you now have a running factory on rung 1."
-         Then stop. Everything from 090 on is optional and is entered only
-         if the user asks for it.
+         Then stop. Every later step is optional and is entered only if the
+         user asks for it. This machine needs no HQ: do not set one up,
+         join one or register with one.
 
       ONE hive, not all of them. Surveying a machine's repos and
       bulk-onboarding is a different job with different failure modes;
@@ -71,7 +76,7 @@ step:
       kind: confirm
       prompt: |
         `bh hive onboard <provider>/<org>/<repo>` registers that repo as a
-        hive, initialises its bead store and syncs it into HQ. It is
+        hive and initialises its bead store. It is
         zero-footprint by default — nothing is committed into the repo
         unless you ask for a furnishing flag. Approve?
   on_failure:
@@ -125,6 +130,6 @@ factory is a blank screen that looks like a failure.
 The step declares `terminates_at: rung-1-reached` — the Guide's 1.0 end state. Tell the user in
 those words: **you now have a running factory on rung 1.**
 
-Then stop. Steps 090, 091 and 092 are rung *transitions*, all optional, and none of them is on
-the path to a working loop. Offer them only if asked. A user who wanted rung 1 and nothing else
+Then stop. Steps 085, 090, 091 and 092 are all optional, and none of them is on the path to a
+working loop. Offer them only if asked. A user who wanted rung 1 and nothing else
 is done, and has not missed anything.

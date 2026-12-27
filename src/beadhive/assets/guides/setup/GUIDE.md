@@ -8,13 +8,13 @@ guide:
     the docs: probe what is already here, pick ONE install route (the native
     release Rust bh, the supported default; the managed Nix flake, the second
     supported path; or the best-effort PyPI fallback), install and verify `bh`, then
-    configure it — config, MCP wiring, the harness plugin, Factory HQ and a
-    first hive — until `bh work ready` answers. Every command is offered and
+    configure it — config, MCP wiring, the harness plugin and a first hive —
+    until `bh work ready` answers. No HQ is needed. Every command is offered and
     explained before it runs.
   goal_state: |
     `bh --version` prints the released version, `bh setup check` reports the
     machine's toolchain state, `~/.beadhive` is scaffolded, the bh MCP server
-    is registered with the user's harness, Factory HQ is initialised, one repo
+    is registered with the user's harness, one repo
     is onboarded as a hive, and `bh work ready` answers from that hive — i.e.
     rung 1 of docs/ADOPTION.md, reached with the user having read no prose.
   prerequisites:
@@ -51,8 +51,8 @@ guide:
     - id: rung-1-reached
       description: >
         `bh` installed and verified, `~/.beadhive` scaffolded, MCP wired,
-        Factory HQ initialised, one hive onboarded, and `bh work ready`
-        answers. Rung 1 of docs/ADOPTION.md.
+        one hive onboarded, and `bh work ready` answers. Level 0 (rung 1)
+        of docs/ADOPTION.md; no HQ.
       score: 1.0
     - id: installed-unwired
       description: >
@@ -64,7 +64,7 @@ guide:
     - id: aborted-clean
       description: >
         The run was abandoned before anything was installed, and nothing was
-        half-written — no partial `~/.beadhive`, no orphaned HQ. The machine
+        half-written — no partial `~/.beadhive`. The machine
         is as it was found.
       score: 0.2
   estimated_duration_minutes: 25
@@ -95,8 +95,8 @@ first and reports *already satisfied* rather than failing or redoing.
   covers route migrations this Guide does not.
 - **Onboarding another repo into a working setup** — that is one command,
   `bh hive onboard <provider>/<org>/<repo>`. Only run this Guide for the *first* one.
-- **Climbing past rung 1 on a machine that already has it** — the rung transitions have their
-  own steps here (090+), but if `bh work ready` already answers, jump to those rather than
+- **Climbing past rung 1 on a machine that already has it** — the optional levels and rungs have
+  their own steps here (085+), but if `bh work ready` already answers, jump to those rather than
   walking from the top.
 - **Docker** — `bh` in a container has no host `bh`, so verification and every configuration
   step below assume something a Docker user does not have. `INSTALL.md`'s prose covers it;
@@ -114,8 +114,8 @@ first and reports *already satisfied* rather than failing or redoing.
   `uv tool install`, pipx and pip are no longer the path forward: anyone already on one is
   STRONGLY recommended to move off immediately, and they are not offered to a new user. A
   long-running host (daemon, frame) installs a native
-  route once and then upgrades through the release pointer (`bh host runtime stage`, `switch`,
-  `confirm`), never by reinstalling. Step 020 carries the detail.
+  route once and then upgrades through the release pointer (stage, switch, `confirm`), never by
+  reinstalling. Step 020 carries the detail.
 - **There is exactly ONE real fork: the install route.** Native (the default),
   or managed (nix). PyPI is only forced where neither can run. Everything
   after it is the same sequence.
@@ -130,6 +130,9 @@ first and reports *already satisfied* rather than failing or redoing.
   Decision 3 of the decision record.
 - **Probe before every action.** A step that treats an already-completed state as an error
   fails for the majority of its users.
+- **No HQ unless the user asks.** Do not set up, join or register with an HQ unless the user
+  says "I'm joining an existing HQ as a bead frame" or "I'm setting up an HQ". Never guess an HQ
+  address. Beadhive's own HQ is private and is not for users.
 - **Rung 1 is the goal, and stopping short of it is allowed.** Per
   [ADOPTION.md](https://github.com/beadhive/beadhive/blob/main/docs/ADOPTION.md), rung 3 (the
   managed toolchain) is orthogonal and rung 4 requires rung 2; none of them is on the path to
@@ -145,8 +148,8 @@ first and reports *already satisfied* rather than failing or redoing.
 ## Structure
 
 `steps/` is walked in order. The numbering leaves gaps so steps can be inserted without
-renumbering, and the boundary that matters is after the configuration block: everything from
-`090` on is a **rung transition**, entered only on request. A run that stops at the boundary
+renumbering, and the boundary that matters is after the first hive: everything after `080`
+(`085` a local HQ, `090`-`092` the rung transitions) is entered only on request. A run that stops at the boundary
 has reached `rung-1-reached` and is finished.
 
 Step content is authored per-step and lives entirely in `steps/`; this file carries only the

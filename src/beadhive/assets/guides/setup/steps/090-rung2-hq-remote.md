@@ -2,16 +2,16 @@
 # yaml-language-server: $schema=https://agentguides.io/schemas/0.1/step.schema.json
 step:
   id: rung2-hq-remote
-  title: "Rung 2 — give HQ a remote (optional; the run already finished at 080)"
+  title: "Level 3 — run your own shared HQ (rung 2; advanced, optional)"
   requires: [first-hive]
   performer: either
   action:
     type: prompt
     prompt: |
-      OPT-IN ONLY. The run reached its goal at 080. Do not enter this step
-      unless the user asked for it, or asked for something it is the
-      prerequisite of (a backup, a second repo's worth of aggregate, or a
-      second machine).
+      OPT-IN ONLY, and ADVANCED. The run reached its goal at 080. Enter this
+      step only when the user says "I'm setting up an HQ". A wish for a
+      backup or a second machine is not that: say an HQ of their own is what
+      it takes, and wait for them to ask. Never guess an HQ address.
 
       PROBE FIRST — run:
         scripts/check-hq-remote.sh

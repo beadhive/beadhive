@@ -2,17 +2,16 @@
 # yaml-language-server: $schema=https://agentguides.io/schemas/0.1/step.schema.json
 step:
   id: hq-init
-  title: Stand up Factory HQ — local-only, and say what that costs
-  # 065 is optional and legitimately skips off Claude Code, so this must accept a skipped
-  # predecessor. Depending on it anyway is what keeps the walk linear: without the edge, 065
-  # is a leaf and a run that stopped there would be scored as having reached rung 1 — which it
-  # has not, since HQ does not exist yet.
-  requires: [plugin]
-  accepts_skipped: true
+  title: "Level 1 — a local HQ (optional; the run already finished at 080)"
+  requires: [first-hive]
   performer: agent
   action:
     type: prompt
     prompt: |
+      OPT-IN ONLY. The run reached its goal at 080, and one machine needs no
+      HQ. Do not enter this step unless the user asked for something that
+      needs one (for example `bh escalate`, or work tracked across repos).
+
       PROBE FIRST. Read preflight's `config.hq`, or run:
         bh hq status
 
@@ -35,11 +34,20 @@ step:
       know rung 1 is deliberately remote-less reads a local-only HQ as a
       broken install and goes looking for the setting they missed.
 
-      Do NOT wire a remote here and do not offer `--create`. Wiring one is
-      rung 2, it is step 090, and it is entered only on request.
+      Do NOT wire a remote here and do not offer `--create`. A shared HQ is
+      step 090, and it is entered only when the user says "I'm setting up an
+      HQ". Never guess an HQ address.
   verify:
     type: agent_judgment
   interactions:
+    - id: want-level-1
+      when: before
+      kind: confirm
+      prompt: |
+        Optional, and beyond where this run already finished. A local HQ is
+        only needed for features that look across your repos. It stays on
+        this machine: no GitHub repo and no server. Add one now?
+      required: false
     - id: approve-hq-init
       when: before
       kind: confirm
@@ -58,12 +66,13 @@ step:
   on_failure:
     strategy: ask
   effect: reversible
+  terminates_at: rung-1-reached
   estimated_duration_minutes: 2
-  tags: [configure, hq, rung-1]
+  tags: [level-1, optional, hq]
 ---
 
-Factory HQ is the store that aggregates every hive you onboard — the cross-hive `bh work ready`,
-the fleet-wide intake inbox, the host registry. At rung 1 it lives on this machine only.
+A local HQ is level 1 of `docs/ADOPTION.md`: one extra store on this machine, for features that
+look across your repos. Most people never need it, and the run is already finished without it.
 
 ## The cost note is part of the step
 
@@ -75,7 +84,7 @@ The wording is not this Guide's invention and should not be paraphrased. The jus
 
 Three things are doing work in one sentence, which is why it survives verbatim:
 
-- **"the posture"** — this is the designed rung-1 shape, not an incomplete install.
+- **"the posture"** — this is the designed shape of a local HQ, not an incomplete install.
 - **"no backup"** — the honest cost, stated before the user finds it out the hard way.
 - **"no second machine until you wire one"** — names the exact thing rung 2 unlocks, so the
   user knows what to come back for.
@@ -87,13 +96,12 @@ the remote setting they think they missed — and the next thing they find is `b
 
 ## Do not wire a remote here
 
-Rung 2 is a separate decision with its own cost (a private repo, and a push discipline), and it
-is step 090 — reachable on request, after the run has already reached its goal. Offering
-`--create` at this point turns an opt-in graduation into a default, and the user has not yet
-seen anything that would tell them whether they want it.
+A shared HQ is a separate, advanced decision with its own cost (a private repo, and a push
+discipline). It is step 090, entered only when the user says they are setting up an HQ.
+Offering `--create` here turns that into an accident.
 
 ## Already done is a normal arrival state
 
-`bh hq init` is idempotent — re-running it once the remote is wired is a documented clean no-op.
-Probe anyway: reporting *already satisfied* costs a read, and running a mutation command to
-discover it had nothing to do is the habit this Guide is trying not to teach.
+`bh hq init` is idempotent. Probe anyway: reporting *already satisfied* costs a read, and running
+a mutation command to discover it had nothing to do is the habit this Guide is trying not to
+teach.

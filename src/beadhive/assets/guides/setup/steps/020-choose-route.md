@@ -104,8 +104,8 @@ forward**. Do not offer that route to a new user; it is recorded only when rule 
 it. A user who already has such a copy is STRONGLY recommended to move off immediately.
 
 A long-running host (daemon, frame) takes route 1 once and then upgrades through the release
-pointer (`bh host runtime stage <version>`, `switch`, `confirm`; see
-`docs/HOST-RUNTIME.md`, "Bootstrap a host"), not by running an installer again.
+pointer (stage, switch, `confirm`; see `docs/UPGRADING.md`, "Long-running hosts"), not by
+running an installer again.
 
 The fork below offers the two supported routes. The default is read like the PyPI route at step
 040: it installs `bh` alone, so the four tools are not installed by it and gaps are the expected
