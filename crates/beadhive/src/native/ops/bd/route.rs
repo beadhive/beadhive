@@ -912,8 +912,9 @@ mod tests {
         fs::remove_file(root.join("g/o/r")).unwrap();
         fs::create_dir_all(root.join("g/o/r")).unwrap();
         // A directory with no git checkout has no forward marker.
+        // An existing checkout is asked of git: see `crate::testing`.
         assert_eq!(
-            target(top, &entry),
+            crate::testing::exclusive(|| target(top, &entry)),
             Ok(t("fx", &format!("{top}/g/o/r"), true))
         );
         fs::remove_dir_all(&root).unwrap();

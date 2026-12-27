@@ -988,7 +988,10 @@ mod tests {
                 doc: json!({"schema_version": 1}),
                 from_entry,
             };
-            api_read(&ctx, &host, &hive, &args).unwrap().is_some()
+            // It runs git: see `crate::testing`.
+            crate::testing::exclusive(|| api_read(&ctx, &host, &hive, &args))
+                .unwrap()
+                .is_some()
         };
         assert!(asked(false));
         assert!(!asked(true));

@@ -185,14 +185,16 @@ fn wait_until(
 
 #[cfg(test)]
 mod tests {
-    //! No process is spawned here (spawn-level behaviour is in
-    //! `tests/native_capture.rs`): the readers run on in-process pipes.
+    //! The readers run on in-process pipes (spawn-level behaviour is in
+    //! `tests/native_capture.rs`). The one test with real children spawns them under
+    //! the shared guard of [`crate::testing`].
 
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::io::Write;
 
     use super::*;
+    use crate::testing::exclusive;
 
     #[test]
     fn a_pipe_still_open_at_the_deadline_refuses_without_waiting() {
@@ -223,11 +225,11 @@ mod tests {
     #[test]
     fn an_interrupted_child_gets_its_grace_and_no_longer() {
         // It ends by itself inside the grace: not killed.
-        let mut quick = Command::new("true").spawn().unwrap();
+        let mut quick = exclusive(|| Command::new("true").spawn()).unwrap();
         assert_eq!(end_on(&mut quick, 15, Duration::from_mins(1)), 15);
         assert!(quick.wait().unwrap().success());
         // It does not: killed and reaped.
-        let mut slow = Command::new("sleep").arg("150").spawn().unwrap();
+        let mut slow = exclusive(|| Command::new("sleep").arg("150").spawn()).unwrap();
         assert_eq!(end_on(&mut slow, 1, Duration::ZERO), 1);
         assert!(!slow.wait().unwrap().success());
     }
