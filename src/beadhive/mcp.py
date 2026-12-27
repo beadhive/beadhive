@@ -1229,7 +1229,7 @@ def _register_read_resources(_mcp, tool, resource):
     def plans_resource():
         """Resource: swarm list for the current hive (planning-plane molecule list).
 
-        Returns the same JSON as `bd swarm list --json` via bd.json(["swarm", "list"], cwd)
+        Returns the same JSON as `bd swarm list --json` via `CliRoutes.swarm_list` (bh-p09pbu)
         — the coordinator's molecule dashboard. Resolves cwd via registry.hive_dir_for so it
         targets the same hive directory the plan verbs use. Returns None when bd exits
         non-zero or the output is not valid JSON.

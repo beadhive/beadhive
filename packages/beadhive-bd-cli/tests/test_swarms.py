@@ -48,19 +48,21 @@ def test_one_call_however_many_swarms(swarms):
 
 def test_an_item_reads_as_bds_does():
     rows = [
-        _marker(3),
+        _marker(4),
         _row("bh-1", assignee="disp/a", total=4, completed=4, active=0),
         _row("bh-2", total=3, completed=1, active=2),
         _row("bh-3", epic_found=0, epic_title=None, total=9, completed=9),  # its epic is gone
+        _row("bh-4", epic_found="0", total=9),  # the same, with the flag as text
     ]
 
-    first, second, third = swarm_list(_Bd(rows), Path("/hive"))["swarms"]
+    first, second, third, fourth = swarm_list(_Bd(rows), Path("/hive"))["swarms"]
 
     assert list(first) == sorted(first)
     assert (first["coordinator"], first["progress_percent"]) == ("disp/a", 100)
     assert isinstance(first["progress_percent"], int)
     assert second["progress_percent"] == 1 / 3 * 100 and second["active_issues"] == 2
     assert (third["epic_id"], third["epic_title"], third["total_issues"]) == ("bh-e", "", 0)
+    assert (fourth["epic_title"], fourth["total_issues"]) == ("", 0)
 
 
 DOUBTS = {

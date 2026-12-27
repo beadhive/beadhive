@@ -104,7 +104,7 @@ def _query() -> str:
 
 def _item(row: dict) -> dict:
     """One ``swarms`` entry, with bd's keys in bd's order (it prints them sorted)."""
-    found = bool(row["epic_found"])
+    found = bool(int(row["epic_found"]))  # a text "0" is not found
     total, completed, active = (
         int(row[name] or 0) if found else 0 for name in ("total", "completed", "active")
     )
