@@ -29,6 +29,34 @@ tests = [
     "tests/test_source_compiles_clean.py",
     # Diffs the fleet config schema against a pinned copy: a new key needs a reader floor.
     "tests/test_fleet_reader_guard.py",
+    # Every `bd init --server` in tests and scripts passes `env=` in the call (bh-y8on1v).
+    "tests/test_store_init_env_guard.py",
+    # The other quick rules over the tree (bh-y8on1v): literals, call sites and import direction.
+    # Left to the full key for time: the slower source scans (about 5s each and up).
+    "tests/test_config_boundaries.py",
+    "tests/test_dolt_fix_advisory.py",
+    "tests/test_dolt_server_version.py",
+    "tests/test_flake_upgrade_advice.py",
+    "tests/test_hq_authority_ceiling.py",
+    "tests/test_no_broad_worktree_prune.py",
+    "tests/test_tracker_import_boundaries.py",
+    "tests/test_validation_admission_port.py",
+    "tests/unit/kernel/operations/test_executor.py",
+    "tests/unit/modules/hives/test_hive_independence.py",
+    "tests/unit/modules/state/test_state_independence.py",
+    "tests/unit/modules/tracker/test_tracker_contracts.py",
+    "tests/unit/modules/work/test_work_independence.py",
+]
+
+# The bd read seam (bh-y8on1v): the strict reads, the JSON seam and the gate lookup. The last is a
+# root-composition test that the recipe keeps because PROBE_TESTS names it.
+[[policy]]
+name = "bd-read-seam"
+when = ["src/beadhive/bd.py", "src/beadhive/work_logic.py", "packages/beadhive-bd-cli/*"]
+tests = [
+    "tests/test_mcp_strict_bd_reads.py",
+    "tests/test_bd_json_seam.py",
+    "tests/test_gate_lookup.py",
 ]
 
 # No new inline `bd` call in src outside the test's allow-list (bh-bw4s3b). A root-composition test

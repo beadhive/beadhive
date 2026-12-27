@@ -28,9 +28,10 @@ pytestmark = [
 __all__ = ["adir"]  # fixture, re-exported for pytest
 
 
-def _bd(clone: Path, *args: str) -> None:
+def _bd(clone: Path, *args: str, env: dict[str, str] | None = None) -> None:
+    env = own_store_env() if env is None else env
     done = subprocess.run(
-        ["bd", *args], cwd=clone, capture_output=True, text=True, timeout=120, env=own_store_env()
+        ["bd", *args], cwd=clone, capture_output=True, text=True, timeout=120, env=env
     )
     assert done.returncode == 0, f"bd {' '.join(args)}\n{done.stdout}{done.stderr}"
 

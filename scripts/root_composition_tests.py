@@ -21,12 +21,13 @@ from beadhive.adapters.impact_paths import PACKAGE_TESTS
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_SHELL_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 
-# Registered root-composition tests the stateful probe also runs (bh-bw4s3b): a whole-repo policy
-# that no check-phase key reaches, so a violation used to surface only at finish. The probe's
+# Registered root-composition tests the stateful probe also runs: a whole-repo policy (bh-bw4s3b)
+# and the gate reads of the bd seam (bh-y8on1v). No check-phase key reaches them, so a violation
+# used to surface only at finish. The probe's
 # manifest (tests/stateful_probe.toml) decides which changes select one; this only stops
 # ``stateful_only`` from dropping it. A test listed here must pass under the enforcing data-read
 # guard, which its own lane does not use.
-PROBE_TESTS = ("tests/test_bd_cli_boundary.py",)
+PROBE_TESTS = ("tests/test_bd_cli_boundary.py", "tests/test_gate_lookup.py")
 
 
 class UnsafeRootCompositionPath(ValueError):
