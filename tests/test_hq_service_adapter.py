@@ -263,8 +263,6 @@ def test_gap_methods_raise_unavailable_without_any_request():
         lambda: adapter.read_eligibility("f", prefix="bh", deadline=d),
         lambda: adapter.publish_authority({}, signer=str, expected_revision="r", deadline=d),
         lambda: adapter.read_evidence("f", "h", expected_revision="r", deadline=d),
-        lambda: adapter.publish_config((), expected_revision="r", deadline=d),
-        lambda: adapter.recover_publication("p", expected_revision="r", deadline=d),
     ]
     for gap in gaps:
         with pytest.raises(HqUnavailable, match="no hq-service route"):

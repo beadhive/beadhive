@@ -340,8 +340,18 @@ class HqOperator(Protocol):
         self, frame: str, holder_identity: str, *, expected_revision: str, deadline: float
     ) -> tuple: ...
     def publish_config(
-        self, documents: tuple, *, expected_revision: str, deadline: float
-    ) -> Any: ...
+        self,
+        documents: tuple,
+        *,
+        expected_revision: str,
+        deadline: float,
+        signer: Signer | None = None,
+        vet: Callable[[dict], None] | None = None,
+    ) -> Any:
+        """``signer`` and ``vet`` (which sees the plan before the apply) are the api route's;
+        the SQL publisher signs nothing here and prints its own notices."""
+        ...
+
     def recover_publication(
         self, publication_id: str, *, expected_revision: str, deadline: float
     ) -> Any: ...
