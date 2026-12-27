@@ -669,9 +669,15 @@ certificate when `hq.api.operator_cert` is set.
   refused again, hq-service still serves the config head of the last rebind, so rebind.
 - A snapshot that is already the committed config succeeds with nothing published and nothing
   applied.
-- `mode-*` and `profile-*` given `--operator-key`, and those that raise trust (`mode-trusted`,
-  `profile-open`, `profile-trusted`, or any profile looser than the one this host knows), are
-  refused on this route before any request: run them with `BH_HQ_ROUTE=sql`.
+- **A publication that loosens trust is refused before any write**, whatever produced it
+  (`config set`, `config unset`, `mode-*`, `profile-*`): run it with `BH_HQ_ROUTE=sql`. bh
+  compares the value in effect before and after for `hq.trust_profile`,
+  `hq.default_authority_mode`, `hq.admission_policy`, `hive.write_policy`,
+  `work.integration.mode` and `work.enforce_signing` (fleet and per hive),
+  `work.validation_trust`, a hive's `frame_policy.requires` and `allowed_signers`. A value bh
+  does not know counts as looser. Tightening is published.
+- `mode-*` and `profile-*` given `--operator-key`, or run on a signed host, are refused on this
+  route before any request.
 - hq-service refuses to add or change a workspace document, and YAML outside what a ruamel
   publisher emits (comments, non-ASCII, tags, anchors, block scalars); use the SQL route for
   those.

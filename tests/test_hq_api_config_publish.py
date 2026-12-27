@@ -17,7 +17,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from beadhive import hq_control_plane, hq_trust_profile
+from beadhive import hq_control_plane
 from beadhive.cli import app
 from beadhive.hq_api_operator import signer as operator_signer
 from beadhive.hq_port import HqOutcomeUnknown, HqRefused, HqUnavailable
@@ -573,17 +573,16 @@ def test_recover_over_another_head_does_not_claim_nothing_was_written(tmp_path, 
 
 # -- the mode and profile verbs on this route --------------------------------------------------
 
-#: verb -> refused on the api route before any request, with no key.
-VERBS = {
-    "mode": False,
-    "mode-signed": False,
-    "mode-trusted": True,
-    "profile": False,
-    "profile-open": True,
-    "profile-trusted": True,
-    "profile-verified": False,
-    "profile-attested": False,
-}
+VERBS = (
+    "mode",
+    "mode-signed",
+    "mode-trusted",
+    "profile",
+    "profile-open",
+    "profile-trusted",
+    "profile-verified",
+    "profile-attested",
+)
 
 
 @pytest.mark.parametrize("verb", sorted(VERBS))
@@ -595,24 +594,8 @@ def test_a_verb_given_a_key_is_refused_before_any_request(home, stub, tmp_path, 
     assert [call for call in stub.calls if call[0] != "GET"] == []
 
 
-@pytest.mark.parametrize("verb", sorted(v for v, refused in VERBS.items() if refused))
-def test_a_verb_that_raises_trust_is_refused_before_any_request(home, stub, verb):
-    result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
-    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
-    # Only the config read every command makes: the verb itself planned and applied nothing.
-    assert [call for call in stub.calls if call[0] != "GET"] == []
-
-
-@pytest.mark.parametrize("verb", ["mode-signed", "profile-verified", "profile-attested"])
+@pytest.mark.parametrize("verb", [v for v in VERBS if "-" in v])
 def test_a_signed_host_is_sent_to_sql_not_asked_for_a_key(home, stub, verb):
-    result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
-    assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
-    assert [call for call in stub.calls if call[0] != "GET"] == []
-
-
-@pytest.mark.parametrize("known, verb", [("attested", "profile-verified")])
-def test_a_profile_looser_than_the_known_one_is_refused(home, stub, monkeypatch, known, verb):
-    monkeypatch.setattr(hq_trust_profile, "current", lambda: known)
     result = CliRunner().invoke(app, ["hq", "authority", verb, "--confirm"])
     assert result.exit_code != 0 and "BH_HQ_ROUTE=sql" in result.output, result.output
     assert [call for call in stub.calls if call[0] != "GET"] == []

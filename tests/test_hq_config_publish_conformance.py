@@ -36,6 +36,7 @@ PUBLISH = "published"
 UNCHANGED = "unchanged"  # nothing to publish: success, no apply
 SIGNATURE = "operator_signature_required"  # refused by bh before the apply
 INVALID = "config_invalid"  # the service's plan refusal
+LOOSENS = "bh:loosens"  # refused by bh before any POST: it loosens trust
 EXPECTED = {
     "apply-adds-and-removes": "bh:refused",
     "apply-base-mismatch": SIGNATURE,
@@ -47,13 +48,13 @@ EXPECTED = {
     "apply-stale-config-head": SIGNATURE,
     "apply-unsigned": SIGNATURE,
     "apply-unsigned-cannot-sign-itself": SIGNATURE,
-    "apply-unsigned-cannot-trust-itself": SIGNATURE,
+    "apply-unsigned-cannot-trust-itself": LOOSENS,
     "apply-wrong-key": SIGNATURE,
     "beadyard-changed": INVALID,
     "credential-uri": "bh:refused",
     "drops-held-host": "manifest_in_use",
     "fenced-removed": SIGNATURE,
-    "fenced-requires": SIGNATURE,
+    "fenced-requires": LOOSENS,
     "fenced-revision": SIGNATURE,
     "fenced-trusted-removed": PUBLISH,
     "fenced-trusted-revision": PUBLISH,
@@ -235,6 +236,9 @@ def test_bh_publication_of_each_case(serve, name):
         store.publish_snapshot(documents_of(case), expected_revision="head-1")
     assert stub.posted("/config/apply") == []
     message = str(raised.value)
+    if expected == LOOSENS:
+        assert stub.sends == [] and "loosens trust" in message
+        return
     if expected == "bh:refused":
         assert stub.sends == [] and "nothing was sent" in message
         return

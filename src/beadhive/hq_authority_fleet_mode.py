@@ -36,9 +36,10 @@ def _api(plane) -> bool:
 
 
 def _refuse_on_api(plane, *, operator_key, needs_key: bool = False) -> None:
-    """The api route does not sign fleet publications yet: a verb given a key, or one that
-    needs a key (it raises trust, or this host is in signed mode), is refused before any
-    request rather than published unsigned or told to pass a key this route refuses."""
+    """The api route does not sign fleet publications yet: a verb given a key, or run on a
+    signed host (which needs one), is refused before any request rather than told to pass a key
+    this route refuses. A verb that loosens trust is refused by the publication itself
+    (:meth:`beadhive.hq_control_plane.ApiConfigStore.publish_snapshot`), like any writer."""
     if _api(plane) and (operator_key or needs_key):
         raise ControlPlaneError(
             "bh does not sign fleet publications on hq.route: api yet, so this verb is refused "
@@ -133,12 +134,8 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
     if value not in authority_mode.FLEET_MODES:
         raise ControlPlaneError(f"fleet authority mode must be signed|trusted (got {value!r})")
     key = str(operator_key) if operator_key else ""
-    _refuse_on_api(
-        plane,
-        operator_key=key,
-        needs_key=value == "trusted" or authority_mode.key_required(key),
-    )
-    if value == "trusted" and not key and not authority_mode.fleet_trusted():
+    _refuse_on_api(plane, operator_key=key, needs_key=authority_mode.key_required(key))
+    if value == "trusted" and not key and not _api(plane) and not authority_mode.fleet_trusted():
         raise ControlPlaneError(
             "raising the fleet default to trusted needs the operator key once (--operator-key): "
             "signed frames honour it only from an operator-signed configuration"
@@ -322,14 +319,8 @@ def set_profile(plane, value: str, *, operator_key: str = "", ceiling=None) -> d
         raise ControlPlaneError(str(exc)) from None
     key = str(operator_key) if operator_key else ""
     known = hq_trust_profile.current()
-    _refuse_on_api(
-        plane,
-        operator_key=key,
-        needs_key=value in hq_trust_profile.TRUSTED_PROFILES
-        or trust_profiles.looser(value, known)
-        or authority_mode.key_required(key),
-    )
-    if trust_profiles.looser(value, known) and not key:
+    _refuse_on_api(plane, operator_key=key, needs_key=authority_mode.key_required(key))
+    if trust_profiles.looser(value, known) and not key and not _api(plane):
         raise ControlPlaneError(
             f"raising the fleet trust profile from {known} to {value} needs the operator key "
             "once (--operator-key): signed frames honour it only from an operator-signed "

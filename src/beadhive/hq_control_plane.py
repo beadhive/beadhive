@@ -3742,9 +3742,10 @@ class ApiConfigStore:
         """Publish the ordered snapshot over ``expected_revision`` and return the committed one.
 
         The SQL publisher's own carrier, host-only, secret, schema and plugin checks run here,
-        before any request. A publication that needs the operator's signature is refused: the
-        api route is not given the key yet."""
-        from . import config_publish_signal
+        before any request, and then the one rule every fleet writer meets: a publication that
+        loosens trust (:func:`beadhive.hq_trust_profile.loosened`) or that needs the operator's
+        signature is refused, since the api route is not given the key yet."""
+        from . import config_publish_signal, hq_trust_profile
         from .hq_sql_config import SqlConfigError, _check_plugin_settings
         from .hq_sql_config import _validated_with_fleet_json as validated
 
@@ -3759,6 +3760,13 @@ class ApiConfigStore:
             _check_plugin_settings(documents, previous.documents)
         except SqlConfigError as exc:
             raise ControlPlaneError(f"fleet config refused, nothing was sent: {exc}") from None
+        looser = hq_trust_profile.loosened(previous.documents, documents)
+        if looser:  # names only: a config value is never printed
+            raise ControlPlaneError(
+                f"this publication loosens trust ({', '.join(looser)}) and bh does not sign on "
+                "hq.route: api yet, so nothing was published: run the same command with "
+                "BH_HQ_ROUTE=sql"
+            )
         try:
             result = self._plane._publish_config(documents, expected_revision, deadline)
         finally:
