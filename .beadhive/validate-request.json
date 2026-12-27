@@ -1,0 +1,18 @@
+{
+  "bead": "bh-tax7xm",
+  "commit": "f4ea09b6999ae2b13aeb7e2571472dc779e05696",
+  "keys": [
+    {
+      "key": "root-composition",
+      "shards": 1
+    },
+    {
+      "key": "stateful",
+      "shards": 6
+    }
+  ],
+  "max_parallel": 20,
+  "requester": "bh",
+  "schema": 1,
+  "tree": "7da2fc4d3bb6c550b20b5eb5b2aa9d3e1e486246"
+}
