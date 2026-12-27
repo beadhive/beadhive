@@ -65,20 +65,16 @@ def test_a_dry_run_names_a_held_record(world, capsys):
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
-def test_pruning_an_archive_names_its_held_record_before_it_goes(world, dry_run):
+def test_pruning_keeps_an_archive_with_a_held_record(world, beads, dry_run):
     _clone, tree = _retired_world(_staged)
     plan = retire.retire_hive("mr")
     kept = _archive_of(plan)
-    said = []
 
-    def announce(line):
-        said.append((line, kept.is_dir()))
+    result = archive.prune_archived(kept.parents[2], cfg={}, older_than_days=0, dry_run=dry_run)
 
-    archive.prune_archived(kept.parents[2], older_than_days=0, dry_run=dry_run, announce=announce)
-
-    [(line, there)] = said
-    assert str(tree) in line and "staged changes" in line and there
-    assert kept.is_dir() is dry_run
+    [held] = result.kept
+    assert str(tree) in " ".join(held.holds) and "staged changes" in " ".join(held.holds)
+    assert kept.is_dir() and result.removed == []
 
 
 def test_an_empty_record_is_not_named(world, beads, capsys):
@@ -86,19 +82,22 @@ def test_an_empty_record_is_not_named(world, beads, capsys):
 
     plan = retire.retire_hive("mr")
     said = []
-    archive.prune_archived(_archive_of(plan).parents[2], older_than_days=0, announce=said.append)
+    archive.prune_archived(
+        _archive_of(plan).parents[2], cfg={}, older_than_days=0, announce=said.append
+    )
 
     assert "deleted worktree holds" not in _output(capsys) and said == []
 
 
-def test_the_archive_prune_command_names_a_held_record(world):
+def test_the_archive_prune_command_keeps_and_names_a_held_record(world):
     _clone, tree = _retired_world(_staged)
-    retire.retire_hive("mr")
+    plan = retire.retire_hive("mr")
 
     result = CliRunner().invoke(app, ["hive", "archive", "prune", "--all-ages"])
 
-    assert result.exit_code == 0, result.output
-    assert str(tree) in result.output and "staged changes" in result.output
+    assert result.exit_code == 1, result.output
+    assert str(tree) in result.output and "--discard" not in result.output
+    assert _archive_of(plan).is_dir()
 
 
 # -- 2: a folder that is there again at the purge ----------------------------------------------

@@ -252,7 +252,7 @@ def _event_text(plan: RetirePlan, event: RetireEvent) -> str:
     if code == "held_record":
         return (
             f"  ⚠ {facts['holds']}; it goes into {facts['archive']} with the clone, where "
-            f"`{config.BINARY_ALIAS} hive archive prune` deletes it by age"
+            f"`{config.BINARY_ALIAS} hive archive prune` keeps such an archive"
         )
     if code == "changed_since_assessed":
         return f"✗ refusing: {facts['path']} changed since it was assessed; it was kept"

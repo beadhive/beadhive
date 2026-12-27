@@ -1948,7 +1948,7 @@ def _retire_event_text(result, event) -> str:
     if code == "held_record":
         return (
             f"  ⚠ {facts['holds']}; it goes into {facts['archive']} with the clone, where "
-            f"`{config.BINARY_ALIAS} hive archive prune` deletes it by age"
+            f"`{config.BINARY_ALIAS} hive archive prune` keeps such an archive"
         )
     if code == "changed_since_assessed":
         return f"✗ refusing: {facts['path']} changed since it was assessed; it was kept"
@@ -3688,15 +3688,22 @@ def _report_prune_result(result, adir: str, cfg, dry_run: bool) -> None:
     from . import archive as archive_mod
     from .safety import format_bytes
 
-    if not result.removed:
+    if not result.removed and not result.kept:
         typer.echo("  nothing to prune")
         return
 
     for triplet in result.removed:
         verb = "would remove" if dry_run else "removed"
         typer.echo(f"  {verb}: {triplet}")
+    for kept in result.kept:
+        verb = "would keep" if dry_run else "kept"
+        typer.echo(f"  {verb}: {kept.triplet} ({format_bytes(kept.size_bytes)})")
+        for line in kept.holds:
+            typer.echo(f"      {line}")
 
-    if dry_run:
+    if not result.removed:
+        pass
+    elif dry_run:
         total = sum(
             r.size_bytes for r in archive_mod.list_archived(adir) if r.triplet in result.removed
         )
@@ -3708,6 +3715,15 @@ def _report_prune_result(result, adir: str, cfg, dry_run: bool) -> None:
             metadata.invalidate(cfg, triplet, reload=False)
         n = len(result.removed)
         typer.echo(f"\nReclaimed {format_bytes(result.reclaimed_bytes)} across {n} repo(s)")
+
+    if result.kept:
+        verb = "would be kept" if dry_run else "kept"
+        typer.echo(
+            f"\n✗ {len(result.kept)} archive(s) {verb}; save what you need from "
+            f"{adir} and run this again",
+            err=True,
+        )
+        raise typer.Exit(1)
 
 
 @archive_app.command("prune", help="remove archived repos older than a threshold.")
@@ -3731,6 +3747,9 @@ def archive_prune(
     ``archive.window_days``, itself defaulting to 30 days). ``--all-ages`` removes every archived
     repo. ``--dry-run`` previews the plan without mutating anything.
 
+    An archive that holds files, commits or stashes found nowhere else, or whose check cannot
+    finish, is kept and named; the others are still pruned and the command exits 1.
+
     Reports total bytes reclaimed (e.g. ``Reclaimed 1.2 GB across 3 repos``).
     """
     from . import archive as archive_mod
@@ -3748,6 +3767,7 @@ def archive_prune(
     verb = "would delete" if dry_run else "deleting"
     result = archive_mod.prune_archived(
         adir,
+        cfg=cfg,
         older_than_days=days,
         remove_all=all_repos,
         dry_run=dry_run,

@@ -6,8 +6,8 @@ provides the read and reclaim commands:
 
 - ``list_archived(archive_dir)``  → ``list[ArchivedRepo]`` sorted by descending age.
 - ``prune_archived(archive_dir, *, older_than_days, all, dry_run)`` → ``PruneResult``.
-  Age alone decides what goes; what a deleted worktree's record holds in an archive is named
-  first.
+  Age picks the candidates. One that holds work found nowhere else, or whose check cannot
+  finish, is kept and reported, and the others are still pruned.
 
 Guard: ``prune_archived`` resolves every candidate path and asserts it is strictly inside
 ``archive_dir`` before calling ``shutil.rmtree`` — so a misconfigured or symlinked
@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import precious
+from . import precious, registry, safety
+
+#: How long the check of one archive may take before it counts as unfinished.
+CHECK_SECONDS = 120.0
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -77,6 +81,15 @@ class ArchivedRepo:
 
 
 @dataclass
+class KeptArchive:
+    """An archive old enough to prune that was left in place, and why."""
+
+    triplet: str
+    size_bytes: int
+    holds: list[str]
+
+
+@dataclass
 class PruneResult:
     """Outcome of ``prune_archived``."""
 
@@ -87,6 +100,9 @@ class PruneResult:
     """Total bytes freed (0 on dry-run — nothing was actually removed)."""
 
     dry_run: bool = False
+
+    kept: list[KeptArchive] = field(default_factory=list)
+    """Old enough to go, but kept for what they hold (or would keep under dry-run)."""
 
 
 # ---------------------------------------------------------------------------
@@ -127,13 +143,56 @@ def list_archived(archive_dir: Path) -> list[ArchivedRepo]:
     return repos
 
 
+def what_it_holds(cfg, clone: Path, triplet: str) -> list[str]:
+    """Why deleting the archived *clone* would lose something, or why that cannot be told.
+    Empty when nothing would be lost.  Names and sizes only.
+
+    These are the checks of ``hive retire --purge``: the removal check for files, hidden edits
+    and submodules, the retire assessment for commits and stashes, and the records of deleted
+    worktrees.
+    """
+    from . import worktree
+
+    if not precious.has_dot_git(clone):  # git would answer for a repository above it
+        return ["it is not a git clone, so what it holds cannot be told"]
+    entry = registry.find_entry(cfg, *triplet.split("/")) or {}
+    loss = worktree.removal_loss(cfg, entry, clone, purge=True, uncommitted=True)
+    holds = [loss.describe(offer_discard=False)] if loss else []
+    assessment = safety.assess_retire(clone)
+    if assessment.verdict != safety.RetireVerdict.SAFE:
+        holds += assessment.reasons
+    return holds + precious.held_by_records(clone)
+
+
+def _bounded(check: Callable[[], list[str]], seconds: float) -> list[str]:
+    """The answer of *check*, or why there is none after *seconds*.  A check that runs out of
+    time is left to finish on its own: it only reads, and its archive is kept."""
+    answer: list[list[str]] = []
+
+    def run() -> None:
+        try:
+            answer.append(check())
+        except Exception as exc:  # noqa: BLE001 — in doubt, keep the archive
+            answer.append([f"the check could not finish ({type(exc).__name__})"])
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        return [f"the check could not finish in {seconds:g}s"]
+    return answer[0] if answer else ["the check could not finish"]
+
+
 def prune_archived(
     archive_dir: Path,
     *,
+    cfg,
     older_than_days: float,
     remove_all: bool = False,
     dry_run: bool = False,
+    discard: bool = False,
     announce: Callable[[str], None] | None = None,
+    check_seconds: float = CHECK_SECONDS,
 ) -> PruneResult:
     """Remove archived repos that are older than ``older_than_days`` days.
 
@@ -141,8 +200,9 @@ def prune_archived(
     When ``dry_run`` is True, nothing is mutated — the result reports what *would* be removed
     and the total bytes that would be reclaimed.
 
-    *announce* is given one line for each record of a deleted worktree that holds something,
-    before its archive is removed.
+    An archive that :func:`what_it_holds` says anything about, or whose check takes longer
+    than ``check_seconds``, is kept and listed in ``kept``.  With ``discard`` it is removed all
+    the same, and *announce* is given one line for each thing that goes with it, first.
 
     Path-escape guard: each candidate path is resolved and checked to be strictly under the
     resolved ``archive_dir`` before any ``shutil.rmtree`` call.  A repo path that escapes the
@@ -165,9 +225,16 @@ def prune_archived(
             continue
 
         size = repo.size_bytes
+        holds = _bounded(
+            lambda: what_it_holds(cfg, resolved_path, repo.triplet),  # noqa: B023 — run at once
+            check_seconds,
+        )
+        if holds and not discard:
+            result.kept.append(KeptArchive(repo.triplet, size, holds))
+            continue
         result.removed.append(repo.triplet)
         if announce:
-            for line in precious.held_by_records(resolved_path):
+            for line in holds:
                 announce(f"{repo.triplet}: {line}")
 
         if not dry_run:

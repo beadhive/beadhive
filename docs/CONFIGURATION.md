@@ -1439,7 +1439,8 @@ The control-plane role that drives these verbs (alongside `bh hive`) is document
 ## Archive section
 
 The `archive` section controls where `bh hive retire` moves retired clones and when
-`bh hive archive prune` considers them eligible for permanent deletion.
+`bh hive archive prune` considers them eligible for permanent deletion. One that holds work
+found nowhere else is kept all the same ([the archive prune](HIVES.md#bh-hive-archive-prune)).
 
 | Key | Default | Effect |
 |---|---|---|

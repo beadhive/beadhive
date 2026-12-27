@@ -513,7 +513,8 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
   moving the clone it references.
 - `--dry-run` previews everything and mutates nothing.
 - Soft-archive is the default (reversible); `--purge` and `archive prune` are the only
-  irreversible deletes and both require explicit flags.
+  irreversible deletes and both require explicit commands. `archive prune` keeps what
+  [holds work found nowhere else](#bh-hive-archive-prune).
 
 ### Plugin notify on retire (WARN-ONLY)
 
@@ -561,16 +562,32 @@ one object per repo with typed `age_days` and `size_bytes` fields.
 ### `bh hive archive prune`
 
 ```sh
-bh hive archive prune [--older-than N[d]] [--all] [--dry-run]
+bh hive archive prune [--older-than N[d]] [--all-ages] [--dry-run]
 ```
 
 Docker-`system-prune`-style reclamation. Removes archived repos whose age exceeds the
 threshold and reports bytes reclaimed.
 
+Age only picks the candidates. An archive is often the last copy of its hive, so each one is
+checked first and **kept** when deleting it would lose something:
+
+- ignored files that exist nowhere else, edits hidden from `git status`, or submodule content
+  (the [removal check](WORKTREES.md#what-is-kept-and-what-is-deleted) of `retire --purge`, with
+  the same list of files `bh` writes itself);
+- uncommitted changes, unpushed or unnamed commits, stashes, or Beads state with no known
+  backup (the assessment `retire` runs);
+- a deleted worktree's record that holds something.
+
+It is also kept when the check cannot finish: it fails, the folder is not a git clone, or it
+takes longer than 120 seconds for that archive. A kept archive is named with its size and the
+reasons (file names and sizes, never contents), the others are still pruned, and the command
+exits 1. `--dry-run` runs the same check and exits the same way. Save what you need from the
+kept clone (push it, or copy the files out) and run the prune again.
+
 | Flag | Effect |
 |---|---|
 | `--older-than N[d]` | Remove repos archived more than N days ago (`30` or `30d`); default: `archive.window_days` config key (30) |
-| `--all` | Remove every archived repo regardless of age |
+| `--all-ages` | Remove every archived repo regardless of age |
 | `--dry-run` | Preview what would be removed and bytes reclaimed; mutate nothing |
 
 Path-escape guard: every candidate is resolved and confirmed to be strictly inside

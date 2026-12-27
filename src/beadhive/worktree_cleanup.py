@@ -177,8 +177,9 @@ class RemovalLoss:
     def __bool__(self) -> bool:
         return bool(self.files or self.commits or self.reason or self.gone)
 
-    def describe(self, limit: int = 0) -> str:
-        """With *limit*, for a command that offers no ``--discard``, so many files are named."""
+    def describe(self, limit: int = 0, *, offer_discard: bool = True) -> str:
+        """With *limit*, for a command that offers no ``--discard``, so many files are named.
+        Without *offer_discard* the option is not named beside the commits either."""
         parts = []
         listed = bool(self.files or self.reason or self.gone)
         drop = "then --discard is still needed; it drops only what else is listed here"
@@ -190,13 +191,15 @@ class RemovalLoss:
                 after = released
                 if not (listed or loose.save_releases):
                     after = "then --discard is still needed"
+                saved = f" ({after})" if offer_discard else ""
+                published = f" ({released})" if offer_discard else ""
                 push = "; it has no remote"
                 if loose.push:
-                    push = f", or publish them to its remote with `{loose.push}` ({released})"
+                    push = f", or publish them to its remote with `{loose.push}`{published}"
                 parts.append(
                     f"{loose.held_by} holds {loose.count} commit(s) that no remote branch "
                     f"reaches, the newest {loose.sha}; keep a copy on this machine with "
-                    f"`{loose.save}` ({after}){push}"
+                    f"`{loose.save}`{saved}{push}"
                 )
                 parts += loose.tagged
                 continue

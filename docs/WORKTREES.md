@@ -899,8 +899,8 @@ git empties that index itself (`git switch --recurse-submodules`), and the file 
 such a worktree as `HELD`. `rm` (also with `--force`), `claim`, `assign`, `resume` of the same
 bead or path, the cleanup after a `merge` or `finish`, and `retire --purge` keep it and say what
 it holds. `retire` and `reclaim` without `--purge` leave it in the archived clone and name it.
-`bh hive archive prune` removes archives by age alone, as for anything else in them, and names
-each such record before it deletes the archive (`--dry-run` shows them without deleting). A refused
+`bh hive archive prune` keeps an archive that holds such a record, as it does one that holds
+anything else found nowhere else ([the archive prune](HIVES.md#bh-hive-archive-prune)). A refused
 `claim` also prints the command that gives the record up (`bh worktree rm <id> --hive <prefix>
 --discard`), and `abandon --rm` works on a worktree whose folder is gone.
 
