@@ -96,7 +96,9 @@ def test_backup_refused_over_a_tag_names_it_and_the_way_on(clone):
 
     said = str(refused.value)
     assert "tag 'keepme' reaches 1 commit(s) on no remote branch" in said
-    assert "push origin <ref>:refs/heads/keep/<name>" in said and "--confirm" in said
+    assert "push origin <ref>:refs/heads/keep/<name>" in said
+    assert "the clone is then archived with these refs in it" in said
+    assert "--purge" in said and "waives the dirty-worktree and BLOCKED gates" in said
 
     _git("push", "-q", "origin", "refs/tags/keepme", cwd=clone)
     assert assess_retire(clone).verdict == RetireVerdict.NEEDS_BACKUP  # the tag alone is not enough

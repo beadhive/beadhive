@@ -3,6 +3,7 @@ cannot finish (bh-67gav6).  Every archive here is a disposable clone under a pla
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from beadhive import archive
+from beadhive import archive, dolt_offline
 from beadhive.cli import app
 from test_hive_archive import _cli_prune_env, _make_archived_repo
 from test_safety_refs_off_remotes import _aside, _custom_ref, _local_tag, _note, _replace
@@ -97,7 +98,36 @@ def _leftover_worktree(clone: Path) -> str:
     return f"the detached HEAD of {tree} has 1 commit(s) on no remote branch"
 
 
+def _leftover_staged(clone: Path) -> str:
+    tree = clone.parents[3] / f"left-{clone.name}"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    (tree / "file.txt").write_text(PLANTED)
+    _git("add", "file.txt", cwd=tree)
+    (tree / "file.txt").write_text("changed again since")
+    return "has staged versions that are not on its disk, kept only in this clone: file.txt"
+
+
+def _leftover_staged_mode(clone: Path) -> str:
+    tree = clone.parents[3] / f"left-{clone.name}"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    _git("update-index", "--chmod=+x", "file.txt", cwd=tree)
+    return "has staged versions that are not on its disk, kept only in this clone: file.txt"
+
+
+def _leftover_staged_link(clone: Path) -> str:
+    tree = clone.parents[3] / f"left-{clone.name}"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    (tree / "link").symlink_to("file.txt")
+    _git("add", "link", cwd=tree)
+    (tree / "link").unlink()
+    (tree / "link").symlink_to("elsewhere")
+    return "kept only in this clone: link"
+
+
 HOLDS = [
+    _leftover_staged,
+    _leftover_staged_mode,
+    _leftover_staged_link,
     _local_tag,
     _custom_ref,
     _note,
@@ -208,9 +238,37 @@ def _beads_store_elsewhere(clone: Path) -> None:
     (clone / ".beads" / "metadata.json").write_text('{"dolt_mode": "server"}')
 
 
+def _leftover_staged_and_on_disk(clone: Path) -> None:
+    tree = clone.parents[3] / f"left-{clone.name}"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    (tree / "file.txt").write_text(PLANTED)
+    _git("add", "file.txt", cwd=tree)
+
+
+def _touched(path: Path) -> None:
+    os.utime(path, (1, 1), follow_symlinks=False)  # the same content, another time
+
+
+def _leftover_staged_and_touched(clone: Path) -> None:
+    tree = clone.parents[3] / f"left-{clone.name}"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    (tree / "file.txt").write_text(PLANTED)
+    (tree / "link").symlink_to("file.txt")
+    _git("add", "file.txt", "link", cwd=tree)
+    _touched(tree / "file.txt")
+    _touched(tree / "link")
+
+
+def _prefetched(clone: Path) -> None:
+    _git("update-ref", "refs/prefetch/remotes/origin/main", _aside(clone), cwd=clone)
+
+
 @pytest.mark.parametrize(
     "plant",
     [
+        _leftover_staged_and_on_disk,
+        _leftover_staged_and_touched,
+        _prefetched,
         _branch_without_upstream,
         _detached_on_pushed,
         _tag_on_pushed,
@@ -402,3 +460,71 @@ def test_a_check_that_fails_keeps_the_archive(adir, monkeypatch):
     result = _internal(adir)
 
     assert result.kept[0].holds == ["the check could not finish (OSError)"] and held.is_dir()
+
+
+def test_discard_after_a_check_out_of_time_waits_for_it_first(adir, monkeypatch):
+    clone = _clone(adir, "slow")
+    release = threading.Event()
+    seen = []
+
+    def holds(_cfg, path, _triplet):
+        release.wait()  # set only by the wait below, so the check is always late
+        seen.append(path.is_dir())
+        return []
+
+    def settle(thread, _seconds):
+        release.set()
+        thread.join()
+
+    monkeypatch.setattr(archive, "what_it_holds", holds)
+    monkeypatch.setattr(archive, "_settle", settle)
+    try:
+        result = _internal(adir, discard=True, check_seconds=0.01)
+    finally:
+        release.set()
+
+    assert seen == [True]
+    assert result.removed == ["github/myorg/slow"] and not clone.exists()
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        ("https://host.example/o/r", True),
+        ("git+ssh://git@host.example/o/r.git", True),
+        ("git@host.example:o/r.git", True),
+        ("file://{outside}", True),
+        ("git+file://{outside}", True),
+        ("file://localhost{outside}", True),
+        ("file://{inside}", False),
+        ("git+file://{inside}", False),
+        ("file://localhost{inside}", False),
+        ("{inside}", False),
+        ("file://{link}", False),
+        ("git+file://./relative", False),
+        ("git+relative/path", False),
+        ("file://{outside}/not-there", False),
+    ],
+)
+def test_which_remotes_outlive_the_clone(tmp_path, url, kept):
+    clone, outside = tmp_path / "clone", tmp_path / "outside"
+    (clone / "inside").mkdir(parents=True)
+    outside.mkdir()
+    (tmp_path / "link").symlink_to(clone / "inside")
+    address = url.format(outside=outside, inside=clone / "inside", link=tmp_path / "link")
+
+    assert dolt_offline.outlives(address, clone) is kept
+
+
+def test_an_unreadable_index_takes_no_other_reason_with_it(adir):
+    clone = _clone(adir, "orphan")
+    _unpushed(clone)
+    tree = clone.parents[3] / "left-orphan"
+    _git("worktree", "add", "-q", "--detach", str(tree), cwd=clone)
+    _git("checkout", "-q", "--orphan", "unborn", cwd=tree)
+
+    result = _prune()
+
+    assert result.exit_code == 1, result.output
+    assert "branch 'main' has 1 commit(s) on no remote branch" in result.output
+    assert "the index or a file of a linked worktree could not be read" in result.output

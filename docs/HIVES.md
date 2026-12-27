@@ -513,7 +513,10 @@ later), use [`bh hive reclaim`](#bh-hive-reclaim) instead.
   moving the clone it references.
 - `--dry-run` previews everything and mutates nothing.
 - A commit that only a tag, note or other local ref reaches counts as unpushed work. `--backup`
-  does not push those refs, so push them yourself, or give `--confirm` without `--backup`.
+  does not push those refs, and a pushed tag alone is not enough: put each on a branch of the
+  remote. Or give `--confirm` without `--backup`: the clone is archived with them, and they go
+  only if it is deleted (`--purge`, or `archive prune --discard`). `--confirm` also waives the
+  dirty-worktree and `BLOCKED` gates.
 - Soft-archive is the default (reversible); `--purge` and `archive prune` are the only
   irreversible deletes and both require explicit commands. `archive prune` keeps what
   [holds work found nowhere else](#bh-hive-archive-prune).
@@ -580,6 +583,7 @@ checked first and **kept** when deleting it would lose something:
   a tag, a note, another ref, or a detached `HEAD` of the clone or of a linked worktree. A
   branch without an upstream or a detached `HEAD` whose commits are all on a remote does not
   count. A tag counts only when it reaches such a commit;
+- a staged version in a linked worktree outside the clone that is not on that worktree's disk;
 - a Beads database inside the clone that the `dolt` command cannot show to be on a remote:
   uncommitted changes, branches, tags or stashes no remote-tracking ref has, or other files
   beside the databases. This is read from the files; no server is started. Tables Dolt ignores
@@ -593,6 +597,9 @@ Two things do not keep an archive; the prune says them and goes on, with the sam
 - `bh`'s own copies (`refs/bh/backup/`, `refs/bh/release-recovery*/`, the `.refine-` and
   `.premerge-` safety branches) are ignored, as all of `refs/bh/` is; one that holds the only
   copy of some commits, for example because its branch was deleted, is named.
+
+A hive's own check settings, such as `precious_globs`, apply only while it is still
+registered; after `retire` has unregistered it, the global and default lists do.
 
 It is also kept when the check cannot finish: it fails, the folder is not a git clone, or it
 takes longer than 120 seconds for that archive. A kept archive is named with its size and the

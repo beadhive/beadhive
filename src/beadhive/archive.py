@@ -28,6 +28,8 @@ from . import dolt_offline, precious, registry, safety
 
 #: How long the check of one archive may take before it counts as unfinished.
 CHECK_SECONDS = 120.0
+#: How much longer a delete anyway waits for a check that ran out of time.
+SETTLE_SECONDS = 10.0
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -188,9 +190,13 @@ def _own_branch(name: str) -> bool:
     return worktree.parse_safety_ref(name) is not None
 
 
-def _bounded(check: Callable[[], list[str]], seconds: float) -> list[str]:
+def _settle(thread: threading.Thread, seconds: float) -> None:
+    thread.join(seconds)
+
+
+def _bounded(check: Callable[[], list[str]], seconds: float, late: list) -> list[str]:
     """The answer of *check*, or why there is none after *seconds*.  A check that runs out of
-    time is left to finish on its own: it only reads, and its archive is kept."""
+    time is left to finish on its own, and its thread put in *late*: it only reads."""
     answer: list[list[str]] = []
 
     def run() -> None:
@@ -203,6 +209,7 @@ def _bounded(check: Callable[[], list[str]], seconds: float) -> list[str]:
     thread.start()
     thread.join(seconds)
     if thread.is_alive():
+        late.append(thread)
         return [f"the check could not finish in {seconds:g}s"]
     return answer[0] if answer else ["the check could not finish"]
 
@@ -261,7 +268,8 @@ def prune_archived(
                     return holds or ["its refs could not be listed"]
             return holds
 
-        holds = _bounded(check, check_seconds)
+        late: list[threading.Thread] = []
+        holds = _bounded(check, check_seconds, late)
         if holds and not discard:
             result.kept.append(KeptArchive(repo.triplet, size, holds, list(notes)))
             continue
@@ -271,6 +279,8 @@ def prune_archived(
                 announce(f"{repo.triplet}: {line}")
 
         if not dry_run:
+            for thread in late:  # give a slow check time to stop reading what is about to go
+                _settle(thread, SETTLE_SECONDS)
             shutil.rmtree(resolved_path, ignore_errors=True)
             result.reclaimed_bytes += size
 

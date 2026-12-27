@@ -25,6 +25,7 @@ import json
 import math
 import os
 import shlex
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -885,6 +886,7 @@ _RETIRE_RANK: dict[RetireVerdict, int] = {
 #: (stashes, Beads' Dolt state) and bh's bookkeeping.
 _NOT_WORK_REFS = (
     "refs/remotes/",
+    "refs/prefetch/",  # `git maintenance` puts fetched copies here
     "refs/stash",
     "refs/dolt/",
     "refs/bh/",
@@ -965,8 +967,10 @@ def _way_past_refs(path: str) -> str:
     return (
         ". --backup does not push tags or other refs, and a pushed tag alone is not enough: put "
         f"each on a branch of the remote (`git -C {shlex.quote(path)} push origin "
-        "<ref>:refs/heads/keep/<name>`), or run without --backup and with --confirm to give "
-        "them up"
+        "<ref>:refs/heads/keep/<name>`). Or run without --backup and with --confirm: the clone "
+        "is then archived with these refs in it, and they go only if it is deleted (--purge, or "
+        "`bh hive archive prune --discard` later). --confirm also waives the dirty-worktree and "
+        "BLOCKED gates"
     )
 
 
@@ -1015,6 +1019,89 @@ def goes_unasked(path: str, own_branch: Callable[[str], bool]) -> list[str]:
     if only:
         notes.append(f"only in a copy bh made, and going with the archive: {', '.join(only)}")
     return notes
+
+
+def _index_on_disk(folder: Path, where: list[str], names: set[bytes]) -> set[bytes]:
+    """Those of *names* whose index entry is what *folder* has on disk: the same bytes and kind,
+    whatever the file's times say.  No filter from the clone's config is run."""
+
+    def git(*args, data: bytes | None = None) -> bytes:
+        result = subprocess.run(
+            ["git", *where, *args], input=data, capture_output=True, env=_clean_env()
+        )
+        if result.returncode != 0:
+            raise OSError("git could not read a worktree's index")
+        return result.stdout
+
+    entries: dict[bytes, list[tuple[bytes, bytes]]] = {}
+    for record in git("ls-files", "--stage", "-z").split(b"\0"):
+        meta, _, name = record.partition(b"\t")
+        if name in names:
+            mode, sha, _stage = meta.split()
+            entries.setdefault(name, []).append((mode, sha))
+    modes = _run([*where, "config", "--bool", "core.filemode"], str(folder))[1] != "false"
+    same = set()
+    for name, found in entries.items():
+        if len(found) != 1:
+            continue  # a conflict: its stages are only in the index
+        [(mode, sha)] = found
+        file = os.path.join(os.fsencode(folder), name)
+        try:
+            state = os.lstat(file)
+        except FileNotFoundError:
+            continue
+        if mode == b"120000" and stat.S_ISLNK(state.st_mode):
+            on_disk = git("hash-object", "--no-filters", "--stdin", data=os.readlink(file))
+        elif mode in (b"100644", b"100755") and stat.S_ISREG(state.st_mode):
+            if modes and bool(state.st_mode & stat.S_IXUSR) != (mode == b"100755"):
+                continue
+            on_disk = git("hash-object", "--no-filters", "--", file)
+        else:
+            continue
+        if on_disk.strip() == sha:
+            same.add(name)
+    return same
+
+
+def _staged_only(path: str) -> list[str]:
+    """One line for each linked worktree outside the clone whose index, kept in the clone, holds
+    a version of a file that is not on its disk.  Raises when git fails."""
+    rc, common = _run(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
+    if rc != 0:
+        raise OSError("git could not find the worktree records")
+    records = Path(common) / "worktrees"
+    reasons = []
+    for record in sorted(records.iterdir()) if records.is_dir() else []:
+        try:
+            pointer = Path((record / "gitdir").read_text(encoding="utf-8").rstrip("\n"))
+        except (OSError, UnicodeError) as exc:
+            raise OSError("a worktree record could not be read") from exc
+        folder = (record / pointer).parent
+        if not os.path.lexists(folder / pointer.name):
+            continue  # its folder is gone: the record's own check names it
+        where = ["-c", "core.fsmonitor=false", f"--git-dir={record}", f"--work-tree={folder}"]
+        changed = []
+        for query in (["diff-index", "--cached", "HEAD"], ["diff-files"]):
+            result = subprocess.run(
+                ["git", *where, *query, "--name-only", "-z"],
+                capture_output=True,
+                env=_clean_env(),
+            )
+            if result.returncode != 0:
+                raise OSError("git could not read a worktree's index")
+            changed.append(set(result.stdout.split(b"\0")) - {b""})
+        # diff-files goes by the files' times too, so a candidate is compared by content
+        candidates = changed[0] & changed[1]
+        if candidates:
+            candidates -= _index_on_disk(folder, where, candidates)
+        if only := sorted(candidates):
+            names = ", ".join(name.decode(errors="replace") for name in only[:5])
+            more = f" and {len(only) - 5} more" if len(only) > 5 else ""
+            reasons.append(
+                f"the linked worktree {folder} has staged versions that are not on its disk, "
+                f"kept only in this clone: {names}{more}"
+            )
+    return reasons
 
 
 def assess_retire(
@@ -1172,12 +1259,20 @@ def assess_retire(
             reasons.append("HEAD is detached — commits may be lost on garbage collection")
 
     # --- What no remote-tracking ref reaches ---
-    try:
-        found = _refs_off_remotes(path)
-        if unique_only:
-            found = _heads_off_remotes(path, own_branch) + found
-    except OSError:
-        found = ["its commits could not be compared with the remotes"]
+    asked = [(_refs_off_remotes, "its commits could not be compared with the remotes")]
+    if unique_only:
+        asked = [
+            (lambda at: _heads_off_remotes(at, own_branch), asked[0][1]),
+            (_staged_only, "the index or a file of a linked worktree could not be read"),
+            *asked,
+        ]
+    found = []
+    for ask, failed in asked:  # one that cannot answer takes no other's reasons with it
+        try:
+            found += ask(path)
+        except OSError:
+            found.append(failed)
+    found = list(dict.fromkeys(found))
     if found:
         _escalate(RetireVerdict.NEEDS_BACKUP)
         reasons += found
