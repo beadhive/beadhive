@@ -428,14 +428,15 @@ mod tests {
         world.dir("tmp");
         let env = Env::of(&[("TMPDIR", &temp)]);
         let root = |doc: Value| worktrees_root(&env, &home, &doc);
-        let memory = memory_backed(&world.0).unwrap();
-        let temp_root = world.text("tmp/bh-worktrees");
-        let default = if memory {
-            world.text("bh/worktrees")
-        } else {
-            temp_root.clone()
-        };
         if cfg!(target_os = "linux") {
+            // Read on Linux only: the lookup refuses elsewhere.
+            let memory = memory_backed(&world.0).unwrap();
+            let temp_root = world.text("tmp/bh-worktrees");
+            let default = if memory {
+                world.text("bh/worktrees")
+            } else {
+                temp_root.clone()
+            };
             assert_eq!(root(json!({})).unwrap(), default);
             assert_eq!(
                 root(json!({"worktrees": {"allow_tmpfs": true}})).unwrap(),
