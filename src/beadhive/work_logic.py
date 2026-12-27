@@ -1241,7 +1241,7 @@ def _bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dict]:
     return read_bead_gates(bead, cwd, include_resolved, rows=rows) or []
 
 
-def refuse_unread_gates(subject, outcome: str = "nothing was merged or changed"):
+def refuse_unread_gates(subject, outcome: str = "nothing was landed and no bead was changed"):
     """Refuse because `subject`'s gates could not be read (bh-ya4lu5): an open security or review
     gate may be among them."""
     typer.echo(
@@ -1426,6 +1426,10 @@ def gate_rows(bead, cwd) -> list[dict]:
     return sorted(rows, key=lambda r: r["status"] != "open")  # stable: open first, order kept
 
 
+#: The epic a kickoff gate's reason names (`kickoff <epic>`); the gate blocks a root, not the epic.
+_KICKOFF_EPIC = re.compile(r"^kickoff ([\w-]+(?:\.[\w-]+)*)")
+
+
 def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
     """Append one classified refusal line for open gate `g` onto `lines` — the per-gate
     kind/wording tail of `open_gate_lines`'s loop, pulled out to shrink its CCN (bh-3oq2.5)."""
@@ -1449,6 +1453,11 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
         lines.append(
             f"  - intake-hold gate {gid}: held report — no seat approves it; "
             "only the intake module's close resolves it"
+        )
+    elif kind == "kickoff" and (epic := _KICKOFF_EPIC.search(_gate_reason(g))):
+        lines.append(
+            f"  - kickoff gate {gid}: kickoff not approved — "
+            f"`{config.BINARY_ALIAS} plan approve {epic[1]}`"
         )
     else:
         lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)}")
