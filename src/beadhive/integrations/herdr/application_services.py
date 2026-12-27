@@ -3044,6 +3044,7 @@ def _launch_cmd(
         except ValueError as exc:
             _launch_fail("profile", str(exc))
 
+    work.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     _launch_lease(cfg, entry, resolved_hive, adopt_expired)
     try:
         if exact_profile is not None and exact_profile.launch_target == "planner_session":

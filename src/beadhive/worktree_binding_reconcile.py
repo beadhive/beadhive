@@ -27,15 +27,17 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import run as _run
 from . import worktree_bindings
-from .integrations.herdr.transport import invoke_command
-from .integrations.herdr.workspace_binding import PRESENTER as HERDR
-from .integrations.herdr.workspace_binding import HerdrWorkspaceBinding
 from .modules.worktrees import WorkspaceBindingError, WorkspaceBindingPort, WorktreeHandle
 
+if TYPE_CHECKING:
+    from .integrations.herdr.workspace_binding import HerdrWorkspaceBinding
+
+#: ``workspace_binding.PRESENTER``, spelled here so reading a record loads no Herdr (bh-iqqfuu).
+HERDR = "herdr"
 DEFAULT_SESSION = "default"
 _HERDR_TIMEOUT_SECONDS = 30.0
 
@@ -43,17 +45,29 @@ _HERDR_TIMEOUT_SECONDS = 30.0
 GAP_STATES = frozenset({"unbound", "missing", "stale", "unrecorded"})
 
 
+def load_presenters() -> tuple[Any, Any]:
+    """Import the Herdr integration, which startup leaves out (it brings the agents module).
+
+    A removal needs it only for a worktree with a recorded binding, which can be after a command
+    has landed or closed something: such a command calls this before its first write, so a broken
+    install stops it while nothing has changed."""
+    from .integrations.herdr import transport, workspace_binding
+
+    return transport, workspace_binding
+
+
 def herdr_binding(session: str, *, label: str = "") -> HerdrWorkspaceBinding:
     """The Herdr binding for one exact session (monkeypatch seam for tests)."""
+    transport, workspace_binding = load_presenters()
 
     def run(*args: str) -> Any:
-        return invoke_command(
+        return transport.invoke_command(
             ["herdr", "--session", session, *args],
             runner=_run.run,
             timeout=_HERDR_TIMEOUT_SECONDS,
         )
 
-    return HerdrWorkspaceBinding(run, label=label)
+    return workspace_binding.HerdrWorkspaceBinding(run, label=label)
 
 
 def removal_bindings(

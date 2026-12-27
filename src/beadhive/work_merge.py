@@ -1084,12 +1084,14 @@ def impl_finish(api, epic, hive, override_validation="", override_actor=""):
     `merge --molecule` — guards the bead is an epic, then validates the assembled `mol/<epic>`,
     lands it onto the integration branch as ONE `--no-ff` bubble, closes the epic, and deletes the
     branch. `merge --molecule <epic>` remains the equivalent."""
+    api.worktree.load_presenters()  # teardown follows the landing (bh-iqqfuu)
     api.otel.set_bead(epic)
     cfg = api.config.load()
     # The same publish check `merge --molecule` takes (trust-profiles ADR section 1 names
     # `work finish` a publish verb); under open + work.integration.mode shared it is one of the
     # git verbs a non-writer may run (bh-ktyvw6).
     api.guard.guard_capability("publish", hive, cfg=cfg, verb="work finish")
+    api.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     if override_actor and not override_validation:
         api.typer.echo("✗ --override-as requires --override-validation REASON", err=True)
         raise api.typer.Exit(1)
@@ -1125,6 +1127,7 @@ def impl_land(api, bead, hive):
     an out-of-band landing is `worktree mark-landed`). For an epic it also closes adopted
     origin reports and tears down the coordinator seat, mirroring the local land; the pushed
     branch itself is left for `worktree prune` to reap."""
+    api.worktree.load_presenters()  # teardown follows the close (bh-iqqfuu)
     api.otel.set_bead(bead)
     cfg = api.config.load()
     entry, main, _target, branch = api.worktree.locate(cfg, hive, bead)
@@ -1259,9 +1262,11 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
 
     api._refuse_public("merge", bead, group)  # bh-lniwf.5: never a public projection id
 
+    api.worktree.load_presenters()  # teardown follows the landing (bh-iqqfuu)
     warn_if_expiring()
     cfg = api.config.load()
     api.guard.guard_capability("publish", hive, cfg=cfg, verb="work merge")
+    api.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     if not isinstance(rm, bool):  # --rm unset: follow worktrees.reclaim_on_merge
         rm = api.config.worktrees_reclaim_on_merge(cfg)
     if override_actor and not override_validation:

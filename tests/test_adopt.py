@@ -173,6 +173,14 @@ def test_is_bound_report_reads_the_intake_source_document():
     assert not adopt.is_bound_report({"id": "rep-4", "metadata": None})
 
 
+def test_the_locally_spelled_intake_names_match_their_owners():
+    """``adopt`` spells both so that startup loads no intake (bh-iqqfuu)."""
+    from beadhive.adapters.intake import SOURCE_KEY
+    from beadhive.modules.intake import INTAKE_DIM
+
+    assert (adopt.SOURCE_KEY, adopt.INTAKE_DIM) == (SOURCE_KEY, INTAKE_DIM)
+
+
 def test_a_bound_report_is_tracked_not_adopted_and_copies_no_provenance():
     frame = adopt.frame_from_beads([_bound("rep-1", "login broken")])
     epic = frame["epic"]

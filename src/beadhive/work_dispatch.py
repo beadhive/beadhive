@@ -141,6 +141,7 @@ def _next_via_cli(api, cfg, hive, main, actor, epic):
 def impl_next_(api, as_, hive, as_json, epic):
     cfg = api.config.load()
     api.guard.guard_capability("execute", hive, cfg=cfg, verb="work next")
+    api.work_intake.load_hooks(cfg)  # before any write (bh-iqqfuu)
     main = api.registry.hive_dir_for(cfg, hive)
     entry = api.registry.entry_for_dir(cfg, main) or {}
     actor = api.identity.resolve_actor(as_, api.config.work_identity(cfg, entry)["name"] or "")

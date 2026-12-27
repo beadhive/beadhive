@@ -4056,6 +4056,13 @@ def _binding_hive(tmp_path, monkeypatch):
     return entry, repo
 
 
+def test_the_locally_spelled_presenter_name_matches_herdr():
+    """``worktree_binding_reconcile`` spells it so that startup loads no Herdr (bh-iqqfuu)."""
+    from beadhive.integrations.herdr.workspace_binding import PRESENTER
+
+    assert worktree_binding_reconcile.HERDR == PRESENTER
+
+
 def _fake_herdr(monkeypatch, order: list[str]) -> FakeHerdrCli:
     """Route every composed Herdr binding to one stateful fake CLI, logging call order."""
     herdr = FakeHerdrCli()

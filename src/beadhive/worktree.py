@@ -3058,6 +3058,11 @@ def status_cmd(hive: str = "", as_json: bool = False) -> None:
     return _worktree_inventory.impl_status_cmd(hive, as_json)
 
 
+def load_presenters() -> None:
+    """Load what releasing a presentation binding needs, before a command's first write."""
+    _binding_reconcile.load_presenters()
+
+
 # Implementation modules load after the facade is defined, avoiding circular imports while
 # keeping every historical worktree.* symbol and monkeypatch seam intact.
 _worktree_git = importlib.import_module(".worktree_git", __package__)

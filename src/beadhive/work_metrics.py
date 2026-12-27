@@ -11,7 +11,7 @@ import datetime
 import importlib
 import re
 
-from . import bd, bd_cli, otel, state, work_logic, work_next
+from . import bd, bd_cli, otel, work_logic, work_next
 from .config_consumer_ports import work_settings as config
 from .work_guards import first
 
@@ -172,12 +172,16 @@ def is_dispatch_cause(event, cause: str) -> bool:
 
 
 def dispatch_cause_count(events, cause: str) -> int:
+    from . import state  # loads all of intake: not at startup (bh-iqqfuu)
+
     if cause not in state.STATE_DIMENSIONS[state.DISPATCH_DIM]:
         raise ValueError(f"unknown dispatch cause: {cause!r}")
     return sum(1 for event in (events or []) if is_dispatch_cause(event, cause))
 
 
 def record_dispatch_failure(bead, cause: str, reason: str, cwd, *, actor="") -> bool:
+    from . import state  # loads all of intake: not at startup (bh-iqqfuu)
+
     if cause not in state.STATE_DIMENSIONS[state.DISPATCH_DIM]:
         raise ValueError(f"unknown dispatch cause: {cause!r}")
     result = bd_cli.routes(cwd).issue_set_state(

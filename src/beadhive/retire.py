@@ -505,6 +505,7 @@ def _teardown_and_dispose(
     the clone is provably gone/moved) is conditional. See the two public wrappers' docstrings
     for the guardrail contract and full step order.
     """
+    worktree.load_presenters()  # teardown follows the backup
     cfg = config.load()
     entry = registry.resolve_hive(cfg, hive)
     provider, org, repo = registry.entry_triplet(entry)  # FleetEntryError: refuse (bh-n2gj1)
