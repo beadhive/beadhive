@@ -373,6 +373,7 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
     actor, data = api._resolve_submit_actor(cfg, entry, target, bead, main, as_, hive)
     api._guard_claim_fence(cfg, entry, target, hive)
     base = api._guard_submit_ready(entry, target, branch, bead, cfg, data)
+    api.work_logic.refuse_unsubmittable(bead, api.worktree.head_sha(target), main)
     api._warn_submit_release_hint(bead, main, entry, branch, base, data)
     override = None
     if override_validation:

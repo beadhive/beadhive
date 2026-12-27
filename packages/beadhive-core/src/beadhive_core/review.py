@@ -43,6 +43,7 @@ from beadhive_beads_client import (
 )
 from beadhive_beads_client.service import ServiceError
 
+from .gates import GateKind, classify_gate
 from .routing import default_table
 
 #: Operation-matrix rows the ports stand in for. Every one must stay a named CLI route; a test
@@ -68,16 +69,10 @@ REVIEW_DIMENSION = "review"
 CHANGES_REQUESTED = "changes-requested"
 APPROVED = "approved"
 
-# A convention review gate's reason marker: `reason: [bh:]review <sha>`. The trailing hex sha is
-# what separates a submit review gate from an ad-hoc human gate reasoned "review the plan".
-_REVIEW_REASON = re.compile(r"reason: (?:bh:)?review [0-9a-f]{7,40}\b")
 # A batch review gate names every member after the group: `review <sha> batch <group>: a, b`.
 _BATCH_MEMBERS = re.compile(r"review [0-9a-f]{7,40} batch [^:\n]+: (?P<members>[^\n]+)")
 # How a bounce words the gate it closes (:meth:`ReviewCommands.bounce`), and the older spelling.
 _REJECTION_PREFIXES = ("changes requested", "changes-requested")
-_SECURITY_MARKER = "security:"
-_RELEASE_HOLD_MARKER = "release-hold:"
-_INTAKE_HOLD_MARKER = "intake-hold:"
 _WARDEN_PREFIX = "warden/"
 _RELEASER_PREFIX = "releaser/"
 
@@ -104,27 +99,25 @@ class Gate:
     def is_open(self) -> bool:
         return self.status == "open"
 
-    def _text(self) -> tuple[str, str]:
-        return self.reason.lower(), self.description.lower()
+    @property
+    def kind(self) -> GateKind:
+        return classify_gate(self.description, reason=self.reason, await_type=self.await_type)
 
     @property
     def is_review(self) -> bool:
-        return bool(_REVIEW_REASON.search(self.description.lower()))
+        return self.kind == "review"
 
     @property
     def is_security(self) -> bool:
-        reason, description = self._text()
-        return _SECURITY_MARKER in reason or f"reason: {_SECURITY_MARKER}" in description
+        return self.kind == "security"
 
     @property
     def is_release_hold(self) -> bool:
-        reason, description = self._text()
-        return _RELEASE_HOLD_MARKER in reason or f"reason: {_RELEASE_HOLD_MARKER}" in description
+        return self.kind == "release-hold"
 
     @property
     def is_intake_hold(self) -> bool:
-        reason, description = self._text()
-        return _INTAKE_HOLD_MARKER in reason or f"reason: {_INTAKE_HOLD_MARKER}" in description
+        return self.kind == "intake-hold"
 
 
 class GateLookupFailed(RuntimeError):
@@ -516,6 +509,7 @@ class ReviewCommands:
             if not open_review:
                 self._refuse_intake_hold(run, bead, gates)
                 bounced = self._bounced_under(issue, gates)
+                bounced += self._lookalikes(gates)
                 raise run.fail(f"✗ no open review gate for {bead} — nothing to approve{bounced}")
             self._guard_human(run, bead, open_review)
             self._guard_self_review(run, bead, actor, _text(issue.assignee).strip())
@@ -543,6 +537,23 @@ class ReviewCommands:
         if not newest or not all(is_rejection_reason(g.close_reason) for g in newest):
             return ""
         return f" (the review changed: gate {newest[-1].id}: {newest[-1].close_reason})"
+
+    @staticmethod
+    def _lookalikes(gates: Sequence[Gate]) -> str:
+        """What a refusal for want of a review gate adds when an open gate only reads like one:
+        which, why it is not one, and how it is closed (bh-ngsnbe)."""
+        ids = [
+            gate.id
+            for gate in gates
+            if gate.is_open and gate.kind == "other" and "review" in gate.description.lower()
+        ]
+        if not ids:
+            return ""
+        return (
+            f" (open gate(s) {', '.join(ids)} mention review but are not review gates: the reason "
+            "is not exactly what `bh work submit` writes, so no approve closes them; read each, "
+            "then `BH_BD_PASS_ENABLED=1 bh bd gate resolve <id>` once what it waits for is done)"
+        )
 
     @staticmethod
     def _changed(run: _Run, bead: str, why: str) -> ReviewFailed:

@@ -547,7 +547,7 @@ def _is_review_reason(reason: str | None) -> bool:
     if not reason:
         return False
     work_logic = importlib.import_module("beadhive.work_logic")
-    return work_logic.is_review_gate_desc(f"reason: {reason}")
+    return work_logic.is_review_gate_desc(f"Reason: {reason}")
 
 
 def _classify_gate(args: list[str], sub: str) -> Operation:

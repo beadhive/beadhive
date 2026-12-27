@@ -30,12 +30,6 @@ _CONVENTIONAL = re.compile(
 # fixup!/squash! autosquash markers (git's own --autosquash trigger prefixes).
 _MARKER = re.compile(r"^(fixup|squash)! ")
 
-# A convention review gate's reason marker: `reason: [bh:]review <sha>` (submit writes `bh:review
-# <sha>`; legacy gates wrote the bare `review <sha>`). The `bh:` prefix is optional for back-compat
-# and the trailing hex-sha requirement is what separates a real review gate from an ad-hoc human
-# gate whose reason merely starts with the word "review" (e.g. "review the rollout plan with ops").
-_REVIEW_REASON = re.compile(r"reason: (?:bh:)?review (?P<sha>[0-9a-f]{7,40})\b")
-
 # Integration bubbles written by the three lifecycle merge paths.  An epic may contain many
 # commits, but its own first-parent spine is made only of these no-ff bubbles; all other commits
 # must be attributable to the linked direct child named by the bubble.
@@ -55,18 +49,32 @@ _REFRESH_PREFIX = "chore(merge): refresh"
 SPINE_LEAVES_RANGE = "first-parent spine leaves the review range"
 
 
+def _gates():
+    """The one gate classifier (:mod:`beadhive_core.gates`), loaded on first use: this module is
+    on every ``bh work`` start path, the core is not."""
+    return importlib.import_module("beadhive_core.gates")
+
+
+def gate_class(gate) -> str:
+    """The classifier's kind for one gate row. Holds come before review, everywhere."""
+    return _gates().classify_gate(
+        str(gate.get("description") or ""),
+        reason=str(gate.get("reason") or ""),
+        await_type=str(gate.get("await_type") or ""),
+    )
+
+
 def is_review_gate_desc(desc: str) -> bool:
-    """True iff `desc` is a convention review-gate description — the ONE selector every verb shares
-    (bh-c3il), so a human checkpoint gate reasoned "review …" (no hex sha) is never misclassified
-    as a review gate. Matches both the current `bh:review <sha>` marker and the legacy `review
-    <sha>` form."""
-    return bool(_REVIEW_REASON.search(desc.lower()))
+    """True iff the whole of `desc` is a review reason bh writes: `bh:review <sha>`, the legacy
+    `review <sha>`, or either followed by a batch or a PR. A gate reasoned "review the plan", or
+    one with more text after the sha, is not a review gate. A row in hand goes to `gate_class`,
+    which also reads its type."""
+    return gate_class({"description": desc}) == "review"
 
 
 def review_gate_sha(desc: str) -> str:
-    """The exact submitted revision named by a convention review gate, or ``""``."""
-    match = _REVIEW_REASON.search(desc.lower())
-    return match.group("sha") if match else ""
+    """The exact submitted revision named by a review gate, or ``""``."""
+    return _gates().review_gate_sha(desc) if is_review_gate_desc(desc) else ""
 
 
 def resolved_review_gate_sha(desc: str, cwd) -> str:
@@ -1275,14 +1283,14 @@ def read_bead_gates(bead, cwd, include_resolved=False, *, rows=None) -> list[dic
 
 
 def review_gates(bead, cwd, *, rows=None) -> tuple[list[dict], list[dict]]:
-    """The canonical review-gate selector (bh-c3il): EVERY gate for `bead` whose description
-    carries the submit reason (`reason: review <sha>`), split ``(open, resolved)``. Submit
+    """The canonical review-gate selector (bh-c3il): EVERY review gate (`gate_class`) for
+    `bead`, split ``(open, resolved)``. Submit
     consults it to reuse/supersede, approve resolves the whole open set, and the flow metrics
     read it — ONE selector, so the verbs can never disagree about which gates count."""
     matches = [
         g
         for g in _bead_gates(bead, cwd, include_resolved=True, rows=rows)
-        if is_review_gate_desc(str(g.get("description") or ""))
+        if gate_class(g) == "review"
     ]
     open_ = [g for g in matches if str(g.get("status")) == "open"]
     resolved = [g for g in matches if str(g.get("status")) != "open"]
@@ -1310,10 +1318,13 @@ def _gate_opened_despite_dep_refusal(bead, sha, cwd) -> bool:
     already open. The review lifecycle matches gates by description (`review_gates` / `approve`),
     never by the dep edge, and an in_progress epic is not scheduler-picked — the missing edge only
     costs `bd ready` exclusion. Matching THIS submit's sha keeps a stale gate from an earlier submit
-    from false-positiving. (The `review <sha>` needle is a substring of both the `bh:review <sha>`
-    and the batch `bh:review <sha> batch …` reasons.)"""
+    from false-positiving."""
     open_review, _resolved = review_gates(bead, cwd)
-    return any(f"review {sha}" in str(g.get("description") or "") for g in open_review)
+    return any(_names_revision(g, sha) for g in open_review)
+
+
+def _names_revision(gate, sha) -> bool:
+    return review_gate_sha(str(gate.get("description") or "")).startswith(sha)
 
 
 def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
@@ -1335,10 +1346,24 @@ def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
         typer.echo(f"• resolved stale review gate {old_id} (superseded by resubmit {sha})")
 
 
+def refuse_unsubmittable(bead, sha, cwd) -> None:
+    """Refuse a submit that could not open an honest review gate: one naming no commit, or one
+    that cannot see the gates it may have to supersede. Asked before submit changes anything."""
+    if not sha:
+        typer.echo(
+            f"✗ {bead}: the commit to submit could not be read — nothing was submitted or changed",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if read_bead_gates(bead, cwd, include_resolved=True) is None:
+        refuse_unread_gates(bead, "nothing was submitted or changed")
+
+
 def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bool:
     """Open — or reuse / supersede — the review gate for `bead` at `sha`. Returns True iff an
     existing open gate for this EXACT sha was reused (no new gate created). Idempotent (bh-c3il):
-    an open review gate carrying `sha` is reused; open gates for a DIFFERENT sha are superseded
+    an open review gate of `gate_type` naming `sha` is reused; every other open review gate (a
+    different sha or type) is superseded
     (resolved) before exactly ONE fresh gate is created, which also self-heals duplicates left by
     older submits. The shared gate seam for single-bead `submit` and batch `submit_group`, so both
     open the gate identically. `reason` defaults to `bh:review <sha>`; batch submit passes a reason
@@ -1347,12 +1372,14 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bo
     (bh-srb1r): it is passed as `--await-id` so `bd gate check` can resolve the gate when the PR
     merges, and a same-sha gate is only reused when it already waits on that same id (a gate left
     without one by an older submit is superseded instead, so it can never strand the bead).
-    Raises `typer.Exit(1)` on a bd failure, echoing the submit-context error."""
+    Holds are never touched: `gate_class` tests them before review. Raises `typer.Exit(1)` on a
+    bd failure, an empty `sha` or gates that cannot be read, echoing the submit-context error."""
+    refuse_unsubmittable(bead, sha, main)
     reason = reason or f"bh:review {sha}"
     open_review, _resolved = review_gates(bead, main)
 
     def _current(g) -> bool:
-        if sha not in str(g.get("description") or ""):
+        if not _names_revision(g, sha) or str(g.get("await_type") or "human") != gate_type:
             return False
         return not await_id or str(g.get("await_id") or "") == await_id
 
@@ -1377,25 +1404,11 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bo
 
 
 def _gate_kind(gate) -> str:
-    """'review' | 'security' | 'release-hold' | 'intake-hold' | 'kickoff' | 'other' — classified
-    from the same description markers the verbs write: `reason: review` (submit), the `security:`
-    marker (warden, via `guard.is_security_gate`), the `release-hold:` marker (planning, via
-    `guard.is_release_hold_gate`), the `intake-hold:` marker (a bound report's delivery hold, via
-    `guard.is_intake_hold_gate`), and `kickoff` (molecule kickoff gates)."""
-    from . import guard  # lazy: keep this typer-free module's import surface minimal
-
-    desc = str(gate.get("description") or "").lower()
-    if is_review_gate_desc(desc):
-        return "review"
-    if guard.is_security_gate(gate):
-        return "security"
-    if guard.is_release_hold_gate(gate):
-        return "release-hold"
-    if guard.is_intake_hold_gate(gate):
-        return "intake-hold"
-    if "kickoff" in desc:
-        return "kickoff"
-    return "other"
+    """'review' | 'security' | 'release-hold' | 'intake-hold' | 'kickoff' | 'other': the shared
+    classifier's answer (`gate_class`), with the two kinds no refusal line or show row words
+    differently (a PR landing gate, a publication gate) folded into 'other'."""
+    kind = gate_class(gate)
+    return "other" if kind in ("pr-merge", "publish") else kind
 
 
 def _gate_reason(gate) -> str:
@@ -1430,10 +1443,6 @@ def gate_rows(bead, cwd) -> list[dict]:
 _KICKOFF_EPIC = re.compile(r"^kickoff ([\w-]+(?:\.[\w-]+)*)")
 
 
-#: A description of bh's own PR landing gate: bd's header line, then exactly the reason
-#: `_ensure_pr_gate` has written since PR landing exists (``pr-merge`` + `_pr_ref`), and no more.
-_OWN_PR_MERGE = re.compile(r"\A[^\n]*\n\nReason: pr-merge PR(?: #\d+)?(?: https?://\S+)?\s*\Z")
-
 #: The bead an ``bd gate create --blocks`` gate blocks, from the header bd writes.
 _BLOCKED = re.compile(r"\A[^\n]* blocking ([\w.-]+)\n")
 
@@ -1442,9 +1451,7 @@ def is_own_pr_merge_gate(gate) -> bool:
     """True for the gate a `landing: pr` merge opened itself, which its re-run gets past. Its
     type and its whole reason must match: other wording that mentions ``pr-merge`` is someone
     else's gate and blocks."""
-    return str(gate.get("await_type") or "") == "gh:pr" and bool(
-        _OWN_PR_MERGE.match(str(gate.get("description") or ""))
-    )
+    return gate_class(gate) == "pr-merge"
 
 
 def _bd_line(rest: str) -> str:
@@ -1514,13 +1521,33 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
             f"`{config.BINARY_ALIAS} plan approve {epic[1]}`"
         )
     else:
-        read = f"read it ({_bd_line(f'show {gid}')})"
-        if "security" in str(g.get("description") or "").lower():
-            # Meant as a security gate but not marked as one: no command here may lift it.
-            way = f"looks like a security gate, which a warden clears — {read}"
-        else:
-            way = f"{read}; once what it waits for is done, {_bd_line(f'gate resolve {gid}')}"
-        lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)} — {way}")
+        lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)} — {_by_hand(g, gid)}")
+
+
+_URL = re.compile(r"\b\w+://\S+")
+
+
+def _by_hand(g: dict, gid: str) -> str:
+    """How a gate no verb closes is cleared, and why one that reads like a gate of bh's is not
+    one."""
+    read = f"read it ({_bd_line(f'show {gid}')})"
+    resolve = _bd_line(f"gate resolve {gid}")
+    reason = str(g.get("description") or "").partition("Reason: ")[2]
+    words = _URL.sub("", reason or str(g.get("reason") or "")).lower()
+    if "security" in words:
+        # Meant as a security gate but not marked as one, so no seat's approve finds it.
+        return (
+            "looks like a security gate but lacks the `security:` marker, so no `work approve` "
+            f"closes it — a warden reads it ({_bd_line(f'show {gid}')}) and resolves it by hand "
+            f"({resolve})"
+        )
+    way = f"{read}; once what it waits for is done, {resolve}"
+    if "review" in words:
+        way = (
+            "not a review gate (its reason is not exactly what `work submit` writes), so no "
+            f"`work approve` closes it — {way}"
+        )
+    return way
 
 
 def open_gate_lines(bead, cwd, own_pr_merge=False, *, rows=None) -> list[str]:

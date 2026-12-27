@@ -545,6 +545,7 @@ def submit_group(cfg, hive, group_arg, as_, after_gate=None):
         typer.echo(f"✗ {msg} — self-refine before submitting the batch", err=True)
         raise typer.Exit(1)
 
+    work_logic.refuse_unsubmittable(members[0], head_sha, main)
     rc = _validate_group_checkout(
         entry,
         cfg,
