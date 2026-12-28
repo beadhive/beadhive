@@ -180,7 +180,7 @@ bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)
 bh report-target              emit bh's own report-channel descriptor
 bh escalate <title>           fire-and-forget escalation to HQ; without one, files nothing and
-                              exits 0 (HQ.md#escalate-without-hq)
+                              exits 1 (HQ.md#escalate-without-hq)
 bh bd <args> | bh git <args>  passthrough (+ root -a/--all, --hive) (PASSTHROUGH.md)
 bh doctor [--json]            status + diagnostics (DIAGNOSTICS.md); --json emits the same
                               payload the beadhive://doctor MCP resource serves

@@ -112,10 +112,12 @@ def test_a_fresh_home_reaches_bh_work_ready_without_an_hq(fresh_home):
     # exit 1 allowed: this bare machine has no plugin and no git-workspace; only the HQ line matters
     verbose = _bh(env, repo, "hive", "ready", "-v", exits=(0, 1))
 
-    escalated = _bh(env, repo, "escalate", "bd gate list hangs")
+    escalated = _bh(env, repo, "escalate", "bd gate list hangs", exits=(1,))  # nothing filed
     assert _hq_advice(escalated) == [], escalated
     assert "NOT filed" in escalated and "hq init" not in escalated
-    command = shlex.split(escalated[escalated.index("bh report ") :])
+    assert "✗" not in escalated
+    printed = escalated[escalated.index("bh report ") : escalated.index("\n  Carry on")]
+    command = shlex.split(printed)
     filed = _bh(env, repo, *command[1:])  # the command it names works here as printed
 
     assert "✓ filed widget-" in filed

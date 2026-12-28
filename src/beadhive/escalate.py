@@ -33,10 +33,10 @@ the full escalation (title, tool, actor/role) is printed with a WARNING that it 
 anywhere, and what follows depends on `config.hq_configured`:
 
 * **Never had an HQ** (one machine, the normal setup). Nothing is wrong, so nothing asks, nothing
-  offers or suggests `hq init`, and the exit code is 0: an agent carries on. The output names
-  who to tell and, in a registered hive, the `bh report` command that files it there. It is
-  never filed there on its own.
-* **Has or had one** (a fault). The output names `config.hq_recovery` and the exit code is 1.
+  offers or suggests `hq init`. In a registered hive the output gives the `bh report` command
+  that files it there, and it ends by saying to carry on and who to tell; there is no error
+  line to repair. It is never filed there on its own. The exit code is 1: nothing was filed.
+* **Has or had one** (a fault). The output names `config.hq_recovery`; also exit 1.
   On a TTY with the HQ folder still on disk, `hq init` (``hq.init_store``, a direct call) is
   offered first, which registers it again.
 
@@ -53,6 +53,7 @@ from __future__ import annotations
 import re
 import shlex
 import sys
+import unicodedata
 
 import typer
 
@@ -121,6 +122,17 @@ def _offer_hq_init(cfg) -> bool:
     return True
 
 
+def _visible(text: str) -> str:
+    """`text` with control and format characters written out (``\\x1b``), newlines kept. Printed
+    raw they act on the terminal, and inside a pasted command they can end the paste."""
+    return "".join(
+        c.encode("unicode_escape").decode()
+        if c != "\n" and unicodedata.category(c) in ("Cc", "Cf", "Cs")
+        else c
+        for c in text
+    )
+
+
 def _report_command(cfg, title: str, body: str, actor: str) -> str:
     """The `bh report` that files this into the hive the cwd is in, or "" outside a registered
     one. `-m` is always given, so the command never waits on stdin."""
@@ -143,6 +155,7 @@ def _how_to_get_an_hq(cfg) -> str:
 
 def _print_unfiled(cfg, title: str, *, tool: str, actor: str, role: str) -> None:
     """Render the unfiled escalation to stderr so the signal is never silently lost."""
+    title, tool, actor, role = (_visible(v) for v in (title, tool, actor, role))
     had_one = config.hq_configured(cfg)
     why = "no HQ store is registered" if had_one else "no HQ — none is needed on one machine"
     typer.echo(f"⚠ WARNING: this escalation was NOT filed anywhere: {why}.", err=True)
@@ -153,10 +166,10 @@ def _print_unfiled(cfg, title: str, *, tool: str, actor: str, role: str) -> None
     if had_one:
         typer.echo(f"  {_how_to_get_an_hq(cfg)} and re-raise the escalation.", err=True)
         return
-    typer.echo("  Carry on, and tell the person or agent who gave you the work.", err=True)
     body = f"{title}\n\ntool: {tool}" if tool else title
     if command := _report_command(cfg, derive_title(title) or title[:TITLE_MAX], body, actor):
         typer.echo(f"  To file it in this hive: {command}", err=True)
+    typer.echo("  Carry on, and tell the person or agent who gave you the work.", err=True)
 
 
 def _stamp_extra(label_kv: str, new_id: str, hq_dir, actor: str) -> None:
@@ -209,8 +222,9 @@ def file_escalation(
     ``origin=escalation`` channel (``ORIGIN_ESCALATION``).  Extra metadata (tool, role)
     is stamped best-effort after the bead lands.
 
-    No HQ registered → print the unfiled content with a WARNING; ``(0, "", "")`` on a host that
-    never had an HQ, exit 1 on one that has or had one (see the module docstring).
+    No HQ registered → print the unfiled content with a WARNING and return exit 1: with no error
+    message on a host that never had an HQ, with the recovery command on one that has or had
+    one (see the module docstring).
     """
     from . import report as report_mod
 
@@ -232,7 +246,7 @@ def file_escalation(
     if hq_entry is None:
         _print_unfiled(cfg, message, tool=tool, actor=actor, role=role_from_seat(seat))
         if not config.hq_configured(cfg):
-            return 0, "", ""
+            return 1, "", ""
         return (
             1,
             "escalation NOT filed — no HQ store is registered; "

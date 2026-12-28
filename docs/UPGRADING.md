@@ -93,11 +93,10 @@ A long-running host's HQ server stays on Dolt 2.3.5 for now: see
 
 ## `bh escalate` without an HQ no longer asks for one
 
-On a machine that never had an HQ, `bh escalate` used to exit 1, tell you to run `bh hq init` and
-offer it on a terminal. Now it files nothing, says so, names the `bh report` command for the
-current hive, and exits **0**. A script that read the exit code to learn whether the escalation was
-filed should look for the `✓ escalated` line instead. Hosts that have or had an HQ are unchanged.
-See [`bh escalate` without an HQ](HQ.md#escalate-without-hq).
+On a machine that never had an HQ, only the text and the prompt changed. `bh escalate` used to
+tell you to run `bh hq init` and offered it on a terminal. Now it says nothing was filed, names
+the `bh report` command for the current hive and says to carry on. It still exits 1. Hosts that
+have or had an HQ are unchanged. See [`bh escalate` without an HQ](HQ.md#escalate-without-hq).
 
 ## `bh hq init` is local unless you ask for a remote
 

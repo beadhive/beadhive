@@ -1436,9 +1436,8 @@ def escalate_cmd(
     code, error, new_id = escalate_mod.file_escalation(title, tool=tool, seat=seat)
     if error:
         typer.echo(f"✗ {error}", err=True)
-        raise typer.Exit(code)
-    if not new_id:
-        return  # no HQ, and none needed: the warning already said nothing was filed
+    if code:
+        raise typer.Exit(code)  # without an HQ there is no error line: the warning says it all
     tool_note = f" [tool: {tool}]" if tool else ""
     typer.echo(f"✓ escalated {new_id} to HQ as intake:untriaged{tool_note} — raised by {seat}")
 

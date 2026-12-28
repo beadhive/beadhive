@@ -5,7 +5,7 @@ Acceptance criteria covered:
   * Captures ``--tool`` + free-text title as metadata.
   * Tags the raiser's role derived from ``--as`` / seat prefix (dev/ → developer, etc.).
   * A host that has or had an HQ and finds none → exits 1 with the recovery command.
-  * A host that never had one → nothing filed, no offer, exit 0 (bh-2zogmu).
+  * A host that never had one → nothing filed, no offer, exit 1, no error to repair (bh-2zogmu).
   * ``origin:escalation`` is a valid value in STATE_DIMENSIONS (validated clean; bogus origin
     values are still rejected).
   * The ``role_from_seat`` prefix map covers all declared seat types.
@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
+import unicodedata
 from collections import namedtuple
 
 import pytest
@@ -177,6 +179,42 @@ def _hive_here(monkeypatch, entry):
 _WIDGET = {"provider": "github", "org": "acme", "repo": "widget", "prefix": "widget"}
 
 
+def _printed_command(output: str) -> str:
+    return output[output.index("bh report ") : output.index("\n  Carry on")]
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("""it's "quoted" $(touch made) `touch made` ; touch made #""", None),
+        ("-rf is read as a flag\n$HOME !! \\", None),
+        # control characters are shown, never sent: a pasted ESC can end a bracketed paste
+        ("a\x1b[201~\rtouch made\x07\tb\u202ec", "a\\x1b[201~\\rtouch made\\x07\\tb\\u202ec"),
+    ],
+)
+def test_the_printed_command_is_safe_to_paste(monkeypatch, capsys, tmp_path, message, expected):
+    _wire_no_hq(monkeypatch, interactive=False)
+    cfg = {"managed_repos": [dict(_WIDGET)]}
+    _hive_here(monkeypatch, cfg["managed_repos"][0])
+    expected = message if expected is None else expected
+
+    escalate.file_escalation(message, tool="t\x1b", seat="dev/d1", cfg=cfg)
+
+    err = capsys.readouterr().err
+    assert not [c for c in err if c != "\n" and unicodedata.category(c) in ("Cc", "Cf")], repr(err)
+    ran = subprocess.run(
+        ["bash", "-c", "bh() { printf '%s\\0' \"$@\"; }\n" + _printed_command(err)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    argv = ran.stdout.split("\0")[:-1]
+    assert argv[argv.index("-m") + 1] == f"{expected}\n\ntool: t\\x1b"
+    assert argv[-2:] == ["widget", escalate.derive_title(expected)]
+    assert list(tmp_path.iterdir()) == []  # nothing in the message ran
+
+
 def _an_hq_folder(tmp_path, monkeypatch):
     """An HQ this host has on disk and has not registered."""
     (tmp_path / "hq").mkdir()
@@ -194,13 +232,14 @@ def test_without_an_hq_nothing_offers_or_suggests_one(monkeypatch, capsys, inter
 
     result = escalate.file_escalation(message, tool="bd gate", seat="dev/d1", cfg=cfg)
 
-    assert result == (0, "", "")
+    assert result == (1, "", "")  # not filed, and no error line telling anyone to repair it
     err = capsys.readouterr().err
     assert "NOT filed" in err and "none is needed on one machine" in err
     assert "hq init" not in err and "hq clone" not in err
     assert message in err and "bd gate" in err and "developer" in err
     assert "the person or agent who gave you the work" in err
-    command = shlex.split(err[err.index("bh report ") :])
+    assert err.rstrip().endswith("tell the person or agent who gave you the work.")
+    command = shlex.split(_printed_command(err))
     assert command == [
         "bh", "report", "--type", "chore", "--as", "dev/d1",
         "-m", f"{message}\n\ntool: bd gate", "widget", "bd gate is broken: it says 'no'",
@@ -212,7 +251,7 @@ def test_without_a_registered_hive_no_report_command_is_named(monkeypatch, capsy
     _wire_no_hq(monkeypatch, interactive=False)
     _hive_here(monkeypatch, entry)  # an unregistered repo cannot take a report
 
-    assert escalate.file_escalation("x", cfg=_cfg_without_hq()) == (0, "", "")
+    assert escalate.file_escalation("x", cfg=_cfg_without_hq()) == (1, "", "")
 
     err = capsys.readouterr().err
     assert "bh report" not in err and "the person or agent who gave you the work" in err
