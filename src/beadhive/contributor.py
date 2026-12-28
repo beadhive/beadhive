@@ -8,9 +8,10 @@ call: it UNDERSTANDS the external repo and carries two duties.
 
 2. **OUTBOUND EDITOR** — consumes the external hive's ``outbound:pending`` report queue (staged by
    ``bh report``'s external terminal, bh-p1r4.1), dedupes/aggregates it into a curated, minimal set
-   of well-formed issues, and files each upstream via the gated single-item publish path behind a
-   hard, human-only publication gate. contributor : upstream issues :: specialized-reviewer :
-   upstream PRs — the editorial gate that keeps our outward footprint from reading as slop.
+   of well-formed issues, and files each upstream as a new issue, never resending by itself,
+   behind a publication gate on its exact content that agent seats may not approve.
+   contributor : upstream issues :: specialized-reviewer : upstream PRs — the editorial gate
+   that keeps our outward footprint from reading as slop.
 
 Read-only re: OUR code and reports (mirrors the analyst contract, but persistent + hive-scoped): it
 does not write code or resolve gates. Its ONE write is the gated external publish, and even that is
@@ -34,14 +35,21 @@ sanctioned beads-native primitives with ``--actor`` provenance.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import os
 import re
+import unicodedata
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from . import bd, bd_cli, config, guard, registry
 from .state import OUTBOUND_PENDING, PUBLISH_APPROVED, is_outbound_candidate
+from .work_guards import names_a_seat
 
 # ---------------------------------------------------------------------------
 # AI-PR posture — layer 4 of the dossier
@@ -419,14 +427,56 @@ def render_dossier(dossier: Dossier) -> str:
 # ---------------------------------------------------------------------------
 
 # The publication gate is bh's own: a `human` gate whose whole text is bd's ad-hoc wrapper around
-# :func:`_publish_gate_reason`, approved by a close reason, before an outbound bead is filed
-# upstream. A gate that only mentions the marker is somebody else's.
+# :func:`_publish_gate_reason` with the content's digest, approved by a close reason,
+# before an outbound bead is filed upstream. A gate that only mentions the marker is somebody
+# else's.
 PUBLISH_GATE_MARKER = "bh:publish"
 _PUBLISH_GATE_TYPE = "human"
 # The close reason every refusal names. The only other wording that counts is `approved by <name>`,
 # nothing after the name. Stricter than the review gates' rule, since a push cannot be taken back.
 _APPROVE_REASON = "approved"
 _APPROVED_BY = re.compile(r"approved by [^\s,;:]+")
+# Closing a gate with this says it no longer stands for anything: neither approval nor refusal.
+_SUPERSEDED = "superseded"
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_GATE_ID = re.compile(r"[A-Za-z0-9_.-]+")
+# GitHub's own limits, in characters.
+_TITLE_LIMIT, _BODY_LIMIT = 256, 65536
+# Unicode's Default_Ignorable_Code_Point ranges (DerivedCoreProperties); unicodedata lacks it.
+_DEFAULT_IGNORABLE = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+# Marks with no glyph of their own that are not default-ignorable: Unicode's invisible stackers
+# (IndicSyllabicCategory), the Tifinagh consonant joiner, and the object replacement character.
+_UNSEEN_MARKS = frozenset(
+    {0x1039, 0x17D2, 0x1A60, 0x2D7F, 0xAAF6, 0xFFFC, 0x10A3F, 0x11133, 0x113D0, 0x1193E}
+    | {0x11A47, 0x11A99, 0x11D97, 0x11F42}
+)
+_UNSEEN_ELSEWHERE = (
+    "another host can't see this send until bead state is synced, so publish from one host only. "
+    "A normal hive sync also pushes this repository's unpushed code commits"
+)
+_UNSEEN_PULL_ONLY = (
+    "this hive is pull-only, so bh never pushes its bead state and another host never sees this "
+    "send: publish from this host only"
+)
 
 
 def _is_publish_approval(gate: dict) -> bool:
@@ -434,17 +484,221 @@ def _is_publish_approval(gate: dict) -> bool:
     return reason == _APPROVE_REASON or _APPROVED_BY.fullmatch(reason) is not None
 
 
-def _publish_gate_reason(bead: str) -> str:
-    return f"{PUBLISH_GATE_MARKER} {bead} — human publication gate (external upstream)"
+def _publish_gate_reason(bead: str, digest: str = "") -> str:
+    """The gate's text; ``digest`` names the content the approval is for. A gate without one
+    predates that and approves nothing."""
+    reason = f"{PUBLISH_GATE_MARKER} {bead} — human publication gate (external upstream)"
+    return f"{reason} content sha256:{digest}" if digest else reason
 
 
-def _is_publish_gate(gate: dict, bead: str) -> bool:
-    text = f"Ad-hoc gate blocking {bead}\n\nReason: {_publish_gate_reason(bead)}"
-    return (
-        gate.get("issue_type") == "gate"
-        and gate.get("await_type") == _PUBLISH_GATE_TYPE
-        and gate.get("description") == text
+def _gate_digest(gate: dict, bead: str) -> str | None:
+    """The content digest bh's publication gate for ``bead`` carries, ``""`` for one that
+    predates digests, or None when the gate is not bh's."""
+    if gate.get("issue_type") != "gate" or gate.get("await_type") != _PUBLISH_GATE_TYPE:
+        return None
+    head = f"Ad-hoc gate blocking {bead}\n\nReason: {_publish_gate_reason(bead)}"
+    text = str(gate.get("description") or "")
+    if text == head:
+        return ""
+    digest = text.removeprefix(f"{head} content sha256:")
+    return digest if digest != text and _DIGEST.fullmatch(digest) else None
+
+
+# -- what a publication sends (bh-09jscw) -----------------------------------------------------
+# bh computes the payload, the human approves exactly it, and only it is sent. Labels are built
+# from the bead's type and priority alone (an allow-list): none of the bead's own labels leaves.
+
+_CONTENT_HEADER = "bh:publish content"
+_WARNING_HEADER = "bh:publish warnings"
+_DIGESTS_PREFIX = "field digests: "
+_PRIORITY_NAMES = {0: "critical", 1: "high", 2: "medium", 3: "low", 4: "none"}
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PRIVATE_HOST = re.compile(
+    r"(?<![\w.-])(?:localhost|(?:[\w-]+\.)+(?:local|lan|internal|corp|home\.arpa|ts\.net)"
+    r"|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
+    r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+_LEAK_NAMES = {
+    "bead_id": "bead id",
+    "branch": "work branch",
+    "private_label": "internal label",
+    "seat": "seat name",
+    "path": "host path",
+    "closing_keyword": "keyword that closes an issue",
+}
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
+
+
+def _same_script(mark: str, other: str) -> bool:
+    """Whether ``other`` is of ``mark``'s script, by the first word of their Unicode names."""
+    name = unicodedata.name(other, "")
+    return name.split(" ", 1)[0] == unicodedata.name(mark, "?").split(" ", 1)[0]
+
+
+def _joins(text: str, at: int) -> bool:
+    """Whether the invisible joiner at ``at`` stands between two letters of its own script, which
+    is how Khmer, Burmese and the like are written. Vowel and other marks of that script may
+    stand between the letter before and the joiner (the Burmese kinzi)."""
+    mark = text[at]
+    before = at - 1
+    while (
+        before >= 0
+        and ord(text[before]) not in _UNSEEN_MARKS
+        and unicodedata.category(text[before]).startswith("M")
+        and _same_script(mark, text[before])
+    ):
+        before -= 1
+    return all(
+        0 <= i < len(text)
+        and unicodedata.category(text[i]).startswith("L")
+        and _same_script(mark, text[i])
+        for i in (before, at + 1)
     )
+
+
+def _hidden(text: str, at: int) -> bool:
+    """Whether the character at ``at`` would reach the approver's eyes as nothing or a blank:
+    default-ignorable, format, a space or line break other than the plain ones, private-use or
+    unassigned, or a symbol or letter Unicode itself names blank or filler. One emoji
+    presentation selector straight after a symbol is ordinary text."""
+    ch = text[at]
+    if ch in " \n\t":
+        return False
+    if ch == "\ufe0f" and at and unicodedata.category(text[at - 1]) == "So":
+        return _hidden(text, at - 1)
+    code = ord(ch)
+    if code in _UNSEEN_MARKS:
+        return code == 0xFFFC or not _joins(text, at)
+    if any(low <= code <= high for low, high in _DEFAULT_IGNORABLE):
+        return True
+    if unicodedata.category(ch) in ("Cf", "Co", "Cn", "Zs", "Zl", "Zp"):
+        return True
+    return bool({"BLANK", "FILLER", "NULL"} & set(unicodedata.name(ch, "").split()))
+
+
+def _visible(text: str) -> str:
+    """``text`` with every hidden character written as ``<U+XXXX>``."""
+    return "".join(f"<U+{ord(ch):04X}>" if _hidden(text, i) else ch for i, ch in enumerate(text))
+
+
+@dataclass(frozen=True)
+class Payload:
+    """Exactly what a new public issue would be made of."""
+
+    repo: str  # "owner/name" on github.com
+    title: str
+    body: str
+    labels: tuple[str, ...]
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "repository": self.repo,
+            "title": self.title,
+            "body": self.body,
+            "labels": list(self.labels),
+        }
+
+    @property
+    def digest(self) -> str:
+        return _sha(self.fields())
+
+    def field_digests(self) -> dict[str, str]:
+        return {name: _sha(value)[:12] for name, value in self.fields().items()}
+
+    def text(self) -> str:
+        """The content as plain text. Title and body lines carry ``| `` so that bead text cannot
+        pass for one of the headings."""
+
+        def quoted(text: str) -> str:
+            return "\n".join(f"| {line}" for line in _visible(text).split("\n"))
+
+        return "\n".join(
+            [
+                f"Repository: https://github.com/{self.repo}",
+                f"Labels: {', '.join(self.labels) or '(none)'}",
+                "Title:",
+                quoted(self.title),
+                "Body:",
+                quoted(self.body),
+            ]
+        )
+
+    def comment(self) -> str:
+        """The gate comment the human reads. It is one code block: ``bd show`` renders markdown,
+        which would otherwise hide or rewrite parts of the text (a comment, a link, a backtick).
+        No ``| `` line can close the block."""
+        digests = " ".join(f"{name}={value}" for name, value in self.field_digests().items())
+        return "\n".join(
+            [
+                f"{_CONTENT_HEADER}: approving this gate lets bh create ONE public issue with "
+                "exactly this.",
+                "",
+                "```text",
+                self.text(),
+                "",
+                f"{_DIGESTS_PREFIX}{digests}",
+                "```",
+            ]
+        )
+
+
+def outbound_payload(data: dict, repo: str) -> Payload:
+    """The payload of bead ``data`` (``bd show --json``) for ``repo``."""
+    priority = _PRIORITY_NAMES.get(data.get("priority"), "medium")
+    kind = str(data.get("issue_type") or "")
+    return Payload(
+        repo=repo,
+        title=str(data.get("title") or "").replace("\r\n", "\n"),
+        body=str(data.get("description") or "").replace("\r\n", "\n"),
+        labels=tuple(([f"type::{kind}"] if kind else []) + [f"priority::{priority}"]),
+    )
+
+
+def unshowable(payload: Payload) -> str:
+    """Why the payload cannot be shown faithfully to the approver, or ``""``: a terminal obeys
+    a control character instead of printing it."""
+    if not payload.title.strip() or "\n" in payload.title:
+        return "the title must be one non-empty line"
+    for name, text in (("title", payload.title), ("body", payload.body)):
+        if any(unicodedata.category(ch) == "Cc" and ch not in "\n\t" for ch in text):
+            return f"the {name} holds control characters that a terminal would hide or obey"
+    return ""
+
+
+def _place(text: str, offset: int) -> str:
+    before = text[:offset]
+    return f"line {before.count(chr(10)) + 1} column {offset - before.rfind(chr(10))}"
+
+
+def scan_payload(payload: Payload, policy, sanitizer) -> tuple[list[str], list[str]]:
+    """``(secrets, warnings)``. A real token shape refuses and is named by field and position,
+    never by its text. A warning names the field and the text the approver should look at."""
+    from .intake_services import find_leaks
+    from .modules.intake.contracts import LeakKind
+
+    secrets: list[str] = []
+    warnings: list[str] = []
+    for name, text in (("title", payload.title), ("body", payload.body)):
+        found = find_leaks(text, policy, sanitizer=sanitizer)
+        for f in found:
+            if f.kind in (LeakKind.SECRET, LeakKind.NO_SANITIZER):
+                secrets.append(f"{name} {_place(text, max(f.start, 0))}")
+        seen = [(_LEAK_NAMES[f.kind.value], f.match) for f in found if f.kind.value in _LEAK_NAMES]
+        seen += [("email address", m.group(0)) for m in _EMAIL.finditer(text)]
+        seen += [("private host", m.group(0)) for m in _PRIVATE_HOST.finditer(text)]
+        seen += [
+            ("invisible character", f"U+{ord(ch):04X}")
+            for i, ch in enumerate(text)
+            if _hidden(text, i)
+        ]
+        warnings += [
+            f"{name}: {kind} `{_visible(match[:120])}`" for kind, match in dict.fromkeys(seen)
+        ]
+    return secrets, warnings
 
 
 def list_outbound(cwd) -> list[dict]:
@@ -524,97 +778,565 @@ def _unread_gates(bead: str) -> str:
     )
 
 
-def _new_gate_commands(bead: str) -> str:
+def publication_target(cwd) -> tuple[str, str]:
+    """``(owner/name, "")`` from the store's GitHub settings, or ``("", why not)``."""
+    rows = bd_cli.routes(cwd).config_list()
+    if not isinstance(rows, dict):
+        return "", "the store's GitHub settings could not be read (`bd config list`)"
+    url = str(rows.get("github.url") or "").rstrip("/")
+    if url not in ("", "https://api.github.com", "https://github.com"):
+        return "", f"publication goes to github.com only; this store sets github.url to {url}"
+    owner, name = str(rows.get("github.owner") or ""), str(rows.get("github.repo") or "")
+    repo = f"{owner}/{name}" if owner and name else str(rows.get("github.repository") or "")
+    if not _REPOSITORY.fullmatch(repo) or {".", ".."} & set(repo.split("/")):
+        return "", (
+            "the store names no upstream repository — set it with "
+            "`bd config set github.owner <owner>` and `bd config set github.repo <name>`"
+        )
+    return repo, ""
+
+
+def _ignored_variables(repo: str) -> list[str]:
+    """A note for each GITHUB_* variable that names another repository than the store does."""
+    owner, name = repo.split("/", 1)
+    wanted = {"GITHUB_OWNER": owner, "GITHUB_REPO": name, "GITHUB_REPOSITORY": repo}
+    return [
+        f"{variable} says `{os.environ[variable]}` and is ignored: the store's "
+        f"github.owner/repo counts ({repo})"
+        for variable, value in wanted.items()
+        if os.environ.get(variable) and os.environ[variable].lower() != value.lower()
+    ]
+
+
+def _sendable(cwd, data: dict) -> tuple[Payload | None, list[str], str]:
+    """``(payload, warnings, refusal)`` for bead ``data`` as it is now."""
+    bead = str(data.get("id"))
+    if str(data.get("status")) == "closed":
+        return None, [], f"{bead} is closed — only an open bead is filed upstream"
+    if ref := str(data.get("external_ref") or ""):
+        return (
+            None,
+            [],
+            (
+                f"{bead} already points at {ref}: updating an issue isn't supported yet, bh only "
+                "creates a new one. Edit the issue upstream."
+            ),
+        )
+    repo, error = publication_target(cwd)
+    if error:
+        return None, [], error
+    payload = outbound_payload(data, repo)
+    if reason := unshowable(payload):
+        return None, [], f"{bead} cannot be published: {reason}"
+    for name, text, limit in (
+        ("title", payload.title, _TITLE_LIMIT),
+        ("body", payload.body, _BODY_LIMIT),
+    ):
+        if len(text) > limit:
+            over = f"the {name} has {len(text)} characters and GitHub allows {limit}"
+            return None, [], f"{bead} cannot be published: {over}"
+    from .adapters.intake import ScrubSanitizer
+    from .intake_services import leak_policy
+
+    secrets, warnings = scan_payload(payload, leak_policy(config.load()), ScrubSanitizer())
+    warnings += _ignored_variables(repo)
+    if not _pushes_by_itself(cwd):
+        warnings.append(_UNSEEN_PULL_ONLY if _pull_only(cwd) else _UNSEEN_ELSEWHERE)
+    if secrets:
+        return (
+            None,
+            [],
+            (
+                f"{bead} holds what looks like a token or key at: {', '.join(secrets)} — "
+                "take it out (and rotate it if it was real); nothing was opened or sent"
+            ),
+        )
+    return payload, warnings, ""
+
+
+def _resolve_command(cwd, gate_id, reason: str) -> str:
+    return f"`bd -C {cwd} gate resolve {gate_id} --reason {reason}`"
+
+
+def _waiting(cwd, bead: str, gate_id, lead: str, payload: Payload, warnings: list[str]) -> str:
+    warned = "".join(f"\n    - {warning}" for warning in warnings)
+    if warned:
+        warned = f"\n  Warning, read before approving:{warned}"
     return (
-        f"open a publication gate with `bd gate create --blocks {bead} --type human --reason "
-        f'"{_publish_gate_reason(bead)}"`, then a human approves it with '
-        f"`bd gate resolve <new-gate-id> --reason {_APPROVE_REASON}`"
+        f"{lead}{warned}\nWhat would be made public:\n\n{payload.text()}\n\n"
+        f"  The same is on the gate: `bd -C {cwd} show {gate_id}`\n"
+        "  Approving makes this text public, and that cannot be taken back. Only a person may "
+        "approve it, not the agent that asked for the publication.\n"
+        f"  A person approves with {_resolve_command(cwd, gate_id, _APPROVE_REASON)}; then run "
+        f"`{config.BINARY_ALIAS} contrib publish` for {bead} again."
     )
 
 
-def publication_refusal(bead: str, cwd) -> str:
-    """Why ``bead`` must not be filed upstream on its gates as they stand now, or ``""``. The
-    newest of bh's publication gates decides, unless a later gate that is not bh's also speaks of
-    publishing, and no other gate naming the bead may be open."""
-    gates = _bead_gates(bead, cwd)
-    if gates is None:
-        return _unread_gates(bead)
-    own = [g for g in gates if _is_publish_gate(g, bead)]
-    if not own:
-        return f"{bead} has no publication gate — {_new_gate_commands(bead)}."
-    gate = _newest(own)
-    if gate is None:
-        ids = ", ".join(str(g.get("id")) for g in own)
+def _comments_on(cwd, gate_id) -> list[str] | None:
+    rows = bd_cli.routes(cwd).comment_rows(str(gate_id))
+    if not isinstance(rows, list):
+        return None
+    return [str(row.get("text") or "") for row in rows]
+
+
+def _content_of(texts: list[str]) -> list[str]:
+    return [t for t in texts if t.startswith(_CONTENT_HEADER)]
+
+
+def _shown(cwd, gate_id) -> list[str] | None:
+    """The content comments on a gate, None when they could not be read."""
+    texts = _comments_on(cwd, gate_id)
+    return None if texts is None else _content_of(texts)
+
+
+def _show_on(cwd, gate_id, payload: Payload, warnings: list[str], actor: str) -> str:
+    """Put the content and the warnings on an open gate unless they are there, and why it cannot
+    be approved."""
+    texts = _comments_on(cwd, gate_id)
+    if texts is None:
+        return f"the content shown on gate {gate_id} could not be read"
+    shown = _content_of(texts)
+    if any(text != payload.comment() for text in shown):
         return (
-            f"{bead} has publication gates with no single newest one ({ids}) — "
-            f"{_new_gate_commands(bead)}."
+            f"gate {gate_id} shows other content than it would approve — resolve it with "
+            f"{_resolve_command(cwd, gate_id, _SUPERSEDED)} and run publish again"
         )
-    later = _later_marked([g for g in gates if g not in own], gate)
-    if later:
-        ids = ", ".join(str(g.get("id")) for g in later)
-        return (
-            f"{bead}'s publication gate {gate['id']} does not decide: a later gate ({ids}) says "
-            f"{PUBLISH_GATE_MARKER} in other words than bh's — read it, then "
-            f"{_new_gate_commands(bead)}."
-        )
-    if _is_open(gate):
-        return (
-            f"{bead}'s publication gate {gate['id']} is open — a human approves it with "
-            f"`bd gate resolve {gate['id']} --reason {_APPROVE_REASON}`."
-        )
-    if not _is_publish_approval(gate):
-        said = str(gate.get("close_reason") or "").strip()
-        closed = f"closed with {said!r}" if said else "closed without a reason"
-        return (
-            f"{bead}'s publication gate {gate['id']} was {closed}, which is not an approval — "
-            f"to ask again, {_new_gate_commands(bead)}."
-        )
-    held = ", ".join(str(g.get("id")) for g in gates if _is_open(g))
-    if held:
-        return f"{bead} has open gates ({held}) — nothing is published while one is open."
+    wanted = [payload.comment()]
+    if warnings:
+        listed = "\n".join(f"- {warning}" for warning in warnings)
+        wanted.append(f"{_WARNING_HEADER}: read before approving\n{listed}")
+    for text in wanted:
+        if text in texts:
+            continue
+        res = bd_cli.routes(cwd).comment_add_document(str(gate_id), text, author=actor, actor=actor)
+        if res.returncode:
+            return (
+                f"gate {gate_id} does not show its content yet ({bd.err_line(res)}) — do not "
+                "approve it; run publish again"
+            )
     return ""
 
 
-def open_publish_gate(cwd, bead, actor) -> tuple[int, str]:
-    """Open the hard, human-only publication gate blocking ``bead`` (idempotent — reuses bh's own
-    open one, never another gate). Contributor-only: a non-contributor seat is refused (the seat
-    that stages an outbound item for publish is the same seat that files it). Returns
-    ``(exit, error)``."""
-    if not guard.is_contributor(actor):
-        return 1, (
-            f"opening a publication gate is the contributor seat's job (contrib/<name>) — "
-            f"{actor!r} is not a contributor."
+def _changed_since(cwd, gate: dict, payload: Payload) -> str:
+    """Which fields differ from what ``gate`` showed."""
+    shown = _shown(cwd, gate.get("id")) or []
+    lines = shown[-1].split("\n") if shown else []
+    last = next((ln for ln in reversed(lines) if ln.startswith(_DIGESTS_PREFIX)), "")
+    old = dict(part.split("=", 1) for part in last.removeprefix(_DIGESTS_PREFIX).split())
+    changed = [name for name, value in payload.field_digests().items() if old.get(name) != value]
+    return ", ".join(changed) if old and changed else "its content"
+
+
+def _stale_line(cwd, gate: dict, bead: str, payload: Payload) -> str:
+    if not _gate_digest(gate, bead):
+        return f"gate {gate['id']} predates content binding and approves nothing."
+    return (
+        f"{_changed_since(cwd, gate, payload)} changed since gate {gate['id']} was opened; it "
+        "approves the old text only."
+    )
+
+
+def _gate_events(cwd, gate_id: str) -> list[dict]:
+    """The gate's events (who did what, when); raises when they cannot be read."""
+    from . import engine
+
+    if not _GATE_ID.fullmatch(gate_id):
+        raise RuntimeError("unusable gate id")
+    query = f"SELECT actor, event_type, created_at FROM events WHERE issue_id = '{gate_id}'"
+    return engine.get_engine(config.load()).query_rows(cwd, query)
+
+
+def _approver_refusal(cwd, gate: dict, actor: str) -> str:
+    """Why the approval on ``gate`` does not count, or ``""``. bh cannot prove who resolved a
+    gate; it refuses the names it can tell are agents, and an approval it cannot attribute."""
+    gate_id = str(gate.get("id"))
+    try:
+        events = [
+            e
+            for e in _gate_events(cwd, gate_id)
+            if e.get("event_type") in ("closed", "status_changed")
+        ]
+    except RuntimeError:
+        events = []
+    latest = max((str(e.get("created_at")) for e in events), default="")
+    closing = [e for e in events if str(e.get("created_at")) == latest]
+    if closing and all(e.get("event_type") == "closed" for e in closing):
+        names = [str(e.get("actor") or "") for e in closing]
+    else:
+        names = [""]
+    reason = str(gate.get("close_reason") or "").strip()
+    if reason.lower().startswith("approved by "):
+        names.append(reason.split()[-1])
+    asked = {actor.lower(), str(gate.get("created_by") or "").lower()} - {""}
+    for name in names:
+        if not name:
+            who = (
+                "bh cannot read who resolved it (gate events do not travel between hosts, so "
+                "approve on the host that publishes)"
+            )
+        elif names_a_seat(name.lower()):
+            who = f"it names the agent seat {name}"
+        elif name.lower() in asked:
+            who = f"it names {name}, who asked for the publication"
+        else:
+            continue
+        return (
+            f"gate {gate_id}'s approval does not count: {who}, and only a person may approve. "
+            f"`bd -C {cwd} reopen {gate_id}`, then a person approves it."
         )
+    return ""
+
+
+def publication_refusal(bead: str, cwd, payload: Payload, warnings: list[str], actor: str) -> str:
+    """Why ``payload`` must not be filed for ``bead`` yet, or ``""``. A human has to have
+    approved exactly this content, on the newest of bh's publication gates, with no other gate
+    open. With no gate for it, one is opened and shown; a declined content is not asked again."""
     gates = _bead_gates(bead, cwd)
     if gates is None:
-        return 1, _unread_gates(bead)
-    if any(_is_publish_gate(g, bead) and _is_open(g) for g in gates):
-        return 0, ""  # already gated — idempotent
+        return _unread_gates(bead)
+    own = [g for g in gates if _gate_digest(g, bead) is not None]
+    if waiting := [g for g in own if _is_open(g)]:
+        for gate in waiting:
+            if _gate_digest(gate, bead) != payload.digest:
+                return (
+                    f"{_stale_line(cwd, gate, bead, payload)}\n  Close it with "
+                    f"{_resolve_command(cwd, gate['id'], _SUPERSEDED)} and run publish again."
+                )
+        gate_id = waiting[0]["id"]
+        return _show_on(cwd, gate_id, payload, warnings, actor) or _waiting(
+            cwd, bead, gate_id, f"{bead}'s publication gate {gate_id} is open.", payload, warnings
+        )
+
+    same = [
+        g
+        for g in own
+        if _gate_digest(g, bead) == payload.digest
+        and str(g.get("close_reason") or "").strip().lower() != _SUPERSEDED
+    ]
+    decider = _newest(own) if own else None
+    notes: list[str] = []
+    if same:
+        latest = _newest(same)
+        if latest is None or not _is_publish_approval(latest):
+            declined = latest or same[0]
+            said = str(declined.get("close_reason") or "").strip()
+            return (
+                f"gate {declined['id']} for this very content was closed with {said!r}, which "
+                "is not an approval — bh does not ask again for the same content. Edit the "
+                f"bead, or `bd -C {cwd} reopen {declined['id']}` to reconsider."
+            )
+        later = _later_marked([g for g in gates if g not in own], latest)
+        if later:
+            ids = ", ".join(str(g.get("id")) for g in later)
+            notes.append(
+                f"a later gate ({ids}) says {PUBLISH_GATE_MARKER} in other words than bh's, so "
+                f"gate {latest['id']} does not decide — read it first."
+            )
+        if decider is latest and not later:
+            if refusal := _approver_refusal(cwd, latest, actor):
+                return refusal
+            if _shown(cwd, latest["id"]) != [payload.comment()]:
+                return (
+                    f"gate {latest['id']} was approved without showing this content — "
+                    f"`bd -C {cwd} reopen {latest['id']}` and run publish again."
+                )
+            held = ", ".join(str(g.get("id")) for g in gates if _is_open(g))
+            if held:
+                return f"{bead} has open gates ({held}) — nothing is published while one is open."
+            return ""
+
+    if decider and _gate_digest(decider, bead) != payload.digest:
+        notes.append(_stale_line(cwd, decider, bead, payload))
+    before = "".join(f"{note}\n  " for note in notes)
     res = bd_cli.routes(cwd).gate_create(
-        bead, _PUBLISH_GATE_TYPE, _publish_gate_reason(bead), actor=actor, capture=True
+        bead,
+        _PUBLISH_GATE_TYPE,
+        _publish_gate_reason(bead, payload.digest),
+        actor=actor,
+        capture=True,
     )
     if res.returncode:
-        return res.returncode, f"could not open publication gate: {bd.err_line(res)}"
-    return 0, ""
+        return f"could not open a publication gate: {bd.err_line(res)}"
+    opened = [
+        g
+        for g in _bead_gates(bead, cwd) or []
+        if _is_open(g) and _gate_digest(g, bead) == payload.digest
+    ]
+    if not opened:
+        return f"a publication gate was opened for {bead} but could not be read back"
+    gate_id = opened[0]["id"]
+    return _show_on(cwd, gate_id, payload, warnings, actor) or _waiting(
+        cwd,
+        bead,
+        gate_id,
+        f"{before}Opened publication gate {gate_id} for {bead}.",
+        payload,
+        warnings,
+    )
+
+
+# -- the send: at most one create (bh-09jscw) -------------------------------------------------
+# ``publication`` on the bead says how far a send got. "sending" is written before the call, so a
+# process that dies anywhere after it leaves a bead bh will not send again.
+
+_PUBLICATION_KEY = "publication"
+_SENDING, _SENT = "sending", "sent"
+
+
+def _state_engine():
+    from . import engine
+
+    return engine.get_engine(config.load())
+
+
+def _pull_only(cwd) -> bool:
+    """The contribution policy `bh hive sync` obeys: a pull-only hive is never pushed."""
+    from . import sync_policy
+
+    try:
+        entry = registry.entry_for_dir(config.load(), Path(cwd))
+    except Exception:  # noqa: BLE001 - an unresolvable directory has no registry policy
+        entry = None
+    return sync_policy.resolve(entry, Path(cwd)).pull_only
+
+
+def _pushes_by_itself(cwd) -> bool:
+    """The hive's own setting. A push sends ALL its bead state, to a remote that may be public,
+    so publish pushes only where that already happens with nobody asking, and never for a
+    pull-only hive."""
+    from . import state_pusher
+
+    return state_pusher.auto_pushes(config.load(), cwd) and not _pull_only(cwd)
+
+
+def _hive_name(cwd) -> str:
+    try:
+        entry = registry.entry_for_dir(config.load(), Path(cwd))
+    except Exception:  # noqa: BLE001 - only a name for a command we suggest
+        entry = None
+    return str((entry or {}).get("prefix") or "<hive>")
+
+
+def _sync_state(cwd, verb: str, actor: str = "", bead: str = "") -> str:
+    """Pull the bead state when the store has a remote, and push it where the hive pushes by
+    itself; why it failed, or ``""``."""
+    if verb == "push" and not _pushes_by_itself(cwd):
+        return ""
+    engine = _state_engine()
+    listing = engine.list_remotes(cwd)
+    if not listing.ok:
+        return f"the store's state remotes could not be read ({listing.error})"
+    if not listing.remotes:
+        return ""
+    if verb == "pull":
+        res = engine.pull_state(cwd)
+    else:
+        res = engine.push_state(cwd, actor=actor, message=f"contrib publish {bead}")
+    if res.returncode == 0:
+        return ""
+    # Dolt's words for a remote it reached that holds nothing: there is no shared state yet.
+    if verb == "pull" and "no branches found in remote" in f"{res.stdout or ''} {res.stderr or ''}":
+        return ""
+    return f"the state {verb} failed: {bd.err_line(res) or f'exit {res.returncode}'}"
+
+
+def _token_source(cfg):
+    """The credential chain the intake outbox uses (``plugins.tracker-github.credential``)."""
+    from . import run
+    from .intake_services import _credential_source_names
+
+    return run.github_token_source(names=_credential_source_names(cfg))
+
+
+def _github_transport():
+    """The ``httpx`` transport to GitHub; None is the network. Tests put a fake here."""
+    return None
+
+
+@contextmanager
+def _publication_lock(cwd, bead: str):
+    """One send of a bead at a time on this host."""
+    path = config.cache_dir() / "publish" / f"{_sha([str(cwd), bead])[:24]}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _publication(data: dict) -> dict:
+    found = (data.get("metadata") or {}).get(_PUBLICATION_KEY)
+    return found if isinstance(found, dict) else {}
+
+
+def _record(cwd, bead: str, document: dict, actor: str) -> str:
+    res = bd_cli.routes(cwd).issue_set_metadata_document(
+        bead, _PUBLICATION_KEY, document, actor=actor
+    )
+    return bd.err_line(res) if res.returncode else ""
+
+
+def _forget(cwd, bead: str) -> str:
+    return f"`bd -C {cwd} update {bead} --unset-metadata {_PUBLICATION_KEY}`"
+
+
+def _unknown(cwd, bead: str, record: dict) -> str:
+    repo, title = record.get("repo", "?"), record.get("title", "?")
+    query = quote(f'is:issue in:title "{title}"')
+    search = f"https://github.com/{repo}/issues?q={query}"
+    return (
+        f"a publication of {bead} to {repo} was started and its result is unknown: the issue may "
+        "exist. bh will not create one again by itself. Check by hand, in this order.\n"
+        f"  1. Search {repo} for the title {title!r}: {search}\n"
+        "     (search can lag a few minutes: look at the newest issues too)\n"
+        f"  2. If it is there: `bd -C {cwd} update {bead} --external-ref <issue url>`, then "
+        f"`bd -C {cwd} set-state {bead} publish=approved --reason published`, then "
+        f"{_forget(cwd, bead)}\n"
+        f"  3. If it is not there: {_forget(cwd, bead)} and run publish again."
+    )
+
+
+def _finish(cwd, data: dict, url: str, actor: str) -> tuple[int, str, str]:
+    """The bookkeeping after an issue exists. Safe to repeat: it creates nothing."""
+    bead = str(data.get("id"))
+    again = "run publish again to finish; it will not create another issue"
+    if data.get("external_ref") != url:
+        upd = bd_cli.routes(cwd).issue_set_external_ref(bead, url, actor=actor, capture=True)
+        if upd.returncode:
+            return 1, f"created {url} but could not record it: {bd.err_line(upd)} — {again}", ""
+    flip = bd_cli.routes(cwd).issue_set_state(
+        bead,
+        _state_arg(PUBLISH_APPROVED),
+        reason=f"filed upstream via {config.BINARY_ALIAS} contrib publish",
+        actor=actor,
+        capture=True,
+    )
+    if flip.returncode:
+        msg = f"created {url} but could not set {PUBLISH_APPROVED}: {bd.err_line(flip)}"
+        return 1, f"{msg} — {again}", ""
+    return 0, "", f"✓ filed {bead} upstream ({url}) → {PUBLISH_APPROVED}"
+
+
+def _earlier_send(cwd, data: dict, actor: str) -> tuple[int, str, str] | None:
+    """What a record of an earlier send says to do instead of sending, or None for no record."""
+    record = _publication(data)
+    bead = str(data.get("id"))
+    if record.get("state") == _SENT and record.get("url"):
+        url = str(record["url"])
+        if PUBLISH_APPROVED in (data.get("labels") or []) and data.get("external_ref") == url:
+            return 1, f"{bead} is already published: {url}", ""
+        return _finish(cwd, data, url, actor)
+    if record:
+        return 1, _unknown(cwd, bead, record), ""
+    return None
+
+
+def _send(cwd, bead: str, payload: Payload, actor: str) -> tuple[int, str, str]:
+    """Create the approved issue, once. Called under the bead's lock."""
+    from beadhive_plugins.credentials import scrub
+
+    from .bootstrap import tracker as tracker_root
+    from .modules.tracker.contracts import (
+        TrackerError,
+        TransientFailure,
+        WriteOutcomeUnknown,
+    )
+
+    if missing := tracker_root.github_create_missing():
+        return 1, f"publishing needs `beadhive[github]` installed ({missing} is missing)", ""
+    try:
+        token = _token_source(config.load())()
+    except Exception:  # noqa: BLE001 - its text may hold a credential; never repeated
+        token = None
+    if token is None:
+        return (
+            1,
+            (
+                "no GitHub token: set GITHUB_TOKEN or GH_TOKEN, or log in with `gh auth login` "
+                "(plugins.tracker-github.credential.sources says which are read). Nothing was sent."
+            ),
+            "",
+        )
+    record = {
+        "state": _SENDING,
+        "repo": payload.repo,
+        "title": payload.title,
+        "digest": payload.digest,
+    }
+    if error := _record(cwd, bead, record, actor):
+        return 1, f"could not record the send on {bead}, so nothing was sent: {error}", ""
+    if error := _sync_state(cwd, "push", actor, bead):
+        undone = bd_cli.routes(cwd).issue_unset_metadata(bead, [_PUBLICATION_KEY], actor=actor)
+        kept = f"; clear {_forget(cwd, bead)}" if undone.returncode else ""
+        return 1, f"nothing was sent: {error} — run publish again{kept}", ""
+    try:
+        url = tracker_root.create_github_issue(
+            token_source=lambda: token,
+            repo=payload.repo,
+            title=payload.title,
+            body=payload.body,
+            labels=payload.labels,
+            transport=_github_transport(),
+        )
+    except Exception as exc:  # noqa: BLE001 - anything unproven leaves the record in place
+        said = scrub(f"{type(exc).__name__}: {exc}", [token.value])
+        proven = getattr(exc, "nothing_sent", False) or (
+            isinstance(exc, TrackerError)
+            and not isinstance(exc, WriteOutcomeUnknown | TransientFailure)
+        )
+        if not proven:
+            return 1, f"{said}\n{_unknown(cwd, bead, record)}", ""
+        undone = bd_cli.routes(cwd).issue_unset_metadata(bead, [_PUBLICATION_KEY], actor=actor)
+        if undone.returncode:
+            return (
+                1,
+                f"nothing was created ({said}); clear {_forget(cwd, bead)}, then run again",
+                "",
+            )
+        if error := _sync_state(cwd, "push", actor, bead):
+            said = f"{said} (and {error})"
+        return 1, f"nothing was created: {said}", ""
+    if error := _record(cwd, bead, {**record, "state": _SENT, "url": url}, actor):
+        return (
+            1,
+            f"created {url} but could not record it: {error}\n{_unknown(cwd, bead, record)}",
+            "",
+        )
+    data = bd.show(bead, cwd) or {"id": bead}
+    code, error, message = _finish(cwd, data, url, actor)
+    if unshared := _sync_state(cwd, "push", actor, bead):
+        note = (
+            "the issue is published; only the record of it did not reach the shared bead state "
+            f"({unshared}). Pull first with `{config.BINARY_ALIAS} hive sync remotes --pull "
+            f"{_hive_name(cwd)}`, after which the hive's automatic push sends it if the host "
+            f"daemon is running; `{config.BINARY_ALIAS} doctor` shows while it is unpublished"
+        )
+        error, message = (error and f"{error}\n{note}"), (message and f"{message}\n⚠ {note}")
+    return code, error, message
 
 
 def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     """File ONE curated outbound bead upstream, behind every gate. The contributor's single write.
 
     Refuses, in order: a non-contributor seat (``guard.publisher_refusal``; the passthrough lets
-    nobody push to GitHub, so this is the one door upstream); an already-published bead; a push
-    the gates do not allow (:func:`publication_refusal`). Only then files via the gated single-item
-    path ``bd github push --issues <bead>``, flips ``outbound:pending`` → ``publish:approved``,
-    and stamps ``external_ref`` (gh-#) for the resolution watch (bh-haak). Returns
-    ``(exit, error, message)``."""
+    nobody push to GitHub, so this is the one door); ``external_ref`` (bh sets it itself); an
+    already-published, closed or already-linked bead; content that cannot be shown or holds a
+    token; content no human has approved (:func:`publication_refusal`, which opens the approval
+    and stops). Only then pulls the state, records and pushes "sending", creates the issue,
+    sets the bead's ``external_ref`` for the resolution watch (bh-haak) and flips
+    ``outbound:pending`` → ``publish:approved``.
+    Returns ``(exit, error, message)``."""
     refusal = guard.publisher_refusal(actor)
     if refusal is not None:
         return 1, refusal, ""
+    if external_ref:
+        return 1, "--external-ref is not taken: bh creates the issue and sets the reference", ""
 
     data = bd.show(bead, cwd)
     if data is None:
         return 1, f"{bead} not found", ""
     bead = str(data.get("id") or bead)  # bd resolves a partial id; the gates name the whole one
+    if done := _earlier_send(cwd, data, actor):
+        return done
     if not is_outbound_candidate(data.get("labels")):
         return (
             1,
@@ -625,35 +1347,27 @@ def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
             "",
         )
 
-    # Read last: nothing comes between this answer and the push.
-    refusal = publication_refusal(bead, cwd)
-    if refusal:
+    payload, warnings, refusal = _sendable(cwd, data)
+    if payload is None:
+        return 1, refusal, ""
+    if refusal := publication_refusal(bead, cwd, payload, warnings, actor):
         return 1, refusal, ""
 
-    res = bd_cli.routes(cwd).github_push_issue(bead, actor=actor)
-    if res.returncode:
-        return res.returncode, f"upstream push failed: {bd.err_line(res)}", ""
-
-    # Stamp the external_ref (gh-#) so the resolution watch (bh-haak) can follow the filed issue.
-    if external_ref:
-        upd = bd_cli.routes(cwd).issue_set_external_ref(
-            bead, external_ref, actor=actor, capture=True
-        )
-        if upd.returncode:
-            msg = f"filed {bead} but could not stamp external_ref: {bd.err_line(upd)}"
-            return upd.returncode, msg, ""
-
-    # Flip outbound:pending → publish:approved (event-sourced, shared state vocabulary).
-    reason = f"filed upstream via {config.BINARY_ALIAS} contrib publish"
-    flip = bd_cli.routes(cwd).issue_set_state(
-        bead, _state_arg(PUBLISH_APPROVED), reason=reason, actor=actor, capture=True
-    )
-    if flip.returncode:
-        msg = f"filed {bead} but could not flip to {PUBLISH_APPROVED}: {bd.err_line(flip)}"
-        return flip.returncode, msg, ""
-
-    ref = f" ({external_ref})" if external_ref else ""
-    return 0, "", f"✓ filed {bead} upstream{ref} → {PUBLISH_APPROVED}"
+    with _publication_lock(cwd, bead):
+        # Another host's send, edit or withdrawn approval arrives here, before the last reads.
+        if error := _sync_state(cwd, "pull"):
+            return 1, f"nothing was sent: {error}", ""
+        # Read last: the bead and target again, and they must still be what was approved.
+        latest = bd.show(bead, cwd)
+        if latest is not None and (done := _earlier_send(cwd, latest, actor)):
+            return done
+        final = _sendable(cwd, latest)[0] if latest is not None else None
+        if final is None or final.digest != payload.digest:
+            message = f"{bead} changed while it was being published — nothing was sent; run again"
+            return 1, message, ""
+        if refusal := publication_refusal(bead, cwd, payload, warnings, actor):
+            return 1, refusal, ""
+        return _send(cwd, bead, payload, actor)
 
 
 def _state_arg(label: str) -> str:

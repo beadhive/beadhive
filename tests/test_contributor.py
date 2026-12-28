@@ -203,9 +203,15 @@ class _FakeBd:
         self.calls.append(list(args))
         return Completed(0, "", "")
 
+    def _payload(self):
+        return contributor.outbound_payload(self.bead or _outbound_bead(), "up/widget")
+
     def _gate(self) -> dict:
         """bh's own publication gate, as bd lists it: open, or approved."""
-        reason = f"bh:publish {self.gate_bead} — human publication gate (external upstream)"
+        reason = (
+            f"bh:publish {self.gate_bead} — human publication gate (external upstream) "
+            f"content sha256:{self._payload().digest}"
+        )
         gate = {
             "id": "gate-1",
             "issue_type": "gate",
@@ -220,6 +226,10 @@ class _FakeBd:
 
     def json(self, args, cwd):
         verb = args[0] if args else ""
+        if args[:2] == ["config", "list"]:
+            return {"github.owner": "up", "github.repo": "widget"}
+        if verb == "comments":
+            return [{"text": self._payload().comment()}]
         if verb == "list":
             return self.queue
         if verb == "find-duplicates":
@@ -289,6 +299,7 @@ def test_publish_refused_for_non_contributor(monkeypatch):
     assert "contributor seat" in error
     # Refused BEFORE any push — no outward write happened.
     assert not fake.did("github", "push")
+    assert not fake.did("gate", "create")
 
 
 def test_publish_refused_when_ungated(monkeypatch):
@@ -313,17 +324,24 @@ def test_publish_refused_when_not_outbound_candidate(monkeypatch):
 
 
 def test_publish_gated_single_item_flips_state_and_stamps_ref(monkeypatch):
+    from beadhive.bootstrap import tracker
+    from beadhive_plugins.credentials import ResolvedToken
+
     fake = _FakeBd(bead=_outbound_bead(), gate_resolved=True)
     _install_fake(monkeypatch, fake)
-    code, error, message = contributor.publish(
-        "/tmp/hive", "fork-widget-1", "contrib/ann", external_ref="gh-42"
-    )
+    approval = [{"actor": "Pat", "event_type": "closed", "created_at": "1"}]
+    monkeypatch.setattr(contributor, "_gate_events", lambda cwd, gate_id: approval)
+    monkeypatch.setattr(contributor, "_sync_state", lambda *args: "")
+    url = "https://github.com/up/widget/issues/7"
+    token = ResolvedToken("planted", "env:GITHUB_TOKEN")
+    monkeypatch.setattr(contributor, "_token_source", lambda cfg: lambda: token)
+    monkeypatch.setattr(tracker, "create_github_issue", lambda **request: url)
+    code, error, message = contributor.publish("/tmp/hive", "fork-widget-1", "contrib/ann")
     assert code == 0, error
-    # Filed via the gated single-item path (never a bare sync).
-    assert fake.did("github", "push", "--issues", "fork-widget-1")
-    assert not fake.did("github", "sync")
+    # bh creates the issue itself: bd is not asked to talk to GitHub.
+    assert not fake.did("github")
     # external_ref stamped for the resolution watch (bh-haak).
-    assert fake.did("update", "fork-widget-1", "--external-ref", "gh-42")
+    assert fake.did("update", "fork-widget-1", "--external-ref", url)
     # Flipped outbound:pending → publish:approved (event-sourced set-state).
     assert fake.did("set-state", "fork-widget-1", "publish=approved")
     assert PUBLISH_APPROVED in message
@@ -335,45 +353,6 @@ def test_publish_not_found(monkeypatch):
     code, error, _msg = contributor.publish("/tmp/hive", "fork-widget-x", "contrib/ann")
     assert code == 1
     assert "not found" in error
-
-
-# ---------------------------------------------------------------------------
-# Publication gate (contributor-only to open)
-# ---------------------------------------------------------------------------
-
-
-def test_open_publish_gate_refused_for_non_contributor(monkeypatch):
-    fake = _FakeBd()
-    _install_fake(monkeypatch, fake)
-    code, error = contributor.open_publish_gate("/tmp/hive", "fork-widget-1", "dev/dev1")
-    assert code == 1
-    assert "contributor seat" in error
-    assert not fake.did("gate", "create")
-
-
-def test_open_publish_gate_creates_human_gate(monkeypatch):
-    fake = _FakeBd()
-    # gate list returns no open publish gate → a fresh one is created.
-    run = fake.run
-
-    def no_gates(args, cwd, **kwargs):
-        if args[:2] == ["gate", "list"]:
-            return Completed(0, "[]", "")
-        return run(args, cwd, **kwargs)
-
-    monkeypatch.setattr(contributor.bd, "run", no_gates)
-    monkeypatch.setattr(contributor.bd, "json", fake.json)
-    code, error = contributor.open_publish_gate("/tmp/hive", "fork-widget-1", "contrib/ann")
-    assert code == 0, error
-    assert fake.did("gate", "create", "--blocks", "fork-widget-1", "--type", "human")
-
-
-def test_open_publish_gate_idempotent_when_already_open(monkeypatch):
-    fake = _FakeBd(gate_resolved=False)  # gate list returns an OPEN publish gate
-    _install_fake(monkeypatch, fake)
-    code, error = contributor.open_publish_gate("/tmp/hive", "fork-widget-1", "contrib/ann")
-    assert code == 0, error
-    assert not fake.did("gate", "create")  # reused, not recreated
 
 
 # ---------------------------------------------------------------------------
@@ -401,3 +380,10 @@ def test_guard_bd_raises_on_refusal():
         guard.guard_bd(["github", "sync"], "contrib/ann")
     # allowed path does not raise.
     guard.guard_bd(["github", "pull"], "contrib/ann")
+
+
+def test_the_token_comes_from_the_intake_credential_chain_with_no_plugin_settings(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "planted")
+    token = contributor._token_source({})()
+    assert (token.value, token.source) == ("planted", "env:GITHUB_TOKEN")

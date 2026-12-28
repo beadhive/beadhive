@@ -59,7 +59,10 @@ _BLOCKED = re.compile(r"\b(?:blocking|blocks) (?P<bead>[\w.-]+)\Z")
 #: reads like one does not count. Never a selector.
 _LOOKALIKE = re.compile(r"reason:.*\breview [0-9a-f]{7,40}\b", re.IGNORECASE | re.DOTALL)
 _PR_MERGE = re.compile(_HEAD + rf"pr-merge {_PR}\s*\Z")
-_PUBLISH = re.compile(_HEAD + r"bh:publish \S+ — human publication gate \(external upstream\)\s*\Z")
+_PUBLISH = re.compile(
+    _HEAD + r"bh:publish \S+ — human publication gate \(external upstream\)"
+    r"(?: content sha256:[0-9a-f]{64})?\s*\Z"
+)
 _URL = re.compile(r"\b\w+://\S+")
 #: The values of ``work.review_gate``: the only types a review gate has.
 REVIEW_GATE_TYPES = ("human", "timer", "gh:run", "gh:pr")

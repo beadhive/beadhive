@@ -4,15 +4,17 @@ is whatever `_run_one` would have been handed, and it is only recorded."""
 
 from __future__ import annotations
 
+import ast
 import shutil
 import subprocess
+from pathlib import Path
 
 import click
 import pytest
 import typer
 from typer.testing import CliRunner
 
-from beadhive import bd, bd_cli, guard, hq, hub
+from beadhive import bd, bd_cli, guard, hq, hub, mcp
 from beadhive.cli import app
 
 #: The trackers the guard leaves alone.
@@ -162,8 +164,8 @@ def test_bd_runs_sync_behind_a_flag_and_its_value(tmp_path):
     assert "bd github sync [flags]" in done.stdout
 
 
-#: Every command that takes arguments it does not declare, and what keeps one from pushing to
-#: GitHub. A new one fails the test below until it is entered here.
+#: Every command that takes free arguments (undeclared ones, or a list), and what keeps one from
+#: pushing to GitHub. A new one fails a test below until it is entered here.
 FREE_ARGUMENT_COMMANDS = {
     "bd": "guard_bd",
     "hq bd": "guard_bd",
@@ -175,14 +177,34 @@ FREE_ARGUMENT_COMMANDS = {
     "git": "runs git, not bd",
     "toolchain exec": "runs any program, bd among them: not guarded",
     "checkpoint run": "runs any program, bd among them: not guarded",
+    "plan adopt": "bead ids, each placed after a fixed bd verb",
+    "hive sync": "hive names",
+    "hive sync remotes": "hive names",
+    "hive sync peers": "hive names",
+    "hive remote": "hive names",
+    "worktree local-reclaim": "paths",
+    "wt local-reclaim": "paths",
 }
+#: The same for the MCP tools that take a list of strings as arguments.
+FREE_ARGUMENT_TOOLS = {"toolchain.exec": "runs any program, bd among them: not guarded"}
+
+
+def _takes_free_arguments(command) -> bool:
+    settings = command.context_settings
+    if settings.get("allow_extra_args") or settings.get("ignore_unknown_options"):
+        return True
+    # a group allows extra args by click's default: those are its subcommand's
+    if not hasattr(command, "list_commands"):
+        if command.allow_extra_args or command.ignore_unknown_options:
+            return True
+    return any(p.param_type_name == "argument" and p.nargs == -1 for p in command.params)
 
 
 def test_every_command_taking_free_arguments_is_listed():
     found = set()
 
     def walk(command, path):
-        if command.context_settings.get("ignore_unknown_options"):
+        if _takes_free_arguments(command):
             found.add(path)
         if hasattr(command, "list_commands"):
             ctx = click.Context(command)
@@ -191,6 +213,23 @@ def test_every_command_taking_free_arguments_is_listed():
 
     walk(typer.main.get_command(app), "")
     assert found == set(FREE_ARGUMENT_COMMANDS)
+
+
+@pytest.mark.reads_repo("src/beadhive/mcp.py")
+def test_every_tool_taking_a_list_of_arguments_is_listed():
+    found = set()
+    source = Path(mcp.__file__).read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for decorator in node.decorator_list:
+            if isinstance(decorator, ast.Call) and getattr(decorator.func, "id", "") == "tool":
+                if any(
+                    arg.arg in ("args", "argv", "extra_args", "extra")
+                    for arg in [*node.args.args, *node.args.kwonlyargs]
+                ):
+                    found.add(ast.literal_eval(decorator.args[0]))
+    assert found == set(FREE_ARGUMENT_TOOLS)
 
 
 @pytest.fixture

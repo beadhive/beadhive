@@ -109,6 +109,13 @@ def _message(response: Any) -> str:
     return ""
 
 
+def _never_connected(exc: Any) -> bool:
+    """Whether githubkit's request error is httpx failing to connect at all."""
+    import httpx
+
+    return isinstance(getattr(exc, "exc", None), httpx.ConnectError | httpx.ConnectTimeout)
+
+
 class Session:
     """One port operation: one resolved credential, one githubkit client, any number of requests."""
 
@@ -173,10 +180,14 @@ class Session:
                 operation=self._operation,
                 secrets=self.secrets,
             )
-        except RequestTimeout:
-            return classify_transport_failure(write=write, timeout=True)
-        except RequestError:
-            return classify_transport_failure(write=write, timeout=False)
+        except RequestTimeout as exc:
+            return classify_transport_failure(
+                write=write, timeout=True, connected=not _never_connected(exc)
+            )
+        except RequestError as exc:
+            return classify_transport_failure(
+                write=write, timeout=False, connected=not _never_connected(exc)
+            )
         except Exception:  # noqa: BLE001 - after a send, anything else leaves a write ambiguous
             if write:
                 return classify_transport_failure(write=True, timeout=False)

@@ -1284,6 +1284,14 @@ def leak_policy(
     )
 
 
+def find_leaks(text: str, policy: LeakPolicy, *, sanitizer: Any) -> Any:
+    """The leak check's findings in ``text`` under ``policy``, for a caller outside intake's own
+    service (``bh contrib publish``)."""
+    from .modules.intake.domain import leak_check
+
+    return leak_check(text, policy, sanitizer=sanitizer)
+
+
 def store_posture(entry: Mapping[str, Any], *, acknowledged: bool = False) -> StorePosture:
     """Whether ``entry``'s operational store would be published: a one-store (legacy) hive, or an
     internal store whose remote is the code origin. Never resolves the public store."""

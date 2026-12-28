@@ -1530,9 +1530,8 @@ def contrib_outbound(
         note = _dupe_note(dupes, r.get("id"))
         typer.echo(f"  {r.get('id')}  [{r.get('issue_type', '?')}]  {r.get('title', '')}{note}")
     typer.echo(
-        "  curate → open the human publication gate, then "
-        f"`{config.BINARY_ALIAS} contrib publish {hive} <id>` (after a human runs "
-        "`bd gate resolve <gate-id> --reason approved`)"
+        f"  curate, then `{config.BINARY_ALIAS} contrib publish {hive} <id>`: it shows what would "
+        "be made public and waits for a person to approve it; run it again to send"
     )
 
 
@@ -1550,14 +1549,16 @@ def _dupe_note(pairs, bead_id) -> str:
 
 @contrib_app.command(
     "publish",
-    help="file ONE curated outbound bead upstream via the gated single-item path — refuses a "
-    "non-contributor seat, a dirty/multi-item push, or an ungated push; flips to publish=approved.",
+    help="file ONE curated outbound bead as a new public GitHub issue. The first run shows the "
+    "exact title, text and labels, opens the approval for them and stops; after a person "
+    "approves, running it again sends them, once. Updating an issue isn't supported yet. "
+    "Refuses a non-contributor seat.",
 )
 def contrib_publish(
     hive: str = _CONTRIB_HIVE_ARG,
     bead: str = typer.Argument(..., metavar="BEAD", help="the outbound:pending bead to file"),
     external_ref: str = typer.Option(
-        "", "--external-ref", metavar="GH_REF", help="the filed issue ref to stamp (e.g. gh-42)"
+        "", "--external-ref", metavar="GH_REF", help="refused: bh sets the reference itself"
     ),
     as_seat: str = typer.Option(
         "", "--as", metavar="SEAT", help="contributor seat (contrib/<name>); defaults to $BH_DEV"

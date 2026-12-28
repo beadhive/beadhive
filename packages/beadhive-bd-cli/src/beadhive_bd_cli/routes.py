@@ -406,6 +406,17 @@ class CliRoutes:
             capture=True,
         )
 
+    def comment_add_document(self, bead: str, body: str, *, author: str, actor: str = "") -> Any:
+        """:meth:`comment_add_authored` with the text on stdin: a document can be longer than one
+        argv string may be."""
+        return self._bd.run(
+            ["comments", "add", bead, "-f", "/dev/stdin", "--author", author],
+            self._cwd,
+            actor=actor,
+            capture=True,
+            text_input=body,
+        )
+
     def dependency_add(
         self, source: str, target: str, type_: str, *, actor: str = "", capture: bool = False
     ) -> Any:
@@ -450,11 +461,6 @@ class CliRoutes:
             actor=actor,
             capture=True,
             text_input=payload,
-        )
-
-    def github_push_issue(self, bead: str, *, actor: str = "") -> Any:
-        return self._bd.run(
-            ["github", "push", "--issues", bead], self._cwd, actor=actor, capture=True
         )
 
     def create_report(

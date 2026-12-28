@@ -183,8 +183,47 @@ is still protected. Also new: `bd prune` keeps a closed bead that a live bead de
 ## `bh bd github push` is refused
 
 `bh bd github push` and `bh bd github sync` (and the same through `bh hq bd`) are refused for every
-seat; `bh bd github pull` still runs. The way to publish is `bh contrib publish`, which **cannot
-send yet** because of a separate bug.
+seat; `bh bd github pull` still runs. The way to publish is `bh contrib publish`. Only those two
+commands are guarded: `bd` run directly, `bh toolchain exec` and `bh checkpoint run` are not.
+
+## `bh contrib publish` shows the issue, then sends it
+
+The first run shows the target repository, title, text and labels, opens an approval for exactly
+that content, and stops. After a person approves, run the same command again to send it. An edit
+needs a new approval. A gate you opened by hand (`bd gate create`) no longer counts as one.
+
+- bh creates the issue itself. It needs `beadhive[github]` installed and a GitHub token
+  (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`); no plugin has to be enabled.
+- The target is the store's `github.owner` and `github.repo`, on github.com only.
+- Only new issues: updating one isn't supported yet. `--external-ref` is now refused.
+- Title and body are held to GitHub's limits (256 and 65,536 characters). Characters that show as
+  nothing or as a blank appear as `<U+XXXX>` with a warning; the bytes sent are the approved ones.
+- bh never sends again by itself. If the result of a send is unknown it says what to check by hand.
+- Only a person may approve. bh refuses an approval that names an agent seat (`contrib/`, `dev/`
+  and the rest) or whose author it cannot read. It **cannot prove** who resolved a gate: an agent
+  that resolves one under a person's name is not detected.
+
+**Approve on the host that publishes**: who resolved a gate is recorded in the gate's events,
+which do not travel between hosts. An approval made elsewhere is refused; reopen the gate and
+approve it on the publishing host.
+
+**What is pushed, and when.** With a state remote, publish always pulls first (a remote that was
+never pushed holds nothing, so that is not a failure). It pushes only if the hive already pushes
+by itself (`hive.sync.auto_push` or `hive.sync.single_pusher`): then once before the call and once
+after the result, and a push sends **all bead state of the hive**, not only this bead. Otherwise
+publish pushes nothing, says so on the screen and the gate, and another host cannot see the send
+until bead state is synced: publish from one host only. A normal hive sync also pushes the
+repository's unpushed code commits; pushing bead data by hand is described under
+[`work.state_push`](CONFIGURATION.md#work-state-push). A
+**pull-only** hive (`kind: external`, `contribution: pull` or `no-push`) is never pushed, whatever
+`auto_push` says, so no other host ever sees its sends: publish it from one host only.
+
+One store on one host creates an issue once. Across hosts that holds only as far as the state
+remote does: where the hive pushes by itself, bh pushes its "sending" record before the call and
+refuses if the pull or that push fails. It does **not** hold where bh does not push, for hosts
+that share one database with no remote (two runs at the same moment can both send), under the
+`open` write policy (the push goes to a per-frame ref, which does not stop another host), or for
+a send made by any other means.
 
 ## Removals that now refuse: `--discard`
 

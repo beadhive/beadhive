@@ -141,9 +141,19 @@ def classify(
     )
 
 
-def classify_transport_failure(*, write: bool, timeout: bool) -> Refusal:
+class ConnectionNeverMade(WriteOutcomeUnknown):
+    """A write whose connection was never made (refused, no such name, TLS), so nothing was sent.
+    A subclass, so a consumer that does not ask keeps treating it as unknown."""
+
+    nothing_sent = True
+
+
+def classify_transport_failure(*, write: bool, timeout: bool, connected: bool = True) -> Refusal:
     """A request that got no response (connection refused or reset, a timeout)."""
     what = "timed out" if timeout else "did not complete"
+    if write and not connected:
+        refused = ConnectionNeverMade("the connection to GitHub was never made; nothing was sent")
+        return Refusal(refused, retryable=False)
     if write:
         return Refusal(
             WriteOutcomeUnknown(f"the write {what}; it may have applied"), retryable=False
