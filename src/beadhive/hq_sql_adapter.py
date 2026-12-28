@@ -576,7 +576,16 @@ class SqlHqAdapter:
         )
 
     @_mapped
-    def publish_config(self, documents: tuple, *, expected_revision: str, deadline: float) -> Any:
+    def publish_config(
+        self,
+        documents: tuple,
+        *,
+        expected_revision: str,
+        deadline: float,
+        signer: Any = None,
+        vet: Callable[[dict], None] | None = None,
+    ) -> Any:
+        # ``signer`` / ``vet`` are the api route's: the SQL publisher needs neither.
         return self._store().publish_snapshot(
             documents, expected_revision=expected_revision, deadline=deadline
         )

@@ -66,3 +66,10 @@ Pinned to hq-service v0.1.0 (commit 4e0fc6b, which includes the bh-hq-91a molecu
   export of v0.1.6 and a fenced bh client over a pipe) is not part of this repository; the frame
   key is the corpus test key for `frame-a`. Regenerate from a new run, do not edit.
   `tests/test_hq_api_registration.py` uses it.
+
+## `config_publish_v0.1.14/` (bh-ww127d)
+
+Every `config-publish-*.json` of `conformance/operator/v1/cases`, copied verbatim from
+hq-service at tag v0.1.14 (commit aa5cd25). `tests/test_hq_config_publish_conformance.py` runs
+each one through the api route: its stub takes the status, code, `retryable` and reason of every
+refusal, and the plan's body fields, from the case. Recopy from a later tag, do not edit.

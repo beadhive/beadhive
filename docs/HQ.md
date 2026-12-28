@@ -661,6 +661,60 @@ operator-signed and every host in the default signed authority mode keeps readin
 v0.1.4 refuses any unsigned publication over an operator-signed authority. Against an older
 service that refuses `can_sign` as an unknown field, bh plans again without it and still signs.
 
+### Publishing fleet config on `hq.route: api` {#publish-config}
+
+`bh config set --scope fleet` (and the other fleet-config writers) publish over
+`POST /hq/lifecycle/v0/config/{plan,apply}` (hq-service v0.1.14), presenting the operator client
+certificate when `hq.api.operator_cert` is set.
+
+- bh runs the SQL publisher's carrier, host-only, secret, schema and plugin checks first. A
+  refused value sends nothing.
+- **Signatures are not wired yet.** When the plan needs the operator's signature (a signed fleet,
+  or a trusted fleet whose authority is operator-signed), bh stops before the apply, changes
+  nothing, and tells you to publish over the SQL route (`BH_HQ_ROUTE=sql`).
+- Frame grants the publication fences are printed before the apply, which then continues.
+- A `stale_revision` names `bh hq authority rebind`. Read the config again and rerun; if it is
+  refused again, hq-service still serves the config head of the last rebind, so rebind.
+- A snapshot that is already the committed config succeeds with nothing published and nothing
+  applied.
+- **A publication that loosens trust is refused before any write**, whatever produced it
+  (`config set`, `config unset`, `mode-*`, `profile-*`): run it with `BH_HQ_ROUTE=sql`. bh
+  compares the value in effect before and after for `hq.trust_profile`,
+  `hq.default_authority_mode`, `hq.admission_policy`, `hive.write_policy`,
+  `work.integration.mode` and `work.enforce_signing` (fleet and per hive),
+  `work.validation_trust`, a hive's `frame_policy.requires` and `allowed_signers`. A value bh
+  does not know counts as looser. Some changes are refused although they loosen nothing: any
+  change to a live `work.validation_trust` entry other than turning it off or removing passes
+  (`accept` to `shadow`, dropping an `accept_at` column, adding a `shadow` entry), and any
+  changed `frame_policy.requires` value, raising `max_sessions` included. Other tightening is
+  published. The rule judges one publication at a time: it does not see a loosening made in two,
+  such as removing a hive entry or its `frame_policy` and adding it back looser, and it treats a
+  hive renamed in both prefix and repository (or in prefix and the letter case of its org) as
+  new, judged against the fleet defaults.
+- The rule guards what is published, not what a host learns. A host whose authority mode is
+  `trusted` takes a looser committed `hq.trust_profile` or `hq.admission_policy` on any config
+  read (`bh config get` included), on this route as on SQL and Git HQ.
+- `mode-*` and `profile-*` given `--operator-key`, or run on a signed host, are refused on this
+  route before any request.
+- hq-service refuses to add or change a workspace document, and YAML outside what a ruamel
+  publisher emits (comments, non-ASCII, tags, anchors, block scalars); use the SQL route for
+  those.
+
+**When the apply is refused** with a code hq-service can also answer after committing the config
+(`stale_revision`, `working_set_dirty`), bh reads the committed config and asks for a fresh plan,
+which writes nothing. It then says which holds: nothing was changed, the config is committed but
+the authority is not bound to it (`bh hq authority rebind`), the config is committed but the
+binding could not be read, or it cannot be told.
+
+**When the reply to the apply is lost or unreadable**, bh sends the same bytes again, then
+compares the committed config with what it sent. If neither settles it, the command fails with
+"the outcome is unknown" and the publication id; read the config again and rerun if the change is
+missing. The apply body holds the whole fleet config and is kept, readable by its owner only, in
+`$BH_HOME/state/hq-publications/<publication id>.json`; it is removed once the outcome is known
+or it can no longer be applied. bh refuses a `hq-publications` directory that is a symlink, is not
+yours or is looser than 0700.
+A body left by an unknown outcome stays until you delete it. No command resends it.
+
 ### Fleet-config edits and the bound head {#config-edit-tolerance}
 
 The SQL authority is signed against one config head (H0) and carries a `hive_policies`

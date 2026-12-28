@@ -99,7 +99,7 @@ def load(hq_dir: Path, host_id: str) -> HostManifest:
 def _api_plane():
     """The api control plane when this host is ``hq.route: api`` (bh-obhfx), else ``None``.
     An api host publishes and withdraws its manifest through the HQ port, never through a
-    config-document publication (which has no hq-service route, gap G8) and never SQL."""
+    config-document publication of its own and never SQL."""
     from .hq_control_plane import control_plane, host_route
 
     return control_plane() if host_route() == "api" else None

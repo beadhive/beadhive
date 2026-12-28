@@ -31,13 +31,41 @@ def _sql(plane) -> bool:
     return hasattr(plane, "_runtime_authority")
 
 
+def _api(plane) -> bool:
+    return getattr(plane, "config_backend", None) == "api"
+
+
+def _refuse_on_api(plane, *, operator_key, needs_key: bool = False) -> None:
+    """The api route does not sign fleet publications yet: a verb given a key, or run on a
+    signed host (which needs one), is refused before any request rather than told to pass a key
+    this route refuses. A verb that loosens trust is refused by the publication itself
+    (:meth:`beadhive.hq_control_plane.ApiConfigStore.publish_snapshot`), like any writer."""
+    if _api(plane) and (operator_key or needs_key):
+        raise ControlPlaneError(
+            "bh does not sign fleet publications on hq.route: api yet, so this verb is refused "
+            "here and nothing was requested: run the same command with BH_HQ_ROUTE=sql"
+        )
+
+
+def _refuse_learning_on_api(plane, loosens: bool) -> None:
+    """A host learns nothing looser than it knows without the operator key, also when the
+    publication itself has nothing looser than the committed config for the rule to refuse."""
+    if _api(plane) and loosens:
+        raise ControlPlaneError(
+            "this host has learned a stricter setting, and taking a looser one needs the "
+            "operator key, which bh does not use on hq.route: api yet; nothing was published: "
+            "run the same command with BH_HQ_ROUTE=sql"
+        )
+
+
 def with_fleet_default(documents, value: str) -> tuple:
     """`documents` with ``fleet.yaml``'s ``hq.default_authority_mode`` set to `value`
     (``signed`` removes the key, so a fleet back on signed is readable by 0.23.x again, unless
     ``hq.trust_profile``'s authority column is unsigned: then ``signed`` stays explicit, as an
     override of that column, bh-bc2rj)."""
-    from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
+
+    from .modules.config.adapters.yaml_store import round_trip_yaml
 
     if value not in authority_mode.FLEET_MODES:
         raise ControlPlaneError(f"fleet authority mode must be signed|trusted (got {value!r})")
@@ -47,8 +75,9 @@ def with_fleet_default(documents, value: str) -> tuple:
             result.append(document)
             continue
         found = True
-        yaml = YAML()
-        yaml.preserve_quotes = True
+        # The config writer's own dumper: any other layout or a folded long string would
+        # rewrite untouched lines, and hq-service's YAML allow-list refuses folded strings.
+        yaml = round_trip_yaml()
         data = yaml.load(document.content) or CommentedMap()
         hq = data.get("hq")
         if hq is None:
@@ -116,7 +145,8 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
     if value not in authority_mode.FLEET_MODES:
         raise ControlPlaneError(f"fleet authority mode must be signed|trusted (got {value!r})")
     key = str(operator_key) if operator_key else ""
-    if value == "trusted" and not key and not authority_mode.fleet_trusted():
+    _refuse_on_api(plane, operator_key=key, needs_key=authority_mode.key_required(key))
+    if value == "trusted" and not key and not _api(plane) and not authority_mode.fleet_trusted():
         raise ControlPlaneError(
             "raising the fleet default to trusted needs the operator key once (--operator-key): "
             "signed frames honour it only from an operator-signed configuration"
@@ -126,6 +156,9 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
     store = plane.config_store(operator_key=key or None)
     snapshot = store.load_snapshot()
     published = authority_mode.committed_fleet_default(snapshot) != value
+    _refuse_learning_on_api(
+        plane, value == "trusted" and not published and not authority_mode.fleet_trusted()
+    )
     if published:
         snapshot = store.publish_snapshot(
             with_fleet_default(snapshot.documents, value),
@@ -150,7 +183,7 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
             "authority until it is re-signed: bh hq authority rebind --operator-key <key> "
             "--confirm"
         )
-    elif not _sql(plane) and published:
+    elif not _sql(plane) and not _api(plane) and published:
         result["note"] = (
             "Git HQ frames learn the new default on their next configuration read "
             "(bh hq authority mode on the frame) or when they meet an unsigned record"
@@ -161,6 +194,7 @@ def set_fleet_mode(plane, value: str, *, operator_key: str = "", ceiling=None) -
 def mode_cmd(value, *, operator_settings=None, operator_key=None, confirm=False, max_duration=None):
     plane = hq_operator_settings.select_plane(operator_settings)
     if not value:
+        _refuse_on_api(plane, operator_key=operator_key)
         return show(plane)
     if not confirm:
         raise ControlPlaneError("operator mutation requires --confirm")
@@ -240,8 +274,9 @@ def join_cmd(
 def with_profile(documents, value: str) -> tuple:
     """`documents` with ``fleet.yaml``'s ``hq.trust_profile`` set to `value` (``verified``, the
     default, removes the key so the fleet stays readable by bh releases that predate it)."""
-    from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap
+
+    from .modules.config.adapters.yaml_store import round_trip_yaml
 
     trust_profiles.get(value)
     result, found = [], False
@@ -250,8 +285,9 @@ def with_profile(documents, value: str) -> tuple:
             result.append(document)
             continue
         found = True
-        yaml = YAML()
-        yaml.preserve_quotes = True
+        # The config writer's own dumper: any other layout or a folded long string would
+        # rewrite untouched lines, and hq-service's YAML allow-list refuses folded strings.
+        yaml = round_trip_yaml()
         data = yaml.load(document.content) or CommentedMap()
         hq = data.get("hq")
         if hq is None:
@@ -297,7 +333,8 @@ def set_profile(plane, value: str, *, operator_key: str = "", ceiling=None) -> d
         raise ControlPlaneError(str(exc)) from None
     key = str(operator_key) if operator_key else ""
     known = hq_trust_profile.current()
-    if trust_profiles.looser(value, known) and not key:
+    _refuse_on_api(plane, operator_key=key, needs_key=authority_mode.key_required(key))
+    if trust_profiles.looser(value, known) and not key and not _api(plane):
         raise ControlPlaneError(
             f"raising the fleet trust profile from {known} to {value} needs the operator key "
             "once (--operator-key): signed frames honour it only from an operator-signed "
@@ -307,7 +344,12 @@ def set_profile(plane, value: str, *, operator_key: str = "", ceiling=None) -> d
         raise ControlPlaneError("mutation requires separate --operator-key")
     store = plane.config_store(operator_key=key or None)
     snapshot = store.load_snapshot()
-    published = (hq_trust_profile.committed(snapshot) or trust_profiles.DEFAULT) != value
+    current = hq_trust_profile.committed(snapshot) or trust_profiles.DEFAULT
+    published = current != value
+    # A value looser than the committed one is left to the publication's rule.
+    _refuse_learning_on_api(
+        plane, trust_profiles.looser(value, known) and not trust_profiles.looser(value, current)
+    )
     if published:
         snapshot = store.publish_snapshot(
             with_profile(snapshot.documents, value), expected_revision=snapshot.commit_revision
@@ -343,6 +385,7 @@ def profile_cmd(
     """``bh hq authority profile`` (show) / ``profile-<name> --confirm`` (publish)."""
     plane = hq_operator_settings.select_plane(operator_settings)
     if not value:
+        _refuse_on_api(plane, operator_key=operator_key)
         return show_profile(plane)
     if not confirm:
         raise ControlPlaneError("operator mutation requires --confirm")

@@ -20,7 +20,13 @@ import test_hq_authority_backend as git_hq
 import test_hq_authority_trusted as trusted_hq
 import test_hq_authority_trusted_publish as trusted_publish
 from beadhive import frame_eligibility as policy
-from beadhive import hosts, hq_authority_enforce, hq_authority_expiry, hq_operator_settings
+from beadhive import (
+    hosts,
+    hq_authority_enforce,
+    hq_authority_expiry,
+    hq_authority_fleet_mode,
+    hq_operator_settings,
+)
 from beadhive.cli import app
 from beadhive.hq_control_plane import ControlPlaneError, open_admission_guard
 from beadhive.hq_hive_policy import config_head_tolerated
@@ -511,3 +517,38 @@ def test_registration_open_admits_only_in_a_trusted_fleet(monkeypatch, capsys):
     monkeypatch.setattr(hq_open_admission, "join", refuse)
     hq._open_admission("host-two")  # never fails registration
     assert "open admission skipped" in capsys.readouterr().err
+
+
+# -- the publishing verbs rewrite only what they change (bh-ww127d) ----------------------------
+
+_LONG = "planted words " * 12
+_PLANTED = (
+    "schema_version: 1\n"
+    "hq:\n"
+    "  route: sql\n"
+    "managed_repos:\n"
+    "  - name: planted-one\n"
+    f'    note: "{_LONG.strip()}"\n'
+    "    labels:\n"
+    "      - alpha\n"
+    "      - beta\n"
+)
+
+
+@pytest.mark.parametrize(
+    "edit, value, added",
+    [
+        ("with_fleet_default", "trusted", "  default_authority_mode: trusted\n"),
+        ("with_profile", "trusted", "  trust_profile: trusted\n"),
+        ("with_profile", "open", "  trust_profile: open\n"),
+    ],
+)
+def test_fleet_edits_change_only_the_intended_lines(edit, value, added):
+    documents = (FleetConfigDocument("fleet.yaml", _PLANTED),)
+    changed = getattr(hq_authority_fleet_mode, edit)(documents, value)[0].content
+    assert changed == _PLANTED.replace("  route: sql\n", "  route: sql\n" + added)
+    back = "signed" if edit == "with_fleet_default" else "verified"
+    restored = getattr(hq_authority_fleet_mode, edit)(
+        (FleetConfigDocument("fleet.yaml", changed),), back
+    )
+    assert restored[0].content == _PLANTED

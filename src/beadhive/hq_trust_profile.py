@@ -135,6 +135,202 @@ def committed_fleet_default(snapshot) -> str:
     return "trusted" if keys.get(PROFILE_KEY) in TRUSTED_PROFILES else "signed"
 
 
+# ---- what loosens trust (bh-ww127d) ------------------------------------------------------------
+#
+# The committed keys that decide who is trusted or whether a signature is needed. Each is compared
+# as the value in effect (an absent key takes its default), so an unset that falls back to a looser
+# default counts, and a value this release does not know counts as looser. Not judged: host-only
+# keys (``hq.authority_mode``, ``hq.tenure``, ``hq.placement_mode``), which cannot be committed;
+# review and gate policy (``work.review_gate``, ``work.dispatch.review_mode`` /
+# ``reviewer_cross_seat``, ``work.validation_bypass``, ``work.gate.*``, ``work.attest.*``),
+# which decides how work is checked, not who is trusted; ``work.validation_routing``, whose
+# verdicts count only through ``work.validation_trust``; and plugin sources and passthroughs
+# (``claude.*``, ``passthrough.*``), which decide what runs. Every other key names layout, sync,
+# release or worktree behaviour.
+
+
+class _Unreadable(ValueError):
+    pass
+
+
+def _mapping(node) -> dict:
+    if node is None:
+        return {}
+    if not isinstance(node, dict):
+        raise _Unreadable
+    return node
+
+
+def _at(node, *path):
+    for key in path:
+        node = _mapping(node).get(key)
+    return node
+
+
+def _hive_entries(fleet) -> list[dict]:
+    repos = fleet.get("managed_repos") or []
+    if not isinstance(repos, list):
+        raise _Unreadable
+    return [_mapping(entry) for entry in repos]
+
+
+def _same_hive(entries, entry) -> list[dict]:
+    """The committed entries `entry` replaces: its repository or its prefix, so a rename of
+    either is still compared (``[{}]`` for a new hive, judged against the fleet defaults)."""
+
+    def repository(item):
+        return tuple(item.get(key) for key in ("provider", "org", "repo"))
+
+    return [
+        old
+        for old in entries
+        if repository(old) == repository(entry)
+        or (entry.get("prefix") and old.get("prefix") == entry.get("prefix"))
+    ] or [{}]
+
+
+def _profile_name(fleet) -> str | None:
+    value = _at(fleet, "hq", PROFILE_KEY)
+    if value is None:
+        return trust_profiles.DEFAULT
+    return value if value in trust_profiles.PROFILES else None
+
+
+def _ranked(value, ranks):
+    return ranks.get(value) if isinstance(value, str | bool) else None
+
+
+def _knob(fleet, knob):
+    name = _profile_name(fleet)
+    return None if name is None else getattr(trust_profiles.TABLE[name], knob)
+
+
+def _authority_rank(fleet):
+    value = _at(fleet, "hq", AUTHORITY_KEY)
+    if value is None:
+        column = _knob(fleet, "authority")
+        value = None if column is None else trust_profiles.authority_mode(column)
+    return _ranked(value, {"trusted": 0, "signed": 1})
+
+
+def _admission_rank_of(fleet):
+    ranks = trust_profiles.ADMISSION_RANK
+    value, column = _at(fleet, "hq", ADMISSION_KEY), _knob(fleet, "admission")
+    if value is None or column is None:
+        return None if column is None else ranks[column]
+    requested = _ranked(value, trust_profiles.ADMISSION_POLICIES)
+    if requested is None:
+        return None
+    # ``manual`` never loosens a profile that already asks for more than an operator grant.
+    return ranks[requested] if value == "open" else max(ranks[requested], ranks[column])
+
+
+def _write_rank(fleet, entry):
+    value = _at(entry, "hive", "write_policy")
+    if value is None:
+        value = _at(fleet, "hive", "write_policy")
+    if value is None:
+        value = _knob(fleet, "write_policy")
+    return _ranked(value, trust_profiles.WRITE_POLICY_RANK)
+
+
+def _work(fleet, entry, *path):
+    value = _at(entry, "work", *path)
+    return _at(fleet, "work", *path) if value is None else value
+
+
+def _below(old: int | None, new: int | None, top: int) -> bool:
+    """Whether rank `new` requires less than `old`; an unknown rank never counts as stricter."""
+    return new is None or new < (top if old is None else old)
+
+
+def _fleet_keys_loosened(before, after) -> list[str]:
+    """The keys `after`'s ``fleet.yaml`` loosens relative to `before`'s."""
+    found = []
+
+    def judge(key, old, new, top):
+        if _below(old, new, top):
+            found.append(key)
+
+    profiles = {name: trust_profiles.rank(name) for name in trust_profiles.PROFILES}
+    judge(
+        "hq.trust_profile",
+        _ranked(_profile_name(before), profiles),
+        _ranked(_profile_name(after), profiles),
+        max(profiles.values()),
+    )
+    judge("hq.default_authority_mode", _authority_rank(before), _authority_rank(after), 1)
+    judge(
+        "hq.admission_policy",
+        _admission_rank_of(before),
+        _admission_rank_of(after),
+        max(trust_profiles.ADMISSION_RANK.values()),
+    )
+    strictest = max(trust_profiles.WRITE_POLICY_RANK.values())
+    judge("hive.write_policy", _write_rank(before, {}), _write_rank(after, {}), strictest)
+    old_hives, new_hives = _hive_entries(before), _hive_entries(after)
+    integration, signing = {"shared": 0, "local": 1}, {False: 0, True: 1}
+    pairs = [(None, {}, {})]
+    pairs += [(True, old, entry) for entry in new_hives for old in _same_hive(old_hives, entry)]
+    for hive, old, entry in pairs:
+        label = "work." if hive is None else "managed_repos[].work."
+        if hive is not None:
+            judge(
+                "managed_repos[].hive.write_policy",
+                _write_rank(before, old),
+                _write_rank(after, entry),
+                strictest,
+            )
+        judge(
+            label + "integration.mode",
+            _ranked(_work(before, old, "integration", "mode") or "local", integration),
+            _ranked(_work(after, entry, "integration", "mode") or "local", integration),
+            1,
+        )
+        judge(
+            label + "enforce_signing",
+            _ranked(_work(before, old, "enforce_signing") or False, signing),
+            _ranked(_work(after, entry, "enforce_signing") or False, signing),
+            1,
+        )
+        # A hive's frame requirement dropped or changed admits frames it refused. A hive given
+        # its first frame_policy is not judged: it loosens nothing that was required.
+        requires = _mapping(_at(old, "frame_policy", "requires"))
+        if requires and _at(entry, "frame_policy") is not None:
+            now = _mapping(_at(entry, "frame_policy", "requires"))
+            if any(now.get(key) != value for key, value in requires.items()):
+                found.append("managed_repos[].frame_policy.requires")
+    old_trust = _mapping(_at(before, "work", "validation_trust"))
+    for name, entry in _mapping(_at(after, "work", "validation_trust")).items():
+        # Any change to a live entry may count a verdict it refused: only off or gone tightens.
+        if entry != old_trust.get(name) and _mapping(entry).get("mode") not in (None, False, "off"):
+            found.append("work.validation_trust")
+    return list(dict.fromkeys(found))
+
+
+def loosened(previous, documents) -> list[str]:
+    """The committed keys publishing `documents` over `previous` would loosen (document
+    sequences), ``[]`` when trust is kept or tightened. Anything unreadable counts."""
+    from ruamel.yaml import YAML
+
+    def content(sequence, path):
+        return next((d.content for d in sequence if d.path == path), None)
+
+    def signers(sequence):
+        lines = (content(sequence, "allowed_signers") or "").splitlines()
+        return {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+
+    found = ["allowed_signers"] if signers(documents) - signers(previous) else []
+    old, new = content(previous, FLEET_DOCUMENT), content(documents, FLEET_DOCUMENT)
+    if old != new:
+        try:
+            parsed = [_mapping(YAML(typ="safe").load(text)) for text in (old, new)]
+            found += _fleet_keys_loosened(*parsed)
+        except Exception:  # noqa: BLE001 - a carrier that cannot be judged counts as looser
+            found.append(FLEET_DOCUMENT)
+    return found
+
+
 # ---- the learned profile ---------------------------------------------------------------------
 
 
