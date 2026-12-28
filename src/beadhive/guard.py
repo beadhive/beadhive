@@ -16,10 +16,11 @@ against itself:
      the aggregate (e.g. ``bd update bc-123`` via ``ws hub bd``) is still refused — that footgun
      stands regardless of additive-sync. The allowlist is extended, not flipped to a denylist.
 
-  2. a tracker push or sync (`bd github sync`, `bd jira push`, ...) would send local beads to an
+  2. a GitHub push or sync (`bd github push`, `bd github sync`) would send local beads to an
      upstream project — bd has no sync-eligibility filter, so a broad sync leaks everything. The
-     passthrough sends nothing upstream for any seat; the one door is `bh contrib publish`, the
-     `contributor` seat's job behind a human publication gate (bh-iumi37).
+     passthrough sends nothing to GitHub for any seat; the one door is `bh contrib publish`, the
+     `contributor` seat's job behind a human publication gate (bh-iumi37). Other trackers are not
+     guarded.
 
 The guard is a thin gate over beads-native primitives: it decides *whether* a bd invocation is
 allowed, and never reimplements bd behavior.
@@ -49,16 +50,10 @@ READ_VERBS = frozenset({"list", "ready", "show", "stats", "search"})
 # prefix, and the next `bh sync` reproduces all of it from the hives' own remotes.
 HYDRATION_VERBS = frozenset({"repo"})
 
-#: The trackers bd syncs with, each with the flag that keeps its ``sync`` pull-only. GitHub's
-#: ``sync`` is not admitted at all: ``bd github pull`` is the passthrough's way to pull.
-_TRACKER_PULL_FLAGS = {
-    "github": "",
-    "gitlab": "--pull-only",
-    "jira": "--pull",
-    "linear": "--pull",
-    "ado": "--pull-only",
-    "notion": "--pull",
-}
+#: The trackers the passthrough sends nothing to, each with the flag that keeps its ``sync``
+#: pull-only, or "" to admit no ``sync``: GitHub's way to pull is ``bd github pull``. A tracker
+#: not listed here passes untouched; one line adds it (``"jira": "--pull"``).
+_GATED_TRACKERS = {"github": ""}
 #: The tracker subcommands that send no bead upstream. Any other word there, or a flag, is
 #: refused: cobra reads an unknown flag's next token as its value and runs what follows.
 _TRACKER_SAFE_SUBVERBS = frozenset(
@@ -72,7 +67,7 @@ _PULL_SYNC_SWITCHES = frozenset(
         "--pull-if-stale",
         "--prefer-local",
         "--prefer-newer",
-        *(f"--prefer-{tracker}" for tracker in _TRACKER_PULL_FLAGS),
+        *(f"--prefer-{name}" for name in ("github", "gitlab", "jira", "linear", "ado", "notion")),
     }
 )
 
@@ -1593,21 +1588,21 @@ def publisher_refusal(actor: str) -> str | None:
 def _pull_only_sync(tracker: str, flags: list[str]) -> bool:
     """Whether `<tracker> sync <flags>` can only pull: the bare pull flag, and nothing beside it
     but known switches (no value flag, no ``=``, no positional, no ``--``)."""
-    pull = _TRACKER_PULL_FLAGS[tracker]
+    pull = _GATED_TRACKERS[tracker]
     return pull in flags and set(flags) <= _PULL_SYNC_SWITCHES | {pull}
 
 
 def publish_refusal(args, actor: str) -> str | None:
-    """The refusal MESSAGE for a passthrough bd invocation that can send something to an external
-    tracker, or ``None`` (also for everything that is not a tracker command).
+    """The refusal MESSAGE for a passthrough bd invocation that can send something to a gated
+    tracker (:data:`_GATED_TRACKERS`), or ``None`` (also for everything else).
 
     No seat publishes through the passthrough: it asks for no approval, so the one door is
     ``bh contrib publish`` (the publication gate is checked there, bh-iumi37). Fails closed:
-    after a tracker's name only the subcommands known to send no bead upstream, or a pull-only
-    ``sync``, get through."""
+    after a gated tracker's name only the subcommands known to send no bead upstream, or a
+    pull-only ``sync``, get through."""
     positionals = _positionals(args)
     if bd_verb(args) == UNPARSED_VERB:
-        if not any(word in _TRACKER_PULL_FLAGS for word in positionals):
+        if not any(word in _GATED_TRACKERS for word in positionals):
             return None
         return (
             "a bd tracker command with a flag before the verb that is not one of bd's global "
@@ -1615,7 +1610,7 @@ def publish_refusal(args, actor: str) -> str | None:
             f"only `{config.BINARY_ALIAS} contrib publish` sends a bead upstream. Put command "
             "flags after the subcommand."
         )
-    if not positionals or positionals[0] not in _TRACKER_PULL_FLAGS:
+    if not positionals or positionals[0] not in _GATED_TRACKERS:
         return None
     tracker = positionals[0]
     tail = [token for token in strip_bd_global_flags(args) if token][1:]
@@ -1624,17 +1619,18 @@ def publish_refusal(args, actor: str) -> str | None:
     if tail[0] == "sync" and _pull_only_sync(tracker, tail[1:]):
         return None
     if tracker != "github":
-        way = f"bh has no approval gate for {tracker}, so `bh bd` sends nothing to it."
+        way = f"bh has no approval gate for {tracker}."
     elif (refusal := publisher_refusal(actor)) is not None:
-        way = f"{refusal}"
+        way = refusal
     else:
         way = (
             f"File one approved bead with `{config.BINARY_ALIAS} contrib publish <hive> <id>`, "
             "which asks for the human's publication gate."
         )
+    # the command is not echoed: it may spell a push this message must not hand back
     return (
-        f"`bd {' '.join(str(a) for a in args)}` is refused: it can send beads to {tracker} with "
-        f"no approval. Only `{config.BINARY_ALIAS} contrib publish` publishes.\n  {way}\n"
+        f"this `bd {tracker}` command is refused: it can send beads to {tracker} with no "
+        f"approval. Only `{config.BINARY_ALIAS} contrib publish` publishes.\n  {way}\n"
         f"  To pull, use `{config.BINARY_ALIAS} bd {tracker} pull`."
     )
 
@@ -1690,9 +1686,9 @@ def public_store_github_refusal(args) -> str | None:
 
 
 def guard_bd(args, actor: str) -> None:
-    """Gate a raw bd invocation forwarded through `ws bd`. Only the tracker commands are guarded
-    here (`create`/`import` are handled + allowed upstream; reads are harmless) — every other
-    verb passes through untouched. Raises `typer.Exit(1)` on refusal (the decision is
+    """Gate a raw bd invocation forwarded through `ws bd`. Only the gated trackers' commands are
+    guarded here (`create`/`import` are handled + allowed upstream; reads are harmless) — every
+    other verb passes through untouched. Raises `typer.Exit(1)` on refusal (the decision is
     :func:`publish_refusal`).
 
     The OTHER passthrough gate — "may this host write this hive at all?" — is

@@ -1,6 +1,6 @@
-"""`bh bd` sends nothing to an upstream tracker (bh-iumi37): the one door is
-`bh contrib publish`, which asks for the human's approval. bd is never run for real here; the
-push is whatever `_run_one` would have been handed, and it is only recorded."""
+"""`bh bd` sends nothing to GitHub (bh-iumi37): the one door is `bh contrib publish`, which asks
+for the human's approval. Other trackers are as before. bd is never run for real here; the push
+is whatever `_run_one` would have been handed, and it is only recorded."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import typer
 
 from beadhive import bd, guard
 
-TRACKERS = ("github", "gitlab", "jira", "linear", "ado", "notion")
+#: The trackers the guard leaves alone.
+OTHERS = ("gitlab", "jira", "linear", "ado", "notion")
 
-#: Every spelling that sends something upstream, or cannot be told from one that does.
+#: Every spelling that sends something to GitHub, or cannot be told from one that does.
 REFUSED = [
     ["github", "push", "--issues", "tt-1"],
     ["github", "push", "--issues=tt-1"],
@@ -30,8 +31,8 @@ REFUSED = [
     ["github", "--parent", "x", "sync"],
     ["github", "--issues", "tt-1", "push"],
     ["github", "--push-only", "x", "sync"],
-    ["jira", "--parent", "x", "sync"],
     ["github", "x", "sync"],
+    ["github", "a-new-subcommand"],
     ["github", "--", "push"],
     ["github", "", "push", "tt-1"],
     ["github", " ", "push"],
@@ -42,44 +43,29 @@ REFUSED = [
     ["--bogus", "x", "github", "push", "tt-1"],
     ["--", "github", "push"],
     ["", "github", "sync"],
-    *[[t, "push", "tt-1"] for t in TRACKERS],
-    *[[t, "sync"] for t in TRACKERS],
-    *[[t, "a-new-subcommand"] for t in TRACKERS],
-    ["gitlab", "sync", "--push-only"],
-    ["gitlab", "sync", "--pull-only=false"],
-    ["gitlab", "sync", "--pull-only", "--push-only"],
-    ["gitlab", "sync", "--pull-only", "--pull-only=false"],
-    ["gitlab", "sync", "--parent", "--pull-only"],  # `--pull-only` is --parent's value
-    ["gitlab", "sync", "--actor", "--pull-only"],  # ... or --actor's
-    ["gitlab", "sync", "--", "--pull-only"],
-    ["gitlab", "sync", "--pull"],  # not gitlab's flag
-    ["jira", "sync", "--push"],
-    ["jira", "sync", "--pull", "--push"],
-    ["jira", "sync", "--pul"],
-    ["linear", "sync", "--pull-if-stale"],  # says nothing about pushing
-    ["ado", "sync", "--pull-only", "--unknown"],
 ]
 
-#: What sends no bead upstream and keeps working, for every seat.
+#: Other trackers, every spelling: not gated, as before.
+UNCHANGED = [
+    *[[t, "push", "tt-1"] for t in OTHERS],
+    *[[t, "push", "--issues", "tt-1"] for t in OTHERS],
+    *[[t, "sync"] for t in OTHERS],
+    *[[t, "sync", "--push-only"] for t in OTHERS],
+    *[[t, "a-new-subcommand"] for t in OTHERS],
+    *[[t, "--parent", "x", "sync"] for t in OTHERS],
+    *[["--actor", "x", t, "sync"] for t in OTHERS],
+    *[["--bogus", "x", t, "push"] for t in OTHERS],
+    ["jira", "push", "github"],
+]
+
+#: What sends no bead to GitHub and keeps working, for every seat.
 ALLOWED = [
-    *[[t, "pull"] for t in TRACKERS],
-    *[[t, "pull", "gh-1", "--dry-run"] for t in TRACKERS],
-    *[[t, "status"] for t in TRACKERS],
-    *[[t] for t in TRACKERS],
+    ["github", "pull"],
+    ["github", "pull", "gh-1", "--dry-run"],
+    ["github", "status"],
     ["github", "repos"],
-    ["gitlab", "projects"],
-    ["ado", "projects"],
-    ["linear", "teams"],
-    ["notion", "connect", "--url", "u"],
-    ["notion", "init"],
+    ["github"],
     ["github", "--help"],
-    ["gitlab", "sync", "--pull-only"],
-    ["gitlab", "sync", "--pull-only", "--prefer-gitlab", "--dry-run", "--json"],
-    ["ado", "sync", "--pull-only", "--prefer-ado"],
-    ["jira", "sync", "--pull"],
-    ["linear", "sync", "--pull", "--relations", "--pull-if-stale"],
-    ["notion", "sync", "--pull", "--prefer-notion"],
-    ["--actor", "x", "jira", "sync", "--pull"],
     # not tracker commands at all
     ["list"],
     ["create", "github"],
@@ -105,7 +91,17 @@ def test_the_passthrough_sends_nothing_upstream(ran, monkeypatch, capsys, args, 
     with pytest.raises(typer.Exit) as refused:
         bd.passthrough("cwd", None, list(args))
     assert (refused.value.exit_code, ran) == (1, [])
-    assert "contrib publish" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "contrib publish" in said
+    assert "push --issues" not in said
+
+
+@pytest.mark.parametrize("seat", ["dev/a", "contrib/a"])
+@pytest.mark.parametrize("args", UNCHANGED, ids=" ".join)
+def test_other_trackers_are_unchanged(ran, monkeypatch, args, seat):
+    monkeypatch.setenv("BH_DEV", seat)
+    bd.passthrough("cwd", None, list(args))
+    assert ran == [args]
 
 
 @pytest.mark.parametrize("args", ALLOWED, ids=" ".join)
@@ -115,9 +111,24 @@ def test_reads_and_pulls_still_run(ran, monkeypatch, args):
     assert ran == [args]
 
 
-def test_a_tracker_without_a_gate_says_so():
-    said = guard.publish_refusal(["jira", "push", "tt-1"], "contrib/a")
-    assert "no approval gate for jira" in said
+def test_one_line_in_the_table_gates_another_tracker(monkeypatch):
+    monkeypatch.setitem(guard._GATED_TRACKERS, "jira", "--pull")
+    for args in (["jira", "push", "tt-1"], ["jira", "sync"], ["jira", "--parent", "x", "sync"]):
+        assert "no approval gate for jira" in guard.publish_refusal(args, "contrib/a")
+    for args in (
+        ["jira", "pull"],
+        ["jira", "sync", "--pull"],
+        ["jira", "sync", "--pull", "--prefer-jira", "--dry-run"],
+    ):
+        assert guard.publish_refusal(args, "contrib/a") is None
+    for flags in (
+        ["--pull", "--push"],
+        ["--pull=false"],
+        ["--parent", "--pull"],  # `--pull` is --parent's value
+        ["--", "--pull"],
+        ["--pull-if-stale"],  # says nothing about pushing
+    ):
+        assert guard.publish_refusal(["jira", "sync", *flags], "contrib/a") is not None
 
 
 @pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")

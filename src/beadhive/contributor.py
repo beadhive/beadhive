@@ -602,7 +602,7 @@ def publish(cwd, bead, actor, external_ref: str = "") -> tuple[int, str, str]:
     """File ONE curated outbound bead upstream, behind every gate. The contributor's single write.
 
     Refuses, in order: a non-contributor seat (``guard.publisher_refusal``; the passthrough lets
-    nobody push, so this is the one door upstream); an already-published bead; a push
+    nobody push to GitHub, so this is the one door upstream); an already-published bead; a push
     the gates do not allow (:func:`publication_refusal`). Only then files via the gated single-item
     path ``bd github push --issues <bead>``, flips ``outbound:pending`` → ``publish:approved``,
     and stamps ``external_ref`` (gh-#) for the resolution watch (bh-haak). Returns

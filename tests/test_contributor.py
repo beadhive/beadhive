@@ -382,7 +382,7 @@ def test_open_publish_gate_idempotent_when_already_open(monkeypatch):
 
 
 def test_guard_publish_refusal_predicate():
-    # nobody publishes through the passthrough, the contributor included (bh-iumi37).
+    # nobody pushes to GitHub through the passthrough, the contributor included (bh-iumi37).
     push1 = ["github", "push", "--issues", "fork-widget-1"]
     assert "contrib publish" in guard.publish_refusal(push1, "contrib/ann")
     assert "contributor seat" in guard.publish_refusal(push1, "dev/dev1")
