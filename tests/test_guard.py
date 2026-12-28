@@ -4,8 +4,8 @@ Two footguns bd will not protect against, one guard:
   1. `bh hub bd create` strands a bead in the derived aggregate — allowlist reads (plus the
      hydration verb that builds it) and refuse the rest, naming the owning hive. No
      exceptions since bh-89wxf.2: HQ has its own store and its own surface.
-  2. bare `bd github sync`/`push` would push local beads to a PUBLIC tracker — deny for every
-     seat except a contributor, and even then only the gated single-item push.
+  2. a `bd github sync`/`push` would push local beads to a PUBLIC tracker — denied for every
+     seat; only `bh contrib publish` files a bead upstream.
 """
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ def test_guard_hub_refusal_names_the_invoked_surface(capsys):
     assert "`bh somewhere bd create`" in capsys.readouterr().err
 
 
-# ---- github push/sync: seat-scoped + gated single-item -----------------------
+# ---- github push/sync: never through the passthrough --------------------------
 
 
 def test_guard_bd_non_github_passes():
@@ -174,39 +174,24 @@ def test_guard_bd_non_contributor_publish_refused(actor, sub, capsys):
     assert "bh escalate" in err
 
 
-def test_guard_bd_contributor_bare_sync_refused(capsys):
-    """Even a contributor may not run a bare sync — bd has no sync-eligibility filter."""
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["github", "sync"],
+        ["github", "sync", "--issues", "bc-1"],
+        ["github", "push"],
+        ["github", "push", "--issues", "bc-1,bc-2"],
+        ["github", "push", "--issues", "bc-1"],
+        ["github", "push", "--issues=bc-1"],
+    ],
+    ids=" ".join,
+)
+def test_guard_bd_contributor_publishes_only_through_contrib_publish(args, capsys):
+    """The passthrough asks for no approval, so no push or sync goes through it (bh-iumi37)."""
     with pytest.raises(typer.Exit) as exc:
-        guard.guard_bd(["github", "sync"], "contrib/ann")
+        guard.guard_bd(args, "contrib/ann")
     assert exc.value.exit_code == 1
-    assert "sync-eligibility filter" in capsys.readouterr().err
-
-
-def test_guard_bd_contributor_sync_with_issues_still_refused(capsys):
-    """`sync` is refused even with --issues — only `push` is the safe publish verb."""
-    with pytest.raises(typer.Exit):
-        guard.guard_bd(["github", "sync", "--issues", "bc-1"], "contrib/ann")
-    assert "safe publish" in capsys.readouterr().err
-
-
-def test_guard_bd_contributor_push_without_issues_refused(capsys):
-    """A bare `push` (no explicit single id) is refused — no unfiltered broadcast."""
-    with pytest.raises(typer.Exit):
-        guard.guard_bd(["github", "push"], "contrib/ann")
-    assert "one bead at a time" in capsys.readouterr().err
-
-
-def test_guard_bd_contributor_push_multiple_issues_refused(capsys):
-    """More than one id is refused — publication is one bead at a time."""
-    with pytest.raises(typer.Exit):
-        guard.guard_bd(["github", "push", "--issues", "bc-1,bc-2"], "contrib/ann")
-    assert "one bead at a time" in capsys.readouterr().err
-
-
-def test_guard_bd_contributor_gated_push_allowed():
-    """The gated single-item push is the one allowed publish path for a contributor."""
-    guard.guard_bd(["github", "push", "--issues", "bc-1"], "contrib/ann")  # no raise
-    guard.guard_bd(["github", "push", "--issues=bc-1"], "contrib/ann")  # =form too
+    assert "bh contrib publish" in capsys.readouterr().err
 
 
 # ---- security:* gate classification (Assurance, bead .33) ---------------------

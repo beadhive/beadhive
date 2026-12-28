@@ -382,20 +382,16 @@ def test_open_publish_gate_idempotent_when_already_open(monkeypatch):
 
 
 def test_guard_publish_refusal_predicate():
+    # nobody publishes through the passthrough, the contributor included (bh-iumi37).
     push1 = ["github", "push", "--issues", "fork-widget-1"]
-    # contributor + single item → allowed.
-    assert guard.publish_refusal(push1, "contrib/ann") is None
-    # non-contributor → refused.
-    assert guard.publish_refusal(push1, "dev/dev1") is not None
-    # bare sync → refused even for a contributor.
+    assert "contrib publish" in guard.publish_refusal(push1, "contrib/ann")
+    assert "contributor seat" in guard.publish_refusal(push1, "dev/dev1")
     assert guard.publish_refusal(["github", "sync"], "contrib/ann") is not None
-    # multi-item push → refused (dirty).
-    assert (
-        guard.publish_refusal(["github", "push", "--issues", "a", "--issues", "b"], "contrib/ann")
-        is not None
-    )
     # a non-publish verb is never gated here.
     assert guard.publish_refusal(["list"], "dev/dev1") is None
+    # who may publish at all, shared with `contrib publish`.
+    assert guard.publisher_refusal("contrib/ann") is None
+    assert "contributor seat" in guard.publisher_refusal("dev/dev1")
 
 
 def test_guard_bd_raises_on_refusal():
@@ -404,4 +400,4 @@ def test_guard_bd_raises_on_refusal():
     with pytest.raises(typer.Exit):
         guard.guard_bd(["github", "sync"], "contrib/ann")
     # allowed path does not raise.
-    guard.guard_bd(["github", "push", "--issues", "one"], "contrib/ann")
+    guard.guard_bd(["github", "pull"], "contrib/ann")

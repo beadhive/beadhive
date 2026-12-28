@@ -16,10 +16,10 @@ against itself:
      the aggregate (e.g. ``bd update bc-123`` via ``ws hub bd``) is still refused — that footgun
      stands regardless of additive-sync. The allowlist is extended, not flipped to a denylist.
 
-  2. bare `bd github sync` / `bd github push` would push local beads to a PUBLIC tracker — bd has
-     no sync-eligibility filter, so a broad sync leaks everything. Publishing upstream is the
-     `contributor` seat's job, and even then only via the gated single-item path
-     (`bd github push --issues <one-id>`), never a bare sync.
+  2. a tracker push or sync (`bd github sync`, `bd jira push`, ...) would send local beads to an
+     upstream project — bd has no sync-eligibility filter, so a broad sync leaks everything. The
+     passthrough sends nothing upstream for any seat; the one door is `bh contrib publish`, the
+     `contributor` seat's job behind a human publication gate (bh-iumi37).
 
 The guard is a thin gate over beads-native primitives: it decides *whether* a bd invocation is
 allowed, and never reimplements bd behavior.
@@ -49,8 +49,32 @@ READ_VERBS = frozenset({"list", "ready", "show", "stats", "search"})
 # prefix, and the next `bh sync` reproduces all of it from the hives' own remotes.
 HYDRATION_VERBS = frozenset({"repo"})
 
-# github subcommands that publish local beads outward (the footgun); `pull`/`import` are safe.
-_PUBLISH_SUBVERBS = frozenset({"push", "sync"})
+#: The trackers bd syncs with, each with the flag that keeps its ``sync`` pull-only. GitHub's
+#: ``sync`` is not admitted at all: ``bd github pull`` is the passthrough's way to pull.
+_TRACKER_PULL_FLAGS = {
+    "github": "",
+    "gitlab": "--pull-only",
+    "jira": "--pull",
+    "linear": "--pull",
+    "ado": "--pull-only",
+    "notion": "--pull",
+}
+#: The tracker subcommands that send no bead upstream. Any other word there, or a flag, is
+#: refused: cobra reads an unknown flag's next token as its value and runs what follows.
+_TRACKER_SAFE_SUBVERBS = frozenset(
+    {"pull", "status", "repos", "projects", "teams", "connect", "init"}
+)
+#: What may stand beside the pull flag: switches only, so none can swallow it as its value.
+_PULL_SYNC_SWITCHES = frozenset(
+    {
+        "--dry-run",
+        "--relations",
+        "--pull-if-stale",
+        "--prefer-local",
+        "--prefer-newer",
+        *(f"--prefer-{tracker}" for tracker in _TRACKER_PULL_FLAGS),
+    }
+)
 
 # Seat convention (mirrors work.py `_guard_seat`): only a contributor seat may publish upstream.
 _CONTRIB_PREFIX = "contrib/"
@@ -1552,59 +1576,67 @@ def guard_hub(args, *, label: str = "hub") -> None:
     raise typer.Exit(1)
 
 
-def _github_issue_ids(args) -> list[str]:
-    """Every id passed to `--issues` (repeated flag and/or comma-separated), order-stable."""
-    ids: list[str] = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--issues" and i + 1 < len(args):
-            ids.extend(v for v in args[i + 1].split(",") if v)
-            i += 2
-            continue
-        if a.startswith("--issues="):
-            ids.extend(v for v in a[len("--issues=") :].split(",") if v)
-        i += 1
-    return ids
+def publisher_refusal(actor: str) -> str | None:
+    """Why `actor` may not publish to an external tracker at all, or ``None``: the seat rule the
+    passthrough and ``bh contrib publish`` share."""
+    if _is_contributor(actor):
+        return None
+    return (
+        f"publishing to an external tracker is denied for seat {actor!r} — it is the contributor "
+        "seat's job (contrib/<name>), behind a human publication gate.\n"
+        f"  Stage the signal with `{config.BINARY_ALIAS} report` or escalate a tool problem "
+        f"with `{config.BINARY_ALIAS} escalate`; the contributor files it upstream with "
+        f"`{config.BINARY_ALIAS} contrib publish`."
+    )
+
+
+def _pull_only_sync(tracker: str, flags: list[str]) -> bool:
+    """Whether `<tracker> sync <flags>` can only pull: the bare pull flag, and nothing beside it
+    but known switches (no value flag, no ``=``, no positional, no ``--``)."""
+    pull = _TRACKER_PULL_FLAGS[tracker]
+    return pull in flags and set(flags) <= _PULL_SYNC_SWITCHES | {pull}
 
 
 def publish_refusal(args, actor: str) -> str | None:
-    """The pure decision behind :func:`guard_bd`: the refusal MESSAGE for an outward-publishing bd
-    invocation (`github push`/`github sync`), or ``None`` when it is allowed. Returns ``None`` for
-    every non-publish verb (nothing to gate).
+    """The refusal MESSAGE for a passthrough bd invocation that can send something to an external
+    tracker, or ``None`` (also for everything that is not a tracker command).
 
-    ONE decision, two callers (DRY): :func:`guard_bd` echoes + raises on a message, and the
-    `contributor` seat's gated publish path reuses it so the write-guard is single-owned and the two
-    can never disagree about who may publish or how (contributor seat + single-item only)."""
+    No seat publishes through the passthrough: it asks for no approval, so the one door is
+    ``bh contrib publish`` (the publication gate is checked there, bh-iumi37). Fails closed:
+    after a tracker's name only the subcommands known to send no bead upstream, or a pull-only
+    ``sync``, get through."""
     positionals = _positionals(args)
-    if bd_verb(args) == UNPARSED_VERB and "github" in positionals:
+    if bd_verb(args) == UNPARSED_VERB:
+        if not any(word in _TRACKER_PULL_FLAGS for word in positionals):
+            return None
         return (
-            "a `bd github` invocation with a flag before the verb that is not one of bd's global "
-            "flags is refused — the guard cannot tell which token is the verb (bh-phghi). Put "
-            "command flags after the subcommand."
+            "a bd tracker command with a flag before the verb that is not one of bd's global "
+            "flags is refused — the guard cannot tell which token is the verb (bh-phghi), and "
+            f"only `{config.BINARY_ALIAS} contrib publish` sends a bead upstream. Put command "
+            "flags after the subcommand."
         )
-    if len(positionals) < 2 or positionals[0] != "github":
+    if not positionals or positionals[0] not in _TRACKER_PULL_FLAGS:
         return None
-    sub = positionals[1]
-    if sub not in _PUBLISH_SUBVERBS:
+    tracker = positionals[0]
+    tail = [token for token in strip_bd_global_flags(args) if token][1:]
+    if not tail or tail[0] in _TRACKER_SAFE_SUBVERBS:
         return None
-
-    if not _is_contributor(actor):
-        return (
-            f"`bd github {sub}` is denied for seat {actor!r} — publishing to an external tracker "
-            "is the contributor seat's job (contrib/<name>), behind a human publication gate.\n"
-            f"  Stage the signal with `{config.BINARY_ALIAS} report` or escalate a tool problem "
-            f"with `{config.BINARY_ALIAS} escalate`; the contributor files it upstream."
+    if tail[0] == "sync" and _pull_only_sync(tracker, tail[1:]):
+        return None
+    if tracker != "github":
+        way = f"bh has no approval gate for {tracker}, so `bh bd` sends nothing to it."
+    elif (refusal := publisher_refusal(actor)) is not None:
+        way = f"{refusal}"
+    else:
+        way = (
+            f"File one approved bead with `{config.BINARY_ALIAS} contrib publish <hive> <id>`, "
+            "which asks for the human's publication gate."
         )
-
-    ids = _github_issue_ids(args)
-    if sub != "push" or len(ids) != 1:
-        return (
-            "bare `bd github sync`/`push` is refused — bd has no sync-eligibility filter, so it "
-            "would push local beads to a PUBLIC tracker.\n"
-            "  The only safe publish is one bead at a time: `bd github push --issues <one-id>`."
-        )
-    return None
+    return (
+        f"`bd {' '.join(str(a) for a in args)}` is refused: it can send beads to {tracker} with "
+        f"no approval. Only `{config.BINARY_ALIAS} contrib publish` publishes.\n  {way}\n"
+        f"  To pull, use `{config.BINARY_ALIAS} bd {tracker} pull`."
+    )
 
 
 #: The only `bd github sync` flags a GitHub-authoritative public store admits (bh-lniwf.6).
@@ -1658,13 +1690,9 @@ def public_store_github_refusal(args) -> str | None:
 
 
 def guard_bd(args, actor: str) -> None:
-    """Gate a raw bd invocation forwarded through `ws bd`. Only `github push`/`github sync` are
-    guarded here (`create`/`import` are handled + allowed upstream; reads are harmless) — every
-    other verb passes through untouched.
-
-    A publish verb is denied for every seat except a contributor, and even a contributor may only
-    take the gated single-item path (`bd github push --issues <one-id>`) — never a bare sync, and
-    never more than one bead. Raises `typer.Exit(1)` on refusal (the decision is
+    """Gate a raw bd invocation forwarded through `ws bd`. Only the tracker commands are guarded
+    here (`create`/`import` are handled + allowed upstream; reads are harmless) — every other
+    verb passes through untouched. Raises `typer.Exit(1)` on refusal (the decision is
     :func:`publish_refusal`).
 
     The OTHER passthrough gate — "may this host write this hive at all?" — is
