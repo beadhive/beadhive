@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import typer
 
-from . import config
+from .config_consumer_ports import daemon_settings as config
 
 NAME = "list"
 

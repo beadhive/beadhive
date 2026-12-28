@@ -21,7 +21,10 @@ from typer.main import get_command
 from beadhive import cli, cli_fastpath, identity, private_paths, work_show
 from test_work import fakebd, hive
 
-pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+pytestmark = [
+    pytest.mark.reads_host(kinds=["proc", "sys", "git-global"]),
+    pytest.mark.reads_repo(paths=["packages/*/src/**", "src/beadhive/**"]),  # the subprocesses
+]
 
 __all__ = ["fakebd", "hive"]  # the shared fixtures, re-exported for pytest
 
