@@ -452,9 +452,11 @@ def test_a_refused_review_state_with_nothing_superseded_names_none(capsys):
 
 def test_a_refused_gate_create_names_the_gates_it_superseded(monkeypatch, capsys):
     stale = _gate("os-g1", "fedcba9")
-    monkeypatch.setattr(work_logic, "review_gates", lambda *_a: ([stale], []))
 
     class Routes:
+        def gates_naming(self, _bead, include_resolved=False):
+            return [stale]
+
         def gate_resolve(self, gate_id, reason=""):
             return subprocess.CompletedProcess([], 0, "", "")
 
